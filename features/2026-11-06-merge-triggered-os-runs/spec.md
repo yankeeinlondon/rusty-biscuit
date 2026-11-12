@@ -2,7 +2,7 @@
 kind: feature
 name: merge-triggered-os-runs
 date: 2026-11-06
-status: human-in-the-loop
+status: finalized-spec
 depends-on:
   - 2026-11-06-any-host-evidence
   - 2026-11-06-windows-wsl-test-failures
@@ -31,9 +31,13 @@ reviewed: true
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
-needs_rulings: true
-required_rulings:
-  - Choose independent Windows and WSL2 queues or one shared post-merge queue.
+needs_rulings: false
+rulings:
+  - id: post-merge-queue
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      One shared post-merge queue for Windows and WSL2: at most one active and one pending post-merge run, each OS's results still certified on their own. It keeps the area fan-out and the shared WSL2 archive build without a second scheduler.
 implemented: false
 ---
 
@@ -269,6 +273,8 @@ Acceptance requires:
 ## Open Questions
 
 ### Must Windows and WSL2 progress through independent queues?
+
+**Ruled 2026-11-12 (`post-merge-queue`):** One shared post-merge queue for Windows and WSL2: at most one active and one pending post-merge run, each OS's results still certified on their own. It keeps the area fan-out and the shared WSL2 archive build without a second scheduler.
 
 The draft says one run per OS at a time. Today's workflow fans out by package
 area behind a shared scope/build stage, so per-OS queues mean restructuring the

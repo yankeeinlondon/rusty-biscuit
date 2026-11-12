@@ -2,7 +2,7 @@
 kind: feature
 name: publish-more-channels
 date: 2026-11-06
-status: human-in-the-loop
+status: finalized-spec
 depends-on:
   - 2026-10-28-publish
 next_spec: 2026-11-06-rust-ci-planner
@@ -14,10 +14,18 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Choose whether PyPI wheels reuse release binaries or use separate maturin builds.
-  - Decide whether crates.io publication belongs in this implementation or is deferred.
+needs_rulings: false
+rulings:
+  - id: pypi-wheel-source
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      Wrap the verified, checksummed release binaries in standard wheels; no separate maturin build. This supersedes the draft's maturin `bindings = "bin"` choice.
+  - id: crates-io-deferred
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      Deferred. crates.io publication is out of this implementation and `install` stays disabled; `cargo binstall --git` serves Rust users meanwhile.
 $schema:
   status: |-
     enum(
@@ -180,6 +188,8 @@ the rust-devops skill alongside the code.
 
 ### 1. Should PyPI reuse release binaries or build separately with maturin?
 
+**Ruled 2026-11-12 (`pypi-wheel-source`):** Wrap the verified, checksummed release binaries in standard wheels; no separate maturin build. This supersedes the draft's maturin `bindings = "bin"` choice.
+
 maturin's [`bin` mode](https://www.maturin.rs/bindings#bin) recompiles, producing
 bytes different from the binary already inspected and checksummed on GitHub.
 
@@ -189,6 +199,8 @@ bytes different from the binary already inspected and checksummed on GitHub.
 | maturin `bindings = "bin"` (the draft's choice) | Established tooling | Second build per target needing its own checksums, provenance, and native-library checks |
 
 ### 2. Is crates.io publication part of this implementation?
+
+**Ruled 2026-11-12 (`crates-io-deferred`):** Deferred. crates.io publication is out of this implementation and `install` stays disabled; `cargo binstall --git` serves Rust users meanwhile.
 
 The draft's own question: it is the costliest of the three, and `cargo binstall
 --git` already serves Rust users.

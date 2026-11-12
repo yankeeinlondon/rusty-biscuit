@@ -2,7 +2,7 @@
 kind: feature
 name: rust-ci-planner
 date: 2026-11-06
-status: human-in-the-loop
+status: finalized-spec
 depends-on:
   - 2026-11-06-rust-evidence-client
 next_spec: 2026-11-06-python-retirement
@@ -33,9 +33,13 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Choose the planner package and authorize its required prebuilt release assets.
+needs_rulings: false
+rulings:
+  - id: planner-package
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      A dedicated `ci-planner` library and `ci-planner-cli` package area, approved for versioned GitHub Release assets only (every package-manager channel disabled), mirroring rust-evidence-client's `evidence-cli-distribution-approval` ruling; CI's prebuilt planner carries none of repo-deps' other dependencies.
 ---
 
 # Port the planner to Rust
@@ -362,6 +366,8 @@ A missing or pruned plan only costs a recalculation; it never removes work.
 ## Open Questions
 
 ### Which package and release assets should own the planner?
+
+**Ruled 2026-11-12 (`planner-package`):** A dedicated `ci-planner` library and `ci-planner-cli` package area, approved for versioned GitHub Release assets only (every package-manager channel disabled), mirroring rust-evidence-client's `evidence-cli-distribution-approval` ruling; CI's prebuilt planner carries none of repo-deps' other dependencies.
 
 The hook needs an in-process library; CI needs a compatible prebuilt entry
 point. The repo-deps package already has a `ci-plan` binary for rendering plans,

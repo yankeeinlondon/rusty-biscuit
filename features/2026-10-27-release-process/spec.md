@@ -2,7 +2,7 @@
 kind: feature
 name: release-process
 date: 2026-10-27
-status: human-in-the-loop
+status: finalized-spec
 depends-on:
   - 2026-11-06-rust-evidence-client
   - 2026-11-06-merge-triggered-os-runs
@@ -34,11 +34,23 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Choose whether an approved capability gap can satisfy release readiness.
-  - Choose the evidence scope required for a per-package release.
-  - Choose how version-changing release edits qualify for evidence reuse.
+needs_rulings: false
+rulings:
+  - id: release-gaps
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      No. A release needs a real qualifying pass for every required unit; an approved capability gap satisfies merge readiness only.
+  - id: release-evidence-scope
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      The selected packages plus the consumers the planner reports as affected by them; not the whole workspace.
+  - id: release-edit-reuse
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      The narrow equivalence rule: a release edit that the parsed diff guard proves changes only release files reuses its parent's evidence and is not tested again. Fixing the four version-pinned test groups is a prerequisite of that rule.
 ---
 
 # The Release Process
@@ -405,6 +417,8 @@ pages, and the `rust-devops` skill alongside implementation.
 
 ### Can an approved capability gap satisfy release readiness?
 
+**Ruled 2026-11-12 (`release-gaps`):** No. A release needs a real qualifying pass for every required unit; an approved capability gap satisfies merge readiness only.
+
 A capability gap means the planner has an explicit, unexpired approval for
 required work that cannot currently run. It is a distinct state, not a pass
 (ruling `accepted-gap-readiness` in `2026-11-06-any-host-evidence` leaves this
@@ -422,6 +436,8 @@ implementation time.
 
 ### How much evidence does a per-package release require?
 
+**Ruled 2026-11-12 (`release-evidence-scope`):** The selected packages plus the consumers the planner reports as affected by them; not the whole workspace.
+
 Tags and versions are per package, but that does not determine the validation
 boundary: S13a found a `tree-hugger` bump breaking `tree-hugger-cli` goldens.
 
@@ -434,6 +450,8 @@ boundary: S13a found a `tree-hugger` bump breaking `tree-hugger-cli` goldens.
   requirement set, not permission to rerun proven work or force full CI.
 
 ### How should version-changing release edits reuse evidence?
+
+**Ruled 2026-11-12 (`release-edit-reuse`):** The narrow equivalence rule: a release edit that the parsed diff guard proves changes only release files reuses its parent's evidence and is not tested again. Fixing the four version-pinned test groups is a prerequisite of that rule.
 
 The authored "no further tests" requirement conflicts with S13a's
 version-sensitive tests and the verifier's exact-input qualification contract.

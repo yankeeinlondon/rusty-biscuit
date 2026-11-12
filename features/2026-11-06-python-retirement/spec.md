@@ -2,7 +2,7 @@
 kind: feature
 name: python-retirement
 date: 2026-11-06
-status: human-in-the-loop
+status: finalized-spec
 depends-on:
   - 2026-11-06-rust-ci-planner
   - 2026-11-06-os-failure-reports
@@ -33,9 +33,13 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Choose the identity source for lost-runner attribution and historical coverage-audit discovery.
+needs_rulings: false
+rulings:
+  - id: lost-runner-identity
+    decided_by: Ken Snyder
+    decided_on: 2026-11-12
+    decision: >-
+      Keep both name readers in Rust, parsing only stored matrix values and checking them against the plan. This explicitly continues the `display-name-reader-scope` exception for those two readers; it works even when a runner is lost before uploading anything.
 ---
 
 # Retire Python from repository automation
@@ -257,6 +261,8 @@ change detection remains `2026-10-26-change-detection`.
 ## Open Questions
 
 ### Which identity source should survive a lost runner?
+
+**Ruled 2026-11-12 (`lost-runner-identity`):** Keep both name readers in Rust, parsing only stored matrix values and checking them against the plan. This explicitly continues the `display-name-reader-scope` exception for those two readers; it works even when a runner is lost before uploading anything.
 
 `2026-11-06-legible-ci-names` (ruling `display-name-reader-scope`) permits two
 readers to derive identity from job display names and leaves their
