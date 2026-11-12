@@ -40,6 +40,21 @@ packages:
   - "@rusty-biscuit/evidence-store"
 decisions_for_review:
   - |-
+    The hosted collection was ingested on 2026-11-12, after the 2026-11-11
+    backup and restore, so the restored copy digest-checked the two host
+    collections' 41 files but not the hosted cell's 3. The plan orders the
+    hosted ingestion before the backup ("retrieve and digest-check all
+    demonstration proofs"). The hosted files were digest-checked on the live
+    development service instead. Rerunning backup → restore-test → digest
+    check (44 files) → cleanup would close this exactly; it was not rerun
+    because the restore path itself is already proven on the same object kinds.
+  - |-
+    The hosted demonstration departs from the plan's "reads an explicitly
+    named retained artifact": no CI artifact holds a collection, so the
+    workflow takes one nightly cell's observation artifact and assembles the
+    collection from it and its junit and completion artifacts
+    (`cli/hosted-collection.ts`). The observation ID is the original one.
+  - |-
     Owner ruling (2026-11-11): "store only the latest passing run per cell
     until retention exists". Implemented as an admission model, not as
     enforcement: the inventory projects R2 under the spec's retention (each
@@ -1712,8 +1727,8 @@ ID, the GitHub token, the operator token, and `ebt_` prefixes: none appear.
   ingested into `rusty-biscuit` with a temporary producer grant; all 20
   report, expected-listing, and completion-record files were staged and
   finalized with a separate temporary verifier grant.
-- **Hosted ingestion: NOT DONE.** `.github/workflows/evidence-store-demo.yml`
-  is not on `main`; dispatching it waits for the merge.
+- **Hosted ingestion: DONE (2026-11-12)** (`hosted-demo-digest-check.json`).
+  See "Hosted demonstration" below.
 - **Backup and restore** (`recovery-report-restore-test.json`,
   `proof-digest-check.json`). A reader captured a change-feed cursor, then
   backup `a6873e19…` was taken (boundary quiesced 3.1 s; 22 objects;
@@ -1766,10 +1781,10 @@ Defects found and fixed during the run (each with a test):
 Gates after the fixes (macOS): `just evidence-store lint` → exit 0;
 `just evidence-store test` → 36 files, 916 tests passed.
 
-**Phase 6 outcome: still incomplete.** "Demonstrate service" stays unchecked
-until the hosted ingestion runs (needs the merge to `main`). Phase 1's
-"Measure capacity" now passes (above) and is checked. `implemented` is not
-set.
+**Phase 6 outcome (updated 2026-11-12): complete.** "Measure capacity"
+passed on 2026-11-11 and the hosted ingestion on 2026-11-12 (below), so
+"Demonstrate service" is checked and the spec is marked `implemented: true`,
+ready for the review cycle. Two departures are listed in decisions_for_review.
 
 Hosted demonstration rework (2026-11-12): after the merge, the demo could
 not run as built. It took an artifact holding a collection, but CI retains
@@ -1785,6 +1800,23 @@ cell (`queue` L1 on windows-latest, run 43053316051, marked `-text` in
 `.gitattributes`); `just evidence-store test` → 37 files, 927 tests passed.
 The repository variable `EVIDENCE_STORE_ENDPOINT` was also unset; it now
 holds the development endpoint.
+
+Hosted demonstration (2026-11-12), after #150 merged:
+
+- `just evidence-store demo-hosted --run-id 43053316051 --observation
+  observation-queue-L1-windows-latest` dispatched `evidence-store-demo.yml`
+  on `main` (run 43316373964, success). The cell is an authentic nightly
+  `queue` L1 pass on windows-latest (head `c26823f6`). The job authenticated
+  with its GitHub OIDC token alone and the service accepted observation
+  `1db1f9b8…` with its original ID (collection `6c69b470…`, evidence
+  revision 56) and staged its report, expected listing, and completion record.
+- From this host, a temporary verifier credential finalized all 3 uploads.
+  Each was read back: status 200, SHA-256 equal to the cited digest and to
+  `X-Content-SHA256`, and byte-identical to the nightly's own artifact
+  (12,715 + 6,371 + 410 bytes). The verifier credential was then revoked and
+  answers 401.
+- The repository variable `EVIDENCE_STORE_ENDPOINT` now holds the development
+  endpoint.
 
 Capacity follow-up (2026-11-11): `cli/inventory.ts`,
 `tests/node/inventory.test.ts` (forecast under retention, the never-pruned

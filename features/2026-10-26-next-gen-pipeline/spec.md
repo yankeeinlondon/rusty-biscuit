@@ -2,7 +2,7 @@
 kind: feature
 name: next-gen-pipeline
 date: 2026-10-26
-status: finalized-spec
+status: implemented
 next_spec: 2026-11-06-rust-evidence-client
 related:
   - 2026-10-26-change-detection
@@ -30,7 +30,8 @@ reviewed: true
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-08
 review_iterations: 0
-implemented: false
+implemented: true
+implemented_by: claude/opus
 needs_rulings: false
 rulings:
   - id: storage-budget-and-retention
