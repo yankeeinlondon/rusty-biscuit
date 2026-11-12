@@ -2,7 +2,7 @@
 kind: feature
 name: any-host-evidence
 date: 2026-11-06
-status: finalized-spec
+status: planned
 depends-on:
   - 2026-11-06-rust-evidence-client
 next_spec: 2026-11-06-merge-triggered-os-runs

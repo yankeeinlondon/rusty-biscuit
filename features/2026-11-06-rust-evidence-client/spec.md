@@ -2,7 +2,7 @@
 kind: feature
 name: rust-evidence-client
 date: 2026-11-06
-status: finalized-spec
+status: planned
 depends-on:
   - 2026-10-26-next-gen-pipeline
   - 2026-11-01-rust-pre-push
