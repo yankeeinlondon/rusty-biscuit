@@ -44,6 +44,36 @@ pub fn sha256_hash_reader(mut reader: impl std::io::Read) -> std::io::Result<Str
     }
 }
 
+/// An incremental SHA-256, for bytes that arrive in chunks a `Read` cannot
+/// wrap, such as an async stream. Equal to [`sha256_hash_bytes`] over the
+/// concatenated chunks.
+///
+/// ```rust
+/// use biscuit_hash::{Sha256Hasher, sha256_hash_bytes};
+///
+/// let mut hasher = Sha256Hasher::new();
+/// hasher.update(b"a");
+/// hasher.update(b"bc");
+/// assert_eq!(hasher.finalize(), sha256_hash_bytes(b"abc"));
+/// ```
+#[derive(Clone, Default)]
+pub struct Sha256Hasher(Sha256);
+
+impl Sha256Hasher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn update(&mut self, chunk: &[u8]) {
+        self.0.update(chunk);
+    }
+
+    /// The digest as 64 lowercase hex characters.
+    pub fn finalize(self) -> String {
+        hex(&self.0.finalize())
+    }
+}
+
 fn hex(digest: &[u8]) -> String {
     const DIGITS: &[u8; 16] = b"0123456789abcdef";
     let mut text = String::with_capacity(digest.len() * 2);

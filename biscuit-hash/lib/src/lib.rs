@@ -16,7 +16,7 @@
 //! | `xx_hash` | Yes | XXH64 for content hashing, change detection |
 //! | `blake3` | No | BLAKE3 for cryptographic integrity |
 //! | `argon2id` | No | Argon2id for password storage |
-//! | `sha256` | No | [`sha256_hash_bytes`], [`sha256_hash_reader`] |
+//! | `sha256` | No | [`sha256_hash_bytes`], [`sha256_hash_reader`], [`Sha256Hasher`] |
 //! | `json` | No | [`canonical_json`]; with `xx_hash`/`blake3` also `xx_hash_json`/`blake3_hash_json` |
 //!
 //! ## Examples
@@ -64,7 +64,7 @@ pub use argon::{
 };
 
 #[cfg(feature = "sha256")]
-pub use sha256::{sha256_hash_bytes, sha256_hash_reader};
+pub use sha256::{Sha256Hasher, sha256_hash_bytes, sha256_hash_reader};
 
 #[cfg(feature = "json")]
 pub use json::canonical_json;

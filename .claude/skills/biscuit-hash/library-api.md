@@ -151,13 +151,17 @@ For identities that must equal another tool's SHA-256, such as Python's
 for self-contained integrity checks.
 
 ```rust
-use biscuit_hash::{sha256_hash_bytes, sha256_hash_reader};
+use biscuit_hash::{Sha256Hasher, sha256_hash_bytes, sha256_hash_reader};
 
 /// 64 lowercase hex characters
 pub fn sha256_hash_bytes(data: &[u8]) -> String;
 
 /// Streams `reader`; same digest as `sha256_hash_bytes` over the same bytes
 pub fn sha256_hash_reader(reader: impl std::io::Read) -> std::io::Result<String>;
+
+/// Incremental, for chunks a `Read` cannot wrap (an async stream):
+/// `new()`, `update(&[u8])`, `finalize() -> String`
+pub struct Sha256Hasher;
 ```
 
 ## Argon2id API (requires `argon2id` feature)
