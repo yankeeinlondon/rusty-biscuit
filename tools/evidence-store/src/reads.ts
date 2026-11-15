@@ -4,7 +4,9 @@
 //! snapshot the caller pinned from `GET /snapshot`. Its first page captures
 //! the snapshot, and the signed cursor carries those bounds to every later
 //! page, so a listing terminates at what it captured however many writes
-//! arrive meanwhile. Stored canonical observation text is spliced into
+//! arrive meanwhile. Pruning is different: a page whose snapshot a prune or
+//! tombstone expiry invalidated before its rows were read is refused, never
+//! served short. Stored canonical observation text is spliced into
 //! responses verbatim so number lexemes survive.
 
 import { LIMITS, type Snapshot } from "./contracts/api.ts";
@@ -19,6 +21,7 @@ import {
   readObservationEvents,
   readRepository,
   readRetriedBy,
+  readSnapshotValidity,
   type LocationRow,
   type LocationStreamRow,
   type ObservationEventRow,
@@ -113,6 +116,8 @@ interface ReadStart {
   readonly snapshot: Snapshot;
   /** Exclusive lower stream position of this page, when a cursor supplied it. */
   readonly position: number | undefined;
+  /** Where the bounds came from, which decides how a refusal is located. */
+  readonly origin: "cursor" | "pinned" | "current";
 }
 
 /** The bounds of this page: the cursor's, the pinned snapshot, or the current row. */
@@ -140,13 +145,60 @@ async function startRead(
     return {
       snapshot: { repository_id: state.repository_id, generation: state.generation, retention_epoch: state.retention_epoch, ...state.bounds },
       position: state.position,
+      origin: "cursor",
     };
   }
   if (pinned !== undefined) {
     checkPinned(pinned, current);
-    return { snapshot: pinned, position: undefined };
+    return { snapshot: pinned, position: undefined, origin: "pinned" };
   }
-  return { snapshot: snapshotOf(current), position: undefined };
+  return { snapshot: snapshotOf(current), position: undefined, origin: "current" };
+}
+
+/**
+ * Refuses a page whose rows may not describe its snapshot. The rows are read
+ * in a statement after the snapshot was checked, so a prune or tombstone
+ * expiry committed in between would otherwise produce a successful page that
+ * omits bounded rows or shows later deletions. Runs after the rows are read
+ * and before `has_more`, a cursor, or `last_sequence` is derived from them.
+ *
+ * `deletable` names the stream whose rows the page renders from tables a
+ * prune deletes (history and the location feed); a tombstone of that stream
+ * beyond the snapshot's watermark, or a replay horizon past it, means such a
+ * row was deleted after the snapshot. `feed` is a change query's stream and
+ * exclusive start, which must still lie at or after the replay horizon.
+ */
+async function confirmSnapshot(
+  context: RequestContext,
+  start: ReadStart,
+  deletable: Stream | undefined,
+  feed?: { stream: Stream; after: number; location: string },
+): Promise<void> {
+  const { snapshot, origin } = start;
+  const now = await readSnapshotValidity(context.db, snapshot.repository_id, snapshot.observation_event_watermark, snapshot.location_event_watermark);
+  if (now === null) throw new ApiError("not_found", `repository ${snapshot.repository_id} is not registered`);
+  const located = (pinnedField: string): string | null => (origin === "cursor" ? "/cursor" : origin === "pinned" ? pinnedField : null);
+  if (now.generation !== snapshot.generation) {
+    if (origin === "cursor") throw new ApiError("invalid_cursor", "cursor predates a store restore", "/cursor");
+    throw new ApiError("stale_snapshot", "the store was restored during this read; take a fresh snapshot", located("/snapshot/generation"));
+  }
+  const pruned = new ApiError("snapshot_pruned", "evidence was pruned after this snapshot was taken", located("/snapshot/retention_epoch"));
+  if (now.retention_epoch !== snapshot.retention_epoch) throw pruned;
+  if (feed !== undefined) {
+    const horizon = feed.stream === "observations" ? now.observation_event_horizon : now.location_event_horizon;
+    if (feed.after < horizon) {
+      throw new ApiError(
+        "cursor_expired",
+        `the ${feed.stream} stream is complete only after position ${horizon}; start again from a fresh snapshot`,
+        feed.location,
+      );
+    }
+  }
+  if (deletable === "observations") {
+    if (now.observations_pruned_after === 1 || now.observation_event_horizon > snapshot.observation_event_watermark) throw pruned;
+  } else if (deletable === "locations") {
+    if (now.locations_pruned_after === 1 || now.location_event_horizon > snapshot.location_event_watermark) throw pruned;
+  }
 }
 
 function cursorState(snapshot: Snapshot, digest: string, position: number, nowMs: number): CursorState {
@@ -221,12 +273,15 @@ export function renderLocationEvent(row: LocationRow): string {
 }
 
 export async function getObservation(context: RequestContext, repositoryId: string, observationId: string): Promise<Response> {
-  const row = await readObservation(context.db, repositoryId, observationId);
-  if (row === null) throw new ApiError("not_found", `observation ${observationId} is not stored in repository ${repositoryId}`);
+  // The record is read last: a prune deletes an observation and its
+  // locations in one transaction, so a record still present after its
+  // locations were read proves they were read before any prune of it.
   const [retriedBy, locations] = await Promise.all([
     readRetriedBy(context.db, repositoryId, observationId),
     readLatestLocations(context.db, repositoryId, observationId),
   ]);
+  const row = await readObservation(context.db, repositoryId, observationId);
+  if (row === null) throw new ApiError("not_found", `observation ${observationId} is not stored in repository ${repositoryId}`);
   const body =
     `{"record":${renderRecord(row)},"retried_by":${JSON.stringify(retriedBy)},` +
     `"locations":[${locations.map(renderLocationEvent).join(",")}]}`;
@@ -273,6 +328,7 @@ export async function queryHistory(context: RequestContext, repositoryId: string
           watermark: snapshot.observation_event_watermark,
           limit: limit + 1,
         });
+  await confirmSnapshot(context, start, "observations");
   const header = `{"snapshot":${JSON.stringify(snapshot)},"items":[`;
   const budget = LIMITS.page_max_encoded_bytes - byteLength(header) - TRAILER_RESERVE;
   const items = fillPage(rows, limit, budget, renderRecord, (row) => `observation ${row.observation_id}`);
@@ -325,7 +381,8 @@ function renderLocationChange(event: LocationStreamRow): string {
     });
   }
   if (event.row === null) {
-    // Rows leave only through a sanctioned prune, which always writes a tombstone.
+    // Rows leave only through a sanctioned prune, which always writes a
+    // tombstone; one beyond the watermark already refused the page.
     throw new Error(`location event ${event.seq} has neither a row nor a tombstone`);
   }
   return `{"type":"event","sequence":${event.seq},"event":${renderLocationEvent({ ...event.row, sequence: event.seq })}}`;
@@ -367,13 +424,19 @@ export async function queryChanges(context: RequestContext, repositoryId: string
   let items: string[];
   let sequences: number[];
   let total: number;
+  // Accepted events outlive their observation's prune, so only the location
+  // feed renders rows a prune deletes.
+  const confirm = (): Promise<void> =>
+    confirmSnapshot(context, start, observations ? undefined : "locations", { stream, after, location });
   if (observations) {
     const rows = await readObservationEvents(context.db, repositoryId, range);
+    await confirm();
     items = fillPage(rows, limit, budget, renderObservationChange, (row) => `observation event ${row.seq}`);
     sequences = rows.map((row) => row.seq);
     total = rows.length;
   } else {
     const rows = await readLocationStream(context.db, repositoryId, range);
+    await confirm();
     items = fillPage(rows, limit, budget, renderLocationChange, (row) => `location event ${row.seq}`);
     sequences = rows.map((row) => row.seq);
     total = rows.length;

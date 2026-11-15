@@ -330,8 +330,8 @@
 - `tools/evidence-store` is a TypeScript pnpm-workspace member (registered in
   the root `pnpm-workspace.yaml`, pinned through the root `pnpm-lock.yaml`),
   not a Cargo package. It depends on `jose` 6.2.17 (GitHub OIDC JWT
-  verification) and `@noble/hashes` 2.4.0 (incremental SHA-256 over upload
-  parts and synchronous identity hashing), with `wrangler` 4.160.1,
+  verification); SHA-256 comes from the runtime (`node:crypto`, which the
+  Worker gets through `nodejs_compat`, and Web Crypto), with `wrangler` 4.160.1,
   `@cloudflare/vitest-plugin` 1.7.0 (Workers-runtime tests; it replaces the
   deprecated `vitest-pool-workers`), `@cloudflare/workers-types`, `vitest`
   4.1.12 (newer than `test-audit`'s 3.2.4 because the plugin requires

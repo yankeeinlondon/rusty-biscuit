@@ -6,9 +6,7 @@
 //! Unlike the Python, which raises with the first problem, a rejection lists
 //! every receipt problem (or every unreadable report), and nothing is produced.
 
-import { sha256 } from "@noble/hashes/sha2.js";
-import { bytesToHex } from "@noble/hashes/utils.js";
-import { canonical, collectionIdentity, compareCodePoints, observationIdentity } from "./canonical.ts";
+import { bytesIdentity, canonical, collectionIdentity, compareCodePoints, observationIdentity } from "./canonical.ts";
 import { COLLECTION_SCHEMA_VERSION } from "./evidence.ts";
 import {
   childPointer,
@@ -102,7 +100,7 @@ export function adaptReceipt(receipt: JsonValue, readReport: ReportReader): Cont
       reports.push(
         jsonObject([
           ["path", path],
-          ["sha256", bytesToHex(sha256(content))],
+          ["sha256", bytesIdentity(content)],
           ["bytes", jsonNumber(String(content.byteLength))],
           ["store", "host-dir"],
         ]),

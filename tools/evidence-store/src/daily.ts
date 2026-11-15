@@ -6,7 +6,8 @@
 //! writes, and the backup boundary must not move. The steps, in order:
 //!
 //! 1. staging cleanup (`cleanupStaging`): expire open uploads, release their
-//!    reserved storage, and remove old unfinalized staging bytes;
+//!    reserved storage, and remove old unfinalized staging bytes, inspecting
+//!    at most `STAGING_PAGES_PER_RUN` listing pages;
 //! 2. retention jobs (`advanceRetentionJobs`);
 //! 3. tombstone expiry: `pruned` change events older than
 //!    `change_tombstone_days` are deleted, together with every earlier event of

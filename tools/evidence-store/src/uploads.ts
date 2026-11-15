@@ -10,10 +10,11 @@
 //! between two different first writes of one index safe: D1's first
 //! `upload_parts` row wins and the loser answers 409.
 //!
-//! Finalization (verifier only) streams the parts in order into the final
-//! object `objects/{repository}/{observation}/{kind}/{sha256(digest)}/{upload_id}`
-//! while hashing them, checks length and digest, structurally checks a proof
-//! (`src/contracts/proofs.ts`), and only then runs one D1 batch that marks the
+//! Finalization (verifier only) checks the parts' lengths, hashes them in
+//! order (a proof is also read into memory and structurally checked,
+//! `src/contracts/proofs.ts`), writes the final object
+//! `objects/{repository}/{observation}/{kind}/{sha256(digest)}/{upload_id}`
+//! only when the digest matches, and only then runs one D1 batch that marks the
 //! upload finalized and appends a `verified` `object` location event whose
 //! `event_id` is derived from the upload ID. A retry after the R2 write
 //! succeeded but the batch failed rewrites the same object and inserts the
@@ -233,80 +234,77 @@ export async function putUploadPart(
 
 // ---- POST /uploads/{upload_id}/finalize --------------------------------------
 
-type Assembly = { readonly ok: true; readonly sha256: string; readonly bytes: Uint8Array | null } | { readonly ok: false; readonly reason: string };
+type Verified = { readonly ok: true; readonly sha256: string; readonly bytes: Uint8Array | null } | { readonly ok: false; readonly reason: string };
 
 /**
- * Streams the staged parts in order into the final object while hashing
- * them. The object is written through a fixed-length stream, so R2 knows its
- * size and refuses a short or long body; a length problem aborts the write.
- * `keep` also returns the bytes, for proof documents that must be parsed.
+ * Hashes the staged parts in order without storing anything. Every byte moves
+ * through native streams or buffers (an R2 body piped into a `DigestStream`),
+ * never a per-chunk JavaScript loop, because the Workers Free CPU allowance is
+ * small. `keep` reads the parts into memory instead and also returns the
+ * bytes, for proof documents that must be parsed.
  */
-async function assemble(bucket: R2Bucket, upload: UploadRow, parts: readonly PartRow[], keep: boolean): Promise<Assembly> {
-  // Sizes are checked before the write opens, so a missing or altered part
-  // is refused without aborting an R2 put (which only a race can still need).
+async function verifyParts(bucket: R2Bucket, upload: UploadRow, parts: readonly PartRow[], keep: boolean): Promise<Verified> {
+  // Sizes are checked first, so a missing or altered part is refused before any read.
+  let total = 0;
   for (const part of parts) {
     const head = await bucket.head(partKey(upload.upload_id, part));
     if (head === null) return { ok: false, reason: `staged part ${part.part_index} is missing` };
     if (head.size !== part.bytes) return { ok: false, reason: `staged part ${part.part_index} no longer has its received length` };
+    total += part.bytes;
+  }
+  if (total !== upload.bytes) return { ok: false, reason: `the staged parts hold ${total} bytes, not the declared ${upload.bytes}` };
+  if (keep) {
+    const bytes = new Uint8Array(upload.bytes);
+    let offset = 0;
+    for (const part of parts) {
+      const object = await bucket.get(partKey(upload.upload_id, part));
+      if (object === null) return { ok: false, reason: `staged part ${part.part_index} is missing` };
+      const chunk = new Uint8Array(await object.arrayBuffer());
+      if (offset + chunk.byteLength > upload.bytes) return { ok: false, reason: `the staged parts hold more than the declared ${upload.bytes} bytes` };
+      bytes.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    if (offset !== upload.bytes) return { ok: false, reason: `the staged parts hold ${offset} bytes, not the declared ${upload.bytes}` };
+    return { ok: true, sha256: hex(await crypto.subtle.digest("SHA-256", bytes)), bytes };
   }
   const digest = new crypto.DigestStream("SHA-256");
-  const digestWriter = digest.getWriter();
+  for (const part of parts) {
+    const object = await bucket.get(partKey(upload.upload_id, part));
+    if (object === null) return { ok: false, reason: `staged part ${part.part_index} is missing` };
+    await object.body.pipeTo(digest, { preventClose: true });
+  }
+  await digest.getWriter().close();
+  return { ok: true, sha256: hex(await digest.digest), bytes: null };
+}
+
+/**
+ * Writes the verified object: `bytes` when the caller holds them, otherwise
+ * the staged parts piped in order through a fixed-length stream, so R2 knows
+ * the size and refuses a short or long body. R2 also checks the verified
+ * `sha256` itself, so a part that changed since it was verified (only a race
+ * can do that) fails the write, which throws, instead of publishing bytes
+ * that were never checked.
+ */
+async function storeObject(bucket: R2Bucket, upload: UploadRow, parts: readonly PartRow[], bytes: Uint8Array | null, sha256: string): Promise<void> {
+  if (bytes !== null) {
+    await bucket.put(upload.staging_key, bytes, { sha256 });
+    return;
+  }
   const fixed = new FixedLengthStream(upload.bytes);
-  const objectWriter = fixed.writable.getWriter();
-  // An aborted write rejects these too; the outcome is read from `written`.
-  objectWriter.closed.catch(() => undefined);
-  objectWriter.ready.catch(() => undefined);
-  const written = bucket.put(upload.staging_key, fixed.readable);
-  const kept: Uint8Array[] = [];
-  let length = 0;
-  let reason: string | null = null;
+  const written = bucket.put(upload.staging_key, fixed.readable, { sha256 });
   try {
     for (const part of parts) {
       const object = await bucket.get(partKey(upload.upload_id, part));
-      if (object === null) {
-        reason = `staged part ${part.part_index} is missing`;
-        break;
-      }
-      const reader = object.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        length += value.byteLength;
-        if (length > upload.bytes) {
-          reason = `the staged parts hold more than the declared ${upload.bytes} bytes`;
-          await reader.cancel();
-          break;
-        }
-        await digestWriter.write(value);
-        await objectWriter.write(value);
-        if (keep) kept.push(value);
-      }
-      if (reason !== null) break;
+      if (object === null) throw new Error(`staged part ${part.part_index} vanished during finalization`);
+      await object.body.pipeTo(fixed.writable, { preventClose: true });
     }
-    if (reason === null && length !== upload.bytes) reason = `the staged parts hold ${length} bytes, not the declared ${upload.bytes}`;
+    await fixed.writable.close();
   } catch (error) {
-    await objectWriter.abort(error).catch(() => undefined);
+    await fixed.writable.abort(error).catch(() => undefined);
     await written.catch(() => undefined);
     throw error;
   }
-  if (reason !== null) {
-    await objectWriter.abort(new Error(reason)).catch(() => undefined);
-    // The aborted body makes the put fail; nothing was stored.
-    await written.catch(() => undefined);
-    return { ok: false, reason };
-  }
-  await objectWriter.close();
-  await digestWriter.close();
   await written;
-  const sha256 = hex(await digest.digest);
-  if (!keep) return { ok: true, sha256, bytes: null };
-  const bytes = new Uint8Array(length);
-  let offset = 0;
-  for (const chunk of kept) {
-    bytes.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return { ok: true, sha256, bytes };
 }
 
 async function finalizeResult(context: RequestContext, repositoryId: string, upload: UploadRow): Promise<Response> {
@@ -342,24 +340,27 @@ export async function finalizeUpload(
   if (observation === null) throw new ApiError("not_found", `observation ${upload.observation_id} is no longer stored`);
 
   const kind = upload.reference_kind as ReferenceKind;
-  const assembled = await assemble(bucket, upload, await readParts(context.db, uploadId), kind !== "report");
-  let reason: string | null = assembled.ok ? null : assembled.reason;
-  if (assembled.ok && assembled.sha256 !== upload.reference_digest) reason = "the bytes do not match the reference digest";
-  if (assembled.ok && reason === null && assembled.bytes !== null) {
+  const parts = await readParts(context.db, uploadId);
+  const verified = await verifyParts(bucket, upload, parts, kind !== "report");
+  let reason: string | null = verified.ok ? null : verified.reason;
+  if (verified.ok && verified.sha256 !== upload.reference_digest) reason = "the bytes do not match the reference digest";
+  if (verified.ok && reason === null && verified.bytes !== null) {
     const { observation: loaded } = checkReference(observation.payload_json, upload as UploadRow & { reference_kind: ReferenceKind });
-    const problems = proofProblems(kind, assembled.bytes, proofCellOf(loaded, observation));
+    const problems = proofProblems(kind, verified.bytes, proofCellOf(loaded, observation));
     if (problems.length > 0) {
       const more = problems.length > 1 ? ` (and ${problems.length - 1} more problem${problems.length > 2 ? "s" : ""})` : "";
       reason = `${problems[0]!.message}${more}`;
     }
   }
   if (reason !== null) {
+    // Nothing was written for these bytes; an earlier attempt's object, if any, goes too.
     await bucket.delete(upload.staging_key);
     await closeUpload(context.db, uploadId, "rejected", context.nowMs);
     throw new ApiError("invalid_input", `upload ${uploadId} was rejected: ${reason}`);
   }
 
-  const sha256 = (assembled as { sha256: string }).sha256;
+  const sha256 = (verified as { sha256: string }).sha256;
+  await storeObject(bucket, upload, parts, (verified as { bytes: Uint8Array | null }).bytes, sha256);
   await context.db.batch([
     finalizeStatement(context.db, uploadId, sha256, context.nowMs),
     locationInsert(
@@ -385,7 +386,7 @@ export async function finalizeUpload(
   const finalized = await readUpload(context.db, repositoryId, uploadId);
   if (finalized?.state !== "finalized") throw new Error(`upload ${uploadId} did not finalize`);
   // Leftover parts are only storage; `cleanupStaging` removes any this misses.
-  await bucket.delete((await readParts(context.db, uploadId)).map((part) => partKey(uploadId, part))).catch(() => undefined);
+  await bucket.delete(parts.map((part) => partKey(uploadId, part))).catch(() => undefined);
   return finalizeResult(context, repositoryId, finalized);
 }
 
@@ -431,48 +432,80 @@ export interface CleanupResult {
   cleaned_uploads: number;
   /** R2 objects deleted. */
   deleted_objects: number;
+  /** True when the run stopped at its page bound with staging left to inspect; the next run continues. */
+  more: boolean;
 }
+
+/** Staging listing pages (up to 1000 keys each) one cleanup run inspects. */
+export const STAGING_PAGES_PER_RUN = 5;
 
 /**
  * Expires open uploads past their expiry (releasing the storage reserved
- * for every closed upload), then walks every staged part once:
+ * for every closed upload), then inspects staged parts a page at a time, at
+ * most `STAGING_PAGES_PER_RUN` pages per run (`bounds` overrides the page
+ * count and size for tests), deleting each page's removable objects before listing the next:
  * a finalized upload loses its leftover parts; an expired or rejected one
  * created at least `staging_cleanup_hours` ago loses its parts and any final
  * object a failed finalization left; an open or younger one is kept. A part
- * whose upload row is gone (pruned) is removed once it is that old.
+ * whose upload row is gone (pruned) is removed once it is that old. Kept
+ * objects are skipped on later pages; a run cut short at the bound is
+ * finished by the next one.
  */
-export async function cleanupStaging(env: Pick<Env, "EVIDENCE_DB" | "EVIDENCE_BUCKET">, nowMs: number): Promise<CleanupResult> {
+export async function cleanupStaging(
+  env: Pick<Env, "EVIDENCE_DB" | "EVIDENCE_BUCKET">,
+  nowMs: number,
+  bounds: { readonly pages?: number; readonly pageSize?: number } = {},
+): Promise<CleanupResult> {
+  const pages = bounds.pages ?? STAGING_PAGES_PER_RUN;
   const expired = await expireUploads(env.EVIDENCE_DB, nowMs);
   const cutoff = nowMs - LIMITS.staging_cleanup_hours * HOUR_MS;
-
-  const staged = new Map<string, { key: string; uploaded: number }[]>();
+  let cleaned = 0;
+  let deleted = 0;
   let cursor: string | undefined;
-  do {
-    const page = await env.EVIDENCE_BUCKET.list({ prefix: "staging/", ...(cursor === undefined ? {} : { cursor }) });
-    for (const object of page.objects) {
+  let more = false;
+  const finalObjectsDeleted = new Set<string>();
+  for (let page = 0; ; page += 1) {
+    if (page === pages) {
+      more = true;
+      break;
+    }
+    const listed = await env.EVIDENCE_BUCKET.list({
+      prefix: "staging/",
+      ...(bounds.pageSize === undefined ? {} : { limit: bounds.pageSize }),
+      ...(cursor === undefined ? {} : { cursor }),
+    });
+    const staged = new Map<string, { key: string; uploaded: number }[]>();
+    for (const object of listed.objects) {
       const uploadId = object.key.split("/")[1] ?? "";
       staged.set(uploadId, [...(staged.get(uploadId) ?? []), { key: object.key, uploaded: object.uploaded.getTime() }]);
     }
-    cursor = page.truncated ? page.cursor : undefined;
-  } while (cursor !== undefined);
-
-  const states = new Map((await readUploadStates(env.EVIDENCE_DB, [...staged.keys()])).map((row) => [row.upload_id, row]));
-  const doomed: string[] = [];
-  let cleaned = 0;
-  for (const [uploadId, objects] of staged) {
-    const row = states.get(uploadId);
-    let remove: boolean;
-    if (row === undefined) remove = objects.every((object) => object.uploaded <= cutoff);
-    else if (row.state === "finalized") remove = true;
-    else remove = row.state !== "open" && row.created_at_ms <= cutoff;
-    if (!remove) continue;
-    cleaned += 1;
-    doomed.push(...objects.map((object) => object.key));
-    if (row !== undefined && row.state !== "finalized") doomed.push(row.staging_key);
+    const states = new Map((await readUploadStates(env.EVIDENCE_DB, [...staged.keys()])).map((row) => [row.upload_id, row]));
+    const doomed: string[] = [];
+    for (const [uploadId, objects] of staged) {
+      const row = states.get(uploadId);
+      if (row === undefined) {
+        // An orphan's parts are judged one by one; a younger one waits for a later run.
+        const old = objects.filter((object) => object.uploaded <= cutoff);
+        if (old.length > 0) cleaned += 1;
+        doomed.push(...old.map((object) => object.key));
+        continue;
+      }
+      const remove = row.state === "finalized" || (row.state !== "open" && row.created_at_ms <= cutoff);
+      if (!remove) continue;
+      cleaned += 1;
+      doomed.push(...objects.map((object) => object.key));
+      if (row.state !== "finalized" && !finalObjectsDeleted.has(uploadId)) {
+        finalObjectsDeleted.add(uploadId);
+        doomed.push(row.staging_key);
+      }
+    }
+    // A listing page holds at most 1000 keys, and R2 deletes at most 1000 per call.
+    for (let start = 0; start < doomed.length; start += 1000) {
+      await env.EVIDENCE_BUCKET.delete(doomed.slice(start, start + 1000));
+    }
+    deleted += doomed.length;
+    if (!listed.truncated) break;
+    cursor = listed.cursor;
   }
-  // R2 deletes at most 1000 keys per call.
-  for (let start = 0; start < doomed.length; start += 1000) {
-    await env.EVIDENCE_BUCKET.delete(doomed.slice(start, start + 1000));
-  }
-  return { expired, cleaned_uploads: cleaned, deleted_objects: doomed.length };
+  return { expired, cleaned_uploads: cleaned, deleted_objects: deleted, more };
 }

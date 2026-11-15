@@ -33,6 +33,7 @@ interface ParityCase {
   readonly exception?: string;
   readonly accepts?: boolean;
   readonly stage?: "decode" | "parse";
+  readonly category?: string;
   readonly error?: string;
   readonly canonical_text?: string;
   readonly target?: "collection" | "receipt";
@@ -63,18 +64,6 @@ function loaded(name: string): JsonValue {
 
 function messages(problems: readonly ContractProblem[]): string[] {
   return problems.map((found) => found.message);
-}
-
-/** The loader code each recorded Python failure maps to. */
-function expectedLoaderCode(entry: ParityCase): string {
-  const error = entry.error ?? "";
-  if (entry.stage === "decode") return "invalid-utf8";
-  if (error.startsWith("Unexpected UTF-8 BOM")) return "byte-order-mark";
-  if (error.startsWith("duplicate key")) return "duplicate-key";
-  if (error.endsWith("is not a JSON number")) return "nonfinite-number";
-  if (error.startsWith("Extra data")) return "trailing-content";
-  if (error.startsWith("Expecting value") && /^[ \t\r\n]*$/.test(text(entry.input))) return "empty-document";
-  return "syntax";
 }
 
 const exercised = new Map<CaseKind, number>();
@@ -118,7 +107,7 @@ describe("contract port parity", () => {
         expect(result.ok).toBe(false);
         if (result.ok) return;
         expect(result.problems).toHaveLength(1);
-        expect(result.problems[0]?.code).toBe(expectedLoaderCode(entry));
+        expect(result.problems[0]?.code).toBe(entry.category);
       });
     }
   });
@@ -161,10 +150,10 @@ describe("contract port parity", () => {
         const first = result.problems[0];
         expect(first).toBeDefined();
         if (first?.code === "report-unavailable") {
-          // OS error text differs by platform; the sentence before it is the contract.
+          // The capture drops the OS error text, which differs by platform; the sentence before it is the contract.
           expect(first.location).toBe("/cells/0/report");
           const rendered = first.message.startsWith(home) ? `$HOME${first.message.slice(home.length)}` : first.message;
-          expect(rendered.split(": ")[0]).toBe(entry.error.split(": ")[0]);
+          expect(rendered.split(": ")[0]).toBe(entry.error);
           return;
         }
         const prefix = (entry.receipt_problems ?? []).length > 0 ? "the receipt is invalid" : "the collection would be invalid";
@@ -178,7 +167,7 @@ describe("contract port parity", () => {
       count("validator");
       const validate = entry.target === "receipt" ? validateReceipt : validateCollection;
       if (entry.exception !== undefined) {
-        it(`${entry.name}: DEPARTURE, Python raises ${entry.exception.split(":")[0]}; the port reports a located problem`, () => {
+        it(`${entry.name}: DEPARTURE, Python raises ${entry.exception}; the port reports a located problem`, () => {
           expect(DEPARTURES.has(entry.name)).toBe(true);
           const part = NON_NUMERIC_PART[entry.name];
           expect(part).toBeDefined();

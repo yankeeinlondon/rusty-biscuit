@@ -160,9 +160,9 @@ The token needs these **Account** permissions:
 
 | Permission | Used by |
 | --- | --- |
-| D1: Edit | `provision`, `deploy` (migrations), `operator bootstrap`, `operator backup` and `restore`, `prove-d1` |
-| Workers Scripts: Edit | `deploy`, and the `CURSOR_HMAC_KEY` secret set by `provision` and `restore` |
-| Workers R2 Storage: Edit | `provision` (the bucket), `operator backup` and `restore` (the objects) |
+| D1: Edit | `provision`, `deploy` (migrations), `operator bootstrap`, `operator backup` and `restore`, `prove-d1`, `prove-free-cpu` |
+| Workers Scripts: Edit | `deploy`, the `CURSOR_HMAC_KEY` secret set by `provision` and `restore`, and the disposable Workers of `prove-d1` and `prove-free-cpu` |
+| Workers R2 Storage: Edit | `provision` (the bucket), `operator backup` and `restore` (the objects), `prove-free-cpu` (a disposable bucket) |
 | Workers Tail: Read (optional) | `just evidence-store wrangler tail` for live logs |
 
 Both environments are served on `workers.dev`, so the account must have a
@@ -643,3 +643,175 @@ Expiry cannot be waited out against a deployed service, so expired
 credentials are proven by the same cases in `just test`, which run against the in-process
 Worker with the real authenticator. `--report` writes the assertions and
 results, never credentials or report bytes.
+
+## Check the free-tier CPU budget
+
+The service must run on Cloudflare's free Workers plan, which allows each
+request **10 ms of CPU time** (time spent computing; waiting on the database,
+file storage, or the network does not count). Cloudflare applies that limit
+with some flexibility: a Worker that runs over it only now and then is
+allowed to finish, and one that keeps running over is stopped. A single
+request that completes therefore proves little, so the check sends every
+request several times in a row, and even then a pass shows the request fits
+the plan's budget, not that it used less than exactly 10 ms. The largest
+requests the API
+advertises are a 256-observation, 1 MiB collection, a 64 MiB file finalized
+in one request, and read pages of up to 256 records or 1 MiB (a history query
+may also name up to 256 reachable heads). The daily scheduled job runs under
+the same allowance. If one of those needs more than 10 ms, Cloudflare stops
+it with error 1102 ("Worker exceeded resource limits") and the request
+fails. `just evidence-store prove-free-cpu` checks this against Cloudflare
+itself:
+
+```sh
+# Needs CLOUDFLARE_API_TOKEN and CLOUDFLARE_ACCOUNT_ID (see One-time provisioning).
+just evidence-store prove-free-cpu --out /abs/free-cpu.json
+```
+
+Without both variables it exits 2, names what is missing, and contacts
+nothing. With them, it:
+
+1. creates a throwaway D1 database, R2 bucket, and Worker named
+   `evidence-cpu-probe-<random>`, sharing nothing with `development`. The
+   Worker runs the service's own request handlers; only authentication (one
+   random token) and rate limiting (always allowed) are replaced. Reads are
+   the exception to the authentication stand-in: they present a real host
+   token (`ebt_…`), issued by the service's own operator handler, so every
+   read sample includes the credential lookup and secret digest a real read
+   pays. GitHub Actions (OIDC) tokens are not sampled: verifying one needs a
+   token signed by GitHub, which the check cannot obtain;
+2. deploys that Worker with no CPU setting, so it runs under the budget the
+   account's plan gives every Worker. (A Worker's CPU limit can be set only
+   on the paid plan; the free plan refuses the setting with API error
+   100328.) It then asks the Cloudflare API for the Worker's settings and
+   records one of three answers in `budget.settings`: `native` (no CPU
+   setting, the expected answer), `explicit` (a CPU limit is set, so the
+   budget is not the free plan's own), or `unknown` (the answer could not be
+   read). Anything but `native` makes the verdict `fail`;
+3. sends requests that burn far more than 10 ms on purpose (about 100 ms
+   on a laptop), one after another, until Cloudflare stops one with error
+   1102, and records how many it sent in `budget.calibration_burns`. If 32
+   burns all complete, the account is not on the free plan (the paid plan
+   allows 30 s by default) or the budget is not enforced, and the run fails
+   without sampling anything. Only a `native` setting and a stopped burn
+   together set `budget.source` to `free-plan-native`; otherwise it is
+   `unknown`. For example, if the third burn is stopped, Cloudflare let two
+   overruns through first;
+4. samples each bound, starting at the advertised maximum and halving until
+   one passes. A bound passes only when it passes `budget.rung_sends` times
+   in a row: twice the burns it took to be stopped, and at least 4 (so 6 in
+   the example above). Every send carries new evidence, because a repeated
+   delivery would be answered as a duplicate without doing the work. The
+   first send Cloudflare stops ends that bound, and the next smaller one is
+   tried:
+   - collection ingestion: 256 observations in 1 MiB, then 128 in 512 KiB,
+     and so on down to 1 observation in 4 KiB;
+   - a report file and an expected-test listing, each uploaded in parts of
+     the advertised part size and then finalized (finalization hashes the
+     whole file, and parses a listing): 64 MiB, then 32 MiB, and so on down
+     to 64 KiB. A file smaller than one part is sent as one shorter part, so
+     the smallest sizes also sample smaller part requests. Each size records
+     in `step` where it was stopped: `setup` (recording its observation or
+     opening the upload), `parts` (sending a part), or `finalize`;
+   - read pages, after seeding 512 observations of one package (in
+     collections of the largest ingestion bound that passed, about 4 KiB per
+     observation) and one location event for each, so a maximum page is
+     full and has a next page. Each read asks for 256 records, then 128, and
+     so on down to 1, and follows the page's signed `next_cursor` once:
+     - a history query, whose `reachable_heads` list starts at 256 heads and
+       halves with the page size. At 256 records the page reaches the 1 MiB
+       byte limit first (about 230 records);
+     - an exact collection export of the first seeded collection, so it is a
+       full 256-observation collection only when ingestion passed at its
+       maximum;
+     - the observation change feed and the location change feed;
+5. runs the Worker's daily scheduled job (staging cleanup, retention, tombstone
+   expiry, capacity accounting) once against that state. It is sent once,
+   not repeatedly: it runs once a day, which is exactly the occasional
+   request Cloudflare's flexibility allows for. Cloudflare cannot
+   fire a deployed cron trigger on request, so the probe Worker calls the
+   same `scheduled` entry point from an authenticated probe route, with a
+   scheduled time 49 hours ahead so the uploads the finalization samples
+   left open count as expired and their staged parts are deleted;
+6. deletes the bucket's contents, the Worker, the bucket, and the database.
+
+```mermaid
+flowchart TD
+    A[Deploy probe Worker with no CPU setting] --> S{Settings report no CPU limit?}
+    S -- no or unreadable --> F[fail: budget unknown or not the free plan's]
+    S -- yes --> B{CPU burn stopped with 1102?}
+    B -- "no, burn again (up to 32)" --> B
+    B -- "32 burns completed" --> F
+    B -- yes --> C[Send the advertised maximum]
+    C --> D{Outcome}
+    D -- "passes, fewer than rung_sends times" --> C
+    D -- "passes rung_sends times in a row" --> E[Record largest passing bound]
+    D -- 1102 --> G[Halve the bound] --> C
+    D -- any other error --> F
+    E --> H[Run the scheduled job once]
+    H -- 1102 or error --> F
+```
+
+The JSON report lists every sampled bound with its outcome (`pass`;
+`resource_limit` for error 1102; `worker_error`, `rejected`, or `network` for
+anything else, with a short excerpt of the response), the largest passing
+bound for collection count, request bytes, report size, listing size, and
+each read's page size (and history's reachable heads), and a `verdict`. A
+read entry also records how many items its first page held, its size in
+bytes, and the outcome of the continuation page; every bound records in
+`sends` how many times it was sent before it passed them all or was stopped;
+`reads.seed` records what was seeded, or why seeding failed (a failed seed
+leaves every read unsampled, which makes the verdict `fail`). `scheduled`
+records the scheduled job's single outcome:
+
+| Verdict | Exit | Meaning |
+| --- | --- | --- |
+| `pass` | 0 | Every advertised bound completed `rung_sends` times in a row under the free plan's native CPU budget (documented as 10 ms per request, enforced with some flexibility for occasional requests). |
+| `reduce` | 1 | Some advertised bound was stopped by Cloudflare, and a smaller power of two passed. |
+| `fail` | 1 | The budget was not shown to be the free plan's native one (settings `explicit` or `unknown`, or all 32 burns completed), a request failed for another reason, no sampled bound passed, the reads could not be seeded, the scheduled job did not pass, or setup or cleanup failed (`failure` says which). |
+
+**On `reduce`**, lower the advertised limit to the largest passing bound
+from the report, and change everything that states it in the same change:
+`LIMITS` in `src/contracts/api.ts`, the limits in `api/openapi.yaml` and
+`api/README.md`, the examples under `api/examples/`, and the tests that
+exercise the bound. A collection over the new limit is then refused whole
+with 413, as larger ones are today. For a read page, the bound is
+`page_max_records` (or `page_max_encoded_bytes`, since a maximum history or
+export page is byte-bound) and, for history, `reachable_heads`. Do not move
+the service to a paid plan to make a bound pass.
+
+**When the scheduled job fails** with `resource_limit`, there is no
+advertised bound to lower: the job itself must do less per run (smaller
+batches in its steps, which each run resumes), and the verdict is `fail`.
+
+Error 1102 also covers Cloudflare's 128 MB memory limit, so a
+`resource_limit` outcome means "CPU or memory". Lowering the bound is the
+remedy for both. A sampled bound proves only the shapes the check sends:
+synthetic failing observations padded through a test name, an expected
+listing made of many short test names, and verified host-directory location
+events. The scheduled job is sampled against the check's own small state
+(a few uploads, no retention jobs or expired tombstones), so a pass shows its
+fixed cost, not its cost on a large store.
+
+The check also spends the account's free D1 allowance, which every
+database on the account shares: about five million rows read and 100,000
+rows written per day, reset at midnight UTC. Each run seeds hundreds of
+observations and location events, so run it a few times a day at most. Once
+the allowance is spent, every D1 query on the account, including the
+`development` service's, fails until the reset, and the check reports those
+failures as `worker_error`.
+
+`--local` measures the same validation, hashing, and listing-parsing code,
+and the maximum page of each read rendered by the service's read handlers
+from an in-memory stand-in for the database, with Node's process CPU time on
+the current host, without a Cloudflare account:
+
+```sh
+just evidence-store prove-free-cpu --local --repeats 5
+```
+
+It reports the median for each bound. It is only a hint at where the deployed
+check will fail: a different machine and JavaScript engine run it, and it
+leaves out database, file-storage, routing, and authentication work. Only the
+deployed check settles a bound.
+

@@ -25,6 +25,8 @@ const MAX_INTEGER_DIGITS = 4300;
 
 const NUMBER = /-?(?:0|[1-9][0-9]*)(\.[0-9]+)?([eE][-+]?[0-9]+)?/y;
 const HEX4 = /^[0-9a-fA-F]{4}$/;
+/** A run of string units that are neither a quote, a backslash, nor a control character. */
+const PLAIN_RUN = /[^"\\\x00-\x1f]*/y;
 const SIMPLE_ESCAPES: Readonly<Record<string, string>> = {
   '"': '"',
   "\\": "\\",
@@ -48,15 +50,23 @@ class LoaderFailure extends Error {
 
 class Parser {
   private position = 0;
+  /** Reference tokens from the document root to the value being read; a pointer is built only for a problem. */
+  private readonly path: (string | number)[] = [];
 
   constructor(private readonly text: string) {}
+
+  private pointer(): string {
+    let pointer = "";
+    for (const token of this.path) pointer = childPointer(pointer, token);
+    return pointer;
+  }
 
   document(): JsonValue {
     this.skipWhitespace();
     if (this.position === this.text.length) {
       throw new LoaderFailure("empty-document", "", "the document is empty or only whitespace");
     }
-    const value = this.value("", 0);
+    const value = this.value(0);
     this.skipWhitespace();
     if (this.position !== this.text.length) {
       throw new LoaderFailure("trailing-content", "", `content follows the document at ${this.where()}`);
@@ -64,38 +74,38 @@ class Parser {
     return value;
   }
 
-  private value(pointer: string, depth: number): JsonValue {
+  private value(depth: number): JsonValue {
     this.skipWhitespace();
     const text = this.text;
     const char = text[this.position];
     switch (char) {
       case "{":
-        return this.object(pointer, depth + 1);
+        return this.object(depth + 1);
       case "[":
-        return this.array(pointer, depth + 1);
+        return this.array(depth + 1);
       case '"':
-        return this.string(pointer);
+        return this.string();
       case "t":
-        return this.literal("true", true, pointer);
+        return this.literal("true", true);
       case "f":
-        return this.literal("false", false, pointer);
+        return this.literal("false", false);
       case "n":
-        return this.literal("null", null, pointer);
+        return this.literal("null", null);
       case "N":
-        return this.constant("NaN", pointer);
+        return this.constant("NaN");
       case "I":
-        return this.constant("Infinity", pointer);
+        return this.constant("Infinity");
       case "-":
-        if (text.startsWith("-Infinity", this.position)) return this.constant("-Infinity", pointer);
-        return this.number(pointer);
+        if (text.startsWith("-Infinity", this.position)) return this.constant("-Infinity");
+        return this.number();
       default:
-        if (char !== undefined && char >= "0" && char <= "9") return this.number(pointer);
-        throw this.syntax("expecting a value", pointer);
+        if (char !== undefined && char >= "0" && char <= "9") return this.number();
+        throw this.syntax("expecting a value");
     }
   }
 
-  private object(pointer: string, depth: number): JsonValue {
-    this.checkDepth(pointer, depth);
+  private object(depth: number): JsonValue {
+    this.checkDepth(depth);
     this.position += 1;
     const entries: [string, JsonValue][] = [];
     const seen = new Set<string>();
@@ -108,14 +118,15 @@ class Parser {
     for (;;) {
       this.skipWhitespace();
       if (this.text[this.position] !== '"') {
-        throw this.syntax("expecting a property name enclosed in double quotes", pointer);
+        throw this.syntax("expecting a property name enclosed in double quotes");
       }
-      const key = this.string(pointer);
-      const child = childPointer(pointer, key);
+      const key = this.string();
+      this.path.push(key);
       this.skipWhitespace();
-      if (this.text[this.position] !== ":") throw this.syntax("expecting ':' delimiter", child);
+      if (this.text[this.position] !== ":") throw this.syntax("expecting ':' delimiter");
       this.position += 1;
-      const value = this.value(child, depth);
+      const value = this.value(depth);
+      this.path.pop();
       if (seen.has(key)) duplicate ??= key;
       else {
         seen.add(key);
@@ -127,19 +138,19 @@ class Parser {
       if (next === "}") break;
       if (next !== ",") {
         this.position -= 1;
-        throw this.syntax("expecting ',' delimiter", pointer);
+        throw this.syntax("expecting ',' delimiter");
       }
     }
     // Python's `object_pairs_hook` sees the pairs only once the object closes,
     // so any error inside a later member is reported before the duplicate.
     if (duplicate !== undefined) {
-      throw new LoaderFailure("duplicate-key", childPointer(pointer, duplicate), `duplicate key ${JSON.stringify(duplicate)}`);
+      throw new LoaderFailure("duplicate-key", childPointer(this.pointer(), duplicate), `duplicate key ${JSON.stringify(duplicate)}`);
     }
     return jsonObject(entries);
   }
 
-  private array(pointer: string, depth: number): JsonValue {
-    this.checkDepth(pointer, depth);
+  private array(depth: number): JsonValue {
+    this.checkDepth(depth);
     this.position += 1;
     const items: JsonValue[] = [];
     this.skipWhitespace();
@@ -148,86 +159,86 @@ class Parser {
       return items;
     }
     for (;;) {
-      items.push(this.value(childPointer(pointer, items.length), depth));
+      this.path.push(items.length);
+      items.push(this.value(depth));
+      this.path.pop();
       this.skipWhitespace();
       const next = this.text[this.position];
       this.position += 1;
       if (next === "]") return items;
       if (next !== ",") {
         this.position -= 1;
-        throw this.syntax("expecting ',' delimiter", pointer);
+        throw this.syntax("expecting ',' delimiter");
       }
     }
   }
 
-  private string(pointer: string): string {
+  private string(): string {
     const text = this.text;
     this.position += 1;
     let result = "";
-    let start = this.position;
     for (;;) {
+      // Skip the run of units that need no attention natively.
+      PLAIN_RUN.lastIndex = this.position;
+      PLAIN_RUN.test(text);
+      const start = this.position;
+      this.position = PLAIN_RUN.lastIndex;
       const code = text.charCodeAt(this.position);
-      if (Number.isNaN(code)) throw this.syntax("unterminated string", pointer);
+      if (Number.isNaN(code)) throw this.syntax("unterminated string");
+      result += text.slice(start, this.position);
       if (code === 0x22) {
-        result += text.slice(start, this.position);
         this.position += 1;
         return result;
       }
-      if (code < 0x20) throw this.syntax("invalid control character in a string", pointer);
-      if (code !== 0x5c) {
-        this.position += 1;
-        continue;
-      }
-      result += text.slice(start, this.position);
+      if (code < 0x20) throw this.syntax("invalid control character in a string");
       const escape = text[this.position + 1];
       if (escape === "u") {
         const hex = text.slice(this.position + 2, this.position + 6);
-        if (!HEX4.test(hex)) throw this.syntax("invalid \\uXXXX escape", pointer);
+        if (!HEX4.test(hex)) throw this.syntax("invalid \\uXXXX escape");
         // Lone surrogate escapes are kept, as Python keeps them; adjacent
         // escapes forming a pair become one astral character in both.
         result += String.fromCharCode(Number.parseInt(hex, 16));
         this.position += 6;
       } else {
         const decoded = escape === undefined ? undefined : SIMPLE_ESCAPES[escape];
-        if (decoded === undefined) throw this.syntax("invalid escape", pointer);
+        if (decoded === undefined) throw this.syntax("invalid escape");
         result += decoded;
         this.position += 2;
       }
-      start = this.position;
     }
   }
 
-  private number(pointer: string): JsonValue {
+  private number(): JsonValue {
     NUMBER.lastIndex = this.position;
     const match = NUMBER.exec(this.text);
-    if (match === null) throw this.syntax("expecting a value", pointer);
+    if (match === null) throw this.syntax("expecting a value");
     const lexeme = match[0];
     const token = jsonNumber(lexeme);
     if (token.integer) {
       const digits = lexeme.startsWith("-") ? lexeme.length - 1 : lexeme.length;
       if (digits > MAX_INTEGER_DIGITS) {
-        throw this.syntax(`an integer of ${digits} digits exceeds the ${MAX_INTEGER_DIGITS}-digit limit`, pointer);
+        throw this.syntax(`an integer of ${digits} digits exceeds the ${MAX_INTEGER_DIGITS}-digit limit`);
       }
     } else if (!Number.isFinite(Number(lexeme))) {
-      throw new LoaderFailure("nonfinite-number", pointer, `${lexeme} overflows a double at ${this.where()}`);
+      throw new LoaderFailure("nonfinite-number", this.pointer(), `${lexeme} overflows a double at ${this.where()}`);
     }
     this.position += lexeme.length;
     return token;
   }
 
-  private literal(word: string, value: JsonValue, pointer: string): JsonValue {
-    if (!this.text.startsWith(word, this.position)) throw this.syntax("expecting a value", pointer);
+  private literal(word: string, value: JsonValue): JsonValue {
+    if (!this.text.startsWith(word, this.position)) throw this.syntax("expecting a value");
     this.position += word.length;
     return value;
   }
 
-  private constant(word: string, pointer: string): never {
-    if (!this.text.startsWith(word, this.position)) throw this.syntax("expecting a value", pointer);
-    throw new LoaderFailure("nonfinite-number", pointer, `${word} is not a JSON number`);
+  private constant(word: string): never {
+    if (!this.text.startsWith(word, this.position)) throw this.syntax("expecting a value");
+    throw new LoaderFailure("nonfinite-number", this.pointer(), `${word} is not a JSON number`);
   }
 
-  private checkDepth(pointer: string, depth: number): void {
-    if (depth > MAX_DEPTH) throw this.syntax(`the document nests deeper than ${MAX_DEPTH} levels`, pointer);
+  private checkDepth(depth: number): void {
+    if (depth > MAX_DEPTH) throw this.syntax(`the document nests deeper than ${MAX_DEPTH} levels`);
   }
 
   private skipWhitespace(): void {
@@ -246,8 +257,8 @@ class Parser {
     return `line ${line} column ${column}`;
   }
 
-  private syntax(message: string, pointer: string): LoaderFailure {
-    return new LoaderFailure("syntax", pointer, `${message} at ${this.where()}`);
+  private syntax(message: string): LoaderFailure {
+    return new LoaderFailure("syntax", this.pointer(), `${message} at ${this.where()}`);
   }
 }
 

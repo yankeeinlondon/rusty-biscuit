@@ -6,6 +6,9 @@
 //! fixed set of inputs and writes what it answers into
 //! `tests/fixtures/parity/`: the raw input text, the canonical bytes, the
 //! SHA-256 identities, the adapted collections, and the exact problem strings.
+//! Text the interpreter or OS writes (JSON and UTF-8 decode messages, a crash's
+//! message, an `OSError`) is reduced to its exception class and a category
+//! derived from the input, so the fixtures hold on every supported Python.
 //!
 //! Usage:
 //!
@@ -301,17 +304,46 @@ LOADER = [
     ("loader-uppercase-literal", "Literals are case sensitive.", b'{"a":True}'),
 ]
 
+def json_decode_category(text):
+    """Classify a json.JSONDecodeError from the input, never from its message.
+
+    The message and offsets belong to the interpreter and change between
+    Python releases; the category is what the contract promises.
+    """
+    if text.startswith("﻿"):
+        return "byte-order-mark"
+    if not text.strip(" \t\r\n"):
+        return "empty-document"
+    try:
+        json.JSONDecoder().raw_decode(text, json.decoder.WHITESPACE.match(text, 0).end())
+    except ValueError:
+        return "syntax"
+    return "trailing-content"
+
+
 for name, note, data in LOADER:
     record = {"name": name, "kind": "loader", "note": note}
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as error:
-        record.update(accepts=False, stage="decode", exception=type(error).__name__, error=str(error))
+        record.update(accepts=False, stage="decode", exception=type(error).__name__, category="invalid-utf8")
     else:
         try:
             document = schema.loads_strict(text)
+        except json.JSONDecodeError as error:
+            record.update(accepts=False, stage="parse", exception=type(error).__name__,
+                          category=json_decode_category(text))
         except ValueError as error:
-            record.update(accepts=False, stage="parse", exception=type(error).__name__, error=str(error))
+            # Raised by schema.loads_strict's own hooks: the message is the contract.
+            message = str(error)
+            if message.startswith("duplicate key"):
+                category = "duplicate-key"
+            elif message.endswith("is not a JSON number"):
+                category = "nonfinite-number"
+            else:
+                raise
+            record.update(accepts=False, stage="parse", exception=type(error).__name__,
+                          category=category, error=message)
         else:
             record.update(accepts=True, canonical_text=schema.canonical(document))
     extension = "json" if record["accepts"] else "txt"
@@ -565,7 +597,13 @@ def adapter_case(name, note, document, reports):
             document["environment"], document["head"], document["tree"], observations
         )
     except observation_notes.PublicationError as error:
-        record["error"] = str(error).replace(str(home), "$HOME")
+        message = str(error)
+        if isinstance(error.__cause__, OSError):
+            # The wrapped OS error's text is the interpreter's and the platform's;
+            # keep the sentence observation_notes owns and the error class.
+            message = message[: -len(f": {error.__cause__}")]
+            record["os_error"] = type(error.__cause__).__name__
+        record["error"] = message.replace(str(home), "$HOME")
     else:
         result, text = collection_record(adapted)
         emit(f"{name}.canonical", text.encode("ascii"))
@@ -651,7 +689,8 @@ def validator_case(name, target, document, note=""):
     try:
         problems = (schema.validate_collection if target == "collection" else schema.validate_receipt)(reparsed)
     except Exception as error:  # noqa: BLE001 - a crash is part of the contract to record
-        record.update(problems=None, codes=None, exception=f"{type(error).__name__}: {error}")
+        # Only the class: the message is interpreter wording, not the contract.
+        record.update(problems=None, codes=None, exception=type(error).__name__)
     else:
         record.update(problems=problems, codes=codes(problems), valid=not problems)
     CASES.append(record)

@@ -99,6 +99,13 @@ export function isJsonObject(value: JsonValue | undefined): value is JsonObject 
 
 const KEY_ORDER = new WeakMap<JsonObject, readonly string[]>();
 
+/** An array-index key, which `Object.keys` lists first, in numeric order, whatever its insertion position. */
+const INDEX_KEY = /^(?:0|[1-9][0-9]*)$/;
+
+function isIndexKey(key: string): boolean {
+  return INDEX_KEY.test(key) && Number(key) < 4_294_967_295;
+}
+
 /**
  * A prototype-free object whose keys keep their document order, so a key named
  * `__proto__` is an ordinary own key and integer-like keys are not hoisted the
@@ -106,13 +113,17 @@ const KEY_ORDER = new WeakMap<JsonObject, readonly string[]>();
  */
 export function jsonObject(entries: Iterable<readonly [string, JsonValue]>): JsonObject {
   const object = Object.create(null) as JsonObject;
-  const order: string[] = [];
+  let order: string[] | null = null;
+  const keys: string[] = [];
   for (const [key, value] of entries) {
     if (Object.hasOwn(object, key)) throw new TypeError(`repeated key ${JSON.stringify(key)}`);
-    Object.defineProperty(object, key, { value, enumerable: true, writable: true, configurable: true });
-    order.push(key);
+    // With no prototype there is no inherited `__proto__` setter, so this defines an ordinary own key.
+    object[key] = value;
+    keys.push(key);
+    if (order === null && isIndexKey(key)) order = keys;
   }
-  KEY_ORDER.set(object, order);
+  // Without an index key, `Object.keys` already answers insertion order.
+  if (order !== null) KEY_ORDER.set(object, order);
   return object;
 }
 
@@ -135,7 +146,11 @@ export function memberOf(object: JsonObject, key: string): JsonValue | undefined
   return Object.hasOwn(object, key) ? object[key] : undefined;
 }
 
+/** Characters RFC 6901 escapes in a reference token. */
+const ESCAPED = /[~/]/;
+
 /** `pointer` extended by one RFC 6901 reference token. */
 export function childPointer(pointer: string, token: string | number): string {
-  return `${pointer}/${String(token).replaceAll("~", "~0").replaceAll("/", "~1")}`;
+  if (typeof token === "number" || !ESCAPED.test(token)) return `${pointer}/${token}`;
+  return `${pointer}/${token.replaceAll("~", "~0").replaceAll("/", "~1")}`;
 }

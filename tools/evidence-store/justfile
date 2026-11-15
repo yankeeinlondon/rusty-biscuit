@@ -120,6 +120,10 @@ demo-hosted *args:
 prove-d1 *args="":
     pnpm --dir "{{ justfile_directory() }}" exec tsx cli/prove-d1.ts "$@"
 
+# Free CPU check of the advertised bounds under the Free plan's native budget on a disposable Worker (needs CLOUDFLARE_API_TOKEN, CLOUDFLARE_ACCOUNT_ID): [--out /abs/path.json] | --local [--repeats N] for a Node CPU proxy on this host.
+prove-free-cpu *args="":
+    node "{{ justfile_directory() }}/node_modules/tsx/dist/cli.mjs" "{{ justfile_directory() }}/cli/prove-free-cpu.ts" "$@"
+
 # Submit a collection or v2 receipt and stage its files: INPUT --endpoint URL --repo ID --token-file PATH --state PATH [--proof-dir PATH].
 # Runs in the caller's directory so relative paths resolve there; "$@" keeps paths with spaces whole.
 [no-cd]

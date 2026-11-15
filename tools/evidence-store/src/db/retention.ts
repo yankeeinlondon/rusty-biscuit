@@ -8,7 +8,9 @@
 //! counters advance with SQLite's `changes()`, which reports the rows the
 //! immediately preceding statement of the same batch inserted or deleted
 //! (trigger writes excluded), so a counter moves exactly when its rows did.
-//! ID sets are bound as one JSON parameter and expanded with `json_each(?)`.
+//! ID sets are bound as one JSON parameter and expanded with `json_each(?)`;
+//! a join from one to a table is `CROSS JOIN`, so the set stays the outer loop
+//! (see `src/db/ingest.ts`).
 
 import { auditStatementWhere, type AuditActor, type AuditEntry } from "./audit.ts";
 import { releasePrunedUploadsStatement } from "../capacity.ts";
@@ -110,7 +112,7 @@ export async function readCellObservations(
     .prepare(
       `SELECT o.observation_id, o.package, o.environment, o.gate, o.head, o.retry_of
        FROM json_each(?2) j
-       JOIN observations o
+       CROSS JOIN observations o
          ON o.repository_id = ?1
         AND o.package = json_extract(j.value, '$.package')
         AND o.gate = json_extract(j.value, '$.gate')
@@ -378,7 +380,7 @@ export async function appendWithdrawals(
          SELECT ?1, json_extract(w.value, '$.event_id'), l.observation_id, l.reference_kind, l.reference_digest,
                 l.report_path, l.location_key, l.location_kind, l.locator_json, 'withdrawn', NULL, ?2, NULL, ?3
          FROM json_each(?4) w
-         JOIN report_locations l ON l.repository_id = ?1 AND l.seq = json_extract(w.value, '$.seq')
+         CROSS JOIN report_locations l ON l.repository_id = ?1 AND l.seq = json_extract(w.value, '$.seq')
          WHERE EXISTS (SELECT 1 FROM retention_jobs WHERE job_id = ?5 AND state = 'withdrawing')
          ON CONFLICT(repository_id, event_id) DO NOTHING`,
       )

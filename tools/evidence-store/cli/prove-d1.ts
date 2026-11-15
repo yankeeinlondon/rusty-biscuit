@@ -53,7 +53,7 @@ export interface ProveResult {
 
 const PACKAGE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
-function wrangler(args: string[], options: { cwd: string; input?: string }): string {
+export function wrangler(args: string[], options: { cwd: string; input?: string }): string {
   const executable = join(PACKAGE_ROOT, "node_modules", ".bin", process.platform === "win32" ? "wrangler.cmd" : "wrangler");
   const result = spawnSync(executable, args, {
     cwd: options.cwd,
@@ -75,7 +75,7 @@ function wrangler(args: string[], options: { cwd: string; input?: string }): str
  * namespaces, which a token scoped to D1, R2, and Workers Scripts may not do,
  * so it fails after the Worker is already gone. A 404 means already deleted.
  */
-async function deleteWorker(name: string): Promise<void> {
+export async function deleteWorker(name: string): Promise<void> {
   const account = process.env["CLOUDFLARE_ACCOUNT_ID"]!;
   const response = await fetch(`https://api.cloudflare.com/client/v4/accounts/${account}/workers/scripts/${name}?force=true`, {
     method: "DELETE",
