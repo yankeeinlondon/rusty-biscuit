@@ -3,7 +3,7 @@ kind: feature
 name: next-gen-pipeline
 date: 2026-10-26
 status: implemented
-next_spec: 2026-11-06-rust-evidence-client
+next_spec: 2026-11-13-r2-evidence
 related:
   - 2026-10-26-change-detection
 $schema:
@@ -29,7 +29,7 @@ $schema:
 reviewed: true
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-08
-review_iterations: 0
+review_iterations: 5
 implemented: true
 implemented_by: claude/opus
 needs_rulings: false
@@ -44,6 +44,21 @@ rulings:
       report/proof byte 14 days after it is superseded. Operate within
       Cloudflare's free tier (target $0/month); never upgrade to a paid plan
       automatically, and never evict retained evidence to stay under a limit.
+  - id: r2-only-evidence
+    decided_by: Ken Snyder
+    decided_on: 2026-11-13
+    decision: >-
+      Supersedes this spec's service design. The deployed Free CPU check
+      (free-cpu-report-2026-11-14.json) showed ingestion and upload
+      finalization exceed Free's 10 ms per-request CPU budget at the declared
+      bounds. Rather than move to Workers Paid or redesign the Worker, the
+      evidence store becomes R2 object storage only, with no Worker and no
+      D1: hosts and CI do all validation and computation and read and write
+      R2 directly. The Worker, D1 database, and HTTP API in
+      tools/evidence-store are retired. R1-F4 is closed by this change of
+      direction, not repaired, and the review/fix cycle ends. Do not upgrade
+      the Cloudflare account to a paid plan. The replacement design is
+      written in a new feature spec.
 ---
 
 # The evidence store
@@ -346,6 +361,11 @@ ingestion or reads degrade to "unproved", so CI executes the work; retained
 evidence is never evicted to make room. Report-attestation lifetimes are
 separate from byte retention and remain a verifier-policy decision in
 `2026-11-06-rust-evidence-client`.
+
+**Ruled 2026-11-13 (`r2-only-evidence`):** the deployed check showed the
+Worker design exceeds Free's per-request CPU budget; the store becomes R2
+object storage only, with hosts and CI doing all computation. The retention
+rules above still apply.
 
 Rejected alternatives: keeping all bytes under a paid-plan budget (pays to
 store history nothing reads) and a fixed time-based retention (expires a

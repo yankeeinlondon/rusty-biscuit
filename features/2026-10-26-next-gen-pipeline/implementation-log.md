@@ -974,8 +974,9 @@ documentation:
     Restricted to this phase's 362 paths, it selects only `test-toolkit` (L1
     + lint, from `pnpm-workspace.yaml`/`pnpm-lock.yaml`) and one narrowed
     `sniff` L1 test.
-  - `just test test-toolkit` → 533 passed, 4 skipped (5 slow tests at or above
-    5 s, all pre-existing archive-guard/kache/workflow-contract tests);
+  - `just test test-toolkit` → 533 assertions passed, 4 skipped; **L1 gate
+    not cleared** (5 slow tests at or above 5 s, all pre-existing
+    archive-guard/kache/workflow-contract tests);
     companion suites `pnpm --dir tools/test-audit typecheck` → exit 0 and
     `pnpm --dir tools/test-audit test` → 189 passed, 29 skipped;
     `cargo clippy -p test-toolkit --all-targets -- -D warnings` → exit 0;
@@ -1646,8 +1647,9 @@ documentation:
   - `cargo nextest run -p darkmatter -E 'test(shipped_markdown_inline_schemas_parse_passively) | test(shipped_markdown_named_type_references_resolve)'`
     → 2 passed.
   - `cargo nextest run -p test-toolkit --test ci_workflow_contracts` → 228
-    passed. `the_shipped_planner_emits_plans_the_guards_reader_accepts` was
-    slow (5.4 s); it is a pre-existing planner test this phase did not change.
+    assertion passes. `the_shipped_planner_emits_plans_the_guards_reader_accepts`
+    was slow (5.4 s); **this did not clear the L1 timing gate**, even though
+    it is a pre-existing planner test this phase did not change.
   - `cargo nextest run -p repo-deps --bin ci-build -E 'test(the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach)'`
     → 1 passed. `just _tier_filter` and `just _native_path` also run cleanly
     against the edited root justfile.
@@ -1693,8 +1695,9 @@ ID, the GitHub token, the operator token, and `ebt_` prefixes: none appear.
   spike's CPU proxy passed at 256 observations / 1,044,480 bytes. The real
   validator was then sampled on the deployed service: a 256-observation,
   925,964-byte submission was accepted (200, ~750 ms wall), and its replay
-  answered `already_present` for all 256. No CPU-limit error occurred, so
-  the advertised limits stand. The account's Workers plan (Free or Paid)
+  answered `already_present` for all 256. No CPU-limit error occurred, but
+  this did not establish that the advertised limits fit the Free CPU budget.
+  The account's Workers plan (Free or Paid)
   could not be read with this token, so whether Free's 10 ms CPU limit
   applied is not established.
 - **Measure capacity: PASSED** (`inventory-2026-11-11.json`, exit 0,
@@ -1828,3 +1831,43 @@ the stale "Nothing is deployed yet" bullet now says only development is
 deployed), and the ruling recorded on `2026-11-06-rust-evidence-client`.
 Gates: `just evidence-store lint` → exit 0; `just evidence-store test` → 36
 files, 922 tests passed.
+
+### Review correction — 2026-11-12
+
+The Phase 1 and Phase 6 gate summaries above incorrectly treated nextest
+assertion passes as sufficient despite recorded tests exceeding the L1
+five-second budget. Those summaries now explicitly say that the timing gate
+was not cleared; unchanged tests do not receive a timing exemption.
+
+Verified during review with isolated nextest execution, serial `-j 1`
+measurements, and `just test test-toolkit`: the worktree-base test took
+9.260 seconds alone and 8.732 seconds in the package; the archive-path scan
+took 6.206 seconds serially and 6.910 seconds in the package. The package
+also recorded the live-allowlist scan at 5.094 seconds and initialization
+idempotency at 5.018 seconds. Its result was 538 assertion passes, four
+skipped, and four slow: **the L1 timing gate remains red**. The earlier slow
+planner test measured 4.254 seconds serially and 4.581 seconds in the package.
+`sniff hardware --json` reported 10 logical cores; surrounding `uptime`
+load averages were about 10, not well above the core count.
+
+The current evidence-store suite was also verified directly through its
+installed Vitest runner because this host's global pnpm launcher references
+a missing file. It reports 926 passes and one parity-capture failure under
+Python 3.15.2. A fresh temporary capture of all 268 cases confirms that only
+the interpreter's trailing-comma diagnostic changed; canonical bytes and
+identities match. This is current review evidence, not a claim that the
+historical runs used this interpreter or had this failure. See the first
+implementation review for the findings and repair inventory.
+
+### Review correction — 2026-11-12 (iteration 2)
+
+The credentialed Phase 6 paragraph's conclusion that an accepted request
+meant the advertised limits could stand was unsupported; it now explicitly
+states that the Free CPU budget was not established. Iteration 2 ran the
+new CPU checker with active unattended credentials from the repository
+root. Cloudflare refused its explicit `limits.cpu_ms = 10` setting on the
+Free plan with API error 100328, before any ingestion or finalization
+sample. This establishes the account's current Free-plan status, not the
+CPU cost of the earlier submission. The required bounded request sample
+remains incomplete. The failed probe's disposable D1 database, R2 bucket,
+and Worker were all absent in subsequent read-only API listings.
