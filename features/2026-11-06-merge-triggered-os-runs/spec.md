@@ -6,6 +6,8 @@ status: finalized-spec
 depends-on:
   - 2026-11-06-any-host-evidence
   - 2026-11-06-windows-wsl-test-failures
+related:
+  - 2026-11-13-r2-evidence
 next_spec: 2026-11-06-os-failure-reports
 $schema:
   status: |-
