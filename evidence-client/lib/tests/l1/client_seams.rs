@@ -10,7 +10,7 @@ use std::time::SystemTime;
 
 use async_trait::async_trait;
 use bytes::Bytes;
-use evidence_client::git_inputs::{ObjectId, TreeEntry};
+use evidence_client::git_inputs::{ObjectId, RawTreeEntry, TreeEntry};
 use evidence_client::promotion::{PromotionRequest, PullRequestFacts};
 use evidence_client::storage::{ETag, ListPage, ObjectBody, ObjectKey, ObjectMeta, PutOutcome};
 use evidence_client::{
@@ -54,6 +54,9 @@ impl ObjectStore for Empty {
 #[async_trait]
 impl GitObjects for Empty {
     async fn commit_tree(&self, _: &ObjectId) -> Result<Option<ObjectId>, EvidenceError> {
+        Ok(None)
+    }
+    async fn tree(&self, _: &ObjectId) -> Result<Option<Vec<RawTreeEntry>>, EvidenceError> {
         Ok(None)
     }
     async fn tree_entry(&self, _: &ObjectId, _: &str) -> Result<Option<TreeEntry>, EvidenceError> {

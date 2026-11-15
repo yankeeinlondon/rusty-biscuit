@@ -99,10 +99,10 @@ documents introduced for R2 storage all start at version 1.
 
 | Module | Owns | Status |
 | --- | --- | --- |
-| `contracts` | document generations; validated document types (**planned**) | partial |
-| `canonical` | canonical JSON bytes and SHA-256 identities | **planned** |
-| `git_inputs` | committed-input identity; the `GitObjects` trait | trait only |
-| `keys` | repository binding, scopes, cell keys; key encoding (**planned**) | partial |
+| `contracts` | document generations; original-generation validators, the receipt adapter, and proof checks; the versioned R2 documents (cell records, command observations, attachments, cell indexes, main pointers, attachment manifests); the other R2 documents (**planned**) ([contracts.md](contracts.md)) | partial |
+| `canonical` | the strict JSON loader, canonical JSON bytes, and SHA-256 identities ([contracts.md](contracts.md#loading-json)) | built |
+| `git_inputs` | committed-input identity, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
+| `keys` | repository binding, scopes, cell keys; segment encoding, filter digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)); the branch digest is **planned** | partial |
 | `qualification` | decisions and projections; the resolver (**planned**) | types only |
 | `storage` | the `ObjectStore` trait; the R2 transport (**planned**) | trait only |
 | `recording`, `pending` | bundles retained before upload, and replay | **planned** |

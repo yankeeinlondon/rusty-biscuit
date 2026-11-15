@@ -25,6 +25,10 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Build archive documents](#build-archive-documents) | 3 (manifest); status, verdict, sidecar 1 | `ci-build-archive.rs` | sidecar: `affected_scope.py::SIDECAR_SCHEMA_VERSION` |
 | [Build key and compiler-work documents](#build-key-and-compiler-work-documents) | 1 | `ci-build.rs` | key: `scripts/ci/build_key.py::KEY_SCHEMA_VERSION` |
 | [Execution constraint record](#execution-constraint-record) | unversioned | `scripts/ci/constraints.py::validate_record` and `scripts/ci-push/documents.rs::parse_constraint_record` | each other: both read `scripts/ci/fixtures/pre-push/constraints/parity.json` and must give its every case the same outcome |
+| [Cell record](#evidence-store-documents) | 1 | `evidence_client::contracts::CellRecord` | `contracts::INTRODUCED` |
+| [Command observation](#evidence-store-documents) | 1 | `evidence_client::contracts::CommandObservation` | `contracts::INTRODUCED` |
+| [Cell index and main pointer](#evidence-store-documents) | 1 | `evidence_client::contracts::{CellIndex, MainPointer}` | `contracts::INTRODUCED` |
+| [Attachment manifest](#evidence-store-documents) | 1 | `evidence_client::contracts::AttachmentManifest` | `contracts::INTRODUCED` |
 
 `evidence_client::contracts::EXISTING` (`evidence-client/lib/src/contracts.rs`)
 mirrors the resolved plan, receipt, collection, certification, scope receipt,
@@ -263,3 +267,28 @@ readers now apply the rules above. Every record that was valid before keeps
 its meaning and matching; only records that were already wrong change outcome,
 from "silently accepted" to "malformed". No plan, receipt, or scope-receipt
 version moved, because none of those documents carries a constraint record.
+
+## Evidence store documents
+
+The documents the evidence client writes to and reads from the object store,
+as opposed to Git notes. Each is a JSON object that names itself with `kind`
+and `schema_version`, and every reader checks both before any other field: a
+document of another version is refused as an incompatible version, never as a
+missing field. Unknown fields are refused, and `null` is not the same as an
+absent field. Field contracts: [`schemas/ci-evidence.yaml`](../../schemas/ci-evidence.yaml)
+and the [evidence client contracts](../../evidence-client/docs/contracts.md).
+
+```json
+{"kind":"cell_index","schema_version":1,"revision":"…/<sha256>.json","sha256":"<sha256>","bytes":4096}
+```
+
+| Document | Version | Change |
+|---|---|---|
+| `cell_record` | 1 | Introduced. The evidence for one cell under one scope and input binding, at most 262,144 bytes. It keeps each original observation unchanged inside a group that records the whole original collection's identity, and resolves each reference an observation cites through an attachment. A record past the bound is an error; it is never split. |
+| `command_observation` | 1 | Introduced. One run of a `lint` or `check` command in a hosted workflow, identified by the SHA-256 digest of its canonical content, and bound to its original `status.json` and completion record by digest. |
+| `cell_index`, `main_pointer` | 1 | Introduced. Name the current cell record revision, and the revision that proves a cell for one `main` commit, by key, digest, and size. |
+| `attachment_manifest` | 1 | Introduced. A standalone, sorted list of attachments. |
+
+An attachment is not a versioned document of its own: it is versioned by the
+document that carries it.
+

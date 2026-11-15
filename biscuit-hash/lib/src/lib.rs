@@ -7,6 +7,7 @@
 //! - **`blake3`**: Fast cryptographic hashing using BLAKE3
 //! - **`argon2id`**: Secure password hashing using Argon2id
 //! - **`json`**: Canonical (key-sorted) JSON rendering and hashing
+//! - **`sha256`**: SHA-256 as lowercase hex, for identities shared with other tools
 //!
 //! ## Feature Flags
 //!
@@ -15,6 +16,7 @@
 //! | `xx_hash` | Yes | XXH64 for content hashing, change detection |
 //! | `blake3` | No | BLAKE3 for cryptographic integrity |
 //! | `argon2id` | No | Argon2id for password storage |
+//! | `sha256` | No | [`sha256_hash_bytes`], [`sha256_hash_reader`] |
 //! | `json` | No | [`canonical_json`]; with `xx_hash`/`blake3` also `xx_hash_json`/`blake3_hash_json` |
 //!
 //! ## Examples
@@ -43,6 +45,9 @@ pub mod argon;
 #[cfg(feature = "json")]
 pub mod json;
 
+#[cfg(feature = "sha256")]
+pub mod sha256;
+
 // Re-exports for convenience
 
 #[cfg(feature = "xx_hash")]
@@ -57,6 +62,9 @@ pub use argon::{
     DEFAULT_TIME_COST, hash_password, hash_password_with_params, hash_password_with_salt,
     verify_password,
 };
+
+#[cfg(feature = "sha256")]
+pub use sha256::{sha256_hash_bytes, sha256_hash_reader};
 
 #[cfg(feature = "json")]
 pub use json::canonical_json;

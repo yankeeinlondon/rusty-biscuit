@@ -1286,6 +1286,7 @@ dependencies = [
  "rand 0.8.6",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
  "xxhash-rust",
 ]
@@ -4178,12 +4179,16 @@ name = "evidence-client"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "biscuit-hash",
  "biscuit-test-harness",
  "bytes",
  "futures-core",
+ "gix",
  "serde_json",
+ "tempfile",
  "test-toolkit",
  "thiserror 2.0.21",
+ "unicode-general-category",
 ]
 
 [[package]]

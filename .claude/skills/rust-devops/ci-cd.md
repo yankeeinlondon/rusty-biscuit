@@ -1308,7 +1308,9 @@ cell (before this rule, any edit under
 `just/` invalidated every published cell). Verification recomputes that over
 both trees rather than trusting the identity the receipt stored. The planner's orchestration files
 (`ORCHESTRATION_PATHS`: `ci.yml`, `_area-ci.yml`, `_package-ci.yml`,
-`_wsl-ci.yml`, `environments.json`, `affected_scope.py`, `.github/actions/`)
+`_wsl-ci.yml`, `environments.json`, `affected_scope.py`, `.github/actions/`;
+this and the other gate-input tables live in `scripts/ci/gate-input-policy.json`,
+which the planner and the Rust evidence client both load)
 are **not**
 gate inputs: they decide what CI runs, never what a local gate produces, so a
 workflow edit leaves every published cell reusable. Before that rule one such

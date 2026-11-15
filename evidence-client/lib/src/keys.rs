@@ -1,8 +1,13 @@
-//! Repository binding, scopes, and cell identity.
+//! Repository binding, scopes, cell identity, and object keys.
 //!
-//! Object-key encoding (percent-encoded segments, branch and filter digests,
-//! input descriptors) belongs here as well; the encoders are not implemented
-//! yet.
+//! Every variable key segment is percent-encoded ([`encode_segment`]), so a
+//! package, tag, or environment name can never add a `/`, a dot segment, or
+//! an ambiguous byte to a key. The layout is in
+//! `evidence-client/docs/input-identity.md`.
+
+use crate::error::EvidenceError;
+use crate::git_inputs::ObjectId;
+use crate::storage::ObjectKey;
 
 /// The single repository this client serves, bound in configuration.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,7 +38,8 @@ pub enum Scope {
     Main,
     /// A same-repository pull request, by number.
     PullRequest(u64),
-    /// A source branch, by the SHA-256 of its canonical name triple.
+    /// A source branch, by the SHA-256 (64 lowercase hex digits) of its
+    /// canonical name triple.
     Branch { digest: String },
 }
 
@@ -43,4 +49,322 @@ pub struct CellKey {
     pub package: String,
     pub environment: String,
     pub gate: String,
+}
+
+/// Percent-encode one key segment (RFC 3986): every byte of its UTF-8 except
+/// ASCII letters, digits, `-`, `_`, and `~` becomes `%XX` with uppercase hex.
+/// Periods are encoded too, so no segment is ever `.` or `..`.
+///
+/// ```
+/// use evidence_client::keys::encode_segment;
+///
+/// assert_eq!(encode_segment("v1.2.0").unwrap(), "v1%2E2%2E0");
+/// assert_eq!(encode_segment("feat/é").unwrap(), "feat%2F%C3%A9");
+/// ```
+///
+/// # Errors
+///
+/// [`EvidenceError::InvalidInput`] for an empty segment, which would make
+/// `a//b` keys whose segments no longer line up.
+pub fn encode_segment(segment: &str) -> Result<String, EvidenceError> {
+    if segment.is_empty() {
+        return Err(EvidenceError::InvalidInput("an object key segment cannot be empty".to_owned()));
+    }
+    let mut encoded = String::with_capacity(segment.len());
+    for &byte in segment.as_bytes() {
+        if is_unreserved(byte) {
+            encoded.push(char::from(byte));
+        } else {
+            encoded.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(encoded)
+}
+
+fn is_unreserved(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'~')
+}
+
+/// The inverse of [`encode_segment`], decoding exactly once: `%2541` is
+/// `%41`, never `A`.
+///
+/// # Errors
+///
+/// [`EvidenceError::InvalidInput`] for anything [`encode_segment`] cannot
+/// have produced: an empty segment, a byte outside the preserved set, a
+/// lowercase or truncated escape, an escape of a preserved byte, or bytes
+/// that are not UTF-8.
+pub fn decode_segment(encoded: &str) -> Result<String, EvidenceError> {
+    let invalid = || EvidenceError::InvalidInput(format!("not an encoded key segment: {encoded:?}"));
+    if encoded.is_empty() {
+        return Err(invalid());
+    }
+    let bytes = encoded.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if is_unreserved(byte) {
+            decoded.push(byte);
+            index += 1;
+            continue;
+        }
+        if byte != b'%' {
+            return Err(invalid());
+        }
+        let digit = |offset: usize| {
+            let digit = *bytes.get(index + offset)?;
+            match digit {
+                b'0'..=b'9' => Some(digit - b'0'),
+                b'A'..=b'F' => Some(digit - b'A' + 10),
+                _ => None,
+            }
+        };
+        let value = (digit(1).ok_or_else(invalid)? << 4) | digit(2).ok_or_else(invalid)?;
+        if is_unreserved(value) {
+            return Err(invalid());
+        }
+        decoded.push(value);
+        index += 3;
+    }
+    String::from_utf8(decoded).map_err(|_| invalid())
+}
+
+/// The branch digest of a source branch: SHA-256 of the canonical JSON
+/// `["github.com", <source repository ID>, "refs/heads/<branch>"]`.
+///
+/// Keyed on the *source* repository's numeric ID, so a fork's branch named
+/// like one of ours never shares its prefix, and a renamed repository keeps
+/// its digests. `branch` is the name below `refs/heads/`.
+pub fn branch_digest(source_repository_id: u64, branch: &str) -> String {
+    use crate::canonical::{Json, canonical, identity};
+    let triple = Json::Array(vec![
+        Json::string("github.com"),
+        Json::uint(source_repository_id),
+        Json::string(&format!("refs/heads/{branch}")),
+    ]);
+    identity(&canonical(&triple))
+}
+
+/// SHA-256 of a narrowed cell's exact test filter, as lowercase hex.
+pub fn filter_digest(filter: &str) -> String {
+    biscuit_hash::sha256_hash_bytes(filter.as_bytes())
+}
+
+/// The `{inputs}` part of a cell key: what a record's observations were
+/// tested against.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InputDescriptor {
+    /// The cell's gate-input identity (lowercase hex); reusable on any tree
+    /// whose recomputed identity agrees.
+    Identity(String),
+    /// No declared input closure: exact-tree reuse only, `tree-<tree>`.
+    Tree(ObjectId),
+    /// A narrowed test-input cell, `narrowed/<filter-digest>/tree-<tree>`.
+    Narrowed { filter_digest: String, tree: ObjectId },
+}
+
+impl InputDescriptor {
+    /// A narrowed descriptor for `filter`, digesting it with [`filter_digest`].
+    pub fn narrowed(filter: &str, tree: ObjectId) -> Self {
+        Self::Narrowed { filter_digest: filter_digest(filter), tree }
+    }
+
+    /// The descriptor's key segments, encoded.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::InvalidInput`] unless an identity is 8–64 lowercase
+    /// hex digits, a filter digest 64, and a tree a 40-hex object ID: those
+    /// shapes are what keep the three forms from colliding.
+    pub fn segments(&self) -> Result<Vec<String>, EvidenceError> {
+        match self {
+            Self::Identity(identity) => {
+                require_hex(identity, 8..=64, "gate-input identity")?;
+                Ok(vec![identity.clone()])
+            }
+            Self::Tree(tree) => Ok(vec![tree_segment(tree)?]),
+            Self::Narrowed { filter_digest, tree } => {
+                require_hex(filter_digest, 64..=64, "filter digest")?;
+                Ok(vec!["narrowed".to_owned(), filter_digest.clone(), tree_segment(tree)?])
+            }
+        }
+    }
+}
+
+fn tree_segment(tree: &ObjectId) -> Result<String, EvidenceError> {
+    require_object_id(tree, "tree")?;
+    Ok(format!("tree-{}", tree.0))
+}
+
+fn require_hex(
+    value: &str,
+    length: std::ops::RangeInclusive<usize>,
+    what: &str,
+) -> Result<(), EvidenceError> {
+    let hex = value.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'));
+    if hex && length.contains(&value.len()) {
+        Ok(())
+    } else {
+        Err(EvidenceError::InvalidInput(format!("{what} must be lowercase hex: {value:?}")))
+    }
+}
+
+fn require_object_id(id: &ObjectId, what: &str) -> Result<(), EvidenceError> {
+    require_hex(&id.0, 40..=40, what)
+}
+
+/// Builds every object key for one repository segment. Fixed words (`main`,
+/// `prs`, `revisions`, ...) are written as is; everything variable is
+/// encoded with [`encode_segment`], and `.json` is appended after encoding.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Keys {
+    segment: String,
+}
+
+impl Keys {
+    pub fn new(context: &RepositoryContext) -> Self {
+        Self { segment: context.segment.clone() }
+    }
+
+    fn key<I, S>(&self, fixed_and_encoded: I, suffix: &str) -> Result<ObjectKey, EvidenceError>
+    where
+        I: IntoIterator<Item = S>,
+        S: AsRef<str>,
+    {
+        let mut key = encode_segment(&self.segment)?;
+        for part in fixed_and_encoded {
+            key.push('/');
+            key.push_str(part.as_ref());
+        }
+        key.push_str(suffix);
+        Ok(ObjectKey(key))
+    }
+
+    /// `main`, `prs/<number>`, or `branches/<digest>`.
+    fn scope_segments(scope: &Scope) -> Result<Vec<String>, EvidenceError> {
+        match scope {
+            Scope::Main => Ok(vec!["main".to_owned()]),
+            Scope::PullRequest(number) => Ok(vec!["prs".to_owned(), number.to_string()]),
+            Scope::Branch { digest } => {
+                require_hex(digest, 64..=64, "branch digest")?;
+                Ok(vec!["branches".to_owned(), digest.clone()])
+            }
+        }
+    }
+
+    fn cell_segments(cell: &CellKey) -> Result<Vec<String>, EvidenceError> {
+        [&cell.package, &cell.environment, &cell.gate].into_iter().map(|part| encode_segment(part)).collect()
+    }
+
+    /// The cell index naming the current revision:
+    /// `rb/<scope>/<package>/<environment>/<gate>/<inputs>.json`.
+    pub fn cell_index(
+        &self,
+        scope: &Scope,
+        cell: &CellKey,
+        inputs: &InputDescriptor,
+    ) -> Result<ObjectKey, EvidenceError> {
+        let parts = [Self::scope_segments(scope)?, Self::cell_segments(cell)?, inputs.segments()?];
+        self.key(parts.concat(), ".json")
+    }
+
+    /// An immutable record revision, named by the SHA-256 of its canonical
+    /// bytes: `rb/revisions/<scope>/<package>/<environment>/<gate>/<inputs>/<revision>.json`.
+    pub fn revision(
+        &self,
+        scope: &Scope,
+        cell: &CellKey,
+        inputs: &InputDescriptor,
+        revision: &str,
+    ) -> Result<ObjectKey, EvidenceError> {
+        require_hex(revision, 64..=64, "revision")?;
+        let parts = [
+            vec!["revisions".to_owned()],
+            Self::scope_segments(scope)?,
+            Self::cell_segments(cell)?,
+            inputs.segments()?,
+            vec![revision.to_owned()],
+        ];
+        self.key(parts.concat(), ".json")
+    }
+
+    /// Main's pointer to its current record:
+    /// `rb/main/<package>/<environment>/<gate>/latest.json`.
+    pub fn latest(&self, cell: &CellKey) -> Result<ObjectKey, EvidenceError> {
+        let parts = [vec!["main".to_owned()], Self::cell_segments(cell)?, vec!["latest".to_owned()]];
+        self.key(parts.concat(), ".json")
+    }
+
+    /// A content-addressed report, listing, or completion record:
+    /// `rb/blobs/sha256/<digest>`, without a suffix.
+    pub fn blob(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(sha256, 64..=64, "blob digest")?;
+        self.key(["blobs", "sha256", sha256], "")
+    }
+
+    /// An imported version-1 receipt: `rb/legacy/<environment>/<tree>.json`.
+    pub fn legacy(&self, environment: &str, tree: &ObjectId) -> Result<ObjectKey, EvidenceError> {
+        require_object_id(tree, "tree")?;
+        self.key(["legacy".to_owned(), encode_segment(environment)?, tree.0.clone()], ".json")
+    }
+
+    /// A completed promotion boundary: `rb/promotions/<head>.json`.
+    pub fn promotion(&self, head: &ObjectId) -> Result<ObjectKey, EvidenceError> {
+        require_object_id(head, "head")?;
+        self.key(["promotions", head.0.as_str()], ".json")
+    }
+
+    /// A post-merge coverage boundary: `rb/anchors/<environment>.json`.
+    pub fn anchor(&self, environment: &str) -> Result<ObjectKey, EvidenceError> {
+        self.key(["anchors".to_owned(), encode_segment(environment)?], ".json")
+    }
+
+    /// An immutable prepared release manifest: `rb/releases/<tag>.json`.
+    pub fn release(&self, tag: &str) -> Result<ObjectKey, EvidenceError> {
+        self.key(["releases".to_owned(), encode_segment(tag)?], ".json")
+    }
+
+    /// A recoverable publication result: `rb/release-results/<tag>.json`.
+    pub fn release_result(&self, tag: &str) -> Result<ObjectKey, EvidenceError> {
+        self.key(["release-results".to_owned(), encode_segment(tag)?], ".json")
+    }
+
+    /// A record a release cites:
+    /// `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>.json`.
+    pub fn release_record(
+        &self,
+        tag: &str,
+        cell: &CellKey,
+        inputs: &InputDescriptor,
+    ) -> Result<ObjectKey, EvidenceError> {
+        let parts = [
+            vec!["releases".to_owned(), encode_segment(tag)?],
+            Self::cell_segments(cell)?,
+            inputs.segments()?,
+        ];
+        self.key(parts.concat(), ".json")
+    }
+
+    /// A sealed, prune-eligible snapshot of `original` (a key of this
+    /// repository) taken on `date` (`yyyy-mm-dd`):
+    /// `rb/superseded/<date>/<original without rb/>`.
+    pub fn superseded(&self, date: &str, original: &ObjectKey) -> Result<ObjectKey, EvidenceError> {
+        let is_date = date.len() == 10
+            && date.bytes().enumerate().all(|(index, byte)| match index {
+                4 | 7 => byte == b'-',
+                _ => byte.is_ascii_digit(),
+            });
+        if !is_date {
+            return Err(EvidenceError::InvalidInput(format!("not a yyyy-mm-dd date: {date:?}")));
+        }
+        let own = format!("{}/", encode_segment(&self.segment)?);
+        let Some(relative) = original.0.strip_prefix(&own) else {
+            return Err(EvidenceError::InvalidInput(format!("{} is not under {own}", original.0)));
+        };
+        if relative.starts_with("superseded/") {
+            return Err(EvidenceError::InvalidInput(format!("{} is already a snapshot", original.0)));
+        }
+        self.key(["superseded", date, relative], "")
+    }
 }

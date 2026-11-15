@@ -1,0 +1,35 @@
+{
+  "$comment": "Which shared files and Just recipes each CI gate reads. Python selection (scripts/ci/affected_scope.py) and the Rust gate-input identity (evidence-client git_inputs) both load this file; evidence-client binds its SHA-256 into every decision. Rationale for each table: the comments above the loader in affected_scope.py.",
+  "schema_version": 1,
+  "global_paths_all_gates": [
+    ".github/ci/environments.json",
+    ".github/workflows/_area-ci.yml",
+    ".github/workflows/_package-ci.yml",
+    ".github/workflows/ci.yml",
+    "Cargo.toml",
+    "rust-toolchain.toml",
+    "scripts/ci/affected_scope.py"
+  ],
+  "global_prefixes_all_gates": [".cargo/", ".github/actions/"],
+  "global_paths_by_gate": {
+    "lint": ["clippy.toml"],
+    "check": [],
+    "test": [".config/nextest.toml", ".github/workflows/_wsl-ci.yml"]
+  },
+  "ci_recipes_by_gate": {
+    "lint": ["_lint"],
+    "check": [],
+    "test": ["_test", "_test_l2", "_test_browser", "_expected_manifest"]
+  },
+  "ci_recipes_all_gates": ["_ensure-native-libs"],
+  "orchestration_paths": [
+    ".github/ci/environments.json",
+    ".github/workflows/_area-ci.yml",
+    ".github/workflows/_package-ci.yml",
+    ".github/workflows/_wsl-ci.yml",
+    ".github/workflows/ci.yml",
+    "scripts/ci/affected_scope.py"
+  ],
+  "orchestration_prefixes": [".github/actions/"],
+  "lockfile_path": "Cargo.lock"
+}

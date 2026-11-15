@@ -18,6 +18,8 @@ argon2id = ["dep:argon2", "dep:rand", "dep:thiserror"]
 # Canonical JSON rendering. Deliberately independent of `xx_hash`/`blake3` and
 # of serde_json's `preserve_order`: the renderer sorts keys itself.
 json = ["dep:serde", "dep:serde_json"]
+# SHA-256 as lowercase hex, for identities shared with Python `hashlib`.
+sha256 = ["dep:sha2"]
 
 [dependencies]
 # xxHash - fast non-cryptographic hashing (default)
@@ -30,6 +32,9 @@ blake3 = { version = "1.8.3", optional = true }
 argon2 = { version = "0.5.3", features = ["rand"], optional = true }
 rand = { version = "0.8", optional = true }
 thiserror = { version = "2", optional = true }
+
+# SHA-256
+sha2 = { version = "0.10.9", optional = true }
 
 # Canonical JSON rendering
 serde = { version = "1", optional = true }

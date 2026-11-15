@@ -15,6 +15,16 @@
   `local-tools` feature only, so `ci-rollup` and the `build-tools` binaries do
   not compile it. Every crate was already in the lockfile; see
   [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+- `evidence-client` (library) adds `gix` `=0.90.0` with default features off
+  and only `sha1` and `parallel` (2026-11-15), for the committed tree entries,
+  blobs, and ancestry of the gate-input identity, and `serde_json` 1 to parse
+  the embedded `scripts/ci/gate-input-policy.json`; `tempfile` 3 joins its
+  dev-dependencies for throwaway test repositories. All three were already in
+  the lockfile at these versions.
+- `evidence-client` (library) adds `biscuit-hash` (path, `sha256` only) for
+  canonical identities and blob digests, and `unicode-general-category` 1.1
+  (2026-11-15) to reproduce Python's `str.isprintable` in the frozen
+  original-generation problem strings. Both were already in the lockfile.
 
 - `repo-deps` (`scripts/`) adds a `ci-push` binary and a library target
   (2026-11-10). Its `local-tools` feature gains optional `gix` (pinned
@@ -115,6 +125,10 @@
   version changed. `json` does not request serde_json's `preserve_order`; the
   crate's dev-dependency on `serde_json` does, so its own tests can build maps
   with explicit insertion order.
+- `biscuit-hash` adds an optional `sha256` feature (2026-11-15) that enables
+  optional `sha2` 0.10.9 for lowercase-hex SHA-256 (`sha256_hash_bytes`,
+  `sha256_hash_reader`). `sha2` 0.10.9 was already in the workspace graph
+  through `biscuit-terminal-cli`; default features are unchanged.
 - `darkmatter` enables `serde_json`'s `preserve_order`, `raw_value`, and
   `float_roundtrip` features (2026-10-22). `preserve_order` unifies into every
   package that links `darkmatter` (Claudine, DMLS, `md`, `messenger`,
@@ -639,7 +653,7 @@ This is a Rust workspace with the following modules:
 - `biscuit-file/lib/Cargo.toml` - File format utilities (PDF, TOML, YAML)
 - `biscuit-file/cli/Cargo.toml` - File utilities CLI (`bf`)
 - `biscuit-hash/lib/Cargo.toml` - Hashing library (xxHash, BLAKE3, Argon2id)
-- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, bytes, futures-core, thiserror)
+- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-hash, bytes, futures-core, gix, serde_json, thiserror, unicode-general-category)
 - `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)

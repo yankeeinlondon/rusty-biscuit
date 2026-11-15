@@ -4,6 +4,10 @@
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
 mod client_seams;
+mod documents;
 mod fixture_corpora;
 mod generations;
+mod input_identity;
+mod keys;
+mod parity;
 mod test_layout;

@@ -241,3 +241,281 @@ types:
         observations: |-
             observation[](required) ->
             Unique observations sorted by `observation_id`. An empty list means the collection proves no cells.
+
+    reference_kind: enum(report,expected-listing,completion-record,command-status,command-completion)
+
+    cell_key:
+        # The package, environment, and gate that identify one cell of CI work.
+        package: |-
+            string(required;not-empty) ->
+            Cargo package name, exactly as declared by the package.
+        environment: |-
+            environment(required) ->
+            CI environment the cell runs in.
+        gate: |-
+            gate(required) ->
+            Validation gate the cell covers.
+
+    collection_group:
+        # The observations a cell record keeps from one original observation collection, with the identity of the whole original so its subset can be traced back to it.
+        collection_id: |-
+            sha256(required) ->
+            Identity of the whole original collection: the SHA-256 digest of its canonical form. It never changes when the record keeps only part of the collection.
+        collection_sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the original collection's exact bytes, as they were read from the Git note.
+        collection_bytes: |-
+            count(required;max(262144)) ->
+            Size in bytes of the original collection.
+        retained_sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the canonical form of the version-3 collection made of only the retained observations.
+        environment: |-
+            environment(required) ->
+            Environment of the original collection; it must be the cell's environment.
+        head: |-
+            git_object(required) ->
+            Commit the original collection was attached to.
+        tree: |-
+            git_object(required) ->
+            Git tree object of `head`.
+        observations: |-
+            observation[](required) ->
+            The retained observations, unchanged and sorted by `observation_id`. A retried observation stays in the group that holds its retry. An empty list is a compacted group that keeps only the original's identity.
+
+    command_run:
+        # The hosted workflow run that executed a lint or check command.
+        workflow: |-
+            string(required;not-empty) ->
+            Repository path of the workflow file.
+        run_id: |-
+            string(required;not-empty) ->
+            Identifier of the workflow run, stored as a string.
+        attempt: |-
+            number(required;integer;min(1)) ->
+            One-based attempt number of the run.
+
+    command_companion:
+        # A companion check that ran with a lint command, and the identity of its inputs.
+        name: |-
+            string(required;not-empty) ->
+            Name of the companion check.
+        identity: |-
+            identity(required) ->
+            Content identity of the companion's inputs.
+
+    command_invocation:
+        # What a lint or check command was asked to do.
+        command: |-
+            string(required;not-empty) ->
+            The command line that ran.
+        target_kinds: |-
+            string[](required) ->
+            Cargo target kinds the command covered, sorted and unique.
+        dependents: |-
+            string[](required) ->
+            Unchanged reverse dependencies compiled by a check cell, sorted and unique. Always empty for lint.
+        companions: |-
+            command_companion[](required) ->
+            Companion checks that ran with the command, sorted by name.
+
+    command_artifact:
+        # An immutable reference to one artifact member a command produced.
+        reference: |-
+            string(required;not-empty) ->
+            Artifact name and member path of the bytes.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the member's exact bytes.
+        bytes: |-
+            count(required) ->
+            Size of the member in bytes.
+
+    command_observation:
+        # Version 1: one immutable run of a lint or check command in a hosted workflow, the command-gate counterpart of a test observation.
+        kind: |-
+            literal(command_observation;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        observation_id: |-
+            sha256(required) ->
+            SHA-256 digest of the canonical form of every other field. A mismatch means the content was altered.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        environment: |-
+            environment(required) ->
+            Environment the command ran in.
+        head: |-
+            git_object(required) ->
+            Commit whose source the command validated.
+        tree: |-
+            git_object(required) ->
+            Git tree object of `head`.
+        run: |-
+            command_run(required) ->
+            Workflow run that executed the command.
+        package: |-
+            string(required;not-empty) ->
+            Cargo package name.
+        gate: |-
+            enum(lint,check;required) ->
+            Command gate this observation covers.
+        gate_input_identity: |-
+            identity(required) ->
+            Identity of the source inputs and gate recipes the result depends on.
+        invocation: |-
+            command_invocation(required) ->
+            What the command was asked to do.
+        outcome: |-
+            outcome(required) ->
+            Whether the command passed. A pass requires `completion`.
+        status: |-
+            command_artifact(required) ->
+            The command's original `status.json`; its package, job, environment, and result must agree with this observation.
+        completion: |-
+            command_artifact ->
+            The command's original completion record. Required for a pass.
+        retry_of: |-
+            sha256 ->
+            ID of an earlier command observation of the same cell, environment, commit, and run that this attempt replaces.
+
+    command_group:
+        # The command observations of one hosted run in a cell record.
+        environment: |-
+            environment(required) ->
+            Environment shared by every observation in the group.
+        head: |-
+            git_object(required) ->
+            Commit shared by every observation in the group.
+        tree: |-
+            git_object(required) ->
+            Git tree object of `head`.
+        run: |-
+            command_run(required) ->
+            Run shared by every observation in the group.
+        observations: |-
+            command_observation[](required;min(1)) ->
+            Command observations sorted by `observation_id`.
+
+    blob_ref:
+        # A content-addressed blob in the evidence store.
+        key: |-
+            string(required) ->
+            Object key relative to the repository segment; always `blobs/sha256/` followed by `sha256`.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the blob's bytes.
+        bytes: |-
+            count(required) ->
+            Size of the blob in bytes.
+
+    attachment:
+        # Where the bytes one observation reference cites now live, or a record that they were not retained. An observation's references are never rewritten.
+        observation_id: |-
+            identity(required) ->
+            ID of the observation or command observation that cites the reference.
+        reference_kind: |-
+            reference_kind(required) ->
+            Which reference this is: a report, an expected listing, a completion record, or a command's status or completion artifact.
+        original_reference: |-
+            string(required) ->
+            The reference as the observation spells it, such as a report path or an artifact member.
+        original_digest: |-
+            string(required) ->
+            The digest the observation records for the reference.
+        availability: |-
+            enum(available,unavailable;required) ->
+            Whether the bytes were retained. Only an available attachment can help prove a pass.
+        blob: |-
+            blob_ref ->
+            The retained bytes; required when available and forbidden otherwise. Its digest must equal `original_digest`.
+        reason: |-
+            string ->
+            Why the bytes were not retained; required when unavailable and forbidden otherwise.
+
+    cell_record:
+        # Version 1: the evidence for one cell under one scope and one set of inputs, at most 262,144 bytes. A record that would grow past the bound is an error and is never split.
+        kind: |-
+            literal(cell_record;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        scope: |-
+            string(required) ->
+            Where the evidence was produced: `main`, `prs/<number>`, or `branches/<64 hex digits>`.
+        cell: |-
+            cell_key(required) ->
+            The cell this record proves.
+        inputs: |-
+            string(required) ->
+            The inputs the evidence binds to: a gate input identity, `tree-<sha>`, or `narrowed/<filter digest>/tree-<sha>` for a narrowed test run.
+        groups: |-
+            collection_group[](required) ->
+            Retained test observations, one group per original collection, sorted.
+        command_groups: |-
+            command_group[](required) ->
+            Command observations, one group per hosted run. Only lint and check cells carry them.
+        attachments: |-
+            attachment[](required) ->
+            Exactly one attachment for each reference the record's observations cite, sorted by observation, reference kind, reference, and digest.
+
+    cell_index:
+        # Version 1: names the current revision of one cell record.
+        kind: |-
+            literal(cell_index;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        revision: |-
+            string(required) ->
+            Object key of the cell record revision; it ends with `/<sha256>.json`.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the revision's bytes.
+        bytes: |-
+            count(required;min(1);max(262144)) ->
+            Size of the revision in bytes.
+
+    main_pointer:
+        # Version 1: names the cell record revision that proves a cell for one commit on `main`.
+        kind: |-
+            literal(main_pointer;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        head: |-
+            git_object(required) ->
+            Commit on `main` the pointer is for.
+        inputs: |-
+            string(required) ->
+            The inputs segment of the cell record the pointer names.
+        revision: |-
+            string(required) ->
+            Object key of the cell record revision; it ends with `/<sha256>.json`.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the revision's bytes.
+        bytes: |-
+            count(required;min(1);max(262144)) ->
+            Size of the revision in bytes.
+
+    attachment_manifest:
+        # Version 1: a standalone list of attachments, for documents that carry attachments outside a cell record.
+        kind: |-
+            literal(attachment_manifest;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        attachments: |-
+            attachment[](required) ->
+            Attachments sorted by observation, reference kind, reference, and digest, without duplicates.

@@ -15,13 +15,27 @@ bench = false
 [dependencies]
 # Object-safe injected async traits (`ObjectStore`, `GitObjects`, `Forge`, ...).
 async-trait = "0.1"
+# SHA-256 identities shared with `scripts/ci/schema.py::identity`.
+biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, features = ["sha256"] }
 # `ObjectBody` streams chunks; the S3 backend's reads are `Bytes` streams.
 bytes = "1"
 futures-core = "0.3"
+# `GixObjects`: committed trees, blobs, and ancestry for the gate-input
+# identity, read from the object database and never from a checkout. Pinned
+# with `sniff` and `repo-deps`; only object reads are needed, so `sha1`, plus
+# `parallel`, without which a repository handle is neither `Send` nor `Sync`.
+gix = { version = "=0.90.0", default-features = false, features = ["sha1", "parallel"] }
+# Parses the embedded `scripts/ci/gate-input-policy.json`.
+serde_json = "1"
 thiserror = "2"
+# Python's `str.isprintable`, which decides how a frozen problem string's
+# `repr` of a value escapes a non-ASCII character.
+unicode-general-category = "1.1"
 
 [dev-dependencies]
 biscuit-test-harness = { path = "../../biscuit-test-harness" }
+# Throwaway Git repositories for the gix backend's ls-tree comparisons.
+tempfile = "3"
 # Manifest JSON of the frozen fixture corpora.
 serde_json = "1"
 # `test_toolkit::test_layout`, for the layout gate in the `l1` binary.

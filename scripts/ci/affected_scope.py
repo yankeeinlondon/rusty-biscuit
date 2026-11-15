@@ -70,26 +70,25 @@ EVENT_NAMES = schema.EVENTS
 # The three verdicts CI can produce per package.
 GATES = ("lint", "check", "test")
 
+# The gate-input tables below live in `gate-input-policy.json` beside this
+# file, because the Rust evidence client computes the gate-input identity from
+# the same tables and binds the file's digest into its decisions. This module
+# only loads them, under their historical names and types; edit the JSON, not
+# these assignments.
+GATE_INPUT_POLICY_PATH = Path(__file__).resolve().with_name("gate-input-policy.json")
+_GATE_INPUT_POLICY: dict[str, Any] = json.loads(GATE_INPUT_POLICY_PATH.read_text(encoding="utf-8"))
+
 # These input-analysis helpers remain covered for tooling diagnostics. Package
 # scheduling itself is source-driven and does not consume global-input changes.
-GLOBAL_PATHS_ALL_GATES = {
-    ".github/ci/environments.json",
-    # The area workflow carries the dispatch row sets, so it decides what runs
-    # (ruling R11). It is paired with `ORCHESTRATION_PATHS` below: adding it to
-    # one table alone costs either a needless full-workspace pre-push or every
-    # published local cell.
-    ".github/workflows/_area-ci.yml",
-    ".github/workflows/_package-ci.yml",
-    ".github/workflows/ci.yml",
-    "Cargo.toml",
-    "rust-toolchain.toml",
-    "scripts/ci/affected_scope.py",
-}
-GLOBAL_PREFIXES_ALL_GATES = (".cargo/", ".github/actions/")
+#
+# `.github/workflows/_area-ci.yml` carries the dispatch row sets, so it decides
+# what runs (ruling R11). It is paired with `ORCHESTRATION_PATHS` below: adding
+# it to one table alone costs either a needless full-workspace pre-push or
+# every published local cell.
+GLOBAL_PATHS_ALL_GATES: set[str] = set(_GATE_INPUT_POLICY["global_paths_all_gates"])
+GLOBAL_PREFIXES_ALL_GATES: tuple[str, ...] = tuple(_GATE_INPUT_POLICY["global_prefixes_all_gates"])
 GLOBAL_PATHS_BY_GATE: dict[str, set[str]] = {
-    "lint": {"clippy.toml"},
-    "check": set(),
-    "test": {".config/nextest.toml", ".github/workflows/_wsl-ci.yml"},
+    gate: set(paths) for gate, paths in _GATE_INPUT_POLICY["global_paths_by_gate"].items()
 }
 
 # Just files are global by RECIPE, not by path. CI executes a closed set of
@@ -101,17 +100,16 @@ GLOBAL_PATHS_BY_GATE: dict[str, set[str]] = {
 # assignments) is conservatively global to every gate.
 JUST_PATHS = {"justfile"}
 JUST_PREFIXES = ("just/",)
+
+# `_expected_manifest` is a test-gate CI ENTRY recipe, not a helper: every test
+# producer calls it and `completion.py` refuses the cell when its answer and
+# the staged reports disagree. Editing the expected-set logic therefore changes
+# what a test gate PROVES, so it must select the test gate and move the test
+# cells' gate-input identity like any other entry (ruling R12).
 CI_RECIPES_BY_GATE: dict[str, tuple[str, ...]] = {
-    "lint": ("_lint",),
-    "check": (),
-    # `_expected_manifest` is a CI ENTRY recipe, not a helper: every test
-    # producer calls it and `completion.py` refuses the cell when its answer
-    # and the staged reports disagree. Editing the expected-set logic therefore
-    # changes what a test gate PROVES, so it must select the test gate and move
-    # the test cells' gate-input identity like any other entry (ruling R12).
-    "test": ("_test", "_test_l2", "_test_browser", "_expected_manifest"),
+    gate: tuple(recipes) for gate, recipes in _GATE_INPUT_POLICY["ci_recipes_by_gate"].items()
 }
-CI_RECIPES_ALL_GATES = ("_ensure-native-libs",)
+CI_RECIPES_ALL_GATES: tuple[str, ...] = tuple(_GATE_INPUT_POLICY["ci_recipes_all_gates"])
 
 # Any path that MAY force workspace scope for some gate; the per-gate decision
 # is `gate_triggers`.
@@ -129,15 +127,8 @@ GLOBAL_PREFIXES = GLOBAL_PREFIXES_ALL_GATES + JUST_PREFIXES
 # or executes. So do the Just recipes CI reaches — by recipe, through
 # `local_evidence.just_gate_inputs`, with the same closure that decides
 # selection above (fixes/2026-09-19-just-recipe-identity).
-ORCHESTRATION_PATHS = {
-    ".github/ci/environments.json",
-    ".github/workflows/_area-ci.yml",
-    ".github/workflows/_package-ci.yml",
-    ".github/workflows/_wsl-ci.yml",
-    ".github/workflows/ci.yml",
-    "scripts/ci/affected_scope.py",
-}
-ORCHESTRATION_PREFIXES = (".github/actions/",)
+ORCHESTRATION_PATHS: set[str] = set(_GATE_INPUT_POLICY["orchestration_paths"])
+ORCHESTRATION_PREFIXES: tuple[str, ...] = tuple(_GATE_INPUT_POLICY["orchestration_prefixes"])
 
 # Deliberately NOT in GLOBAL_PATHS. Every dependency add or removal rewrites the
 # lockfile, so treating the filename as global escalated the most routine change
@@ -149,7 +140,7 @@ ORCHESTRATION_PREFIXES = (".github/actions/",)
 # of the diff rather than assumed to be all of them. `Cargo.toml` stays global:
 # it carries workspace membership and shared dependency tables whose effects are
 # not recoverable from the file alone.
-LOCKFILE_PATH = "Cargo.lock"
+LOCKFILE_PATH: str = _GATE_INPUT_POLICY["lockfile_path"]
 
 # The repository's internal prompt folders. They are tools, may hold drafts or
 # deliberately broken prompts, and are never tested in CI, so a change under one
@@ -358,6 +349,10 @@ SUITE_OWNER_PATHS: dict[str, tuple[str, ...]] = {
     "pnpm-lock.yaml": ("test-toolkit",),
     "pnpm-workspace.yaml": ("test-toolkit",),
     "scripts/Cargo.toml": ("repo-deps",),
+    # The gate-input tables this module loads. As JSON it is configuration,
+    # so without this entry an edit would schedule only `evidence-client`
+    # (which embeds it) and never the planner suites that read it here.
+    "scripts/ci/gate-input-policy.json": ("repo-deps",),
     "tools/test-toolkit/Cargo.toml": ("test-toolkit",),
     # The binary distribution configuration. No compiled code reads these; the
     # `distribution` companion suite validates the real files (the policy as
