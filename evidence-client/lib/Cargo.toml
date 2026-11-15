@@ -17,6 +17,10 @@ bench = false
 async-trait = "0.1"
 # SHA-256 identities shared with `scripts/ci/schema.py::identity`.
 biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, features = ["sha256"] }
+# `FileReference`: a recording resolves the report and proof paths an
+# observation cites against its explicit run root, and recognizes a path
+# native to another host instead of reading it here.
+biscuit-file = { path = "../../biscuit-file/lib", default-features = false, features = ["file-reference"] }
 # `ObjectBody` streams chunks; the S3 backend's reads are `Bytes` streams.
 bytes = "1"
 futures-core = "0.3"
@@ -25,21 +29,48 @@ futures-core = "0.3"
 # with `sniff` and `repo-deps`; only object reads are needed, so `sha1`, plus
 # `parallel`, without which a repository handle is neither `Send` nor `Sync`.
 gix = { version = "=0.90.0", default-features = false, features = ["sha1", "parallel"] }
-# Parses the embedded `scripts/ci/gate-input-policy.json`.
-serde_json = "1"
 thiserror = "2"
+# R2's S3 API (rule: `aws-base` + `reqwest` + `ring`, never `aws`, which
+# pulls aws-lc; native-Windows aws-lc aborts under parallel load).
+object_store = { version = "=0.14.2", default-features = false, features = ["aws-base", "reqwest", "ring"] }
+# `R2Store`'s connector: status and header access for its own retries.
+http = "1"
+reqwest = { version = "0.13.2", default-features = false, features = ["http2", "rustls-no-provider"] }
+# The connector's TLS: ring provider and WebPKI roots, never aws-lc.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
+# The production retry delay.
+tokio = { version = "1", default-features = false, features = ["time"] }
 # Python's `str.isprintable`, which decides how a frozen problem string's
 # `repr` of a value escapes a non-ASCII character.
 unicode-general-category = "1.1"
 
 [dev-dependencies]
 biscuit-test-harness = { path = "../../biscuit-test-harness" }
+# A current-thread runtime for the loopback S3 fake's transport tests.
+tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 # Throwaway Git repositories for the gix backend's ls-tree comparisons.
 tempfile = "3"
 # Manifest JSON of the frozen fixture corpora.
 serde_json = "1"
 # `test_toolkit::test_layout`, for the layout gate in the `l1` binary.
 test-toolkit = { path = "../../tools/test-toolkit" }
+
+# `geteuid`: the protected configuration file must belong to this user.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# The protected configuration file's owner and DACL: GetNamedSecurityInfoW
+# and ConvertSidToStringSidW (Win32_Security_Authorization), ACL and ACE
+# walking (Win32_Security), the process token (Win32_System_Threading), and
+# LocalFree/CloseHandle (Win32_Foundation).
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
 
 # `autotests = false` above, so a `tests/` file reaches a binary only through
 # this root.

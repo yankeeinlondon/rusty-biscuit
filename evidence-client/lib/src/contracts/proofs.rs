@@ -64,7 +64,7 @@ pub struct ProofCell {
     pub target: String,
     pub producer_kind: String,
     /// A hosted producer's `run_id` and `attempt`, which its completion record
-    /// must repeat.
+    /// must repeat; `None` on a hosted cell matches no record.
     pub run_id: Option<String>,
     pub attempt: Option<u64>,
 }
@@ -219,12 +219,11 @@ pub fn completion_binding_problems(record: &Object, cell: &ProofCell) -> Vec<Pro
     bind("gate", Json::string(&cell.gate));
     if cell.producer_kind == "hosted" {
         bind("head", Json::string(&cell.head));
-        if let Some(run) = &cell.run_id {
-            bind("run", Json::string(run));
-        }
-        if let Some(attempt) = cell.attempt {
-            bind("attempt", Json::uint(attempt));
-        }
+        // A hosted observation always records both; one this cell could not
+        // read (an attempt past `u64`) binds as `null`, which no valid
+        // record matches, rather than being skipped.
+        bind("run", cell.run_id.as_deref().map_or(Json::Null, Json::string));
+        bind("attempt", cell.attempt.map_or(Json::Null, Json::uint));
     }
     if TEST_TIERS.contains(&cell.gate.as_str())
         && !record

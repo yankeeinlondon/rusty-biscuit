@@ -1,0 +1,631 @@
+//! `EvidenceClient::evaluate`: candidate discovery by R2 point lookups,
+//! then [`super::decide`].
+//!
+//! Every read is a point `get` or `head`; nothing lists. A main reader
+//! consults `main/`; a verified same-repository pull-request reader
+//! consults `main/`, `prs/{number}/`, and its source branch's digest, and
+//! collects every candidate before deciding, so a failure in its own prefix
+//! is never hidden by a pass on main. Each index's version (or absence) is
+//! recorded and rechecked before the result is returned; a change reruns
+//! the evaluation, at most [`FRESHNESS_ROUNDS`] times.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::future::poll_fn;
+
+use crate::canonical::{Json, Object};
+use crate::client::Services;
+use crate::contracts::{
+    CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, Document, DocumentError, ENVIRONMENTS,
+    MEMBER_LIMIT, Observation, RECORD_SIZE_LIMIT, ReferenceKind, ReportReference,
+};
+use crate::error::EvidenceError;
+use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
+use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
+use crate::storage::{ETag, ObjectBody, ObjectKey, ObjectStore};
+
+use super::plan::{Plan, PlannedCell};
+use super::{
+    Availability, Candidate, CandidateDocument, CellState, ConsultedVersion, ProofFile, Retained,
+    Source, VerificationRequest, VerificationResult, decide,
+};
+
+/// Evaluation rounds before a result that keeps changing is unavailable.
+pub const FRESHNESS_ROUNDS: u32 = 3;
+
+/// Where a missing blob was expected, in a report-unavailable reason.
+const STORE: &str = "the evidence store";
+
+pub(crate) async fn evaluate(
+    context: &RepositoryContext,
+    services: &Services,
+    request: &VerificationRequest,
+) -> Result<VerificationResult, EvidenceError> {
+    if request.context() != context {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the request is for repository {} ({}), and this client reads {} ({})",
+            request.context().full_name,
+            request.context().repository_id,
+            context.full_name,
+            context.repository_id
+        )));
+    }
+    if request.cells().is_empty() {
+        return Ok(VerificationResult {
+            policy_digest: crate::git_inputs::policy_digest().to_owned(),
+            ..VerificationResult::default()
+        });
+    }
+    let git = services.git.as_ref();
+    let head = request.head();
+    let Some(head_tree) = git.commit_tree(head).await? else {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the head {} is not a commit in this repository",
+            head.0
+        )));
+    };
+    let scopes = reader_scopes(services, context, request.scope()).await?;
+    let lookups = lookups(services, request, &head_tree).await?;
+    let mut reader = Reader {
+        store: services.store.as_ref(),
+        keys: Keys::new(context),
+        context,
+        blobs: HashMap::new(),
+    };
+    for round in 1..=FRESHNESS_ROUNDS {
+        let mut found = Found::default();
+        for scope in &scopes {
+            for lookup in &lookups {
+                reader.read_index(scope, lookup, &mut found).await?;
+            }
+        }
+        rank(&mut found.candidates, services).await?;
+        let availability = found.availability();
+        let mut result = decide(request, &found.candidates, git, &availability).await?;
+
+        // Version-1 receipts: exact tree, whole environment, pass-only, and
+        // read only for environments modern evidence left without a pass.
+        let environments: BTreeSet<&str> = result
+            .decisions
+            .iter()
+            .filter(|decision| decision.state != CellState::Accepted)
+            .filter(|decision| {
+                request
+                    .plan()
+                    .cell(&decision.cell)
+                    .is_some_and(|planned| planned.test_filter.is_none())
+            })
+            .map(|decision| decision.cell.environment.as_str())
+            .collect();
+        let mut legacy_found = false;
+        for environment in environments {
+            legacy_found |= reader
+                .read_legacy(environment, &head_tree, request, &mut found)
+                .await?;
+        }
+        if legacy_found {
+            rank(&mut found.candidates, services).await?;
+            let availability = found.availability();
+            result = decide(request, &found.candidates, git, &availability).await?;
+        }
+        apply_integrity(&mut result, &found.integrity);
+
+        if reader.unchanged(&found.consulted).await? {
+            result.consulted = found
+                .consulted
+                .into_iter()
+                .map(|(key, etag)| ConsultedVersion { key, etag })
+                .collect();
+            result.rounds = round;
+            return Ok(result);
+        }
+    }
+    Err(EvidenceError::Unavailable(format!(
+        "evidence changed while it was read in each of {FRESHNESS_ROUNDS} evaluation rounds"
+    )))
+}
+
+/// The prefixes a reader consults, after verifying a pull request's facts
+/// with the forge rather than taking a branch name from the caller.
+async fn reader_scopes(
+    services: &Services,
+    context: &RepositoryContext,
+    scope: &Scope,
+) -> Result<Vec<Scope>, EvidenceError> {
+    match scope {
+        Scope::Main => Ok(vec![Scope::Main]),
+        Scope::Branch { .. } => Ok(vec![Scope::Main, scope.clone()]),
+        Scope::PullRequest(number) => {
+            let Some(facts) = services.forge.pull_request(*number).await? else {
+                return Err(EvidenceError::InvalidInput(format!(
+                    "pull request {number} is unknown to the forge"
+                )));
+            };
+            if facts.head_repository_id != context.repository_id {
+                return Err(EvidenceError::InvalidInput(format!(
+                    "pull request {number} comes from repository {}; evidence is read only for \
+                     same-repository pull requests",
+                    facts.head_repository_id
+                )));
+            }
+            let branch = facts.head_ref.strip_prefix("refs/heads/").unwrap_or(&facts.head_ref);
+            Ok(vec![
+                Scope::Main,
+                Scope::PullRequest(*number),
+                Scope::Branch {
+                    digest: branch_digest(facts.head_repository_id, branch),
+                },
+            ])
+        }
+    }
+}
+
+/// One index key to read in every consulted scope.
+struct Lookup {
+    /// The key's cell (a narrowed probe's environment may differ from the
+    /// requested cell's).
+    cell: CellKey,
+    inputs: InputDescriptor,
+    /// The requested cells the lookup serves.
+    found_for: Vec<CellKey>,
+}
+
+/// The input keys evidence of the plan cell `planned`, observed at `head`
+/// (whose root tree is `tree`), is stored under. Writers record under every
+/// descriptor returned and readers probe every one, so the two can never
+/// disagree about where a cell's evidence lives.
+///
+/// A narrowed cell has exactly its filter and tree. Any other cell has its
+/// gate-input identity first, when the plan declares a closure and the
+/// identity is provable at `head`, and always its exact tree. A narrowed
+/// key does not name an environment: a reader probes it in every
+/// environment, while a writer records under its own.
+///
+/// # Errors
+///
+/// Only when `git` cannot answer; an unprovable identity omits the
+/// identity key instead.
+pub async fn input_descriptors(
+    git: &dyn GitObjects,
+    plan: &Plan,
+    planned: &PlannedCell,
+    head: &ObjectId,
+    tree: &ObjectId,
+) -> Result<Vec<InputDescriptor>, EvidenceError> {
+    let cell = &planned.cell;
+    if let Some(filter) = &planned.test_filter {
+        return Ok(vec![InputDescriptor::narrowed(filter, tree.clone())]);
+    }
+    let mut descriptors = Vec::with_capacity(2);
+    if let Some(paths) = plan.input_paths(&cell.package, &cell.gate)
+        && let InputIdentity::Proved(identity) =
+            gate_input_identity(git, head, &paths, Some(&cell.gate)).await?
+    {
+        descriptors.push(InputDescriptor::Identity(identity));
+    }
+    descriptors.push(InputDescriptor::Tree(tree.clone()));
+    Ok(descriptors)
+}
+
+/// The lookups of each resolved cell: its [`input_descriptors`], with a
+/// narrowed key probed in all four environments.
+async fn lookups(
+    services: &Services,
+    request: &VerificationRequest,
+    head_tree: &ObjectId,
+) -> Result<Vec<Lookup>, EvidenceError> {
+    let mut by_key: BTreeMap<(CellKey, String), Lookup> = BTreeMap::new();
+    let mut add = |cell: CellKey, inputs: InputDescriptor, found_for: &CellKey| -> Result<(), EvidenceError> {
+        let segments = inputs.segments()?.join("/");
+        let entry = by_key.entry((cell.clone(), segments)).or_insert_with(|| Lookup {
+            cell,
+            inputs,
+            found_for: Vec::new(),
+        });
+        if !entry.found_for.contains(found_for) {
+            entry.found_for.push(found_for.clone());
+        }
+        Ok(())
+    };
+    for wanted in request.resolved_cells() {
+        let planned = request.plan().cell(&wanted).expect("resolved cells are plan cells");
+        let descriptors =
+            input_descriptors(services.git.as_ref(), request.plan(), planned, request.head(), head_tree).await?;
+        for descriptor in descriptors {
+            if matches!(descriptor, InputDescriptor::Narrowed { .. }) {
+                for environment in ENVIRONMENTS {
+                    let cell = CellKey {
+                        environment: (*environment).to_owned(),
+                        ..wanted.clone()
+                    };
+                    add(cell, descriptor.clone(), &wanted)?;
+                }
+            } else {
+                add(wanted.clone(), descriptor, &wanted)?;
+            }
+        }
+    }
+    Ok(by_key.into_values().collect())
+}
+
+/// What one round read.
+#[derive(Default)]
+struct Found {
+    candidates: Vec<Candidate>,
+    /// `(observation, reference kind, reference)` to retrieved bytes.
+    retained: BTreeMap<(String, ReferenceKind, String), Retained>,
+    consulted: BTreeMap<ObjectKey, Option<ETag>>,
+    /// Records that exist and do not validate, by the cells they concern.
+    integrity: Vec<(Vec<CellKey>, String)>,
+}
+
+impl Found {
+    fn availability(&self) -> StoredAvailability<'_> {
+        StoredAvailability {
+            retained: &self.retained,
+        }
+    }
+
+    fn keep(&mut self, key: (String, ReferenceKind, String), retained: Retained) {
+        let better = matches!(retained, Retained::Bytes(_));
+        match self.retained.get(&key) {
+            Some(Retained::Bytes(_)) => {}
+            Some(_) if !better => {}
+            _ => {
+                self.retained.insert(key, retained);
+            }
+        }
+    }
+}
+
+/// Availability from verified blobs: a reference with no attachment, an
+/// unavailable attachment, or a missing blob is unretained.
+struct StoredAvailability<'a> {
+    retained: &'a BTreeMap<(String, ReferenceKind, String), Retained>,
+}
+
+impl StoredAvailability<'_> {
+    fn get(&self, observation: &str, kind: ReferenceKind, reference: &str) -> Retained {
+        self.retained
+            .get(&(observation.to_owned(), kind, reference.to_owned()))
+            .cloned()
+            .unwrap_or_else(|| Retained::Unretained {
+                holder: STORE.to_owned(),
+            })
+    }
+}
+
+impl Availability for StoredAvailability<'_> {
+    fn report(&self, observation: &Observation, report: &ReportReference) -> Retained {
+        self.get(observation.id(), ReferenceKind::Report, &report.path)
+    }
+
+    fn proof(&self, observation: &Observation, file: ProofFile) -> Retained {
+        let kind = match file {
+            ProofFile::ExpectedListing => ReferenceKind::ExpectedListing,
+            ProofFile::CompletionRecord => ReferenceKind::CompletionRecord,
+        };
+        self.get(observation.id(), kind, "")
+    }
+}
+
+struct Reader<'a> {
+    store: &'a dyn ObjectStore,
+    keys: Keys,
+    context: &'a RepositoryContext,
+    /// Blobs read and verified in this evaluation, by SHA-256; `None` when
+    /// absent. Never kept beyond one evaluation.
+    blobs: HashMap<String, Option<Vec<u8>>>,
+}
+
+fn scope_text(scope: &Scope) -> String {
+    match scope {
+        Scope::Main => "main".to_owned(),
+        Scope::PullRequest(number) => format!("prs/{number}"),
+        Scope::Branch { digest } => format!("branches/{digest}"),
+    }
+}
+
+/// A body read to its end, refused once it passes its limit.
+async fn read_body(key: &ObjectKey, mut body: ObjectBody) -> Result<Vec<u8>, EvidenceError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = poll_fn(|context| body.chunks.as_mut().poll_next(context)).await {
+        bytes.extend_from_slice(&chunk?);
+        if bytes.len() as u64 > body.limit {
+            return Err(EvidenceError::Malformed {
+                key: key.0.clone(),
+                reason: format!("is larger than the {}-byte limit", body.limit),
+            });
+        }
+    }
+    Ok(bytes)
+}
+
+impl Reader<'_> {
+    fn relative<'k>(&self, key: &'k ObjectKey) -> &'k str {
+        key.0
+            .strip_prefix(&format!("{}/", self.context.segment))
+            .unwrap_or(&key.0)
+    }
+
+    /// `Ok(None)` when absent; a body over `limit` is malformed.
+    async fn get(&self, key: &ObjectKey, limit: u64) -> Result<Option<(ETag, Result<Vec<u8>, String>)>, EvidenceError> {
+        let Some(body) = self.store.get(key, limit).await? else {
+            return Ok(None);
+        };
+        let etag = body.meta.etag.clone();
+        match read_body(key, body).await {
+            Ok(bytes) => Ok(Some((etag, Ok(bytes)))),
+            Err(EvidenceError::Malformed { reason, .. }) => Ok(Some((etag, Err(reason)))),
+            Err(other) => Err(other),
+        }
+    }
+
+    async fn read_index(&mut self, scope: &Scope, lookup: &Lookup, found: &mut Found) -> Result<(), EvidenceError> {
+        let key = self.keys.cell_index(scope, &lookup.cell, &lookup.inputs)?;
+        let integrity = |found: &mut Found, reason: String| {
+            found
+                .integrity
+                .push((lookup.found_for.clone(), format!("malformed-record: {}: {reason}", key.0)));
+        };
+        let read = self.get(&key, CONTROL_DOCUMENT_LIMIT as u64).await?;
+        found
+            .consulted
+            .insert(key.clone(), read.as_ref().map(|(etag, _)| etag.clone()));
+        let Some((_, bytes)) = read else {
+            return Ok(());
+        };
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                integrity(found, reason);
+                return Ok(());
+            }
+        };
+        let index = match CellIndex::load(&bytes) {
+            Ok(index) => index,
+            Err(error @ DocumentError::Incompatible { .. }) => return Err(error.into_stored_error(&key.0)),
+            Err(error) => {
+                integrity(found, error.to_string());
+                return Ok(());
+            }
+        };
+        let expected = self.keys.revision(scope, &lookup.cell, &lookup.inputs, &index.sha256)?;
+        if index.revision != self.relative(&expected) {
+            integrity(
+                found,
+                format!("names revision {}, which is not this cell's revision {}", index.revision, expected.0),
+            );
+            return Ok(());
+        }
+        let revision = match self.get(&expected, RECORD_SIZE_LIMIT as u64).await? {
+            None => {
+                integrity(found, format!("names revision {}, which is absent", expected.0));
+                return Ok(());
+            }
+            Some((_, Err(reason))) => {
+                integrity(found, format!("revision {}: {reason}", expected.0));
+                return Ok(());
+            }
+            Some((_, Ok(bytes))) => bytes,
+        };
+        if let Err(error) = index.verify(&revision) {
+            integrity(found, error.to_string());
+            return Ok(());
+        }
+        let record = match CellRecord::load(&revision) {
+            Ok(record) => record,
+            Err(error @ DocumentError::Incompatible { .. }) => return Err(error.into_stored_error(&expected.0)),
+            Err(error) => {
+                integrity(found, format!("revision {}: {error}", expected.0));
+                return Ok(());
+            }
+        };
+        let header = record.header();
+        let inputs = lookup.inputs.segments()?.join("/");
+        if header.repository_id != self.context.repository_id
+            || header.scope != scope_text(scope)
+            || header.cell != lookup.cell
+            || header.inputs != inputs
+        {
+            integrity(
+                found,
+                format!("revision {} describes another repository, scope, cell, or input key", expected.0),
+            );
+            return Ok(());
+        }
+        self.attach(&record, found).await?;
+        for group in record.groups() {
+            let mut collection = Object::new();
+            collection
+                .insert("schema_version", Json::uint(3))
+                .insert("environment", Json::string(group.environment()))
+                .insert("head", Json::string(group.head()))
+                .insert("tree", Json::string(group.tree()))
+                .insert(
+                    "observations",
+                    Json::Array(
+                        group
+                            .observations()
+                            .iter()
+                            .map(|observation| Json::Object(observation.value().clone()))
+                            .collect(),
+                    ),
+                );
+            found.candidates.push(Candidate {
+                environment: header.cell.environment.clone(),
+                commit: ObjectId(group.head().to_owned()),
+                rank: 0,
+                source: Source::Record {
+                    index_key: key.0.clone(),
+                    revision: expected.0.clone(),
+                },
+                document: CandidateDocument::Value(Json::Object(collection)),
+                found_for: lookup.found_for.clone(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Fetches the blobs a pass would rest on. Only complete passes are
+    /// asked about; a failure stays visible without its bytes.
+    async fn attach(&mut self, record: &CellRecord, found: &mut Found) -> Result<(), EvidenceError> {
+        for group in record.groups() {
+            for observation in group.observations() {
+                let complete = observation.run_completion() == "complete" && observation.completion() == "complete";
+                if !complete || observation.outcome() != "pass" {
+                    continue;
+                }
+                for attachment in record.attachments_of(observation.id()) {
+                    let reference = match attachment.reference_kind {
+                        ReferenceKind::Report => attachment.original_reference.clone(),
+                        ReferenceKind::ExpectedListing | ReferenceKind::CompletionRecord => String::new(),
+                        ReferenceKind::CommandStatus | ReferenceKind::CommandCompletion => continue,
+                    };
+                    let retained = match attachment.proof() {
+                        None => Retained::Unretained {
+                            holder: STORE.to_owned(),
+                        },
+                        Some(blob) => match self.blob(&blob.sha256).await? {
+                            Some(bytes) => Retained::Bytes(bytes),
+                            None => Retained::Unretained {
+                                holder: STORE.to_owned(),
+                            },
+                        },
+                    };
+                    found.keep(
+                        (observation.id().to_owned(), attachment.reference_kind, reference),
+                        retained,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn blob(&mut self, sha256: &str) -> Result<Option<Vec<u8>>, EvidenceError> {
+        if let Some(known) = self.blobs.get(sha256) {
+            return Ok(known.clone());
+        }
+        let key = self.keys.blob(sha256)?;
+        let bytes = match self.get(&key, MEMBER_LIMIT as u64).await? {
+            None | Some((_, Err(_))) => None,
+            // The resolver checks these bytes against the observation's own
+            // digest; a blob whose bytes are not its name proves nothing.
+            Some((_, Ok(bytes))) => (biscuit_hash::sha256_hash_bytes(&bytes) == sha256).then_some(bytes),
+        };
+        self.blobs.insert(sha256.to_owned(), bytes.clone());
+        Ok(bytes)
+    }
+
+    /// Reads `legacy/<environment>/<tree>.json`; `true` when it exists.
+    async fn read_legacy(
+        &mut self,
+        environment: &str,
+        head_tree: &ObjectId,
+        request: &VerificationRequest,
+        found: &mut Found,
+    ) -> Result<bool, EvidenceError> {
+        let key = self.keys.legacy(environment, head_tree)?;
+        let read = self.get(&key, CONTROL_DOCUMENT_LIMIT as u64).await?;
+        found
+            .consulted
+            .insert(key.clone(), read.as_ref().map(|(etag, _)| etag.clone()));
+        let Some((_, bytes)) = read else {
+            return Ok(false);
+        };
+        let found_for: Vec<CellKey> = request
+            .cells()
+            .iter()
+            .filter(|cell| cell.environment == environment)
+            .cloned()
+            .collect();
+        let bytes = match bytes {
+            Ok(bytes) => bytes,
+            Err(reason) => {
+                found.integrity.push((found_for, format!("malformed-record: {}: {reason}", key.0)));
+                return Ok(false);
+            }
+        };
+        let text = String::from_utf8_lossy(&bytes).into_owned();
+        let commit = crate::canonical::load_strict(&bytes, CONTROL_DOCUMENT_LIMIT)
+            .ok()
+            .and_then(|value| value.as_object()?.get("head")?.as_str().map(str::to_owned))
+            .map(ObjectId)
+            .filter(|id| id.to_raw().is_some())
+            .unwrap_or_else(|| ObjectId("0".repeat(40)));
+        found.candidates.push(Candidate {
+            environment: environment.to_owned(),
+            commit,
+            rank: 0,
+            source: Source::Legacy { key: key.0.clone() },
+            document: CandidateDocument::Text(text),
+            found_for,
+        });
+        Ok(true)
+    }
+
+    /// Whether every consulted key still has the version it was read at.
+    async fn unchanged(&self, consulted: &BTreeMap<ObjectKey, Option<ETag>>) -> Result<bool, EvidenceError> {
+        for (key, etag) in consulted {
+            let now = self.store.head(key).await?.map(|meta| meta.etag);
+            if &now != etag {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+}
+
+/// Presentation ranks from ancestry alone: a candidate is ranked by how many
+/// other candidate commits descend from it, so the newest come first.
+/// Lookup order never matters: candidates are sorted by rank, then by a
+/// stable textual key.
+async fn rank(candidates: &mut [Candidate], services: &Services) -> Result<(), EvidenceError> {
+    let commits: BTreeSet<ObjectId> = candidates.iter().map(|candidate| candidate.commit.clone()).collect();
+    let mut ranks: BTreeMap<ObjectId, usize> = BTreeMap::new();
+    for commit in &commits {
+        let mut newer = 0;
+        for other in &commits {
+            if other != commit && services.git.is_ancestor(commit, other).await? == Some(true) {
+                newer += 1;
+            }
+        }
+        ranks.insert(commit.clone(), newer);
+    }
+    for candidate in candidates.iter_mut() {
+        candidate.rank = ranks[&candidate.commit];
+    }
+    let environment = |name: &str| ENVIRONMENTS.iter().position(|known| *known == name);
+    let location = |candidate: &Candidate| match &candidate.source {
+        Source::Record { index_key, .. } => index_key.clone(),
+        Source::Legacy { key } => key.clone(),
+        Source::Note => String::new(),
+    };
+    candidates.sort_by(|left, right| {
+        (left.rank, environment(&left.environment), location(left), &left.commit)
+            .cmp(&(right.rank, environment(&right.environment), location(right), &right.commit))
+    });
+    Ok(())
+}
+
+/// A record that exists and does not validate may hide a newer failure, so
+/// the cells it concerns are refused, with the integrity problem visible.
+fn apply_integrity(result: &mut VerificationResult, integrity: &[(Vec<CellKey>, String)]) {
+    for (cells, reason) in integrity {
+        result.rejections.push(reason.clone());
+        for decision in &mut result.decisions {
+            let l1 = CellKey {
+                gate: "L1".to_owned(),
+                ..decision.cell.clone()
+            };
+            let check_through_l1 = decision.cell.gate == "check" && cells.contains(&l1);
+            if cells.contains(&decision.cell) || check_through_l1 {
+                decision.state = CellState::Rejected;
+                decision.evidence = None;
+                if !decision.reasons.contains(reason) {
+                    decision.reasons.push(reason.clone());
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,119 @@
+{
+  "kind": "retention_certification_report",
+  "schema_version": 1,
+  "subject": "evidence-client retention: EvidenceClient::certify_retention over the conditional in-memory store",
+  "method": "Every interleaving is scripted with MemoryStore hooks and every passage of time by advancing the injected Clock; no test sleeps. A concurrent writer's or sweep's result is computed on a fork of the store and replayed by the hook at the scripted moment.",
+  "invariants": [
+    {
+      "id": "no-lost-indexed-append",
+      "statement": "An observation an append indexed is still indexed after any compaction or cleanup; the append or the compaction that loses the index race rereads and merges, and an index is never deleted."
+    },
+    {
+      "id": "no-erased-unresolved-failure",
+      "statement": "An unresolved failure or conflict, and every retry predecessor it needs to validate, survives classification, compaction, revision deletion, and pull-request cleanup."
+    },
+    {
+      "id": "no-pass-with-missing-bytes",
+      "statement": "After cleanup, a pass whose cited bytes are gone is not Accepted by EvidenceClient::evaluate, and a failure's metadata stays visible without its bytes."
+    }
+  ],
+  "scenarios": [
+    {
+      "id": "append-loses-cas-to-compaction",
+      "description": "A compaction replaces the index between a producer's read and its conditional index write; the producer's append rereads the compacted record and merges its failure into it.",
+      "test": "retention::scenario_append_loses_cas_to_compaction",
+      "asserts": ["no-lost-indexed-append", "no-erased-unresolved-failure"]
+    },
+    {
+      "id": "compaction-loses-cas-to-append",
+      "description": "A producer's append lands between a sweep's read and its conditional index write; the compaction rereads, keeps the late observation, and compacts again without overwriting.",
+      "test": "retention::scenario_compaction_loses_cas_to_append",
+      "asserts": ["no-lost-indexed-append", "no-erased-unresolved-failure"]
+    },
+    {
+      "id": "cleanup-encounters-unindexed-new-revision",
+      "description": "A producer crashed after writing its revision and before its index write; the revision holds a failure no index names. A later revision appears after the first sweep. Neither is deleted: the first holds an unresolved failure, the second is unclassified.",
+      "test": "retention::scenario_cleanup_encounters_unindexed_new_revision",
+      "asserts": ["no-erased-unresolved-failure"]
+    },
+    {
+      "id": "producer-restores-deleted-blob",
+      "description": "A sweep deletes a blob it found unreferenced in two sweeps a day apart while a producer is citing it; the producer's post-write check restores it and the pass is accepted.",
+      "test": "retention::scenario_producer_restores_deleted_blob",
+      "asserts": ["no-lost-indexed-append", "no-pass-with-missing-bytes"]
+    },
+    {
+      "id": "producer-crashes-before-restore",
+      "description": "The same race, with the producer crashing before its post-write check: the pass citing the deleted blob is not accepted, the failure citing it stays visible, and later sweeps keep both.",
+      "test": "retention::scenario_producer_crashes_before_restore",
+      "asserts": ["no-pass-with-missing-bytes", "no-erased-unresolved-failure"]
+    },
+    {
+      "id": "release-pin-appears-during-classification",
+      "description": "A release snapshot citing an unreferenced blob is written while the sweep classifies; the recheck finds the release listing changed, the sweep recalculates, and the pinned blob is never deleted.",
+      "test": "retention::scenario_release_pin_appears_during_classification",
+      "asserts": ["no-pass-with-missing-bytes"]
+    },
+    {
+      "id": "inputs-change-and-later-revert",
+      "description": "A cell's inputs change and fail, then revert: classification keeps the latest pass at the old inputs and the failure at the changed ones, and the reverted head is accepted.",
+      "test": "retention::scenario_inputs_change_and_later_revert",
+      "asserts": ["no-erased-unresolved-failure", "no-pass-with-missing-bytes"]
+    },
+    {
+      "id": "consulted-version-changes-and-reverts",
+      "description": "An index the certificate consulted is replaced and restored to its exact bytes before deletion; the new version invalidates the certificate and the sweep recalculates before deleting.",
+      "test": "retention::scenario_consulted_version_changes_and_reverts",
+      "asserts": ["no-lost-indexed-append"]
+    },
+    {
+      "id": "close-races-with-late-upload",
+      "description": "A late pass lands while a closed pull request is cleaned; the cleanup keeps it, keeps the unresolved failure, and an upload after the close still appends to the kept index.",
+      "test": "retention::scenario_close_races_with_late_upload",
+      "asserts": ["no-lost-indexed-append", "no-erased-unresolved-failure"]
+    }
+  ],
+  "clauses": [
+    {
+      "rule": "Compaction keeps the latest qualifying pass, unresolved failures, and retry predecessors; indexes stay as stable entry points",
+      "tests": ["retention::a_sweep_compacts_superseded_observations_and_keeps_unresolved_failures"]
+    },
+    {
+      "rule": "A released revision is sealed under superseded/ and deleted only after two complete sweeps at least 24 hours apart; a blob only when unreferenced in both",
+      "tests": [
+        "retention::two_complete_sweeps_a_day_apart_seal_then_delete_and_blobs_need_two_more",
+        "retention::a_second_sweep_within_a_day_deletes_nothing"
+      ]
+    },
+    {
+      "rule": "Every listing is consumed to its last page; an erroring or truncated listing cancels everything",
+      "tests": [
+        "retention::paged_listings_are_consumed_to_their_last_page",
+        "retention::an_erroring_or_truncated_listing_cancels_everything"
+      ]
+    },
+    {
+      "rule": "An unreadable record or a pinned document this client cannot validate cancels deletion",
+      "tests": ["retention::an_unreadable_record_or_unknown_pinned_document_cancels_deletion"]
+    },
+    {
+      "rule": "Changed versions invalidate the certificate and require recalculation, bounded by RETENTION_ROUNDS",
+      "tests": [
+        "retention::a_stale_certificate_is_recalculated_and_endless_change_is_unavailable",
+        "retention::scenario_consulted_version_changes_and_reverts"
+      ]
+    },
+    {
+      "rule": "The certificate binds the consulted versions and preservation set; the sweep manifest and pointer name it",
+      "tests": ["retention::the_stored_certificate_manifest_and_pointer_name_each_other"]
+    },
+    {
+      "rule": "Pull-request close cleanup compacts its prefixes; an unmerged PR keeps unresolved failures; a merged PR needs a durable promotion acknowledgment",
+      "tests": [
+        "retention::closing_an_unmerged_pull_request_keeps_only_its_unresolved_failures",
+        "retention::a_merged_pull_request_without_a_promotion_acknowledgment_keeps_everything",
+        "retention::closing_a_pull_request_the_forge_does_not_know_is_invalid"
+      ]
+    }
+  ]
+}

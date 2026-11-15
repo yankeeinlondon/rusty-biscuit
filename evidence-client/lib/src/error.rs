@@ -41,6 +41,12 @@ pub enum EvidenceError {
     /// Different bytes already exist under an immutable, content-named key.
     #[error("integrity conflict at {0}")]
     Integrity(String),
+    /// Appending would grow a cell's record past the revision bound. The
+    /// index is left as it was and the cell stays unproved; retrying cannot
+    /// succeed until retention compacts the record, so this is not
+    /// [`EvidenceError::Unavailable`].
+    #[error("record full at {key}: {reason}")]
+    RecordFull { key: String, reason: String },
     /// Retries are exhausted; the answer is unknown, so reuse is refused and
     /// work stays scheduled.
     #[error("evidence unavailable: {0}")]
@@ -64,6 +70,7 @@ impl EvidenceError {
             | Self::Missing(_)
             | Self::Unauthorized(_)
             | Self::Integrity(_)
+            | Self::RecordFull { .. }
             | Self::Unavailable(_)
             | Self::Unimplemented(_) => EXIT_UNAVAILABLE,
         }

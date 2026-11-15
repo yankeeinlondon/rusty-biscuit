@@ -222,12 +222,17 @@ lowercase hex, which keeps the three forms from ever colliding.
 | `release_result` | `rb/release-results/<tag>.json` |
 | `release_record` | `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>.json` |
 | `superseded` | `rb/superseded/<yyyy-mm-dd>/<the original key without rb/>` |
+| `sweep` | `rb/maintenance/sweeps/<sha256>.json` |
+| `sweep_pointer` | `rb/maintenance/sweeps/latest.json` |
+| `inventory_page` | `rb/maintenance/pages/<sha256>.json` |
+| `retention_certificate` | `rb/maintenance/certificates/<sha256>.json` |
 
 A revision is named by the SHA-256 of its canonical bytes, so an identical
 retry writes the same key. For example, the cell `{biscuit-hash,
 macos-latest, L1}` with identity `aaaa…` on `main` is indexed at
 `rb/main/biscuit-hash/macos-latest/L1/aaaa….json`.
 
-The branch digest is **planned**: SHA-256 of the canonical JSON
-`["github.com", <source repository id>, "refs/heads/<full branch name>"]`.
-Until it lands, `Scope::Branch` takes the digest from its caller.
+A branch's digest (`keys::branch_digest`) is the SHA-256 of the canonical
+JSON `["github.com", <source repository id>, "refs/heads/<full branch name>"]`.
+`evaluate` computes it for a pull request from the forge's facts; a
+`Scope::Branch` reader supplies its digest itself.

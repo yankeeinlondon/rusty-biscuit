@@ -43,6 +43,18 @@ pub enum Scope {
     Branch { digest: String },
 }
 
+impl Scope {
+    /// The scope as key prefixes and record headers spell it: `main`,
+    /// `prs/<number>`, or `branches/<digest>`.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Main => "main".to_owned(),
+            Self::PullRequest(number) => format!("prs/{number}"),
+            Self::Branch { digest } => format!("branches/{digest}"),
+        }
+    }
+}
+
 /// One unit of planned work: `{package, environment, gate}`.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CellKey {
@@ -192,6 +204,39 @@ impl InputDescriptor {
     }
 }
 
+impl InputDescriptor {
+    /// The descriptor whose (encoded) key segments are `segments`; `None`
+    /// for anything [`Self::segments`] cannot have produced.
+    pub fn from_segments(segments: &[&str]) -> Option<Self> {
+        let tree = |segment: &str| {
+            segment
+                .strip_prefix("tree-")
+                .filter(|tree| require_hex(tree, 40..=40, "tree").is_ok())
+                .map(|tree| ObjectId(tree.to_owned()))
+        };
+        match segments {
+            [only] => match tree(only) {
+                Some(tree) => Some(Self::Tree(tree)),
+                None => require_hex(only, 8..=64, "identity").is_ok().then(|| Self::Identity((*only).to_owned())),
+            },
+            ["narrowed", digest, last] => {
+                require_hex(digest, 64..=64, "filter digest").ok()?;
+                Some(Self::Narrowed { filter_digest: (*digest).to_owned(), tree: tree(last)? })
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Where a cell index or revision key puts its record: scope, cell, and
+/// input key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellCoordinates {
+    pub scope: Scope,
+    pub cell: CellKey,
+    pub inputs: InputDescriptor,
+}
+
 fn tree_segment(tree: &ObjectId) -> Result<String, EvidenceError> {
     require_object_id(tree, "tree")?;
     Ok(format!("tree-{}", tree.0))
@@ -213,6 +258,19 @@ fn require_hex(
 fn require_object_id(id: &ObjectId, what: &str) -> Result<(), EvidenceError> {
     require_hex(&id.0, 40..=40, what)
 }
+
+/// The top-level areas of the object layout [`Keys::area`] lists.
+pub const AREAS: &[&str] = &[
+    "main",
+    "prs",
+    "branches",
+    "revisions",
+    "releases",
+    "promotions",
+    "legacy",
+    "superseded",
+    "blobs/sha256",
+];
 
 /// Builds every object key for one repository segment. Fixed words (`main`,
 /// `prs`, `revisions`, ...) are written as is; everything variable is
@@ -366,5 +424,131 @@ impl Keys {
             return Err(EvidenceError::InvalidInput(format!("{} is already a snapshot", original.0)));
         }
         self.key(["superseded", date, relative], "")
+    }
+
+    /// Everything under one scope's indexes: `rb/main/`, `rb/prs/<number>/`,
+    /// or `rb/branches/<digest>/`.
+    pub fn scope_prefix(&self, scope: &Scope) -> Result<ObjectKey, EvidenceError> {
+        self.key(Self::scope_segments(scope)?, "/")
+    }
+
+    /// Every revision of one scope: `rb/revisions/<scope>/`.
+    pub fn revisions_prefix(&self, scope: &Scope) -> Result<ObjectKey, EvidenceError> {
+        self.key([vec!["revisions".to_owned()], Self::scope_segments(scope)?].concat(), "/")
+    }
+
+    /// The listing prefix of one top-level area of the layout, `rb/<area>/`.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::InvalidInput`] for a name outside [`AREAS`].
+    pub fn area(&self, area: &str) -> Result<ObjectKey, EvidenceError> {
+        if !AREAS.contains(&area) {
+            return Err(EvidenceError::InvalidInput(format!("{area:?} is not an area of the object layout")));
+        }
+        self.key([area], "/")
+    }
+
+    /// A complete maintenance sweep's manifest, named by its SHA-256:
+    /// `rb/maintenance/sweeps/<sha256>.json`.
+    pub fn sweep(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(sha256, 64..=64, "sweep digest")?;
+        self.key(["maintenance", "sweeps", sha256], ".json")
+    }
+
+    /// The pointer to the last complete sweep: `rb/maintenance/sweeps/latest.json`.
+    pub fn sweep_pointer(&self) -> Result<ObjectKey, EvidenceError> {
+        self.key(["maintenance", "sweeps", "latest"], ".json")
+    }
+
+    /// One content-addressed inventory page: `rb/maintenance/pages/<sha256>.json`.
+    pub fn inventory_page(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(sha256, 64..=64, "page digest")?;
+        self.key(["maintenance", "pages", sha256], ".json")
+    }
+
+    /// A stored retention certificate: `rb/maintenance/certificates/<sha256>.json`.
+    pub fn retention_certificate(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(sha256, 64..=64, "certificate digest")?;
+        self.key(["maintenance", "certificates", sha256], ".json")
+    }
+
+    /// `key` without this repository's segment and `/`; `None` for another
+    /// repository's key.
+    fn relative<'k>(&self, key: &'k ObjectKey) -> Option<&'k str> {
+        key.0.strip_prefix(&encode_segment(&self.segment).ok()?)?.strip_prefix('/')
+    }
+
+    /// The scope, cell, and inputs `segments` spell: a scope's segments, the
+    /// three cell segments, then the input segments.
+    fn coordinates(segments: &[&str]) -> Option<CellCoordinates> {
+        let (scope, rest) = match segments {
+            ["main", rest @ ..] => (Scope::Main, rest),
+            ["prs", number, rest @ ..] => {
+                let parsed: u64 = number.parse().ok().filter(|number| *number > 0)?;
+                (parsed.to_string() == *number).then_some(())?;
+                (Scope::PullRequest(parsed), rest)
+            }
+            ["branches", digest, rest @ ..] => {
+                require_hex(digest, 64..=64, "branch digest").ok()?;
+                (Scope::Branch { digest: (*digest).to_owned() }, rest)
+            }
+            _ => return None,
+        };
+        let [package, environment, gate, inputs @ ..] = rest else {
+            return None;
+        };
+        Some(CellCoordinates {
+            scope,
+            cell: CellKey {
+                package: decode_segment(package).ok()?,
+                environment: decode_segment(environment).ok()?,
+                gate: decode_segment(gate).ok()?,
+            },
+            inputs: InputDescriptor::from_segments(inputs)?,
+        })
+    }
+
+    /// The coordinates of a cell index key, when `key` is exactly the key
+    /// [`Self::cell_index`] builds for them; `None` for anything else under
+    /// a scope (main's `latest.json` pointers included).
+    pub fn parse_index(&self, key: &ObjectKey) -> Option<CellCoordinates> {
+        let path = self.relative(key)?.strip_suffix(".json")?;
+        let segments: Vec<&str> = path.split('/').collect();
+        let coordinates = Self::coordinates(&segments)?;
+        let rebuilt = self.cell_index(&coordinates.scope, &coordinates.cell, &coordinates.inputs).ok()?;
+        (rebuilt == *key).then_some(coordinates)
+    }
+
+    /// The coordinates and SHA-256 of a revision key, when `key` is exactly
+    /// the key [`Self::revision`] builds for them.
+    pub fn parse_revision(&self, key: &ObjectKey) -> Option<(CellCoordinates, String)> {
+        let path = self.relative(key)?.strip_prefix("revisions/")?.strip_suffix(".json")?;
+        let (path, revision) = path.rsplit_once('/')?;
+        let segments: Vec<&str> = path.split('/').collect();
+        let coordinates = Self::coordinates(&segments)?;
+        let rebuilt = self
+            .revision(&coordinates.scope, &coordinates.cell, &coordinates.inputs, revision)
+            .ok()?;
+        (rebuilt == *key).then(|| (coordinates, revision.to_owned()))
+    }
+
+    /// The tag, cell, and inputs of a release-cited record key, when `key`
+    /// is exactly the key [`Self::release_record`] builds for them.
+    pub fn parse_release_record(&self, key: &ObjectKey) -> Option<(String, CellKey, InputDescriptor)> {
+        let path = self.relative(key)?.strip_prefix("releases/")?.strip_suffix(".json")?;
+        let segments: Vec<&str> = path.split('/').collect();
+        let [tag, package, environment, gate, inputs @ ..] = segments.as_slice() else {
+            return None;
+        };
+        let cell = CellKey {
+            package: decode_segment(package).ok()?,
+            environment: decode_segment(environment).ok()?,
+            gate: decode_segment(gate).ok()?,
+        };
+        let inputs = InputDescriptor::from_segments(inputs)?;
+        let tag = decode_segment(tag).ok()?;
+        let rebuilt = self.release_record(&tag, &cell, &inputs).ok()?;
+        (rebuilt == *key).then_some((tag, cell, inputs))
     }
 }

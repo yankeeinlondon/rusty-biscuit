@@ -1,2 +1,456 @@
-//! Turning a finished local or hosted run into a pending bundle of immutable
-//! observations and report bytes. Not implemented yet.
+//! Turning a finished run into a pending bundle: the original version-3
+//! collection, one cell record per cell and input key, and every report and
+//! proof byte those records cite, staged locally before anything is sent.
+//!
+//! Everything is validated, and every referenced local file read, before the
+//! first write to the pending store. A missing or mismatched local file does
+//! not refuse the run: its attachment is recorded as unavailable, so a
+//! failure stays visible and a pass without bytes is recorded but can never
+//! prove. See `evidence-client/docs/recording.md`.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+
+use async_trait::async_trait;
+use biscuit_file::{FileReference, FileReferenceError, FileReferenceKind, FileResolutionContext};
+
+use crate::canonical::Json;
+use crate::client::{EvidenceClient, LocalBytes};
+use crate::contracts::{
+    Attachment, Availability, BlobRef, COLLECTION_SIZE_LIMIT, CellRecord, CellRecordHeader,
+    CollectionGroup, Document, MEMBER_LIMIT, Observation, ParsedCollection, ReferenceKind,
+    parse_collection,
+};
+use crate::error::EvidenceError;
+use crate::git_inputs::GitObjects;
+use crate::keys::{CellKey, RepositoryContext, Scope, branch_digest};
+use crate::pending::{
+    AppendResult, BundleTarget, MemberRef, PendingBundle, PendingManifest, PendingStore,
+    SourceContext, scope_text,
+};
+use crate::qualification::{Plan, ProofFile, input_descriptors};
+
+/// One finished run to record. Nothing is inferred from the current
+/// directory: the plan, scope, source context, and run root are explicit.
+#[derive(Debug, Clone)]
+pub struct RecordingRequest {
+    pub context: RepositoryContext,
+    /// Where the observations are recorded, and so who may read them.
+    pub scope: Scope,
+    pub source: SourceContext,
+    /// The plan the run executed; it decides each cell's input keys.
+    pub plan: Plan,
+    /// The original version-3 collection, exactly as the producer wrote it.
+    pub collection: Vec<u8>,
+    /// The absolute directory the collection's relative report paths, and
+    /// the `{package}-{gate}.expected.json` / `.completion.json` proof files,
+    /// are resolved against.
+    pub run_root: PathBuf,
+}
+
+/// What the run's tests did, read from its observations. Independent of
+/// whether its evidence is ever published.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestOutcome {
+    /// At least one observation, and every one complete and passing.
+    Passed,
+    /// At least one observation failed.
+    Failed,
+    /// No failure, but an observation (or the run) is incomplete, or there
+    /// were no observations.
+    Incomplete,
+}
+
+/// A run staged as a pending bundle.
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub bundle: PendingBundle,
+    pub test: TestOutcome,
+}
+
+/// A recorded run after one publication attempt. `test` is fixed when the
+/// run is recorded; `publication` is advisory and never changes it. A
+/// failed publication leaves the bundle pending for replay.
+#[derive(Debug)]
+pub struct RunOutcome {
+    pub test: TestOutcome,
+    pub bundle_id: String,
+    pub publication: Result<AppendResult, EvidenceError>,
+}
+
+/// Validates `request`, reads every local file it cites, and stages the
+/// bundle in `pending`. Re-recording the same run returns the same bundle.
+///
+/// # Errors
+///
+/// `InvalidInput`, before anything is staged, for an invalid collection, a
+/// collection whose head or tree is not the source's, a cell the plan does
+/// not hold, an observation the record of its cell and inputs cannot hold
+/// (for example a test filter the plan does not name), a branch scope that
+/// is not the source branch's digest, or a relative run root. `local`'s own
+/// errors (an unreadable or oversized file) refuse the run the same way.
+/// `Integrity` and `Unavailable` come from staging.
+pub async fn record(
+    request: &RecordingRequest,
+    git: &dyn GitObjects,
+    local: &dyn LocalBytes,
+    pending: &PendingStore,
+) -> Result<Recorded, EvidenceError> {
+    validate_context(request)?;
+    let parsed = parse_collection(&request.collection, COLLECTION_SIZE_LIMIT).map_err(|problems| {
+        let joined: Vec<String> = problems.iter().map(ToString::to_string).collect();
+        EvidenceError::InvalidInput(format!("the collection: {}", joined.join("; ")))
+    })?;
+    let source = &request.source;
+    if parsed.head() != source.head.0 || parsed.tree() != source.tree.0 {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the collection is of head {} and tree {}, and the run's source is head {} and tree {}",
+            parsed.head(),
+            parsed.tree(),
+            source.head.0,
+            source.tree.0
+        )));
+    }
+
+    let mut files = LocalFiles::new(&request.run_root, local);
+    let mut attachments: BTreeMap<&str, Vec<Attachment>> = BTreeMap::new();
+    for observation in parsed.observations() {
+        attachments.insert(observation.id(), files.attachments(observation).await?);
+    }
+    let blobs = files.into_blobs();
+
+    let mut by_cell: BTreeMap<CellKey, Vec<&Observation>> = BTreeMap::new();
+    for observation in parsed.observations() {
+        let cell = CellKey {
+            package: observation.package().to_owned(),
+            environment: parsed.environment().to_owned(),
+            gate: observation.gate().to_owned(),
+        };
+        by_cell.entry(cell).or_default().push(observation);
+    }
+
+    let mut targets = Vec::new();
+    let mut records = Vec::new();
+    for (cell, observations) in &by_cell {
+        let Some(planned) = request.plan.cell(cell) else {
+            return Err(EvidenceError::InvalidInput(format!(
+                "the collection observes {}/{}/{}, which is not a cell of the plan",
+                cell.package, cell.environment, cell.gate
+            )));
+        };
+        for inputs in input_descriptors(git, &request.plan, planned, &source.head, &source.tree).await? {
+            let keyed: Vec<&Observation> = match &inputs {
+                // Only an unfiltered observation that recorded this very
+                // identity is keyed by it; every observation of the cell is
+                // still recorded under its exact tree.
+                crate::keys::InputDescriptor::Identity(identity) => observations
+                    .iter()
+                    .copied()
+                    .filter(|observation| {
+                        !observation.cell().contains("test_filter")
+                            && observation.gate_input_identity() == Some(identity.as_str())
+                    })
+                    .collect(),
+                _ => observations.clone(),
+            };
+            if keyed.is_empty() {
+                continue;
+            }
+            let retained = with_predecessors(&parsed, &keyed);
+            let inputs_text = inputs.segments()?.join("/");
+            let place = format!("the record of {}/{}/{} at {inputs_text}", cell.package, cell.environment, cell.gate);
+            let ids: Vec<&str> = retained.iter().map(String::as_str).collect();
+            let group = CollectionGroup::from_original(&request.collection, &ids)
+                .map_err(|error| error.into_input_error(&place))?;
+            let cited = ids.iter().flat_map(|id| attachments[id].iter().cloned()).collect();
+            let header = CellRecordHeader {
+                repository_id: request.context.repository_id,
+                scope: scope_text(&request.scope),
+                cell: cell.clone(),
+                inputs: inputs_text.clone(),
+            };
+            let record = CellRecord::new(header, vec![group], Vec::new(), cited)
+                .map_err(|error| error.into_input_error(&place))?;
+            let text = record.to_canonical().map_err(|error| error.into_input_error(&place))?;
+            targets.push(BundleTarget {
+                cell: cell.clone(),
+                inputs: inputs_text,
+                record: MemberRef::of(text.as_bytes()),
+            });
+            records.push(text.into_bytes());
+        }
+    }
+
+    let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    members.insert(biscuit_hash::sha256_hash_bytes(&request.collection), request.collection.clone());
+    for record in records {
+        members.insert(biscuit_hash::sha256_hash_bytes(&record), record);
+    }
+    for (digest, bytes) in blobs {
+        members.insert(digest, bytes);
+    }
+    targets.sort_by(|left, right| (&left.cell, &left.inputs).cmp(&(&right.cell, &right.inputs)));
+    let manifest = PendingManifest {
+        segment: request.context.segment.clone(),
+        repository_id: request.context.repository_id,
+        scope: scope_text(&request.scope),
+        source: source.clone(),
+        collection: MemberRef::of(&request.collection),
+        targets,
+        members: members.values().map(|bytes| MemberRef::of(bytes)).collect(),
+    };
+    let members: Vec<Vec<u8>> = members.into_values().collect();
+    let bundle = pending.stage(manifest, &members)?;
+    Ok(Recorded { bundle, test: test_outcome(&parsed) })
+}
+
+/// One publication attempt of `recorded` through `client`. Never fails: a
+/// publication error is the outcome's `publication`, and the run's test
+/// outcome is carried through unchanged.
+pub async fn publish(client: &EvidenceClient, recorded: &Recorded) -> RunOutcome {
+    RunOutcome {
+        test: recorded.test,
+        bundle_id: recorded.bundle.id().to_owned(),
+        publication: client.append(&recorded.bundle).await,
+    }
+}
+
+fn validate_context(request: &RecordingRequest) -> Result<(), EvidenceError> {
+    let source = &request.source;
+    for (what, id) in [("head", &source.head), ("tree", &source.tree)] {
+        if id.to_raw().is_none() {
+            return Err(EvidenceError::InvalidInput(format!(
+                "the source {what} {:?} is not a 40-digit lowercase object ID",
+                id.0
+            )));
+        }
+    }
+    if source.repository_id == 0 || !source.reference.starts_with("refs/") {
+        return Err(EvidenceError::InvalidInput(
+            "the source needs a repository ID and a full ref beginning with refs/".to_owned(),
+        ));
+    }
+    if let Scope::Branch { digest } = &request.scope {
+        let derived = source
+            .reference
+            .strip_prefix("refs/heads/")
+            .map(|branch| branch_digest(source.repository_id, branch));
+        if derived.as_deref() != Some(digest.as_str()) {
+            return Err(EvidenceError::InvalidInput(
+                "a branch scope must be the digest of the source repository and branch".to_owned(),
+            ));
+        }
+    }
+    if !request.run_root.is_absolute() {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the run root {} is not absolute",
+            request.run_root.display()
+        )));
+    }
+    Ok(())
+}
+
+fn test_outcome(parsed: &ParsedCollection) -> TestOutcome {
+    let observations = parsed.observations();
+    if observations.iter().any(|observation| observation.outcome() == "fail") {
+        TestOutcome::Failed
+    } else if !observations.is_empty()
+        && observations.iter().all(|observation| {
+            observation.outcome() == "pass"
+                && observation.completion() == "complete"
+                && observation.run_completion() == "complete"
+        })
+    {
+        TestOutcome::Passed
+    } else {
+        TestOutcome::Incomplete
+    }
+}
+
+/// `keyed`'s IDs and every retry predecessor they reach in `parsed`, which a
+/// collection group must retain for its retry graph to be complete.
+fn with_predecessors(parsed: &ParsedCollection, keyed: &[&Observation]) -> BTreeSet<String> {
+    let by_id: HashMap<&str, &Observation> =
+        parsed.observations().iter().map(|observation| (observation.id(), observation)).collect();
+    let mut retained = BTreeSet::new();
+    for observation in keyed {
+        let mut cursor = Some(*observation);
+        while let Some(current) = cursor {
+            if !retained.insert(current.id().to_owned()) {
+                break;
+            }
+            cursor = current.retry_of().and_then(|previous| by_id.get(previous).copied());
+        }
+    }
+    retained
+}
+
+/// Where a reference points on this host.
+enum Located {
+    Path(PathBuf),
+    /// Never read here; the reason becomes the attachment's.
+    Unreadable(&'static str),
+}
+
+/// Resolves `reference` with [`FileReference`]: a relative path within
+/// `run_root`, or an absolute path native to this host. An absolute path
+/// spelled for another host (a drive path on Unix, a POSIX root on
+/// Windows) is never reinterpreted as a path here.
+fn locate(run_root: &Path, reference: &str) -> Located {
+    let Ok(parsed) = FileReference::new(reference) else {
+        return Located::Unreadable("is not a file reference");
+    };
+    let class = parsed.class();
+    if class.recursive {
+        return Located::Unreadable("is a search, not a report path");
+    }
+    match class.kind {
+        FileReferenceKind::Absolute if Path::new(reference).is_absolute() => {
+            Located::Path(PathBuf::from(reference))
+        }
+        FileReferenceKind::Absolute => {
+            Located::Unreadable("names a path native to another host; it is not read on this one")
+        }
+        FileReferenceKind::ExplicitRelative | FileReferenceKind::ImplicitRelative => {
+            // An empty snapshot: no variable or home reaches a report path.
+            let context = FileResolutionContext::from_snapshot(run_root, None, HashMap::new())
+                .with_base_dir(run_root);
+            match parsed.candidate_plan(&context) {
+                Ok(candidates) => match candidates.first() {
+                    Some(candidate) => Located::Path(candidate.path().to_path_buf()),
+                    None => Located::Unreadable("resolves to nothing under the run root"),
+                },
+                Err(FileReferenceError::RelativeTreeEscape { .. }) => {
+                    Located::Unreadable("leaves the run root")
+                }
+                Err(_) => Located::Unreadable("cannot be resolved under the run root"),
+            }
+        }
+        _ => Located::Unreadable("is not a report path"),
+    }
+}
+
+/// Local reads for one recording: each path read at most once, and the
+/// bytes of every reference that matched kept as a blob.
+struct LocalFiles<'a> {
+    run_root: &'a Path,
+    local: &'a dyn LocalBytes,
+    read: HashMap<PathBuf, Option<Vec<u8>>>,
+    blobs: BTreeMap<String, Vec<u8>>,
+}
+
+impl<'a> LocalFiles<'a> {
+    fn new(run_root: &'a Path, local: &'a dyn LocalBytes) -> Self {
+        Self { run_root, local, read: HashMap::new(), blobs: BTreeMap::new() }
+    }
+
+    fn into_blobs(self) -> BTreeMap<String, Vec<u8>> {
+        self.blobs
+    }
+
+    /// The availability of the file `reference` names, given the digest
+    /// and (for a report) the length the observation recorded.
+    async fn availability(
+        &mut self,
+        reference: &str,
+        digest: &str,
+        length: Option<Option<u64>>,
+    ) -> Result<Availability, EvidenceError> {
+        let unavailable = |reason: &str| Availability::Unavailable { reason: format!("{reference} {reason}") };
+        let path = match locate(self.run_root, reference) {
+            Located::Path(path) => path,
+            Located::Unreadable(reason) => return Ok(unavailable(reason)),
+        };
+        if !self.read.contains_key(&path) {
+            let bytes = self.local.read(&path, MEMBER_LIMIT as u64).await?;
+            self.read.insert(path.clone(), bytes);
+        }
+        let Some(bytes) = &self.read[&path] else {
+            return Ok(unavailable("has no local file under the run root"));
+        };
+        let blob = BlobRef::of(bytes);
+        let length_matches = match length {
+            None => true,
+            Some(recorded) => recorded == Some(blob.bytes),
+        };
+        if blob.sha256 != digest || !length_matches {
+            return Ok(unavailable("has local bytes other than the ones the observation recorded"));
+        }
+        self.blobs.entry(blob.sha256.clone()).or_insert_with(|| bytes.clone());
+        Ok(Availability::Available(blob))
+    }
+
+    /// One attachment per report and proof digest `observation` cites. A
+    /// reference no attachment can name (a path or digest that is not
+    /// Unicode) is left for the record to refuse.
+    async fn attachments(&mut self, observation: &Observation) -> Result<Vec<Attachment>, EvidenceError> {
+        let mut attachments = Vec::new();
+        let attachment = |kind, reference: &str, digest: &str, availability| Attachment {
+            observation_id: observation.id().to_owned(),
+            reference_kind: kind,
+            original_reference: reference.to_owned(),
+            original_digest: digest.to_owned(),
+            availability,
+        };
+        if let Some(reports) = observation.value().get("reports").and_then(Json::as_array) {
+            for report in reports.iter().filter_map(Json::as_object) {
+                let (Some(path), Some(digest)) = (
+                    report.get("path").and_then(Json::as_str),
+                    report.get("sha256").and_then(Json::as_str),
+                ) else {
+                    continue;
+                };
+                let length = report.get("bytes").map(Json::as_u64);
+                let availability = self.availability(path, digest, Some(length.flatten())).await?;
+                attachments.push(attachment(ReferenceKind::Report, path, digest, availability));
+            }
+        }
+        if let Some(proof) = observation.proof() {
+            for (file, kind) in [
+                (ProofFile::ExpectedListing, ReferenceKind::ExpectedListing),
+                (ProofFile::CompletionRecord, ReferenceKind::CompletionRecord),
+            ] {
+                let Some(digest) = proof.get(file.field()).and_then(Json::as_str) else {
+                    continue;
+                };
+                let name = file.name(observation.package(), observation.gate());
+                let availability = self.availability(&name, digest, None).await?;
+                attachments.push(attachment(kind, &name, digest, availability));
+            }
+        }
+        Ok(attachments)
+    }
+}
+
+/// [`LocalBytes`] over this host's filesystem.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NativeFiles;
+
+#[async_trait]
+impl LocalBytes for NativeFiles {
+    /// `Ok(None)` for a path that does not exist or is not a file.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a file over `limit`; `Unavailable` when an
+    /// existing file cannot be read.
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, EvidenceError> {
+        let unreadable = |error: std::io::Error| EvidenceError::Unavailable(format!("{}: {error}", path.display()));
+        let metadata = match std::fs::metadata(path) {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(unreadable(error)),
+        };
+        if !metadata.is_file() {
+            return Ok(None);
+        }
+        if metadata.len() > limit {
+            return Err(EvidenceError::InvalidInput(format!(
+                "{} is {} bytes, over the {limit}-byte member limit",
+                path.display(),
+                metadata.len()
+            )));
+        }
+        std::fs::read(path).map(Some).map_err(unreadable)
+    }
+}

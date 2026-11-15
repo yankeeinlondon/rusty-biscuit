@@ -12,9 +12,9 @@ The area has two packages:
 - `evidence-client-cli` — the `evidence-client` binary, for callers that are
   not Rust (Just recipes, workflows, the Python planner).
 
-The library is being built in stages. Today it fixes the public seams and
-the document generations it reads; the operations themselves report
-`Unimplemented` until they land. See [the overview](docs/overview.md) for
+The library is being built in stages. Evaluation, recording and replay,
+the R2 transport, and retention are built; promotion and release
+readiness still report `Unimplemented`. See [the overview](docs/overview.md) for
 what exists and what is planned.
 
 ## Install
@@ -33,6 +33,15 @@ $ evidence-client compatibility
 ## Documentation
 
 - [Overview](docs/overview.md): modules, operations, and their status
+- [Qualification](docs/qualification.md): how `evaluate` reads evidence and
+  decides each cell
+- [Storage](docs/storage.md): the R2 transport and how an append is
+  published
+- [Recording](docs/recording.md): pending bundles, replay, and the protected
+  configuration
+- [Retention](docs/retention.md): what is kept, compacted, and deleted
 - [Frozen behavior corpora](docs/fixtures.md): the Python parity and
   qualification fixtures the port is checked against
+- [Input validation](docs/input-validation.md): how each document format and
+  field rejects bad input, and the tests that prove it
 - [Dependencies](docs/dependencies.md)

@@ -103,7 +103,9 @@ pub struct Observation {
 pub struct ReportReference {
     pub path: String,
     pub sha256: String,
-    pub bytes: u64,
+    /// `None` for a recorded count too large for `u64`, which no real file
+    /// has, so no bytes can match it.
+    pub bytes: Option<u64>,
     /// `host-dir` or `artifact`.
     pub store: String,
 }
@@ -171,6 +173,9 @@ impl Observation {
             .unwrap_or_default()
     }
 
+    /// `None` when absent, and also for a filter that is not valid Unicode
+    /// (a lone surrogate escape the validator accepts): presence is
+    /// `cell().contains("test_filter")`, and such a filter still narrows.
     pub fn test_filter(&self) -> Option<&str> {
         self.cell_text("test_filter")
     }
@@ -181,7 +186,8 @@ impl Observation {
         self.cell_text("gate_input_identity")
     }
 
-    /// Present but empty is distinct from absent.
+    /// Present but empty is distinct from absent. `None` also for features
+    /// that are not valid Unicode; presence is `value().contains("features")`.
     pub fn features(&self) -> Option<&str> {
         self.object.get("features").and_then(Json::as_str)
     }
@@ -221,10 +227,7 @@ impl Observation {
             .map(|report| ReportReference {
                 path: text(report, "path"),
                 sha256: text(report, "sha256"),
-                bytes: report
-                    .get("bytes")
-                    .and_then(Json::as_u64)
-                    .unwrap_or_default(),
+                bytes: report.get("bytes").and_then(Json::as_u64),
                 store: text(report, "store"),
             })
             .collect()

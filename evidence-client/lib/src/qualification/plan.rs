@@ -1,0 +1,392 @@
+//! The resolved-plan facts qualification reads, validated strictly.
+//!
+//! This is deliberately not a port of `schema.validate_resolved_plan`: the
+//! planner owns the whole document, and qualification reads only the fields
+//! below. Each is checked with a located problem; every other field is
+//! ignored, so a plan generation that adds fields stays readable.
+//!
+//! | Field | Rule |
+//! | --- | --- |
+//! | `packages` | absent (no closures) or a list of objects |
+//! | `packages[].package` | string |
+//! | `packages[].input_paths` | absent or `[]`: no closure (exact tree only); otherwise a list of strings; `null` is invalid |
+//! | `cells[].package` | string |
+//! | `cells[].environment` | one of the four environments |
+//! | `cells[].gate` | one of the five gates |
+//! | `cells[].reusable` | boolean |
+//! | `cells[].test_filter` | absent or a string; `""` is not narrowed |
+//! | `cells[].backends`, `target_kinds`, `dependents` | absent or a list of strings |
+//! | `cells[].build` | absent or a string |
+//! | `cells[].companions` | absent or a list of objects with a string `name` |
+//! | `builds[]` | absent or a list of `{key: string, identity: {features?: string}}` |
+//!
+//! A `{package, environment, gate}` key may appear once among `cells`.
+
+use std::collections::BTreeSet;
+
+use crate::canonical::{
+    Json, Object, Problem, canonical, child_pointer, identity, index_pointer, load_strict,
+};
+use crate::contracts::{ENVIRONMENTS, GATES};
+use crate::error::EvidenceError;
+use crate::git_inputs::{PackageClosure, cell_input_paths};
+use crate::keys::CellKey;
+
+/// The largest plan document read. Resolved plans are not new control
+/// documents, and a full-workspace plan is several hundred KiB.
+pub const PLAN_SIZE_LIMIT: usize = 8 * 1024 * 1024;
+
+/// A companion suite a cell must run, by name and the identity of the
+/// plan's record for it (SHA-256 of its canonical JSON).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PlannedCompanion {
+    pub name: String,
+    pub identity: String,
+}
+
+/// One cell of the plan, reduced to what qualification reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedCell {
+    pub cell: CellKey,
+    /// The narrowed test filter; `None` for a full-tier cell (absent or
+    /// empty in the plan).
+    pub test_filter: Option<String>,
+    pub backends: Vec<String>,
+    pub build: Option<String>,
+    /// The planner's verdict on whether evidence may ever stand in for the
+    /// cell. `false` for lint, a check that compiles dependents, and a cell
+    /// that runs companion suites.
+    pub reusable: bool,
+    pub target_kinds: Vec<String>,
+    pub dependents: Vec<String>,
+    pub companions: Vec<PlannedCompanion>,
+}
+
+/// One build record: its key and the feature arguments it was keyed on.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedBuild {
+    pub key: String,
+    pub features: String,
+}
+
+/// The validated facts of a resolved plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    packages: Vec<PackageClosure>,
+    cells: Vec<PlannedCell>,
+    builds: Vec<PlannedBuild>,
+}
+
+impl Plan {
+    /// Loads and validates plan bytes. `source` names the file or object in
+    /// the error.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::InvalidInput`] listing every located problem.
+    pub fn from_bytes(bytes: &[u8], source: &str) -> Result<Self, EvidenceError> {
+        let value = load_strict(bytes, PLAN_SIZE_LIMIT)
+            .map_err(|problem| invalid(source, &[problem]))?;
+        Self::from_value(&value, source)
+    }
+
+    /// Validates an already loaded plan.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::InvalidInput`] listing every located problem.
+    pub fn from_value(value: &Json, source: &str) -> Result<Self, EvidenceError> {
+        let mut problems = Vec::new();
+        let plan = read_plan(value, &mut problems);
+        match plan {
+            Some(plan) if problems.is_empty() => Ok(plan),
+            _ => Err(invalid(source, &problems)),
+        }
+    }
+
+    pub fn packages(&self) -> &[PackageClosure] {
+        &self.packages
+    }
+
+    pub fn cells(&self) -> &[PlannedCell] {
+        &self.cells
+    }
+
+    pub fn builds(&self) -> &[PlannedBuild] {
+        &self.builds
+    }
+
+    pub fn cell(&self, key: &CellKey) -> Option<&PlannedCell> {
+        self.cells.iter().find(|planned| &planned.cell == key)
+    }
+
+    /// `local_evidence._planned_features`: the features of the build the
+    /// cell names, or `""`.
+    pub fn planned_features(&self, planned: &PlannedCell) -> &str {
+        planned
+            .build
+            .as_deref()
+            .and_then(|key| self.builds.iter().find(|build| build.key == key))
+            .map_or("", |build| build.features.as_str())
+    }
+
+    /// `local_evidence.cell_input_paths`: `None` means exact tree only.
+    pub fn input_paths(&self, package: &str, gate: &str) -> Option<Vec<String>> {
+        cell_input_paths(&self.packages, package, gate)
+    }
+}
+
+fn invalid(source: &str, problems: &[Problem]) -> EvidenceError {
+    let joined: Vec<String> = problems.iter().map(Problem::to_string).collect();
+    EvidenceError::InvalidInput(format!("{source}: {}", joined.join("; ")))
+}
+
+fn problem(problems: &mut Vec<Problem>, pointer: &str, detail: &str) {
+    problems.push(Problem::new(
+        "invalid-plan",
+        pointer,
+        format!("invalid-plan: {detail}"),
+    ));
+}
+
+fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
+    let Some(root) = value.as_object() else {
+        problem(problems, "", "the resolved plan must be a JSON object");
+        return None;
+    };
+    let packages = optional_list(root, "", "packages", problems, read_package).unwrap_or_default();
+    let cells = required_list(root, "", "cells", problems, read_cell);
+    let builds = optional_list(root, "", "builds", problems, read_build).unwrap_or_default();
+    let cells = cells?;
+    let mut seen = BTreeSet::new();
+    for (index, planned) in cells.iter().enumerate() {
+        if !seen.insert(&planned.cell) {
+            problem(
+                problems,
+                &index_pointer("/cells", index),
+                "repeats a {package, environment, gate} key an earlier cell has",
+            );
+        }
+    }
+    Some(Plan {
+        packages,
+        cells,
+        builds,
+    })
+}
+
+type Reader<T> = fn(&Object, &str, &mut Vec<Problem>) -> Option<T>;
+
+/// Every element read; `None` when any element (or the list) is invalid,
+/// with each bad element reported. A bad member is never filtered away.
+fn list<T>(value: &Json, pointer: &str, problems: &mut Vec<Problem>, read: Reader<T>) -> Option<Vec<T>> {
+    let Some(items) = value.as_array() else {
+        problem(problems, pointer, "must be a list");
+        return None;
+    };
+    let mut read_all = Some(Vec::with_capacity(items.len()));
+    for (index, item) in items.iter().enumerate() {
+        let at = index_pointer(pointer, index);
+        let element = match item.as_object() {
+            Some(object) => read(object, &at, problems),
+            None => {
+                problem(problems, &at, "must be an object");
+                None
+            }
+        };
+        match (element, read_all.as_mut()) {
+            (Some(element), Some(all)) => all.push(element),
+            _ => read_all = None,
+        }
+    }
+    read_all
+}
+
+fn required_list<T>(
+    object: &Object,
+    pointer: &str,
+    name: &str,
+    problems: &mut Vec<Problem>,
+    read: Reader<T>,
+) -> Option<Vec<T>> {
+    let at = child_pointer(pointer, name);
+    match object.get(name) {
+        None => {
+            problem(problems, &at, "is required");
+            None
+        }
+        Some(value) => list(value, &at, problems, read),
+    }
+}
+
+/// `None` when absent; an explicit `null` is invalid.
+fn optional_list<T>(
+    object: &Object,
+    pointer: &str,
+    name: &str,
+    problems: &mut Vec<Problem>,
+    read: Reader<T>,
+) -> Option<Vec<T>> {
+    let value = object.get(name)?;
+    list(value, &child_pointer(pointer, name), problems, read)
+}
+
+fn required_string(object: &Object, pointer: &str, name: &str, problems: &mut Vec<Problem>) -> Option<String> {
+    let at = child_pointer(pointer, name);
+    match object.get(name) {
+        None => {
+            problem(problems, &at, "is required");
+            None
+        }
+        Some(value) => string(value, &at, problems),
+    }
+}
+
+fn string(value: &Json, pointer: &str, problems: &mut Vec<Problem>) -> Option<String> {
+    match value.as_str() {
+        Some(text) => Some(text.to_owned()),
+        None => {
+            problem(problems, pointer, "must be a string");
+            None
+        }
+    }
+}
+
+/// `Ok(None)` when absent.
+fn optional_string(object: &Object, pointer: &str, name: &str, problems: &mut Vec<Problem>) -> Result<Option<String>, ()> {
+    match object.get(name) {
+        None => Ok(None),
+        Some(value) => string(value, &child_pointer(pointer, name), problems)
+            .map(Some)
+            .ok_or(()),
+    }
+}
+
+/// Absent is `[]`.
+fn string_list(object: &Object, pointer: &str, name: &str, problems: &mut Vec<Problem>) -> Option<Vec<String>> {
+    let Some(value) = object.get(name) else {
+        return Some(Vec::new());
+    };
+    strings(value, &child_pointer(pointer, name), problems)
+}
+
+fn strings(value: &Json, pointer: &str, problems: &mut Vec<Problem>) -> Option<Vec<String>> {
+    let Some(items) = value.as_array() else {
+        problem(problems, pointer, "must be a list of strings");
+        return None;
+    };
+    let mut all = Some(Vec::with_capacity(items.len()));
+    for (index, item) in items.iter().enumerate() {
+        match (string(item, &index_pointer(pointer, index), problems), all.as_mut()) {
+            (Some(text), Some(all)) => all.push(text),
+            _ => all = None,
+        }
+    }
+    all
+}
+
+fn one_of(value: Option<String>, allowed: &[&str], pointer: &str, problems: &mut Vec<Problem>) -> Option<String> {
+    let value = value?;
+    if allowed.contains(&value.as_str()) {
+        Some(value)
+    } else {
+        problem(
+            problems,
+            pointer,
+            &format!("must be one of {}", allowed.join(", ")),
+        );
+        None
+    }
+}
+
+fn read_package(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PackageClosure> {
+    let package = required_string(object, pointer, "package", problems);
+    let input_paths = match object.get("input_paths") {
+        None => Some(None),
+        Some(value) => strings(value, &child_pointer(pointer, "input_paths"), problems).map(Some),
+    };
+    Some(PackageClosure {
+        package: package?,
+        input_paths: input_paths?,
+    })
+}
+
+fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PlannedCell> {
+    let package = required_string(object, pointer, "package", problems);
+    let environment = one_of(
+        required_string(object, pointer, "environment", problems),
+        ENVIRONMENTS,
+        &child_pointer(pointer, "environment"),
+        problems,
+    );
+    let gate = one_of(
+        required_string(object, pointer, "gate", problems),
+        GATES,
+        &child_pointer(pointer, "gate"),
+        problems,
+    );
+    let reusable = match object.get("reusable") {
+        None => {
+            problem(problems, &child_pointer(pointer, "reusable"), "is required");
+            None
+        }
+        Some(Json::Bool(flag)) => Some(*flag),
+        Some(_) => {
+            problem(problems, &child_pointer(pointer, "reusable"), "must be a boolean");
+            None
+        }
+    };
+    let test_filter = optional_string(object, pointer, "test_filter", problems);
+    let build = optional_string(object, pointer, "build", problems);
+    let backends = string_list(object, pointer, "backends", problems);
+    let target_kinds = string_list(object, pointer, "target_kinds", problems);
+    let dependents = string_list(object, pointer, "dependents", problems);
+    let companions = match object.get("companions") {
+        None => Some(Vec::new()),
+        Some(value) => list(value, &child_pointer(pointer, "companions"), problems, read_companion),
+    };
+    Some(PlannedCell {
+        cell: CellKey {
+            package: package?,
+            environment: environment?,
+            gate: gate?,
+        },
+        test_filter: test_filter.ok()?.filter(|filter| !filter.is_empty()),
+        backends: backends?,
+        build: build.ok()?,
+        reusable: reusable?,
+        target_kinds: target_kinds?,
+        dependents: dependents?,
+        companions: companions?,
+    })
+}
+
+fn read_companion(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PlannedCompanion> {
+    let name = required_string(object, pointer, "name", problems)?;
+    Some(PlannedCompanion {
+        name,
+        identity: identity(&canonical(&Json::Object(object.clone()))),
+    })
+}
+
+fn read_build(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Option<PlannedBuild> {
+    let key = required_string(object, pointer, "key", problems);
+    let at = child_pointer(pointer, "identity");
+    let features = match object.get("identity") {
+        None => {
+            problem(problems, &at, "is required");
+            None
+        }
+        Some(Json::Object(identity)) => optional_string(identity, &at, "features", problems)
+            .ok()
+            .map(Option::unwrap_or_default),
+        Some(_) => {
+            problem(problems, &at, "must be an object");
+            None
+        }
+    };
+    Some(PlannedBuild {
+        key: key?,
+        features: features?,
+    })
+}

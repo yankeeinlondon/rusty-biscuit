@@ -31,7 +31,8 @@ request. Nothing is read from the current directory.
 
 ```rust,ignore
 let client = EvidenceClient::new(RepositoryContext::rusty_biscuit(), services);
-let result = client.evaluate(&VerificationRequest { context, scope: Scope::Main, head, cells }).await?;
+let request = VerificationRequest::from_plan_bytes(context, Scope::Main, head, &plan_bytes, "plan.json", cells)?;
+let result = client.evaluate(&request).await?;
 for decision in result.accepted() { /* skip decision.cell */ }
 ```
 
@@ -49,18 +50,54 @@ without a network:
 
 ## Operations
 
-Each is an async method on `&EvidenceClient`. Until it lands, it returns
+Each is an async method on `&EvidenceClient`. Until one lands, it returns
 `EvidenceError::Unimplemented`, which the CLI maps to exit 7 (unavailable),
 so an unbuilt operation never reads as "evaluated, nothing found".
 
 | Operation | Purpose | Status |
 | --- | --- | --- |
-| `evaluate` | one decision per requested cell | **planned** |
-| `append` | publish a retained bundle: blobs, revision, index, pointer | **planned** |
+| `evaluate` | one decision per requested cell ([qualification.md](qualification.md)) | built |
+| `append` | publish a retained bundle: blobs, revision, index ([storage.md](storage.md), [recording.md](recording.md)); the `latest.json` pointer is **planned** | built |
 | `promote` | carry merged pull-request evidence onto `main` | **planned** |
-| `certify_retention` | prove what may be deleted before deleting it | **planned** |
+| `certify_retention` | prove what may be deleted before deleting it, then compact, seal, and delete ([retention.md](retention.md)) | built |
 | `release_ready` | read-only release readiness over all four environments | **planned** |
 | `authorize_release` | pin the evidence a publication rests on | **planned** |
+
+## How evaluation decides a cell
+
+`evaluate` reads the bucket by point lookups only, never by listing. For
+each requested cell it reads the cell index under each input key (the
+head's exact tree, and its gate-input identity when the plan declares a
+closure), then the record revision the index names, then the blobs a pass
+rests on. A pull-request reader reads `main/`, its own `prs/{number}/`, and
+its branch's prefix, and collects everything before deciding, so its own
+failures are never hidden by a pass on main.
+
+The candidates are decided by the same rules the Git-note era used: a newer
+observation supersedes an older one only through Git ancestry or a retry
+link in the same collection, and a surviving failure or an unordered
+pass/failure pair refuses the cell. The plan's policy then applies: lint,
+a check that compiles unchanged dependents, and a cell running companion
+suites always run, and any other check is skipped only through its passing
+L1. Finally every version read is checked again, and the evaluation reruns
+if evidence changed while it was read.
+
+```mermaid
+flowchart TD
+    request[VerificationRequest] --> lookups[Point lookups: index, revision, blobs]
+    lookups --> resolve[Resolver: qualify, supersede, conflict]
+    resolve --> policy[Plan policy: reusable, check through L1, narrowed]
+    policy --> legacy{Environment still without a pass?}
+    legacy -->|yes| probe[Probe the legacy exact-tree receipt]
+    probe --> resolve
+    legacy -->|no| fresh{Versions unchanged?}
+    fresh -->|yes| decisions[One decision per cell]
+    fresh -->|no, under 3 rounds| lookups
+    fresh -->|no, 3 rounds| unavailable[Unavailable, exit 7]
+```
+
+[qualification.md](qualification.md) covers each step, the validated plan
+fields, and every reason code.
 
 ## Decisions and exit codes
 
@@ -72,7 +109,7 @@ skipped; the other three schedule it.
 | `Accepted` | qualifying passing evidence exists |
 | `Missing` | no qualifying evidence |
 | `Rejected` | evidence exists and was refused, for example because a newer failure supersedes the pass |
-| `Unavailable` | evidence could not be read |
+| `Unavailable` | evidence could not be read; `evaluate` fails the whole evaluation instead of returning this per cell |
 
 | Exit | Meaning |
 | --- | --- |
@@ -102,12 +139,13 @@ documents introduced for R2 storage all start at version 1.
 | `contracts` | document generations; original-generation validators, the receipt adapter, and proof checks; the versioned R2 documents (cell records, command observations, attachments, cell indexes, main pointers, attachment manifests); the other R2 documents (**planned**) ([contracts.md](contracts.md)) | partial |
 | `canonical` | the strict JSON loader, canonical JSON bytes, and SHA-256 identities ([contracts.md](contracts.md#loading-json)) | built |
 | `git_inputs` | committed-input identity, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
-| `keys` | repository binding, scopes, cell keys; segment encoding, filter digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)); the branch digest is **planned** | partial |
-| `qualification` | decisions and projections; the resolver (**planned**) | types only |
-| `storage` | the `ObjectStore` trait; the R2 transport (**planned**) | trait only |
-| `recording`, `pending` | bundles retained before upload, and replay | **planned** |
+| `keys` | repository binding, scopes, cell keys; segment encoding, filter and branch digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)) | built |
+| `qualification` | requests and the plan fields they validate, the resolver, the plan's reuse policy, `evaluate`'s point lookups, and lint/check command readiness ([qualification.md](qualification.md)) | built |
+| `storage` | the `ObjectStore` trait, the R2 transport (`R2Store`), and the append protocol ([storage.md](storage.md)) | built |
+| `recording`, `pending` | turning a finished run into a bundle retained on local disk before upload, and replay ([recording.md](recording.md)); producer JSONL, JUnit XML, and lint/check command observations are **planned** | built |
+| `config` | the protected host configuration file and the `EVIDENCE_R2_*` variables ([recording.md](recording.md)) | built |
 | `promotion` | promotion boundaries; the `Forge` trait | trait only |
-| `retention` | retention certificates and sweeps | **planned** |
+| `retention` | classification, compaction, grace copies, two-sweep blob collection, and retention certificates ([retention.md](retention.md)) | built |
 | `anchors` | coverage-anchor certification | **planned** |
 | `release` | readiness and publication authorization | **planned** |
 | `scope` | scope receipts, which stay in Git notes | **planned** |

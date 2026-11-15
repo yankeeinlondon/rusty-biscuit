@@ -5,174 +5,18 @@
 //! repository built from its frozen loose objects. Real temporary
 //! repositories then pin the gix backend's listing to `git ls-tree` itself.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::future::Future;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::pin::pin;
 use std::process::{Command, Stdio};
-use std::task::{Context, Poll, Waker};
 
-use async_trait::async_trait;
-use evidence_client::EvidenceError;
 use evidence_client::git_inputs::{
-    GitObjects, GixObjects, InputIdentity, Listing, LooseObject, ObjectId, ObjectKind, PackageClosure,
-    RawTreeEntry, Unproved, cell_input_paths, gate_global_inputs, gate_input_identity, ls_tree,
-    parse_commit, parse_loose, parse_tree, policy, policy_digest,
+    GitObjects, GixObjects, InputIdentity, Listing, ObjectId, PackageClosure, Unproved,
+    cell_input_paths, gate_global_inputs, gate_input_identity, ls_tree, policy, policy_digest,
 };
 use serde_json::Value;
 
-/// Both repositories answer synchronously, so one poll completes the future.
-fn ready<F: Future>(future: F) -> F::Output {
-    match pin!(future).as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a synchronous repository suspended"),
-    }
-}
-
-fn json(path: &Path) -> Value {
-    let text = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-    serde_json::from_slice(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))
-}
-
-// ---------------------------------------------------------------------------
-// The frozen corpus
-// ---------------------------------------------------------------------------
-
-/// The corpus root, its manifest, and every case of one entry point.
-struct Corpus {
-    root: PathBuf,
-    objects: HashMap<String, Option<LooseObject>>,
-}
-
-impl Corpus {
-    fn new(root: PathBuf) -> Self {
-        Self { root, objects: HashMap::new() }
-    }
-
-    fn cases(&self, entry_point: &str) -> Vec<Value> {
-        let manifest = json(&self.root.join("manifest.json"));
-        manifest["cases"]
-            .as_array()
-            .expect("cases")
-            .iter()
-            .filter(|case| case["entry_point"] == entry_point)
-            .map(|case| json(&self.root.join(case["file"].as_str().expect("file"))))
-            .collect()
-    }
-
-    /// `{"$value": "values/…"}` read from its store; anything else as is.
-    fn value(&self, value: &Value) -> Value {
-        match value.get("$value").and_then(Value::as_str) {
-            Some(path) => json(&self.root.join(path)),
-            None => value.clone(),
-        }
-    }
-
-    fn object(&mut self, id: &str) -> Option<LooseObject> {
-        let root = &self.root;
-        self.objects
-            .entry(id.to_owned())
-            .or_insert_with(|| {
-                let bytes = std::fs::read(root.join("objects").join(id)).ok()?;
-                Some(parse_loose(&bytes).unwrap_or_else(|| panic!("objects/{id} is not a loose object")))
-            })
-            .clone()
-    }
-
-    /// The repository a case's call saw: the test's objects, minus those that
-    /// did not exist yet, with its refs.
-    fn repository(&mut self, case: &Value) -> FrozenRepository {
-        let graph = &case["graph"];
-        let listed = json(&self.root.join(graph["objects"].as_str().expect("graph objects")));
-        let absent: BTreeSet<&str> =
-            graph["absent_objects"].as_array().expect("absent").iter().filter_map(Value::as_str).collect();
-        let mut objects = HashMap::new();
-        for id in listed["objects"].as_array().expect("objects").iter().filter_map(Value::as_str) {
-            if !absent.contains(id)
-                && let Some(object) = self.object(id)
-            {
-                objects.insert(id.to_owned(), object);
-            }
-        }
-        let strings = |key: &str| -> BTreeMap<String, String> {
-            graph[key]
-                .as_object()
-                .map(|map| map.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect())
-                .unwrap_or_default()
-        };
-        FrozenRepository {
-            objects,
-            refs: strings("refs"),
-            symrefs: strings("symrefs"),
-            head: graph["head"].as_str().map(str::to_owned),
-        }
-    }
-}
-
-struct FrozenRepository {
-    objects: HashMap<String, LooseObject>,
-    refs: BTreeMap<String, String>,
-    symrefs: BTreeMap<String, String>,
-    head: Option<String>,
-}
-
-impl FrozenRepository {
-    fn of_kind(&self, id: &ObjectId, kind: ObjectKind) -> Option<&[u8]> {
-        self.objects.get(&id.0).filter(|object| object.kind == kind).map(|object| object.data.as_slice())
-    }
-
-    fn reference(&self, name: &str) -> Option<String> {
-        if let Some(target) = self.symrefs.get(name) {
-            return self.reference(target);
-        }
-        self.refs.get(name).cloned()
-    }
-
-    /// `rev-parse` for the spellings the suites pass: an object ID, `HEAD`,
-    /// a full ref, a short branch, tag, or remote name, each with an optional
-    /// `~N` first-parent suffix.
-    fn resolve(&self, spelling: &str) -> Option<ObjectId> {
-        let (base, steps) = match spelling.split_once('~') {
-            Some((base, steps)) => (base, if steps.is_empty() { 1 } else { steps.parse().ok()? }),
-            None => (spelling, 0),
-        };
-        let mut id = if base.len() == 40 && base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            base.to_owned()
-        } else if base == "HEAD" {
-            let head = self.head.as_deref()?;
-            match head.strip_prefix("ref: ") {
-                Some(name) => self.reference(name)?,
-                None => head.to_owned(),
-            }
-        } else {
-            [String::new(), "refs/".into(), "refs/tags/".into(), "refs/heads/".into(), "refs/remotes/".into()]
-                .iter()
-                .find_map(|prefix| self.reference(&format!("{prefix}{base}")))?
-        };
-        for _ in 0..steps {
-            let commit = parse_commit(self.of_kind(&ObjectId(id.clone()), ObjectKind::Commit)?)?;
-            id = commit.parents.first()?.0.clone();
-        }
-        Some(ObjectId(id))
-    }
-}
-
-#[async_trait]
-impl GitObjects for FrozenRepository {
-    async fn commit_tree(&self, commit: &ObjectId) -> Result<Option<ObjectId>, EvidenceError> {
-        Ok(self.of_kind(commit, ObjectKind::Commit).and_then(parse_commit).map(|fields| fields.tree))
-    }
-    async fn tree(&self, tree: &ObjectId) -> Result<Option<Vec<RawTreeEntry>>, EvidenceError> {
-        Ok(self.of_kind(tree, ObjectKind::Tree).map(|data| parse_tree(data).expect("frozen tree parses")))
-    }
-    async fn blob(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
-        Ok(self.of_kind(id, ObjectKind::Blob).map(<[u8]>::to_vec))
-    }
-    async fn is_ancestor(&self, _: &ObjectId, _: &ObjectId) -> Result<Option<bool>, EvidenceError> {
-        unreachable!("the identity never walks history")
-    }
-}
+use crate::common::{Corpus, ready};
 
 fn string_list(value: &Value) -> Vec<String> {
     let items = value.get("$tuple").unwrap_or(value);
@@ -310,7 +154,10 @@ impl Fixture {
             .current_dir(path)
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", path.join("no-global-config"))
-            .args(["-c", "core.quotePath=true"]);
+            .args(["-c", "core.quotePath=true"])
+            // Git for Windows refuses names NTFS cannot hold (a backslash, a
+            // quote) by default, and these repositories never check out.
+            .args(["-c", "core.protectNTFS=false"]);
         command
     }
 

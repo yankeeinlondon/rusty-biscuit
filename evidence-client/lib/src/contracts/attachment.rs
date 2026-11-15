@@ -12,7 +12,8 @@ use std::cmp::Ordering;
 use crate::canonical::{Json, Object, Problem};
 
 use super::document::{
-    CONTROL_DOCUMENT_LIMIT, Document, Fields, array, count, nested, one_of, problem, sha256, string,
+    CONTROL_DOCUMENT_LIMIT, Document, Fields, array, count, hex_identity, nested, one_of, problem,
+    sha256, string,
 };
 
 /// The kind of reference an attachment resolves.
@@ -108,7 +109,7 @@ pub enum Availability {
 /// One reference of one observation, and where its bytes are.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Attachment {
-    /// The original or command observation's ID.
+    /// The original or command observation's ID: a hex identity string.
     pub observation_id: String,
     pub reference_kind: ReferenceKind,
     /// The reference as the observation spells it: a report path, or the
@@ -147,7 +148,7 @@ impl Attachment {
 
     pub(crate) fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
         nested(value, pointer, "attachment", |fields| {
-            let observation_id = fields.required("observation_id", string);
+            let observation_id = fields.required("observation_id", hex_identity);
             let reference_kind = fields.required("reference_kind", one_of(REFERENCE_KINDS));
             let original_reference = fields.required("original_reference", string);
             let original_digest = fields.required("original_digest", string);
@@ -345,6 +346,16 @@ impl Document for AttachmentManifest {
     }
 
     fn invariants(&self) -> Vec<Problem> {
-        order_problems(&self.attachments, "/attachments")
+        let mut problems = order_problems(&self.attachments, "/attachments");
+        for (index, attachment) in self.attachments.iter().enumerate() {
+            if !super::original::is_identity(&attachment.observation_id) {
+                problems.push(problem(
+                    "invalid-field",
+                    &format!("/attachments/{index}/observation_id"),
+                    "must be a hex identity string",
+                ));
+            }
+        }
+        problems
     }
 }

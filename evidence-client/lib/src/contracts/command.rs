@@ -507,16 +507,19 @@ fn status_problems(body: &CommandObservationBody, status: &[u8]) -> Vec<Problem>
         ));
     }
     if body.gate == "check" {
-        let recorded = status.get("dependents").map(|dependents| {
-            let mut names: Vec<&str> = dependents
-                .as_array()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Json::as_str)
-                .collect();
-            names.sort_unstable();
-            names
-        });
+        // `None` unless the status lists strings only: a missing, null, or
+        // malformed list is not an empty one, and no member is dropped.
+        let recorded = status
+            .get("dependents")
+            .and_then(Json::as_array)
+            .and_then(|dependents| {
+                let mut names = dependents
+                    .iter()
+                    .map(Json::as_str)
+                    .collect::<Option<Vec<&str>>>()?;
+                names.sort_unstable();
+                Some(names)
+            });
         let planned: Vec<&str> = body
             .invocation
             .dependents

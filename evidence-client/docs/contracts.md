@@ -115,8 +115,7 @@ The port keeps the Python's accidents, because the corpus records them:
 - **Identity coercion.** An identity is checked as `str(value)`, so the
   integer `12345678` passes where the string `"12345678"` would.
 - **Count sums.** `counts.total` must equal the sum of the parts, computed as
-  Python would. An integer and a float compare by value, and a boolean counts
-  as `0` or `1`.
+  Python's `sum` would, so an integer total and a float sum compare by value.
 - **Early returns.** Every early return of the Python is kept, so a document
   never yields more problems here than there.
 
@@ -193,7 +192,7 @@ The documents this client writes share one set of rules, through the
 use evidence_client::contracts::{CellIndex, Document, DocumentError};
 
 match CellIndex::load(&bytes) {
-    Ok(index) => assert!(index.verify(&revision_bytes)),
+    Ok(index) => index.verify(&revision_bytes)?,
     Err(DocumentError::Incompatible { found, .. }) => eprintln!("version {found}"),
     Err(DocumentError::Invalid(problems)) => eprintln!("{} problems", problems.len()),
 }
@@ -272,7 +271,9 @@ match record.proof_blobs(observation.id()) {
 
 A record must carry exactly one attachment for each reference its
 observations cite, and no others. A report's byte length must match the
-observation's. When two attachments for the same reference merge, an
+observation's. A reference no attachment can name, such as a report path that
+is not valid Unicode, makes the record invalid rather than leaving that
+reference unproven. When two attachments for the same reference merge, an
 available one replaces an unavailable one, because the bytes were recovered
 later.
 
@@ -288,7 +289,9 @@ checks the downloaded artifacts:
 
 - their size and digest;
 - that `status.json` names the same package, job, and environment, with
-  `result` `success` exactly when the outcome is `pass`;
+  `result` `success` exactly when the outcome is `pass`, and, for `check`, a
+  `dependents` list of strings equal to the planned dependents (a missing or
+  malformed list is never read as empty);
 - that the completion record validates and binds to the same hosted run.
 
 Command observations live in a record's `command_groups`, one
@@ -298,7 +301,7 @@ environment, commit, and run.
 ### Cell indexes and main pointers
 
 A `cell_index` names a cell record revision by key, SHA-256, and size. A
-`main_pointer` does the same for one `main` commit and input key. Both
-require the revision key to end in `/<sha256>.json` and the size to be
+`main_pointer` does the same for one `main` commit and input key, whose
+`inputs` must be an input-key descriptor. Both require the revision key to end in `/<sha256>.json` and the size to be
 between 1 and 262,144 bytes. `verify(bytes)` checks downloaded revision bytes
-against them.
+against them and returns an `integrity` error on any difference.

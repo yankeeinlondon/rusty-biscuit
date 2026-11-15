@@ -49,7 +49,6 @@ pub struct Services {
 
 pub struct EvidenceClient {
     context: RepositoryContext,
-    #[allow(dead_code)] // read by the operations as they are implemented
     services: Services,
 }
 
@@ -63,18 +62,44 @@ impl EvidenceClient {
     }
 
     /// Decide every requested cell: exactly one decision each, plus the
-    /// accepted and rejected projections.
+    /// accepted, rejected, and blocker projections.
+    ///
+    /// Reads only by point lookup (indexes, their revisions, attachment
+    /// blobs, and `legacy/` receipts), rechecks every consulted version
+    /// before returning, and reevaluates when one changed. See
+    /// `evidence-client/docs/qualification.md`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a request this client cannot evaluate (another
+    /// repository, a head Git does not hold, an unverified pull request),
+    /// before any storage read; `IncompatibleVersion` for a stored document
+    /// of another generation; `Unauthorized` or `Unavailable` when storage
+    /// cannot answer or evidence kept changing. None of these makes a cell
+    /// reusable.
     pub async fn evaluate(
         &self,
-        _request: &VerificationRequest,
+        request: &VerificationRequest,
     ) -> Result<VerificationResult, EvidenceError> {
-        Err(EvidenceError::Unimplemented("evaluate"))
+        crate::qualification::evaluate(&self.context, &self.services, request).await
     }
 
-    /// Publish a retained bundle: blobs, then the immutable revision, then the
-    /// index, then any pointer.
-    pub async fn append(&self, _bundle: &PendingBundle) -> Result<AppendResult, EvidenceError> {
-        Err(EvidenceError::Unimplemented("append"))
+    /// Publish one staged bundle, target by target, through the append
+    /// protocol (blobs, then the immutable revision, then the index), and
+    /// acknowledge each target only once its append returned. The bundle is
+    /// removed after its last acknowledgment and kept on any failure, which
+    /// the target's outcome reports with its error class. Replay is this
+    /// same call; see `evidence-client/docs/recording.md`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for a bundle of another repository; `Integrity` or
+    /// `Malformed` for a bundle whose staged files are not what its ID
+    /// names; `Unavailable` when the bundle's directory cannot be read or
+    /// its acknowledgment state cannot be written. A storage failure is a
+    /// target outcome, not an error.
+    pub async fn append(&self, bundle: &PendingBundle) -> Result<AppendResult, EvidenceError> {
+        crate::pending::publish(&self.context, self.services.store.as_ref(), bundle).await
     }
 
     pub async fn promote(
@@ -84,11 +109,28 @@ impl EvidenceClient {
         Err(EvidenceError::Unimplemented("promote"))
     }
 
+    /// Run one retention request: a full maintenance sweep or one closed
+    /// pull request's cleanup. Records are compacted by conditional index
+    /// writes and indexes are never deleted; a revision or blob is deleted
+    /// only when two complete sweeps at least 24 hours apart agree nothing
+    /// needs it and every consulted version is unchanged just before. The
+    /// certificate is stored and returned. See
+    /// `evidence-client/docs/retention.md`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidInput` for another repository or a pull request the forge
+    /// does not know; `Unavailable` when a listing cannot be completed, the
+    /// evidence kept changing for [`crate::retention::RETENTION_ROUNDS`]
+    /// rounds, or another sweep completed concurrently; `Integrity` for
+    /// different bytes under a content-named key; `Unauthorized` as the store
+    /// reports it. An unreadable record or unknown pinned document is not an
+    /// error: it cancels deletion, which the certificate reports.
     pub async fn certify_retention(
         &self,
-        _request: &RetentionRequest,
+        request: &RetentionRequest,
     ) -> Result<RetentionCertificate, EvidenceError> {
-        Err(EvidenceError::Unimplemented("certify_retention"))
+        crate::retention::certify(&self.context, &self.services, request).await
     }
 
     /// Read-only: whether the release scope's cells are proven on every

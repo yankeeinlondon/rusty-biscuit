@@ -15,7 +15,7 @@ use evidence_client::promotion::{PromotionRequest, PullRequestFacts};
 use evidence_client::storage::{ETag, ListPage, ObjectBody, ObjectKey, ObjectMeta, PutOutcome};
 use evidence_client::{
     CellDecision, CellKey, CellState, Clock, EvidenceClient, EvidenceError, Forge, GitObjects,
-    LocalBytes, ObjectStore, RepositoryContext, Scope, Services, VerificationRequest,
+    LocalBytes, ObjectStore, RepositoryContext, Services,
     VerificationResult,
 };
 
@@ -119,21 +119,12 @@ fn the_repository_binding_is_rusty_biscuit() {
 fn unbuilt_operations_report_unimplemented_and_exit_unavailable() {
     let client = client();
     let head = ObjectId("a".repeat(40));
-    let request = VerificationRequest {
-        context: client.context().clone(),
-        scope: Scope::Main,
-        head: head.clone(),
-        cells: vec![cell("alpha")],
-    };
-    let error = ready(client.evaluate(&request)).expect_err("evaluate is not built yet");
-    assert!(matches!(error, EvidenceError::Unimplemented("evaluate")), "{error:?}");
-    // An unbuilt operation must never read as a completed evaluation that
-    // found nothing: work stays scheduled.
-    assert_eq!(error.exit_code(), 7);
-
     let promotion = PromotionRequest { context: client.context().clone(), main_head: head };
     let error = ready(client.promote(&promotion)).expect_err("promote is not built yet");
     assert!(matches!(error, EvidenceError::Unimplemented("promote")), "{error:?}");
+    // An unbuilt operation must never read as a completed operation that
+    // found nothing: work stays scheduled.
+    assert_eq!(error.exit_code(), 7);
 }
 
 #[test]
@@ -160,7 +151,14 @@ fn exit_codes_follow_the_evaluation_contract() {
 
 #[test]
 fn projections_partition_decisions_by_state() {
-    let decision = |package: &str, state| CellDecision { cell: cell(package), state, reasons: Vec::new() };
+    let decision = |package: &str, state| CellDecision {
+        cell: cell(package),
+        state,
+        reasons: Vec::new(),
+        evidence: None,
+        blocker: None,
+        candidates: Vec::new(),
+    };
     let result = VerificationResult {
         decisions: vec![
             decision("a", CellState::Accepted),
@@ -168,6 +166,7 @@ fn projections_partition_decisions_by_state() {
             decision("c", CellState::Missing),
             decision("d", CellState::Unavailable),
         ],
+        ..VerificationResult::default()
     };
     let packages = |decisions: Vec<&CellDecision>| -> Vec<String> {
         decisions.into_iter().map(|decision| decision.cell.package.clone()).collect()

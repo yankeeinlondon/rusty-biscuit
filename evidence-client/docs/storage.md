@@ -1,0 +1,256 @@
+# Storage
+
+This page covers the storage layer: how to open the R2 bucket from Rust,
+how a cell record is published to it safely while other writers publish
+too, how requests are retried and counted, and which error a caller gets for
+each kind of failure. Read it before you call `append_record`, write a new
+`ObjectStore` implementation, or change a retry or size limit.
+
+Some background terms:
+
+- **R2** is Cloudflare's object storage. It speaks the S3 HTTP API, so the
+  client talks to it with an S3 library (`object_store`).
+- An **object** is a named blob of bytes in the bucket. Its name is its
+  **key**, for example
+  `rb/main/sniff/macos-latest/L1/tree-<tree>.json`.
+  [input-identity.md](input-identity.md#object-keys) lists every key.
+- An **ETag** is a version tag the store gives an object each time it is
+  written. Sending it back with a write ("replace only if the tag is still
+  this") is how two writers avoid overwriting each other.
+- A **conditional write** is a `PUT` that the store performs only if a
+  condition holds: `If-None-Match: *` (only if no object exists yet) or
+  `If-Match: <etag>` (only if the object still has that ETag). If the
+  condition fails, the store answers `412 Precondition Failed` and writes
+  nothing.
+
+The code is in `evidence_client::storage` (the `ObjectStore` trait),
+`storage::r2` (the production store), and `storage::append` (the append
+protocol).
+
+## Opening the bucket
+
+`R2Store` is the production `ObjectStore`. Build it from `R2Settings` (the
+endpoint, bucket, and access keys `crate::config` loads) and use it inside a
+Tokio runtime:
+
+```rust,ignore
+use evidence_client::storage::r2::{R2Settings, R2Store};
+
+let store = R2Store::new(&settings)?;          // https only, production retries
+let index = store.get(&key, 1 << 20).await?;   // Ok(None) when absent
+let counts = store.requests();                 // requests sent so far, by class
+```
+
+What `R2Store` always does, so you never configure it:
+
+| Setting | Value | Why |
+| --- | --- | --- |
+| Credentials | the explicit keys in `R2Settings` | never discovered from the environment or instance metadata |
+| Region | `auto` | R2's signing region |
+| URL style | path style, `https://<endpoint>/<bucket>/<key>` | R2 accounts use one endpoint for every bucket |
+| Conditional puts | `If-None-Match: *` and `If-Match: <etag>` | the only concurrency control the bucket offers |
+| TLS | rustls with its ring provider and the WebPKI root certificates | aws-lc, the S3 libraries' usual default, aborts on native Windows under parallel load |
+| Delete | one `DELETE` per key | no bulk `POST ?delete` |
+
+`R2Store::new` refuses an `http://` endpoint. `R2Store::with_options` takes
+`R2Options` for tests: `allow_http` for a loopback fake, a `RetryPolicy`,
+and the `sleep` function retries wait with.
+
+To check that nothing in this package links aws-lc, run:
+
+```sh
+cargo tree -p evidence-client --target all -e features -i aws-lc-rs
+```
+
+It must report that `aws-lc-rs` matches no package.
+
+## The four kinds of write
+
+Every object the client writes falls into one of four kinds. Each kind has
+one write rule, so a retry, a duplicate delivery, or a second writer always
+ends in a known state.
+
+| Kind | Key | Condition | When the condition fails |
+| --- | --- | --- | --- |
+| Blob (report, expected listing, completion record) | `blobs/sha256/<digest>` | `If-None-Match: *` | it already exists: stream it once, and succeed only if its SHA-256 and length are the blob's; otherwise `Integrity` |
+| Record revision | `revisions/<scope>/<cell>/<inputs>/<sha256>.json` | `If-None-Match: *` | the key is the SHA-256 of the canonical bytes, so the same merge was written before: read it and reuse it if its bytes are identical; otherwise `Integrity` |
+| Cell index, first write | `<scope>/<cell>/<inputs>.json` | `If-None-Match: *` | another writer created it first: reread it and merge |
+| Cell index, replacement | the same key | `If-Match: <etag read>` | another writer replaced it: reread it and merge |
+
+A revision never changes after it is written. Appending writes a new
+revision and points the index at it, so a reader always sees either the old
+revision or the new one, never a half-written record.
+
+Main's pointer, `main/<cell>/latest.json`, is a fifth write and is
+**planned**: moving it forward needs Git ancestry, so it belongs to
+promotion and maintenance, not to `append_record`.
+
+## Appending a record
+
+`append_record` publishes one `CellRecord` at one input key:
+
+```rust,ignore
+use evidence_client::storage::append::{append_record, AppendOutcome};
+
+let receipt = append_record(&store, &keys, &scope, &inputs, &record, &bundle).await?;
+match receipt.outcome {
+    AppendOutcome::Created => {}        // first record for this cell and input key
+    AppendOutcome::Merged => {}         // merged into the existing record
+    AppendOutcome::AlreadyPresent => {} // nothing new: an identical retry
+}
+```
+
+`bundle` implements `BlobSource`: it returns the retained bytes of every
+blob the record cites, by SHA-256. A pending upload bundle is the usual
+source. Every cited blob must be retained; one that is not is refused with
+`InvalidInput`.
+
+The steps, in order:
+
+```mermaid
+flowchart TD
+    check[Header names this scope and input key?] -->|no| invalid[InvalidInput]
+    check -->|yes| blobs[Write each cited blob create-only;<br/>an existing one must match its digest]
+    blobs --> read[Read the index and the revision it names]
+    read --> merge[Merge the record into that revision]
+    merge -->|conflict| integrity[Integrity; index untouched]
+    merge -->|over 256 KiB| large[RecordFull; index untouched]
+    merge -->|unchanged| present[AlreadyPresent]
+    merge -->|changed| revision[Write the merged revision create-only]
+    revision --> index[Write the index: create, or replace by ETag]
+    index -->|412| again{Fewer than 5 rounds?}
+    again -->|yes| read
+    again -->|no| contended[Unavailable]
+    index -->|response lost| reread[Reread the index]
+    reread -->|names a revision holding the record| done
+    reread -->|otherwise| again
+    index -->|written| done[Check every cited blob still exists;<br/>re-upload a missing one]
+    present --> done
+```
+
+Rules worth knowing:
+
+- **Merging never loses an observation.** An identical observation collapses
+  into one; the same observation ID or collection with different bytes is a
+  conflict (`Integrity`), never an overwrite.
+- **Losing the race is normal.** When another writer replaces the index
+  between your read and your write, the store answers 412; the append
+  rereads the new index, merges your record into it, and tries again, up to
+  `APPEND_ROUNDS` (5) rounds. Both appends survive.
+- **A lost response is reconciled, not repeated blindly.** If the index
+  write's response never arrives, the write may or may not have happened.
+  The append rereads the index: if the revision it names already holds the
+  record, the append succeeded. Otherwise the round is retried with a
+  conditional write. An index that reads as absent is never a license to
+  overwrite: the retry is still create-only.
+- **Retries are deterministic.** The merged revision's key is its own
+  SHA-256, so a retry of the same merge writes the same key, finds the
+  identical bytes there, and reuses them.
+- **A full record is an error.** A merge whose canonical form is over
+  `RECORD_SIZE_LIMIT` (262,144 bytes) fails before any revision or index is
+  written, with `RecordFull` (exit 7) and the reason `record-too-large`. It is
+  not `Unavailable`, because retrying cannot succeed. Nothing is split or
+  dropped; the cell stays unproved until retention compacts the record.
+- **Blobs are checked again after the index.** A cleanup sweep may delete
+  an unreferenced blob just as a writer cites it. After the index write,
+  each cited blob is checked with `HEAD`, and a missing one is uploaded
+  again from the `BlobSource`; its digest is listed in
+  `AppendReceipt::restored`. If the bytes are no longer retained, the append
+  returns `Missing`; the index stays published, and readers treat the
+  missing bytes as unproved, so the cell runs again.
+- **Blobs written before a failure stay.** They are content-addressed and
+  harmless; blob collection removes those no record cites.
+
+## Reading with limits
+
+`ObjectStore::get(key, limit)` returns a streamed `ObjectBody`. Read it
+with `ObjectBody::bytes()`, or hash it as it streams with
+`ObjectBody::sha256()`. Both stop with `Malformed` as soon as more than
+`limit` bytes have arrived, whatever length the response declared.
+
+| Object | Limit |
+| --- | --- |
+| Cell index, pointer, other control documents | `CONTROL_DOCUMENT_LIMIT`, 1 MiB |
+| Record revision | `RECORD_SIZE_LIMIT`, 256 KiB |
+| Blob | `MEMBER_LIMIT`, 64 MiB |
+
+## Retries and timeouts
+
+`R2Store` retries each HTTP request itself (the S3 library's own retries
+are off). The policy is `RetryPolicy::default()`:
+
+| Setting | Value |
+| --- | --- |
+| Sends per request | at most 5, the first included |
+| Retried on | connection errors, timeouts, HTTP 429, and HTTP 5xx |
+| Never retried | 4xx other than 429, including 401, 403, 404, and 412 |
+| Backoff | doubles from 0.5 s per retry, capped at 30 s; the wait is half the bound plus a random part of the other half |
+| `Retry-After` | honored in seconds, up to 60 s; an HTTP-date falls back to the backoff |
+| Timeouts | 60 s to connect, and 60 s between two reads of a response |
+
+Writes are retried too. That is safe because every write is conditional: a
+resent create that already committed answers 412, and the append protocol
+reconciles it as above. When the attempts run out the request fails with
+`Unavailable`.
+
+The wait between retries is the injected `R2Options::sleep`, so a test
+records the delays instead of waiting them out.
+
+## Errors
+
+Each failure keeps its own `EvidenceError` variant, because callers act on
+them differently:
+
+| What happened | `ObjectStore` result |
+| --- | --- |
+| The object does not exist (404) | `get`/`head`: `Ok(None)`; `delete`: `Ok(())` |
+| A write's condition failed (412, or 404 on an `If-Match`) | `Ok(PutOutcome::ConditionFailed)` |
+| The credentials were refused (401, 403), on any request including a listing | `Unauthorized` |
+| A body passed the read limit | `Malformed` |
+| Retries exhausted, a timeout, or a transport error | `Unavailable` |
+| A listing page that is not S3 XML, does not say whether it is truncated, or says it is truncated without a continuation token | `Unavailable`, never an empty or short listing that looks complete |
+| A response without an ETag | `Unavailable` |
+
+`append_record` adds: `Malformed` for a stored index or revision that does
+not validate (or an index naming an absent revision), `IncompatibleVersion`
+for a stored document of another generation, `Integrity` for a conflict or
+different bytes under an immutable key, `RecordFull` for a merge past the
+revision bound, and `InvalidInput` for a record that does not belong at the
+requested key.
+
+## ETags are opaque
+
+An ETag is kept exactly as the store returned it, quotes included
+(`"9b2c…-2"`, or a weak `W/"…"`), and sent back byte for byte in
+`If-Match`. It is never parsed, unquoted, or compared with a content
+digest. The S3 library passes the header through unchanged in both
+directions; the one thing it cannot carry is an ETag with bytes outside
+visible ASCII, which fails as `Unavailable` instead of being altered.
+
+## Request accounting
+
+`R2Store::requests()` returns a `RequestCounts` snapshot with two sets of
+`ClassCounts` (`get`, `head`, `put`, `list`, `delete`, `other`):
+
+- `calls`: logical requests, one per `ObjectStore` call;
+- `attempts`: every send, retries included.
+
+Ordinary evaluation reads by point lookups only, so after an `evaluate` the
+`list` count is zero; the transport suite asserts this against the real
+adapter. Listing is for maintenance, migration, and cleanup sweeps, which
+must consume every page (`ListPage::continuation`) and fail closed on a
+partial listing ([retention.md](retention.md)). Budget monitoring built on
+these counts is **planned**.
+
+## Testing against storage
+
+The `l1` suite has two fakes under `lib/tests/l1/common/`:
+
+- `memory::MemoryStore` keeps R2's conditional-write semantics in memory.
+  A hook runs before a matching call, may change objects (another writer
+  winning a race, a sweep deleting a blob), and may fail the call or perform
+  it and lose its response. `append.rs` scripts every race this way.
+- `s3_fake::S3Fake` is a loopback HTTP server that records every request
+  and answers from a script. `transport.rs` uses it to assert what the real
+  adapter sends: the conditional headers, path-style URLs, the signing
+  region, retries, listing guards, and counts.

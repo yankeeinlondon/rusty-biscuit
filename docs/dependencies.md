@@ -7,6 +7,17 @@
 
 ## Recent Dependency Notes
 
+- `evidence-client` (library) adds its R2 transport and local durability
+  (2026-11-15): `object_store` `=0.14.2` with default features off and
+  `aws-base`, `reqwest`, `ring` (never `aws`, which pulls `aws-lc`),
+  `reqwest` 0.13.2 (`http2`, `rustls-no-provider`), `rustls` 0.23 (`ring`,
+  `std`, `tls12`), `webpki-roots` 1, `http` 1, `tokio` 1 (`time`), and
+  `biscuit-file` (path, `file-reference`); Unix `libc` 0.2 and Windows
+  `windows` 0.62 check the protected configuration file's owner and access.
+  New to the lockfile: `object_store`, `quick-xml` 0.41, `md-5` 0.11, `spin`.
+  `aws-lc-rs` is not in either evidence-client package's graph.
+  `biscuit-hash` gains `Sha256Hasher` (incremental SHA-256) in its existing
+  `sha256` feature; no new crate.
 - `evidence-client/lib` and `evidence-client/cli` are new workspace crates
   (2026-11-15). The library depends on `async-trait` 0.1 (object-safe injected
   storage, Git, and forge traits), `bytes` 1 and `futures-core` 0.3 (streamed
@@ -17,10 +28,11 @@
   [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
 - `evidence-client` (library) adds `gix` `=0.90.0` with default features off
   and only `sha1` and `parallel` (2026-11-15), for the committed tree entries,
-  blobs, and ancestry of the gate-input identity, and `serde_json` 1 to parse
-  the embedded `scripts/ci/gate-input-policy.json`; `tempfile` 3 joins its
-  dev-dependencies for throwaway test repositories. All three were already in
-  the lockfile at these versions.
+  blobs, and ancestry of the gate-input identity; `tempfile` 3 joins its
+  dev-dependencies for throwaway test repositories. Both were already in the
+  lockfile at these versions. The embedded `scripts/ci/gate-input-policy.json`
+  is read by the crate's own strict JSON loader, so `serde_json` stays a
+  dev-dependency.
 - `evidence-client` (library) adds `biscuit-hash` (path, `sha256` only) for
   canonical identities and blob digests, and `unicode-general-category` 1.1
   (2026-11-15) to reproduce Python's `str.isprintable` in the frozen
@@ -653,7 +665,7 @@ This is a Rust workspace with the following modules:
 - `biscuit-file/lib/Cargo.toml` - File format utilities (PDF, TOML, YAML)
 - `biscuit-file/cli/Cargo.toml` - File utilities CLI (`bf`)
 - `biscuit-hash/lib/Cargo.toml` - Hashing library (xxHash, BLAKE3, Argon2id)
-- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-hash, bytes, futures-core, gix, serde_json, thiserror, unicode-general-category)
+- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, futures-core, gix, http, object_store, reqwest, rustls, thiserror, tokio, unicode-general-category, webpki-roots)
 - `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)

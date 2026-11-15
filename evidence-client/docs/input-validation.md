@@ -1,0 +1,548 @@
+# Input validation
+
+This page is the map of how the evidence client rejects bad input. For every
+document format it names the **loader** that turns bytes into a value, and
+for every field whose value changes what the client reports or decides (a
+**load-bearing field**) it names the **validator** that checks the field and
+the **tests** that prove each shape of bad value is caught.
+
+Read it before you add a field to an evidence document, add a new document,
+or change a validator. A field that is not on this page has no proven
+behavior for bad input, and the change that added it is unfinished.
+
+## The robustness matrix
+
+A field can arrive in a handful of *shapes*. The matrix is the set of cells
+`{field, shape}`, each with a defined outcome and a test that observes it
+through the crate's public API:
+
+| Shape | Example, for a field that should be a list of strings |
+|---|---|
+| absent | the key is missing |
+| explicit `null` | `"backends": null` |
+| wrong type, whole field | `"backends": "tmux"` |
+| wrong type, one element | `"backends": ["tmux", 1]` |
+| wrong type, every element | `"backends": [1, 2]` |
+| empty | `"backends": []` |
+
+Only the shapes a field's type allows apply: a string field has no element
+shapes, a number has no "empty". Document-level shapes (a duplicate key,
+trailing bytes, malformed UTF-8) belong to the loader, so they are tested once
+per loader, not once per field.
+
+```mermaid
+flowchart LR
+    bytes[document bytes] --> loader{loader}
+    loader -- refused --> lp[one located Problem]
+    loader -- value --> validator{field validators}
+    validator -- problems --> vp[every located Problem]
+    validator -- valid --> typed[typed document]
+    lp --> out[nothing launched, reused, or published]
+    vp --> out
+```
+
+Each test starts from a real control document, checks that the unedited
+control gives the positive result, and then edits **one** field per cell. The
+cells live in tables in `evidence-client/lib/tests/l1/robustness.rs`; a cell
+is cited below by its test and, in brackets, its name, for example
+`robustness_cell_record_fields` [scope-null]. The frozen Python
+answers in `evidence-client/tests/fixtures/parity/manifest.json` are cited as
+`parity v-<case>`; they all run in
+`parity::parity_validator_problem_strings_and_codes`.
+
+## The default outcome
+
+Unless a row below lists an exception, **an invalid shape is a located
+error**: a `Problem` (or the `DocumentError::Invalid` list of them) with a
+stable `code` and an RFC 6901 `pointer` to the offending value. A caller that
+gets one launches no tests, reuses no cell, and publishes nothing. Every
+submitted document, and every local file it references, is validated before
+the first storage write. A remote object that fails validation is an explicit
+invalid or unavailable result for its cell, never an empty collection.
+
+```rust
+use evidence_client::contracts::{CellIndex, Document};
+
+let error = CellIndex::load(br#"{"kind":"cell_index","schema_version":1,"bytes":1}"#)
+    .unwrap_err();
+let located: Vec<_> = error.problems().iter().map(|p| (&*p.code, &*p.pointer)).collect();
+assert_eq!(located, [("missing-field", "/revision"), ("missing-field", "/sha256")]);
+```
+
+Two families of validator produce those errors, with different rules:
+
+- **Original generations** (collection 3, receipt 2, completion record 1,
+  expected listing 2) are ports of `scripts/ci/schema.py` and its neighbors.
+  Their problem strings, and their historical quirks, are frozen by the parity
+  corpus. Where a quirk accepts a shape, this page says **frozen** and the
+  outcome stays.
+- **R2 documents** (cell record, command observation, attachment, cell index,
+  main pointer, attachment manifest) are strict: `kind` and `schema_version`
+  are read first, an unknown field is `unknown-field`, an absent required
+  field is `missing-field`, and an explicit `null` is `null-field`, never
+  absence. They inherit none of the original quirks.
+
+## Loaders
+
+| Loader | Formats | State |
+|---|---|---|
+| `canonical::load_strict(bytes, max_bytes)` | every JSON document: collections, receipts, proofs, R2 documents, command artifacts, and every later JSON request, plan, policy, configuration, or state document | built |
+| producer JSONL recording loader | a producer's line-per-observation output | **planned** |
+| JUnit XML recording loader | the report files a recording cites | **planned** |
+| inspection diagnostic JSONL loader | local inspection history | **planned** |
+
+### The strict JSON loader
+
+`load_strict` returns one `Problem` and stops. Its codes are listed in
+[contracts.md](contracts.md#loading-json). Every shape is tested once, in
+`documents.rs` and by the 35 `loader` cases of the parity corpus:
+
+| Shape | Code | Tests |
+|---|---|---|
+| duplicate key, root and nested | `duplicate-key` | `documents::loader_refuses_duplicate_keys_at_root_and_nested_depth`; parity `loader-duplicate-key`, `loader-duplicate-key-nested` |
+| trailing or concatenated document | `trailing-content` | `documents::loader_refuses_trailing_and_concatenated_documents`; parity `loader-concatenated`, `loader-trailing-garbage` |
+| malformed UTF-8, byte-order mark, empty input | `invalid-utf8`, `byte-order-mark`, `empty-document` | `documents::loader_refuses_malformed_utf8_bom_and_empty_input`; parity `loader-invalid-utf8`, `loader-overlong-utf8`, `loader-truncated-utf8`, `loader-bom`, `loader-blank` |
+| raw control character, bad escape | `syntax` | `documents::loader_refuses_raw_control_characters_and_bad_escapes`; parity `loader-raw-control`, `loader-invalid-escape` |
+| `NaN`, `Infinity`, a float past a double | `nonfinite-number` | `documents::loader_refuses_nonfinite_and_overflowing_numbers`; parity `loader-nan`, `loader-infinity`, `float-overflow` |
+| `1` against `1.0`, large integers | accepted, lexeme kept | `documents::loader_keeps_the_integer_float_distinction`; parity `large-integers`, `floats` |
+| lone and paired surrogate escapes | accepted, kept as written | `documents::loader_keeps_lone_surrogate_escapes_and_joins_pairs`; parity `lone-surrogates`, `loader-lone-surrogate-escape` |
+| nesting past 1,000, input past `max_bytes` | `syntax`, `document-too-large` | `documents::loader_enforces_the_nesting_limit_without_recursion`, `documents::loader_enforces_the_caller_byte_limit_before_parsing` |
+| comments, trailing commas | `syntax` | `documents::loader_refuses_comments_and_trailing_commas`; parity `loader-comment`, `loader-trailing-comma` |
+
+The loader is wired into every public entry point that takes bytes, and each
+wiring is tested once: `documents::every_new_document_loader_reports_loader_problems`
+(R2 `Document::load`), `robustness_original_collection_parse_agrees_with_validation`
+(`parse_collection`), `robustness_original_receipt_fields` (`parse_receipt`),
+`robustness_completion_record_fields` and `robustness_expected_listing_fields`
+(`proof_problems`, which reports a loader failure under the proof's own
+code), and `robustness_command_artifact_bindings` (`command_artifact_problems`,
+`status-unreadable`).
+
+The embedded gate-input policy (`git_inputs::POLICY_JSON`) loads through
+`GateInputPolicy::from_bytes`, on the same strict loader: duplicate keys,
+trailing content, unknown members (other than `$comment`), a version other
+than the integer `1`, and any list or table of the wrong shape are each a
+located `invalid-policy` problem. `robustness_gate_input_policy_fields` walks
+the shapes through the shared list validator and wires every other member
+with one invalid shape.
+
+### Planned loaders
+
+These rules are decided; each loader's change adds its tests here.
+
+- **Producer JSONL (recording).** Each non-blank line is one strict JSON
+  document, and a problem names its line. Blank lines are ignored. A
+  malformed line anywhere, including the last, invalidates the whole recording
+  bundle.
+- **JUnit XML (recording).** Tested once each: valid tool-produced XML,
+  malformed and trailing XML, duplicate attributes, a forbidden DTD or
+  external entity, and count and failure extraction.
+- **Inspection JSONL (diagnostic).** Valid lines are kept and invalid or torn
+  lines are reported explicitly. Inspection output is a diagnostic; it never
+  supplies execution proof.
+- **Object-store XML.** The S3 SDK decodes list responses. A malformed page or
+  incomplete pagination is *unavailable*, never a complete empty listing.
+- **Cargo TOML and deployment YAML** stay with the planner, release, and
+  distribution loaders that already own them; new wiring extends their
+  existing public-result tests rather than adding a parser here.
+
+## Shared field validators
+
+Fields that share a validator share its matrix. The validator's shapes are
+walked once; each field wired to it then needs only its control and one
+invalid shape, listed in the field map.
+
+### Original-generation validators (`contracts::original`)
+
+| Validator | Shapes walked | Tests |
+|---|---|---|
+| object shape, required and unknown fields | wrong type, empty object, absent required field, unknown field | parity `v-collection-array`, `v-collection-null`, `v-collection-empty-object`, `v-cell-empty-object`, `v-host-empty-object`, `v-cell-missing-package`, `v-collection-unknown-key`, `v-receipt-unknown-key` |
+| vocabulary string (`ENVIRONMENTS`, `GATES`, `OUTCOMES`, `COMPLETIONS`, `PRODUCER_KINDS`, `REPORT_STORES`) | null, wrong type, empty, unknown | parity `v-completion-null`, `v-collection-environment-int`, `v-cell-outcome-unknown`; `robustness_original_collection_fields` [environment-null] [environment-empty] |
+| 40-hex Git object ID | null, wrong type, empty, short, uppercase | parity `v-base-null`, `v-collection-tree-null`, `v-collection-head-short`, `v-collection-head-uppercase`; `robustness_original_collection_fields` [head-wrong-type] [tree-empty] |
+| hex identity (8 to 64 hex, checked as `str(value)`) | null, float, boolean, list, empty, short, uppercase; **frozen**: an integer whose digits match passes | parity `v-scope-identity-null`, `-float`, `-true`, `-short`, `-uppercase`, `-int-digits`; `robustness_original_collection_fields` [scope-identity-empty] [scope-identity-list] |
+| list of strings | null, wrong type, one element, mixed, every element; empty is valid | parity `v-backends-null`, `v-backends-string`, `v-backends-int-element`, `v-backends-all-invalid`, `v-failed-tests-empty`; `robustness_original_collection_fields` [cell-backends-mixed] |
+| counts (`total` is the sum of the parts) | wrong type, null, empty object, missing total, negative, sum mismatch; **frozen**: booleans and floats sum, unknown keys pass | parity `v-counts-*` (12 cases) |
+| non-empty string (host `os`/`kernel`, report `path`, proof strings, completion `run`/`package`) | null, wrong type, empty | parity `v-host-os-empty`, `v-host-kernel-int`, `v-report-path-empty`, `v-proof-digest-empty`; `robustness_original_collection_fields` [host-os-null]; `robustness_completion_record_fields` [package-null] [package-empty] [run-wrong-type] |
+| positive integer (`attempt`) | null, zero, negative, float, string, boolean | parity `v-hosted-attempt-*`; `robustness_completion_record_fields` [attempt-null] [attempt-zero] [attempt-string] [attempt-float] |
+
+### R2 readers (`contracts::document`)
+
+| Reader | Shapes walked | Tests |
+|---|---|---|
+| `Fields::required` | absent: `missing-field`; null: `null-field` | `documents::documents_distinguish_absent_from_null`; `robustness_cell_index_and_main_pointer_fields` [sha256-absent] [sha256-null] |
+| `Fields::optional` | absent: accepted; null: `null-field` | `documents::documents_distinguish_absent_from_null`, `documents::a_command_member_reads_its_own_version_first`; `robustness_command_observation_fields` [completion-null] |
+| unknown member (`Fields::finish`) | `unknown-field`, at any depth | `documents::documents_refuse_unknown_fields`; `robustness_cell_record_fields` [cell-unknown-member]; `robustness_attachment_manifest_fields` [blob-unknown-field] |
+| `kind`, then `schema_version` | absent kind or version: `missing-field`; null or other kind: `wrong-kind`; any other version, null included: `DocumentError::Incompatible` before any field | `documents::documents_read_their_version_before_any_field`; `robustness_cell_index_and_main_pointer_fields` [kind-null] [kind-absent] |
+| `string` | wrong type, empty, lone surrogate | `robustness_cell_index_and_main_pointer_fields` [revision-wrong-type] [revision-empty] [revision-lone-surrogate] |
+| `sha256` | wrong type, empty, uppercase, short, long, non-hex | `documents::wrapper_digests_are_strict_sha256_strings` |
+| `git_object` | wrong type, empty, uppercase | `robustness_cell_index_and_main_pointer_fields` [head-wrong-type] [head-empty] [head-uppercase] |
+| `hex_identity` | an integer of hex-looking digits, empty | `robustness_command_observation_fields` [gate-input-identity-integer] [gate-input-identity-empty] |
+| `count` | negative, float, boolean, string, past `u64` | `documents::wrapper_digests_are_strict_sha256_strings` |
+| `positive` | zero, string | `robustness_cell_record_fields` [repository-id-zero] [repository-id-string] |
+| `one_of` | empty, wrong type, unknown | `robustness_cell_record_fields` [cell-environment-empty] [cell-environment-wrong-type] [cell-gate-unknown] |
+| `array` | null, wrong type, one element, every element; empty is valid unless the field says otherwise; no element is filtered away | `robustness_attachment_manifest_fields` [attachments-null] [attachments-wrong-type] [attachments-mixed] [attachments-all-invalid] [attachments-empty] |
+| `sorted_strings` | unsorted, duplicate, one element, every element | `robustness_command_observation_fields` [target-kinds-unsorted] [target-kinds-mixed] [target-kinds-all-invalid] [dependents-duplicate] |
+| `nested` | wrong type | `robustness_cell_record_fields` [cell-wrong-type] |
+
+## Field-to-validator map
+
+Pointers are relative to the document named in each heading. *Control* means
+the field's positive control is the unedited fixture of that test.
+
+### Original evidence
+
+Controls: `tests/fixtures/parity/v-control-hosted.json` (collection),
+`v-receipt-control.json` (receipt), and
+`tests/fixtures/hosted-cell/{completion/completion.json, junit/expected-L1.json}`
+(proof documents, bound to the hosted-cell observation).
+
+#### Collection (`validate_collection`, `parse_collection`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/schema_version` | `is_version` (integer 3) | any other value is `unknown-schema-version` | parity `v-collection-version-2`, `-float`, `-null`, `-string`, `-true` |
+| `/environment` | vocabulary | | parity `v-collection-environment-unknown`, `v-collection-missing-environment` |
+| `/head`, `/tree` | Git object ID | | parity `v-collection-head-short`, `v-collection-tree-null` |
+| `/observations` | list | **empty is valid: no proof** | parity `v-collection-observations-null`, `-object`, `-all-invalid`, `collection-empty`; `robustness_original_collection_fields` [observations-mixed] [observations-empty] |
+| `/observations/{i}` | observation | | parity `v-collection-observation-null`, `-scalar`, `-empty-object`, `v-graph-*` |
+
+#### Observation (`validate_observation`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `observation_id` | hex identity, then identity of the content | | parity `v-observation-id-int`, `-not-hex`, `-uppercase`, `-mismatch`, `v-observation-missing-id`; `robustness_original_collection_fields` [observation-id-null] [observation-id-empty] |
+| `retry_of` | observation ID in the same cell | **absent is accepted** (control); present null is `observation-link-invalid` | parity `v-retry-of-null`, `-int`, `-not-hex`, `v-graph-retry-*`; `robustness_original_collection_fields` [retry-of-empty] |
+| `base` | Git object ID | | parity `v-base-null`, `v-observation-missing-base`; `robustness_original_collection_fields` [base-wrong-type] |
+| `scope_identity` | hex identity | **frozen**: integer digits pass | parity `v-scope-identity-*` |
+| `completion` | vocabulary | | parity `v-completion-null`, `v-completion-unknown` |
+| `features` | string | **absent is accepted** (control); **empty string is valid**; null is rejected | parity `v-features-empty`, `-value`, `-null`, `-list` |
+| `producer` | object shape | | parity `v-producer-null`, `-string`, `-empty-object`, `-unknown-key` |
+| `producer/kind` | vocabulary | | parity `v-producer-kind-null`, `-unknown`; `robustness_original_collection_fields` [producer-kind-wrong-type] [producer-kind-empty] |
+| `producer/host/os`, `producer/host/kernel` | non-empty string | | parity `v-host-os-empty`, `v-host-kernel-int`; `robustness_original_collection_fields` [host-os-null] [host-kernel-absent] |
+| `producer/host/label` | optional string | **frozen**: empty is valid | parity `v-host-label-int`; `robustness_original_collection_fields` [host-label-empty] |
+| `producer/host/report_dir` | optional string, required by a `host-dir` report | | parity `v-host-report-dir-absent`, `-empty`, `-int`; `robustness_original_collection_fields` [host-report-dir-null] |
+| `producer/workflow`, `producer/run_id`, `producer/seed_id` | optional string, required by kind | **frozen**: empty strings are valid | parity `v-hosted-missing-workflow`, `-run-id`, `v-hosted-workflow-int`, `v-hosted-run-id-int`, `v-seed-missing-seed-id`, `v-seed-seed-id-int`; `robustness_original_collection_fields` [producer-workflow-null] [producer-run-id-empty] |
+| `producer/attempt` | positive integer, required by `hosted` | | parity `v-hosted-attempt-*`, `v-hosted-missing-attempt`; `robustness_original_collection_fields` [producer-attempt-null] |
+| `proof` | object shape | **absent is accepted on a failure**; a pass by a non-hook producer needs one; a hook observation carries none | parity `v-proof-null`, `-empty-object`, `-unknown-key`, `v-hosted-without-proof`, `v-rig-fail-without-proof`, `v-hook-with-proof`; `robustness_original_collection_fields` [fail-proof-absent] |
+| `proof/target`, `proof/nextest_version`, `proof/expected_listing_digest` | non-empty string | **frozen**: a digest is any non-empty string, hex or not | parity `v-proof-missing-target`, `-target-int`, `-digest-empty`, `-digest-not-hex`; `robustness_original_collection_fields` [proof-nextest-version-null] |
+| `proof/completion_record_digest` | non-empty string, required on a pass | | parity `v-pass-without-completion-digest`, `v-fail-without-completion-digest`; `robustness_original_collection_fields` [proof-completion-digest-wrong-type] |
+| `reports` | list of report objects | empty is valid unless the cell is complete | parity `v-reports-null`, `-string`, `-mixed`, `-all-invalid`, `-empty-complete`, `v-partial-no-reports` |
+| `reports/{i}/path` | non-empty string, cited by `cell/report` | | parity `v-report-path-empty`, `-int`; `robustness_original_collection_fields` [report-path-null] |
+| `reports/{i}/sha256` | strict SHA-256 | | parity `v-report-sha256-*`; `robustness_original_collection_fields` [report-sha256-null] |
+| `reports/{i}/bytes` | non-negative integer | **frozen**: any size, past `u64` included | parity `v-report-bytes-*`; `robustness_original_collection_fields` [report-bytes-null] [report-bytes-beyond-u64] |
+| `reports/{i}/store` | vocabulary | | parity `v-report-store-null`, `-unknown` |
+
+#### Cell (`receipt_cell_problems`, inside an observation or a receipt)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `package`, `gate` | non-empty string, then `gate` vocabulary (`unknown-gate`) | | parity `v-cell-package-empty`, `-int`, `v-cell-missing-package`, `v-cell-gate-int`, `-unknown`; `robustness_original_collection_fields` [cell-package-null] [cell-gate-null] [cell-gate-empty] |
+| `outcome`, `completion` | vocabulary | | parity `v-cell-outcome-unknown`, `v-cell-completion-unknown`; `robustness_original_collection_fields` [cell-outcome-null] |
+| `exit_code` | integer token | any integer, negative included | parity `v-exit-code-*`; `robustness_original_collection_fields` [cell-exit-code-string] |
+| `counts` | counts | **frozen**: see the counts validator | parity `v-counts-*` |
+| `duration_s` | non-negative number, not a boolean | | parity `v-duration-*` |
+| `gate_input_identity` | hex identity | **frozen**: integer digits pass | parity `v-cell-gate-input-identity-null`, `-int-digits`; `robustness_original_collection_fields` [cell-gate-input-identity-empty] |
+| `backends` | list of strings | **empty is valid** (control) | parity `v-backends-*`; `robustness_original_collection_fields` [cell-backends-mixed] |
+| `report` | string | | parity `v-cell-report-int`; `robustness_original_collection_fields` [cell-report-null] |
+| `failed_tests` | list of strings, at most 20 | **absent means `[]`**; present null is rejected; empty is valid, but a complete failure must name a test or set `failure_detail_truncated` | parity `v-failed-tests-null`, `-int-element`, `-20`, `-21`, `-empty`, `v-complete-fail-no-detail`; `robustness_original_collection_fields` [failed-tests-string] [fail-failed-tests-absent] [fail-failed-tests-empty] |
+| `failure_detail_truncated` | truthiness | **frozen**: never type-checked | parity `v-complete-fail-truncated`, `-truncated-false`, `-truncated-string`, `v-truncated-on-pass` |
+| `build` | object of two hex identities | **absent is accepted** (control); present null is rejected; **frozen**: integer digits pass | parity `v-build-null`, `-unknown-key`, `-key-not-hex`, `-key-int-digits`, `-valid`; `robustness_original_collection_fields` [build-wrong-type] |
+| `test_filter` | non-blank string on an `L1` cell | **absent is the unfiltered cell** (control); present null is rejected | parity `v-cell-test-filter-blank`, `-l1`, `-l2`, `v-graph-retry-across-test-filter`; `robustness_original_collection_fields` [test-filter-null] |
+
+#### Receipt (`validate_receipt`, `parse_receipt`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/schema_version` | `is_version` (integer 2) | version 1 is `v1-requires-exact-tree`, never adapted | parity `v-receipt-v1`, `-version-3`, `-version-float`, `-version-true`, `v-receipt-missing-version`; `robustness_original_receipt_fields` [schema-version-null] [schema-version-string] |
+| `/environment` | vocabulary | | parity `v-receipt-environment-unknown` |
+| `/base`, `/head`, `/tree` | Git object ID | | parity `v-receipt-tree-short`; `robustness_original_receipt_fields` [base-null] |
+| `/scope_identity` | hex identity | **frozen**: integer digits pass | parity `v-receipt-scope-identity-int-digits`; `robustness_original_receipt_fields` [scope-identity-null] |
+| `/completion` | vocabulary | | parity `v-receipt-completion-unknown` |
+| `/host` | object of `os`, `kernel`, `report_dir` | **frozen**: keys only, never types; the adapter then needs a string `report_dir` | parity `v-receipt-host-null`, `-missing-report-dir`, `-os-int`, `-unknown-key`; `robustness_original_receipt_fields` [host-wrong-type] |
+| `/cells` | non-empty list of cells | **empty is invalid**; identical duplicates are one cell | parity `v-receipt-cells-null`, `-empty`, `-all-invalid`, `-conflicting`, `-identical`, `v-receipt-cell-null`; `robustness_original_receipt_fields` [cells-wrong-type] [cells-mixed]; `robustness_empty_record_groups_and_collections` |
+
+#### Completion record (`proof_problems` with `ProofKind::CompletionRecord`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| the document | object shape | | `robustness_completion_record_fields` [not-an-object]; `documents::completion_records_validate_as_schema_py_does` |
+| `/schema_version` | `is_version` (integer 1), read first | absent is a missing field; null or another value is `completion-manifest-schema` | `robustness_completion_record_fields` [schema-version-absent] [schema-version-null] [schema-version-string] |
+| `/package`, `/run` | non-empty string, then bound to the cell | | `robustness_completion_record_fields` [package-null] [package-empty] [run-wrong-type] [bound-to-another-package]; `documents::hosted_proof_documents_bind_to_their_observation` |
+| `/attempt` | positive integer, then bound to a hosted run | a hosted observation whose attempt no `u64` holds binds to no record | `robustness_completion_record_fields` [attempt-null] [attempt-zero] [attempt-string] [attempt-float] [bound-to-another-attempt]; `robustness_completion_binding_never_skips_an_unrepresentable_attempt` |
+| `/environment`, `/gate` | vocabulary (`completion-cell-unknown`), then bound | | `robustness_completion_record_fields` [environment-null] [gate-empty] |
+| `/head` | Git object ID, then bound for a hosted producer | a rig or seed record binds package, environment, and gate only | `robustness_completion_record_fields` [head-short] [bound-to-another-head] |
+| `/complete` | exactly `true` | | `robustness_completion_record_fields` [complete-absent] [complete-false] [complete-string] |
+| `/reports` | list of strings | empty is valid | `robustness_completion_record_fields` [reports-null] [reports-mixed] [reports-empty] |
+| `/nextest_version` | non-empty string on a test tier | | `robustness_completion_record_fields` [nextest-version-absent] [nextest-version-null] [nextest-version-empty] |
+| `/build`, `/gate_inputs`, `/companions`, `/backends` | known keys | **frozen**: never type-checked; nothing this client decides reads them | `robustness_completion_record_fields` [build-wrong-type] [gate-inputs-null] |
+
+#### Expected listing (`proof_problems` with `ProofKind::ExpectedListing`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| the document | object | | `robustness_expected_listing_fields` [not-an-object] |
+| `/schema_version` | `is_version` (integer 2) | | `robustness_expected_listing_fields` [schema-version-null] [schema-version-previous] |
+| required and unknown members | `completion-manifest-provenance` | | `robustness_expected_listing_fields` [from-archive-absent] [selection-absent] [unknown-field] |
+| `/target` | equal to the observation's `proof/target` | | `robustness_expected_listing_fields` [target-null] [target-other]; `documents::hosted_proof_documents_bind_to_their_observation` |
+| `/environment`, `/tier` | equal to the cell's | | `robustness_expected_listing_fields` [environment-null] [tier-other] |
+| `/nextest_version` | non-blank string | | `robustness_expected_listing_fields` [nextest-version-null] [nextest-version-blank] [nextest-version-wrong-type] |
+| `/packages/{package}/{tests,ignored,excluded}` | present for the cell's package | the lists' contents are compared with a report by qualification, not here | `robustness_expected_listing_fields` [packages-null] [packages-empty] [package-listing-null] [package-tests-absent] [package-tests-null] |
+| `/backends`, `/companion_suites` | optional | absent is accepted | `robustness_expected_listing_fields` [backends-absent] [companion-suites-absent] |
+| `/from_archive`, `/selection` | required | contents are qualification's | as the required members above |
+
+### Plans and requests
+
+A resolved plan reaches the client through `qualification::Plan::from_bytes`
+(or `Plan::from_value` for an already loaded document), and a request through
+`VerificationRequest::new` / `VerificationRequest::every_cell`. Only the plan
+fields qualification reads are validated here; the planner validated the whole
+plan when it wrote it. Every bad member is reported, not just the first
+(`robustness_every_bad_member_is_reported_not_just_the_first`). The validators
+named below are private helpers in `qualification/plan.rs`, reached only
+through those entry points.
+
+Control: a recorded `verify_cells` plan from the qualification corpus. All
+tests are in `tests/l1/qualification.rs`; the bracketed names are the edited
+pointer of each cell of `robustness_every_validated_plan_field_is_refused_with_its_location`.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| the plan document | `load_strict`, an 8 MiB bound (`PLAN_SIZE_LIMIT`), then an object | | [(document)]; `robustness_plan_bytes_are_bounded_and_strictly_loaded` |
+| `/packages`, `/packages/{i}` | `optional_list` of objects | absent means no closures, so only exact-tree evidence counts | [/packages] ×2, [/packages/0] |
+| `/packages/{i}/package` | `required_string` | | [/packages/0/package] ×2 |
+| `/packages/{i}/input_paths` | `strings` | absent or `[]` means exact-tree reuse only; null or a wrong type is an invalid plan | [/packages/0/input_paths] ×2, [/packages/0/input_paths/0]; `robustness_closures_and_narrowing_read_as_documented` |
+| `/cells`, `/cells/{i}` | `required_list` of objects | `[]` is a successful no-op | [/cells] ×2, [/cells/0] |
+| `/cells/{i}/package` | `required_string` | | [/cells/0/package] |
+| `/cells/{i}/environment`, `/cells/{i}/gate` | `one_of` the environment and gate vocabularies | | [/cells/0/environment] ×2, [/cells/0/gate] |
+| `/cells/{i}/reusable` | a required boolean | | [/cells/0/reusable] ×2 |
+| `/cells/{i}/test_filter`, `/cells/{i}/build` | `optional_string` | `""` means not narrowed | [/cells/0/test_filter], [/cells/0/build]; `robustness_closures_and_narrowing_read_as_documented` |
+| `/cells/{i}/backends`, `/target_kinds`, `/dependents` | `string_list` | | one cell each |
+| `/cells/{i}/companions` | `read_companion` | | [/cells/0/companions], [/cells/0/companions/0], [/cells/0/companions/0/name] |
+| `/builds/{i}` | `read_build` | | [/builds], [/builds/0/key], [/builds/0/identity] ×2, [/builds/0/identity/features] |
+| a repeated `{package, environment, gate}` | `read_plan` | | [/cells/1] |
+| request head, branch digest, unknown or repeated requested cell | `VerificationRequest::new` | an empty request is a successful no-op | `robustness_every_validated_request_field_is_refused` |
+
+Not validated by the client, because qualification reads none of it:
+accepted gaps and constraints, coverage anchors and contracts, and the plan's
+repository identity, base, and tree (the request carries the repository and
+head explicitly). Release package selection is **planned** with release
+readiness, and coverage anchors with anchor certification; each adds its rows
+here.
+
+### Storage and maintenance
+
+Controls: the canonical documents under `tests/fixtures/robustness/`, written
+by this client from the parity collections. `cell-index.json` and
+`main-pointer.json` name `cell-record.json` by its real digest and length.
+
+#### Cell record (`CellRecord`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/repository_id` | `positive` | | `robustness_cell_record_fields` [repository-id-zero] [repository-id-string] |
+| `/scope` | `string`, then `main`, `prs/{n}` (no leading zero), or `branches/{sha256}` | | `robustness_cell_record_fields` [scope-null] [scope-pull-request] [scope-pull-request-zero] [scope-pull-request-padded] [scope-branch-not-a-digest] |
+| `/cell` | `nested` | | `robustness_cell_record_fields` [cell-wrong-type] [cell-unknown-member] |
+| `/cell/package` | `string` | | `robustness_cell_record_fields` [cell-package-empty] |
+| `/cell/environment` | `one_of(ENVIRONMENTS)`, and every group's environment | | `robustness_cell_record_fields` [cell-environment-empty] [cell-environment-wrong-type] [cell-environment-other] |
+| `/cell/gate` | `one_of(GATES)` | | `robustness_cell_record_fields` [cell-gate-unknown] |
+| `/inputs` | input-key descriptor, bound to every observation | an unfiltered identity-keyed observation also proves its exact tree | `robustness_cell_record_fields` [inputs-not-a-descriptor] [inputs-exact-tree] [inputs-other-identity]; `documents::cell_record_binds_its_groups_to_the_cell_and_inputs`; `robustness_record_refuses_references_it_cannot_attach` [test-filter-lone-surrogate-under-identity-inputs] |
+| `/groups` | `array` of collection groups | **an empty or compacted group is valid and proves nothing** | `robustness_cell_record_fields` [groups-null] [groups-wrong-type]; `robustness_record_exceptions_keep_history_but_prove_nothing`; `robustness_empty_record_groups_and_collections` |
+| `/command_groups` | `array` of command groups, `lint` and `check` cells only | | `robustness_cell_record_fields` [command-groups-absent]; `documents::command_groups_keep_runs_apart_and_retry_links_resolve` |
+| `/attachments` | `array` of attachments, exactly one per cited reference | | `robustness_cell_record_fields` [attachments-absent]; `documents::attachments_cover_exactly_the_cited_references` |
+| a cited reference no attachment can name | the record | a report path or proof digest that is not valid Unicode is `invalid-field` at that reference; a report length past `u64` matches no blob (`integrity`) | `robustness_record_refuses_references_it_cannot_attach` [report-path-lone-surrogate] [completion-digest-lone-surrogate] [report-bytes-beyond-u64] |
+
+#### Collection group (`/groups/{i}`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `collection_id`, `collection_sha256` | `sha256` | | `robustness_cell_record_fields` [group-collection-id-not-a-digest] |
+| `collection_bytes` | `count`, at most 262,144 | past the bound is `document-too-large` | `robustness_cell_record_fields` [group-collection-bytes-over-bound] [group-collection-bytes-string] |
+| `retained_sha256` | `sha256`, the identity of the retained subset | | `robustness_cell_record_fields` [group-retained-digest-other] |
+| `environment`, `head`, `tree` | `one_of`, `git_object` | | `robustness_cell_record_fields` [group-head-short] |
+| `observations` | list, each through the original observation validators (relocated under the group) | empty is a compacted group | `robustness_cell_record_fields` [group-observations-wrong-type] [group-observation-outcome-unknown] |
+
+#### Command group and command observation (`/command_groups/{i}`, `.../observations/{j}`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| group `environment`, `head`, `tree`, `run` | as the observation's, and equal to every member's | | `robustness_command_observation_fields` [group-environment-other] [group-head-short] [group-run-attempt-zero] |
+| group `observations` | non-empty, sorted by ID | | `robustness_command_observation_fields` [group-observations-empty] |
+| `kind`, `schema_version` | member header | another version is `incompatible-version` | `robustness_command_observation_fields` [kind-other]; `documents::a_command_member_reads_its_own_version_first` |
+| `repository_id` | `positive` | | `robustness_command_observation_fields` [repository-id-zero] |
+| `environment`, `head`, `tree` | `one_of`, `git_object` | | `robustness_command_observation_fields` [environment-empty] [head-wrong-type] [tree-null] |
+| `run/workflow`, `run/run_id`, `run/attempt` | `string`, `positive` | | `robustness_command_observation_fields` [run-workflow-empty] [run-id-wrong-type] [run-attempt-null] |
+| `package` | `string` | | `robustness_command_observation_fields` [package-empty] |
+| `gate` | `one_of(COMMAND_GATES)` | | `robustness_command_observation_fields` [gate-test-tier]; `documents::a_command_pass_needs_its_completion_and_its_attachments` |
+| `gate_input_identity` | `hex_identity` | **strict**: the original integer coercion is not inherited | `robustness_command_observation_fields` [gate-input-identity-integer] [gate-input-identity-empty] |
+| `invocation/command` | `string` | | `robustness_command_observation_fields` [invocation-command-absent] |
+| `invocation/target_kinds` | `sorted_strings` | | `robustness_command_observation_fields` [target-kinds-unsorted] [target-kinds-mixed] [target-kinds-all-invalid] |
+| `invocation/dependents` | `sorted_strings`, `check` only | **empty is valid** | `robustness_command_observation_fields` [dependents-empty] [dependents-duplicate]; `documents::a_command_pass_needs_its_completion_and_its_attachments` |
+| `invocation/companions` | `array` of `{name, identity}` sorted by name | empty is valid | `robustness_command_observation_fields` [companions-unsorted] [companion-identity-integer] |
+| `outcome` | `one_of(OUTCOMES)` | | `robustness_command_observation_fields` [outcome-unknown] |
+| `status`, `completion` | `nested` `{reference, sha256, bytes}` | `completion` may be absent only on a failure | `robustness_command_observation_fields` [status-reference-empty] [status-bytes-string] [completion-absent-on-pass] [completion-null] |
+| `retry_of` | optional `sha256`, resolved within the record and run | | `robustness_command_observation_fields` [retry-of-not-an-id]; `documents::command_groups_keep_runs_apart_and_retry_links_resolve` |
+| `observation_id` | `sha256`, the identity of the content | | `robustness_command_observation_fields` [observation-id-absent] [observation-id-uppercase] [dependents-empty]; `documents::command_observation_id_binds_its_content` |
+
+#### Command artifacts (`command_artifact_problems`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| the artifact bytes | length and SHA-256 against the observation | | `documents::command_artifacts_bind_status_and_completion_bytes` |
+| `status.json` document | strict loader, an object | | `robustness_command_artifact_bindings` [not-an-object] |
+| `status.json` `package`, `job`, `environment`, `result` | equal to the observation's | | `robustness_command_artifact_bindings` [package-null] [job-other] [environment-absent] [result-null] |
+| `status.json` `dependents` (`check`) | a list of strings equal to the planned dependents | absent, null, wrong type, or a non-string member is never read as an empty list | `robustness_command_artifact_bindings` [dependents-absent] [dependents-null] [dependents-wrong-type] [dependents-mixed] [dependents-other] |
+| completion record | as the completion record above, bound to the hosted run | | `robustness_command_artifact_bindings` [run-other] [attempt-other] [complete-false] [head-other] |
+
+#### Attachments (`Attachment`, `AttachmentManifest`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/attachments` | `array`, sorted and unique | **empty is valid** | `robustness_attachment_manifest_fields` (array cells and the reversed list) |
+| `observation_id` | `hex_identity` | | `robustness_attachment_manifest_fields` [observation-id-not-an-identity] |
+| `reference_kind` | `one_of` | | `robustness_attachment_manifest_fields` [reference-kind-unknown] |
+| `original_reference` | `string` | | `robustness_attachment_manifest_fields` [original-reference-empty] |
+| `original_digest` | `string` | **a historic proof digest need not be hex**; only an unavailable attachment can carry one | `robustness_attachment_manifest_fields` [original-digest-wrong-type] [unavailable-historic-digest] [available-digest-differs-from-blob] |
+| `availability`, `blob`, `reason` | `one_of`; `blob` exactly when available, `reason` exactly when unavailable | **an unavailable attachment keeps its metadata and proves no pass** | `robustness_attachment_manifest_fields` [availability-unknown] [available-without-blob] [available-with-reason] [unavailable-with-reason] [unavailable-without-reason] [unavailable-reason-empty]; `robustness_record_exceptions_keep_history_but_prove_nothing`; `documents::an_unavailable_attachment_keeps_its_metadata_but_proves_no_pass` |
+| `blob/key`, `blob/sha256`, `blob/bytes` | `blobs/sha256/{sha256}`, `sha256`, `count`; length equal to the report's | | `robustness_attachment_manifest_fields` [blob-key-not-named-by-digest] [blob-sha256-uppercase] [blob-bytes-negative]; `documents::attachments_cover_exactly_the_cited_references` |
+
+#### Cell index and main pointer (`CellIndex`, `MainPointer`)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/revision` | `string` ending in `/{sha256}.json` | | `robustness_cell_index_and_main_pointer_fields` [revision-wrong-type] [revision-empty] [revision-lone-surrogate] [revision-not-content-named] [revision-absent] |
+| `/sha256` | `sha256`; `verify` compares downloaded bytes | | `documents::wrapper_digests_are_strict_sha256_strings`, `documents::an_index_verifies_the_revision_it_names` |
+| `/bytes` | `count`, from 1 to 262,144 | | `robustness_cell_index_and_main_pointer_fields` [bytes-zero] [bytes-over-bound] [bytes-string] |
+| `/head` (pointer) | `git_object` | | `robustness_cell_index_and_main_pointer_fields` [head-empty] [head-wrong-type] [head-uppercase] |
+| `/inputs` (pointer) | input-key descriptor | | `robustness_cell_index_and_main_pointer_fields` [inputs-not-a-descriptor] [inputs-exact-tree] [inputs-narrowed] [inputs-narrowed-short-digest] |
+
+#### Retention documents (`InventoryPage`, `SweepManifest`, `SweepPointer`, `StoredCertificate`)
+
+These are the documents a retention request writes under
+`rb/maintenance/`; [Retention](retention.md) explains what each one is for.
+Each is a control document of at most 1 MiB. A list that could outgrow
+that bound is stored as content-addressed inventory pages and named by page
+references.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| page `/entries` | non-empty `array` of `{key, etag?}`, sorted and unique by `key` | a list with no entries has no pages, so an empty page is invalid | `robustness_retention_document_fields` [entries-null] [entries-absent] [entries-wrong-type] [entries-empty] [entries-mixed] [entries-all-invalid] [entries-unsorted] [entries-duplicate]; `documents::inventory_pages_partition_a_list_within_the_bound` |
+| page `/entries/{i}/key`, `/etag` | `string`; `etag` optional | **an absent `etag` records an absent object**; a null or empty one is invalid | `robustness_retention_document_fields` [key-absent] [key-empty] [etag-absent] [etag-null] [etag-empty] [etag-number] [entry-unknown-field] |
+| page reference `sha256`, `bytes`, `entries` | `sha256`; `positive` up to 1,048,576; `positive`; `verify` compares downloaded bytes, digest, and entry count | | `robustness_retention_document_fields` [page-sha256-uppercase] [page-bytes-zero] [page-bytes-over-bound] [page-entries-zero] [page-entries-absent] [page-unknown-field] |
+| manifest `/repository_id`, `/time`, `/certificate` | `positive`, `count` (Unix seconds), `sha256` | | `robustness_retention_document_fields` [repository-id-zero] [time-null] [certificate-absent] |
+| manifest `/previous` | optional `sha256` | **absent on the first sweep**; null is invalid | `robustness_retention_document_fields` [previous-absent] [previous-null] [previous-short] |
+| manifest `/unindexed`, `/unreferenced` | `array` of page references, no page repeated | | `robustness_retention_document_fields` [unindexed-absent] [unindexed-null] [unindexed-wrong-type] [unindexed-empty] [unindexed-mixed] [unindexed-all-invalid] [unreferenced-null] |
+| pointer `/sweep`, `/bytes`, `/time` | `sha256`; `positive` up to 1,048,576; `count`; `verify` checks the manifest's digest, length, and time | | `robustness_retention_document_fields` [sweep-not-a-digest] [sweep-null] [bytes-zero] [bytes-over-bound] [time-absent] [time-negative] [time-float] [time-string] [unknown-field] |
+| certificate `/request` | nested `{kind, number?, merged?}`; `kind` is `sweep` (no other field) or `pull_request_closed` (both `number`, `positive`, and `merged`, boolean) | | `robustness_retention_document_fields` [request-null] [request-kind-unknown] [request-pull-request] [request-pull-request-without-merged] [request-merged-string] [request-number-zero] [request-sweep-with-number] [request-unknown-field] |
+| certificate `/rounds`, `/complete`, `/time` | `positive`; boolean; `count` | | `robustness_retention_document_fields` [rounds-zero] [complete-string] [complete-null] [complete-number] [time-negative] |
+| certificate `/cancelled` | `array` of non-empty strings, sorted and unique | **an incomplete certificate names at least one reason, and a cancelled one deleted nothing** | `robustness_retention_document_fields` [incomplete-without-a-reason] [incomplete-with-a-reason] [cancelled-null] [cancelled-unsorted] [cancelled-mixed] [cancelled-yet-deleted] |
+| certificate `/consulted`, `/preserved`, `/compacted`, `/sealed`, `/deleted` | `array` of page references, no page repeated | | `robustness_retention_document_fields` [consulted-page-repeated] [consulted-absent] [preserved-null] [compacted-wrong-type] [sealed-mixed] [deleted-absent] |
+
+#### Planned storage fields
+
+These have no document yet. Each follows the R2 reader rules (required,
+optional, null, unknown) and adds its rows here with its document:
+
+- **ETags** are opaque strings echoed back for conditional writes; a missing
+  ETag on a response that must carry one is unavailable, never "no
+  precondition".
+- **Certification head**, **previous promotion boundary**, and **merged pull
+  request identities** are Git object IDs and positive integers read with
+  `git_object` and `positive`.
+- **Source versions** are exact strings; a different version is
+  `Incompatible`, never coerced.
+- **Release pins** are SHA-256 digests read with `sha256`.
+
+### Operational state
+
+Operational state is what a host keeps between commands: the pending
+bundles a recording leaves for upload and the configuration that says which
+bucket to use and with what credentials. Every field is a load-bearing input,
+so the rule for all of them is the R2 reader rule: absent required, null,
+wrong type, and empty are located errors before any network call or storage
+write, and nothing gets a default. [Recording and publication](recording.md)
+describes the files these documents live in.
+
+#### Pending bundle (`PendingManifest`, `pending_bundle` version 1)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/segment` | `string` | | `robustness_pending_state_and_host_config_fields` [segment-null] |
+| `/repository_id`, `/source/repository_id` | `positive` | | `robustness_pending_state_and_host_config_fields` [repository-id-zero] |
+| `/scope` | `main`, `prs/{number}` without a leading zero, or `branches/{sha256}` | | `robustness_pending_state_and_host_config_fields` [scope-pr-leading-zero] [scope-branch-name] [scope-branch-digest] [scope-pr] |
+| `/source/ref` | `string` beginning with `refs/` | | `robustness_pending_state_and_host_config_fields` [source-ref-short] |
+| `/source/head`, `/source/tree` | `git_object` | | `robustness_pending_state_and_host_config_fields` [source-head-short] [source-unknown-field] |
+| `/collection`, `/members/{i}`, `/targets/{i}/record` | `sha256` and `count` up to the member limit; the collection and every target record must be members | | `robustness_pending_state_and_host_config_fields` [collection-absent] [collection-not-a-member] [member-over-limit] [member-sha-uppercase] [target-record-not-a-member] [target-record-absent] |
+| `/members` | sorted by digest, unique | | `robustness_pending_state_and_host_config_fields` [members-unsorted] [members-duplicate] |
+| `/targets` | sorted by cell then inputs, unique | **empty is valid** (a run of no cells) | `robustness_pending_state_and_host_config_fields` [targets-empty] [targets-unsorted] |
+| `/targets/{i}/cell`, `/targets/{i}/inputs` | `one_of` for environment and gate; an input-key descriptor | | `robustness_pending_state_and_host_config_fields` [target-environment-unknown] [target-gate-unknown] [target-inputs-latest] |
+| member bytes on disk | each member's SHA-256 and length; the manifest's own digest is the bundle ID | | `pending::different_bytes_under_a_bundle_id_are_an_integrity_error` |
+| target records | each record's header matches its target, scope, and repository; its groups cite the bundle's collection; every available blob is a member | | `recording::an_invalid_run_is_refused_before_anything_is_staged` |
+
+#### Acknowledgments (`Acknowledgments`, `pending_acknowledgments` version 1)
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/bundle` | `sha256`, equal to the bundle ID it sits in | | `robustness_pending_state_and_host_config_fields` [bundle-not-a-digest] |
+| `/acknowledged` | sorted by index, unique; every index one of the bundle's targets | **empty is valid** (nothing published yet) | `robustness_pending_state_and_host_config_fields` [acknowledged-empty] [acknowledged-duplicate] |
+| `/acknowledged/{i}/index`, `revision`, `etag` | `string`; the entity tag is opaque | | `robustness_pending_state_and_host_config_fields` [index-null] [etag-absent] |
+
+#### Host configuration (`HostConfig`, `evidence_client_config` version 1)
+
+No configuration problem repeats a value it read, so an error message never
+carries a credential.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/access` | `read-write` or `read-only` | | `robustness_pending_state_and_host_config_fields` [access-read-only] [access-unknown] |
+| `/endpoint` | `https://` host with an optional port, no path | | `robustness_pending_state_and_host_config_fields` [endpoint-http] [endpoint-path] [endpoint-port] |
+| `/bucket` | 3 to 63 of `a-z`, `0-9`, `-`, without an edge hyphen | | `robustness_pending_state_and_host_config_fields` [bucket-uppercase] [bucket-edge-hyphen] [bucket-short] |
+| `/access_key_id`, `/secret_access_key` | non-empty printable ASCII without spaces | | `robustness_pending_state_and_host_config_fields` [access-key-id-number] [secret-empty] [secret-space] [secret-absent] [credential-file-field]; `pending::an_invalid_host_file_never_quotes_its_secrets` |
+| the file itself | a regular file owned by the current user: on Unix no group or other mode bits and never on a WSL drvfs volume; on Windows a DACL granting only the owner, `SYSTEM`, and `Administrators` | an absent file is no configuration | `pending::a_host_file_readable_by_others_is_refused_and_an_owner_only_one_is_read`, `pending::a_host_file_behind_a_symbolic_link_or_not_a_file_is_refused`, `pending::drvfs_is_recognized_from_the_mount_table`, `pending::a_host_file_whose_acl_reaches_beyond_the_owner_is_refused` |
+| `EVIDENCE_R2_*` and `EVIDENCE_R2_READ_*` variables | the same value rules; a family is all four or none; both families at once is refused; an empty value is invalid | | `pending::the_variable_families_name_a_writer_or_a_reader`, `pending::variables_outrank_the_host_file_and_an_absent_file_is_no_configuration` |
+| `BISCUIT_CI_EVIDENCE_DIR` | an absolute path | empty is unset | `pending::the_evidence_directory_comes_from_an_injected_environment` |
+
+#### Planned operational state
+
+These have no validator yet. Each is **planned** and adds its rows here with
+its document:
+
+| Field | Rule |
+|---|---|
+| asset target, version, source, hash, schema capabilities | target and version are exact strings, the hash a `sha256`, capabilities a `sorted_strings` list; an unknown capability is refused |
+| cutover state, ref tips, journal digests | a kind-and-version document; ref tips are `git_object`, digests `sha256` |
+| certification outcomes and plans | vocabulary values and the plan's own validator |
+| release authorization, tag, head, prior tag, results, inventory | tag strings and `git_object` heads; an empty release scope is a successful no-op |
+
+A missing local inspection root is an empty inspection; a missing bucket
+object is a reuse miss; an authentication, transport, or invalid-JSON failure
+is unavailable or an error, never a miss.
+
+## Exceptions to the default
+
+Every exception in one place; the rows above link each to its tests.
+
+| Input | Outcome |
+|---|---|
+| original `retry_of`, `features`, `build`, `proof`, `test_filter` absent | accepted where the frozen validator accepts it; present `null` follows that validator (rejected for each of these) |
+| original `failed_tests` absent | read as `[]`; present `null` is rejected |
+| original identities (`scope_identity`, `gate_input_identity`, `build`) | **frozen** `str()` coercion: an integer of hex-looking digits passes. R2 documents (`hex_identity`, `sha256`) accept strings only |
+| original proof digests | any non-empty string; an attachment for a non-hex digest can only be unavailable |
+| empty `features`, `backends`, `failed_tests` | valid; a complete failure still needs a named test or `failure_detail_truncated` |
+| empty version-3 `observations`, compacted record groups | valid, and prove nothing |
+| empty version-2 `cells` | invalid |
+| an unavailable attachment | valid; keeps its audit metadata; proves no pass |
+| original fields the frozen validator never type-checks (`failure_detail_truncated`, receipt host values, completion `build`/`gate_inputs`/`companions`/`backends`) | accepted as the corpus records; nothing this client decides reads them as a type |
+
+## Adding a field
+
+1. Read it with an existing reader where one fits, so it inherits that
+   reader's walked shapes.
+2. Add its control and one invalid shape as a cell in `robustness.rs`, plus
+   any exception the field has.
+3. Add its row here. If the field needs a new reader, walk every shape the
+   type allows through it first.
+4. Before calling it done, search the change for `#[serde(default)]`,
+   `unwrap_or_default()`, `.ok()`, `filter_map(... as_str)`, and an `Option`
+   that cannot tell absent from null on a load-bearing value. Each is either
+   replaced with explicit presence tracking or documented here as a
+   legitimate default.

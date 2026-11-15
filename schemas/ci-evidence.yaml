@@ -519,3 +519,252 @@ types:
         attachments: |-
             attachment[](required) ->
             Attachments sorted by observation, reference kind, reference, and digest, without duplicates.
+
+    pending_member:
+        # One staged file of a pending bundle, named by its digest.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the staged bytes; also the file name.
+        bytes: |-
+            count(required) ->
+            Size of the staged bytes.
+
+    pending_source:
+        # The source a pending bundle's run was recorded from.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier of the head repository.
+        ref: |-
+            string(required) ->
+            Full source ref, for example `refs/heads/main`.
+        head: |-
+            git_object(required) ->
+            Commit the run tested.
+        tree: |-
+            git_object(required) ->
+            Tree of that commit.
+
+    pending_target:
+        # One cell record a pending bundle publishes.
+        cell: |-
+            cell_key(required) ->
+            The cell the record proves.
+        inputs: |-
+            string(required) ->
+            The record's input binding: a gate input identity, `tree-<sha>`, or `narrowed/<filter digest>/tree-<sha>`.
+        record: |-
+            pending_member(required) ->
+            The staged canonical cell record.
+
+    pending_bundle:
+        # Version 1: a run retained on the producing host before upload, under `pending-upload/<segment>/<bundle id>/`. The bundle ID is the SHA-256 of this document's canonical bytes.
+        kind: |-
+            literal(pending_bundle;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        segment: |-
+            string(required) ->
+            Repository key segment, `rb`.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        scope: |-
+            string(required) ->
+            Where the evidence is published: `main`, `prs/<number>`, or `branches/<64 hex digits>`.
+        source: |-
+            pending_source(required) ->
+            The run's source repository, ref, head, and tree.
+        collection: |-
+            pending_member(required) ->
+            The original version-3 collection, byte for byte.
+        targets: |-
+            pending_target[](required) ->
+            The cell records to append, one per cell and input binding.
+        members: |-
+            pending_member[](required) ->
+            Every staged file, sorted by digest, without duplicates.
+
+    pending_acknowledgment:
+        # One target whose append was reconciled with the store.
+        index: |-
+            string(required) ->
+            Object key of the cell index.
+        revision: |-
+            string(required) ->
+            Object key of the revision the index named after the append.
+        etag: |-
+            string(required) ->
+            The index's entity tag, exactly as the store returned it.
+
+    pending_acknowledgments:
+        # Version 1: which targets of one pending bundle are published, replaced atomically.
+        kind: |-
+            literal(pending_acknowledgments;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        bundle: |-
+            sha256(required) ->
+            The bundle these acknowledgments belong to.
+        acknowledged: |-
+            pending_acknowledgment[](required) ->
+            Acknowledged targets, sorted by index key.
+
+    evidence_client_config:
+        # Version 1: the host's bucket configuration and credentials, in an owner-only file under `~/.rusty-biscuit/evidence-client/`.
+        kind: |-
+            literal(evidence_client_config;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        access: |-
+            string(required) ->
+            `read-write` or `read-only`: whether the credentials may write.
+        endpoint: |-
+            string(required) ->
+            The bucket's S3 endpoint; must be `https://`.
+        bucket: |-
+            string(required) ->
+            Bucket name.
+        access_key_id: |-
+            string(required) ->
+            Access key ID.
+        secret_access_key: |-
+            string(required) ->
+            Secret access key; never printed.
+
+    inventory_entry:
+        # One object in an inventory list, with the version a retention decision rests on.
+        key: |-
+            string(required) ->
+            Object key.
+        etag: |-
+            string ->
+            The object's entity tag, exactly as the store returned it. Omitted when the object was absent.
+
+    inventory_page:
+        # Version 1: one content-addressed page of an inventory list, at most 1,048,576 bytes, under `rb/maintenance/pages/<sha256>.json`.
+        kind: |-
+            literal(inventory_page;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        entries: |-
+            inventory_entry[](required;min(1)) ->
+            Entries sorted by key, without duplicates. A list continues across pages in key order.
+
+    page_ref:
+        # Names one inventory page by its bytes.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the page's bytes; also its key.
+        bytes: |-
+            count(required;min(1);max(1048576)) ->
+            Size of the page in bytes.
+        entries: |-
+            count(required;min(1)) ->
+            Number of entries on the page.
+
+    sweep_manifest:
+        # Version 1: what one complete maintenance sweep found, under `rb/maintenance/sweeps/<sha256>.json`. The next sweep deletes only what both found.
+        kind: |-
+            literal(sweep_manifest;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        time: |-
+            count(required) ->
+            When the sweep ran, in seconds since the Unix epoch.
+        previous: |-
+            sha256 ->
+            The manifest of the sweep this one compared against. Omitted on the first sweep.
+        certificate: |-
+            sha256(required) ->
+            The sweep's retention certificate, by digest.
+        unindexed: |-
+            page_ref[](required) ->
+            Pages of the revisions no index named after the sweep, with their entity tags.
+        unreferenced: |-
+            page_ref[](required) ->
+            Pages of the blobs nothing cited after the sweep, with their entity tags.
+
+    sweep_pointer:
+        # Version 1: names the last complete sweep, at `rb/maintenance/sweeps/latest.json`; replaced by a conditional write.
+        kind: |-
+            literal(sweep_pointer;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        sweep: |-
+            sha256(required) ->
+            SHA-256 digest of the sweep manifest's bytes.
+        bytes: |-
+            count(required;min(1);max(1048576)) ->
+            Size of the sweep manifest in bytes.
+        time: |-
+            count(required) ->
+            The manifest's time.
+
+    certified_request:
+        # The request a retention certificate answers.
+        kind: |-
+            enum(sweep,pull_request_closed;required) ->
+            A maintenance sweep, or the cleanup of one closed pull request.
+        number: |-
+            number(integer;min(1)) ->
+            The pull request; present exactly when the kind is `pull_request_closed`.
+        merged: |-
+            boolean ->
+            Whether the pull request merged, according to the forge; present exactly when the kind is `pull_request_closed`.
+
+    retention_certificate:
+        # Version 1: what one retention request consulted, kept, and changed, under `rb/maintenance/certificates/<sha256>.json`.
+        kind: |-
+            literal(retention_certificate;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        request: |-
+            certified_request(required) ->
+            The request this certificate answers.
+        time: |-
+            count(required) ->
+            When the request ran, in seconds since the Unix epoch.
+        rounds: |-
+            count(required;min(1)) ->
+            Calculation rounds taken; a round whose consulted versions changed before deletion is recalculated.
+        complete: |-
+            boolean(required) ->
+            False when something could not be read or validated; then `cancelled` names it.
+        cancelled: |-
+            string[](required) ->
+            Why nothing was deleted, sorted, without duplicates. Non-empty only when `deleted` is empty.
+        consulted: |-
+            page_ref[](required) ->
+            Pages of every index, revision, and pin the decision rests on, with their entity tags.
+        preserved: |-
+            page_ref[](required) ->
+            Pages of the revisions, snapshots, and blobs the decision keeps.
+        compacted: |-
+            page_ref[](required) ->
+            Pages of the indexes rewritten, with the entity tag each has after compaction.
+        sealed: |-
+            page_ref[](required) ->
+            Pages of the grace copies written under `rb/superseded/<yyyy-mm-dd>/`, with their entity tags.
+        deleted: |-
+            page_ref[](required) ->
+            Pages of the revisions and blobs deleted, with the entity tag each had.

@@ -1,0 +1,318 @@
+//! Command proofs: the readiness-only resolution of `lint` and `check`
+//! command observations (plan rule 27).
+//!
+//! This path is new; nothing in the note era proved a lint or check from
+//! durable evidence. It exists for release readiness. Normal execution
+//! reuse never reads it: [`super::decide`] ignores command groups, so lint
+//! still executes when scheduled, a check that compiles unchanged
+//! dependents still executes, and the check-covered-by-L1 substitution is
+//! the only way evidence stands in for a check.
+//!
+//! A command observation qualifies for a plan cell when it is the same cell
+//! and environment, its planned invocation (target kinds, dependents,
+//! companions) is exactly the plan cell's, and its committed inputs are
+//! equivalent to the head's. A check that compiles dependents is accepted
+//! only from the exact admitted head. A pass additionally needs its
+//! original `status.json` and completion record, verified against the
+//! observation's digests and bound to its cell and run; a failure stays
+//! visible without them. Attempts are ordered exactly as test observations
+//! are: a retry link within one run's context, or strict Git ancestry.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use crate::canonical::python::head as prefix;
+use crate::contracts::{CommandGroup, CommandObservation, command_artifact_problems};
+use crate::error::EvidenceError;
+use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
+use crate::keys::CellKey;
+
+use super::CellState;
+use super::plan::{Plan, PlannedCell};
+
+/// The original artifact bytes a caller retrieved for one command
+/// observation (by its ID); `None` when unavailable.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CommandArtifacts {
+    pub status: Option<Vec<u8>>,
+    pub completion: Option<Vec<u8>>,
+}
+
+/// The readiness decision for one lint or check cell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommandDecision {
+    pub cell: CellKey,
+    /// `Accepted` only for qualifying, fully proven passing evidence that no
+    /// failure contradicts.
+    pub state: CellState,
+    pub reasons: Vec<String>,
+    /// The command observation the acceptance cites.
+    pub observation: Option<String>,
+}
+
+/// Resolves `cell`'s command proofs among `groups` at `head`.
+///
+/// # Errors
+///
+/// [`EvidenceError::InvalidInput`] when `cell` is not a lint or check cell
+/// of `plan`, or `head` is not a commit `git` holds.
+pub async fn resolve_command_proofs(
+    plan: &Plan,
+    head: &ObjectId,
+    cell: &CellKey,
+    groups: &[CommandGroup],
+    artifacts: &BTreeMap<String, CommandArtifacts>,
+    git: &dyn GitObjects,
+) -> Result<CommandDecision, EvidenceError> {
+    let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+    let Some(planned) = plan.cell(cell) else {
+        return Err(EvidenceError::InvalidInput(format!("{label} is not a cell of the plan")));
+    };
+    if cell.gate != "lint" && cell.gate != "check" {
+        return Err(EvidenceError::InvalidInput(format!(
+            "{label}: command proofs prove only lint and check cells"
+        )));
+    }
+    let Some(head_tree) = git.commit_tree(head).await? else {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the head {} does not resolve here",
+            prefix(&head.0, 9)
+        )));
+    };
+
+    let all: HashMap<&str, &CommandObservation> = groups
+        .iter()
+        .flat_map(CommandGroup::observations)
+        .map(|observation| (observation.id(), observation))
+        .collect();
+    let mut reasons = Vec::new();
+    let mut qualifying: Vec<&CommandObservation> = Vec::new();
+    let mut considered = 0;
+    let mut identities: HashMap<ObjectId, InputIdentity> = HashMap::new();
+    for observation in groups.iter().flat_map(CommandGroup::observations) {
+        let body = observation.body();
+        if body.package != cell.package || body.gate != cell.gate || body.environment != cell.environment {
+            continue;
+        }
+        considered += 1;
+        let id12 = prefix(observation.id(), 12);
+        let commit9 = prefix(&body.head, 9);
+        if let Some(mismatch) = invocation_mismatch(observation, planned) {
+            reasons.push(format!(
+                "command-invocation-mismatch: {label} command observation {id12} {mismatch}"
+            ));
+            continue;
+        }
+        if !planned.dependents.is_empty() {
+            if body.head != head.0 {
+                reasons.push(format!(
+                    "gate-inputs-changed: {label} command observation {id12} compiled its \
+                     dependents on {commit9}, and a dependent check proves only the admitted head"
+                ));
+                continue;
+            }
+        } else if body.tree != head_tree.0 {
+            let Some(paths) = plan.input_paths(&cell.package, &cell.gate) else {
+                reasons.push(format!(
+                    "gate-inputs-changed: {label} command observation {id12} ran on {commit9}, \
+                     and the plan declares no build closure for it, so equivalence with this \
+                     head cannot be established"
+                ));
+                continue;
+            };
+            let before = identity_at(git, &mut identities, ObjectId(body.head.clone()), &paths, &cell.gate).await?;
+            let after = identity_at(git, &mut identities, head.clone(), &paths, &cell.gate).await?;
+            match (before, after) {
+                (InputIdentity::Proved(before), InputIdentity::Proved(after)) if before == after => {}
+                (InputIdentity::Proved(_), InputIdentity::Proved(_)) => {
+                    reasons.push(format!(
+                        "gate-inputs-changed: {label} command observation {id12} ran on \
+                         {commit9}, whose gate inputs differ from this head's"
+                    ));
+                    continue;
+                }
+                _ => {
+                    reasons.push(format!(
+                        "equivalence-unproved: {label} command observation {id12} ran on \
+                         {commit9}, and its gate inputs cannot be compared with this head's"
+                    ));
+                    continue;
+                }
+            }
+        }
+        if body.outcome == "pass" {
+            let supplied = artifacts.get(observation.id());
+            let status = supplied.and_then(|artifacts| artifacts.status.as_deref());
+            let completion = supplied.and_then(|artifacts| artifacts.completion.as_deref());
+            let (Some(status), Some(completion)) = (status, completion) else {
+                reasons.push(format!(
+                    "command-proof-missing: {label} command observation {id12} passed, and its \
+                     original status and completion record are not both available"
+                ));
+                continue;
+            };
+            let problems = command_artifact_problems(observation, status, Some(completion));
+            if let Some(problem) = problems.first() {
+                reasons.push(format!(
+                    "command-proof-missing: {label} command observation {id12} cites artifacts \
+                     that do not prove it: {problem}"
+                ));
+                continue;
+            }
+        } else {
+            reasons.push(format!(
+                "failed-cell: {label} command observation {id12} failed; failing evidence is \
+                 diagnostic only"
+            ));
+        }
+        qualifying.push(observation);
+    }
+
+    let decision = |state, reasons, observation| CommandDecision {
+        cell: cell.clone(),
+        state,
+        reasons,
+        observation,
+    };
+    if qualifying.is_empty() {
+        let state = if considered == 0 {
+            CellState::Missing
+        } else {
+            CellState::Rejected
+        };
+        return Ok(decision(state, reasons, None));
+    }
+    let mut ancestry: HashMap<(String, String), bool> = HashMap::new();
+    let mut survivors = Vec::new();
+    for (position, observation) in qualifying.iter().enumerate() {
+        let mut superseded = false;
+        for (other_position, other) in qualifying.iter().enumerate() {
+            if other_position != position && supersedes(other, observation, &all, git, &mut ancestry).await? {
+                superseded = true;
+                break;
+            }
+        }
+        if !superseded {
+            survivors.push(*observation);
+        }
+    }
+    survivors.sort_by(|left, right| left.id().cmp(right.id()));
+    let outcomes: BTreeSet<&str> = survivors.iter().map(|observation| observation.body().outcome.as_str()).collect();
+    if outcomes.len() > 1 {
+        reasons.push(format!(
+            "conflicting-evidence: {label} has both passing and failing command evidence for \
+             the same inputs and nothing orders them"
+        ));
+        return Ok(decision(CellState::Rejected, reasons, None));
+    }
+    if outcomes.contains("fail") {
+        return Ok(decision(CellState::Rejected, reasons, None));
+    }
+    Ok(decision(
+        CellState::Accepted,
+        reasons,
+        Some(survivors[0].id().to_owned()),
+    ))
+}
+
+async fn identity_at(
+    git: &dyn GitObjects,
+    identities: &mut HashMap<ObjectId, InputIdentity>,
+    commit: ObjectId,
+    paths: &[String],
+    gate: &str,
+) -> Result<InputIdentity, EvidenceError> {
+    if let Some(known) = identities.get(&commit) {
+        return Ok(known.clone());
+    }
+    let computed = gate_input_identity(git, &commit, paths, Some(gate)).await?;
+    identities.insert(commit, computed.clone());
+    Ok(computed)
+}
+
+fn sorted_unique(items: &[String]) -> Vec<String> {
+    items
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
+}
+
+/// Why the recorded invocation is not the plan cell's, or `None`.
+fn invocation_mismatch(observation: &CommandObservation, planned: &PlannedCell) -> Option<String> {
+    let invocation = &observation.body().invocation;
+    if invocation.target_kinds != sorted_unique(&planned.target_kinds) {
+        return Some(format!(
+            "checked target kinds [{}], the plan's cell checks [{}]",
+            invocation.target_kinds.join(", "),
+            sorted_unique(&planned.target_kinds).join(", ")
+        ));
+    }
+    if invocation.dependents != sorted_unique(&planned.dependents) {
+        return Some(format!(
+            "compiled dependents [{}], the plan's cell compiles [{}]",
+            invocation.dependents.join(", "),
+            sorted_unique(&planned.dependents).join(", ")
+        ));
+    }
+    let recorded: Vec<(&str, &str)> = invocation
+        .companions
+        .iter()
+        .map(|companion| (companion.name.as_str(), companion.identity.as_str()))
+        .collect();
+    let mut wanted: Vec<(&str, &str)> = planned
+        .companions
+        .iter()
+        .map(|companion| (companion.name.as_str(), companion.identity.as_str()))
+        .collect();
+    wanted.sort_unstable();
+    wanted.dedup();
+    if recorded != wanted {
+        let names = |pairs: &[(&str, &str)]| pairs.iter().map(|(name, _)| *name).collect::<Vec<_>>().join(", ");
+        return Some(format!(
+            "ran companion suites [{}], the plan's cell requires [{}]",
+            names(&recorded),
+            names(&wanted)
+        ));
+    }
+    None
+}
+
+async fn supersedes(
+    newer: &CommandObservation,
+    older: &CommandObservation,
+    all: &HashMap<&str, &CommandObservation>,
+    git: &dyn GitObjects,
+    ancestry: &mut HashMap<(String, String), bool>,
+) -> Result<bool, EvidenceError> {
+    let (left, right) = (newer.body(), older.body());
+    if left.head == right.head {
+        let same_run = (&left.environment, &left.tree, &left.run.run_id)
+            == (&right.environment, &right.tree, &right.run.run_id);
+        if !same_run {
+            return Ok(false);
+        }
+        let mut visited = BTreeSet::new();
+        let mut cursor = left.retry_of.as_deref();
+        while let Some(id) = cursor {
+            if id == older.id() {
+                return Ok(true);
+            }
+            if !visited.insert(id) {
+                break;
+            }
+            cursor = all.get(id).and_then(|previous| previous.body().retry_of.as_deref());
+        }
+        return Ok(false);
+    }
+    let pair = (right.head.clone(), left.head.clone());
+    if let Some(known) = ancestry.get(&pair) {
+        return Ok(*known);
+    }
+    let ordered = git
+        .is_ancestor(&ObjectId(right.head.clone()), &ObjectId(left.head.clone()))
+        .await?
+        == Some(true);
+    ancestry.insert(pair, ordered);
+    Ok(ordered)
+}

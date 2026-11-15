@@ -13,6 +13,7 @@
 pub mod anchors;
 pub mod canonical;
 pub mod client;
+pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod git_inputs;

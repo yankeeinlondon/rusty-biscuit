@@ -2,7 +2,8 @@
 
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::{
-    InputDescriptor, Keys, branch_digest, decode_segment, encode_segment, filter_digest,
+    AREAS, CellCoordinates, InputDescriptor, Keys, branch_digest, decode_segment, encode_segment,
+    filter_digest,
 };
 use evidence_client::storage::ObjectKey;
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
@@ -187,4 +188,100 @@ fn the_branch_digest_hashes_the_canonical_source_triple() {
         .cell_index(&Scope::Branch { digest: digest.clone() }, &cell(), &InputDescriptor::Identity(sha('a')))
         .expect("a branch digest is a valid scope segment");
     assert!(key.0.starts_with(&format!("rb/branches/{digest}/")), "{}", key.0);
+}
+
+#[test]
+fn listing_prefixes_and_maintenance_keys_follow_the_layout() {
+    let keys = keys();
+    let (b, c) = (sha('b'), sha('c'));
+    let branch = Scope::Branch { digest: b.clone() };
+    assert_eq!(key(keys.scope_prefix(&Scope::Main)), "rb/main/");
+    assert_eq!(key(keys.scope_prefix(&Scope::PullRequest(7))), "rb/prs/7/");
+    assert_eq!(key(keys.scope_prefix(&branch)), format!("rb/branches/{b}/"));
+    assert_eq!(key(keys.revisions_prefix(&Scope::PullRequest(7))), "rb/revisions/prs/7/");
+    assert_eq!(key(keys.revisions_prefix(&branch)), format!("rb/revisions/branches/{b}/"));
+    for area in AREAS {
+        assert_eq!(key(keys.area(area)), format!("rb/{area}/"));
+    }
+    for invalid in ["maintenance", "anchors", "", "../main", "main/"] {
+        assert!(matches!(keys.area(invalid), Err(EvidenceError::InvalidInput(_))), "{invalid:?}");
+    }
+    assert_eq!(key(keys.sweep(&c)), format!("rb/maintenance/sweeps/{c}.json"));
+    assert_eq!(key(keys.sweep_pointer()), "rb/maintenance/sweeps/latest.json");
+    assert_eq!(key(keys.inventory_page(&c)), format!("rb/maintenance/pages/{c}.json"));
+    assert_eq!(key(keys.retention_certificate(&c)), format!("rb/maintenance/certificates/{c}.json"));
+    for digest in ["latest", "C".repeat(64).as_str(), "c"] {
+        assert!(keys.sweep(digest).is_err() && keys.inventory_page(digest).is_err(), "{digest:?}");
+        assert!(keys.retention_certificate(digest).is_err(), "{digest:?}");
+    }
+    assert_eq!(
+        [Scope::Main.label(), Scope::PullRequest(7).label(), branch.label()],
+        ["main".to_owned(), "prs/7".to_owned(), format!("branches/{b}")]
+    );
+}
+
+#[test]
+fn parsed_keys_round_trip_and_anything_else_is_refused() {
+    let keys = keys();
+    let cell = CellKey { package: "biscuit.hash".into(), environment: "macos-latest".into(), gate: "L1".into() };
+    let scopes = [Scope::Main, Scope::PullRequest(42), Scope::Branch { digest: sha('b') }];
+    let inputs = [
+        InputDescriptor::Identity(sha('a')),
+        InputDescriptor::Tree(ObjectId(TREE.into())),
+        InputDescriptor::narrowed("abc", ObjectId(TREE.into())),
+    ];
+    for scope in &scopes {
+        for input in &inputs {
+            let coordinates = CellCoordinates { scope: scope.clone(), cell: cell.clone(), inputs: input.clone() };
+            let index = keys.cell_index(scope, &cell, input).expect("index");
+            assert_eq!(keys.parse_index(&index), Some(coordinates.clone()), "{index:?}");
+            assert_eq!(keys.parse_revision(&index), None);
+            let revision = keys.revision(scope, &cell, input, &sha('c')).expect("revision");
+            assert_eq!(keys.parse_revision(&revision), Some((coordinates, sha('c'))), "{revision:?}");
+            assert_eq!(keys.parse_index(&revision), None);
+        }
+    }
+    let record = keys.release_record("biscuit-hash-v0.2.0", &cell, &inputs[2]).expect("release record");
+    assert_eq!(
+        keys.parse_release_record(&record),
+        Some(("biscuit-hash-v0.2.0".to_owned(), cell.clone(), inputs[2].clone()))
+    );
+    assert_eq!(keys.parse_release_record(&keys.release("biscuit-hash-v0.2.0").expect("release")), None);
+
+    let a = sha('a');
+    for refused in [
+        "rb/main/biscuit-hash/macos-latest/L1/latest.json".to_owned(),
+        format!("rb/main/biscuit.hash/macos-latest/L1/{a}.json"),
+        format!("rb/main/biscuit%2ehash/macos-latest/L1/{a}.json"),
+        format!("rb/prs/042/biscuit-hash/macos-latest/L1/{a}.json"),
+        format!("rb/prs/0/biscuit-hash/macos-latest/L1/{a}.json"),
+        format!("rb/branches/main/biscuit-hash/macos-latest/L1/{a}.json"),
+        format!("rb/main/biscuit-hash/macos-latest/L1/{a}"),
+        format!("rb/main/biscuit-hash/macos-latest/{a}.json"),
+        format!("rb/main/biscuit-hash/macos-latest/L1/{a}/extra.json"),
+        format!("rb/main/biscuit-hash/macos-latest/L1/tree-{TREE}/{a}.json"),
+        format!("rb/elsewhere/biscuit-hash/macos-latest/L1/{a}.json"),
+        format!("other/main/biscuit-hash/macos-latest/L1/{a}.json"),
+    ] {
+        assert_eq!(keys.parse_index(&ObjectKey(refused.clone())), None, "{refused}");
+    }
+    for refused in [
+        format!("rb/revisions/main/biscuit-hash/macos-latest/L1/{a}/{}.json", "C".repeat(64)),
+        format!("rb/revisions/main/biscuit-hash/macos-latest/L1/{a}.json"),
+        format!("rb/superseded/2026-11-15/revisions/main/biscuit-hash/macos-latest/L1/{a}/{a}.json"),
+    ] {
+        assert_eq!(keys.parse_revision(&ObjectKey(refused.clone())), None, "{refused}");
+    }
+
+    assert_eq!(InputDescriptor::from_segments(&[a.as_str()]), Some(InputDescriptor::Identity(a.clone())));
+    let tree = format!("tree-{TREE}");
+    assert_eq!(InputDescriptor::from_segments(&[tree.as_str()]), Some(InputDescriptor::Tree(ObjectId(TREE.into()))));
+    let digest = filter_digest("abc");
+    assert_eq!(
+        InputDescriptor::from_segments(&["narrowed", digest.as_str(), tree.as_str()]),
+        Some(InputDescriptor::narrowed("abc", ObjectId(TREE.into())))
+    );
+    for refused in [&[][..], &["tree-abc"], &["ABCDEF12"], &["narrowed", "abc", tree.as_str()], &[a.as_str(), a.as_str()]] {
+        assert_eq!(InputDescriptor::from_segments(refused), None, "{refused:?}");
+    }
 }

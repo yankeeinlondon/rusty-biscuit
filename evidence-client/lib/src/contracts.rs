@@ -6,10 +6,11 @@
 //!   strings, historical quirks included: [`validate_collection`],
 //!   [`validate_receipt`], [`adapt_receipt`], and the proof checks.
 //! - The documents introduced with R2 storage ([`CellRecord`],
-//!   [`CellIndex`], [`MainPointer`], [`AttachmentManifest`], and the
-//!   [`CommandObservation`] member) are strict: their `kind` and
-//!   `schema_version` are read first, unknown fields are refused, and
-//!   nothing load-bearing has a default. [`Document`] is the shared
+//!   [`CellIndex`], [`MainPointer`], [`AttachmentManifest`], the
+//!   [`CommandObservation`] member, and retention's [`SweepManifest`],
+//!   [`SweepPointer`], [`StoredCertificate`], and [`InventoryPage`]) are
+//!   strict: their `kind` and `schema_version` are read first, unknown
+//!   fields are refused, and nothing load-bearing has a default. [`Document`] is the shared
 //!   machinery later documents reuse.
 //!
 //! The existing generations are owned by `scripts/ci/schema.py` and
@@ -23,6 +24,7 @@ mod attachment;
 mod cell_record;
 mod command;
 mod document;
+mod maintenance;
 mod original;
 mod parse;
 mod pointers;
@@ -43,6 +45,10 @@ pub use command::{
 pub use document::{
     CONTROL_DOCUMENT_LIMIT, Document, DocumentError, Fields, RECORD_SIZE_LIMIT, array, count,
     git_object, hex_identity, nested, one_of, positive, sha256, sorted_strings, string,
+};
+pub use maintenance::{
+    CertifiedRequest, InventoryEntry, InventoryPage, PageRef, StoredCertificate, SweepManifest,
+    SweepPointer,
 };
 pub use original::{
     COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, COMPLETIONS, ENVIRONMENTS,
@@ -151,7 +157,23 @@ pub const INTRODUCED: &[Generation] = &[
         version: 1,
     },
     Generation {
+        kind: "sweep_pointer",
+        version: 1,
+    },
+    Generation {
+        kind: "inventory_page",
+        version: 1,
+    },
+    Generation {
         kind: "pending_bundle",
+        version: 1,
+    },
+    Generation {
+        kind: "pending_acknowledgments",
+        version: 1,
+    },
+    Generation {
+        kind: "evidence_client_config",
         version: 1,
     },
     Generation {

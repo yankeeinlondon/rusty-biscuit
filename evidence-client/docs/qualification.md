@@ -1,0 +1,310 @@
+# Qualification
+
+Qualification decides, for each requested cell, whether existing evidence
+lets CI skip running it. This page covers how to ask (`VerificationRequest`),
+what `EvidenceClient::evaluate` reads, how one cell is decided, what each
+reason code means, and the separate readiness check for lint and check
+commands.
+
+A *cell* is one `{package, environment, gate}` unit of planned work, for
+example `{sniff, macos-latest, L1}`. An *observation* is one recorded run of
+a cell. A *collection* is the document a run publishes, holding one or more
+observations of the same commit and environment.
+
+## Asking for a decision
+
+Build a `VerificationRequest` from the resolved plan the planner wrote, the
+commit being admitted, the scope you read as, and the cells you want
+decided. The request validates everything before any storage is touched.
+
+```rust,ignore
+use evidence_client::{CellKey, RepositoryContext, Scope, VerificationRequest};
+
+let request = VerificationRequest::from_plan_bytes(
+    RepositoryContext::rusty_biscuit(),
+    Scope::PullRequest(152),
+    head,                          // ObjectId of the commit being admitted
+    &std::fs::read(plan_path)?,    // the resolved plan JSON
+    "plan.json",                   // names the plan in errors
+    vec![CellKey { package: "sniff".into(), environment: "macos-latest".into(), gate: "L1".into() }],
+)?;
+let result = client.evaluate(&request).await?;
+for decision in result.accepted() {
+    // skip decision.cell
+}
+```
+
+`VerificationRequest::every_cell` asks for every cell of the plan, in plan
+order.
+
+The result holds exactly one `CellDecision` per requested cell, in request
+order. Each decision carries:
+
+| Member | Meaning |
+| --- | --- |
+| `state` | `Accepted`, `Missing`, or `Rejected` (see below) |
+| `reasons` | every problem concerning the cell, each starting with its code |
+| `evidence` | for an accepted cell, the entry that proves it |
+| `blocker` | why evidence requires the cell to execute, when it does |
+| `candidates` | the identifiers of the evidence the cell considered, newest first |
+
+The result also carries the whole-run projections callers already consume:
+`accepted_evidence` (every accepted entry the resolver found),
+`rejections` (every problem string, in order), and `blocked` (cells that
+must run because of evidence, such as a newer failure). It also carries
+`policy_digest`, the digest of the gate-input policy used; `consulted`,
+every index and legacy key read with the version seen; and `rounds`, how
+many evaluation rounds ran.
+
+Only `Accepted` lets a cell be skipped. `Missing` means nothing qualifying
+was found; `Rejected` means evidence exists and was refused. `evaluate`
+never produces a per-cell `Unavailable`: a read it cannot complete fails the
+whole evaluation instead (see [Outcomes](#outcomes)), so no cell can be
+skipped on a partial read.
+
+### What the request validates
+
+The plan is the planner's document, and qualification reads only some of
+it. Each field it reads is checked, and every problem is reported with its
+JSON pointer in one `EvidenceError::InvalidInput` (exit 2), for example:
+
+```text
+plan.json: /cells/0/environment: invalid-plan: must be one of ubuntu-latest, windows-latest, macos-latest, wsl2-ubuntu
+```
+
+Fields qualification does not read are ignored, so a plan that grows new
+fields stays readable.
+
+| Field | Rule |
+| --- | --- |
+| the plan | a JSON object of at most 8 MiB, loaded strictly (no duplicate keys, no trailing data) |
+| `packages` | absent, or a list of objects |
+| `packages[].package` | a string |
+| `packages[].input_paths` | absent or `[]` means the package has no closure, so only exact-tree evidence counts; otherwise a list of strings; `null` or any other type is invalid |
+| `cells` | a list of objects; required |
+| `cells[].package` | a string |
+| `cells[].environment` | one of the four environments |
+| `cells[].gate` | one of the five gates |
+| `cells[].reusable` | a boolean; required |
+| `cells[].test_filter` | absent or a string; `""` means not narrowed |
+| `cells[].build` | absent or a string |
+| `cells[].backends`, `target_kinds`, `dependents` | absent or a list of strings |
+| `cells[].companions` | absent or a list of objects with a string `name` |
+| `builds` | absent, or a list of `{key: string, identity: {features?: string}}` |
+| duplicate cells | a `{package, environment, gate}` key appears once |
+
+The request itself checks that the head is 40 lowercase hex digits, that a
+`Scope::Branch` digest is 64 lowercase hex digits, that every requested cell
+is a plan cell, and that no cell is requested twice. An empty list of cells
+is valid: `evaluate` returns an empty result and makes no store call.
+
+## How evaluation finds evidence
+
+`evaluate` reads the bucket by point lookups only: every read is a `get` of
+a key it can compute, or a `head` of a key it already read, and nothing is
+ever listed or read from version history. For each cell it computes the
+cell's input keys, reads each key's *cell index* (a small pointer naming the
+current record revision), then the *cell record* itself, then the blobs a
+pass rests on. Release readiness (`release_ready`, **planned**) will find its
+evidence through these same point lookups, with no listing either.
+
+```mermaid
+flowchart TD
+    request[VerificationRequest] --> scopes[Scopes to read]
+    scopes --> keys[Input keys per cell]
+    keys --> index[get cell index]
+    index -->|absent| absence[record the absence]
+    index -->|present| revision[get the revision it names]
+    revision --> verify[verify digest, header, and schema]
+    verify -->|invalid| integrity[malformed-record: the cell is refused]
+    verify -->|valid| blobs[get the report and proof blobs of complete passes]
+    blobs --> decide[decide every cell]
+    absence --> decide
+    decide --> legacy{an environment still without a pass?}
+    legacy -->|yes| probe[get legacy/env/tree.json, decide again]
+    legacy -->|no| fresh
+    probe --> fresh{every consulted version unchanged?}
+    fresh -->|yes| result[VerificationResult]
+    fresh -->|no, rounds left| keys
+    fresh -->|no, 3 rounds used| unavailable[Unavailable]
+```
+
+**Scopes.** A `Scope::Main` reader reads `main/`. A `Scope::PullRequest`
+reader first asks the forge for the pull request's facts; an unknown pull
+request or one from another repository is invalid input. It then reads
+`main/`, its own `prs/{number}/`, and its source branch's
+`branches/{digest}/`, and collects every candidate before deciding, so a
+failure recorded for the pull request is never hidden by a pass on main. A
+`Scope::Branch` reader reads `main/` and the branch digest its caller gave.
+
+**Input keys.** A full-tier cell is always looked up by the head's exact
+tree (`tree-{tree}`). When the plan declares a closure for the package and
+the head's gate-input identity can be computed, it is also looked up by that
+identity, which finds evidence from older commits whose inputs did not
+change. A narrowed cell (one with a `test_filter`) is looked up only under
+its filter and the head's tree, in all four environments, because a
+narrowed run proves only its exact tree but may come from any environment.
+
+**Blobs.** Only complete passes have their report, expected-listing, and
+completion-record blobs fetched; a failure is decided from its record alone,
+so it stays visible even when its bytes were never retained. What a blob
+must match is the digest the *observation* cites for that report or proof
+file, never a digest the record's attachment merely claims:
+
+- a record whose attachment names a blob of another digest, or binds the
+  reference to a digest the observation does not cite, does not validate, so
+  the cell is `Rejected` with `malformed-record` and that blob is never
+  fetched;
+- fetched bytes that do not hash to their name, or not to the observation's
+  digest, count as not retained (`observation-report-unavailable`).
+
+A blob is read and verified at most once per evaluation, however many cells
+or rounds rest on it, and nothing is cached beyond the evaluation: the next
+`evaluate` call reads and verifies every blob again.
+
+**Legacy receipts.** Evidence imported from the version-1 receipt era lives
+at `legacy/<environment>/<tree>.json`. It is pass-only and exact-tree, and
+it is probed only for environments where modern evidence left a full-tier
+cell without a pass. As in the Git-note era, a receipt stands for the whole
+environment: once probed, it is a pass candidate for every requested cell
+of that environment, alongside that cell's modern evidence. So it never
+hides a modern failure (the two are `conflicting-evidence`), and it never
+credits a narrowed cell (`narrowed-mismatch`).
+
+### Outcomes
+
+| Situation | Outcome |
+| --- | --- |
+| no index under any key | the cell is `Missing` |
+| an index or revision that exists and does not validate | the cell is `Rejected` with `malformed-record`, because a broken record may hide a newer failure |
+| a document of a generation this client does not read | `EvidenceError::IncompatibleVersion` (exit 6) |
+| the store refuses the credentials | `EvidenceError::Unauthorized` (exit 7) |
+| the store cannot be reached | `EvidenceError::Unavailable` (exit 7) |
+| a consulted version changes after it was read | the evaluation runs again, at most 3 rounds; then `EvidenceError::Unavailable` |
+| a request for another repository, or a head this repository does not hold | `EvidenceError::InvalidInput` (exit 2) before any store call |
+
+**Freshness.** Every index and legacy key read is recorded with its entity
+tag, or its absence. Before returning, `evaluate` checks each one again with
+`head`. If any changed, a writer published while the evaluation read, so the
+whole evaluation runs again. An absence counts too: when a failure is
+published at a pull request's key that was absent when it was read, the
+recheck sees the key appear, and the next round decides with that failure.
+The result's `consulted` lists the versions the returned decisions rest on.
+This is a final version check, not a snapshot of the bucket or a lock: it
+cannot stop a write that lands after `evaluate` returns.
+
+## How evaluation decides a cell
+
+Deciding has two steps. First the *resolver* applies the frozen rules the
+Git-note era used, unchanged, to every candidate document. Then the plan's
+policy for each cell is applied to the resolver's answer.
+
+### The resolver
+
+For each candidate observation of a cell:
+
+1. It must be a valid observation of a valid collection whose head and tree
+   are the commit it was found for (`revision-mismatch`,
+   `malformed-receipt`, `environment-mismatch` otherwise).
+2. Its inputs must match the head's. An observation of the head's exact tree
+   always matches. An observation of another commit matches only when the
+   plan declares a closure for the package and both commits' gate-input
+   identities are computed and equal (`gate-inputs-changed`, or
+   `equivalence-unproved` when an identity cannot be computed here). A
+   narrowed observation matches only its exact tree.
+3. It must describe the work the plan asks for: every planned backend
+   proved, and the planned build's feature arguments.
+4. A pass must be complete (`incomplete-run`) and must rest on retained
+   bytes: its reports and proof files are fetched and their digests checked
+   (`observation-report-unavailable`, `observation-proof-missing`).
+
+Among the observations that qualify, a newer one *supersedes* an older one
+only when the older commit is a Git ancestor of the newer, or, on the same
+commit and environment, when the older observation is in the newer's
+`retry_of` chain *within the same collection*. Timestamps and lookup order
+never decide which is newer. If the survivors are all passes, the cell is
+accepted. A surviving failure rejects it (`failed-cell`), and a pass and a
+failure that nothing orders reject it as `conflicting-evidence`.
+
+For example, a pass that retries a failure in the same collection
+supersedes it. A failure in another collection on the same commit is not in
+that retry chain, so it is not superseded, and the cell is rejected as
+`conflicting-evidence`.
+
+### The plan's policy
+
+| Cell | Decision |
+| --- | --- |
+| a `check` that also compiles unchanged dependents | `Missing` with `not-reusable`: no recorded run builds the dependents, so it executes |
+| any cell the plan marks `reusable: false` (lint, a cell running companion suites) | never accepted; `Missing` with `not-reusable` (or `Rejected` when evidence blocks it) |
+| any other `check` | accepted only through the package's passing, full-tier, modern L1 on the same environment; the entry says `covered_by: L1`. Otherwise `Missing` with `check-not-covered` |
+| a narrowed cell | accepted only through exact-tree evidence of the same filter; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
+| anything else | `Accepted` when the resolver accepted it; `Rejected` when it found evidence and refused it; `Missing` otherwise |
+
+### Reason codes
+
+Every reason starts with one code, then a colon. The codes from the
+Git-note era keep their exact wording, so tools that read those strings keep
+working.
+
+| Code | Meaning |
+| --- | --- |
+| `failed-cell` | a qualifying failure survives; failing evidence is diagnostic only |
+| `conflicting-evidence` | a pass and a failure for the same inputs, and nothing orders them |
+| `incomplete-run` | the run did not complete |
+| `gate-inputs-changed` | the evidence ran on inputs that differ from the head's |
+| `equivalence-unproved` | the evidence ran on another commit, and the inputs cannot be compared here |
+| `observation-report-unavailable` | a report or proof file a pass rests on is not retained, or its bytes differ from the recorded digest |
+| `observation-proof-missing` | a proof file does not certify the cell |
+| `revision-mismatch`, `environment-mismatch`, `malformed-receipt` | the document does not describe the commit or environment it was found for, or is not a valid document |
+| `malformed-record` | an index or record in the bucket exists and does not validate |
+| `not-reusable` | the plan says evidence never stands in for this cell |
+| `check-not-covered` | a check has no passing per-cell L1 to stand in for it |
+| `narrowed-mismatch` | the accepted evidence is of another selection: another filter, or narrowed evidence for a full tier |
+
+## Readiness of lint and check commands
+
+Normal reuse never reads command evidence: lint always executes when
+scheduled, and a check that compiles dependents always executes. For
+release readiness, `qualification::resolve_command_proofs` answers whether
+a lint or check command was proven at a head.
+
+A command observation qualifies for a plan cell when all of these hold:
+
+- it is the same cell and environment;
+- its recorded invocation is exactly the plan cell's: the same target kinds,
+  the same dependents, and the same companion suites, each companion
+  identified by the plan's own record for it (`command-invocation-mismatch`
+  otherwise);
+- its inputs are the head's: a check that compiles dependents only from the
+  exact head, any other cell from an equal tree or equal gate-input identity
+  (`gate-inputs-changed`, `equivalence-unproved`);
+- a pass comes with its original `status.json` and completion record, and
+  both match the observation's digests and name its cell and run
+  (`command-proof-missing` otherwise).
+
+A failure needs no artifacts and stays visible as `failed-cell`. Attempts
+are ordered as test observations are: a retry link within one run, or Git
+ancestry. The decision is `Accepted` only when every surviving observation
+is a fully proven pass.
+
+```rust,ignore
+let decision = resolve_command_proofs(&plan, &head, &cell, &command_groups, &artifacts, &git).await?;
+```
+
+## How this is tested
+
+The resolver is a port of the Python qualification code, and the frozen
+qualification corpus ([fixtures.md](fixtures.md)) replays every recorded
+call through the public API: 374 `verify_cells`, 5 `blocking_evidence`, 1
+`_resolve`, 4 `_observation_refusal`, 115 `merge_observations`, and 4
+`retry_predecessor` cases. Each must give the same accepted entries, the
+same problem strings, and the same blocked cells. One difference is
+normalized: Python's JSON decoder words its error detail differently, so a
+`... is not valid JSON (...)` rejection is compared up to the parenthesis.
+The behavior added for R2 (the plan's policy, collection-group retries, and
+command readiness) and the plan and request validation have their own tests
+in the same suite. `evaluate` is tested against a scripted store that fails
+any listing, and through the production R2 adapter against a loopback S3
+fake, which counts its requests by class and finds no listing for a main,
+pull-request, or branch reader, narrowed or not.

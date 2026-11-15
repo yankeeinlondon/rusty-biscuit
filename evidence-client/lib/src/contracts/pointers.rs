@@ -9,6 +9,7 @@
 
 use crate::canonical::{Json, Object, Problem};
 
+use super::cell_record::is_input_descriptor;
 use super::document::{
     CONTROL_DOCUMENT_LIMIT, Document, DocumentError, Fields, RECORD_SIZE_LIMIT, count, git_object,
     problem, sha256, string,
@@ -149,6 +150,15 @@ impl Document for MainPointer {
     }
 
     fn invariants(&self) -> Vec<Problem> {
-        revision_problems(&self.revision, &self.sha256, self.bytes)
+        let mut problems = Vec::new();
+        if !is_input_descriptor(&self.inputs) {
+            problems.push(problem(
+                "invalid-field",
+                "/inputs",
+                "must be a gate-input identity, tree-{tree}, or narrowed/{filter-digest}/tree-{tree}",
+            ));
+        }
+        problems.extend(revision_problems(&self.revision, &self.sha256, self.bytes));
+        problems
     }
 }

@@ -10,8 +10,8 @@ use evidence_client::canonical::{self, Json, Object};
 use evidence_client::contracts::{
     self, ArtifactRef, Attachment, AttachmentManifest, Availability, BlobRef, CellIndex,
     CellRecord, CellRecordHeader, CollectionGroup, CommandGroup, CommandObservation,
-    CommandObservationBody, CommandRun, Document, DocumentError, Invocation, MainPointer,
-    ProofCell, ProofKind, ReferenceKind,
+    CommandObservationBody, CommandRun, Document, DocumentError, InventoryEntry, InventoryPage,
+    Invocation, MainPointer, PageRef, ProofCell, ProofKind, ReferenceKind,
 };
 use evidence_client::keys::CellKey;
 
@@ -485,7 +485,7 @@ fn attachments(groups: &[&CollectionGroup], reports_available: bool) -> Vec<Atta
         };
         for report in observation.reports() {
             let availability = if reports_available {
-                available(&report.sha256, report.bytes)
+                available(&report.sha256, report.bytes.expect("a valid byte count"))
             } else {
                 Availability::Unavailable {
                     reason: "the host directory no longer retains it".to_owned(),
@@ -680,6 +680,69 @@ fn retry_predecessors_stay_in_their_original_group() {
         "equal-input collections stay separate groups"
     );
     assert!(record.groups()[0].collection_id() < record.groups()[1].collection_id());
+}
+
+#[test]
+fn retaining_a_subset_keeps_the_original_identity_and_validates_the_retry_graph() {
+    let root = biscuit_test_harness::manifest_dir!()
+        .parent()
+        .expect("area directory")
+        .join("tests/fixtures/parity");
+    let original = retry_chain(&root);
+    let parsed = contracts::parse_collection(&original, contracts::COLLECTION_SIZE_LIMIT)
+        .expect("valid collection");
+    let ids: Vec<&str> = parsed.observation_ids().collect();
+    let whole = CollectionGroup::from_original(&original, &ids).expect("whole");
+    let first = full_id(&whole, RETRY_FIRST);
+    let pass = full_id(&whole, RETRY_PASS);
+
+    // Retaining without the original bytes gives what retaining from them does.
+    let kept = whole.retain(&[first.as_str()].into()).expect("the chain's root");
+    assert_eq!(kept, CollectionGroup::from_original(&original, &[first.as_str()]).expect("subset"));
+    assert_eq!(
+        (kept.collection_id(), kept.collection_sha256(), kept.collection_bytes()),
+        (whole.collection_id(), whole.collection_sha256(), whole.collection_bytes())
+    );
+    let error = whole.retain(&[pass.as_str()].into()).expect_err("a retry without its predecessor");
+    assert_eq!(codes(&error), ["observation-link-invalid"]);
+    assert!(whole.retain(&Default::default()).expect("compacted").observations().is_empty());
+
+    // A record drops the groups and attachments of what it no longer holds.
+    let record = CellRecord::new(retry_header(), vec![whole.clone()], Vec::new(), attachments(&[&whole], true))
+        .expect("valid record");
+    let all: std::collections::BTreeSet<&str> = record.observation_ids();
+    assert_eq!(all.len(), ids.len());
+    assert_eq!(record.retain(&all).expect("everything"), record);
+    let empty = record.retain(&Default::default()).expect("compacted to nothing");
+    assert!(empty.groups().is_empty() && empty.attachments().is_empty());
+    assert_eq!(CellRecord::load(empty.to_canonical().expect("canonical").as_bytes()).expect("reloads"), empty);
+    let root_only = record.retain(&[first.as_str()].into()).expect("subset");
+    assert!(root_only.attachments().iter().all(|attachment| attachment.observation_id == first));
+    assert_eq!(root_only.observation_ids(), [first.as_str()].into());
+}
+
+#[test]
+fn inventory_pages_partition_a_list_within_the_bound() {
+    let entries: Vec<InventoryEntry> = (0..12_000)
+        .map(|index| InventoryEntry {
+            key: format!("rb/blobs/sha256/{index:064}"),
+            etag: (index % 2 == 0).then(|| format!("\"m{index}\"")),
+        })
+        .collect();
+    let pages = InventoryPage::paginate(&entries).expect("pages");
+    assert!(pages.len() > 1, "{} entries fit one page", entries.len());
+    let rejoined: Vec<InventoryEntry> = pages.iter().flat_map(|page| page.entries().to_vec()).collect();
+    assert_eq!(rejoined, entries);
+    for page in &pages {
+        let text = page.to_canonical().expect("within the bound");
+        assert!(text.len() <= contracts::CONTROL_DOCUMENT_LIMIT);
+        let reference = PageRef::of(page).expect("reference");
+        assert_eq!(&reference.verify(text.as_bytes()).expect("verifies"), page);
+    }
+    assert!(InventoryPage::paginate(&[]).expect("nothing").is_empty());
+    let mut unsorted = entries[..2].to_vec();
+    unsorted.reverse();
+    assert_eq!(codes(&InventoryPage::paginate(&unsorted).expect_err("unsorted")), ["invalid-field"]);
 }
 
 #[test]

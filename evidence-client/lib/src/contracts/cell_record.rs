@@ -97,6 +97,31 @@ impl CollectionGroup {
         .map_err(DocumentError::Invalid)
     }
 
+    /// The group retaining only those of its observations whose IDs are in
+    /// `retained`, without the original bytes: the original collection's ID,
+    /// digest, length, and context are kept as they are. An empty result is
+    /// a compacted group.
+    ///
+    /// # Errors
+    ///
+    /// A subset whose retry graph is incomplete: a retained retry must keep
+    /// its predecessor.
+    pub fn retain(&self, retained: &BTreeSet<&str>) -> Result<Self, DocumentError> {
+        Self::assemble(
+            self.collection_id.clone(),
+            self.collection_sha256.clone(),
+            self.collection_bytes,
+            [&self.environment, &self.head, &self.tree],
+            self.observations
+                .iter()
+                .filter(|observation| retained.contains(observation.id()))
+                .map(|observation| Json::Object(observation.value().clone()))
+                .collect(),
+            "",
+        )
+        .map_err(DocumentError::Invalid)
+    }
+
     /// Validates the retained subset as a collection of its own and records
     /// its identity.
     fn assemble(
@@ -317,7 +342,18 @@ struct Reference<'a> {
     kind: ReferenceKind,
     reference: Option<&'a str>,
     digest: &'a str,
-    bytes: Option<u64>,
+    bytes: Length,
+}
+
+/// The byte length a reference records.
+#[derive(Clone, Copy)]
+enum Length {
+    /// A proof digest records none.
+    Unrecorded,
+    Exact(u64),
+    /// A report count past `u64`, which the original validator accepts and
+    /// no blob can match.
+    Unrepresentable,
 }
 
 /// One immutable revision of a cell's evidence at one input key.
@@ -409,6 +445,56 @@ impl CellRecord {
         )
     }
 
+    /// The record holding only the observations (original and command) whose
+    /// IDs are in `retained`, with their attachments. A group or run left
+    /// without observations is dropped, so a record compacted to nothing has
+    /// no groups and stays a valid, empty record.
+    ///
+    /// # Errors
+    ///
+    /// A subset whose retry graph is incomplete, or as [`Self::new`].
+    pub fn retain(&self, retained: &BTreeSet<&str>) -> Result<Self, DocumentError> {
+        let mut groups = Vec::new();
+        for group in &self.groups {
+            let kept = group.retain(retained)?;
+            if !kept.observations.is_empty() {
+                groups.push(kept);
+            }
+        }
+        let mut command_groups = Vec::new();
+        for group in &self.command_groups {
+            let kept: Vec<CommandObservation> = group
+                .observations()
+                .iter()
+                .filter(|observation| retained.contains(observation.id()))
+                .cloned()
+                .collect();
+            if !kept.is_empty() {
+                command_groups.push(CommandGroup::new(kept)?);
+            }
+        }
+        let attachments = self
+            .attachments
+            .iter()
+            .filter(|attachment| retained.contains(attachment.observation_id.as_str()))
+            .cloned()
+            .collect();
+        Self::new(self.header.clone(), groups, command_groups, attachments)
+    }
+
+    /// Every observation ID the record holds, original and command.
+    pub fn observation_ids(&self) -> BTreeSet<&str> {
+        self.groups
+            .iter()
+            .flat_map(|group| group.observations.iter().map(Observation::id))
+            .chain(
+                self.command_groups
+                    .iter()
+                    .flat_map(|group| group.observations().iter().map(CommandObservation::id)),
+            )
+            .collect()
+    }
+
     pub fn header(&self) -> &CellRecordHeader {
         &self.header
     }
@@ -498,15 +584,18 @@ impl CellRecord {
                         "is not the record's cell",
                     ));
                 }
+                // Presence, not `test_filter()`: a filter that is not valid
+                // Unicode still narrows the cell, and keys nothing here.
+                let filtered = observation.cell().contains("test_filter");
                 let filter = observation.test_filter();
                 let bound = match (identity, narrowed) {
                     (Some(identity), _) => {
-                        filter.is_none() && observation.gate_input_identity() == Some(identity)
+                        !filtered && observation.gate_input_identity() == Some(identity)
                     }
                     (_, Some((digest, _))) => filter.is_some_and(|filter| {
                         biscuit_hash::sha256_hash_bytes(filter.as_bytes()) == digest
                     }),
-                    _ => filter.is_none(),
+                    _ => !filtered,
                 };
                 if !bound {
                     problems.push(problem(
@@ -630,47 +719,78 @@ impl CellRecord {
         problems
     }
 
-    /// Every reference a retained observation cites.
-    fn references(&self) -> Vec<Reference<'_>> {
+    /// Every reference a retained observation cites, and a problem for each
+    /// one no attachment can name: a report path or proof digest that is
+    /// not valid Unicode, which the original validator accepts.
+    fn references(&self) -> (Vec<Reference<'_>>, Vec<Problem>) {
         let mut references = Vec::new();
+        let mut unnamed = Vec::new();
         let mut seen = BTreeSet::new();
-        for observation in self.groups.iter().flat_map(|group| &group.observations) {
-            if !seen.insert(observation.id()) {
-                continue;
-            }
-            let value = observation.value();
-            for report in value
-                .get("reports")
-                .and_then(Json::as_array)
-                .unwrap_or_default()
-                .iter()
-                .filter_map(Json::as_object)
-            {
-                let text = |name: &str| report.get(name).and_then(Json::as_str);
-                if let (Some(path), Some(digest)) = (text("path"), text("sha256")) {
-                    let bytes = report.get("bytes").and_then(Json::as_u64);
-                    references.push(Reference {
-                        id: observation.id(),
-                        kind: ReferenceKind::Report,
-                        reference: Some(path),
-                        digest,
-                        bytes,
-                    });
+        for (index, group) in self.groups.iter().enumerate() {
+            for (position, observation) in group.observations.iter().enumerate() {
+                if !seen.insert(observation.id()) {
+                    continue;
                 }
-            }
-            if let Some(proof) = observation.proof() {
+                let at = index_pointer(
+                    &child_pointer(&index_pointer("/groups", index), "observations"),
+                    position,
+                );
+                let mut unattachable = |pointer: String| {
+                    unnamed.push(problem(
+                        "invalid-field",
+                        &pointer,
+                        "is not valid Unicode, so no attachment can name it; the observation cannot be retained",
+                    ));
+                };
+                let value = observation.value();
+                // A retained observation passed the original validator: its
+                // reports are objects with a string path and a hex digest.
+                let reports = value.get("reports").and_then(Json::as_array);
+                for (number, report) in reports.unwrap_or_default().iter().enumerate() {
+                    let Some(report) = report.as_object() else {
+                        continue;
+                    };
+                    let digest = report.get("sha256").and_then(Json::as_str);
+                    let Some(path) = report.get("path").and_then(Json::as_str) else {
+                        unattachable(child_pointer(
+                            &index_pointer(&child_pointer(&at, "reports"), number),
+                            "path",
+                        ));
+                        continue;
+                    };
+                    let bytes = match report.get("bytes").and_then(Json::as_u64) {
+                        Some(bytes) => Length::Exact(bytes),
+                        None => Length::Unrepresentable,
+                    };
+                    if let Some(digest) = digest {
+                        references.push(Reference {
+                            id: observation.id(),
+                            kind: ReferenceKind::Report,
+                            reference: Some(path),
+                            digest,
+                            bytes,
+                        });
+                    }
+                }
+                let Some(proof) = observation.proof() else {
+                    continue;
+                };
                 for (name, kind) in [
                     ("expected_listing_digest", ReferenceKind::ExpectedListing),
                     ("completion_record_digest", ReferenceKind::CompletionRecord),
                 ] {
-                    if let Some(digest) = proof.get(name).and_then(Json::as_str) {
-                        references.push(Reference {
+                    match proof.get(name).map(Json::as_str) {
+                        None => {}
+                        Some(Some(digest)) => references.push(Reference {
                             id: observation.id(),
                             kind,
                             reference: None,
                             digest,
-                            bytes: None,
-                        });
+                            bytes: Length::Unrecorded,
+                        }),
+                        Some(None) => {
+                            unattachable(child_pointer(&child_pointer(&at, "proof"), name));
+                        }
                     }
                 }
             }
@@ -692,17 +812,18 @@ impl CellRecord {
                         kind,
                         reference: Some(&artifact.reference),
                         digest: &artifact.sha256,
-                        bytes: Some(artifact.bytes),
+                        bytes: Length::Exact(artifact.bytes),
                     });
                 }
             }
         }
-        references
+        (references, unnamed)
     }
 
     fn attachment_problems(&self) -> Vec<Problem> {
         let mut problems = order_problems(&self.attachments, "/attachments");
-        let references = self.references();
+        let (references, unnamed) = self.references();
+        problems.extend(unnamed);
         let mut matched = vec![0_usize; references.len()];
         for (index, attachment) in self.attachments.iter().enumerate() {
             let at = index_pointer("/attachments", index);
@@ -723,9 +844,12 @@ impl CellRecord {
                 continue;
             };
             matched[found] += 1;
-            if let (Some(blob), Some(bytes)) = (attachment.proof(), references[found].bytes)
-                && blob.bytes != bytes
-            {
+            let length_differs = |blob: &BlobRef| match references[found].bytes {
+                Length::Unrecorded => false,
+                Length::Exact(bytes) => blob.bytes != bytes,
+                Length::Unrepresentable => true,
+            };
+            if attachment.proof().is_some_and(length_differs) {
                 problems.push(problem(
                     "integrity",
                     &child_pointer(&at, "blob"),
@@ -870,6 +994,17 @@ impl Document for CellRecord {
         problems.extend(self.attachment_problems());
         problems
     }
+}
+
+/// Whether `inputs` is an input-key descriptor: a gate-input identity,
+/// `tree-{tree}`, or `narrowed/{filter-digest}/tree-{tree}`.
+pub(crate) fn is_input_descriptor(inputs: &str) -> bool {
+    let tree = |rest: &str| rest.strip_prefix("tree-").is_some_and(is_git_sha);
+    let narrowed = inputs
+        .strip_prefix("narrowed/")
+        .and_then(|rest| rest.split_once('/'))
+        .is_some_and(|(digest, rest)| is_sha256(digest) && tree(rest));
+    is_identity(inputs) || tree(inputs) || narrowed
 }
 
 fn scope_is_valid(scope: &str) -> bool {

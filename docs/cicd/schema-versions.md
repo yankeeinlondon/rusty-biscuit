@@ -288,6 +288,11 @@ and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 | `command_observation` | 1 | Introduced. One run of a `lint` or `check` command in a hosted workflow, identified by the SHA-256 digest of its canonical content, and bound to its original `status.json` and completion record by digest. |
 | `cell_index`, `main_pointer` | 1 | Introduced. Name the current cell record revision, and the revision that proves a cell for one `main` commit, by key, digest, and size. |
 | `attachment_manifest` | 1 | Introduced. A standalone, sorted list of attachments. |
+| `pending_bundle`, `pending_acknowledgments` | 1 | Introduced. A run retained on the producing host before upload, named by the SHA-256 of its canonical manifest, and the targets already published from it. Local files, never stored in the bucket. |
+| `inventory_page` | 1 | Introduced. One content-addressed page of an inventory list (object keys with the entity tag each had, or none for an absent object), at most 1,048,576 bytes. Retention documents name their lists by page digest, size, and entry count. |
+| `sweep_manifest`, `sweep_pointer` | 1 | Introduced. What one complete maintenance sweep found unindexed and unreferenced, named by its digest, and the replaceable pointer to the last complete sweep. A deletion needs two complete sweeps at least 24 hours apart that agree. |
+| `retention_certificate` | 1 | Introduced. What one retention request consulted, kept, compacted, sealed, and deleted, and why it deleted nothing when it was cancelled. |
+| `evidence_client_config` | 1 | Introduced. The host's bucket endpoint, bucket, and credentials, in a file only its owner can read. |
 
 An attachment is not a versioned document of its own: it is versioned by the
 document that carries it.

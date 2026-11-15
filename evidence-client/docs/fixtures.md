@@ -12,6 +12,15 @@ There are two corpora:
 | `parity/` | canonical JSON bytes, SHA-256 identities, the v2 receipt adapter, strict-loader refusals, and every validator problem string from `schema.py`, `observation_notes.py`, and `hosted_observations.py` (268 cases) | `python3 -I evidence-client/tests/fixtures/capture_parity.py [--check]` |
 | `qualification/` | real calls the Python qualification code made while its test suites ran: arguments, answers, the Git objects read, the files visible, and callback answers (1365 cases) | `python3 -I evidence-client/tests/fixtures/qualification/capture.py [--check \| --replay]` |
 
+`robustness/` holds the R2 control documents the input-robustness tests edit
+one field at a time: a cell record, a command-observation record with its
+`status.json` and completion record, and the cell index, main pointer, and
+attachment manifest that name that record. This client wrote them from the
+parity collections, and each document's test first checks that it reloads to
+the same canonical bytes, so a change to an R2 format fails there and the
+fixtures are rewritten in the same change.
+[input-validation.md](input-validation.md) maps them to fields.
+
 `hosted-cell/` is a single hosted cell's observation, completion record,
 expected listing, and JUnit report, kept as an input fixture.
 

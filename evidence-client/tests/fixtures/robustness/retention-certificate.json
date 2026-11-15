@@ -1,0 +1,1 @@
+{"cancelled":[],"compacted":[],"complete":true,"consulted":[{"bytes":329,"entries":2,"sha256":"9985219a5c076421e7f25ac2e5f188afbf20b16996aab0463768f235d28d1796"}],"deleted":[],"kind":"retention_certificate","preserved":[],"repository_id":1131837348,"request":{"kind":"sweep"},"rounds":1,"schema_version":1,"sealed":[],"time":1794787200}

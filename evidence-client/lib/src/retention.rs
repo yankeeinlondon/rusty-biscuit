@@ -1,12 +1,1039 @@
 //! Which revisions, blobs, and snapshots may be removed, certified before any
 //! deletion.
+//!
+//! [`EvidenceClient::certify_retention`](crate::EvidenceClient::certify_retention)
+//! runs one [`RetentionRequest`]: a full maintenance sweep, or the cleanup of
+//! one closed pull request. Either way it lists what it needs completely,
+//! classifies every record with the resolver's order, compacts a record by a
+//! conditional index write, and deletes only what two complete sweeps at
+//! least a day apart agree nothing needs, after rechecking every version
+//! the decision rests on. Indexes are never deleted. The returned
+//! [`RetentionCertificate`] is also stored, with its lists in
+//! content-addressed pages. See `evidence-client/docs/retention.md`.
 
-use crate::keys::RepositoryContext;
+mod classify;
+mod scan;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bytes::Bytes;
+
+use crate::client::Services;
+use crate::contracts::{
+    Availability, CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, CellRecordHeader, Document,
+    RECORD_SIZE_LIMIT, StoredCertificate, SweepManifest, SweepPointer,
+};
+use crate::error::EvidenceError;
+use crate::keys::{CellCoordinates, Keys, RepositoryContext, Scope, branch_digest};
+use crate::storage::append::APPEND_ROUNDS;
+use crate::storage::{ETag, ObjectKey, PutOutcome};
+
+pub use crate::contracts::{CertifiedRequest, InventoryEntry};
+
+use classify::{Ancestry, Mode};
+use scan::{Verifier, list_all, put_content_named, read, read_pages, write_pages};
+
+/// Calculation rounds before evidence that keeps changing is reported
+/// unavailable. A round whose consulted versions changed before deletion is
+/// recalculated.
+pub const RETENTION_ROUNDS: u32 = 3;
+/// The least time between the two complete sweeps a deletion needs.
+pub const SWEEP_SPACING_SECONDS: u64 = 24 * 60 * 60;
+/// Days a sealed grace copy under `superseded/` is read as a reference. The
+/// bucket's lifecycle rule may expire it after that.
+pub const GRACE_DAYS: u64 = 14;
+
+const DAY: u64 = 24 * 60 * 60;
+
+/// What a retention request cleans.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetentionKind {
+    /// Every scope: classify and compact every record, seal and delete the
+    /// revisions two sweeps released, collect blobs, and record the sweep.
+    Sweep,
+    /// A pull request that was closed, merged or not: classify and compact
+    /// the records under its `prs/<number>/` prefix and its verified source
+    /// branch's prefix, and delete the revisions the last complete sweep
+    /// already found released. The caller asserts the closure; whether it
+    /// merged comes from the forge.
+    PullRequestClosed { number: u64 },
+}
 
 #[derive(Debug, Clone)]
 pub struct RetentionRequest {
     pub context: RepositoryContext,
+    pub kind: RetentionKind,
+    /// The merged pull requests a completed promotion boundary covers. A
+    /// merged pull request missing here is not cleaned. Protected promotion
+    /// fills this from its durable boundaries (planned).
+    pub promoted: BTreeSet<u64>,
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct RetentionCertificate {}
+impl RetentionRequest {
+    pub fn sweep(context: RepositoryContext) -> Self {
+        Self { context, kind: RetentionKind::Sweep, promoted: BTreeSet::new() }
+    }
+
+    pub fn pull_request_closed(context: RepositoryContext, number: u64, promoted: BTreeSet<u64>) -> Self {
+        Self { context, kind: RetentionKind::PullRequestClosed { number }, promoted }
+    }
+}
+
+/// What one request decided, and every version that decision rests on.
+/// Lists are sorted by key; an entry's `etag` is `None` when the object was
+/// absent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RetentionCertificate {
+    /// Where the stored certificate is.
+    pub key: ObjectKey,
+    pub request: CertifiedRequest,
+    /// Seconds since the Unix epoch, from the injected clock.
+    pub time: u64,
+    pub rounds: u32,
+    /// Every listing was exhausted and every root it found was validated.
+    pub complete: bool,
+    /// Why nothing was deleted; empty when deletion went ahead.
+    pub cancelled: Vec<String>,
+    pub consulted: Vec<InventoryEntry>,
+    /// Indexed and retained revisions, referenced blobs, release snapshots.
+    pub preserved: Vec<InventoryEntry>,
+    /// Indexes compacted, with the ETag the compaction wrote.
+    pub compacted: Vec<InventoryEntry>,
+    /// Grace copies written under `superseded/`.
+    pub sealed: Vec<InventoryEntry>,
+    pub deleted: Vec<InventoryEntry>,
+    /// The sweep manifest written, when this request completed a sweep.
+    pub sweep: Option<ObjectKey>,
+}
+
+pub(crate) async fn certify(
+    context: &RepositoryContext,
+    services: &Services,
+    request: &RetentionRequest,
+) -> Result<RetentionCertificate, EvidenceError> {
+    if request.context != *context {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the retention request is for {}, and this client serves {}",
+            request.context.full_name, context.full_name
+        )));
+    }
+    let now = services
+        .clock
+        .now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| EvidenceError::InvalidInput("the clock reads before the Unix epoch".to_owned()))?
+        .as_secs();
+    let keys = Keys::new(context);
+    let (certified, scopes) = match &request.kind {
+        RetentionKind::Sweep => (CertifiedRequest::Sweep, None),
+        RetentionKind::PullRequestClosed { number } => {
+            let Some(facts) = services.forge.pull_request(*number).await? else {
+                return Err(EvidenceError::InvalidInput(format!("the forge has no pull request #{number}")));
+            };
+            if facts.number != *number {
+                return Err(EvidenceError::InvalidInput(format!(
+                    "the forge answered pull request #{} for #{number}",
+                    facts.number
+                )));
+            }
+            let merged = facts.merge_commit.is_some();
+            let certified = CertifiedRequest::PullRequestClosed { number: *number, merged };
+            if merged && !request.promoted.contains(number) {
+                let reason = format!(
+                    "pull request #{number} merged and no completed promotion boundary acknowledges it; \
+                     nothing of it is cleaned until one does"
+                );
+                let outcome = Outcome { cancelled: vec![reason], ..Outcome::default() };
+                return store_certificate(services, &keys, context.repository_id, certified, now, 1, outcome).await;
+            }
+            let branch = facts.head_ref.strip_prefix("refs/heads/").unwrap_or(&facts.head_ref);
+            let digest = branch_digest(facts.head_repository_id, branch);
+            (certified, Some(vec![Scope::PullRequest(*number), Scope::Branch { digest }]))
+        }
+    };
+    let mut run = Run {
+        context,
+        services,
+        keys,
+        now,
+        certified,
+        scopes,
+        known: BTreeMap::new(),
+        ancestry: Ancestry::default(),
+        round: 0,
+    };
+    for round in 1..=RETENTION_ROUNDS {
+        run.round = round;
+        if let Some(certificate) = run.round().await? {
+            return Ok(certificate);
+        }
+    }
+    Err(EvidenceError::Unavailable(format!(
+        "the evidence retention consulted changed before deletion in each of {RETENTION_ROUNDS} rounds"
+    )))
+}
+
+/// One readable cell index and the verified revision it names.
+#[derive(Clone)]
+struct Indexed {
+    etag: ETag,
+    coordinates: CellCoordinates,
+    revision: ObjectKey,
+    revision_etag: ETag,
+    record: CellRecord,
+}
+
+/// The last complete sweep, as this round found it.
+enum Baseline {
+    /// No sweep has completed yet.
+    Absent,
+    /// It completed less than [`SWEEP_SPACING_SECONDS`] ago.
+    TooRecent,
+    /// It, or a page of it, could not be read (a blocker says why).
+    Unreadable,
+    Usable {
+        sweep: String,
+        unindexed: BTreeSet<InventoryEntry>,
+        unreferenced: BTreeSet<InventoryEntry>,
+    },
+}
+
+/// An unindexed revision this round decided to delete.
+struct RevisionDeletion {
+    key: ObjectKey,
+    etag: ETag,
+    bytes: Vec<u8>,
+    coordinates: CellCoordinates,
+    /// It holds observations the index no longer does, so a grace copy is
+    /// sealed before it goes.
+    seal: bool,
+}
+
+/// What a round decided and did, for its certificate.
+#[derive(Default)]
+struct Outcome {
+    complete: bool,
+    cancelled: Vec<String>,
+    consulted: Vec<InventoryEntry>,
+    preserved: Vec<InventoryEntry>,
+    compacted: Vec<InventoryEntry>,
+    sealed: Vec<InventoryEntry>,
+    deleted: Vec<InventoryEntry>,
+}
+
+fn entry(key: &ObjectKey, etag: Option<&ETag>) -> InventoryEntry {
+    InventoryEntry { key: key.0.clone(), etag: etag.map(|etag| etag.0.clone()) }
+}
+
+/// `key` without the repository segment, as an index names a revision.
+fn relative(key: &ObjectKey) -> &str {
+    key.0.split_once('/').map_or(key.0.as_str(), |(_, rest)| rest)
+}
+
+/// The available blobs `record` cites, by SHA-256.
+fn cited(record: &CellRecord) -> impl Iterator<Item = &str> {
+    record.attachments().iter().filter_map(|attachment| match &attachment.availability {
+        Availability::Available(blob) => Some(blob.sha256.as_str()),
+        Availability::Unavailable { .. } => None,
+    })
+}
+
+struct Run<'a> {
+    context: &'a RepositoryContext,
+    services: &'a Services,
+    keys: Keys,
+    now: u64,
+    certified: CertifiedRequest,
+    /// The scopes a pull-request cleanup covers, classified as closed;
+    /// `None` for a sweep, which covers every scope as live.
+    scopes: Option<Vec<Scope>>,
+    /// Observation IDs of each index when this request first read it. Any
+    /// other observation arrived while it ran, and is kept.
+    known: BTreeMap<ObjectKey, BTreeSet<String>>,
+    ancestry: Ancestry,
+    round: u32,
+}
+
+/// Everything one round found and decided.
+#[derive(Default)]
+struct Round {
+    /// Point-consulted keys and their ETags (`None`: absent).
+    consulted: BTreeMap<ObjectKey, Option<ETag>>,
+    /// The complete listing of each pin area, by prefix.
+    pins: BTreeMap<ObjectKey, BTreeMap<ObjectKey, ETag>>,
+    blockers: BTreeSet<String>,
+    indexes: BTreeMap<ObjectKey, Indexed>,
+    /// Indexes that exist and could not be read.
+    unreadable_indexes: BTreeSet<ObjectKey>,
+    /// Revisions some index names.
+    named: BTreeSet<ObjectKey>,
+    /// Listed revisions.
+    revisions: BTreeMap<ObjectKey, ETag>,
+    /// Revisions this round wrote, and the ones its compactions unindexed.
+    written: BTreeMap<ObjectKey, ETag>,
+    unindexed_now: BTreeMap<ObjectKey, ETag>,
+    /// Listed blobs, by SHA-256 (sweeps only).
+    blobs: Option<BTreeMap<String, ETag>>,
+    /// Blobs some revision, release snapshot, or grace copy cites.
+    referenced: BTreeSet<String>,
+    snapshots: BTreeMap<ObjectKey, ETag>,
+    pointer: Option<ETag>,
+    baseline: Option<Baseline>,
+    compacted: Vec<InventoryEntry>,
+    kept_unindexed: BTreeMap<ObjectKey, ETag>,
+    revision_deletions: Vec<RevisionDeletion>,
+    blob_deletions: Vec<(ObjectKey, ETag)>,
+}
+
+impl Run<'_> {
+    fn store(&self) -> &dyn crate::storage::ObjectStore {
+        self.services.store.as_ref()
+    }
+
+    fn mode(&self, scope: &Scope) -> Mode {
+        match &self.scopes {
+            Some(scopes) if scopes.contains(scope) => Mode::Closed,
+            _ => Mode::Live,
+        }
+    }
+
+    fn header(&self, coordinates: &CellCoordinates) -> Result<CellRecordHeader, EvidenceError> {
+        Ok(CellRecordHeader {
+            repository_id: self.context.repository_id,
+            scope: coordinates.scope.label(),
+            cell: coordinates.cell.clone(),
+            inputs: coordinates.inputs.segments()?.join("/"),
+        })
+    }
+
+    /// One calculation; `None` when a consulted version changed before
+    /// deletion and the round must be recalculated.
+    async fn round(&mut self) -> Result<Option<RetentionCertificate>, EvidenceError> {
+        let mut round = Round::default();
+        self.scan_indexes(&mut round).await?;
+        self.scan_revisions(&mut round).await?;
+        self.scan_pins(&mut round).await?;
+        if self.scopes.is_none() {
+            self.scan_grace_copies(&mut round).await?;
+            self.scan_blobs(&mut round).await?;
+        }
+        self.read_baseline(&mut round).await?;
+        self.compact(&mut round).await?;
+        self.classify_unindexed(&mut round).await?;
+        if self.scopes.is_none() {
+            self.collect_blobs(&mut round);
+        }
+
+        let mut cancelled: BTreeSet<String> = round.blockers.clone();
+        match round.baseline.as_ref().expect("read") {
+            Baseline::Absent => {
+                cancelled.insert("no complete sweep has run yet, so this request only records what it found".to_owned());
+            }
+            Baseline::TooRecent => {
+                cancelled.insert("the last complete sweep ran less than 24 hours ago, so nothing is old enough to delete".to_owned());
+            }
+            Baseline::Unreadable | Baseline::Usable { .. } => {}
+        }
+        if !cancelled.is_empty() {
+            round.revision_deletions.clear();
+            round.blob_deletions.clear();
+        }
+        if !(round.revision_deletions.is_empty() && round.blob_deletions.is_empty()) && !self.recheck(&round).await? {
+            return Ok(None);
+        }
+        let mut outcome = Outcome {
+            complete: round.blockers.is_empty(),
+            cancelled: cancelled.into_iter().collect(),
+            compacted: std::mem::take(&mut round.compacted),
+            ..Outcome::default()
+        };
+        self.delete(&mut round, &mut outcome).await?;
+        outcome.consulted = consulted_entries(&round);
+        outcome.preserved = self.preserved(&round);
+        for list in [&mut outcome.compacted, &mut outcome.sealed, &mut outcome.deleted] {
+            list.sort();
+        }
+
+        let records_sweep = self.scopes.is_none()
+            && round.blockers.is_empty()
+            && matches!(round.baseline, Some(Baseline::Absent | Baseline::Usable { .. }));
+        let certified = self.certified.clone();
+        if !records_sweep {
+            return store_certificate(self.services, &self.keys, self.context.repository_id, certified, self.now, self.round, outcome)
+                .await
+                .map(Some);
+        }
+        let deleted: BTreeSet<&str> = outcome.deleted.iter().map(|entry| entry.key.as_str()).collect();
+        let unindexed = self.unindexed_after(&round, &deleted);
+        let unreferenced: Vec<InventoryEntry> = self
+            .unreferenced(&round)
+            .into_iter()
+            .filter(|entry| !deleted.contains(entry.key.as_str()))
+            .collect();
+        let certificate =
+            store_certificate(self.services, &self.keys, self.context.repository_id, certified, self.now, self.round, outcome)
+                .await?;
+        let previous = match &round.baseline {
+            Some(Baseline::Usable { sweep, .. }) => Some(sweep.clone()),
+            _ => None,
+        };
+        let certificate_sha = certificate
+            .key
+            .0
+            .rsplit('/')
+            .next()
+            .and_then(|name| name.strip_suffix(".json"))
+            .expect("Keys::retention_certificate names <sha256>.json")
+            .to_owned();
+        let manifest = SweepManifest {
+            repository_id: self.context.repository_id,
+            time: self.now,
+            previous,
+            certificate: certificate_sha,
+            unindexed: write_pages(self.store(), &self.keys, &unindexed).await?,
+            unreferenced: write_pages(self.store(), &self.keys, &unreferenced).await?,
+        };
+        let text = manifest.to_canonical().map_err(|error| error.into_stored_error("sweep manifest"))?;
+        let sweep_sha = biscuit_hash::sha256_hash_bytes(text.as_bytes());
+        let sweep_key = self.keys.sweep(&sweep_sha)?;
+        put_content_named(self.store(), &sweep_key, Bytes::from(text.clone()), CONTROL_DOCUMENT_LIMIT).await?;
+        let pointer = SweepPointer { sweep: sweep_sha, bytes: text.len() as u64, time: self.now };
+        let pointer_key = self.keys.sweep_pointer()?;
+        let pointer_bytes = Bytes::from(pointer.to_canonical().map_err(|error| error.into_stored_error(&pointer_key.0))?);
+        let written = match &round.pointer {
+            Some(etag) => self.store().put_match(&pointer_key, etag, pointer_bytes).await?,
+            None => self.store().put_create(&pointer_key, pointer_bytes).await?,
+        };
+        if written == PutOutcome::ConditionFailed {
+            return Err(EvidenceError::Unavailable(format!(
+                "{}: another sweep completed while this one ran; its manifest {} is stored but not current",
+                pointer_key.0, sweep_key.0
+            )));
+        }
+        Ok(Some(RetentionCertificate { sweep: Some(sweep_key), ..certificate }))
+    }
+
+    // --- Scanning -------------------------------------------------------
+
+    async fn scan_indexes(&mut self, round: &mut Round) -> Result<(), EvidenceError> {
+        let prefixes = match &self.scopes {
+            None => vec![self.keys.area("main")?, self.keys.area("prs")?, self.keys.area("branches")?],
+            Some(scopes) => scopes.iter().map(|scope| self.keys.scope_prefix(scope)).collect::<Result<_, _>>()?,
+        };
+        let pointers = self.keys.area("main")?;
+        for prefix in prefixes {
+            for meta in list_all(self.store(), &prefix).await? {
+                let Some(coordinates) = self.keys.parse_index(&meta.key) else {
+                    // Main's `latest.json` pointers are a maintenance hint,
+                    // never retention authority.
+                    if !(meta.key.0.starts_with(&pointers.0) && meta.key.0.ends_with("/latest.json")) {
+                        round.blockers.insert(format!("{} is not an object of the layout", meta.key.0));
+                    }
+                    continue;
+                };
+                match self.read_index(&meta.key, coordinates).await? {
+                    Ok(indexed) => {
+                        let ids: BTreeSet<String> = if self.round == 1 {
+                            indexed.record.observation_ids().into_iter().map(str::to_owned).collect()
+                        } else {
+                            BTreeSet::new()
+                        };
+                        self.known.entry(meta.key.clone()).or_insert(ids);
+                        round.consulted.insert(meta.key.clone(), Some(indexed.etag.clone()));
+                        round.named.insert(indexed.revision.clone());
+                        round.indexes.insert(meta.key, indexed);
+                    }
+                    Err(why) => {
+                        round.blockers.insert(why);
+                        round.consulted.insert(meta.key.clone(), Some(meta.etag));
+                        round.unreadable_indexes.insert(meta.key);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The index at `key` and the verified revision it names.
+    async fn read_index(
+        &self,
+        key: &ObjectKey,
+        coordinates: CellCoordinates,
+    ) -> Result<Result<Indexed, String>, EvidenceError> {
+        let (etag, index) = match read::<CellIndex>(self.store(), key, CONTROL_DOCUMENT_LIMIT).await? {
+            None => return Ok(Err(format!("{} was listed and is absent; indexes are never deleted", key.0))),
+            Some(Err(why)) => return Ok(Err(why)),
+            Some(Ok((etag, _, index))) => (etag, index),
+        };
+        let revision =
+            self.keys.revision(&coordinates.scope, &coordinates.cell, &coordinates.inputs, &index.sha256)?;
+        if index.revision != relative(&revision) {
+            return Ok(Err(format!("{} names {}, which is not its own revision", key.0, index.revision)));
+        }
+        let Some(body) = self.store().get(&revision, RECORD_SIZE_LIMIT as u64).await? else {
+            return Ok(Err(format!("{} names {}, which is absent", key.0, revision.0)));
+        };
+        let revision_etag = body.meta.etag.clone();
+        let content = match body.bytes().await {
+            Ok(content) => content,
+            Err(EvidenceError::Malformed { reason, .. }) => return Ok(Err(format!("{} {reason}", revision.0))),
+            Err(error) => return Err(error),
+        };
+        if let Err(error) = index.verify(&content) {
+            return Ok(Err(format!("{}: {error}", key.0)));
+        }
+        Ok(self.record(&revision, &content, &coordinates).map(|record| Indexed {
+            etag,
+            coordinates,
+            revision,
+            revision_etag,
+            record,
+        }))
+    }
+
+    /// The record in `content`, whose header must be `coordinates`'.
+    fn record(&self, key: &ObjectKey, content: &[u8], coordinates: &CellCoordinates) -> Result<CellRecord, String> {
+        let record = CellRecord::load(content).map_err(|error| format!("{} does not validate: {error}", key.0))?;
+        let expected = self.header(coordinates).map_err(|error| error.to_string())?;
+        if *record.header() != expected {
+            return Err(format!("{} holds the record of another scope, cell, or inputs", key.0));
+        }
+        Ok(record)
+    }
+
+    async fn scan_revisions(&self, round: &mut Round) -> Result<(), EvidenceError> {
+        let prefixes = match &self.scopes {
+            None => vec![self.keys.area("revisions")?],
+            Some(scopes) => scopes.iter().map(|scope| self.keys.revisions_prefix(scope)).collect::<Result<_, _>>()?,
+        };
+        for prefix in prefixes {
+            for meta in list_all(self.store(), &prefix).await? {
+                round.revisions.insert(meta.key, meta.etag);
+            }
+        }
+        Ok(())
+    }
+
+    /// Release snapshots pin every blob they cite. Release manifests,
+    /// promotion boundaries, and legacy envelopes have no reader here yet, so
+    /// any such object cancels deletion until one exists.
+    async fn scan_pins(&self, round: &mut Round) -> Result<(), EvidenceError> {
+        for area in ["releases", "promotions", "legacy"] {
+            let prefix = self.keys.area(area)?;
+            let listing = list_all(self.store(), &prefix).await?;
+            for meta in &listing {
+                let snapshot = (area == "releases").then(|| self.keys.parse_release_record(&meta.key)).flatten();
+                let Some((_, cell, inputs)) = snapshot else {
+                    round.blockers.insert(format!(
+                        "{}: this client cannot yet validate {area} documents, so nothing is deleted while one exists",
+                        meta.key.0
+                    ));
+                    continue;
+                };
+                match read::<CellRecord>(self.store(), &meta.key, RECORD_SIZE_LIMIT).await? {
+                    Some(Ok((_, _, record)))
+                        if record.header().repository_id == self.context.repository_id
+                            && record.header().cell == cell
+                            && Some(record.header().inputs.clone()) == inputs.segments().ok().map(|segments| segments.join("/")) =>
+                    {
+                        round.referenced.extend(cited(&record).map(str::to_owned));
+                        round.snapshots.insert(meta.key.clone(), meta.etag.clone());
+                    }
+                    Some(Ok(_)) => {
+                        round.blockers.insert(format!("{} holds the record of another cell or inputs", meta.key.0));
+                    }
+                    Some(Err(why)) => {
+                        round.blockers.insert(why);
+                    }
+                    None => {
+                        round.blockers.insert(format!("{} was listed and is absent", meta.key.0));
+                    }
+                }
+            }
+            round.pins.insert(prefix, listing.into_iter().map(|meta| (meta.key, meta.etag)).collect());
+        }
+        Ok(())
+    }
+
+    /// Grace copies still in grace reference what they cite; older ones are
+    /// prune-eligible and reference nothing.
+    async fn scan_grace_copies(&self, round: &mut Round) -> Result<(), EvidenceError> {
+        let prefix = self.keys.area("superseded")?;
+        let today = self.now / DAY;
+        for meta in list_all(self.store(), &prefix).await? {
+            let tail = &meta.key.0[prefix.0.len()..];
+            let parsed = tail.split_once('/').and_then(|(date, original)| {
+                let day = scan::days(date)?;
+                let original = ObjectKey(format!("{}{original}", &prefix.0[..prefix.0.len() - "superseded/".len()]));
+                let (coordinates, sha) = self.keys.parse_revision(&original)?;
+                Some((day, coordinates, sha))
+            });
+            let Some((day, coordinates, sha)) = parsed else {
+                round.blockers.insert(format!("{} is not a grace copy of a revision", meta.key.0));
+                continue;
+            };
+            if today >= day as u64 + GRACE_DAYS {
+                continue;
+            }
+            match self.read_revision(&meta.key, &coordinates, &sha).await? {
+                Ok((_, record)) => round.referenced.extend(cited(&record).map(str::to_owned)),
+                Err(why) => {
+                    round.blockers.insert(why);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The revision at `key`, whose bytes must be the digest `sha` and whose
+    /// header must be `coordinates`'.
+    async fn read_revision(
+        &self,
+        key: &ObjectKey,
+        coordinates: &CellCoordinates,
+        sha: &str,
+    ) -> Result<Result<(Vec<u8>, CellRecord), String>, EvidenceError> {
+        let Some(body) = self.store().get(key, RECORD_SIZE_LIMIT as u64).await? else {
+            return Ok(Err(format!("{} was listed and is absent", key.0)));
+        };
+        let content = match body.bytes().await {
+            Ok(content) => content,
+            Err(EvidenceError::Malformed { reason, .. }) => return Ok(Err(format!("{} {reason}", key.0))),
+            Err(error) => return Err(error),
+        };
+        if biscuit_hash::sha256_hash_bytes(&content) != sha {
+            return Ok(Err(format!("{}: its bytes are not the revision its name digests", key.0)));
+        }
+        Ok(self.record(key, &content, coordinates).map(|record| (content, record)))
+    }
+
+    async fn scan_blobs(&self, round: &mut Round) -> Result<(), EvidenceError> {
+        let prefix = self.keys.area("blobs/sha256")?;
+        let mut blobs = BTreeMap::new();
+        for meta in list_all(self.store(), &prefix).await? {
+            let sha = &meta.key.0[prefix.0.len()..];
+            if self.keys.blob(sha).ok().as_ref() == Some(&meta.key) {
+                blobs.insert(sha.to_owned(), meta.etag);
+            } else {
+                round.blockers.insert(format!("{} is not a blob key", meta.key.0));
+            }
+        }
+        round.blobs = Some(blobs);
+        Ok(())
+    }
+
+    async fn read_baseline(&self, round: &mut Round) -> Result<(), EvidenceError> {
+        let pointer_key = self.keys.sweep_pointer()?;
+        let unreadable = |round: &mut Round, why: String| {
+            round.blockers.insert(why);
+            round.baseline = Some(Baseline::Unreadable);
+        };
+        let pointer = match read::<SweepPointer>(self.store(), &pointer_key, CONTROL_DOCUMENT_LIMIT).await? {
+            None => {
+                round.consulted.insert(pointer_key, None);
+                round.baseline = Some(Baseline::Absent);
+                return Ok(());
+            }
+            Some(Err(why)) => {
+                round.consulted.insert(pointer_key.clone(), self.store().head(&pointer_key).await?.map(|meta| meta.etag));
+                unreadable(round, why);
+                return Ok(());
+            }
+            Some(Ok((etag, _, pointer))) => {
+                round.consulted.insert(pointer_key, Some(etag.clone()));
+                round.pointer = Some(etag);
+                pointer
+            }
+        };
+        let manifest_key = self.keys.sweep(&pointer.sweep)?;
+        let Some(body) = self.store().get(&manifest_key, CONTROL_DOCUMENT_LIMIT as u64).await? else {
+            unreadable(round, format!("{} is named by the sweep pointer and absent", manifest_key.0));
+            return Ok(());
+        };
+        let content = match body.bytes().await {
+            Ok(content) => content,
+            Err(EvidenceError::Malformed { reason, .. }) => {
+                unreadable(round, format!("{} {reason}", manifest_key.0));
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
+        let manifest = match pointer.verify(&content) {
+            Ok(manifest) if manifest.repository_id == self.context.repository_id => manifest,
+            Ok(_) => {
+                unreadable(round, format!("{} is another repository's sweep", manifest_key.0));
+                return Ok(());
+            }
+            Err(error) => {
+                unreadable(round, format!("{} does not validate: {error}", manifest_key.0));
+                return Ok(());
+            }
+        };
+        if manifest.time > self.now {
+            unreadable(round, format!("{} completed after the clock's current time", manifest_key.0));
+            return Ok(());
+        }
+        if self.now - manifest.time < SWEEP_SPACING_SECONDS {
+            round.baseline = Some(Baseline::TooRecent);
+            return Ok(());
+        }
+        let unindexed = match read_pages(self.store(), &self.keys, &manifest.unindexed).await? {
+            Ok(entries) => entries,
+            Err(why) => {
+                unreadable(round, why);
+                return Ok(());
+            }
+        };
+        let unreferenced = match read_pages(self.store(), &self.keys, &manifest.unreferenced).await? {
+            Ok(entries) => entries,
+            Err(why) => {
+                unreadable(round, why);
+                return Ok(());
+            }
+        };
+        round.baseline = Some(Baseline::Usable {
+            sweep: pointer.sweep,
+            unindexed: unindexed.into_iter().collect(),
+            unreferenced: unreferenced.into_iter().collect(),
+        });
+        Ok(())
+    }
+
+    // --- Classification and compaction ----------------------------------
+
+    /// The passes of `record` whose every cited blob is verified.
+    async fn qualifying(&self, record: &CellRecord, verifier: &mut Verifier<'_>) -> Result<BTreeSet<String>, EvidenceError> {
+        let mut qualifying = BTreeSet::new();
+        for (id, blobs) in classify::pass_proofs(record) {
+            let mut verified = true;
+            for blob in blobs {
+                if !verifier.verified(blob).await? {
+                    verified = false;
+                    break;
+                }
+            }
+            if verified {
+                qualifying.insert(id.to_owned());
+            }
+        }
+        Ok(qualifying)
+    }
+
+    /// Compacts every readable record to what it retains: the smaller
+    /// revision is written create-only, then the index is replaced only if
+    /// it still has the ETag read. A lost race rereads and reclassifies,
+    /// keeping whatever arrived; it never overwrites.
+    async fn compact(&mut self, round: &mut Round) -> Result<(), EvidenceError> {
+        let store = self.services.store.clone();
+        let listed = round.blobs.clone();
+        let mut verifier = Verifier::new(store.as_ref(), &self.keys, listed.as_ref());
+        let keys: Vec<ObjectKey> = round.indexes.keys().cloned().collect();
+        for key in keys {
+            for _ in 0..APPEND_ROUNDS {
+                let indexed = round.indexes[&key].clone();
+                let qualifying = self.qualifying(&indexed.record, &mut verifier).await?;
+                let known = self.known.get(&key).cloned().unwrap_or_default();
+                let late: BTreeSet<String> = indexed
+                    .record
+                    .observation_ids()
+                    .into_iter()
+                    .filter(|id| !known.contains(*id))
+                    .map(str::to_owned)
+                    .collect();
+                let mode = self.mode(&indexed.coordinates.scope);
+                let git = self.services.git.as_ref();
+                let keep = classify::retained(&indexed.record, mode, &qualifying, &late, git, &mut self.ancestry).await?;
+                if keep.len() == indexed.record.observation_ids().len() {
+                    break;
+                }
+                let keep: BTreeSet<&str> = keep.iter().map(String::as_str).collect();
+                let compacted = match indexed.record.retain(&keep).and_then(|record| {
+                    let text = record.to_canonical()?;
+                    Ok((record, text))
+                }) {
+                    Ok(compacted) => compacted,
+                    Err(error) => {
+                        round.blockers.insert(format!("{}: its compaction does not validate: {error}", key.0));
+                        break;
+                    }
+                };
+                let (record, text) = compacted;
+                let sha = biscuit_hash::sha256_hash_bytes(text.as_bytes());
+                let coordinates = &indexed.coordinates;
+                let revision = self.keys.revision(&coordinates.scope, &coordinates.cell, &coordinates.inputs, &sha)?;
+                let revision_etag =
+                    put_content_named(store.as_ref(), &revision, Bytes::from(text.clone()), RECORD_SIZE_LIMIT).await?;
+                round.written.insert(revision.clone(), revision_etag.clone());
+                let index = CellIndex { revision: relative(&revision).to_owned(), sha256: sha, bytes: text.len() as u64 };
+                let index_bytes = Bytes::from(index.to_canonical().map_err(|error| error.into_stored_error(&key.0))?);
+                let written = match store.put_match(&key, &indexed.etag, index_bytes).await {
+                    Ok(PutOutcome::Written(etag)) => Some(etag),
+                    Ok(PutOutcome::ConditionFailed) | Err(EvidenceError::Unavailable(_)) => None,
+                    Err(error) => return Err(error),
+                };
+                let etag = match written {
+                    Some(etag) => etag,
+                    None => match self.read_index(&key, indexed.coordinates.clone()).await? {
+                        // The write committed and only its answer was lost.
+                        Ok(now) if now.revision == revision => now.etag,
+                        Ok(now) => {
+                            round.named.remove(&indexed.revision);
+                            round.named.insert(now.revision.clone());
+                            round.consulted.insert(key.clone(), Some(now.etag.clone()));
+                            round.indexes.insert(key.clone(), now);
+                            continue;
+                        }
+                        Err(why) => {
+                            round.blockers.insert(why);
+                            round.indexes.remove(&key);
+                            round.unreadable_indexes.insert(key.clone());
+                            break;
+                        }
+                    },
+                };
+                round.named.remove(&indexed.revision);
+                round.named.insert(revision.clone());
+                round.unindexed_now.insert(indexed.revision.clone(), indexed.revision_etag.clone());
+                round.consulted.insert(key.clone(), Some(etag.clone()));
+                round.compacted.push(entry(&key, Some(&etag)));
+                round.indexes.insert(key.clone(), Indexed { etag, revision, revision_etag, record, ..indexed });
+                break;
+            }
+        }
+        Ok(())
+    }
+
+    /// Decides every revision no index names. It is deleted only when the
+    /// last complete sweep, at least a day old, already found it unindexed
+    /// with the same ETag, and every observation it holds is either in its
+    /// index's record or released by classification of the two together.
+    /// Anything else (a new orphan, an unclassified upload) is kept.
+    async fn classify_unindexed(&mut self, round: &mut Round) -> Result<(), EvidenceError> {
+        let store = self.services.store.clone();
+        let listed = round.blobs.clone();
+        let mut verifier = Verifier::new(store.as_ref(), &self.keys, listed.as_ref());
+        for (revision, etag) in round.revisions.clone() {
+            if round.named.contains(&revision) {
+                continue;
+            }
+            let Some((coordinates, sha)) = self.keys.parse_revision(&revision) else {
+                round.blockers.insert(format!("{} is not an object of the layout", revision.0));
+                continue;
+            };
+            let (bytes, record) = match self.read_revision(&revision, &coordinates, &sha).await? {
+                Ok(read) => read,
+                Err(why) => {
+                    round.blockers.insert(why);
+                    continue;
+                }
+            };
+            round.referenced.extend(cited(&record).map(str::to_owned));
+            let index_key = self.keys.cell_index(&coordinates.scope, &coordinates.cell, &coordinates.inputs)?;
+            let seen_before = match &round.baseline {
+                Some(Baseline::Usable { unindexed, .. }) => unindexed.contains(&entry(&revision, Some(&etag))),
+                _ => false,
+            };
+            if !seen_before || round.unreadable_indexes.contains(&index_key) {
+                round.kept_unindexed.insert(revision, etag);
+                continue;
+            }
+            let indexed = round.indexes.get(&index_key).map(|indexed| &indexed.record);
+            let merged = match indexed {
+                Some(current) => current.merge(&record),
+                None => Ok(record.clone()),
+            };
+            let Ok(merged) = merged else {
+                round.kept_unindexed.insert(revision, etag);
+                continue;
+            };
+            let qualifying = self.qualifying(&merged, &mut verifier).await?;
+            let mode = self.mode(&coordinates.scope);
+            let keep = classify::retained(&merged, mode, &qualifying, &BTreeSet::new(), self.services.git.as_ref(), &mut self.ancestry).await?;
+            let in_index: BTreeSet<&str> = indexed.map(CellRecord::observation_ids).unwrap_or_default();
+            let released: Vec<&str> = record.observation_ids().into_iter().filter(|id| !in_index.contains(id)).collect();
+            if released.iter().any(|id| keep.contains(*id)) {
+                round.kept_unindexed.insert(revision, etag);
+                continue;
+            }
+            round.revision_deletions.push(RevisionDeletion {
+                key: revision,
+                etag,
+                bytes,
+                coordinates,
+                seal: !released.is_empty(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Blobs no revision, grace copy, or release snapshot cites, and those of
+    /// them the last complete sweep already found unreferenced with the same
+    /// ETag.
+    fn collect_blobs(&self, round: &mut Round) {
+        for indexed in round.indexes.values() {
+            round.referenced.extend(cited(&indexed.record).map(str::to_owned));
+        }
+        let candidates: Vec<(ObjectKey, ETag)> = match &round.baseline {
+            Some(Baseline::Usable { unreferenced, .. }) => self
+                .unreferenced(round)
+                .into_iter()
+                .filter(|entry| unreferenced.contains(entry))
+                .filter_map(|entry| Some((ObjectKey(entry.key), ETag(entry.etag?))))
+                .collect(),
+            _ => Vec::new(),
+        };
+        round.blob_deletions = candidates;
+    }
+
+    fn unreferenced(&self, round: &Round) -> Vec<InventoryEntry> {
+        let Some(blobs) = &round.blobs else {
+            return Vec::new();
+        };
+        blobs
+            .iter()
+            .filter(|(sha, _)| !round.referenced.contains(*sha))
+            .filter_map(|(sha, etag)| Some(entry(&self.keys.blob(sha).ok()?, Some(etag))))
+            .collect()
+    }
+
+    /// Revisions no index names once this round is done, for the manifest.
+    fn unindexed_after(&self, round: &Round, deleted: &BTreeSet<&str>) -> Vec<InventoryEntry> {
+        let mut unindexed: BTreeMap<&ObjectKey, &ETag> = round.kept_unindexed.iter().collect();
+        for (key, etag) in round.unindexed_now.iter().chain(&round.written) {
+            if !round.named.contains(key) && !deleted.contains(key.0.as_str()) {
+                unindexed.insert(key, etag);
+            }
+        }
+        unindexed.into_iter().map(|(key, etag)| entry(key, Some(etag))).collect()
+    }
+
+    // --- Deletion --------------------------------------------------------
+
+    /// Whether every consulted version is still what this round read: each
+    /// point-read key by `HEAD`, each pin area by a fresh complete listing.
+    async fn recheck(&self, round: &Round) -> Result<bool, EvidenceError> {
+        let mut expected: BTreeMap<&ObjectKey, Option<&ETag>> =
+            round.consulted.iter().map(|(key, etag)| (key, etag.as_ref())).collect();
+        for deletion in &round.revision_deletions {
+            expected.insert(&deletion.key, Some(&deletion.etag));
+        }
+        for (key, etag) in &round.blob_deletions {
+            expected.insert(key, Some(etag));
+        }
+        for (key, etag) in expected {
+            if self.store().head(key).await?.map(|meta| meta.etag).as_ref() != etag {
+                return Ok(false);
+            }
+        }
+        for (prefix, listing) in &round.pins {
+            let now: BTreeMap<ObjectKey, ETag> =
+                list_all(self.store(), prefix).await?.into_iter().map(|meta| (meta.key, meta.etag)).collect();
+            if now != *listing {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    async fn delete(&self, round: &mut Round, outcome: &mut Outcome) -> Result<(), EvidenceError> {
+        let date = scan::date(self.now);
+        for deletion in std::mem::take(&mut round.revision_deletions) {
+            if deletion.seal {
+                let sealed = self.keys.superseded(&date, &deletion.key)?;
+                let etag = put_content_named(self.store(), &sealed, Bytes::from(deletion.bytes.clone()), RECORD_SIZE_LIMIT).await?;
+                outcome.sealed.push(entry(&sealed, Some(&etag)));
+            }
+            self.store().delete(&deletion.key).await?;
+            // A writer whose merge reproduced these exact bytes may have
+            // indexed them since the recheck; give its index its revision back.
+            let coordinates = &deletion.coordinates;
+            let index_key = self.keys.cell_index(&coordinates.scope, &coordinates.cell, &coordinates.inputs)?;
+            let renamed = match read::<CellIndex>(self.store(), &index_key, CONTROL_DOCUMENT_LIMIT).await? {
+                Some(Ok((_, _, index))) => index.revision == relative(&deletion.key),
+                _ => false,
+            };
+            if renamed {
+                put_content_named(self.store(), &deletion.key, Bytes::from(deletion.bytes), RECORD_SIZE_LIMIT).await?;
+                round.named.insert(deletion.key);
+            } else {
+                outcome.deleted.push(entry(&deletion.key, Some(&deletion.etag)));
+            }
+        }
+        for (key, etag) in std::mem::take(&mut round.blob_deletions) {
+            self.store().delete(&key).await?;
+            outcome.deleted.push(entry(&key, Some(&etag)));
+        }
+        Ok(())
+    }
+
+    fn preserved(&self, round: &Round) -> Vec<InventoryEntry> {
+        let mut preserved: BTreeMap<ObjectKey, ETag> = BTreeMap::new();
+        for indexed in round.indexes.values() {
+            preserved.insert(indexed.revision.clone(), indexed.revision_etag.clone());
+        }
+        preserved.extend(round.kept_unindexed.iter().map(|(key, etag)| (key.clone(), etag.clone())));
+        preserved.extend(round.snapshots.iter().map(|(key, etag)| (key.clone(), etag.clone())));
+        if let Some(blobs) = &round.blobs {
+            for (sha, etag) in blobs.iter().filter(|(sha, _)| round.referenced.contains(*sha)) {
+                if let Ok(key) = self.keys.blob(sha) {
+                    preserved.insert(key, etag.clone());
+                }
+            }
+        }
+        preserved.iter().map(|(key, etag)| entry(key, Some(etag))).collect()
+    }
+}
+
+fn consulted_entries(round: &Round) -> Vec<InventoryEntry> {
+    let mut consulted: BTreeMap<&ObjectKey, Option<&ETag>> =
+        round.consulted.iter().map(|(key, etag)| (key, etag.as_ref())).collect();
+    for listing in round.pins.values() {
+        consulted.extend(listing.iter().map(|(key, etag)| (key, Some(etag))));
+    }
+    consulted.into_iter().map(|(key, etag)| entry(key, etag)).collect()
+}
+
+/// Stores the certificate (pages first, then the content-named root) and
+/// returns it, without a sweep.
+async fn store_certificate(
+    services: &Services,
+    keys: &Keys,
+    repository_id: u64,
+    request: CertifiedRequest,
+    time: u64,
+    rounds: u32,
+    outcome: Outcome,
+) -> Result<RetentionCertificate, EvidenceError> {
+    let store = services.store.as_ref();
+    let complete = outcome.complete;
+    let stored = StoredCertificate {
+        repository_id,
+        request: request.clone(),
+        time,
+        rounds: u64::from(rounds),
+        complete,
+        cancelled: outcome.cancelled.clone(),
+        consulted: write_pages(store, keys, &outcome.consulted).await?,
+        preserved: write_pages(store, keys, &outcome.preserved).await?,
+        compacted: write_pages(store, keys, &outcome.compacted).await?,
+        sealed: write_pages(store, keys, &outcome.sealed).await?,
+        deleted: write_pages(store, keys, &outcome.deleted).await?,
+    };
+    let text = stored.to_canonical().map_err(|error| error.into_stored_error("retention certificate"))?;
+    let key = keys.retention_certificate(&biscuit_hash::sha256_hash_bytes(text.as_bytes()))?;
+    put_content_named(store, &key, Bytes::from(text), CONTROL_DOCUMENT_LIMIT).await?;
+    Ok(RetentionCertificate {
+        key,
+        request,
+        time,
+        rounds,
+        complete,
+        cancelled: outcome.cancelled,
+        consulted: outcome.consulted,
+        preserved: outcome.preserved,
+        compacted: outcome.compacted,
+        sealed: outcome.sealed,
+        deleted: outcome.deleted,
+        sweep: None,
+    })
+}
