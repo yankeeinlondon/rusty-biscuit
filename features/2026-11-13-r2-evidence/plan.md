@@ -3,7 +3,7 @@ kind: plan
 total_phases: 9
 created: 2026-11-15
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.1-sol
 yolo: true
 source_files_during_phase_1:
@@ -65,6 +65,141 @@ packages:
 - evidence-client
 - evidence-client-cli
 - repo-deps
+- biscuit-hash
+source_files_during_phase_2:
+- Cargo.lock
+- biscuit-hash/lib/Cargo.toml
+- biscuit-hash/lib/src/lib.rs
+- biscuit-hash/lib/src/sha256.rs
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/canonical.rs
+- evidence-client/lib/src/canonical/loader.rs
+- evidence-client/lib/src/canonical/python.rs
+- evidence-client/lib/src/canonical/value.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/adapter.rs
+- evidence-client/lib/src/contracts/attachment.rs
+- evidence-client/lib/src/contracts/cell_record.rs
+- evidence-client/lib/src/contracts/command.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/contracts/original.rs
+- evidence-client/lib/src/contracts/parse.rs
+- evidence-client/lib/src/contracts/pointers.rs
+- evidence-client/lib/src/contracts/proofs.rs
+- evidence-client/lib/src/git_inputs.rs
+- evidence-client/lib/src/git_inputs/mod.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/git_inputs/identity.rs
+- evidence-client/lib/src/git_inputs/just.rs
+- evidence-client/lib/src/git_inputs/ls_tree.rs
+- evidence-client/lib/src/git_inputs/objects.rs
+- evidence-client/lib/src/git_inputs/policy.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/qualification.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/commands.rs
+- evidence-client/lib/src/qualification/lineage.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/plan.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/client_seams.rs
+- evidence-client/lib/tests/l1/documents.rs
+- evidence-client/lib/tests/l1/evaluate.rs
+- evidence-client/lib/tests/l1/input_identity.rs
+- evidence-client/lib/tests/l1/keys.rs
+- evidence-client/lib/tests/l1/parity.rs
+- evidence-client/lib/tests/l1/qualification.rs
+- evidence-client/lib/tests/l1/robustness.rs
+- evidence-client/tests/fixtures/qualification/manifest.json
+- evidence-client/tests/fixtures/robustness/
+- schemas/ci-evidence.yaml
+- scripts/ci/affected_scope.py
+- scripts/ci/gate-input-policy.json
+- .gitattributes
+- evidence-client/tests/fixtures/hosted-cell/
+- evidence-client/tests/fixtures/parity/loader-trailing-whitespace.json
+- evidence-client/tests/fixtures/parity/loader-whitespace-only.txt
+docs_updated_during_phase_2:
+- biscuit-hash/README.md
+- docs/dependencies.md
+- docs/cicd/schema-versions.md
+- evidence-client/README.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/fixtures.md
+- evidence-client/docs/dependencies.md
+docs_created_during_phase_2:
+- evidence-client/docs/contracts.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/input-validation.md
+skills_files_updated_during_phase_2:
+- .claude/skills/biscuit-hash/library-api.md
+- .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/os/SKILL.md
+source_files_during_phase_3:
+- Cargo.lock
+- biscuit-hash/lib/src/lib.rs
+- biscuit-hash/lib/src/sha256.rs
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/config.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/cell_record.rs
+- evidence-client/lib/src/contracts/maintenance.rs
+- evidence-client/lib/src/error.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/pending.rs
+- evidence-client/lib/src/pending/manifest.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/retention/classify.rs
+- evidence-client/lib/src/retention/scan.rs
+- evidence-client/lib/src/storage.rs
+- evidence-client/lib/src/storage/append.rs
+- evidence-client/lib/src/storage/r2.rs
+- evidence-client/lib/tests/l1/append.rs
+- evidence-client/lib/tests/l1/common/memory.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/common/s3_fake.rs
+- evidence-client/lib/tests/l1/documents.rs
+- evidence-client/lib/tests/l1/evaluate.rs
+- evidence-client/lib/tests/l1/keys.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/pending.rs
+- evidence-client/lib/tests/l1/recording.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/robustness.rs
+- evidence-client/lib/tests/l1/transport.rs
+- evidence-client/tests/fixtures/retention/certification-report.json
+- evidence-client/tests/fixtures/robustness/evidence-client-config.json
+- evidence-client/tests/fixtures/robustness/inventory-page.json
+- evidence-client/tests/fixtures/robustness/pending-acknowledgments.json
+- evidence-client/tests/fixtures/robustness/pending-bundle.json
+- evidence-client/tests/fixtures/robustness/retention-certificate.json
+- evidence-client/tests/fixtures/robustness/sweep-manifest.json
+- evidence-client/tests/fixtures/robustness/sweep-pointer.json
+- schemas/ci-evidence.yaml
+docs_updated_during_phase_3:
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- evidence-client/README.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/qualification.md
+docs_created_during_phase_3:
+- evidence-client/docs/storage.md
+- evidence-client/docs/recording.md
+- evidence-client/docs/retention.md
+skills_files_updated_during_phase_3:
+- .claude/skills/biscuit-hash/library-api.md
 ---
 
 # R2 evidence implementation plan
@@ -160,21 +295,21 @@ Checkpoint: frozen expected outputs and original IDs exist, package ownership is
 
 ### Wave 2 — Independent pure modules
 
-- [ ] **Port canonical contracts**
+- [x] **Port canonical contracts**
   - Own `biscuit-hash` SHA-256 support and `evidence-client/lib/src/{contracts,canonical}.rs`. Implement rules 4–7 and the input matrix below. Port the v2 adapter, original collection graph checks, expected/completion bindings, and report validation; preserve documented historical validator quirks from the frozen corpus.
   - Add new wrapper/control types and their schema descriptions. A wrapper may retain metadata with unavailable attachments, but it cannot produce a reusable pass from that metadata.
   - Include rule 27's typed command-proof document and run grouping in `cell_record` v1, with strict public validation and original status/completion byte bindings. Existing collection 3 and receipt 2 remain unchanged.
-- [ ] **Port input identities**
+- [x] **Port input identities**
   - Own `git_inputs`, `keys`, and `gate-input-policy.json`; update the Python planner to consume the shared constants without implementing evidence hashing. Implement committed input and recipe equivalence, exact-tree fallbacks, source-repository branch digests, segment encoding, and missing-object results.
   - Compare gix tree-entry/ancestry results with frozen Git-command output, including mode changes, symlinks, missing paths, Unicode/quoted Git paths, and recipes reached through imports. Preserve current byte formatting rather than hashing a new normalized structure.
 
 ### Wave 3 — Qualification integration
 
-- [ ] **Resolve observations**
+- [x] **Resolve observations**
   - Own `qualification`, legacy evaluation, and the public evaluate projection. Port rules 9–12 with frozen parity: newer failures, same-head linked retries, unlinked conflicts, divergent ancestry, check/L1 restrictions, dependent seams, companion counts, feature/build/backend mismatches, unavailable proofs, narrowed filters, and legacy exact-tree behavior.
   - Keep missing-report failures visible independently of passing eligibility. Add tests proving a retry cannot cross original collection groups merely because the input key matches.
   - Integrate command-proof resolution as the separate, explicitly new readiness path in rule 27. Prove a successful job without its required companion/dependent half or completion proof cannot satisfy a gate, and prove command evidence cannot broaden normal lint/dependent-check execution reuse.
-- [ ] **Validate document inputs**
+- [x] **Validate document inputs**
   - Own the field-to-validator map in `evidence-client/docs/input-validation.md` and shared robustness fixtures. Register every load-bearing field and its tests through the public APIs in the matrix below; complete duplicate/null/type/empty and document-loader coverage before callers use those formats.
 
 Checkpoint: frozen bytes/IDs and unchanged qualification decisions agree; shared input identities are computed only in Rust. New envelope validation is strict without rewriting historical observations.
@@ -183,19 +318,19 @@ Checkpoint: frozen bytes/IDs and unchanged qualification decisions agree; shared
 
 ### Wave 4 — Transport and local durability
 
-- [ ] **Implement object transport**
+- [x] **Implement object transport**
   - Own `storage`, conditional index/revision/blob operations, and the HTTP S3 fake. Implement create-only, opaque ETag update, bounded retries, pagination, request accounting, read limits, and precise errors. Prove real adapter requests send the intended conditions and never list during ordinary evaluation.
   - Implement append deduplication, differing-byte conflicts, lost-response reconciliation, deterministic revision reuse, oversize refusal, and post-index blob verification. An index race must reread/merge rather than overwrite the other append.
-- [ ] **Retain pending bundles**
+- [x] **Retain pending bundles**
   - Own `pending`, `recording`, local protected configuration, and replay. Preserve host report retention, stage immutable payload/context/proof bytes before sending, lock replay, and acknowledge only reconciled writes. Restore missing uploaded blobs from retained bytes.
   - Test process interruption at every durability/network acknowledgment boundary, insecure credential files, native path resolution, and concurrent retries. Keep test outcome separate from advisory publication outcome.
 
 ### Wave 5 — Point reads and maintenance
 
-- [ ] **Connect candidate reads**
+- [x] **Connect candidate reads**
   - Own point discovery and freshness in `EvidenceClient::evaluate`. Integrate prefix aggregation, bounded any-host narrowed probes, original-reference blob verification, legacy fallback, and consulted-version rechecks. Cache digest verification within one evaluation only.
   - Assert zero LIST/history requests for evaluate/release-ready, and prove a newly appearing failure at an initially absent PR key invalidates the decision before application.
-- [ ] **Certify safe retention**
+- [x] **Certify safe retention**
   - Own `retention`, sweep manifests, PR-close cleanup requests, and compaction. Implement rules 19–20, paged complete reachability scans, immutable grace copies, preservation certificates, orphan-revision classification, and two-sweep deletion.
   - Script interleavings: append loses CAS to compaction; cleanup encounters an unindexed new revision; producer restores a deleted blob; producer crashes before restore; release pin appears during classification; input changes and later reverts; close races with late upload. Assert no lost indexed append, no erased unresolved failure/dependency, and no pass with missing bytes. Recalculate stale certificates; never sleep to simulate ordering.
 
