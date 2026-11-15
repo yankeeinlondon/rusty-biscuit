@@ -8,6 +8,7 @@ depends-on:
 next_spec: 2026-11-06-python-retirement
 related:
   - 2026-11-06-any-host-evidence
+  - 2026-11-13-r2-evidence
 $schema:
   status: |-
     enum(
