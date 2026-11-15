@@ -2,7 +2,7 @@
 kind: feature
 name: r2-evidence
 date: 2026-11-13
-status: draft-spec
+status: finalized-spec
 next_spec: 2026-11-06-rust-evidence-client
 related:
   - 2026-10-26-next-gen-pipeline
@@ -28,9 +28,12 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: false
+reviewed: true
+reviewed_by: codex/gpt-6.1-sol
+reviewed_on: 2026-11-15
+review_iterations: 0
 implemented: false
-needs_rulings: true
+needs_rulings: false
 rulings:
   - id: publish-means-release
     decided_by: Ken Snyder
@@ -56,6 +59,41 @@ rulings:
       check, tokens, cutover, and retirement. The nightly-to-merge scheduling
       move stays specified by 2026-11-06-merge-triggered-os-runs; this spec
       records what that spec must change.
+  - id: cleanup-coordination
+    decided_by: Ken Snyder
+    decided_on: 2026-11-15
+    decision: >-
+      Immutable record revisions behind a conditionally replaced per-cell
+      index, with a fail-safe blob sweep. Every append writes a new revision
+      object and then replaces the cell's index with If-Match; cleanup deletes
+      only revisions no index names, so no append can be lost. A blob is
+      deleted only when it was unreferenced on two sweeps at least 24 hours
+      apart; writers re-upload missing blobs from their pending bundles. A
+      residual race leaves a record citing a missing blob, which readers treat
+      as unproved: the cell reruns and failures stay visible. No maintenance
+      generations and no publisher pause.
+  - id: pr-protected-ingestion
+    decided_by: Ken Snyder
+    decided_on: 2026-11-15
+    decision: >-
+      No pull-request job holds an R2 write credential. PR jobs upload their
+      observations and reports as workflow artifacts, as today; a protected
+      workflow_run job running default-branch code verifies the originating
+      run, repository, head, and artifact digests and writes them to
+      prs/{number}/, never executing candidate code. PR planning jobs may hold
+      an Object Read only token for reuse. Developer hosts and test rigs keep
+      individually revocable per-host read-write tokens as trusted writers.
+  - id: release-authorization-boundary
+    decided_by: Ken Snyder
+    decided_on: 2026-11-15
+    decision: >-
+      "Still main's tip" means main's tip at the final verified check. The
+      publish job re-reads the tip and every evidence version it relies on
+      immediately before the first release write, records that authorization
+      with the pinned evidence, and releases exactly that head. Once a tag
+      exists the authorized publication is finished or recovered even if main
+      has advanced. Before each package's tag, its previous release tag must be
+      an ancestor of the head. Merges are never blocked for publication.
 ---
 
 # Evidence in R2, computed by hosts and CI
@@ -69,10 +107,10 @@ observation collection (114 observations) or finalize a report larger than
 always object storage only. The `r2-only-evidence` ruling in that spec
 retires the Worker and D1 and does not upgrade the account.
 
-Nothing is lost by moving computation off Cloudflare. Every machine that
-writes evidence already has the repository, Git objects, and the canonical
-plan, which is everything needed to validate a record and to compute its
-identity. The developer's host is the most powerful machine in the loop.
+Contract validation moves to the hosts and CI with the computation; it must
+not be lost with the service. Every machine that writes evidence already has
+the repository, Git objects, and the canonical plan, which is everything
+needed to validate a record and to compute its identity. The developer's host is the most powerful machine in the loop.
 
 ## Outcome
 
@@ -98,17 +136,19 @@ identity. The developer's host is the most powerful machine in the loop.
 flowchart TD
     H[Developer host pushes a PR branch] -->|runs its own OS| HW[Write host evidence<br/>prs/N or branches/B]
     HW --> PR[PR CI: Linux + macOS<br/>minus cells the host proved]
-    PR -->|writes| PW[prs/N records]
+    PR -->|artifacts| I[Protected ingestion job<br/>default-branch code]
+    I -->|writes| PW[prs/N records]
     PW --> G{ci-gate green<br/>and approved?}
     G -->|no| H
     G -->|merge| M[Post-merge run on main<br/>admitted head = main tip]
     M --> P[Promote PR records whose inputs<br/>match the admitted head into main/]
     P --> W[Windows + WSL2 run cells<br/>with no qualifying main/ record]
-    W --> WW[Write main/ records;<br/>supersede older main/ records]
+    W --> WW[Write main/ records;<br/>classify retention separately]
     WW --> C{Head still main tip and every<br/>release-scope cell passes on 4 OSes?}
     C -->|no| X[Report what is missing or failing;<br/>fix forward]
-    C -->|yes| R[release-plz release:<br/>tags, GitHub Releases, binaries]
-    R --> RC[Pin cited records under releases/]
+    R[release-plz release:<br/>tags, GitHub Releases, binaries]
+    C -->|yes, before publishing| RC[Pin verified record snapshots under releases/]
+    RC --> R
     S[Test rig: just ci-seed] -.->|Windows/WSL2 ahead of merge| HW
 ```
 
@@ -117,14 +157,16 @@ flowchart TD
    machine involved.
 2. **Pull request.** CI runs Linux and macOS. A cell the host already proved
    at the same inputs is reused, so a macOS host leaves CI only Linux to run.
-3. **All evidence is written to R2** as each cell finishes, by whichever
-   machine produced it.
-4. **Redundant records expire**: a newer main record for a cell supersedes the
-   old one, and a change's whole prefix is removed when its pull request
-   closes.
+3. **All evidence is written to R2.** Hosts and rigs write their own as each
+   cell finishes. PR CI jobs hold no write credential: they upload artifacts,
+   and a protected ingestion job writes them (ruling `pr-protected-ingestion`).
+4. **Redundant records expire** after the retention verifier establishes
+   supersession and the 14-day grace period completes. A closed PR's prefix
+   becomes eligible for cleanup subject to promotion and failure retention.
 5. **Merge** starts the post-merge run for Windows and WSL2, scoped to the
    affected packages and admitted through the post-merge queue.
-6. **Windows and WSL2** write main records and expire the ones they supersede.
+6. **Windows and WSL2** write main records; protected maintenance handles
+   eligible superseded records.
    A test rig (`just ci-seed`) may already have written them, leaving nothing
    to run.
 7. **Publish check.** If the run's head is still main's tip and every cell in
@@ -145,9 +187,10 @@ the cell was tested against:
 | `gate` | `lint`, `check`, `L1`, `L2`, `browser` | plan |
 | `inputs` | the cell's existing `gate_input_identity` | evidence contract (`docs/cicd/evidence.md`) |
 
-`gate_input_identity` already exists in every receipt cell. It hashes the
-`git ls-tree` entries of the package's declared input closure plus the Just
-recipes the gate executes, and the verifier already recomputes it before
+The [`gate_input_identity`](../../scripts/ci/local_evidence.py) function in
+`repo-deps` computes the input identity carried by receipt cells. It hashes
+committed Git entries for the package and its declared dependencies, plus the
+gate's shared inputs and Just recipes, and the verifier already recomputes it before
 reusing a result from another commit. No new identity is invented. Two
 commits with unchanged inputs produce the same key, which is why PR evidence
 carries to the merge commit and why a docs-only merge needs no new test.
@@ -162,6 +205,20 @@ meaning:
   `narrowed/{filter-digest}/tree-{tree}`, matching today's rule (same filter,
   exact tree, any host; see `docs/cicd/test-inputs.md`).
 
+**Lookup is candidate discovery, not a new reuse policy.** Recompute the
+identity at both the original observation head and the requested head using
+the requested plan's input closure. Missing Git objects or an unknown closure
+make equivalence unproved. A stored digest is never accepted as that comparison.
+Use `biscuit-hash` for all new hashing, including branch and filter digests;
+preserve the existing canonical bytes and algorithms. SHA-256 support belongs
+in `biscuit-hash`, as already planned by the Rust evidence client.
+
+Narrowed evidence still records its actual producing environment. To preserve
+its any-host exception, readers try the same narrowed key under every known
+environment and attribute acceptance to the planned cell. This is a bounded
+set of point reads, not a bucket scan. It cannot satisfy an ordinary full-tier
+cell or establish ordinary four-environment release coverage.
+
 The key alone authorizes nothing. Features, backends, build identity,
 completion, and proof stay compatibility conditions inside the record, and the
 reader checks them, as today.
@@ -174,13 +231,17 @@ the bucket without colliding.
 
 ```text
 rb/
-  main/{package}/{environment}/{gate}/{inputs}.json          cell record (authoritative for main)
+  main/{package}/{environment}/{gate}/{inputs}.json          cell index: names the current revision
+  revisions/{scope}/{package}/{environment}/{gate}/{inputs}/{revision}.json
+                                                             immutable cell record revisions
   main/{package}/{environment}/{gate}/latest.json            pointer to main's current record
   prs/{number}/{package}/{environment}/{gate}/{inputs}.json  cell record for an open PR
   branches/{branch-digest}/{package}/…/{inputs}.json         host writes before a PR exists
-  superseded/{yyyy-mm-dd}/main/…/{inputs}.json               14-day grace copies
-  releases/{tag}.json                                        release manifest
+  superseded/{yyyy-mm-dd}/…                                 sealed, prune-eligible snapshots only
+  releases/{tag}.json                                        immutable prepared release manifest
+  release-results/{tag}.json                                recoverable publication result
   releases/{tag}/…/{inputs}.json                             records a release cites
+  promotions/{head}.json                                    completed promotion boundary
   anchors/{environment}.json                                 post-merge coverage boundary
   legacy/{environment}/{tree}.json                           imported version-1 receipts
   blobs/sha256/{digest}                                      reports, expected-test listings,
@@ -188,33 +249,84 @@ rb/
 ```
 
 - **Cell record** (new document, `cell_record` version 1): the cell key, its
-  inputs, and the cell's observations, each carried byte-for-byte as an
-  existing version-3 observation together with its collection context
-  (environment, head, tree, producer). Observation IDs, retry links, and
-  canonical bytes do not change. Report and proof references point at blobs
-  by SHA-256 digest. A record stays small (a few KiB).
+  inputs, and observation groups preserving their original version-3
+  collection context (environment, head, tree) and producer fields. Original
+  observation bytes and IDs do not change. Preserve retry predecessors in
+  the same collection group, including those needed only to validate history.
+  Equal inputs do not make two original collections one collection: a retry
+  must still name a predecessor in its original collection. Commit ancestry
+  continues to order observations from different heads.
+- **Attachment manifest**, inside the wrapper: maps each original report or
+  proof reference to its SHA-256 blob key, byte length, and observation ID.
+  Do not rewrite immutable `reports`, `proof`, or host paths to R2 URLs; that
+  would change observation IDs. Verify downloaded bytes against the original
+  digest, not just a digest claimed by the wrapper. No credentials appear in
+  records. A blob-backed availability resolver replaces original host/artifact
+  retrieval after cutover. Missing report bytes disqualify a pass; they do not
+  erase a failure. Legacy imports with unavailable bytes remain inspectable.
+- **Size and versions.** The 256 KiB bound on an original collection remains.
+  A cell record combining collections is a separately versioned envelope, not
+  a v3 collection, and cannot be assumed to stay a few KiB. Reads and merges
+  enforce documented resource limits without dropping unresolved observations
+  or retry predecessors. A full record produces a visible storage error and
+  leaves the cell unproved; it never silently replaces its history.
+  **A record revision is limited to 256 KiB of canonical bytes**, the same
+  bound as a v3 collection. Measured 2026-11-15 over the 193 local note
+  collections: observations average 1.5 KiB (largest 3.5 KiB), and no cell
+  had more than 7 attempts in one collection. A retained record (latest pass,
+  unresolved failures, their retry predecessors) is typically 10–20 KiB; the
+  limit holds at least 73 maximum-size observations. Writers check the limit
+  before uploading and readers refuse larger revisions. Compaction (dropping observations retention has
+  released) is an ordinary append: it writes a new revision and replaces the
+  index conditionally.
 - **Blobs** are content-addressed, so a report is uploaded once and shared by
   the PR record, the promoted main record, and any release copy. Promotion
-  never copies bytes.
+  copies record metadata but never duplicates report/proof blobs.
 - **`latest.json`** names the record that is current for main and the head
-  that produced it. Readers do not need it (they look up by inputs); writers
-  use it to find what a new main record supersedes without listing.
+  being certified. Original producer heads stay in observation context;
+  promotion must not pretend tests ran at the merge head. The pointer is an
+  optimization for maintenance, not the retention authority: it cannot express
+  a retained pass and several unresolved failures at different input keys.
 
 ## Write rules
 
 Every write goes through `evidence-client`, which validates the record against
 the evidence contract (shape, canonical identity, retry graph, counts, proof)
 before sending it. R2 evaluates conditional headers on `PutObject`
-atomically, which gives three kinds of write:
+atomically, which gives three kinds of write. An ETag is an opaque storage
+version used for conditional replacement, not a content digest. Keep its exact
+quoted value. See Cloudflare's [conditional-operation contract](https://developers.cloudflare.com/r2/api/s3/conditional-operations/),
+checked 2026-11-15:
 
 | Write | R2 condition | On `412 Precondition Failed` |
 |---|---|---|
 | Blob | `If-None-Match: *` | Already present; verify the digest of the existing object once, then succeed |
-| New cell record | `If-None-Match: *` | Someone wrote the same cell and inputs first; fall through to append |
-| Append to a record (retry, second producer, conflicting outcome) | `If-Match: <etag>` | Re-read, re-merge, retry (bounded) |
+| Record revision (new or appended) | `If-None-Match: *` on a new revision key | Revision keys are unique; a collision is a client bug |
+| Cell index, first write | `If-None-Match: *` | Someone indexed the same cell and inputs first; fall through to append |
+| Cell index, append (retry, second producer, conflicting outcome) | `If-Match: <etag>` | Re-read the index and its revision, re-merge, write a new revision, retry (bounded) |
 
-Order is always blobs first, record second, pointer last, so a record never
-references missing bytes and a pointer never names a missing record.
+A record's content never changes after it is written. An append reads the
+index and the revision it names, merges, writes the result as a new revision,
+then replaces the index conditionally. A writer that built on an outdated
+revision loses the index race and starts again, so no append is lost and
+cleanup may delete any revision no index names (ruling
+`cleanup-coordination`).
+
+Order is always blobs first, revision second, index third, pointer last. After
+the index write, the writer checks that every blob it cited still exists and
+re-uploads any missing one from its pending bundle.
+
+Create an absent pointer or anchor with `If-None-Match: *`; replace an existing
+one with its ETag. Bound retries for contention and transient network errors;
+exhaustion is a visible unavailable result. Persist the original bundle and
+bytes locally before uploading, as the evidence client's pending-upload
+contract requires. An ambiguous response is reconciled by rereading and
+merging the same immutable IDs; a single negative read does not establish
+that an in-flight request cannot commit. Only a genuine object-not-found is
+missing evidence; authorization failures, invalid JSON, unsupported versions,
+and transport errors are reported separately. An outage leaves required work
+scheduled, and local execution bans still apply. Failure to upload never
+becomes a reusable pass or deletes local proof.
 
 **Appending.** A second observation for the same cell and inputs is merged
 into the record, not written beside it. An identical observation (same ID and
@@ -222,7 +334,9 @@ bytes) is a no-op. A different observation under an existing ID is a
 conflict and the write fails visibly. Within a record, the existing
 resolution rules decide the outcome: valid retry links and ancestry, never
 timestamps or write order. A pass and an unlinked failure at the same inputs
-remain a conflict, so the cell executes again.
+remain a conflict, so the cell executes again. A rerun captures its valid
+retry predecessor before execution; appending a pass after the fact does not
+invent a retry link or repair an unordered conflict.
 
 **Fork pull requests** receive no R2 token (GitHub withholds secrets), so
 they neither read nor write evidence and run their full plan, as today.
@@ -230,26 +344,56 @@ they neither read nor write evidence and run their full plan, as today.
 ## Pull-request isolation and promotion
 
 PR evidence lives under `prs/{number}/` and is invisible to main's readers.
-A PR's CI reads, in order, `main/`, then `prs/{number}/`, then
-`branches/{branch-digest}/`. The hook writes to `prs/{number}/` when the
+A PR's CI reads candidates from `main/`, `prs/{number}/`, and
+`branches/{branch-digest}/`, then resolves their eligible observations together.
+The lookup order is not first-pass-wins: a failure in the PR's own prefix
+must not be hidden by a passing main record. Deduplicate identical observations
+and preserve source contexts before resolving ancestry and retries. The hook writes to `prs/{number}/` when the
 branch already has a pull request, and otherwise to
-`branches/{branch-digest}/` (the digest of the branch name, so names never
-appear raw in keys), because the first push happens before the PR exists.
+`branches/{branch-digest}/` (a digest of the canonical head repository identity and full branch ref,
+so fork names and same-named branches cannot collide), because the first push
+happens before the PR exists. Record the source repository, ref, head and tree
+in the bundle; derive eligible branch candidates from verified PR metadata,
+not a caller-supplied branch name. Encode all remaining variable key segments,
+including release tags, with one unambiguous documented encoding.
+
+Branch prefixes are the chosen default; they avoid requiring PR creation
+before a first push. They do not make R2 uploads offline-safe. Offline hosts
+retain pending bundles and replay them later.
 
 **Promotion** happens in the post-merge run, before Windows and WSL2 plan:
 
 1. For the admitted head *H*, list the pull requests merged since the
-   previous admitted head (GitHub API; usually one, more when the queue
-   replaced a pending run).
+   last successfully completed promotion boundary (GitHub API, with all
+   pages; usually one, more when pending work was replaced). Admission alone
+   never advances that boundary. A crashed run must be retried from its last
+   completed boundary, independently of environment coverage anchors.
 2. For each affected cell, compute its inputs at *H*.
 3. Look up that key in each merged PR's prefix (and its branch prefix). Copy
    the record into `main/` with the conditional-write rules above (a `GET`
-   then a conditional `PUT`; R2's `CopyObject` has no destination condition).
+   then a conditional `PUT`, which also handles merging an existing record).
+   Cloudflare now supports destination conditions on `CopyObject`
+   (`cf-copy-destination-if-match` / `-if-none-match`, in beta, and not
+   atomic with the source conditions); the client
+   still uses read/validate/merge/write because a conditional copy alone cannot
+   merge observations. This corrects an outdated API limitation in the draft.
 4. Records whose inputs no longer match *H* are not promoted: main moved on
-   and they prove nothing about it.
+   and they prove nothing about it. Retention still preserves unresolved history.
+5. Write `promotions/{H}.json` only after every lookup/merge has completed,
+   recording the previous boundary, admitted head, covered PRs, and source
+   record versions. A missing candidate is unproved and stays scheduled; an
+   API or storage error leaves promotion incomplete and prevents cleanup.
 
-Because keys are inputs, squash, merge, and rebase merges all promote the
-same way.
+Promotion is an intentional extension of candidate discovery: the current
+verifier walks reachable commits, while a squash or rebase can make the original
+PR head unreachable from main. Preserve the original head and tree, verify the
+PR actually merged into the admitted history, and compare committed inputs at
+both heads before admitting its observations. Keep original ancestry/retry
+resolution between candidates; promotion is not a synthetic passing observation.
+Freeze these added promotion cases separately from unchanged Python/Rust parity
+cases. For fork PRs without stored evidence, missing Linux/macOS evidence must
+be scheduled by the canonical post-merge plan or release remains blocked; a
+Windows/WSL2-only run cannot manufacture those passes.
 
 ## Supersession and expiry
 
@@ -258,47 +402,57 @@ The retention ruling `storage-budget-and-retention` in
 per cell, every unresolved failure or conflict, and everything a release
 cites; prune the rest 14 days after it is superseded.
 
-```mermaid
-stateDiagram-v2
-    [*] --> Current: written or promoted to main/, latest.json points here
-    Current --> Current: retry or another producer appends (If-Match)
-    Current --> Grace: a newer main record for the cell advances latest.json
-    Grace --> [*]: lifecycle rule deletes after 14 days
-    Current --> Pinned: a release cites it
-    Grace --> Pinned: a release cites it
-    Pinned --> [*]: never (manual decision only)
-```
+**Reader's note — pointer movement is not supersession.** A newer head can
+change inputs without resolving an older failure. Conversely, inputs can later
+revert to an earlier value. Moving the pointer and deleting its old record
+would lose both unresolved failures and useful passing evidence. Retention is
+therefore computed using the verifier's observation and retry relationships,
+not pointer age, commit recency alone, or object modification time.
 
-- **Advancing a pointer.** After writing a main record, the writer reads
-  `latest.json`. It replaces it (`If-Match`) only when the pointer's head is
-  an ancestor of, or equal to, the new record's head. It then copies the old
-  record to `superseded/{today}/…` and deletes the original. A delayed write
-  from an older head never moves the pointer backward; its record goes
-  straight to `superseded/`.
-- **Failures are retained by construction.** A failing record at main's
-  current inputs is the pointer's target until a valid retry passes at the
-  same inputs or a newer head changes the inputs. Nothing deletes it earlier.
-- **Lifecycle rules** (prefix plus age; R2 removes objects typically within
-  24 hours of expiry):
-
-  | Prefix | Expire after | Why |
-  |---|---|---|
-  | `rb/superseded/` | 14 days | the retention grace period |
-  | `rb/prs/` | 45 days | backstop for a missed close cleanup |
-  | `rb/branches/` | 45 days | branches that never became a PR |
-
-  R2 lifecycle rules match by object age, not by PR state, so "removed after a
-  PR closes" is an explicit step: a `pull_request: closed` job deletes
-  `prs/{number}/` and the branch prefix after merge promotion has run (for a
-  merged PR) or immediately (for a closed one). The age rule only catches
-  misses. A PR open longer than 45 days loses its older evidence and reruns
-  it; nothing incorrect is accepted.
-- **Blob collection.** A blob is deleted when no record under `main/`,
-  `prs/`, `branches/`, `superseded/`, `releases/`, or `legacy/` references it
-  and it is older than one day (so an in-flight writer's blob, written before
-  its record, is never collected). The post-merge run performs this sweep at
-  most once a day by listing the record prefixes and blobs. Listing is the
-  only listing the design needs.
+- Keep the latest qualifying pass, all unresolved failures/conflicts and their
+  validation dependencies, and every release-cited snapshot. A retained
+  failure may stop blocking current coverage when inputs differ; that is not
+  permission to erase its audit history.
+- Advance `latest.json` conditionally only from an ancestor certification
+  head to an equal or descendant certification head. Missing ancestry objects
+  prevent advancement. Equal-head updates never overwrite another writer's
+  observations. A delayed older write stays stored; it is not automatically
+  prune-eligible. Repeated input keys are handled as an append, not as moving
+  an object onto itself.
+- Only snapshots proven superseded and no longer writable may enter
+  `superseded/{date}/`. Start the 14-day grace period at that determination,
+  not the date the original test ran. No automatic lifecycle expiry applies
+  to `main/`, unresolved evidence, release pins, or mutable records.
+- A closed PR is eligible for cleanup, not immediately deleted by its close
+  event. Merged PRs wait for a durable promotion acknowledgment covering them;
+  canceled or failed post-merge runs leave evidence intact for recovery.
+  Closed-unmerged PRs retain unresolved failures and required audit history
+  before their disposable data is removed. Late producer uploads must finish
+  or be prevented from publishing before deletion. The post-merge/recovery maintenance path
+  retries missed cleanup; no workflow waits indefinitely for another run.
+- Remove the draft's unconditional 45-day `prs/` and `branches/` lifecycle
+  rules: object age cannot distinguish an abandoned pass from an unresolved
+  failure or an open PR awaiting promotion. Branch-only evidence uses the same
+  classification before cleanup.
+- R2 lifecycle expiry may delete **sealed, prune-eligible** grace copies after
+  14 days; it typically completes within 24 hours of expiry, rather than at an
+  exact deadline ([Cloudflare lifecycle behavior](https://developers.cloudflare.com/r2/buckets/object-lifecycles/)).
+- Blob collection (ruling `cleanup-coordination`) deletes a blob only when no
+  indexed revision, release snapshot, promotion boundary, or `legacy/` record
+  referenced it on two complete sweeps at least 24 hours apart. Each sweep
+  records its unreferenced set; the second sweep deletes only blobs still in
+  it. Fail closed on partial listings or unreadable records; every scan
+  consumes all listing pages. The residual race (a writer cites an old blob
+  between the second sweep's listing and its delete) is accepted because it
+  fails safe: the writer's post-write check re-uploads the blob, and if that
+  check is lost to a crash, readers treat the missing bytes as unproved. The
+  cell reruns; a failure's metadata stays visible. It never yields a false
+  pass. Reports are rarely byte-identical across runs (they carry timestamps
+  and durations), so the race is rare as well as harmless.
+- Revision collection deletes a revision only when no cell index names it and
+  the retention classification above has released it.
+  Routine coverage lookup still uses point reads; maintenance, migration, and
+  prefix cleanup legitimately list objects.
 - Retained evidence is never evicted to stay under a limit. Reaching a limit
   raises an alert for an operator decision (see Budget).
 
@@ -308,7 +462,7 @@ stateDiagram-v2
 |---|---|
 | Host and PR CI write the same cell and inputs | First write creates; the second appends with `If-Match` |
 | Two open PRs touch the same package | Separate prefixes; no interaction until merge |
-| Two merges land close together | The post-merge queue keeps one active run and one pending run for the newest head (ruling `keep-post-merge-queue`). The pending run promotes from every PR merged since the last admitted head |
+| Two merges land close together | The post-merge queue keeps one active run and one pending run for the newest head (ruling `keep-post-merge-queue`). The pending run promotes from every PR merged since the last completed promotion boundary |
 | An older post-merge run finishes after a newer merge | Its records are written; pointer advancement refuses to move backward; it does not publish because its head is no longer main's tip |
 | A rig and CI write the same Windows cell | Same as host and CI: create or append |
 | A writer loses its response | Retrying the same blobs and record is idempotent |
@@ -320,7 +474,11 @@ stateDiagram-v2
 from a verified anchor commit. The anchor moves from Git notes and workflow
 artifacts to `anchors/{environment}.json`, advanced with `If-Match` only to a
 descendant head and only when that environment's planned coverage at the head
-completed. Selection still comes from the canonical planner. Within the
+completed. Preserve the existing coverage-certification document, cited plan
+and evidence identities, and anchor verifier; a JSON head pointer alone is
+not a certification. Missing/invalid anchors use the canonical planner's
+existing recovery selection and never mean an empty change range. A canceled,
+partial or failing run cannot advance an anchor. Selection still comes from the canonical planner. Within the
 selection, a cell executes only when no qualifying record exists at its
 inputs.
 
@@ -335,9 +493,17 @@ evidence the run did not see). The nightly recovery run in
    `{package}-v{version}` tag, plus the consumers the planner reports as
    affected by them (ruling `release-evidence-scope` in
    `2026-10-27-release-process`). An empty scope ends the job: there is
-   nothing to release.
+   nothing to release. Reconcile incomplete prepared publications and tags
+   missing their GitHub Release first; an existing tag must not hide unfinished
+   publication from this scope calculation.
 2. **Required cells.** The canonical planner's required cells for those
-   packages on all four environments. Linux-only lint stays Linux-only.
+   packages on all four environments, resolved for release readiness rather
+   than filtered through a PR or push event. Linux-only lint stays Linux-only.
+   This does not add an all-OS PR matrix or change `ci-gate`. Preserve compile
+   seams for unchanged consumers inside their owning check cell; do not invent
+   result cells for consumers the planner reports but does not schedule.
+   Zero required cells in an environment cannot establish four-environment
+   release readiness; report that absence explicitly.
 3. **Lookup.** Compute each cell's inputs at *H* and `GET` its main record.
    No listing and no history query.
 4. **Verify on read.** Re-run the same contract validation the writer ran,
@@ -346,12 +512,39 @@ evidence the run did not see). The nightly recovery run in
    counts. An accepted capability gap does not count for release (ruling
    `release-gaps`). An unreadable record or bucket outage means "not ready",
    never ready.
-5. **Still current.** Re-read `main` and stop unless *H* is still its tip.
-6. **Release.** Run `release-plz release` at *H*: tags and GitHub Releases;
-   `distribute-binaries.yml` attaches binaries on `release: published` as
-   today.
-7. **Pin.** Write `releases/{tag}.json` listing every cited record and copy
-   those records under `releases/{tag}/`, so retention keeps them.
+5. **Pin before side effects.** Write immutable snapshots of the exact
+   verified record bytes under `releases/{tag}/` and a manifest binding *H*,
+   the canonical plan and verifier policy, observation IDs, record/blob
+   digests, and required cells. Never pin a later mutable record version by
+   accident. Compare source ETags again before authorization; a changed record
+   invalidates the decision and triggers bounded reevaluation. Failed pinning
+   blocks release. A prepared manifest remains retained even if publishing
+   crashes; it is not itself a claim that a release exists.
+6. **Authorize.** Immediately before the first external release write,
+   re-read `main` and the versions of every record the decision used; stop
+   unless *H* is still the tip and nothing changed. Record this authorization
+   in the prepared manifest. This is the release boundary (ruling
+   `release-authorization-boundary`): main may advance afterwards without
+   invalidating the release, because the tags point at the proven *H*.
+   Before each package's tag, require its previous `{package}-v*` tag to be
+   an ancestor of *H*. Publication, dispatch and recovery share one release
+   concurrency group; merges are never blocked.
+7. **Release and recover.** Use the existing pinned release-plz setup and
+   release App token to create tags and GitHub Releases at the proved *H*;
+   crates.io publication remains disabled. The App token matters because
+   releases created with the ordinary workflow token do not trigger the
+   downstream distribution workflow. Preserve the existing per-package
+   inventory and recovery rules: an existing tag at another commit or
+   conflicting release refuses publication; an existing tag at *H* with its
+   Release missing is recovered without moving the tag. Resume partial
+   multi-package publication idempotently using its prepared manifests.
+   `distribute-binaries.yml` handles published Releases subject to its existing
+   package/channel approvals and rollout ledger; four-OS evidence does not
+   grant distribution approval or add Windows distribution targets.
+8. **Record publication.** Append a separate publication result linking each
+   immutable prepared manifest to the actual tag/Release. A crash after a
+   GitHub write is reconciled from GitHub's inventory on rerun; do not overwrite
+   the prepared evidence or treat a tag's presence as proof of completion.
 
 The job always writes a readiness summary (passed, failed, conflicting,
 missing, gap, unavailable per package and environment) to the run summary,
@@ -364,34 +557,61 @@ preparation in `2026-10-27-release-process` produces it), which is reviewed
 and merged like any other change. The publish check then releases whatever
 untagged versions main carries once every OS proves them. That release-prep
 pull request needs no extra tests when the parsed-diff guard shows it only
-changed release files (ruling `release-edit-reuse`).
+changed release files and its prerequisite version-pinned test repairs have
+landed (ruling `release-edit-reuse`). Until then ordinary evidence rules apply;
+this storage change does not create a manifest or lockfile exemption.
 
 ## Tokens and trust
 
-The trust model equals today's Git notes: anyone holding a write token can
-write evidence, and every reader validates what it reads. R2 API tokens are
-scoped to one bucket, not to prefixes.
+Holding a bucket write token grants authority to alter or delete evidence
+throughout that bucket, including release pins. Contract and digest checks
+catch malformed or inconsistent records; they cannot prove that tests actually
+ran or detect a well-formed fabricated pass from a credential holder. This
+is an explicit trust boundary, not a protection supplied by validation.
+Long-lived R2 object credentials can be scoped to the bucket. R2 also
+supports [temporary credentials restricted by path and operation](https://developers.cloudflare.com/r2/api/s3/temporary-credentials/),
+issued by a trusted holder of the parent credential; this needs no Worker.
+The draft's claim that R2 cannot enforce prefix isolation was therefore too
+broad. PR jobs receive no write credential at all (ruling
+`pr-protected-ingestion`), which carries today's boundary over unchanged: the
+only CI job that can write Git-note evidence runs default-branch code.
 
 | Holder | Token | Where it lives |
 |---|---|---|
-| GitHub Actions (same-repository PRs, `main`, dispatch) | Object Read & Write, this bucket | repository secret `EVIDENCE_R2_*`, exposed only to the jobs that read or write evidence |
-| Each developer host and test rig | Object Read & Write, this bucket, one token per host | the host's OS keychain or a `0600` file under `~/.rusty-biscuit/`; never the repository or shell history |
+| GitHub Actions protected writers (ingestion, post-merge, publish, maintenance; default-branch code only) | Object Read & Write, this bucket | repository secret `EVIDENCE_R2_*`, exposed only to those jobs |
+| Same-repository PR planning jobs | Object Read only | repository secret `EVIDENCE_R2_READ_*`; a leak exposes only this repository's test reports |
+| Each developer host and test rig | Object Read & Write, this bucket, one token per host | OS credential store or owner-restricted file under `~/.rusty-biscuit/`; never the repository or shell history |
 | Read-only consumers (failure reports, readiness inspection) | Object Read only | repository secret |
 | Operator (bucket, lifecycle rules, token rotation) | Cloudflare dashboard / API | the author |
 
 - Each host token is individually revocable; revoking one does not rewrite
   past evidence.
-- No OIDC: verifying a GitHub identity needs compute on Cloudflare.
-- Untrusted code never sees a token: fork PRs get no secrets, and
-  `pull_request_target` is not used for evidence.
+- This design uses bucket credentials rather than the retired Worker's OIDC
+  authorization. No replacement identity-verification service is introduced.
+- Fork PRs get no secrets, and `pull_request_target` is not used for evidence.
+  Same-repository PR code can read the read-only token but never a write
+  credential.
+- **Protected ingestion.** A `workflow_run` job triggered by PR CI completion
+  runs default-branch code, downloads that run's evidence artifacts, and
+  checks the originating run ID and attempt, repository, PR number, head and
+  tree, and every artifact digest against the observations before writing to
+  `prs/{number}/`. It never checks out or executes the PR's code. A failed or
+  missed ingestion leaves the artifacts for the recovery path, like today's
+  `publish-observations` job; until ingested, the cells are simply unproved.
+  Fork artifacts are not ingested automatically.
+- Hosts protect credential files using native access controls (owner-only file
+  mode on Unix and an owner-restricted ACL on Windows), or the OS credential
+  store. Never pass credentials through CLI arguments or print them in logs.
 - The client writes `main/`, `anchors/`, and `releases/` only from the
-  post-merge workflow or a rig pinned to a commit reachable from
-  `origin/main`. This is a client rule, not an R2 permission; validation on
-  read is the guard against a misbehaving writer.
+  protected workflow; a rig may write `main/` observations only when pinned
+  to a verified commit reachable from `origin/main`. This is a client rule,
+  not an R2 permission; read validation checks consistency, not honesty. Destructive maintenance
+  and release publication are restricted to the designated protected workflow;
+  rigs upload observations only and do not advance anchors or release pins.
 
 ## Budget (Cloudflare Free)
 
-Confirmed 2026-11-13 from Cloudflare's R2 pricing page: the free tier
+Rechecked 2026-11-15 against [Cloudflare R2 pricing](https://developers.cloudflare.com/r2/pricing/): the free tier
 includes 10 GB-month of Standard storage, 1 million Class A and 10 million
 Class B operations per month, and free egress. `PutObject`, `CopyObject`, and
 `ListObjects` are Class A; `GetObject` and `HeadObject` are Class B;
@@ -412,30 +632,58 @@ observed cells).
 | Class A total | about 20 k/month | 1 M/month | 2% |
 | Class B: lookups and verify-on-read | about 1,000 required cells × 2 reads × 300 runs ≈ 600 k | 10 M/month | 6% |
 
-The bucket never needs a paid plan at these volumes. The client tracks its
-own monthly operation counts per run, and the post-merge workflow raises an
-alert (a failing, non-gating job) at 70% of any allowance. Nothing upgrades
-the account automatically.
+These figures fit the current allowance, not a permanent capacity guarantee.
+Release pins accumulate indefinitely; include their actual growth, retained
+conflicts, and the chosen safe cleanup protocol in the inventory before
+cutover. The Class B estimate must include report/proof GETs, not just record
+lookups; cache verified blobs by digest within one evaluation to avoid repeat
+transfers. No new performance spike is needed: the inventory and these cost
+figures answer the capacity question at the current scale.
+
+Per-run operation counters are diagnostics, not account-wide monthly usage.
+Read aggregate storage and operation usage from Cloudflare's account/bucket
+metrics (including any other buckets consuming the free allowance), and alert
+at 70% with an explicitly unavailable state if metrics cannot be read. Keep
+metrics credentials in a protected operator/monitoring context, separate from
+object credentials. A failing monitoring job is reported but is not added to
+`ci-gate`. Nothing upgrades the account automatically or treats the Free plan
+as a hard spending cap.
 
 ## Cutover from Git notes
 
 R2 replaces Git notes in one step. There is no period with two authorities.
 
 1. Create the production bucket, lifecycle rules, and tokens.
-2. Pause note publishers (hook, rigs, CI).
+2. Stage all readers/producers and the pinned client binary on every
+   environment first. Pause note publishers (hook, rigs, CI), retain pending
+   bundles, and drain in-flight publication. Record the final note refs in a
+   migration journal. During the pause, readers schedule work conservatively;
+   incomplete imports are never an authority for reuse.
 3. Import from the notes, with the client, each cell's latest qualifying pass
    at main's tip and every unresolved failure or conflict, as main records
    with their original observation IDs and bytes. Upload the report bytes
    that are still retrievable; a record whose reports have expired is
    imported for its failure history but cannot qualify as a pass. Import
-   version-1 receipts as exact-tree `legacy/` records (see decisions below).
+   version-1 receipts as exact-tree `legacy/` records with their original
+   head/tree/environment context and unchanged payload. Readers probe that
+   exact-tree legacy key when no modern pass qualifies, but resolve modern
+   failures first: legacy passes must not hide them. Legacy evidence remains
+   pass-only, whole-environment and never input-equivalent or narrowed.
    Open PRs are not imported; their CI reruns what it needs.
 4. Compare the Rust verifier's decisions against the Python verifier on the
-   same pinned plans (parity, per `2026-11-06-rust-evidence-client`).
+   same pinned plans and available bytes. Separate intended changes (durable
+   blob availability and verified squash/rebase promotion) from unchanged
+   qualification parity. Reconcile IDs, counts, rejected/unavailable imports,
+   pending bundles and unresolved blockers in the durable migration journal.
+   Certify retention (ruling `cleanup-coordination`) and verify the capacity
+   inventory before enabling any production producer.
 5. Switch every reader and writer to R2 together; stop writing and reading
    per-environment notes. Leave the note refs in place as history; do not
    delete them. `refs/notes/ci-local/scope` stays until
-   `2026-11-06-rust-ci-planner` moves it.
+   `2026-11-06-rust-ci-planner` moves it. Replay retained bundles and certify
+   coverage anchors; a historical GitHub artifact can supply anchor proof only
+   after the existing verifier validates it. Never initialize an anchor from
+   the latest successful workflow conclusion alone.
 
 Rollback is an explicit change: export R2 records written after cutover back
 to notes before restoring the old readers, or failures recorded only in R2
@@ -466,9 +714,9 @@ Frontmatter already points at this spec; bodies change after it is approved.
 
 | Spec | Must change |
 |---|---|
-| `2026-11-06-rust-evidence-client` | Replace the Worker API transport with direct R2 (S3 API) access using the write rules here; drop snapshots, watermarks, cursors, pagination, the change feed, and the API's legacy-receipt endpoint in favor of point lookups and `legacy/` objects; drop OIDC and service-side verifier roles for bucket tokens; move contract validation, canonicalization, and retention ("retention certify") into the client; candidate discovery becomes key lookup rather than a walk of up to 500 annotated ancestors, while resolution within a record keeps ancestry and retry links; the ruling `evidence-store-retention-before-producers` is satisfied by this spec's supersession rules rather than a deployed retention verifier. Its depends-on moves from `2026-10-26-next-gen-pipeline` to this spec. |
-| `2026-11-06-any-host-evidence` | Producer authorization becomes "holds a bucket token" plus validation on read, not authenticated store roles. "Durably retrievable reports" means blobs in R2. Its re-evaluate-against-a-fresh-snapshot rule becomes re-reading the record (ETag) before publishing a decision. The PR flow (host proves its OS, CI runs the rest) is this spec's flow. |
-| `2026-11-06-merge-triggered-os-runs` | Keep the queue (ruling `keep-post-merge-queue`). Add promotion as the first post-merge step. Anchors move to `anchors/{environment}.json`. The nightly stays only as recovery and also runs the publish check. Pending-run replacement must promote from every PR merged since the previous admitted head. |
+| `2026-11-06-rust-evidence-client` | Replace the Worker API transport with direct R2 (S3 API) access using the write rules here; drop service snapshots, watermarks, history cursors, the change feed, and the API's legacy-receipt endpoint in favor of point lookups and `legacy/` objects (retain pagination for maintenance listings); drop OIDC and service-side verifier roles for bucket tokens; move contract validation, canonicalization, and retention ("retention certify") into the client; candidate discovery becomes key lookup rather than a walk of up to 500 annotated ancestors, while resolution within a record keeps ancestry and retry links; the retention-before-producers prerequisite requires a tested, certified client cleanup protocol and inventory before cutover, not just pointer advancement. Its depends-on moves from `2026-10-26-next-gen-pipeline` to this spec. |
+| `2026-11-06-any-host-evidence` | Producer authorization becomes "holds a bucket token" plus validation on read, not authenticated store roles. "Durably retrievable reports" means blobs in R2. Its fresh-snapshot rule becomes checking the versions of every record used or checked, across all eligible prefixes, before publishing a decision; this is not a transactional bucket snapshot, so document its concurrency boundary. The PR flow (host proves its OS, CI runs the rest) is this spec's flow. |
+| `2026-11-06-merge-triggered-os-runs` | Keep the queue (ruling `keep-post-merge-queue`). Add promotion as the first post-merge step. Anchors move to `anchors/{environment}.json`. The nightly stays only as recovery and also runs the publish check. Pending-run replacement must promote from every PR since the last completed promotion boundary; admission is not acknowledgment. Cover missing Linux/macOS evidence after fork merges through the canonical plan without changing PR event scope. |
 | `2026-10-27-release-process` | Largest change. The evidence-triggered draft release pull request is replaced by direct release from the publish check (ruling `publish-means-release`); the `release-plz-pr` job is retired; version and changelog edits come from an ordinary release-prep pull request. The change-feed trigger and `retention certify --release-pins` become the publish check and `releases/{tag}` pins. Its "nightly remains authoritative" prerequisite is obsolete. `just release-ready` reuses the publish check's read path. |
 | `2026-11-06-os-failure-reports` | The change feed and store snapshots no longer exist. Trigger reconciliation from post-merge and recovery run completion; evaluate main's tip by point lookups; use the read-only token. |
 | `2026-11-06-rust-ci-planner` | Its plan-record extension to the Worker API cannot exist. Store immutable plans as content-addressed objects (`plans/sha256/{digest}`) through the client, or keep them as workflow artifacts; decide in that spec. Nightly-selection wording becomes post-merge selection. |
@@ -505,14 +753,27 @@ The plan will order this work in phases; this is the expected shape.
 - Superseded records disappear after the grace period; unresolved failures
   and release-cited records do not; unreferenced blobs are swept, referenced
   ones are not.
-- The publish check releases only at main's tip with qualifying passes on all
-  four environments for the release scope; a gap, failure, conflict, missing
-  record, or outage blocks it with a reason.
+- The publish check requires qualifying passes on all four environments for
+  release scope, pins the exact verified snapshots before any GitHub write,
+  and authorizes only at main's tip at the final verified check
+  (`release-authorization-boundary`). A gap, failure,
+  conflict, missing record, outage, or failed pin blocks it with a reason.
 - No production code reads or writes per-environment notes; no Cloudflare
   Worker or D1 resource remains; the account is on the Free plan.
-- Tests use the `rust-testing` skill, nextest, and a local S3 fake; ordinary
-  tests need no live credentials. One focused live check against the
-  production bucket proves the conditional-write semantics.
+- Focused client tests use the `rust-testing` skill, nextest, and a local
+  S3 fake; ordinary tests need no live credentials. Cover prefix-wide conflict
+  resolution, original retry contexts, any-host narrowed lookup, squash/rebase
+  promotion, failed promotion recovery, input reversion, unavailable failure
+  reports, anchor refusal, and partial release recovery. Inject crashes and
+  interleave writes with cleanup to prove the `cleanup-coordination` protocol
+  (no lost append; a raced blob yields an unproved cell, never a pass);
+  elapsed sleeps do not prove ordering. Cover protected ingestion refusing
+  artifacts whose run, head, or digests do not match.
+- One focused live check against a disposable prefix in the production bucket
+  proves create-only and stale-ETag rejection using the actual client. It is
+  an opt-in `real_` test under `just test-real`, not an L1/L2 test or a new CI
+  matrix. It deletes only its own disposable data and never exercises real
+  release publication. This checks API semantics, not performance.
 
 ## Decisions for review
 
@@ -522,17 +783,18 @@ a recommendation; the author may overturn any.
 1. **Inputs component is `gate_input_identity`**; cells without a declared
    input closure and narrowed cells are keyed by exact tree.
 2. **Content-addressed blobs** shared across PR, main, and release records,
-   so promotion copies only small records.
+   so promotion does not duplicate report bytes.
 3. **A new `cell_record` document** wraps unchanged version-3 observations
    and their collection context, rather than storing per-commit collections.
-4. **`latest.json` pointer per main cell** so supersession needs no listing.
-5. **Supersession moves records to `superseded/`** with a 14-day lifecycle
-   rule, implementing the retention grace period, instead of deleting
-   immediately as the handoff wrote.
+4. **`latest.json` pointer per main cell** as a maintenance hint; verifier
+   classification determines supersession and protected history.
+5. **Only sealed, superseded snapshots enter `superseded/`** for the 14-day
+   grace period. Pointer movement does not establish eligibility.
 6. **Pre-PR host evidence goes to `branches/{branch-digest}/`**, read
    alongside `prs/{number}/`, because the hook runs before a PR exists.
-7. **PR cleanup is an explicit `pull_request: closed` job** with a 45-day
-   lifecycle backstop, because R2 lifecycle rules cannot see PR state.
+7. **PR closure requests cleanup**, reconciled by protected maintenance after
+   durable promotion and retention checks. No blanket age expiry applies to
+   mutable PR or branch evidence.
 8. **Direct release needs versions from ordinary PRs**: `release-plz-pr` is
    retired and the release-prep PR carries version and changelog edits.
 9. **Release scope** is untagged manifest versions at the head plus affected
@@ -544,14 +806,42 @@ a recommendation; the author may overturn any.
 12. **Publish check also runs on dispatch and in the nightly recovery run**,
     so a rig finishing after the post-merge run does not leave a release
     waiting for the next merge.
-13. **Alerting at 70%** of any free allowance, computed by the client.
+13. **Alerting at 70%** of aggregate free allowances, read from account usage;
+    per-run client counters remain diagnostic.
+14. **Release evidence is pinned before publishing**, with a separate recoverable
+    publication result, so a GitHub write never precedes its audit record.
+15. **Branch-prefix publication is resolved as the default**; PR creation is not
+    required by a pre-push hook. Offline publication uses pending bundles.
 
 ## Open Questions
 
-### Should a host write evidence before the PR exists, or wait for it?
+All three were ruled on 2026-11-15; the rulings are in the frontmatter and
+the sections they changed.
 
-Decision 6 above recommends writing to a branch prefix. The alternative is
-for the hook to create or find the pull request first (it can call `gh`),
-which removes the branch prefix but makes every push depend on GitHub's API
-and on a PR existing. Recommend the branch prefix: pushes stay offline-safe
-and the cost is one extra point lookup per cell in PR CI.
+### How will cleanup coordinate with concurrent evidence writers?
+
+**Ruled 2026-11-15 (`cleanup-coordination`): immutable record revisions behind
+a conditionally replaced index, with a fail-safe blob sweep.** See Write rules
+and Supersession and expiry. Rejected: maintenance generations (fully closes
+the blob race, but every host must follow a coordination protocol to prevent
+an outcome that already fails safe), pausing publishers (an offline or crashed
+host stalls cleanup), and keeping everything (contradicts the retention ruling
+and exceeds the free tier within months).
+
+### May same-repository PR jobs hold bucket-wide write credentials?
+
+**Ruled 2026-11-15 (`pr-protected-ingestion`): no.** PR jobs upload
+artifacts; a protected default-branch job verifies and writes them; PR
+planning reads with a read-only token. See Tokens and trust. Rejected: giving
+PR jobs the bucket token (one compromised job could forge or erase every
+record, including release pins) and short-lived prefix-scoped credentials
+(R2-enforced, but adds credential issuing and a staging layout and still needs
+the same provenance check).
+
+### What does “still main's tip” guarantee during publication?
+
+**Ruled 2026-11-15 (`release-authorization-boundary`): main's tip at the final
+verified check.** See step 6 of the publish check. Rejected: blocking merges
+during publication (literal guarantee, but needs an enforced lock across every
+merge path and can strand merges if the job crashes) and stopping on every
+detected advance (never closes the window and leaves half-published batches).
