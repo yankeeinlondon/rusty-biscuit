@@ -8,6 +8,7 @@ depends-on:
   - 2026-11-06-merge-triggered-os-runs
   - 2026-11-06-release-path-repair
   - 2026-10-28-publish
+  - 2026-11-13-r2-evidence
 next_spec: 2026-11-06-publish-more-channels
 $schema:
   status: |-
