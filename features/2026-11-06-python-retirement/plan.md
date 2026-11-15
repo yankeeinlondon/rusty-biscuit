@@ -29,8 +29,13 @@ heredocs, `#!/usr/bin/env python3` recipes, `BISCUIT_CI_PYTHON`),
 embeds six Python programs, `distribution/pinned-python.sh`), `scripts/init.ps1`,
 the Rust launcher `scripts/ci-push/python.rs` (interpreter selection) and its
 tests, `tools/evidence-store/cli/capture-parity.ts` (spawns `python3 -I`),
-`prompts/dependency-upgrade.md` (runs `collect.py`), `sniff/justfile`, and
-`.github/distribution/build-images.json` (installs `python3` into build images).
+`prompts/dependency-upgrade.md` (runs `collect.py`), `sniff/justfile`,
+`.github/distribution/build-images.json` (installs `python3` into build images),
+and `evidence-client/justfile`'s `fixtures-check` recipe (runs the three corpus
+generators under `evidence-client/tests/fixtures/`, R15). Two modules arrived
+after this plan was first written and are covered by name: the permission-report
+helper `scripts/ci/permission_scope.py` (R19) and those `evidence-client`
+generators.
 
 The work ports every one of those that is still needed to Rust inside the
 existing `repo-deps` package (`scripts/`), switches every caller in the same
@@ -130,6 +135,8 @@ module a prerequisite added, such as `post_merge.py`, `post_merge_report.py`,
 rust-evidence-client plan rule 15, whose adapter exists only to be retired
 here); every other module is ported into the bin of the same level as its
 callers: workflow-time → `ci-run`, in-cell → `ci-cell`, local → `repo-ops`.
+The one exception is `permission_scope.py`, which runs from the base commit's
+checkout and has its own rule (R19).
 
 **R4. Module layout.** Library modules follow `ci-push`'s `#[path]` pattern in
 `scripts/lib.rs`, each gated by its feature: `ci_tools` (`build-tools`,
@@ -274,11 +281,12 @@ that JSON (the planner's rule 16 duplicate lookup is deleted here, and logged).
 
 **R14. The guard: location, surfaces, forms, exceptions.**
 - Location: `tools/test-toolkit/src/no_python.rs` (scanner, pure function `scan(root, &Surfaces) -> Vec<Violation>`) and `tools/test-toolkit/tests/no_python_automation.rs` (tests); small fixtures under `tools/test-toolkit/tests/fixtures/no_python/{forbidden,clean}/`. It is part of the existing `test-toolkit` L1 suite, not a CI job, and needs no interpreter. Register the test file the way its siblings (`kache_config_merge_contracts.rs`) are registered.
-- Surfaces (the list of tracked paths, from `git ls-files` through `sniff`'s repository API, matched by glob): `.github/**`, `.githooks/**`, `justfile`, `**/justfile`, `just/**`, `scripts/**`, `tools/**` (excluding `tools/**/node_modules/**` and `tools/test-toolkit/tests/fixtures/no_python/**`), `prompts/**`, `darkmatter/prompts/**`, `claudine/prompts/**`, `.claude/settings*.json`, and the Rust launcher/test surfaces the inventory identified: `scripts/**/*.rs`, `tools/test-toolkit/**/*.rs`. Nothing else is scanned; `sniff/`, `tree-hugger/`, `claudine/` sources and docs may say "Python".
+- Surfaces (the list of tracked paths, from `git ls-files` through `sniff`'s repository API, matched by glob): `.github/**`, `.githooks/**`, `justfile`, `**/justfile`, `just/**`, `scripts/**`, `tools/**` (excluding `tools/**/node_modules/**` and `tools/test-toolkit/tests/fixtures/no_python/**`), `prompts/**`, `darkmatter/prompts/**`, `claudine/prompts/**`, `.claude/settings*.json`, and the Rust launcher/test surfaces the inventory identified: `scripts/**/*.rs`, `tools/test-toolkit/**/*.rs`. The other forms are checked only there; `sniff/`, `tree-hugger/`, `claudine/` sources and docs may say "Python".
+- The tracked-`*.py` form is checked over the **whole tree**, not only the surfaces, so a package area cannot add a Python program the surfaces do not reach (as `evidence-client/tests/fixtures/` did). Excluded: the historical-record directories `features/**`, `fixes/**`, `reviews/**` and `docs/research/**` at the root and inside any package area (`*/features/**` and so on), and the inert grammar inputs under `tree-hugger/lib/tests/**`. A `.py` file anywhere else fails unless `exceptions.toml` names it.
 - Forms rejected: a tracked `*.py` file in a surface; a shebang naming `python`, `python3`, `python3.N`, or `env python…`; a command-position `python`, `python3`, `python3.N`, `py` (alone or `py -3`), `uv run`, `pip`/`pip3`/`pipx`; `python -c`, `python -m`, `python -I`, `python - <<`; here-document terminators `PY`/`PYTHON` opened after a python command; `actions/setup-python`; `PYTHONUTF8`/`PYTHONPATH`/`PYTHONIOENCODING`; the variables `PYTHON`, `BISCUIT_CI_PYTHON`, `BISCUIT_CI_PYTHON_ARGS_FILE`; a path ending `.py` that is not inside a quoted prose sentence in `*.md`; in `*.rs` a string literal `"python"`, `"python3"`, `"py"` or ending `.py` passed to `Command::new`/`.arg`/`which`; in `*.ts`/`*.cjs` a `spawn*`/`exec*` call whose first argument is one of those literals. "Command position" = first token of a shell line or after `&&`, `||`, `|`, `;`, `$(`, backtick, `then`, `do`, `exec`, or `sudo`.
 - Rejected too: an apt/brew/dnf package install of an interpreter (it provisions Python). Not rejected: the bare word "Python" in prose, language-support code, program-detection lists, examples, and inert fixture data outside the surfaces.
 - Exceptions: one file `tools/test-toolkit/tests/fixtures/no_python/exceptions.toml`, entries `{path, form, reason}`; a path-and-form pair, never a directory glob over tests. An exception whose path no longer matches fails the test (stale exception). Phase 5 populates it only with entries that survive review of every hit; expected: none.
-- Fixtures cover: a `.py` file, a shebang, a workflow `run:` line, a `just` recipe line, a `python3 - <<'PY'` heredoc, a `"${PYTHON}"` call, an indirect launch through `$PYTHON`, `uv run`, a Windows `py -3`, a Rust `Command::new("python3")`, a TS `spawnSync("python3", …)`, a `.cjs` `execFileSync("python", …)`, and clean twins (prose "Python", a quoted `grep python` pattern in a comment-only line).
+- Fixtures cover: a `.py` file, a `.py` file in a package area's `tests/fixtures/` outside the surfaces, the same file under a package area's `features/` (clean twin), a shebang, a workflow `run:` line, a `just` recipe line, a `python3 - <<'PY'` heredoc, a `"${PYTHON}"` call, an indirect launch through `$PYTHON`, `uv run`, a Windows `py -3`, a Rust `Command::new("python3")`, a TS `spawnSync("python3", …)`, a `.cjs` `execFileSync("python", …)`, and clean twins (prose "Python", a quoted `grep python` pattern in a comment-only line).
 
 **R15. What is removed outright (no Rust replacement).**
 `scripts/distribution/pinned-python.sh` and the `PYTHON`/`requirements-distribution.txt` venv in `.github/actions/setup-dist/action.yml` (the action's `python3 -`
@@ -295,6 +303,13 @@ leg of `tools/evidence-store/tests/node/parity-fixtures.test.ts` (the frozen par
 `contracts-parity.test.ts` expectations that name "the Python contract" are reworded to "the frozen contract");
 `tools/test-toolkit/tests/fixtures/release_path/driver.py` and the release-path tests that drive it (replaced by Rust tests of `release_ops::release_path`);
 `scripts/ci/fixtures/pre-push/affected_scope_stub.py` (the hook tests stub the Rust planner instead);
+the `evidence-client` corpus generators `evidence-client/tests/fixtures/{capture_parity,parity_program}.py` and
+`evidence-client/tests/fixtures/qualification/capture.py` with the `fixtures-check` recipe in `evidence-client/justfile`
+(they import `scripts/ci/*.py` and cannot run once it is gone; the frozen `parity/` and `qualification/` data stay, and
+the `generator` field in their manifests stays as a record of how they were made, so `fixture_corpora.rs` keeps
+asserting it; `evidence-client/docs/fixtures.md` and `tests/fixtures/qualification/README.md` are rewritten to say
+the corpora are frozen and can no longer be regenerated, and drop the regenerate/check commands and the "Checking for
+drift" section);
 `scripts/ci/__pycache__` and `scripts/distribution/__pycache__` if tracked (`git ls-files` decides; delete tracked ones).
 `scripts/cross-check*.sh` keep their logic but call `tool.sh` instead of `python3`; its
 host-side comment "the native Windows rig has no usable `python3`" is deleted.
@@ -312,6 +327,60 @@ prerequisite already deleted is recorded "replaced by prerequisite: <spec>" and 
 **R17. WSL2/Windows/macOS facts.** Hosted Windows steps run Bash (Git Bash/MSYS): the launcher is Bash, executables get `.exe`, paths passed to native programs go through `cygpath -m`, and `\r\n` is normalized when reading text the Rust code did not write. `kache-host.sh` already documents that a Windows `python3` wrote `\r\n` and needed `tr -d '\r'`; the Rust `dev-edit` writes `\n` only and the shell wrapper stops piping through `tr`. Load the `os` skill for the specifics and, per its rule, add any new OS fact learned to that skill in the same change.
 
 **R18. No performance spike.** The spec asks for none, and the planner prerequisite owns startup cost. Decision: no benchmark and no wider measurement is included; startup of `ci-cell` is measured nowhere in this plan. No other spike is needed: every question the spec leaves open is a code-reading question answered above.
+
+**R19. The permission report runs the base commit's code, so its port has its own
+shape and a known one-time cost.** `scripts/ci/permission_scope.py` (320 lines,
+tests `test_permission_scope.py`, 293) backs `ci.yml`'s `permission-scope` job
+("Report permission changes"). That job is a trust boundary: it checks out the
+**base** commit under `$RUNNER_TEMP/permissions-trusted` and runs only that
+checkout's code, fetching the candidate as Git objects that are never built or
+run (`ci.yml` job header). It has two subcommands, ported differently:
+- `scope` is the cheap path check every pull request and push pays before any
+  toolchain is set up. It becomes the Bash script `scripts/ci/permission-scope.sh`
+  (`git` and `jq` only), not a `ci-run` subcommand, because a Rust tool here
+  would add a `repo-deps` build to every pull request's job and gain nothing:
+  the logic is a `git diff --name-only -z` against the path lists in
+  `.github/ci/permission-inputs.json` (an entry ending in `/` matches by prefix),
+  a `git ls-tree` walk that treats a committed symbolic link in a policy file's
+  path as "reads beyond itself", and the `REFERENCE_LINE` test on the blob. Same
+  flags, same `decision=`/`reason=` lines, same `uncompared` cases (no base,
+  base has no checker), exit 1 on malformed inputs or a non-40-character id.
+  It runs only on `ubuntu-latest`.
+- `decide` (turns the checker's JSON report into `permission_change=…` on
+  stdout, the summary on stderr, and the template data at
+  `$PERMISSION_REPORT_DATA`) moves into the trusted checker that the job already
+  compiles, `darkmatter/lib/examples/permission_widening.rs`, as a `--decide
+  --report FILE --status N` mode with the same outputs and the same refusals
+  (failed checker, report not JSON, inconsistent `potential_widening`/`reasons`,
+  no `policies`). The decision logic is a function the example calls, tested as
+  darkmatter L1 tests, so it adds no second compile to the job. The value
+  encoding (`literal`, `code`) must stay byte-identical, since Darkmatter
+  renders the data verbatim into `.github/ci/permission-report.md`.
+- Goldens (R9) for both, from `test_permission_scope.py`'s cases: every
+  `decision` and `permission_change` value, the bootstrap and no-base cases,
+  a policy file that is a symbolic link, a `permissions:` reference, and each
+  `decide` refusal. `scope` is tested by a test-toolkit L1 test that runs the
+  script against temporary Git repositories; `decide` by darkmatter L1 tests.
+- **The one-time cost.** The job always runs the *base* commit's helper, and the
+  workflow that names it comes from the candidate. So in the change that
+  switches `ci.yml` to `permission-scope.sh` and deletes the Python, the base
+  has only the Python, the new step finds no helper, and the job reports
+  `uncompared` ("the base commit has no trusted checker (bootstrap)"); every
+  later pull request compares normally. Taking that cost once is the decision.
+  Running both helpers for a while would need a Python fallback in `ci.yml`,
+  which the guard forbids, and splitting the cutover into two merges is out of
+  proportion for a report that never gates. To keep the uncompared run from
+  hiding anything, the change that lands this plan **must not modify any
+  `policy-files` or `default-schemas` entry** of `permission-inputs.json`
+  (`.darkmatter.yaml`, `.claudine/config.yaml`, the two default schemas); a
+  test-toolkit test asserts the branch's diff touches none of them, and the
+  log records the expected `uncompared` result.
+- `permission-inputs.json` `checker-inputs` replaces
+  `scripts/ci/permission_scope.py` with `scripts/ci/permission-scope.sh` (the
+  example is already listed); `permission-report.md`'s header comment names the
+  example's `--decide` mode instead of the script. The planner prerequisite's
+  copy of the companion list (`affected_scope.py`, `"test_permission_scope.py"`)
+  loses that entry if it still exists.
 
 ### Wave 1 (Phase 1; tasks 1.1 and 1.2 run concurrently, 1.3 after both)
 
@@ -356,7 +425,7 @@ Checkpoint: `just test repo-deps`, `just test test-toolkit` (the new files), `ju
 
 Goal: each cohesive group is ported **with its callers and tests in the same task**, goldens first (R9). Wave 3 groups share no files; Wave 4 depends on Wave 3's libraries.
 
-### Wave 3 (tasks 3.1–3.4 run concurrently)
+### Wave 3 (tasks 3.1–3.4 and 3.8 run concurrently)
 
 - [ ] **3.1 Dev helpers** — bins `dev-edit`, `shipped-schemas`; `repo-ops dependency-report`.
     - Files: new `scripts/dev-edit.rs`, `scripts/dev-edit-tests.rs`, `scripts/shipped-schemas.rs`, `scripts/shipped-schemas-tests.rs`, `scripts/repo-ops/dependency_report.rs`; callers `justfile` (lines ~90, 377, 1024, 1149, 1207, 1282, 996/1523 comments), `scripts/kache-host.sh` (six embedded programs and the `python3()` shim at line 143), `sniff/justfile:235`, `prompts/dependency-upgrade.md:45`, `scripts/dependency-report/README.md`; tests `tools/test-toolkit/tests/{kache_config_merge_contracts,kache_host_contracts,kache_init_contracts,kache_ensure_contracts,kache_status_contracts,shipped_schemas_coordinator_contracts}.rs` and `tools/test-toolkit/tests/common/kache.rs`.
@@ -382,6 +451,9 @@ Goal: each cohesive group is ported **with its callers and tests in the same tas
     - Preserve: approval and rollout checks, immutable-upload checks, credential separation, verification vs publication (`publish` refuses a verification selection), `docs/deployment.yaml` read through `biscuit-file`'s `Yaml`. Tests drive publish paths against a fake GitHub (`FakeGh`) and a temp tap directory; a test asserts no code path calls `git push`/`gh release upload` without the `--execute` style flag the Python required (read the Python: where publication is gated by a flag or by event context, the Rust keeps the same gate and a test asserts the refusal text).
     - Shell wrappers keep their names and flags and become thin: `verify.sh`, `build.sh`, `licenses.sh` replace `"$PYTHON" … script.py` with `"$script_dir/../ci/tool.sh" release-ops …`; `PYTHON=${PYTHON:-python3}` lines are deleted; `pinned-python.sh` is deleted (R15) and `just/distribution.just` calls the wrappers directly.
     - The distribution tests (`test_distribution.py`, `test_inspect.py`, `test_installers.py`, `test_licenses.py`, `test_tap.py`, `test_verify_binstall.py`, `test_verify_runtime.py`) become Rust tests; fixtures under `scripts/distribution/fixtures/` stay as data.
+- [ ] **3.8 Permission report** — R19. Owns new `scripts/ci/permission-scope.sh`, `darkmatter/lib/examples/permission_widening.rs` and the darkmatter module and L1 tests holding the decision logic, a new test-toolkit test file for the script (e.g. `tools/test-toolkit/tests/permission_scope_contracts.rs`), `.github/ci/permission-inputs.json`, `.github/ci/permission-report.md`.
+    - Goldens first (R9), from `scripts/ci/permission_scope.py` and `test_permission_scope.py`. Port `scope` to the Bash script and `decide` to the example's `--decide` mode with identical outputs. The `ci.yml` job is **not** edited here; 3.7 switches it.
+    - Add the test that the branch changes no `policy-files`/`default-schemas` path (R19), and record in the log that the cutover's own `permission-scope` run will report `uncompared`.
 
 Checkpoint: `just test repo-deps`; `cargo nextest` for `test-toolkit` kache/shipped-schema contracts; each port task's smell-grep output in the log.
 
@@ -398,8 +470,9 @@ Checkpoint: `just test repo-deps`; `cargo nextest` for `test-toolkit` kache/ship
     - `.githooks/pre-push` and the dispatcher need no change (they already launch `cargo run -p repo-deps … --bin ci-push`); the task proves that with a test that greps them for the absence of any interpreter name (the guard also covers it).
     - Risk: `consolidation.py` (2,826 lines) reads Cargo metadata and test targets; it needs `cargo_metadata` (in `local-tools`) and `sniff`; its tests were the heaviest Python suite, so its goldens are the largest; capture them from a minimal temp workspace made by the test, not the real repo.
 - [ ] **3.7 Workflow and YAML switch** — owns `.github/workflows/*.yml`, `.github/actions/**`, `.github/ci/README.md`, `.github/ci/schemas/README.md`.
-    - This task starts only after 3.2, 3.3, 3.4, 3.5, 3.6 are merged into the worktree; it is the **single owner** of all workflow files so no two agents edit one YAML.
+    - This task starts only after 3.2, 3.3, 3.4, 3.5, 3.6, 3.8 are merged into the worktree; it is the **single owner** of all workflow files so no two agents edit one YAML.
     - Replace each `python3 scripts/ci/X.py …` / `"${PYTHON}" …` with `scripts/ci/tool.sh <bin> <subcommand> …` (flags unchanged); add the bootstrap step of R8 to `ci.yml` scope/lint jobs, `_package-ci.yml`, `_area-ci.yml`, `ci-infra-retry.yml`, `distribute-binaries.yml`, `release-plz.yml`, `build-integrations.yml`, `area-drift.yml`; add the `cell_helper` plumbing and the guest `ci-cell completion` call to `_wsl-ci.yml`; remove `PYTHONUTF8`, the guest `python3` package, the `setup-dist` venv, and the Python comments naming deleted modules (rewrite them to name the Rust owner: Authoring discipline in `CLAUDE.md`).
+    - `ci.yml` `permission-scope` job (R19): "Classify the change" checks for and runs `$TRUSTED/scripts/ci/permission-scope.sh scope …`; "Write the report" runs `cargo run -q --locked -p darkmatter --example permission_widening -- --decide …` in the trusted checkout (after "Set up the trusted toolchain", which already runs whenever `decision=compare`); the `python3 -I` calls and the job-header text naming the script are rewritten. In `ci_workflow_contracts.rs`, the permission-scope assertions (around lines 10208, 10214, 10301 today) assert the new commands and that the job still runs nothing from the candidate checkout.
     - Run `actionlint` over every changed workflow and `jq`/`yq` checks of the `.github/ci/*.json` registries.
     - Update `tools/test-toolkit/tests/ci_workflow_contracts.rs` (209 Python references) in this task only: each assertion that a step runs `python3 scripts/ci/X.py` becomes an assertion that it runs `scripts/ci/tool.sh <bin> <subcommand>`; assertions that pin Python-specific behavior (`PYTHONUTF8`, guest `python3`) are deleted with their tests; new assertions: the guest completion step uses the archive's `ci-cell` and installs no interpreter; the bootstrap step precedes the first `tool.sh` use in each workflow; `ci-gate` is unchanged and still contains no release-specific condition.
 
@@ -426,11 +499,12 @@ Goal: delete Python and its plumbing, enable the guard, update docs.
 - [ ] **5.1 Delete Python** — owns deletions only.
     - `git rm` every `scripts/ci/*.py`, `scripts/distribution/*.py`, `scripts/dependency-report/*.py`, `scripts/{shipped_schemas,kache-config-merge}.py`, `tools/test-toolkit/tests/fixtures/release_path/driver.py`, `scripts/ci/fixtures/pre-push/affected_scope_stub.py`, `scripts/distribution/pinned-python.sh`, `scripts/ci/requirements-distribution.txt`, tracked `__pycache__` dirs, and the golden-capture helpers of R9. Keep `scripts/*/fixtures/**` data files.
     - Remove `capture-parity.ts` and the python-gated test leg (R15); reword the TS tests' "Python contract" text.
+    - Remove the three `evidence-client` corpus generators and the `fixtures-check` recipe, and rewrite `evidence-client/docs/fixtures.md` and `evidence-client/tests/fixtures/qualification/README.md` as R15 says (this one doc edit belongs to 5.1 because it goes with the deletion).
     - Remove from `scripts/Cargo.toml` every `.py` entry of `companion-suites`, from `.github/ci/suite-registry.json` the matching entries, from `tools/test-toolkit/Cargo.toml` the `source-inputs` that named deleted files; fix the `ci-push-test-tool` bin comment ("gh/just/python/cargo stand-ins" → "gh/just/cargo").
-    - `rg -n 'python|\.py\b' scripts .github just justfile tools prompts .githooks sniff/justfile` and resolve every remaining hit by deletion or rewording; hits in comments naming deleted modules are rewritten to name the Rust owner.
+    - `rg -n 'python|\.py\b' scripts .github just justfile tools prompts .githooks sniff/justfile evidence-client` and `git ls-files '*.py'` (checked against R14's whole-tree exclusions) and resolve every remaining hit by deletion or rewording; hits in comments naming deleted modules are rewritten to name the Rust owner.
 - [ ] **5.2 Docs and skills** — owns `docs/`, READMEs, skills, `CLAUDE.md`.
     - Pages (audience: a developer with no repo experience; lead with what the reader can do, show one example per rule, add a Mermaid diagram for the bootstrap flow `tool.sh → prebuilt dir | cargo run → exit 127` and for the WSL2 guest flow): `docs/initialization.md` (no Python install step), `docs/releases.md`, `docs/kache-strategy.md`, `docs/distribution.md` (commands are `release-ops …`; the pinned-Python/venv text is removed), `docs/testing-strategy.md`, `docs/dependencies.md` (new optional deps `ci-planner`, `evidence-client`; no new third-party crate), `docs/cicd/{evidence,schema-versions,test-inputs}.md`, `docs/topics/ci-cd.md`, `.github/ci/README.md`, `.github/ci/schemas/README.md`, `scripts/README` content, `tools/test-toolkit/README.md` (the guard), `scripts/dependency-report/README.md` (overview) plus new `scripts/docs/{ci-tools,release-ops,dev-edit}.md` command references (README remains an overview; command/flag reference lives in `docs/`).
-    - Skills: `.claude/skills/os/{SKILL,build-hosts,ci-evidence,ci-runners,windows,wsl,macos}.md` (remove interpreter provisioning and the WSL2 guest `python3` text; add: the guest runs the archive's `ci-cell`; the Windows `python3` MSYS shim facts are removed as no longer applicable), `.claude/skills/rust-devops/{SKILL,ci-cd,deployment-platforms}.md`, `.claude/skills/rust-testing/{tiers-and-gating,fixtures,tier-filters,verification-scope}.md`, `.claude/skills/just/SKILL.md` and `.claude/agents/just-scripter.md` with its `.codex`, `.gemini`, `.opencode`, `.qwen` copies: replace every instruction to script in Python with Bash or a `repo-deps` Rust subcommand (all five agent copies identically).
+    - Skills: `.claude/skills/os/{SKILL,build-hosts,ci-evidence,ci-runners,windows,wsl,macos}.md` (remove interpreter provisioning and the WSL2 guest `python3` text; add: the guest runs the archive's `ci-cell`; the Windows `python3` MSYS shim facts are removed as no longer applicable), `.claude/skills/rust-devops/{SKILL,ci-cd,deployment-platforms}.md` (including its permission-report text, which names `permission_scope.py`), `.claude/skills/darkmatter/SKILL.md` (the `permission_widening` example gains `--decide`), `.claude/skills/rust-testing/{tiers-and-gating,fixtures,tier-filters,verification-scope}.md`, `.claude/skills/just/SKILL.md` and `.claude/agents/just-scripter.md` with its `.codex`, `.gemini`, `.opencode`, `.qwen` copies: replace every instruction to script in Python with Bash or a `repo-deps` Rust subcommand (all five agent copies identically).
     - `CLAUDE.md`: no Python mention exists to remove beyond the CI Structure text that names `affected_scope.py` (already the planner prerequisite's); update only what this feature changes: the OS section's "Windows and macOS traps" sentence if it names Python; add one bullet under "Best Practices" stating that repository automation is Rust/Bash and the guard enforces it.
     - Do not add a link from any `docs/` page to this feature or its date (rule in `CLAUDE.md`); document behavior in the page's own words.
 - [ ] **5.3 Enable the guard** — after 5.1 and 5.2.
