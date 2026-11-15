@@ -638,13 +638,15 @@ def _scan_file(
         boundary = match.end()
 
 
-def _declarations(text: str, unit: _File) -> None:
+def _declarations(text: str, unit: _File, mod_lines: Iterable[re.Match[str]]) -> None:
     """The top-level `mod name;` declarations of a file, with their attributes.
 
-    Only valid for a file whose declarations are all at column zero; `scan`
-    routes every other file through the full scanner.
+    `mod_lines` is `_MOD_LINE.finditer(text)`, which `scan` has already run to
+    decide this file needs no full scan. Only valid for a file whose
+    declarations are all at column zero; `scan` routes every other file through
+    the full scanner.
     """
-    for match in _MOD_LINE.finditer(text):
+    for match in mod_lines:
         attributes: list[str] = []
         cursor = match.start()
         while cursor > 0:
@@ -698,6 +700,14 @@ def scan(
         return cache[path]
 
     hot: dict[str, bool] = {}
+    # `_MOD_LINE` tries every offset of a file, about 1.5 s over the workspace,
+    # so its matches are kept for `_declarations` rather than found twice.
+    mod_lines: dict[str, list[re.Match[str]]] = {}
+
+    def module_lines(path: str, text: str) -> list[re.Match[str]]:
+        if path not in mod_lines:
+            mod_lines[path] = list(_MOD_LINE.finditer(text))
+        return mod_lines[path]
 
     def needs_tokens(path: str, text: str) -> bool:
         """Whether a file needs the full scanner rather than its declarations alone.
@@ -711,7 +721,7 @@ def scan(
         if path not in hot:
             hot[path] = any(
                 matcher.may_match(literal) for literal in _LITERAL.findall(text)
-            ) or any(match.group("indent") for match in _MOD_LINE.finditer(text))
+            ) or any(match.group("indent") for match in module_lines(path, text))
         return hot[path]
 
     wide: dict[Target, list[Reference]] = {}
@@ -747,7 +757,7 @@ def scan(
                     wide=wide.setdefault(target, []),
                 )
             else:
-                _declarations(text, unit)
+                _declarations(text, unit, module_lines(unit.path, text))
             for name, module, is_test, path_attribute in unit.children:
                 if path_attribute is not None:
                     candidates_for_child = [

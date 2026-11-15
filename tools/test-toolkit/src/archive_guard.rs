@@ -1280,6 +1280,17 @@ fn exempted(toks: &[Tok]) -> BTreeSet<usize> {
     exempt
 }
 
+/// Whether `source` contains a variable name some form's `env!` literal needs.
+///
+/// A [`Kind::Str`] body is the literal's raw source text (escapes are not
+/// decoded), so a form whose literal is [`MANIFEST_VAR`] or starts with
+/// [`BIN_EXE_PREFIX`] — and a literal starting with [`HOSTED_ROOT`] — can only
+/// occur in a file containing that text verbatim. Most eligible files contain
+/// none, and skipping their tokenization is most of a full-tree scan's cost.
+fn spells_a_form_variable(source: &str) -> bool {
+    source.contains(MANIFEST_VAR) || source.contains(BIN_EXE_PREFIX)
+}
+
 /// Every compile-time path form in `source`, whether or not it sits in a
 /// recognized runtime-first expression.
 ///
@@ -1288,6 +1299,9 @@ fn exempted(toks: &[Tok]) -> BTreeSet<usize> {
 /// the filtered violation list would declare the harness's own implementation
 /// stale.
 fn raw_forms(source: &str) -> Vec<(usize, FormKind)> {
+    if !spells_a_form_variable(source) {
+        return Vec::new();
+    }
     occurrences(&tokenize(source))
         .into_iter()
         .map(|found| (found.line, found.kind))
@@ -1297,6 +1311,9 @@ fn raw_forms(source: &str) -> Vec<(usize, FormKind)> {
 /// Every violation in `source`: raw forms minus the recognized safe fallbacks,
 /// plus the independent hosted-root literal check.
 fn violations_in(source: &str) -> Vec<(usize, &'static str)> {
+    if !spells_a_form_variable(source) && !source.contains(HOSTED_ROOT) {
+        return Vec::new();
+    }
     let toks = tokenize(source);
     let exempt = exempted(&toks);
 

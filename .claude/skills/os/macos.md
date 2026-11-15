@@ -483,6 +483,18 @@ alias, so a script that defines helper functions runs under `/bin/bash`.
 - After an OS upgrade, third-party menu-bar and window overlays are the first
   suspects for WindowServer load.
 
+## A copied system binary must stay re-signed in fixtures
+
+`scripts/kache-host.sh`'s passthrough probe copies `/usr/bin/printenv` and
+re-signs it ad hoc (`codesign --force -s -`, about 0.1–0.2 s) before running
+it. Making the kache fixture's fake `codesign` skip that re-sign looked like
+free time, but every parallel run of `kache_host_contracts` then hung: the
+fixture's freshly written scripts sat at 0% CPU in `/usr/bin/env bash
+<script>` until nextest's 30 s timeout, while each test still passed alone.
+The cause was not isolated (a stalled code-signing check on new files is the
+likely one). Keep the real re-sign in fixtures that execute the copy.
+Observed 2026-11-12.
+
 ## Shared-cache dylibs
 
 Some system dylibs exist only in dyld's shared cache, so a missing

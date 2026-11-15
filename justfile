@@ -1116,10 +1116,13 @@ _ensure-kache:
     # today. Already on the serving device → that IS the store (still pinned in
     # the config file; spec §2 ruling); otherwise the probe's cascade
     # candidate. A doctor failure here makes placement undecidable — same skip
-    # bucket as any other pre-activation failure.
+    # bucket as any other pre-activation failure. `config-source` rather than
+    # `report`: both print doctor's store and its failure the same way, and
+    # this step reads nothing else, while `report` also runs the clone checks
+    # and the passthrough probe (step 5 runs that probe itself).
     report_out=""
     report_rc=0
-    report_out="$(./scripts/kache-host.sh report 2>&1)" || report_rc=$?
+    report_out="$(./scripts/kache-host.sh config-source 2>&1)" || report_rc=$?
     if [[ $report_rc -ne 0 ]]; then
         kache_off "kache doctor failed after install ($(sed -n 's/^kache-host: error=//p' <<<"$report_out" | head -1)) — store placement is undecidable."
     fi

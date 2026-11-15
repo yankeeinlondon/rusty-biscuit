@@ -1105,9 +1105,84 @@ fn report_names_a_missing_config_base_dir_as_an_invalid_base() {
 /// one-element array form is not. A path that exists but is not a directory
 /// is one kache cannot clone into, so it is invalid here though `wt`
 /// accepts it.
+///
+/// Each row runs `report` once, so each is its own `#[test]` (stamped by
+/// `worktree_base_tests!`) rather than a loop that grows past the L1 budget.
+/// In `config` and `expected`, `<base>`, `<repository>`, and `<file>` stand
+/// for the scratch paths, and `<base-json>`/`<repository-json>` for their
+/// JSON string forms.
 #[cfg(unix)]
-#[test]
-fn report_resolves_the_worktree_base_by_the_wt_contract() {
+struct WorktreeBaseCase {
+    id: &'static str,
+    wt: Option<&'static str>,
+    config: Option<&'static str>,
+    expected: &'static str,
+}
+
+#[cfg(unix)]
+const WORKTREE_BASE_CASES: &[WorktreeBaseCase] = &[
+    WorktreeBaseCase {
+        id: "wt-wins-over-a-malformed-config",
+        wt: Some("<base>"),
+        config: Some("{"),
+        expected: "base=covered path=<base>",
+    },
+    WorktreeBaseCase {
+        id: "an-empty-wt-defers-to-the-config",
+        wt: None,
+        config: Some("{\"base_dir\": <base-json>, \"extra\": 1}"),
+        expected: "base=covered path=<base>",
+    },
+    WorktreeBaseCase {
+        id: "the-one-element-array-form",
+        wt: None,
+        config: Some("[<base-json>]"),
+        expected: "base=covered path=<base>",
+    },
+    WorktreeBaseCase {
+        id: "a-config-base-dir-naming-a-git-repository",
+        wt: None,
+        config: Some("{\"base_dir\": <repository-json>}"),
+        expected: "base=invalid reason=config-base-dir-is-a-git-repository path=<repository>",
+    },
+    WorktreeBaseCase {
+        id: "no-base-dir-key",
+        wt: None,
+        config: Some("{}"),
+        expected: "base=invalid reason=config-malformed path=",
+    },
+    WorktreeBaseCase {
+        id: "a-null-base-dir",
+        wt: None,
+        config: Some("{\"base_dir\": null}"),
+        expected: "base=invalid reason=config-malformed path=",
+    },
+    WorktreeBaseCase {
+        id: "a-repeated-base-dir",
+        wt: None,
+        config: Some("{\"base_dir\": <base-json>, \"base_dir\": <base-json>}"),
+        expected: "base=invalid reason=config-malformed path=",
+    },
+    WorktreeBaseCase {
+        id: "a-wt-naming-a-file",
+        wt: Some("<file>"),
+        config: None,
+        expected: "base=invalid reason=wt-not-a-directory path=<file>",
+    },
+    WorktreeBaseCase {
+        id: "nothing-configured",
+        wt: None,
+        config: None,
+        expected: "base=unconfigured path=-",
+    },
+];
+
+#[cfg(unix)]
+fn assert_report_resolves_the_worktree_base(id: &str) {
+    let case = WORKTREE_BASE_CASES
+        .iter()
+        .find(|case| case.id == id)
+        .unwrap_or_else(|| panic!("no worktree-base case `{id}`"));
     let scratch = tempfile::tempdir().expect("tempdir");
     let base = scratch.path().join("base");
     fs::create_dir_all(&base).expect("base");
@@ -1116,77 +1191,72 @@ fn report_resolves_the_worktree_base_by_the_wt_contract() {
     let file = scratch.path().join("file");
     fs::write(&file, "").expect("file");
     let quoted = |path: &std::path::Path| serde_json::to_string(path).expect("JSON path");
+    let expand = |template: &str| {
+        template
+            .replace("<base-json>", &quoted(&base))
+            .replace("<repository-json>", &quoted(&repository))
+            .replace("<base>", &base.display().to_string())
+            .replace("<repository>", &repository.display().to_string())
+            .replace("<file>", &file.display().to_string())
+    };
 
-    let cases: Vec<(&str, Option<PathBuf>, Option<String>, String)> = vec![
-        (
-            "WT wins over a malformed config",
-            Some(base.clone()),
-            Some("{".to_owned()),
-            format!("base=covered path={}", base.display()),
-        ),
-        (
-            "an empty WT defers to the config",
-            None,
-            Some(format!("{{\"base_dir\": {}, \"extra\": 1}}", quoted(&base))),
-            format!("base=covered path={}", base.display()),
-        ),
-        (
-            "the one-element array form",
-            None,
-            Some(format!("[{}]", quoted(&base))),
-            format!("base=covered path={}", base.display()),
-        ),
-        (
-            "a config base_dir naming a Git repository",
-            None,
-            Some(format!("{{\"base_dir\": {}}}", quoted(&repository))),
-            format!(
-                "base=invalid reason=config-base-dir-is-a-git-repository path={}",
-                repository.display()
-            ),
-        ),
-        (
-            "no base_dir key",
-            None,
-            Some("{}".to_owned()),
-            "base=invalid reason=config-malformed path=".to_owned(),
-        ),
-        (
-            "a null base_dir",
-            None,
-            Some("{\"base_dir\": null}".to_owned()),
-            "base=invalid reason=config-malformed path=".to_owned(),
-        ),
-        (
-            "a repeated base_dir",
-            None,
-            Some(format!(
-                "{{\"base_dir\": {0}, \"base_dir\": {0}}}",
-                quoted(&base)
-            )),
-            "base=invalid reason=config-malformed path=".to_owned(),
-        ),
-        (
-            "a WT naming a file",
-            Some(file.clone()),
-            None,
-            format!("base=invalid reason=wt-not-a-directory path={}", file.display()),
-        ),
-        ("nothing configured", None, None, "base=unconfigured path=-".to_owned()),
-    ];
-    for (label, wt, config, expected) in cases {
-        let (code, stdout) = report_with(|fixture| {
-            if let Some(wt) = wt {
-                fixture.set_wt_env(wt);
-            }
-            if let Some(config) = config {
-                fs::write(fixture.home().join(".worktree.json"), config).expect("config");
-            }
-        });
-        assert_eq!(code, Some(0), "{label}:\n{stdout}");
-        assert!(
-            stdout.contains(&format!("kache-host: {expected}")),
-            "{label}: expected `{expected}`:\n{stdout}"
-        );
-    }
+    let (code, stdout) = report_with(|fixture| {
+        if let Some(wt) = case.wt {
+            fixture.set_wt_env(PathBuf::from(expand(wt)));
+        }
+        if let Some(config) = case.config {
+            fs::write(fixture.home().join(".worktree.json"), expand(config)).expect("config");
+        }
+    });
+    let expected = expand(case.expected);
+    assert_eq!(code, Some(0), "{id}:\n{stdout}");
+    assert!(
+        stdout.contains(&format!("kache-host: {expected}")),
+        "{id}: expected `{expected}`:\n{stdout}"
+    );
+}
+
+#[cfg(unix)]
+macro_rules! worktree_base_tests {
+    ($($test:ident => $id:literal),* $(,)?) => {
+        $(#[test]
+        fn $test() {
+            assert_report_resolves_the_worktree_base($id);
+        })*
+
+        const LISTED_WORKTREE_BASE_CASES: &[&str] = &[$($id),*];
+    };
+}
+
+#[cfg(unix)]
+worktree_base_tests! {
+    report_resolves_the_worktree_base_when_wt_wins_over_a_malformed_config => "wt-wins-over-a-malformed-config",
+    report_resolves_the_worktree_base_when_an_empty_wt_defers_to_the_config => "an-empty-wt-defers-to-the-config",
+    report_resolves_the_worktree_base_from_the_one_element_array_form => "the-one-element-array-form",
+    report_resolves_the_worktree_base_when_a_config_base_dir_names_a_git_repository => "a-config-base-dir-naming-a-git-repository",
+    report_resolves_the_worktree_base_when_no_base_dir_key => "no-base-dir-key",
+    report_resolves_the_worktree_base_when_a_null_base_dir => "a-null-base-dir",
+    report_resolves_the_worktree_base_when_a_repeated_base_dir => "a-repeated-base-dir",
+    report_resolves_the_worktree_base_when_a_wt_names_a_file => "a-wt-naming-a-file",
+    report_resolves_the_worktree_base_when_nothing_is_configured => "nothing-configured",
+}
+
+/// Every row of [`WORKTREE_BASE_CASES`] has exactly one test in
+/// `worktree_base_tests!`, so a new row cannot go untested.
+#[cfg(unix)]
+#[test]
+fn report_resolves_the_worktree_base_by_the_wt_contract() {
+    let table: Vec<&str> = WORKTREE_BASE_CASES.iter().map(|case| case.id).collect();
+    let mut sorted_table = table.clone();
+    sorted_table.sort_unstable();
+    sorted_table.dedup();
+    assert_eq!(
+        sorted_table.len(),
+        table.len(),
+        "duplicate case id in {table:?}"
+    );
+    assert_eq!(
+        LISTED_WORKTREE_BASE_CASES, table,
+        "worktree_base_tests! must list every WORKTREE_BASE_CASES row once, in order"
+    );
 }

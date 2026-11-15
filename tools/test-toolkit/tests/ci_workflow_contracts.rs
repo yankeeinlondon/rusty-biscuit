@@ -5441,45 +5441,47 @@ fn the_plan_schema_version_matches_the_frozen_contract() {
     );
 }
 
-/// Every `archive_guard` shape the shipped planner emits, read back by the
-/// guard's own contract-enforcing reader.
+/// The resolved plan the shipped planner (`script`, run by `python` from the
+/// checkout) emits for `arguments`, read back by the archive-path guard's own
+/// contract-enforcing reader.
 ///
-/// The reader validates the whole resolved-plan contract, so it can now reject
-/// a document the planner considers valid. Only a fixture that feeds it the
-/// real emitter's output catches that divergence; hand-written fixtures agree
-/// with whichever side wrote them. Skipped where no Python interpreter exists,
-/// as its sibling above is.
-#[test]
-fn the_shipped_planner_emits_plans_the_guards_reader_accepts() {
-    use test_toolkit::archive_guard::{GuardPlan, ScanMode};
+/// The reader validates the whole resolved-plan contract, so it can reject a
+/// document the planner considers valid. Only a fixture that feeds it the real
+/// emitter's output catches that divergence; hand-written fixtures agree with
+/// whichever side wrote them. Each shape is its own test because each planner
+/// run takes over a second.
+fn shipped_plan_read_back(
+    python: &str,
+    script: &str,
+    arguments: &[&str],
+) -> test_toolkit::archive_guard::GuardPlan {
+    let output = Command::new(python)
+        .current_dir(repo_root())
+        .args([script, "--resolved-plan"])
+        .args(arguments)
+        .output()
+        .expect("the probed interpreter must still be runnable");
+    assert!(
+        output.status.success(),
+        "the planner must resolve a plan for {arguments:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan = String::from_utf8(output.stdout).expect("the resolved plan is UTF-8");
+    test_toolkit::archive_guard::GuardPlan::from_plan_json(Path::new("resolved-plan.json"), &plan)
+        .unwrap_or_else(|err| panic!("the guard must read the planner's own document: {err}"))
+}
 
+/// Skipped where no Python interpreter exists, as its sibling above is; so are
+/// the two tests below.
+#[test]
+fn the_shipped_planner_emits_an_unselected_plan_the_guards_reader_accepts() {
     let Some(python) = python_interpreter() else {
         eprintln!("no Python interpreter is available; skipping the shipped-plan fixture");
         return;
     };
-    let root = repo_root();
 
-    let resolve = |arguments: &[&str]| -> String {
-        let output = Command::new(python)
-            .current_dir(&root)
-            .args(["scripts/ci/affected_scope.py", "--resolved-plan"])
-            .args(arguments)
-            .output()
-            .expect("the probed interpreter must still be runnable");
-        assert!(
-            output.status.success(),
-            "the planner must resolve a plan for {arguments:?}: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        String::from_utf8(output.stdout).expect("the resolved plan is UTF-8")
-    };
-
-    let read_back = |arguments: &[&str]| -> GuardPlan {
-        GuardPlan::from_plan_json(Path::new("resolved-plan.json"), &resolve(arguments))
-            .unwrap_or_else(|err| panic!("the guard must read the planner's own document: {err}"))
-    };
-
-    let documentation = read_back(&["--", "README.md"]);
+    let documentation =
+        shipped_plan_read_back(python, "scripts/ci/affected_scope.py", &["--", "README.md"]);
     assert!(
         !documentation.selected,
         "a documentation-only change selects no scan"
@@ -5488,12 +5490,36 @@ fn the_shipped_planner_emits_plans_the_guards_reader_accepts() {
         !documentation.reason.trim().is_empty(),
         "an unselected plan still says why"
     );
+}
 
-    let full = read_back(&["--all"]);
+#[test]
+fn the_shipped_planner_emits_a_full_tree_plan_the_guards_reader_accepts() {
+    use test_toolkit::archive_guard::ScanMode;
+
+    let Some(python) = python_interpreter() else {
+        eprintln!("no Python interpreter is available; skipping the shipped-plan fixture");
+        return;
+    };
+
+    let full = shipped_plan_read_back(python, "scripts/ci/affected_scope.py", &["--all"]);
     assert!(full.selected, "an explicit full-scope request selects the guard");
     assert_eq!(full.mode, ScanMode::FullTree);
+}
 
-    let changed = read_back(&["--", "tools/test-toolkit/src/archive_guard.rs"]);
+#[test]
+fn the_shipped_planner_emits_a_changed_plan_the_guards_reader_accepts() {
+    use test_toolkit::archive_guard::ScanMode;
+
+    let Some(python) = python_interpreter() else {
+        eprintln!("no Python interpreter is available; skipping the shipped-plan fixture");
+        return;
+    };
+
+    let changed = shipped_plan_read_back(
+        python,
+        "scripts/ci/affected_scope.py",
+        &["--", "tools/test-toolkit/src/archive_guard.rs"],
+    );
     let ScanMode::Changed(listed) = &changed.mode else {
         panic!("a change inventory resolves a changed scan, got {:?}", changed.mode);
     };
