@@ -2,7 +2,7 @@
 kind: feature
 name: next-gen-pipeline
 date: 2026-10-26
-status: implemented
+status: abandoned
 next_spec: 2026-11-13-r2-evidence
 related:
   - 2026-10-26-change-detection

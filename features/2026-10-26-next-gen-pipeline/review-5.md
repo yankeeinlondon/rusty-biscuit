@@ -19,6 +19,13 @@ previous: 2026-10-26-next-gen-pipeline/review-4.md
 
 # Review 5
 
+> **Closed 2026-11-13 by the `r2-only-evidence` ruling** (spec frontmatter).
+> R1-F4 was not repaired: the author retired the Worker, D1, and HTTP API
+> this review assessed, so no bound remains to verify, and the review/fix
+> cycle ends here with no review 6. The replacement design is
+> `2026-11-13-r2-evidence`. The findings below are kept as the record of the
+> retired implementation.
+
 The feature is **not production ready**. R1-F4 remains partially fixed: local
 correctness and the earlier optimizations are verified, but the required
 deployed check and supported-limit propagation are unfinished. There are no
