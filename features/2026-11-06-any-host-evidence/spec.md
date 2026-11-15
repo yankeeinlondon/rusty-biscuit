@@ -5,6 +5,8 @@ date: 2026-11-06
 status: planned
 depends-on:
   - 2026-11-06-rust-evidence-client
+related:
+  - 2026-11-13-r2-evidence
 next_spec: 2026-11-06-merge-triggered-os-runs
 $schema:
   status: |-

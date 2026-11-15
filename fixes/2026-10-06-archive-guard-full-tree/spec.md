@@ -7,6 +7,7 @@ related:
   - 2026-09-19-less-brittle
   - 2026-10-05-worker-git-processes
   - 2026-10-06-archive-key-helper
+  - 2026-11-13-r2-evidence
 reviewed: true
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: "2026-10-06"

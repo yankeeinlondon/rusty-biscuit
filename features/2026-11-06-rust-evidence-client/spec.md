@@ -4,7 +4,7 @@ name: rust-evidence-client
 date: 2026-11-06
 status: planned
 depends-on:
-  - 2026-10-26-next-gen-pipeline
+  - 2026-11-13-r2-evidence
   - 2026-11-01-rust-pre-push
   - 2026-10-28-publish
 next_spec: 2026-11-06-any-host-evidence
