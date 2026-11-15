@@ -285,3 +285,21 @@ file format. The two fixture-manifest readers are test code only.
 logic are Phase 2. No Python under `scripts/` changed, no producer or reader
 calls the new crate, and the Worker under `tools/evidence-store/` is
 untouched; its own parity copy still exists.
+
+## Phase 2
+
+### Setup (orchestrator)
+
+- `biscuit-hash` gains the optional `sha256` feature: `sha256_hash_bytes(&[u8])
+  -> String` and `sha256_hash_reader(impl Read) -> io::Result<String>`, lowercase
+  hex, on `sha2` 0.10.9, which was already in the lock through
+  `biscuit-terminal-cli`. Default features and the JSON canonicalizer are
+  unchanged. Tests: FIPS 180-2 vectors, a streamed read in uneven, interrupted
+  chunks equal to the whole slice, and a propagated read error (unit tests,
+  plus the module doctest). `cargo nextest run -p biscuit-hash --all-features`
+  ran 69 tests and all passed. README, `docs/dependencies.md`, and the `biscuit-hash` skill's
+  `library-api.md` describe the feature.
+- `evidence-client` depends on `biscuit-hash` with `default-features = false`
+  and `sha256`. The `l1` binary declares the new modules `documents`,
+  `input_identity`, `keys`, and `parity` up front, so the two Wave 2
+  subagents never edit the same file.
