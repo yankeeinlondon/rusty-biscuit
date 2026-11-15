@@ -1,0 +1,63 @@
+{
+  "arguments": {
+    "repo": {
+      "$path": "<tmp>/tmpt004-00/repo"
+    },
+    "root": {
+      "$path": "<tmp>/tmpt004-00/evidence"
+    }
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "evidence_index.collect",
+  "filesystem": {
+    "file": "snapshots/132dd2fb7050287d4fb65e36eb8a0acb3b9319fc6af36080e618f44b178140d4.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/feat/listing",
+    "objects": "graphs/2f0f26a20af7e9756cc71f4c89d23a288093d9211fb68d8534a59b92fe9889c5.json",
+    "refs": {
+      "refs/heads/feat/listing": "ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "refs/heads/main": "afc6b5f29072991f58c744c9cd27c15bcfc23f94"
+    },
+    "repository": "<tmp>/tmpt004-00/repo",
+    "symrefs": {}
+  },
+  "id": "EvidenceIndexTests.test_an_unknown_commit_and_a_torn_manifest_line_are_still_listed-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_index/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_index"
+  },
+  "result": [
+    {
+      "branch": null,
+      "cells": 1,
+      "commit_date": null,
+      "duration_s": 10,
+      "environments": [
+        {
+          "cells": 1,
+          "duration_s": 10,
+          "environment": "macos-latest",
+          "failed": 0,
+          "missing_reports": 0,
+          "recorded": "<mtime>"
+        }
+      ],
+      "failed": 0,
+      "path": "<tmp>/tmpt004-00/evidence/ffffffffffffffffffffffffffffffffffffffff",
+      "recorded": "<mtime>",
+      "result": "pass",
+      "sha": "ffffffffffffffffffffffffffffffffffffffff",
+      "subject": null
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "EvidenceIndexTests.test_an_unknown_commit_and_a_torn_manifest_line_are_still_listed-000",
+  "suite": "test_evidence_index",
+  "test_id": "EvidenceIndexTests.test_an_unknown_commit_and_a_torn_manifest_line_are_still_listed",
+  "test_outcome": "pass"
+}

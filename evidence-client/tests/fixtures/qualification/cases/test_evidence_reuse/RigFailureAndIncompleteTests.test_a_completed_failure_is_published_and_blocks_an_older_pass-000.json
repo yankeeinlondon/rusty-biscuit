@@ -1,0 +1,86 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/87569923520bd3389703b727a100205414b3ce4ac2d16e14c0840d560c6b4336.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "4490433372e341bccdb018be5f5d98558b8ac94c",
+      "80a3bc08e2c496334c3f6dfc071839884504ad2d",
+      "d330f680b5d5f225d7a89cdb66e2e9454dd9b206"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/6999867376a99f60d5ae70877813c09a1d236e2366c4e1e63ad876461821c92c.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/wsl2-ubuntu": "51a6a7b60048df6dca5f02728ea7113ff0fa5c8e",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigFailureAndIncompleteTests.test_a_completed_failure_is_published_and_blocks_an_older_pass-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt140-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "WSL2 (cross-check archive mode)",
+              "os": "Linux",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/wsl2-ubuntu/alpha-L1-pass"
+            },
+            "observation": "5f5119e49b49bbfabc49c07129a79b5967d98141c9858cc6b8a71724a90e7bc8",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigFailureAndIncompleteTests.test_a_completed_failure_is_published_and_blocks_an_older_pass-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigFailureAndIncompleteTests.test_a_completed_failure_is_published_and_blocks_an_older_pass",
+  "test_outcome": "pass"
+}

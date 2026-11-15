@@ -1,0 +1,50 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_dir": "<root>/stage",
+    "stage_dir": "<root>/stage"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "completion",
+    "prior_receipt_path"
+  ],
+  "entry_point": "local_evidence.record_cells",
+  "filesystem": {
+    "file": "snapshots/8c118fb0962de25f7b71a060bbe8cd7f660e7f4012671723b053ffce58002dca.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "47b9034b0cf97d3438e85c1b628671537de789b7",
+      "9af856a339a8f8b41ebe4e13a38fe55aeb8a82c8",
+      "b00972bdac4a2bf4cba32d749ec85de9d184fc86",
+      "b8d66f38f4a5f9c584e5320e81f524378735a7a8",
+      "c85ea85530d76dcbb36eda7869957163165418e7",
+      "ea3fd03e2cbdb6eff6f811596c84d4a3521ff26d"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/a1e9fbbf75d5dc33b4facff1bdc4c76e9994c254c6cb006596bc2947ad79a842.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "CrossCheckPublicationTests.test_a_hook_receipt_and_a_cross_check_receipt_combine-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt014-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "{\"base\":\"6e623047e40d653c65da09740e01079a08839488\",\"cells\":[{\"backends\":[],\"completion\":\"complete\",\"counts\":{\"errored\":0,\"failed\":0,\"passed\":3,\"skipped\":0,\"total\":3},\"duration_s\":12,\"exit_code\":0,\"gate\":\"L1\",\"gate_input_identity\":\"f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a\",\"outcome\":\"pass\",\"package\":\"alpha\",\"report\":\"L1/alpha.xml\"}],\"completion\":\"complete\",\"environment\":\"macos-latest\",\"head\":\"8fa24cff22cbc22809c363962a9757deaa5301ea\",\"host\":{\"kernel\":\"Darwin 27.2.0\",\"os\":\"Darwin\",\"report_dir\":\"<root>/stage\"},\"schema_version\":2,\"scope_identity\":\"0bd41215be38a5f4e1e3e755b330f1afe1c566721959f944548aef5e367b752c\",\"tree\":\"fce3fdb921670eca643f98d3e0eab23b32c2e33a\"}",
+  "schema": "qualification-case/v1",
+  "state_of": "CrossCheckPublicationTests.test_a_hook_receipt_and_a_cross_check_receipt_combine-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "CrossCheckPublicationTests.test_a_hook_receipt_and_a_cross_check_receipt_combine",
+  "test_outcome": "pass"
+}

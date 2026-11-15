@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "environment": "macos-latest",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json",
+    "report_dir": "",
+    "stage_dir": "<root>/stage"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "completion",
+    "prior_receipt_path"
+  ],
+  "entry_point": "local_evidence.record_cells",
+  "filesystem": {
+    "file": "snapshots/8c118fb0962de25f7b71a060bbe8cd7f660e7f4012671723b053ffce58002dca.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/560871044ec03b8981231e4045348fa145d248477ea2b4ad1f61294b222c2530.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_an_empty_report_dir_is_refused-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt126-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "raised": {
+    "message": "record-cells needs --report-dir: the receipt names where the reports are retained, and the staging directory does not outlive the hook",
+    "type": "builtins.ValueError"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_an_empty_report_dir_is_refused-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_an_empty_report_dir_is_refused",
+  "test_outcome": "pass"
+}

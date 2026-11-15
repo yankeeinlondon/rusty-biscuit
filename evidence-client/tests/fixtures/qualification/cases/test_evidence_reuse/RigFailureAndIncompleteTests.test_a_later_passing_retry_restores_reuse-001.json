@@ -1,0 +1,85 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/7b928df43e38df020eed193a9211464ddd46f345ee1df7c8d6c388f09e37a162.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/8cf9ddb367ee0a884ef15de28c024ccc2e948d54b4535600a8ebc9bf1c32e856.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/windows-latest": "adb37447cae3a4552b9a31d5b59b72e3415da568",
+      "refs/notes/ci-remote/windows-latest": "4b62a34f8e5fc61a67235eeb08c55e7b3e6846da",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigFailureAndIncompleteTests.test_a_later_passing_retry_restores_reuse-001",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt145-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "windows-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "native Windows (cross-check archive mode)",
+              "os": "Windows",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/windows-latest/alpha-L1-pass"
+            },
+            "observation": "599033c167884841d3a9d97924c916f3a354ef435ddf5ba77be2739f1c97070e",
+            "ref": "refs/notes/ci-local/windows-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        }
+      ],
+      [
+        "failed-cell: alpha/windows-latest/L1 failed; failing evidence is diagnostic only"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigFailureAndIncompleteTests.test_a_later_passing_retry_restores_reuse-001",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigFailureAndIncompleteTests.test_a_later_passing_retry_restores_reuse",
+  "test_outcome": "pass"
+}

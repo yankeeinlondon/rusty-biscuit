@@ -1,0 +1,85 @@
+{
+  "arguments": {
+    "repo": {
+      "$path": "<tmp>/tmpt008-00/repo"
+    },
+    "root": {
+      "$path": "<tmp>/tmpt008-00/evidence"
+    }
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "evidence_index.collect",
+  "filesystem": {
+    "file": "snapshots/79193b21775a8372ad4bf6ea63cb305aba4cef6074f2d2626aa11bbdceb3939a.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/feat/listing",
+    "objects": "graphs/2f0f26a20af7e9756cc71f4c89d23a288093d9211fb68d8534a59b92fe9889c5.json",
+    "refs": {
+      "refs/heads/feat/listing": "ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "refs/heads/main": "afc6b5f29072991f58c744c9cd27c15bcfc23f94"
+    },
+    "repository": "<tmp>/tmpt008-00/repo",
+    "symrefs": {}
+  },
+  "id": "EvidenceIndexTests.test_runs_are_named_by_branch_and_subject_newest_first-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_index/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_index"
+  },
+  "result": [
+    {
+      "branch": "feat/listing",
+      "cells": 2,
+      "commit_date": "2026-01-01T00:00:00Z",
+      "duration_s": 60,
+      "environments": [
+        {
+          "cells": 2,
+          "duration_s": 60,
+          "environment": "macos-latest",
+          "failed": 0,
+          "missing_reports": 0,
+          "recorded": "<mtime>"
+        }
+      ],
+      "failed": 0,
+      "path": "<tmp>/tmpt008-00/evidence/ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "recorded": "<mtime>",
+      "result": "pass",
+      "sha": "ebd83fe873213ae2dcd4b95b4056d568299a63fb",
+      "subject": "second commit"
+    },
+    {
+      "branch": "main",
+      "cells": 1,
+      "commit_date": "2026-01-01T00:00:00Z",
+      "duration_s": 10,
+      "environments": [
+        {
+          "cells": 1,
+          "duration_s": 10,
+          "environment": "macos-latest",
+          "failed": 0,
+          "missing_reports": 0,
+          "recorded": 1000000.0
+        }
+      ],
+      "failed": 0,
+      "path": "<tmp>/tmpt008-00/evidence/afc6b5f29072991f58c744c9cd27c15bcfc23f94",
+      "recorded": 1000000.0,
+      "result": "pass",
+      "sha": "afc6b5f29072991f58c744c9cd27c15bcfc23f94",
+      "subject": "first commit"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "EvidenceIndexTests.test_runs_are_named_by_branch_and_subject_newest_first-000",
+  "suite": "test_evidence_index",
+  "test_id": "EvidenceIndexTests.test_runs_are_named_by_branch_and_subject_newest_first",
+  "test_outcome": "pass"
+}

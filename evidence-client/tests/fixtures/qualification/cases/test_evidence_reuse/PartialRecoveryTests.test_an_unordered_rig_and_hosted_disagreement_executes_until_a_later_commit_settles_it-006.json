@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/beta",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "25bb6651750f8dc8f8985a8d04512647f17e151e"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/814affdfcc2630cf515697de7a910f68c33a3aa125b7e6611470322b567ad369.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/08077a486d4771a4112378acddab220c5514e0164d414115aa14a471f047ba2c.json",
+    "refs": {
+      "refs/heads/main": "25bb6651750f8dc8f8985a8d04512647f17e151e",
+      "refs/notes/ci-local/wsl2-ubuntu": "680295a2adb76d57658da5d08b094cf68e784a22"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it-006",
+  "nested_in": "PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it-002",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt102-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+  "schema": "qualification-case/v1",
+  "state_of": "PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it-002",
+  "suite": "test_evidence_reuse",
+  "test_id": "PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it",
+  "test_outcome": "pass"
+}

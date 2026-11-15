@@ -1,0 +1,108 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/669ad64e6cd5b2f9a09398eb823f11a7791d636fe1d6435abcabbdba58050dab.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ee0f08fcc1b6703ea555aef0879bf14adc130e29ddba6566560dd255f72214a1.json",
+    "refs": {
+      "refs/heads/main": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0",
+      "refs/notes/ci-local/wsl2-ubuntu": "48a0645bb1fe30189d64c1ca1934324f8c9cfe08"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "SuccessiveReceiptTests.test_a_malformed_newer_note_does_not_hide_an_older_one-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt173-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        },
+        {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 4,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 12,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "Darwin 27.0.0",
+              "os": "MacOS",
+              "report_dir": "~/.rusty-biscuit/ci-evidence/head"
+            },
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "aabbccddeeff",
+          "measurements": "4 test(s), 0 failed, 12s",
+          "origin": "prior-local",
+          "outcome": "pass",
+          "package": "beta",
+          "report": "beta-L1.xml"
+        }
+      ],
+      [
+        "malformed-receipt: the wsl2-ubuntu note on 93a22a772 is not valid JSON (Expecting property name enclosed in double quotes: line 1 column 2 (char 1))"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "SuccessiveReceiptTests.test_a_malformed_newer_note_does_not_hide_an_older_one-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "SuccessiveReceiptTests.test_a_malformed_newer_note_does_not_hide_an_older_one",
+  "test_outcome": "pass"
+}

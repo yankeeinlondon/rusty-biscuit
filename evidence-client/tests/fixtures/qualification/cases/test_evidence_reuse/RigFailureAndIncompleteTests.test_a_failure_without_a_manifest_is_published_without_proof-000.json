@@ -1,0 +1,48 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/52b0aa709bf6a48816d4146316aaa7543f9be66578845a079fd0c81d042e7448.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/cd8abdca33e213ec815218e6a379c83be73071eed4cbe5af818cca1bcccd7e06.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/wsl2-ubuntu": "9dc8c8cf959c2bfe8a9e92b2d7a00c995c54e44e",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigFailureAndIncompleteTests.test_a_failure_without_a_manifest_is_published_without_proof-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt143-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "failed-cell: alpha/wsl2-ubuntu/L1 failed; failing evidence is diagnostic only"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigFailureAndIncompleteTests.test_a_failure_without_a_manifest_is_published_without_proof-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigFailureAndIncompleteTests.test_a_failure_without_a_manifest_is_published_without_proof",
+  "test_outcome": "pass"
+}

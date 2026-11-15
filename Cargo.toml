@@ -5,6 +5,8 @@ members = [
     "biscuit-clipboard/lib",
     "biscuit-clipboard/service",
     "biscuit-contract/lib",
+    "evidence-client/lib",
+    "evidence-client/cli",
     "reaper/lib",
     "reaper/cli",
     "biscuit-file/cli",

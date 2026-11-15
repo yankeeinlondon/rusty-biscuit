@@ -1,0 +1,102 @@
+{
+  "arguments": {
+    "api": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            "repos/owner/repo/actions/workflows/ci.yml/runs?event=schedule&branch=main&status=success&per_page=50&page=1"
+          ],
+          "result": {
+            "total_count": 0,
+            "workflow_runs": []
+          }
+        }
+      ]
+    },
+    "download": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    },
+    "environments_at": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    },
+    "is_ancestor": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": []
+    },
+    "repo": "owner/repo",
+    "table": [
+      {
+        "events": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "name": "ubuntu-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "windows-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "wsl2-ubuntu"
+      }
+    ]
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.resolve_anchors",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call's repository is outside the sandbox",
+  "id": "NightlyAnchorTests.test_no_successful_nightly_is_a_bootstrap_for_every_scheduled_environment-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "anchors": [
+      {
+        "anchor": null,
+        "covered_cells": null,
+        "environment": "windows-latest",
+        "mode": "full",
+        "reason": "bootstrap-no-run",
+        "source": {
+          "head": null,
+          "kind": "none",
+          "run_id": null
+        }
+      },
+      {
+        "anchor": null,
+        "covered_cells": null,
+        "environment": "wsl2-ubuntu",
+        "mode": "full",
+        "reason": "bootstrap-no-run",
+        "source": {
+          "head": null,
+          "kind": "none",
+          "run_id": null
+        }
+      }
+    ],
+    "schema_version": 1
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NightlyAnchorTests.test_no_successful_nightly_is_a_bootstrap_for_every_scheduled_environment-000",
+  "suite": "test_reuse_validation",
+  "test_id": "NightlyAnchorTests.test_no_successful_nightly_is_a_bootstrap_for_every_scheduled_environment",
+  "test_outcome": "pass"
+}

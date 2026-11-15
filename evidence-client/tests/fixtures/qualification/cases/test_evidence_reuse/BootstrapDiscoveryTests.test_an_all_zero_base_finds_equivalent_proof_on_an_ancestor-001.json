@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/beta",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "6e623047e40d653c65da09740e01079a08839488"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/8406bd00d57a61b6c9d520bde74e36125769d47fed7fb6e614c34ac1664aca17.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/caf293c057fe3ef59db3eacb77310cecfd111fb5aad0bad3bca020f69200477f.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "6ab9feb0947847bb328aabcd17e985f3b056026d"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BootstrapDiscoveryTests.test_an_all_zero_base_finds_equivalent_proof_on_an_ancestor-001",
+  "nested_in": "BootstrapDiscoveryTests.test_an_all_zero_base_finds_equivalent_proof_on_an_ancestor-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt006-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+  "schema": "qualification-case/v1",
+  "state_of": "BootstrapDiscoveryTests.test_an_all_zero_base_finds_equivalent_proof_on_an_ancestor-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "BootstrapDiscoveryTests.test_an_all_zero_base_finds_equivalent_proof_on_an_ancestor",
+  "test_outcome": "pass"
+}

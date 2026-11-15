@@ -1,0 +1,55 @@
+//! The client's generation table agrees with the Python and Rust owners of
+//! the existing document versions, so a bump on either side fails here
+//! rather than splitting readers.
+
+use evidence_client::contracts::{self, EXISTING, INTRODUCED};
+
+/// The integer assigned to `name` at the start of a line (`NAME = 7` in
+/// Python, `const NAME: u32 = 5;` in Rust).
+fn assigned(source: &str, name: &str) -> u32 {
+    source
+        .lines()
+        .map(|line| line.trim_start().trim_start_matches("const "))
+        .filter_map(|line| line.strip_prefix(name))
+        .filter(|rest| rest.starts_with([' ', '=', ':']))
+        .find_map(|rest| rest.split_once('=')?.1.trim().trim_end_matches(';').parse().ok())
+        .unwrap_or_else(|| panic!("no integer assignment to {name}"))
+}
+
+fn version(kind: &str) -> u32 {
+    contracts::generation(kind).unwrap_or_else(|| panic!("{kind} missing")).version
+}
+
+#[test]
+fn existing_generations_match_schema_py() {
+    let schema = include_str!("../../../../scripts/ci/schema.py");
+    for (kind, constant) in [
+        ("collection", "COLLECTION_SCHEMA_VERSION"),
+        ("receipt", "RECEIPT_SCHEMA_VERSION"),
+        ("legacy-receipt", "LEGACY_RECEIPT_SCHEMA_VERSION"),
+        ("scope-receipt", "SCOPE_RECEIPT_SCHEMA_VERSION"),
+        ("certification", "CERTIFICATION_SCHEMA_VERSION"),
+        ("expected-listing", "EXPECTED_MANIFEST_SCHEMA_VERSION"),
+        ("completion", "COMPLETION_RECORD_SCHEMA_VERSION"),
+        ("resolved-plan", "RESOLVED_PLAN_SCHEMA_VERSION"),
+    ] {
+        assert_eq!(version(kind), assigned(schema, constant), "{kind} vs schema.py::{constant}");
+    }
+}
+
+#[test]
+fn results_generation_matches_ci_rollup() {
+    let rollup = include_str!("../../../../scripts/ci-rollup.rs");
+    assert_eq!(version("results"), assigned(rollup, "RESULT_SCHEMA_VERSION"));
+}
+
+#[test]
+fn every_introduced_document_starts_at_version_one_and_names_are_unique() {
+    assert!(INTRODUCED.iter().all(|generation| generation.version == 1));
+    let mut kinds: Vec<_> = EXISTING.iter().chain(INTRODUCED).map(|generation| generation.kind).collect();
+    let total = kinds.len();
+    kinds.sort_unstable();
+    kinds.dedup();
+    assert_eq!(kinds.len(), total, "a document kind is listed twice");
+    assert!(contracts::generation("no-such-document").is_none());
+}

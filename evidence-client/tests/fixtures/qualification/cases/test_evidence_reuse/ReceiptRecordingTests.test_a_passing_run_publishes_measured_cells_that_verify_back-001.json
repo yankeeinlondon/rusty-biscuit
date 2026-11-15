@@ -1,0 +1,48 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/alpha",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/8c118fb0962de25f7b71a060bbe8cd7f660e7f4012671723b053ffce58002dca.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "3eb73ad2fa7bb0e14e48cefb59d2b7dec7096eb3",
+      "7a568e2c773bfe3c37160087338ed28f7b3fdd4d",
+      "bd00f889e0e250ddd8e3c63a99c7fcbc493a9111"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/15f1bfbe10a74c77b89584f066f584c45eafcffd728ae17271c6915b5d39bd5d.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ReceiptRecordingTests.test_a_passing_run_publishes_measured_cells_that_verify_back-001",
+  "nested_in": "ReceiptRecordingTests.test_a_passing_run_publishes_measured_cells_that_verify_back-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt121-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+  "schema": "qualification-case/v1",
+  "state_of": "ReceiptRecordingTests.test_a_passing_run_publishes_measured_cells_that_verify_back-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ReceiptRecordingTests.test_a_passing_run_publishes_measured_cells_that_verify_back",
+  "test_outcome": "pass"
+}

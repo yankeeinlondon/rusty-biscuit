@@ -1,0 +1,46 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/beta",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "93a22a772e4f21918bbf4a7fd514c476fffdc8f0"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/b83a8c5da28b9d6327c3102fae87422425d4c9d2dc51a8c85645a5bd39943a44.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/acfcb87521e11822e00fd625fdac2ffd9741197324b528cd37362ad887fb3dd8.json",
+    "refs": {
+      "refs/heads/main": "4559f91349f8d4f81a7e823e79709c4471c7f4a5",
+      "refs/notes/ci-local/macos-latest": "324fc1bf82ab14413cc5cba926166de6da2ada2c",
+      "refs/notes/ci-local/wsl2-ubuntu": "d9f75e36f755b4757a0f033d8125e311896025df"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "SuccessiveReceiptTests.test_a_head_note_and_two_older_notes_on_another_environment_combine-001",
+  "nested_in": "SuccessiveReceiptTests.test_a_head_note_and_two_older_notes_on_another_environment_combine-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt172-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+  "schema": "qualification-case/v1",
+  "state_of": "SuccessiveReceiptTests.test_a_head_note_and_two_older_notes_on_another_environment_combine-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "SuccessiveReceiptTests.test_a_head_note_and_two_older_notes_on_another_environment_combine",
+  "test_outcome": "pass"
+}

@@ -23,7 +23,8 @@ publish = false
 #       --no-default-features --features build-tools --bin ci-build
 #
 # `local-tools` adds the workspace-inspecting crates `repo-deps`, `drift`,
-# `feature-attribution`, `slow-tests`, and `ci-push` need. `slow-tests` runs after every
+# `feature-attribution`, `slow-tests`, and `ci-push` need, and the evidence
+# client `ci-push` records and verifies through. `slow-tests` runs after every
 # canonical test recipe, and it is here because it keys each run on sniff's
 # working-tree state; its first recording on a fresh tree pays for sniff.
 [features]
@@ -35,6 +36,7 @@ local-tools = [
     "dep:chrono",
     "dep:ctrlc",
     "dep:dirs",
+    "dep:evidence-client",
     "dep:git2",
     "dep:gix",
     "dep:libc",
@@ -122,6 +124,9 @@ biscuit-terminal = { path = "../biscuit-terminal/lib", optional = true }
 cargo_metadata = { version = "0.18", optional = true }
 ctrlc = { version = "3.4", optional = true }
 sniff = { path = "../sniff/lib", optional = true }
+# Never `build-tools`: the planner's hash binaries must not compile the
+# evidence client's storage stack.
+evidence-client = { path = "../evidence-client/lib", optional = true }
 
 object = { version = "0.37.3", default-features = false, features = ["read", "std"], optional = true }
 

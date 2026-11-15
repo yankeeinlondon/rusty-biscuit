@@ -1,0 +1,47 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/452fd0b5bb17562b9c08b0059e4736dec5d2116596e8c6887aef9e61d7955c05.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/1bc227483ea6b03a8b74e2d61278b0acf0ddacb1e5df4e7b3d492cde87838e23.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "27a4c3e5b1fe9da2ced305395fa55d2b641c3f06"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationReportTests.test_a_record_that_certifies_another_cell_is_not_proof-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt087-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "observation-proof-missing: alpha/L1 observation 23f8abe614b7 'alpha-L1.completion.json' does not certify this cell as complete (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationReportTests.test_a_record_that_certifies_another_cell_is_not_proof-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationReportTests.test_a_record_that_certifies_another_cell_is_not_proof",
+  "test_outcome": "pass"
+}

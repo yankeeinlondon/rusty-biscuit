@@ -1,0 +1,82 @@
+{
+  "arguments": {
+    "paths": [
+      "file",
+      "absent"
+    ],
+    "ref": "62593f60868c65faf9ee5fd36016d03472199187"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "gate"
+  ],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/6d886a839875a912f5230791a6270c3ef6bf395462212c69b800982e46a6f55c.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/1c1af6b009d843b2b4e4e7ca8e638e4b279505cd6bf8bebe2571166eae2c156a.json",
+    "refs": {
+      "refs/heads/main": "62593f60868c65faf9ee5fd36016d03472199187"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BatchedGitReadTests.test_a_refused_batch_is_listed_path_by_path-000",
+  "nested_in": null,
+  "patched": {
+    "local_evidence.git_optional": {
+      "$callable": "BatchedGitReadTests.test_a_refused_batch_is_listed_path_by_path.<locals>.refuse_batches",
+      "tape": [
+        {
+          "args": [
+            "ls-tree",
+            "-r",
+            "--full-tree",
+            "62593f60868c65faf9ee5fd36016d03472199187",
+            "--",
+            "absent",
+            "file"
+          ],
+          "result": null
+        },
+        {
+          "args": [
+            "ls-tree",
+            "-r",
+            "--full-tree",
+            "62593f60868c65faf9ee5fd36016d03472199187",
+            "--",
+            "absent"
+          ],
+          "result": ""
+        },
+        {
+          "args": [
+            "ls-tree",
+            "-r",
+            "--full-tree",
+            "62593f60868c65faf9ee5fd36016d03472199187",
+            "--",
+            "file"
+          ],
+          "result": "100644 blob 564b12f45becba5fb2f70e270af067c1f13b3aab\tfile"
+        }
+      ]
+    }
+  },
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt004-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": "c9772a6fdbf2550cebd58fb33b221b1c563fd0656543cbdcd509f1a655258a3c",
+  "schema": "qualification-case/v1",
+  "state_of": "BatchedGitReadTests.test_a_refused_batch_is_listed_path_by_path-000",
+  "suite": "test_local_evidence",
+  "test_id": "BatchedGitReadTests.test_a_refused_batch_is_listed_path_by_path",
+  "test_outcome": "pass"
+}

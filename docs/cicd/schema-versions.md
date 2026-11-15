@@ -26,6 +26,12 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Build key and compiler-work documents](#build-key-and-compiler-work-documents) | 1 | `ci-build.rs` | key: `scripts/ci/build_key.py::KEY_SCHEMA_VERSION` |
 | [Execution constraint record](#execution-constraint-record) | unversioned | `scripts/ci/constraints.py::validate_record` and `scripts/ci-push/documents.rs::parse_constraint_record` | each other: both read `scripts/ci/fixtures/pre-push/constraints/parity.json` and must give its every case the same outcome |
 
+`evidence_client::contracts::EXISTING` (`evidence-client/lib/src/contracts.rs`)
+mirrors the resolved plan, receipt, collection, certification, scope receipt,
+expected-test manifest, completion record, and result document versions
+above. Its `generations` tests read the owners' constants and fail when a
+bump leaves it behind, so a bump moves it too.
+
 ## Rules for changing a version
 
 - **Bump on any change to a required field.** Making a field optional, or

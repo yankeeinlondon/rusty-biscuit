@@ -1,0 +1,118 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/21e5fe98752478bd1556268e779d3ac60360a13ec874dd7508d6fe1cb0b650ee.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/e5e1b031d78d69c0e7a1806bad0880fc41dd8f94abc1254fdad26579d9a9f217.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/windows-latest": "5c27abdc6c159d6b7d28e0f9cd08f22d20fbe4d3",
+      "refs/notes/ci-local/wsl2-ubuntu": "609a2c85b2cbd5d9e60fb2ba552da3c77e76922d",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigProducerToReuseTests.test_both_rigs_for_one_package_are_credited_independently-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt154-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "windows-latest",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "native Windows (cross-check archive mode)",
+              "os": "Windows",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/windows-latest/alpha-L1-w"
+            },
+            "observation": "85e3809bdad98f9f4fa6f629a762f9ba96bb03e45dc5a7a2df36c84f032acbec",
+            "ref": "refs/notes/ci-local/windows-latest"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        },
+        {
+          "backends": [],
+          "build": {
+            "digest": "9a8b7c6d5e4f3021",
+            "key": "0f1e2d3c4b5a6978"
+          },
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 0,
+            "passed": 3,
+            "skipped": 0,
+            "total": 3
+          },
+          "duration_s": 61,
+          "environment": "wsl2-ubuntu",
+          "evidence": {
+            "commit": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+            "host": {
+              "kernel": "WSL2 (cross-check archive mode)",
+              "os": "Linux",
+              "report_dir": "<root>/evidence/8fa24cff22cbc22809c363962a9757deaa5301ea/wsl2-ubuntu/alpha-L1-l"
+            },
+            "observation": "f2e92933c80cf96c11f8eead170f2e6fd5621dcf713f5c4808d0ec67c0958af4",
+            "ref": "refs/notes/ci-local/wsl2-ubuntu"
+          },
+          "exit_code": 0,
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "measurements": "3 test(s), 0 failed, 61s",
+          "origin": "local",
+          "outcome": "pass",
+          "package": "alpha",
+          "report": "alpha-L1.xml"
+        }
+      ],
+      []
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigProducerToReuseTests.test_both_rigs_for_one_package_are_credited_independently-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigProducerToReuseTests.test_both_rigs_for_one_package_are_credited_independently",
+  "test_outcome": "pass"
+}

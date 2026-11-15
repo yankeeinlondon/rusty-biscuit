@@ -1,0 +1,43 @@
+{
+  "arguments": {
+    "base": "83135d3ba51f3917983aa6b742b7325f69c7e99a",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "event"
+  ],
+  "entry_point": "local_evidence.verify_scope",
+  "filesystem": {
+    "file": "snapshots/3ac37a028c983f225a55d5bfd86f9aa86459bf479814916f1b2812ab452e11cd.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/1c1af6b009d843b2b4e4e7ca8e638e4b279505cd6bf8bebe2571166eae2c156a.json",
+    "refs": {
+      "refs/heads/main": "62593f60868c65faf9ee5fd36016d03472199187"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ScopeReceiptTests.test_a_missing_note_is_scope_missing-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt017-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": {
+    "$tuple": [
+      null,
+      "scope-missing: no scope receipt on 62593f608 under refs/notes/ci-local/scope"
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ScopeReceiptTests.test_a_missing_note_is_scope_missing-000",
+  "suite": "test_local_evidence",
+  "test_id": "ScopeReceiptTests.test_a_missing_note_is_scope_missing",
+  "test_outcome": "pass"
+}

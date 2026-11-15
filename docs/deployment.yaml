@@ -600,6 +600,42 @@ packages:
             install: false,
             snap: false,
         }
+    evidence-client:
+        {
+            crate: evidence-client,
+            approved: false,
+            brew: false,
+            uv: false,
+            apt: false,
+            nixpkgs: false,
+            winget: false,
+            chocolatey: false,
+            npm: false,
+            dnf: false,
+            scoop: false,
+            aur: false,
+            binstall: false,
+            install: false,
+            snap: false,
+        }
+    evidence-client-cli:
+        {
+            crate: evidence-client-cli,
+            approved: false,
+            brew: false,
+            uv: false,
+            apt: false,
+            nixpkgs: false,
+            winget: false,
+            chocolatey: false,
+            npm: false,
+            dnf: false,
+            scoop: false,
+            aur: false,
+            binstall: false,
+            install: false,
+            snap: false,
+        }
     git-wt-cli:
         {
             crate: git-wt-cli,

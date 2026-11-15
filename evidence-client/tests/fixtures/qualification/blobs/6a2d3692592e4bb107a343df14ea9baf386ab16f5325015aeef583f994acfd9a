@@ -1,0 +1,1 @@
+{"target": "x86_64-unknown-linux-gnu", "nextest_version": "0.9.99", "tests": ["beta::fine"]}

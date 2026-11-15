@@ -1,0 +1,42 @@
+{
+  "arguments": {
+    "base": "05a9ad7e03c7b3157fa4effb3b87e5ad4171d120",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "event"
+  ],
+  "entry_point": "local_evidence.verify_scope",
+  "filesystem": {
+    "file": "snapshots/9100747d968e8e77feabb14587e5fab3131b4cc45de45f1b6dd75e3d170bfb30.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/elsewhere",
+    "objects": "graphs/93ffe304b0768e95f485651d80c236160001bf2ddfe3989e5812b8c99a3fe91b.json",
+    "refs": {
+      "refs/heads/elsewhere": "05a9ad7e03c7b3157fa4effb3b87e5ad4171d120",
+      "refs/heads/main": "62593f60868c65faf9ee5fd36016d03472199187",
+      "refs/notes/ci-local/scope": "05eca242448ddfaf35121e80a25f2e17d42391cc"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ScopeReceiptTests.test_an_advanced_base_is_exactly_bound-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt021-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": {
+    "$value": "values/e23732b006d6ab2246bc6184f3839368060b1f4110ba8601b888b82f7e2a1036.json"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ScopeReceiptTests.test_an_advanced_base_is_exactly_bound-000",
+  "suite": "test_local_evidence",
+  "test_id": "ScopeReceiptTests.test_an_advanced_base_is_exactly_bound",
+  "test_outcome": "pass"
+}

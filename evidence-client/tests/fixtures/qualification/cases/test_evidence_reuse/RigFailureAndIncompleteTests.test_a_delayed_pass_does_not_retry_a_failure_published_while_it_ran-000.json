@@ -1,0 +1,50 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/1a32c34f1d9f733745d2aa069f09141c1c2ae1a341434de8d972fa70a5d19435.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/ab969c29160b480ae243d12726a33918385ddcc233705887683ee61ea4957b35.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/wsl2-ubuntu": "5f08e3b1aeae402540afc9a91617319c44b42459",
+      "refs/notes/ci-remote/wsl2-ubuntu": "6264d3ddbb835a2d0aa122f26a9f5f8daa6fb7b2",
+      "refs/remotes/origin/main": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "RigFailureAndIncompleteTests.test_a_delayed_pass_does_not_retry_a_failure_published_while_it_ran-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt141-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "failed-cell: alpha/wsl2-ubuntu/L1 failed; failing evidence is diagnostic only",
+        "conflicting-evidence: alpha/wsl2-ubuntu/L1 has both passing and failing evidence for the same inputs and nothing orders them; it executes"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "RigFailureAndIncompleteTests.test_a_delayed_pass_does_not_retry_a_failure_published_while_it_ran-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "RigFailureAndIncompleteTests.test_a_delayed_pass_does_not_retry_a_failure_published_while_it_ran",
+  "test_outcome": "pass"
+}

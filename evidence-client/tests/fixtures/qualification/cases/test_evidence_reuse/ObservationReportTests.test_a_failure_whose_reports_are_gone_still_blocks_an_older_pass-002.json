@@ -1,0 +1,45 @@
+{
+  "arguments": {
+    "gate": "L1",
+    "paths": [
+      "pkg/beta",
+      ".cargo",
+      ".config/nextest.toml",
+      "Cargo.lock",
+      "Cargo.toml",
+      "rust-toolchain.toml"
+    ],
+    "ref": "8fa24cff22cbc22809c363962a9757deaa5301ea"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.gate_input_identity",
+  "filesystem": {
+    "file": "snapshots/8406bd00d57a61b6c9d520bde74e36125769d47fed7fb6e614c34ac1664aca17.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/8d10eaf4be352dab8247ca7b9c3a493e1b51ec96613b07c0e6bada68b77905a3.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "e9e8230a6a4399fff4f9d6f99a3e0639b26016dc"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationReportTests.test_a_failure_whose_reports_are_gone_still_blocks_an_older_pass-002",
+  "nested_in": "ObservationReportTests.test_a_failure_whose_reports_are_gone_still_blocks_an_older_pass-000",
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt085-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": "46ea70a397cac939dbb0e4b218c49c614eaf71a0f6cdec209a3b303683326ce1",
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationReportTests.test_a_failure_whose_reports_are_gone_still_blocks_an_older_pass-000",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationReportTests.test_a_failure_whose_reports_are_gone_still_blocks_an_older_pass",
+  "test_outcome": "pass"
+}

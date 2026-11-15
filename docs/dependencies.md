@@ -7,6 +7,15 @@
 
 ## Recent Dependency Notes
 
+- `evidence-client/lib` and `evidence-client/cli` are new workspace crates
+  (2026-11-15). The library depends on `async-trait` 0.1 (object-safe injected
+  storage, Git, and forge traits), `bytes` 1 and `futures-core` 0.3 (streamed
+  object bodies), and `thiserror` 2; the CLI on `clap` 4.5 and `serde_json` 1.
+  `repo-deps` gains `evidence-client` as an optional dependency of its
+  `local-tools` feature only, so `ci-rollup` and the `build-tools` binaries do
+  not compile it. Every crate was already in the lockfile; see
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+
 - `repo-deps` (`scripts/`) adds a `ci-push` binary and a library target
   (2026-11-10). Its `local-tools` feature gains optional `gix` (pinned
   `=0.90.0` with sniff's read features, without `merge`), `git2` 0.20 with
@@ -630,6 +639,8 @@ This is a Rust workspace with the following modules:
 - `biscuit-file/lib/Cargo.toml` - File format utilities (PDF, TOML, YAML)
 - `biscuit-file/cli/Cargo.toml` - File utilities CLI (`bf`)
 - `biscuit-hash/lib/Cargo.toml` - Hashing library (xxHash, BLAKE3, Argon2id)
+- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, bytes, futures-core, thiserror)
+- `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)
 - `content-policy/cli/Cargo.toml` - Content policy CLI (`policy`) (clap, clap_complete, biscuit-terminal, chrono)
@@ -800,6 +811,18 @@ This is a Rust workspace with the following modules:
     _Stable staging and diagnostics for the DMLS Zed extension._
 
     _Tags: workspace, cli, lsp, zed_
+
+- [evidence-client](./evidence-client) _v0.1.0_
+
+    _Reads, qualifies, and records CI evidence in the repository's private R2 bucket, over injected storage, Git, and forge traits._
+
+    _Tags: workspace, library, ci, evidence_
+
+- [evidence-client-cli](./evidence-client/cli) _v0.1.0_
+
+    _CLI for the evidence client (`evidence-client`)._
+
+    _Tags: workspace, cli, ci, evidence_
 
 - [homelab](./homelab) _v0.1.0_
 

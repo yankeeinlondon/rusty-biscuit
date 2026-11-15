@@ -1,0 +1,148 @@
+{
+  "arguments": {
+    "existing": [],
+    "new": [
+      {
+        "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+        "cell": {
+          "backends": [],
+          "completion": "complete",
+          "counts": {
+            "errored": 0,
+            "failed": 1,
+            "passed": 3,
+            "skipped": 0,
+            "total": 4
+          },
+          "duration_s": 7,
+          "exit_code": 1,
+          "failed_tests": [
+            "alpha::suite::boom"
+          ],
+          "gate": "L1",
+          "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+          "outcome": "fail",
+          "package": "alpha",
+          "report": "L1/alpha.xml"
+        },
+        "completion": "complete",
+        "observation_id": "61610f3c77d7136b0151256f16db0e49ab7e68e7a4f749d9c059a3e1708dcd83",
+        "producer": {
+          "attempt": 1,
+          "host": {
+            "kernel": "Darwin 27.2.0",
+            "label": "ubuntu-latest",
+            "os": "Darwin"
+          },
+          "kind": "hosted",
+          "run_id": "101",
+          "workflow": ".github/workflows/ci.yml"
+        },
+        "proof": {
+          "expected_listing_digest": "69c27bb5a3a24431a0195cd008298c1c46e6eddc13f79bd567eeb39898067d50",
+          "nextest_version": "0.9.99",
+          "target": "x86_64-unknown-linux-gnu"
+        },
+        "reports": [
+          {
+            "bytes": 325,
+            "path": "L1/alpha.xml",
+            "sha256": "cff03d9605b4b8dad7dbe9f76abe739f9ce5c17c1919c309973792b4334b5a27",
+            "store": "artifact"
+          }
+        ],
+        "scope_identity": "d27d289fc08b57f6feb8a8b69b8a17c8feab4abd30fe7125d1e486738d97d75b"
+      }
+    ]
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "observation_notes.merge_observations",
+  "filesystem": {
+    "file": "snapshots/788de378b23f0f3744d09bdc003ab2bfc097e47b8ca9a8173ecad5660aaa767e.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "21905da00c142cb71f3d438453e9747c6cd7c560",
+      "22ebd14d1fb23e1f98dc7b7906ec38698bf9f35e",
+      "2c039dd02f8ddd7257674015b3ebf753e97d7537",
+      "46aebc872a90428b62491f1b419ecefa33ba6937",
+      "870b8ca8e17d20a979e8de7b6c6c41dba66e6ef6",
+      "98d0b42971a6523e07fb55ce7ed76ba4aa550458"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/1867370f6a6780f20c5e4a71d7f423b2fe389f59295722a65cf7d30999c98bae.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "DiscoveryTests.test_a_delayed_pass_from_an_earlier_run_does_not_hide_a_newer_failure-005",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt000-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": [
+    {
+      "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+      "cell": {
+        "backends": [],
+        "completion": "complete",
+        "counts": {
+          "errored": 0,
+          "failed": 1,
+          "passed": 3,
+          "skipped": 0,
+          "total": 4
+        },
+        "duration_s": 7,
+        "exit_code": 1,
+        "failed_tests": [
+          "alpha::suite::boom"
+        ],
+        "gate": "L1",
+        "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+        "outcome": "fail",
+        "package": "alpha",
+        "report": "L1/alpha.xml"
+      },
+      "completion": "complete",
+      "observation_id": "61610f3c77d7136b0151256f16db0e49ab7e68e7a4f749d9c059a3e1708dcd83",
+      "producer": {
+        "attempt": 1,
+        "host": {
+          "kernel": "Darwin 27.2.0",
+          "label": "ubuntu-latest",
+          "os": "Darwin"
+        },
+        "kind": "hosted",
+        "run_id": "101",
+        "workflow": ".github/workflows/ci.yml"
+      },
+      "proof": {
+        "expected_listing_digest": "69c27bb5a3a24431a0195cd008298c1c46e6eddc13f79bd567eeb39898067d50",
+        "nextest_version": "0.9.99",
+        "target": "x86_64-unknown-linux-gnu"
+      },
+      "reports": [
+        {
+          "bytes": 325,
+          "path": "L1/alpha.xml",
+          "sha256": "cff03d9605b4b8dad7dbe9f76abe739f9ce5c17c1919c309973792b4334b5a27",
+          "store": "artifact"
+        }
+      ],
+      "scope_identity": "d27d289fc08b57f6feb8a8b69b8a17c8feab4abd30fe7125d1e486738d97d75b"
+    }
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "DiscoveryTests.test_a_delayed_pass_from_an_earlier_run_does_not_hide_a_newer_failure-005",
+  "suite": "test_hosted_observations",
+  "test_id": "DiscoveryTests.test_a_delayed_pass_from_an_earlier_run_does_not_hide_a_newer_failure",
+  "test_outcome": "pass"
+}

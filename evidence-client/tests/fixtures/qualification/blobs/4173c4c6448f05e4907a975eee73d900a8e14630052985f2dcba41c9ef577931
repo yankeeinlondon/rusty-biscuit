@@ -1,0 +1,18 @@
+{
+  "schema_version": 1,
+  "package": "alpha",
+  "environment": "wsl2-ubuntu",
+  "gate": "L1",
+  "complete": true,
+  "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+  "run": "a",
+  "attempt": 1,
+  "reports": [
+    "L1/alpha.xml"
+  ],
+  "nextest_version": "cargo-nextest 0.9.136 (fixture)",
+  "build": "616c7068611f7571",
+  "gate_inputs": [
+    "pkg/alpha"
+  ]
+}

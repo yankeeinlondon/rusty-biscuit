@@ -1,0 +1,118 @@
+{
+  "arguments": {
+    "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+    "head": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+    "plan_path": "<tmp>/tmpt019-00/scratch/plan.json",
+    "report_probe": {
+      "$callable": "Recorder.tape.<locals>.taped",
+      "tape": [
+        {
+          "args": [
+            {
+              "bytes": 242,
+              "path": "L1/alpha.xml",
+              "sha256": "f550adabc167cddb7a09a36966ce4204e1a6d90a164e42a600a4909dc378ae33",
+              "store": "artifact"
+            },
+            {
+              "base": "ed53849ccb25ac8a160d8b7b7e44701efaa5dc0c",
+              "cell": {
+                "backends": [],
+                "completion": "complete",
+                "counts": {
+                  "errored": 0,
+                  "failed": 0,
+                  "passed": 3,
+                  "skipped": 0,
+                  "total": 3
+                },
+                "duration_s": 7,
+                "exit_code": 0,
+                "gate": "L1",
+                "gate_input_identity": "f09d7386ade7032b93de45cbac968ee2c572d93da9e6efde0db5ee8b0078509a",
+                "outcome": "pass",
+                "package": "alpha",
+                "report": "L1/alpha.xml"
+              },
+              "completion": "complete",
+              "observation_id": "af7f8102a61466bbcaa34421a2644a36bf6b780fcc007f1c45bf8526ee360247",
+              "producer": {
+                "attempt": 1,
+                "host": {
+                  "kernel": "Darwin 27.2.0",
+                  "label": "ubuntu-latest",
+                  "os": "Darwin"
+                },
+                "kind": "hosted",
+                "run_id": "100",
+                "workflow": ".github/workflows/ci.yml"
+              },
+              "proof": {
+                "completion_record_digest": "8720eb3c7072007f2ba3f76047f31724a6963ac10b9cd8c3d4b1d6d13055c318",
+                "expected_listing_digest": "0000000000000000000000000000000000000000000000000000000000000000",
+                "nextest_version": "0.9.99",
+                "target": "x86_64-unknown-linux-gnu"
+              },
+              "reports": [
+                {
+                  "bytes": 242,
+                  "path": "L1/alpha.xml",
+                  "sha256": "f550adabc167cddb7a09a36966ce4204e1a6d90a164e42a600a4909dc378ae33",
+                  "store": "artifact"
+                }
+              ],
+              "scope_identity": "d27d289fc08b57f6feb8a8b69b8a17c8feab4abd30fe7125d1e486738d97d75b"
+            }
+          ],
+          "result": false
+        }
+      ]
+    }
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/25adcd940d42346c666d6ecc2cdb88a161fe90d371aedd801af66c31e373b01c.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "0c7cd0ffdb5ede2e89e89268a584d208519dad03",
+      "1018b1283ae5290f952bfc454f68c1354bf7bf88",
+      "288192991317a60f5efc0ab64769530c5c1595d0",
+      "433a83b96c64c0961f0c592b01a4aff207910d43",
+      "76ced782732a55f1a9e92196bd68f9e9e52a5d17",
+      "914327f998f148c0483e825be61f558826d41a2a"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/6db50c15dc727b10a40728f15371c59a1a6c13af5461f286c2c1b8f265315e61.json",
+    "refs": {
+      "refs/heads/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f",
+      "refs/notes/ci-local/ubuntu-latest": "c80fd7af09dc5c59969a02e3187b1ca87ce623f4",
+      "refs/remotes/origin/main": "6bb177a9155a4f7fd2ab2dd7f34f498544e9626f"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationFieldMatrixTests.test_digests_that_are_well_formed_but_wrong_publish_and_then_earn_no_credit-010",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_hosted_observations/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_hosted_observations/tmpt019-00/repo",
+    "<tmp>": "/tmp/evidence-client-qualification/test_hosted_observations"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "observation-report-unavailable: alpha/L1 observation af7f8102a614 cites artifact 'L1/alpha.xml', which cannot be retrieved (note on 6bb177a91)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationFieldMatrixTests.test_digests_that_are_well_formed_but_wrong_publish_and_then_earn_no_credit-010",
+  "suite": "test_hosted_observations",
+  "test_id": "ObservationFieldMatrixTests.test_digests_that_are_well_formed_but_wrong_publish_and_then_earn_no_credit",
+  "test_outcome": "pass"
+}

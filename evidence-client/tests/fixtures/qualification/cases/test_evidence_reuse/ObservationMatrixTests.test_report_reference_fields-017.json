@@ -1,0 +1,60 @@
+{
+  "arguments": {
+    "base": "6e623047e40d653c65da09740e01079a08839488",
+    "head": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+    "plan_path": "<root>/plan.json"
+  },
+  "cwd": "<root>",
+  "defaulted": [
+    "report_probe"
+  ],
+  "entry_point": "local_evidence.verify_cells",
+  "filesystem": {
+    "file": "snapshots/3c70ce904ee4124f96ed43f01182c6112b387714396092ab84f66eac7ccfa560.json"
+  },
+  "graph": {
+    "absent_objects": [
+      "03a0f0b4cd164ad2b8038ff11d2f0c2339f4b456",
+      "1ecffa7334e533ea71f7e196e41c06a8bd48389d",
+      "24e367bffde9480ccac135f647dbcf24275ed638",
+      "970c92b6e1f6981b9780dece2392e7d4eacbe293",
+      "a8684f160b6f7e898ec098643d05f7a854355b2b",
+      "b25af663d8ff3d60f6a27d42b666357ff99d7554",
+      "c047fcca7aab6428ba52f382d860cf579ded64ef",
+      "cd2c86964f3a3bd61a15fdb0e1cc0b739c0579fd",
+      "d328bb2fc96616f69088473da7955594cd0af815",
+      "da7e031104a4994482977934ba58613a16cda579",
+      "e1716c0dd68829a407c7814f2a9ecbb37cc78b5e",
+      "eb28945f287902d855d3405e9e80d82496ca5ec3"
+    ],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/2398ce9a7c03ed86b8ec249dface6f61ba2f7a0260b9d08c620ce438acce828d.json",
+    "refs": {
+      "refs/heads/main": "8fa24cff22cbc22809c363962a9757deaa5301ea",
+      "refs/notes/ci-local/macos-latest": "21f649e366ff2e8c55415533173f26633b7a4b02"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "ObservationMatrixTests.test_report_reference_fields-017",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_evidence_reuse/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_evidence_reuse/tmpt082-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_evidence_reuse"
+  },
+  "result": {
+    "$tuple": [
+      [],
+      [
+        "malformed-receipt: observation 456bd64ae695 report store is None, expected one of ['host-dir', 'artifact'] (note on 8fa24cff2)"
+      ]
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "ObservationMatrixTests.test_report_reference_fields-017",
+  "suite": "test_evidence_reuse",
+  "test_id": "ObservationMatrixTests.test_report_reference_fields",
+  "test_outcome": "pass"
+}

@@ -1,0 +1,148 @@
+{
+  "arguments": {
+    "attempt": 1,
+    "audits": {
+      "$tuple": [
+        1,
+        1
+      ]
+    },
+    "environment": "windows-latest",
+    "gate_passed": true,
+    "head": "2222222222222222222222222222222222222222",
+    "plan": {
+      "cells": [
+        {
+          "environment": "windows-latest",
+          "execution": "execute",
+          "gate": "L1",
+          "package": "pkg",
+          "state": "pending"
+        }
+      ],
+      "coverage_anchors": [
+        {
+          "anchor": null,
+          "environment": "windows-latest",
+          "inherited_cells": [],
+          "mode": "full",
+          "policy_delta": [],
+          "reason": "bootstrap-no-run",
+          "reopened_cells": [],
+          "required_cells": [
+            {
+              "contract": "340ae48dc7011880d1d6af746c230b6fc906c9dfc685fd8e08cc1aa01eea85c8",
+              "gate": "L1",
+              "package": "pkg"
+            }
+          ],
+          "source": {
+            "head": null,
+            "kind": "none",
+            "run_id": null
+          }
+        }
+      ],
+      "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "packages": [
+        {
+          "area": "a",
+          "gates": [
+            "L1"
+          ]
+        }
+      ]
+    },
+    "run_id": 11,
+    "table": [
+      {
+        "events": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "name": "ubuntu-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "windows-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "wsl2-ubuntu"
+      }
+    ],
+    "tree": "9999999999999999999999999999999999999999"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.certification_document",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call ran outside any Git repository",
+  "id": "NightlyAnchorTests.test_a_certified_dual_environment_nightly_anchors_both_environments-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "anchors_used": [
+      {
+        "anchor": null,
+        "environment": "windows-latest",
+        "inherited_cells": [],
+        "mode": "full",
+        "policy_delta": [],
+        "reason": "bootstrap-no-run",
+        "reopened_cells": [],
+        "source": {
+          "head": null,
+          "kind": "none",
+          "run_id": null
+        }
+      }
+    ],
+    "attempt": 1,
+    "audits": {
+      "passed": 1,
+      "required": 1
+    },
+    "cells": {
+      "accepted_gap": 0,
+      "executing": 1,
+      "inherited": 0,
+      "reused": 0
+    },
+    "certified": true,
+    "coverage_policy_version": 1,
+    "covered_cells": [
+      {
+        "contract": "340ae48dc7011880d1d6af746c230b6fc906c9dfc685fd8e08cc1aa01eea85c8",
+        "gate": "L1",
+        "package": "pkg"
+      }
+    ],
+    "environment": "windows-latest",
+    "environments_digest": "9be0124ce34e66869f0cb26640dcf8959203a21b3da676e0cb6c9fb5f6aeb4b5",
+    "event": "schedule",
+    "head": "2222222222222222222222222222222222222222",
+    "plan_identity": "12647413a2edb938044e53d9ac9c343e3b68aaf138f498eb456a841917647b83",
+    "run_id": 11,
+    "schema_version": 1,
+    "tree": "9999999999999999999999999999999999999999",
+    "workflow_path": ".github/workflows/ci.yml"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "NightlyAnchorTests.test_a_certified_dual_environment_nightly_anchors_both_environments-000",
+  "suite": "test_reuse_validation",
+  "test_id": "NightlyAnchorTests.test_a_certified_dual_environment_nightly_anchors_both_environments",
+  "test_outcome": "pass"
+}

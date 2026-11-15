@@ -1,0 +1,40 @@
+[package]
+name = "evidence-client"
+description = "Reads, qualifies, and records CI evidence in the repository's private R2 bucket."
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+readme = "../README.md"
+autotests = false
+
+[lib]
+name = "evidence_client"
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+# Object-safe injected async traits (`ObjectStore`, `GitObjects`, `Forge`, ...).
+async-trait = "0.1"
+# `ObjectBody` streams chunks; the S3 backend's reads are `Bytes` streams.
+bytes = "1"
+futures-core = "0.3"
+thiserror = "2"
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+# Manifest JSON of the frozen fixture corpora.
+serde_json = "1"
+# `test_toolkit::test_layout`, for the layout gate in the `l1` binary.
+test-toolkit = { path = "../../tools/test-toolkit" }
+
+# `autotests = false` above, so a `tests/` file reaches a binary only through
+# this root.
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.ci.tests]
+tiers = ["L1"]
+# `generations` reads the owners of the existing document versions, so a bump
+# there runs the test that keeps `contracts::EXISTING` in step.
+source-inputs = ["scripts/ci-rollup.rs", "scripts/ci/schema.py"]

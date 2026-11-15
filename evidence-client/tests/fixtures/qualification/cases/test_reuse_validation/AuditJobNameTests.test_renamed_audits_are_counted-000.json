@@ -1,0 +1,39 @@
+{
+  "arguments": {
+    "jobs": [
+      {
+        "conclusion": "success",
+        "name": "area-ci (a) / Check required results"
+      },
+      {
+        "conclusion": "skipped",
+        "name": "area-ci (c) / Check required results"
+      }
+    ],
+    "required": 2
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.count_audits",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call ran outside any Git repository",
+  "id": "AuditJobNameTests.test_renamed_audits_are_counted-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "$tuple": [
+      2,
+      1
+    ]
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "AuditJobNameTests.test_renamed_audits_are_counted-000",
+  "suite": "test_reuse_validation",
+  "test_id": "AuditJobNameTests.test_renamed_audits_are_counted",
+  "test_outcome": "pass"
+}

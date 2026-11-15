@@ -1,0 +1,146 @@
+{
+  "arguments": {
+    "attempt": 1,
+    "audits": {
+      "$tuple": [
+        2,
+        2
+      ]
+    },
+    "environment": "wsl2-ubuntu",
+    "gate_passed": true,
+    "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "plan": {
+      "cells": [
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "execute",
+          "gate": "L1",
+          "package": "changed",
+          "state": "pending"
+        },
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "reuse",
+          "gate": "L1",
+          "package": "reused",
+          "state": "reused"
+        },
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "omit",
+          "gate": "L2",
+          "package": "gap",
+          "state": "accepted-gap"
+        },
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "execute",
+          "gate": "L1",
+          "package": "old",
+          "state": "pending"
+        }
+      ],
+      "coverage_anchors": [
+        {
+          "anchor": "1111111111111111111111111111111111111111",
+          "environment": "wsl2-ubuntu",
+          "inherited_cells": [
+            {
+              "gate": "L1",
+              "package": "old"
+            }
+          ],
+          "mode": "incremental",
+          "policy_delta": [],
+          "reason": "certified-ancestor",
+          "reopened_cells": [
+            {
+              "gate": "L1",
+              "package": "old"
+            }
+          ],
+          "required_cells": [
+            {
+              "contract": "abfa4a5eec63549e2a5edc731902055fbb59e46d06804f9321485dcb209d9f79",
+              "gate": "L1",
+              "package": "changed"
+            },
+            {
+              "contract": "6eed4af5f6e574ca1e7163e8799f8bd74bf52ccd6eddd6e4fceb046473586d7a",
+              "gate": "L1",
+              "package": "old"
+            },
+            {
+              "contract": "a6ae4ab38f40fe7e84ff2db8dcee05d868733c90e3695032cc6f799d0b50f582",
+              "gate": "L1",
+              "package": "reused"
+            }
+          ],
+          "source": {
+            "head": "1111111111111111111111111111111111111111",
+            "kind": "nightly-certified",
+            "run_id": 7
+          }
+        }
+      ],
+      "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "packages": [
+        {
+          "area": "a",
+          "gates": [
+            "L1"
+          ]
+        }
+      ]
+    },
+    "run_id": 21,
+    "table": [
+      {
+        "events": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "name": "ubuntu-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "windows-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "wsl2-ubuntu"
+      }
+    ],
+    "tree": "9999999999999999999999999999999999999999"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.certification_document",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call ran outside any Git repository",
+  "id": "CertificationTests.test_a_cell_both_inherited_and_reopened_is_refused-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "raised": {
+    "message": "the plan both inherits and reopens a cell on wsl2-ubuntu; a reopened cell is covered only by this run's own result",
+    "type": "builtins.ValueError"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "CertificationTests.test_a_cell_both_inherited_and_reopened_is_refused-000",
+  "suite": "test_reuse_validation",
+  "test_id": "CertificationTests.test_a_cell_both_inherited_and_reopened_is_refused",
+  "test_outcome": "pass"
+}

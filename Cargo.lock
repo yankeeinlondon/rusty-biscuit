@@ -4174,6 +4174,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "evidence-client"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "biscuit-test-harness",
+ "bytes",
+ "futures-core",
+ "serde_json",
+ "test-toolkit",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "evidence-client-cli"
+version = "0.1.0"
+dependencies = [
+ "biscuit-test-harness",
+ "clap 4.6.1",
+ "evidence-client",
+ "serde_json",
+ "test-toolkit",
+]
+
+[[package]]
 name = "expect-json"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -11610,6 +11634,7 @@ dependencies = [
  "chrono",
  "ctrlc",
  "dirs",
+ "evidence-client",
  "find-msvc-tools",
  "git2",
  "gix",

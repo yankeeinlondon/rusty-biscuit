@@ -1,0 +1,199 @@
+{
+  "arguments": {
+    "attempt": 1,
+    "audits": {
+      "$tuple": [
+        2,
+        2
+      ]
+    },
+    "environment": "wsl2-ubuntu",
+    "gate_passed": true,
+    "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "plan": {
+      "cells": [
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "execute",
+          "gate": "L1",
+          "package": "changed",
+          "state": "pending"
+        },
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "reuse",
+          "gate": "L1",
+          "package": "reused",
+          "state": "reused"
+        },
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "omit",
+          "gate": "L2",
+          "package": "gap",
+          "state": "accepted-gap"
+        },
+        {
+          "environment": "wsl2-ubuntu",
+          "execution": "execute",
+          "gate": "L1",
+          "package": "old",
+          "state": "pending"
+        }
+      ],
+      "coverage_anchors": [
+        {
+          "anchor": "1111111111111111111111111111111111111111",
+          "environment": "wsl2-ubuntu",
+          "inherited_cells": [],
+          "mode": "incremental",
+          "policy_delta": [],
+          "reason": "certified-ancestor",
+          "reopened_cells": [
+            {
+              "gate": "L1",
+              "package": "old"
+            }
+          ],
+          "required_cells": [
+            {
+              "contract": "abfa4a5eec63549e2a5edc731902055fbb59e46d06804f9321485dcb209d9f79",
+              "gate": "L1",
+              "package": "changed"
+            },
+            {
+              "contract": "6eed4af5f6e574ca1e7163e8799f8bd74bf52ccd6eddd6e4fceb046473586d7a",
+              "gate": "L1",
+              "package": "old"
+            },
+            {
+              "contract": "a6ae4ab38f40fe7e84ff2db8dcee05d868733c90e3695032cc6f799d0b50f582",
+              "gate": "L1",
+              "package": "reused"
+            }
+          ],
+          "source": {
+            "head": "1111111111111111111111111111111111111111",
+            "kind": "nightly-certified",
+            "run_id": 7
+          }
+        }
+      ],
+      "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "packages": [
+        {
+          "area": "a",
+          "gates": [
+            "L1"
+          ]
+        }
+      ]
+    },
+    "run_id": 21,
+    "table": [
+      {
+        "events": [
+          "pull_request",
+          "push",
+          "workflow_dispatch"
+        ],
+        "name": "ubuntu-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "windows-latest"
+      },
+      {
+        "events": [
+          "schedule",
+          "workflow_dispatch"
+        ],
+        "name": "wsl2-ubuntu"
+      }
+    ],
+    "tree": "9999999999999999999999999999999999999999"
+  },
+  "cwd": "<tmp>",
+  "defaulted": [],
+  "entry_point": "reuse_validation.certification_document",
+  "filesystem": null,
+  "graph": null,
+  "graph_absent": "the call ran outside any Git repository",
+  "id": "CertificationTests.test_a_reopened_cell_is_covered_only_by_this_runs_result-000",
+  "nested_in": null,
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_reuse_validation/home",
+    "<repo>": "<the monorepo checkout>",
+    "<tmp>": "/tmp/evidence-client-qualification/test_reuse_validation"
+  },
+  "result": {
+    "anchors_used": [
+      {
+        "anchor": "1111111111111111111111111111111111111111",
+        "environment": "wsl2-ubuntu",
+        "inherited_cells": [],
+        "mode": "incremental",
+        "policy_delta": [],
+        "reason": "certified-ancestor",
+        "reopened_cells": [
+          {
+            "gate": "L1",
+            "package": "old"
+          }
+        ],
+        "source": {
+          "head": "1111111111111111111111111111111111111111",
+          "kind": "nightly-certified",
+          "run_id": 7
+        }
+      }
+    ],
+    "attempt": 1,
+    "audits": {
+      "passed": 2,
+      "required": 2
+    },
+    "cells": {
+      "accepted_gap": 1,
+      "executing": 2,
+      "inherited": 0,
+      "reused": 1
+    },
+    "certified": true,
+    "coverage_policy_version": 1,
+    "covered_cells": [
+      {
+        "contract": "abfa4a5eec63549e2a5edc731902055fbb59e46d06804f9321485dcb209d9f79",
+        "gate": "L1",
+        "package": "changed"
+      },
+      {
+        "contract": "6eed4af5f6e574ca1e7163e8799f8bd74bf52ccd6eddd6e4fceb046473586d7a",
+        "gate": "L1",
+        "package": "old"
+      },
+      {
+        "contract": "a6ae4ab38f40fe7e84ff2db8dcee05d868733c90e3695032cc6f799d0b50f582",
+        "gate": "L1",
+        "package": "reused"
+      }
+    ],
+    "environment": "wsl2-ubuntu",
+    "environments_digest": "6d24af3fe6da74dbc883f75b8b75ee09eadfca8c848b14b6e5974b25891618c4",
+    "event": "schedule",
+    "head": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "plan_identity": "219e2f06befb21d24ab8fc429b915c97fa1ed16b106bc0af6f98f45998674dff",
+    "run_id": 21,
+    "schema_version": 1,
+    "tree": "9999999999999999999999999999999999999999",
+    "workflow_path": ".github/workflows/ci.yml"
+  },
+  "schema": "qualification-case/v1",
+  "state_of": "CertificationTests.test_a_reopened_cell_is_covered_only_by_this_runs_result-000",
+  "suite": "test_reuse_validation",
+  "test_id": "CertificationTests.test_a_reopened_cell_is_covered_only_by_this_runs_result",
+  "test_outcome": "pass"
+}

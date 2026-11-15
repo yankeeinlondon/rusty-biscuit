@@ -1,0 +1,62 @@
+{
+  "arguments": {
+    "absent": {
+      "$set": [
+        "macos-latest",
+        "windows-latest",
+        "wsl2-ubuntu"
+      ]
+    },
+    "base": "0000000000000000000000000000000000000000",
+    "head": "62593f60868c65faf9ee5fd36016d03472199187"
+  },
+  "cwd": "<root>",
+  "defaulted": [],
+  "entry_point": "local_evidence.candidate_commits",
+  "filesystem": {
+    "file": "snapshots/6d886a839875a912f5230791a6270c3ef6bf395462212c69b800982e46a6f55c.json"
+  },
+  "graph": {
+    "absent_objects": [],
+    "head": "ref: refs/heads/main",
+    "objects": "graphs/b917a2915306432a7aae30c562b80447ffc2b6c988181c524378c8f386de3aa4.json",
+    "refs": {
+      "refs/heads/main": "62593f60868c65faf9ee5fd36016d03472199187",
+      "refs/notes/ci-local/ubuntu-latest": "113e3251b08572e1ea9c837cddb65300853526d5"
+    },
+    "repository": "<root>",
+    "symrefs": {}
+  },
+  "id": "BatchedGitReadTests.test_a_bootstrap_lists_only_existing_notes_refs-000",
+  "nested_in": null,
+  "patched": {
+    "local_evidence.git": {
+      "$callable": "BatchedGitReadTests.spy.<locals>.spy",
+      "tape": [
+        {
+          "args": [
+            "notes",
+            "--ref",
+            "refs/notes/ci-local/ubuntu-latest",
+            "list"
+          ],
+          "result": "0967ef424bce6791893e9a57bb952f80fd536e93 62593f60868c65faf9ee5fd36016d03472199187"
+        }
+      ]
+    }
+  },
+  "placeholders": {
+    "<home>": "/tmp/evidence-client-qualification/test_local_evidence/home",
+    "<repo>": "<the monorepo checkout>",
+    "<root>": "/tmp/evidence-client-qualification/test_local_evidence/tmpt001-00",
+    "<tmp>": "/tmp/evidence-client-qualification/test_local_evidence"
+  },
+  "result": [
+    "62593f60868c65faf9ee5fd36016d03472199187"
+  ],
+  "schema": "qualification-case/v1",
+  "state_of": "BatchedGitReadTests.test_a_bootstrap_lists_only_existing_notes_refs-000",
+  "suite": "test_local_evidence",
+  "test_id": "BatchedGitReadTests.test_a_bootstrap_lists_only_existing_notes_refs",
+  "test_outcome": "pass"
+}
