@@ -163,57 +163,25 @@ pub async fn record_with_commands(
         by_cell.entry(cell).or_default().push(observation);
     }
 
-    let mut targets = Vec::new();
-    let mut records = Vec::new();
-    for (cell, observations) in &by_cell {
+    let mut descriptors = BTreeMap::new();
+    for cell in by_cell.keys() {
         let Some(planned) = request.plan.cell(cell) else {
             return Err(EvidenceError::InvalidInput(format!(
                 "the collection observes {}/{}/{}, which is not a cell of the plan",
                 cell.package, cell.environment, cell.gate
             )));
         };
-        for inputs in input_descriptors(git, &request.plan, planned, &source.head, &source.tree).await? {
-            let keyed: Vec<&Observation> = match &inputs {
-                // Only an unfiltered observation that recorded this very
-                // identity is keyed by it; every observation of the cell is
-                // still recorded under its exact tree.
-                crate::keys::InputDescriptor::Identity(identity) => observations
-                    .iter()
-                    .copied()
-                    .filter(|observation| {
-                        !observation.cell().contains("test_filter")
-                            && observation.gate_input_identity() == Some(identity.as_str())
-                    })
-                    .collect(),
-                _ => observations.clone(),
-            };
-            if keyed.is_empty() {
-                continue;
-            }
-            let retained = with_predecessors(&parsed, &keyed);
-            let inputs_text = inputs.segments()?.join("/");
-            let place = format!("the record of {}/{}/{} at {inputs_text}", cell.package, cell.environment, cell.gate);
-            let ids: Vec<&str> = retained.iter().map(String::as_str).collect();
-            let group = CollectionGroup::from_original(&request.collection, &ids)
-                .map_err(|error| error.into_input_error(&place))?;
-            let cited = ids.iter().flat_map(|id| attachments[id].iter().cloned()).collect();
-            let header = CellRecordHeader {
-                repository_id: request.context.repository_id,
-                scope: scope_text(&request.scope),
-                cell: cell.clone(),
-                inputs: inputs_text.clone(),
-            };
-            let record = CellRecord::new(header, vec![group], Vec::new(), cited)
-                .map_err(|error| error.into_input_error(&place))?;
-            let text = record.to_canonical().map_err(|error| error.into_input_error(&place))?;
-            targets.push(BundleTarget {
-                cell: cell.clone(),
-                inputs: inputs_text,
-                record: MemberRef::of(text.as_bytes()),
-            });
-            records.push(text.into_bytes());
-        }
+        let found = input_descriptors(git, &request.plan, planned, &source.head, &source.tree).await?;
+        descriptors.insert(cell.clone(), found);
     }
+    let staged = CollectionRecords {
+        context: &request.context,
+        scope: &request.scope,
+        collection: &request.collection,
+        parsed: &parsed,
+        attachments: &attachments,
+    };
+    let (mut targets, mut records) = staged.records(&by_cell, &descriptors)?;
 
     let mut command_blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     let mut by_command_cell: BTreeMap<CellKey, Vec<&CommandEvidence>> = BTreeMap::new();
@@ -298,28 +266,7 @@ pub async fn record_with_commands(
         }
     }
 
-    let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    members.insert(biscuit_hash::sha256_hash_bytes(&request.collection), request.collection.clone());
-    for (digest, bytes) in command_blobs {
-        members.insert(digest, bytes);
-    }
-    for record in records {
-        members.insert(biscuit_hash::sha256_hash_bytes(&record), record);
-    }
-    for (digest, bytes) in blobs {
-        members.insert(digest, bytes);
-    }
-    targets.sort_by(|left, right| (&left.cell, &left.inputs).cmp(&(&right.cell, &right.inputs)));
-    let manifest = PendingManifest {
-        segment: request.context.segment.clone(),
-        repository_id: request.context.repository_id,
-        scope: scope_text(&request.scope),
-        source: source.clone(),
-        collection: MemberRef::of(&request.collection),
-        targets,
-        members: members.values().map(|bytes| MemberRef::of(bytes)).collect(),
-    };
-    let members: Vec<Vec<u8>> = members.into_values().collect();
+    let (manifest, members) = bundle_manifest(&staged, source, targets, records, command_blobs.into_iter().chain(blobs));
     let bundle = pending.stage(manifest, &members)?;
     Ok(Recorded { bundle, test: test_outcome(&parsed) })
 }
@@ -333,6 +280,105 @@ pub async fn publish(client: &EvidenceClient, recorded: &Recorded) -> RunOutcome
         bundle_id: recorded.bundle.id().to_owned(),
         publication: client.append(&recorded.bundle).await,
     }
+}
+
+/// The test records of one original collection: its observations grouped
+/// by cell, each cell recorded under its input keys with every retry
+/// predecessor its retained observations reach and the attachments they
+/// cite. The import of note evidence builds its records here too, so an
+/// imported record is exactly what recording would have written.
+pub(crate) struct CollectionRecords<'a> {
+    pub(crate) context: &'a RepositoryContext,
+    pub(crate) scope: &'a Scope,
+    /// The original collection bytes.
+    pub(crate) collection: &'a [u8],
+    pub(crate) parsed: &'a ParsedCollection,
+    /// Every attachment of each observation, by observation ID.
+    pub(crate) attachments: &'a BTreeMap<&'a str, Vec<Attachment>>,
+}
+
+impl CollectionRecords<'_> {
+    /// One target and canonical record per cell and input key. `by_cell`
+    /// holds the observations to record; `descriptors` each cell's input
+    /// keys.
+    pub(crate) fn records(
+        &self,
+        by_cell: &BTreeMap<CellKey, Vec<&Observation>>,
+        descriptors: &BTreeMap<CellKey, Vec<InputDescriptor>>,
+    ) -> Result<(Vec<BundleTarget>, Vec<Vec<u8>>), EvidenceError> {
+        let mut targets = Vec::new();
+        let mut records = Vec::new();
+        for (cell, observations) in by_cell {
+            for inputs in descriptors.get(cell).map_or(&[][..], Vec::as_slice) {
+                let keyed: Vec<&Observation> = match inputs {
+                    // Only an unfiltered observation that recorded this very
+                    // identity is keyed by it; every observation of the cell is
+                    // still recorded under its exact tree.
+                    InputDescriptor::Identity(identity) => observations
+                        .iter()
+                        .copied()
+                        .filter(|observation| {
+                            !observation.cell().contains("test_filter")
+                                && observation.gate_input_identity() == Some(identity.as_str())
+                        })
+                        .collect(),
+                    _ => observations.clone(),
+                };
+                if keyed.is_empty() {
+                    continue;
+                }
+                let retained = with_predecessors(self.parsed, &keyed);
+                let inputs_text = inputs.segments()?.join("/");
+                let place = format!("the record of {}/{}/{} at {inputs_text}", cell.package, cell.environment, cell.gate);
+                let ids: Vec<&str> = retained.iter().map(String::as_str).collect();
+                let group = CollectionGroup::from_original(self.collection, &ids)
+                    .map_err(|error| error.into_input_error(&place))?;
+                let cited = ids.iter().flat_map(|id| self.attachments[id].iter().cloned()).collect();
+                let header = CellRecordHeader {
+                    repository_id: self.context.repository_id,
+                    scope: scope_text(self.scope),
+                    cell: cell.clone(),
+                    inputs: inputs_text.clone(),
+                };
+                let record = CellRecord::new(header, vec![group], Vec::new(), cited)
+                    .map_err(|error| error.into_input_error(&place))?;
+                let text = record.to_canonical().map_err(|error| error.into_input_error(&place))?;
+                targets.push(BundleTarget { cell: cell.clone(), inputs: inputs_text, record: MemberRef::of(text.as_bytes()) });
+                records.push(text.into_bytes());
+            }
+        }
+        Ok((targets, records))
+    }
+}
+
+/// The bundle manifest of `records`' collection and its members: the
+/// original collection, every record, and every retained blob.
+pub(crate) fn bundle_manifest(
+    records: &CollectionRecords<'_>,
+    source: &SourceContext,
+    mut targets: Vec<BundleTarget>,
+    texts: Vec<Vec<u8>>,
+    blobs: impl IntoIterator<Item = (String, Vec<u8>)>,
+) -> (PendingManifest, Vec<Vec<u8>>) {
+    let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    members.insert(biscuit_hash::sha256_hash_bytes(records.collection), records.collection.to_vec());
+    for (digest, bytes) in blobs {
+        members.insert(digest, bytes);
+    }
+    for text in texts {
+        members.insert(biscuit_hash::sha256_hash_bytes(&text), text);
+    }
+    targets.sort_by(|left, right| (&left.cell, &left.inputs).cmp(&(&right.cell, &right.inputs)));
+    let manifest = PendingManifest {
+        segment: records.context.segment.clone(),
+        repository_id: records.context.repository_id,
+        scope: scope_text(records.scope),
+        source: source.clone(),
+        collection: MemberRef::of(records.collection),
+        targets,
+        members: members.values().map(|bytes| MemberRef::of(bytes)).collect(),
+    };
+    (manifest, members.into_values().collect())
 }
 
 fn validate_context(request: &RecordingRequest) -> Result<(), EvidenceError> {
@@ -389,7 +435,7 @@ fn test_outcome(parsed: &ParsedCollection) -> TestOutcome {
 
 /// `keyed`'s IDs and every retry predecessor they reach in `parsed`, which a
 /// collection group must retain for its retry graph to be complete.
-fn with_predecessors(parsed: &ParsedCollection, keyed: &[&Observation]) -> BTreeSet<String> {
+pub(crate) fn with_predecessors(parsed: &ParsedCollection, keyed: &[&Observation]) -> BTreeSet<String> {
     let by_id: HashMap<&str, &Observation> =
         parsed.observations().iter().map(|observation| (observation.id(), observation)).collect();
     let mut retained = BTreeSet::new();

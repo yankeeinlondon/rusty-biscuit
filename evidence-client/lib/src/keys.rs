@@ -383,6 +383,11 @@ impl Keys {
         self.key(["control", "cutover"], ".json")
     }
 
+    /// The note import's journal: `rb/control/migration.json`.
+    pub fn migration_journal(&self) -> Result<ObjectKey, EvidenceError> {
+        self.key(["control", "migration"], ".json")
+    }
+
     /// A content-addressed canonical plan: `rb/plans/sha256/<sha256>`.
     pub fn plan(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
         require_hex(sha256, 64..=64, "plan digest")?;

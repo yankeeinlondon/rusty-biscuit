@@ -502,6 +502,19 @@ fn a_pull_request_reader_reads_main_its_prefix_and_its_branch_before_deciding() 
 }
 
 #[test]
+fn one_observation_found_under_two_keys_is_one_candidate() {
+    let world = world();
+    let failure = collection("macos-latest", "fail", "run1");
+    publish(&world, &Scope::Main, &cell("macos-latest"), &tree(), std::slice::from_ref(&failure), Report::Stored);
+    publish(&world, &Scope::PullRequest(7), &cell("macos-latest"), &tree(), &[failure], Report::Stored);
+    let result = evaluate(&world, &request(Scope::PullRequest(7), plan(""))).expect("evaluates");
+
+    let failed: Vec<&String> = result.rejections.iter().filter(|rejection| rejection.starts_with("failed-cell")).collect();
+    assert_eq!(failed.len(), 1, "the Python reads one note once: {:?}", result.rejections);
+    assert_eq!(only(&result).state, CellState::Rejected);
+}
+
+#[test]
 fn a_pull_request_reader_is_verified_with_the_forge() {
     for facts in [None, Some(pull_request(42))] {
         let world = world_with(facts);

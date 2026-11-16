@@ -8293,7 +8293,7 @@
   "sandbox": "/tmp/evidence-client-qualification",
   "schema": "qualification-manifest/v1",
   "sources": {
-    "scripts/ci/affected_scope.py": "0a4cd1c97002c8f11a9b56b08333317923bb5599",
+    "scripts/ci/affected_scope.py": "e3040ef409815bb3aef1d98b5be4077908a3c2ad",
     "scripts/ci/build_key.py": "941696fe6b1e1a4b2caa35cc417750d04e7b06e7",
     "scripts/ci/cell_contract.py": "9ae0e5beaeedf3fa8dda4f207137bf0911f5d823",
     "scripts/ci/completion.py": "526589f52f453900d87ac4b107ccc84000e306e8",

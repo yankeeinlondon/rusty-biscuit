@@ -7,6 +7,8 @@ mod compatibility;
 mod cutover;
 mod hosted;
 mod maintenance;
+mod migration;
+mod operator;
 mod producers;
 mod readers;
 mod release;

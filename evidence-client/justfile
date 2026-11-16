@@ -58,9 +58,9 @@ test-l3:
 test-browser:
     @echo "test-browser: not applicable for evidence-client"
 
-# not applicable: evidence-client has no live-bucket tests yet
-test-real:
-    @echo "test-real: not applicable for evidence-client"
+# Run the live R2 conditional-write check (needs a read-write evidence-client configuration; skips without one unless EVIDENCE_CLIENT_REAL_R2_REQUIRED=1)
+test-real *args="":
+    @eval "$(just _test_run_scope)"; just _test_real evidence-client {{args}}
 
 # Lint the library and CLI
 lint:
@@ -96,10 +96,34 @@ all:
 
 # ----------------------------------------------------------------------------
 
-# Compare the frozen parity and qualification corpora with today's Python (POSIX hosts)
+# Compare the frozen parity, qualification, and differential corpora with today's Python (POSIX hosts)
 fixtures-check:
     @python3 -I tests/fixtures/capture_parity.py --check
     @python3 -I tests/fixtures/qualification/capture.py --check
+    @python3 -I tests/fixtures/differential/capture.py --check
+
+# Recapture the differential fixture from this repository's notes, then rewrite its report (POSIX hosts)
+differential:
+    @python3 -I tests/fixtures/differential/capture.py
+    @just differential-report
+
+# Reclassify the differential fixture's expected changes and rewrite its report.json from the Rust comparison
+differential-report:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    out="$(mktemp -d)"
+    trap 'rm -rf "$out"' EXIT
+    filter='test(/^differential::/)'
+    EVIDENCE_CLIENT_DIFFERENTIAL_OUT="$out" cargo nextest run -p evidence-client -E "$filter" --no-fail-fast
+    python3 -I tests/fixtures/differential/classify.py "$out" || true
+    rm -f "$out"/*.json
+    EVIDENCE_CLIENT_DIFFERENTIAL_OUT="$out" cargo nextest run -p evidence-client -E "$filter" --no-fail-fast
+    python3 -I tests/fixtures/differential/capture.py --report "$out"
+
+# Check the differential fixture: today's Python replays its decisions, and the Rust comparison has zero unexplained mismatches
+differential-check:
+    @python3 -I tests/fixtures/differential/capture.py --check
+    @cargo nextest run -p evidence-client -E 'test(/^differential::/)'
 
 # install CLI binary
 install *args="":

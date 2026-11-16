@@ -150,13 +150,47 @@ pub async fn just_gate_inputs(
     commit: &ObjectId,
     gate: &str,
 ) -> Result<Result<Vec<String>, Unproved>, EvidenceError> {
+    // The entries are a pure function of the Just files' blobs and the
+    // planner gate, and an import or evaluation asks for them once per cell
+    // and commit: parsing some 7,000 lines each time dominated both. The
+    // listing names every blob by ID, so it is the cache key.
+    let listing = match ls_tree(git, commit, &["justfile", "just"]).await? {
+        Some(Listing::Lines(lines)) => lines.join("\n"),
+        Some(Listing::MissingObject(id)) => return Ok(Err(Unproved::MissingObject(id))),
+        None => String::new(),
+    };
+    let key = (listing, planner_gate_of(gate).to_owned());
+    if let Some(entries) = gate_entry_cache().lock().expect("the Just entry cache is never poisoned").get(&key) {
+        return Ok(Ok(entries.clone()));
+    }
     let sources = match just_sources_at(git, commit).await? {
         Ok(sources) => sources,
         Err(unproved) => return Ok(Err(unproved)),
     };
+    let entries = gate_entries(&sources, gate);
+    let mut cache = gate_entry_cache().lock().expect("the Just entry cache is never poisoned");
+    if cache.len() >= GATE_ENTRY_CACHE_LIMIT {
+        cache.clear();
+    }
+    cache.insert(key, entries.clone());
+    Ok(Ok(entries))
+}
+
+/// Distinct Just-source sets the cache holds before it starts over; one
+/// process rarely reads more than a few revisions' worth.
+const GATE_ENTRY_CACHE_LIMIT: usize = 64;
+
+type GateEntryCache = std::sync::Mutex<std::collections::HashMap<(String, String), Vec<String>>>;
+
+fn gate_entry_cache() -> &'static GateEntryCache {
+    static CACHE: std::sync::OnceLock<GateEntryCache> = std::sync::OnceLock::new();
+    CACHE.get_or_init(Default::default)
+}
+
+fn gate_entries(sources: &BTreeMap<String, String>, gate: &str) -> Vec<String> {
     let mut recipes = BTreeMap::new();
     let mut entries = Vec::new();
-    for (path, text) in &sources {
+    for (path, text) in sources {
         let (parsed, other) = parse_just_recipes(text);
         recipes.extend(parsed);
         entries.extend(other.into_iter().map(|line| format!("{path}: {line}")));
@@ -171,7 +205,7 @@ pub async fn just_gate_inputs(
             entries.extend(recipe.lines.iter().map(|line| format!("{name}: {line}")));
         }
     }
-    Ok(Ok(entries))
+    entries
 }
 
 /// One package of a resolved plan, reduced to what the input closure needs.

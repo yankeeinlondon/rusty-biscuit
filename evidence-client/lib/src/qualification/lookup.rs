@@ -79,6 +79,7 @@ pub(crate) async fn evaluate(
             }
         }
         rank(&mut found.candidates, services).await?;
+        merge_duplicates(&mut found.candidates);
         let availability = found.availability();
         let mut result = decide(request, &found.candidates, git, &availability).await?;
 
@@ -104,6 +105,7 @@ pub(crate) async fn evaluate(
         }
         if legacy_found {
             rank(&mut found.candidates, services).await?;
+            merge_duplicates(&mut found.candidates);
             let availability = found.availability();
             result = decide(request, &found.candidates, git, &availability).await?;
         }
@@ -606,6 +608,33 @@ async fn rank(candidates: &mut [Candidate], services: &Services) -> Result<(), E
             .cmp(&(right.rank, environment(&right.environment), location(right), &right.commit))
     });
     Ok(())
+}
+
+/// Keeps the first of candidates that are one document on one commit in one
+/// environment, with every cell any of them was found for. A writer records
+/// a cell under each of its input descriptors, so a head whose tree and
+/// gate-input identity both match finds the same group twice; the Python
+/// read that note once, and counting it twice would repeat its rejections.
+fn merge_duplicates(candidates: &mut Vec<Candidate>) {
+    let mut kept: Vec<Candidate> = Vec::with_capacity(candidates.len());
+    for candidate in candidates.drain(..) {
+        let same = kept.iter_mut().find(|other| {
+            other.environment == candidate.environment
+                && other.commit == candidate.commit
+                && other.document == candidate.document
+        });
+        match same {
+            Some(other) => {
+                for cell in candidate.found_for {
+                    if !other.found_for.contains(&cell) {
+                        other.found_for.push(cell);
+                    }
+                }
+            }
+            None => kept.push(candidate),
+        }
+    }
+    *candidates = kept;
 }
 
 /// A record that exists and does not validate may hide a newer failure, so

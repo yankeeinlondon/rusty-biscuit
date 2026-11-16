@@ -269,6 +269,32 @@ pub fn from_file(path: &Path) -> Result<Option<StorageConfig>, EvidenceError> {
     }))
 }
 
+/// Whether a private file exists at `path`: `Ok(false)` when nothing is
+/// there, `Ok(true)` when it passes [`from_file`]'s protection rules (any
+/// size), and the same refusal as [`from_file`] otherwise. Operator
+/// secret files and the operations journal are held to these rules.
+///
+/// # Errors
+///
+/// `InvalidInput` for a file that is not protected; `Unavailable` when it
+/// cannot be inspected.
+pub(crate) fn check_private(path: &Path) -> Result<bool, EvidenceError> {
+    protected::check(path)
+}
+
+/// Makes the file this client just created at `path` private before
+/// anything is written to it. On Unix the creation mode (0600) already is;
+/// on Windows the file gets a protected DACL granting only the current
+/// user, `SYSTEM`, and `Administrators`, instead of whatever its directory
+/// passes down.
+///
+/// # Errors
+///
+/// `Unavailable` when the access list cannot be set.
+pub(crate) fn restrict_to_owner(path: &Path) -> Result<(), EvidenceError> {
+    protected::restrict(path)
+}
+
 /// Whether `path` (absolute, symbolic links resolved) lies on a WSL drvfs
 /// mount of a Windows drive, by the Linux `mountinfo` table `mountinfo`:
 /// the longest mount point containing `path` has type `drvfs`, or `9p`
@@ -348,6 +374,28 @@ mod protected {
     /// nothing can be swapped in between the check and the read.
     pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, EvidenceError> {
         let unavailable = |error: std::io::Error| EvidenceError::Unavailable(format!("{}: {error}", path.display()));
+        let Some((file, metadata)) = open(path)? else {
+            return Ok(None);
+        };
+        if metadata.len() > CONTROL_DOCUMENT_LIMIT as u64 {
+            return Err(refuse(path, "is larger than any configuration file"));
+        }
+        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
+        file.take(CONTROL_DOCUMENT_LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(unavailable)?;
+        Ok(Some(bytes))
+    }
+
+    pub(super) fn check(path: &Path) -> Result<bool, EvidenceError> {
+        Ok(open(path)?.is_some())
+    }
+
+    pub(super) fn restrict(_: &Path) -> Result<(), EvidenceError> {
+        Ok(())
+    }
+
+    /// The checked handle and its metadata; `None` when nothing is there.
+    fn open(path: &Path) -> Result<Option<(std::fs::File, std::fs::Metadata)>, EvidenceError> {
+        let unavailable = |error: std::io::Error| EvidenceError::Unavailable(format!("{}: {error}", path.display()));
         let opened = OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -377,12 +425,7 @@ mod protected {
         if mode & 0o077 != 0 {
             return Err(refuse(path, format_args!("has mode {mode:04o}, which lets group or other users read it (chmod 600)")));
         }
-        if metadata.len() > CONTROL_DOCUMENT_LIMIT as u64 {
-            return Err(refuse(path, "is larger than any configuration file"));
-        }
-        let mut bytes = Vec::with_capacity(usize::try_from(metadata.len()).unwrap_or(0));
-        file.take(CONTROL_DOCUMENT_LIMIT as u64 + 1).read_to_end(&mut bytes).map_err(unavailable)?;
-        Ok(Some(bytes))
+        Ok(Some((file, metadata)))
     }
 
     #[cfg(target_os = "linux")]
@@ -416,9 +459,28 @@ mod protected {
 
     pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, EvidenceError> {
         let unavailable = |error: std::io::Error| EvidenceError::Unavailable(format!("{}: {error}", path.display()));
+        if !verify(path, true)? {
+            return Ok(None);
+        }
+        std::fs::read(path).map(Some).map_err(unavailable)
+    }
+
+    pub(super) fn check(path: &Path) -> Result<bool, EvidenceError> {
+        verify(path, false)
+    }
+
+    pub(super) fn restrict(path: &Path) -> Result<(), EvidenceError> {
+        acl::restrict(path).map_err(|error| EvidenceError::Unavailable(format!("{}: {error}", path.display())))
+    }
+
+    /// Whether a protected file is at `path` (`false` when nothing is),
+    /// refusing an unprotected one; `bounded` also refuses one larger than
+    /// any configuration file.
+    fn verify(path: &Path, bounded: bool) -> Result<bool, EvidenceError> {
+        let unavailable = |error: std::io::Error| EvidenceError::Unavailable(format!("{}: {error}", path.display()));
         let metadata = match std::fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
             Err(error) => return Err(unavailable(error)),
         };
         if metadata.file_type().is_symlink() {
@@ -427,7 +489,7 @@ mod protected {
         if !metadata.is_file() {
             return Err(refuse(path, "is not a regular file"));
         }
-        if metadata.len() > CONTROL_DOCUMENT_LIMIT as u64 {
+        if bounded && metadata.len() > CONTROL_DOCUMENT_LIMIT as u64 {
             return Err(refuse(path, "is larger than any configuration file"));
         }
         let user = acl::current_user_sid().map_err(unavailable)?;
@@ -450,7 +512,7 @@ mod protected {
                 }
             }
         }
-        std::fs::read(path).map(Some).map_err(unavailable)
+        Ok(true)
     }
 
     mod acl {
@@ -461,12 +523,13 @@ mod protected {
 
         use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, HLOCAL, LocalFree};
         use windows::Win32::Security::Authorization::{
-            ConvertSidToStringSidW, GetNamedSecurityInfoW, SE_FILE_OBJECT,
+            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+            GetNamedSecurityInfoW, SDDL_REVISION_1, SE_FILE_OBJECT,
         };
         use windows::Win32::Security::{
             ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, DACL_SECURITY_INFORMATION, GetAce,
-            GetTokenInformation, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-            TOKEN_QUERY, TOKEN_USER, TokenUser,
+            GetTokenInformation, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION,
+            PSECURITY_DESCRIPTOR, PSID, SetFileSecurityW, TOKEN_QUERY, TOKEN_USER, TokenUser,
         };
         use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
         use windows::core::{PCWSTR, PWSTR};
@@ -532,6 +595,40 @@ mod protected {
             // function.
             let user = unsafe { &*buffer.as_ptr().cast::<TOKEN_USER>() };
             unsafe { sid_text(user.User.Sid) }
+        }
+
+        /// Replaces the DACL of `path` with a protected one (nothing
+        /// inherited) granting full access to the current user, `SYSTEM`,
+        /// and `Administrators` only.
+        pub(super) fn restrict(path: &Path) -> io::Result<()> {
+            let user = current_user_sid()?;
+            let sddl: Vec<u16> = format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)").encode_utf16().chain(Some(0)).collect();
+            let mut descriptor = PSECURITY_DESCRIPTOR::default();
+            // SAFETY: `sddl` is NUL-terminated and outlives the call; on
+            // success `descriptor` is a LocalAlloc'd descriptor freed below.
+            unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    PCWSTR(sddl.as_ptr()),
+                    SDDL_REVISION_1,
+                    &raw mut descriptor,
+                    None,
+                )
+            }
+            .map_err(error)?;
+            let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+            // SAFETY: `wide` is NUL-terminated and `descriptor` is valid
+            // until the LocalFree below.
+            let set = unsafe {
+                SetFileSecurityW(
+                    PCWSTR(wide.as_ptr()),
+                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
+                    descriptor,
+                )
+            }
+            .ok()
+            .map_err(error);
+            let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
+            set
         }
 
         pub(super) fn file_security(path: &Path) -> io::Result<Security> {
@@ -603,6 +700,14 @@ mod protected {
     use crate::error::EvidenceError;
 
     pub(super) fn read(path: &Path) -> Result<Option<Vec<u8>>, EvidenceError> {
+        check(path).map(|_| None)
+    }
+
+    pub(super) fn restrict(_: &Path) -> Result<(), EvidenceError> {
+        Ok(())
+    }
+
+    pub(super) fn check(path: &Path) -> Result<bool, EvidenceError> {
         Err(EvidenceError::InvalidInput(format!(
             "{}: this platform cannot prove a configuration file private",
             path.display()

@@ -6,6 +6,7 @@ mod actions;
 mod forge;
 mod hosted;
 mod maintenance;
+mod migration;
 mod operator;
 mod producers;
 mod readers;
@@ -38,6 +39,8 @@ enum Command {
     Hosted(hosted::Command),
     #[command(flatten)]
     Maintenance(maintenance::Command),
+    #[command(flatten)]
+    Migration(migration::Command),
     /// Coverage anchors.
     #[command(subcommand)]
     Anchors(maintenance::AnchorsCommand),
@@ -68,6 +71,7 @@ fn main() -> ExitCode {
         Command::Producers(command) => producers::dispatch(&command),
         Command::Hosted(command) => hosted::dispatch(&command),
         Command::Maintenance(command) => maintenance::dispatch(&command),
+        Command::Migration(command) => migration::dispatch(&command),
         Command::Anchors(command) => maintenance::anchors(&command),
         Command::Reuse(command) => maintenance::reuse(&command),
         Command::Retention(command) => maintenance::retention(&command),

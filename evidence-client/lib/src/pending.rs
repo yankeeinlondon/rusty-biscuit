@@ -135,16 +135,20 @@ fn nonce() -> String {
     format!("{}-{nanos}-{}", std::process::id(), COUNTER.fetch_add(1, Ordering::Relaxed))
 }
 
-/// Writes a new file and flushes it to stable storage before returning.
-fn write_durable(path: &Path, bytes: &[u8]) -> io::Result<()> {
+/// Writes a new file and, when `flush` is set, flushes it to stable storage
+/// before returning.
+fn write_durable(flush: bool, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
     file.write_all(bytes)?;
-    file.sync_all()
+    if flush { file.sync_all() } else { Ok(()) }
 }
 
 /// Flushes a directory's entries, so a rename or creation inside it survives
 /// a crash.
-fn sync_dir(path: &Path) -> io::Result<()> {
+fn sync_dir(flush: bool, path: &Path) -> io::Result<()> {
+    if !flush {
+        return Ok(());
+    }
     #[cfg(unix)]
     {
         File::open(path)?.sync_all()
@@ -191,6 +195,7 @@ fn is_bundle_id(name: &str) -> bool {
 pub struct PendingStore {
     directory: PathBuf,
     segment: String,
+    flush: bool,
 }
 
 impl PendingStore {
@@ -203,6 +208,22 @@ impl PendingStore {
     /// `InvalidInput` for a relative `evidence_dir`; `Unavailable` when the
     /// directory cannot be created or read.
     pub fn open(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
+        Self::open_with(evidence_dir, context, true)
+    }
+
+    /// [`PendingStore::open`] without flushes to stable storage. A test that
+    /// stages many bundles for something other than their durability would
+    /// otherwise spend most of its time in macOS's full drive flushes.
+    ///
+    /// # Errors
+    ///
+    /// As [`PendingStore::open`].
+    #[cfg(feature = "test-fixtures")]
+    pub fn open_unflushed(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
+        Self::open_with(evidence_dir, context, false)
+    }
+
+    fn open_with(evidence_dir: &Path, context: &RepositoryContext, flush: bool) -> Result<Self, EvidenceError> {
         if !evidence_dir.is_absolute() {
             return Err(EvidenceError::InvalidInput(format!(
                 "the evidence directory {} is not absolute",
@@ -211,7 +232,7 @@ impl PendingStore {
         }
         let directory = evidence_dir.join(PENDING_DIRECTORY).join(encode_segment(&context.segment)?);
         fs::create_dir_all(&directory).map_err(|error| disk(&directory, error))?;
-        let store = Self { directory, segment: context.segment.clone() };
+        let store = Self { directory, segment: context.segment.clone(), flush };
         store.clean()?;
         Ok(store)
     }
@@ -291,6 +312,7 @@ impl PendingStore {
             directory: self.directory.join(id),
             lock: self.directory.join(format!("{id}.lock")),
             manifest: None,
+            flush: self.flush,
         }
     }
 
@@ -347,18 +369,18 @@ impl PendingStore {
             let members_dir = staging.join(MEMBERS);
             fs::create_dir(&members_dir)?;
             for (digest, member) in &by_digest {
-                write_durable(&members_dir.join(digest), member)?;
+                write_durable(self.flush, &members_dir.join(digest), member)?;
             }
-            sync_dir(&members_dir)?;
-            write_durable(&staging.join(MANIFEST), text.as_bytes())?;
+            sync_dir(self.flush, &members_dir)?;
+            write_durable(self.flush, &staging.join(MANIFEST), text.as_bytes())?;
             let empty = Acknowledgments { bundle: id.clone(), acknowledged: Vec::new() };
             let empty = empty.to_canonical().map_err(io::Error::other)?;
-            write_durable(&staging.join(ACKNOWLEDGMENTS), empty.as_bytes())?;
-            sync_dir(&staging)
+            write_durable(self.flush, &staging.join(ACKNOWLEDGMENTS), empty.as_bytes())?;
+            sync_dir(self.flush, &staging)
         })();
         let renamed = written.and_then(|()| fs::rename(&staging, &handle.directory));
         let result = match renamed {
-            Ok(()) => sync_dir(&self.directory).map_err(|error| disk(&self.directory, error)),
+            Ok(()) => sync_dir(self.flush, &self.directory).map_err(|error| disk(&self.directory, error)),
             Err(error) => {
                 let _ = fs::remove_dir_all(&staging);
                 // Another writer may have staged the same bundle first.
@@ -478,6 +500,7 @@ pub struct PendingBundle {
     directory: PathBuf,
     lock: PathBuf,
     manifest: Option<PendingManifest>,
+    flush: bool,
 }
 
 impl PendingBundle {
@@ -581,9 +604,9 @@ impl PendingBundle {
         let text = acknowledgments.to_canonical().map_err(|error| error.into_input_error("acknowledgments"))?;
         let temporary = self.directory.join(format!(".{ACKNOWLEDGMENTS}.{}.tmp", nonce()));
         let target = self.directory.join(ACKNOWLEDGMENTS);
-        write_durable(&temporary, text.as_bytes())
+        write_durable(self.flush, &temporary, text.as_bytes())
             .and_then(|()| fs::rename(&temporary, &target))
-            .and_then(|()| sync_dir(&self.directory))
+            .and_then(|()| sync_dir(self.flush, &self.directory))
             .map_err(|error| {
                 let _ = fs::remove_file(&temporary);
                 disk(&target, error)
@@ -597,7 +620,7 @@ impl PendingBundle {
         let parent = self.directory.parent().unwrap_or(&self.directory);
         let removing = parent.join(format!("{REMOVING_PREFIX}{}", nonce()));
         fs::rename(&self.directory, &removing).map_err(|error| disk(&self.directory, error))?;
-        sync_dir(parent).map_err(|error| disk(parent, error))?;
+        sync_dir(self.flush, parent).map_err(|error| disk(parent, error))?;
         fs::remove_dir_all(&removing).map_err(|error| disk(&removing, error))
     }
 }

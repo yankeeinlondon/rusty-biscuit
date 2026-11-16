@@ -53,7 +53,13 @@ tokio = { version = "1", default-features = false, features = ["time"] }
 # `repr` of a value escapes a non-ASCII character.
 unicode-general-category = "1.1"
 
+[features]
+# `PendingStore::open_unflushed`, for this package's own tests only.
+test-fixtures = []
+
 [dev-dependencies]
+# This package's own tests build it with `test-fixtures`.
+evidence-client = { path = ".", features = ["test-fixtures"] }
 biscuit-test-harness = { path = "../../biscuit-test-harness" }
 # A current-thread runtime for the loopback S3 fake's transport tests.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }

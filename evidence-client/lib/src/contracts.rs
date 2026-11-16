@@ -27,6 +27,7 @@ mod command;
 mod cutover_state;
 mod document;
 mod maintenance;
+mod migration_journal;
 mod original;
 mod parse;
 mod pointers;
@@ -36,6 +37,7 @@ mod release_manifest;
 
 pub use anchor_envelope::*;
 pub use cutover_state::*;
+pub use migration_journal::*;
 pub use promotion_boundary::*;
 pub use release_manifest::*;
 pub use adapter::{

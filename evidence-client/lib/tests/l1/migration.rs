@@ -1,0 +1,917 @@
+//! L1: the note import (`migration::import_notes`), its journal, and the
+//! rollback export (`migration::export_notes`).
+//!
+//! Every Git fixture is a throwaway repository under a temporary directory,
+//! built with the `git` program (commits through `commit-tree`, notes
+//! exactly as the note-era publisher attached them) and read back through
+//! `GixObjects`. The bucket is the in-memory conditional store.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::time::SystemTime;
+
+use async_trait::async_trait;
+use evidence_client::canonical::{canonical, load_strict, observation_identity};
+use evidence_client::contracts::{
+    Availability, CellRecord, Document, DocumentError, HostReportReader, MigrationJournal, ReportReadFailure,
+    ReportReader, adapt_receipt,
+};
+use evidence_client::git_inputs::{GixObjects, ObjectId};
+use evidence_client::keys::{InputDescriptor, Keys};
+use evidence_client::migration::{
+    ExportAction, GitNotes, ImportMode, ImportOutcome, ImportRequest, ImportSources, NoArtifacts, export_notes,
+    import_notes,
+};
+use evidence_client::pending::{PendingStore, SourceContext};
+use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
+use evidence_client::qualification::Plan;
+use evidence_client::recording::{self, NativeFiles, RecordingRequest};
+use evidence_client::{
+    CellKey, CellState, Clock, EvidenceClient, EvidenceError, Forge, RepositoryContext, Scope, Services,
+    VerificationRequest,
+};
+use serde_json::{Value, json};
+
+use crate::common::memory::{Fault, MemoryStore, Op};
+use crate::common::ready;
+
+const LINUX: &str = "ubuntu-latest";
+const MAC: &str = "macos-latest";
+const JOURNAL: &str = "rb/control/migration.json";
+
+fn local(environment: &str) -> String {
+    format!("refs/notes/ci-local/{environment}")
+}
+
+fn remote(environment: &str) -> String {
+    format!("refs/notes/ci-remote/{environment}")
+}
+
+// --- Fixtures ----------------------------------------------------------------
+
+/// A throwaway repository with commits, notes, and a report directory.
+struct Fixture {
+    _temp: tempfile::TempDir,
+    root: PathBuf,
+    repo: PathBuf,
+}
+
+fn git_in(repo: &Path, args: &[&str], input: Option<&[u8]>) -> String {
+    let mut child = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(args)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repo.join("no-global-config"))
+        .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn git");
+    if let (Some(bytes), Some(mut stdin)) = (input, child.stdin.take()) {
+        use std::io::Write as _;
+        stdin.write_all(bytes).expect("git stdin");
+    }
+    let output = child.wait_with_output().expect("git");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8_lossy(&output.stdout).trim().to_owned()
+}
+
+fn init(repo: &Path) {
+    std::fs::create_dir_all(repo).expect("repo dir");
+    git_in(repo, &["init", "-q"], None);
+    std::fs::write(
+        repo.join(".git").join("config"),
+        "[core]\n\trepositoryformatversion = 0\n\tbare = false\n[user]\n\tname = Fixture\n\temail = fixture@example.invalid\n[commit]\n\tgpgsign = false\n",
+    )
+    .expect("git config");
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let root = temp.path().to_path_buf();
+        let repo = root.join("repo");
+        init(&repo);
+        Self { _temp: temp, root, repo }
+    }
+
+    fn git(&self, args: &[&str], input: Option<&[u8]>) -> String {
+        git_in(&self.repo, args, input)
+    }
+
+    /// A commit whose tree holds one file named after `message`.
+    fn commit(&self, parent: Option<&str>, message: &str) -> String {
+        let blob = self.git(&["hash-object", "-w", "--stdin"], Some(message.as_bytes()));
+        let tree = self.git(&["mktree"], Some(format!("100644 blob {blob}\t{message}.txt\n").as_bytes()));
+        let mut args = vec!["commit-tree", tree.as_str(), "-m", message];
+        if let Some(parent) = parent {
+            args.extend(["-p", parent]);
+        }
+        self.git(&args, None)
+    }
+
+    fn tree(&self, commit: &str) -> String {
+        self.git(&["rev-parse", &format!("{commit}^{{tree}}")], None)
+    }
+
+    fn note(&self, reference: &str, commit: &str, bytes: &[u8]) {
+        let blob = self.git(&["hash-object", "-w", "--stdin"], Some(bytes));
+        self.git(&["notes", "--ref", reference, "add", "-f", "-C", &blob, commit], None);
+    }
+
+    fn refs(&self) -> BTreeMap<String, String> {
+        self.git(&["for-each-ref", "--format=%(refname) %(objectname)", "refs/notes/"], None)
+            .lines()
+            .filter_map(|line| line.split_once(' '))
+            .map(|(name, oid)| (name.to_owned(), oid.to_owned()))
+            .collect()
+    }
+
+    /// An absolute report directory with `files` written into it.
+    fn reports(&self, tag: &str, files: &[(&str, &[u8])]) -> String {
+        let directory = self.root.join("reports").join(tag);
+        std::fs::create_dir_all(&directory).expect("report dir");
+        for (name, bytes) in files {
+            std::fs::write(directory.join(name), bytes).expect("report");
+        }
+        directory.display().to_string()
+    }
+
+    fn evidence(&self, name: &str) -> PendingStore {
+        PendingStore::open(&self.root.join(name), &RepositoryContext::rusty_biscuit()).expect("pending store")
+    }
+}
+
+fn report(package: &str) -> Vec<u8> {
+    format!("<testsuites name=\"{package}\" tests=\"10\"/>").into_bytes()
+}
+
+/// One observation of `package`'s `L1` citing `{package}-L1.xml` in
+/// `report_dir` with the digest of `bytes`.
+struct Obs<'a> {
+    package: &'a str,
+    outcome: &'a str,
+    report_dir: &'a str,
+    bytes: &'a [u8],
+    run: &'a str,
+    retry_of: Option<&'a str>,
+}
+
+impl<'a> Obs<'a> {
+    fn new(package: &'a str, outcome: &'a str, report_dir: &'a str, bytes: &'a [u8]) -> Self {
+        Self { package, outcome, report_dir, bytes, run: "run1", retry_of: None }
+    }
+}
+
+fn cell(package: &str, outcome: &str) -> Value {
+    let passed = outcome == "pass";
+    let mut cell = json!({
+        "backends": [], "completion": "complete",
+        "counts": {"errored": 0, "failed": if passed { 0 } else { 1 }, "passed": if passed { 9 } else { 8 }, "skipped": 1, "total": 10},
+        "duration_s": 35, "exit_code": if passed { 0 } else { 100 }, "gate": "L1",
+        "gate_input_identity": "deadbeefcafe", "outcome": outcome, "package": package, "report": format!("{package}-L1.xml"),
+    });
+    if !passed {
+        cell["failed_tests"] = json!([format!("{package}::tests::broken")]);
+    }
+    cell
+}
+
+fn observation(observed: &Obs<'_>) -> Value {
+    let path = format!("{}-L1.xml", observed.package);
+    let mut observation = json!({
+        "base": "a".repeat(40),
+        "cell": cell(observed.package, observed.outcome),
+        "completion": "complete",
+        "producer": {"host": {"kernel": "Linux 6.8.0", "os": "Linux", "report_dir": observed.report_dir}, "kind": "hook", "run_id": observed.run},
+        "reports": [{"bytes": observed.bytes.len(), "path": path, "sha256": biscuit_hash::sha256_hash_bytes(observed.bytes), "store": "host-dir"}],
+        "scope_identity": "0123456789abcdef",
+    });
+    if let Some(previous) = observed.retry_of {
+        observation["retry_of"] = json!(previous);
+    }
+    let body = lossless(&observation).as_object().expect("object").clone();
+    observation["observation_id"] = observation_identity(&body).into();
+    observation
+}
+
+fn id(observation: &Value) -> String {
+    observation["observation_id"].as_str().expect("id").to_owned()
+}
+
+fn lossless(value: &Value) -> evidence_client::canonical::Json {
+    load_strict(value.to_string().as_bytes(), usize::MAX).expect("loads")
+}
+
+/// A canonical version-3 collection, as the note-era publisher wrote one.
+fn collection(environment: &str, head: &str, tree: &str, observations: &[Value]) -> Vec<u8> {
+    let mut observations = observations.to_vec();
+    observations.sort_by_key(id);
+    let value = json!({"schema_version": 3, "environment": environment, "head": head, "tree": tree, "observations": observations});
+    canonical(&lossless(&value)).into_bytes()
+}
+
+fn receipt(version: u64, environment: &str, head: &str, tree: &str, report_dir: &str, cells: &[Value]) -> Value {
+    json!({
+        "base": "a".repeat(40), "cells": cells, "completion": "complete", "environment": environment, "head": head,
+        "host": {"kernel": "Linux 6.8.0", "os": "Linux", "report_dir": report_dir},
+        "schema_version": version, "scope_identity": "0123456789abcdef", "tree": tree,
+    })
+}
+
+fn plan() -> (Plan, String) {
+    let cells: Vec<Value> = ["alpha", "beta", "gamma", "delta"]
+        .iter()
+        .map(|package| json!({"package": package, "environment": LINUX, "gate": "L1", "reusable": true}))
+        .collect();
+    let value = json!({ "cells": cells });
+    let text = value.to_string();
+    (Plan::from_bytes(text.as_bytes(), "plan.json").expect("plan"), biscuit_hash::sha256_hash_bytes(text.as_bytes()))
+}
+
+fn request(tip: &str) -> ImportRequest {
+    let (plan, plan_sha256) = plan();
+    ImportRequest { context: RepositoryContext::rusty_biscuit(), plan, plan_sha256, main_tip: ObjectId(tip.to_owned()) }
+}
+
+/// A [`ReportReader`] that counts its reads.
+struct Counting {
+    inner: HostReportReader,
+    reads: Cell<usize>,
+}
+
+impl Counting {
+    fn new() -> Self {
+        Self { inner: HostReportReader::new("/nonexistent-home"), reads: Cell::new(0) }
+    }
+}
+
+impl ReportReader for Counting {
+    fn read(&self, report_dir: &str, report_path: &str) -> Result<Vec<u8>, ReportReadFailure> {
+        self.reads.set(self.reads.get() + 1);
+        self.inner.read(report_dir, report_path)
+    }
+}
+
+fn run(
+    fixture: &Fixture,
+    tip: &str,
+    store: &MemoryStore,
+    staging: &PendingStore,
+    reports: &dyn ReportReader,
+    pending: Option<&PendingStore>,
+) -> Result<ImportOutcome, EvidenceError> {
+    let git = GixObjects::open(&fixture.repo).expect("open fixture");
+    let sources = ImportSources { git: &git, revisions: &git, reports, artifacts: &NoArtifacts, pending };
+    ready(import_notes(&request(tip), &sources, ImportMode::Import { store, staging }))
+}
+
+fn import(fixture: &Fixture, tip: &str, store: &MemoryStore) -> ImportOutcome {
+    let staging = fixture.evidence("staging");
+    run(fixture, tip, store, &staging, &Counting::new(), None).expect("import")
+}
+
+fn disposition<'a>(outcome: &'a ImportOutcome, id: &str, reference: &str) -> &'a str {
+    outcome
+        .journal
+        .records
+        .iter()
+        .find(|record| record.id == id && record.reference == reference)
+        .map(|record| record.disposition.as_str())
+        .unwrap_or_else(|| panic!("no record {id} on {reference}: {:#?}", outcome.journal.records))
+}
+
+fn keys() -> Keys {
+    Keys::new(&RepositoryContext::rusty_biscuit())
+}
+
+fn cell_key(package: &str, environment: &str) -> CellKey {
+    CellKey { package: package.into(), environment: environment.into(), gate: "L1".into() }
+}
+
+fn record_at(store: &MemoryStore, package: &str, environment: &str, tree: &str) -> CellRecord {
+    let inputs = InputDescriptor::Tree(ObjectId(tree.to_owned()));
+    ready(recording::read_record(store, &keys(), &Scope::Main, &cell_key(package, environment), &inputs))
+        .expect("read")
+        .unwrap_or_else(|| panic!("no record of {package} at {tree}"))
+}
+
+fn writes(store: &MemoryStore) -> usize {
+    store.count(Op::PutCreate) + store.count(Op::PutMatch)
+}
+
+// --- Import ------------------------------------------------------------------
+
+#[test]
+fn import_keeps_collection_ids_and_bytes_and_leaves_every_note_ref_unchanged() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let b = fixture.commit(Some(&a), "b");
+    let bytes = report("alpha");
+    let dir = fixture.reports("b", &[("alpha-L1.xml", &bytes)]);
+    let passed = observation(&Obs::new("alpha", "pass", &dir, &bytes));
+    let note = collection(LINUX, &b, &fixture.tree(&b), std::slice::from_ref(&passed));
+    fixture.note(&local(LINUX), &b, &note);
+    fixture.note(&remote(LINUX), &b, &note);
+    fixture.note("refs/notes/ci-local/scope", &b, b"{\"scope\":true}");
+    let before = fixture.refs();
+
+    let store = MemoryStore::new();
+    let outcome = import(&fixture, &b, &store);
+
+    assert_eq!(fixture.refs(), before, "the import never moves a note ref");
+    assert_eq!(outcome.journal.state, "reconciled");
+    let refs: Vec<&str> = outcome.journal.refs.iter().map(|found| found.name.as_str()).collect();
+    assert_eq!(refs, [local(LINUX), remote(LINUX)], "the scope ref is not environment evidence");
+    assert_eq!(disposition(&outcome, &id(&passed), &local(LINUX)), "imported");
+    let note_blob = fixture.git(&["hash-object", "--stdin"], Some(&note));
+    assert_eq!(disposition(&outcome, &note_blob, &remote(LINUX)), "duplicate");
+
+    let record = record_at(&store, "alpha", LINUX, &fixture.tree(&b));
+    let group = &record.groups()[0];
+    assert_eq!(group.observations()[0].id(), id(&passed), "the original observation ID");
+    let stored: Value = serde_json::from_str(&record.to_canonical().expect("canonical")).expect("json");
+    assert_eq!(stored["groups"][0]["collection_sha256"].as_str().expect("digest"), biscuit_hash::sha256_hash_bytes(&note), "the note's exact bytes");
+    let blob = keys().blob(&biscuit_hash::sha256_hash_bytes(&bytes)).expect("blob key");
+    assert_eq!(store.bytes(&blob.0).as_deref(), Some(bytes.as_slice()), "the retrieved report bytes");
+    assert!(!store.keys().iter().any(|key| key.starts_with("rb/legacy/")));
+}
+
+#[test]
+fn import_adapts_a_version_2_receipt_exactly_once() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let bytes = report("alpha");
+    let dir = fixture.reports("a", &[("alpha-L1.xml", &bytes)]);
+    let tree = fixture.tree(&a);
+    let document = receipt(2, LINUX, &a, &tree, &dir, &[cell("alpha", "pass")]);
+    let text = document.to_string();
+    fixture.note(&local(LINUX), &a, text.as_bytes());
+    fixture.note(&remote(LINUX), &a, text.as_bytes());
+    let adapted = adapt_receipt(&lossless(&document), &HostReportReader::new("/nonexistent-home")).expect("adapts");
+
+    let store = MemoryStore::new();
+    let staging = fixture.evidence("staging");
+    let reader = Counting::new();
+    let first = run(&fixture, &a, &store, &staging, &reader, None).expect("import");
+    // One read adapts the local copy and one retrieves the bytes the record
+    // cites; the remote copy is a duplicate and is never adapted.
+    assert_eq!(reader.reads.get(), 2);
+    let observation = &adapted.observation_ids[0];
+    assert_eq!(disposition(&first, observation, &local(LINUX)), "imported");
+    let imported = first.journal.records.iter().find(|record| &record.id == observation).expect("record");
+    assert_eq!(imported.generation, "receipt");
+    let record = record_at(&store, "alpha", LINUX, &tree);
+    assert_eq!(record.groups()[0].observations()[0].id(), observation, "the adapter's observation ID");
+
+    let calls = writes(&store);
+    let second = run(&fixture, &a, &store, &staging, &reader, None).expect("rerun");
+    assert_eq!(reader.reads.get(), 2, "a written receipt is never adapted again");
+    assert_eq!(writes(&store), calls);
+    assert_eq!(second.journal, first.journal);
+}
+
+#[test]
+fn import_writes_a_version_1_receipt_unchanged_as_an_exact_tree_legacy_record() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let tree = fixture.tree(&a);
+    let text = receipt(1, MAC, &a, &tree, "~/ci-evidence/a", &[cell("alpha", "pass")]).to_string();
+    fixture.note(&local(MAC), &a, text.as_bytes());
+
+    let store = MemoryStore::new();
+    let outcome = import(&fixture, &a, &store);
+
+    let key = keys().legacy(MAC, &ObjectId(tree.clone())).expect("legacy key");
+    assert_eq!(store.bytes(&key.0).as_deref(), Some(text.as_bytes()), "the payload is unchanged");
+    let stored: Value = serde_json::from_slice(&store.bytes(&key.0).expect("legacy")).expect("json");
+    assert_eq!((stored["head"].as_str(), stored["tree"].as_str(), stored["environment"].as_str()), (Some(a.as_str()), Some(tree.as_str()), Some(MAC)));
+    let record = outcome.journal.records.iter().find(|record| record.generation == "legacy-receipt").expect("record");
+    assert_eq!(record.disposition, "imported");
+    assert_eq!(record.write.as_deref(), Some(key.0.as_str()));
+    let write = outcome.journal.write(&key.0).expect("write");
+    assert_eq!(write.acknowledged[0].revision, biscuit_hash::sha256_hash_bytes(text.as_bytes()));
+}
+
+struct NoForge;
+
+#[async_trait]
+impl Forge for NoForge {
+    async fn pull_request(&self, _: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
+        Ok(None)
+    }
+    async fn merged_pull_requests(&self, _: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
+        Err(EvidenceError::Unavailable("no forge".to_owned()))
+    }
+    async fn branch_head(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("no forge".to_owned()))
+    }
+    async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("no forge".to_owned()))
+    }
+    async fn release(&self, _: &str) -> Result<Option<ReleaseFacts>, EvidenceError> {
+        Err(EvidenceError::Unavailable("no forge".to_owned()))
+    }
+}
+
+struct Epoch;
+
+impl Clock for Epoch {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH
+    }
+}
+
+fn client(fixture: &Fixture, store: Arc<MemoryStore>) -> EvidenceClient {
+    let services = Services {
+        store,
+        git: Arc::new(GixObjects::open(&fixture.repo).expect("open")),
+        forge: Arc::new(NoForge),
+        clock: Arc::new(Epoch),
+        local: Arc::new(NativeFiles),
+    };
+    EvidenceClient::new(RepositoryContext::rusty_biscuit(), services)
+}
+
+#[test]
+fn import_journals_missing_report_bytes_as_unavailable_and_keeps_failure_history() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let gone = fixture.root.join("expired").display().to_string();
+    let (alpha, beta) = (report("alpha"), report("beta"));
+    let passed = observation(&Obs::new("alpha", "pass", &gone, &alpha));
+    let failed = observation(&Obs::new("beta", "fail", &gone, &beta));
+    fixture.note(&local(LINUX), &a, &collection(LINUX, &a, &fixture.tree(&a), &[passed.clone(), failed.clone()]));
+
+    let store = Arc::new(MemoryStore::new());
+    let outcome = import(&fixture, &a, &store);
+
+    for observed in [&passed, &failed] {
+        let record = outcome.journal.records.iter().find(|record| record.id == id(observed)).expect("record");
+        assert_eq!(record.disposition, "unavailable");
+        assert!(record.write.is_some(), "imported for its history");
+        assert!(record.justification.contains("can never qualify as a pass"), "{}", record.justification);
+    }
+    let record = record_at(&store, "alpha", LINUX, &fixture.tree(&a));
+    assert!(record.attachments().iter().all(|attachment| matches!(attachment.availability, Availability::Unavailable { .. })));
+
+    let (plan, _) = plan();
+    let cells = vec![cell_key("alpha", LINUX), cell_key("beta", LINUX)];
+    let verification = VerificationRequest::new(RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(a.clone()), plan, cells)
+        .expect("request");
+    let result = ready(client(&fixture, store).evaluate(&verification)).expect("evaluates");
+    assert_ne!(result.decisions[0].state, CellState::Accepted, "a pass without its bytes never qualifies");
+    assert_eq!(result.decisions[1].state, CellState::Rejected, "the imported failure stays visible");
+}
+
+#[test]
+fn import_reconciles_every_source_record_and_never_imports_pull_request_commits() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let b = fixture.commit(Some(&a), "b");
+    let c = fixture.commit(Some(&b), "c");
+    let pull = fixture.commit(Some(&a), "pull-request");
+    let packages: [(&str, Vec<u8>); 3] = [("alpha", report("alpha")), ("beta", report("beta")), ("gamma", report("gamma"))];
+    let files: Vec<(String, &[u8])> = packages.iter().map(|(package, bytes)| (format!("{package}-L1.xml"), bytes.as_slice())).collect();
+    let files: Vec<(&str, &[u8])> = files.iter().map(|(name, bytes)| (name.as_str(), *bytes)).collect();
+    let dir = fixture.reports("all", &files);
+    let bytes = |package: &str| packages.iter().find(|(name, _)| *name == package).expect("package").1.as_slice();
+
+    let old_pass = observation(&Obs::new("alpha", "pass", &dir, bytes("alpha")));
+    fixture.note(&local(LINUX), &a, &collection(LINUX, &a, &fixture.tree(&a), std::slice::from_ref(&old_pass)));
+    let new_pass = observation(&Obs { run: "run2", ..Obs::new("alpha", "pass", &dir, bytes("alpha")) });
+    let failure = observation(&Obs::new("beta", "fail", &dir, bytes("beta")));
+    fixture.note(&local(LINUX), &b, &collection(LINUX, &b, &fixture.tree(&b), &[new_pass.clone(), failure.clone()]));
+    let first_try = observation(&Obs::new("gamma", "fail", &dir, bytes("gamma")));
+    let first_id = id(&first_try);
+    let retry = observation(&Obs { run: "run3", retry_of: Some(&first_id), ..Obs::new("gamma", "pass", &dir, bytes("gamma")) });
+    fixture.note(&local(LINUX), &c, &collection(LINUX, &c, &fixture.tree(&c), &[first_try.clone(), retry.clone()]));
+    let unmerged = observation(&Obs { run: "run4", ..Obs::new("alpha", "fail", &dir, bytes("alpha")) });
+    fixture.note(&local(LINUX), &pull, &collection(LINUX, &pull, &fixture.tree(&pull), std::slice::from_ref(&unmerged)));
+    fixture.note(&local(MAC), &a, b"{not json");
+    // `d` repeats `c`'s tree, so their version-1 receipts share one key.
+    let d = fixture.commit(Some(&c), "c");
+    assert_eq!(fixture.tree(&d), fixture.tree(&c));
+    for commit in [&c, &d] {
+        let text = receipt(1, MAC, commit, &fixture.tree(commit), "~/ci-evidence", &[cell("alpha", "pass")]).to_string();
+        fixture.note(&local(MAC), commit, text.as_bytes());
+    }
+
+    let store = MemoryStore::new();
+    let staging = fixture.evidence("staging");
+    let outcome = run(&fixture, &d, &store, &staging, &Counting::new(), None).expect("import");
+
+    let linux = local(LINUX);
+    assert_eq!(disposition(&outcome, &id(&old_pass), &linux), "superseded-not-imported");
+    assert_eq!(disposition(&outcome, &id(&new_pass), &linux), "imported");
+    assert_eq!(disposition(&outcome, &id(&failure), &linux), "imported");
+    assert_eq!(disposition(&outcome, &id(&retry), &linux), "imported");
+    assert_eq!(disposition(&outcome, &first_id, &linux), "imported", "a retry keeps its predecessor");
+    let pull_note = fixture.git(&["notes", "--ref", &linux, "list", &pull], None);
+    assert_eq!(disposition(&outcome, &pull_note, &linux), "rejected");
+    let malformed = fixture.git(&["notes", "--ref", &local(MAC), "list", &a], None);
+    assert_eq!(disposition(&outcome, &malformed, &local(MAC)), "rejected");
+    assert!(!outcome.journal.records.iter().any(|record| record.id == id(&unmerged)), "an open pull request's note is not read");
+
+    let noted: BTreeSet<(String, String)> = outcome.journal.refs.iter().flat_map(|found| {
+        fixture.git(&["notes", "--ref", &found.name, "list"], None).lines().map(|line| {
+            (found.name.clone(), line.split_whitespace().nth(1).expect("commit").to_owned())
+        }).collect::<Vec<_>>()
+    }).collect();
+    let reconciled: BTreeSet<(String, String)> =
+        outcome.journal.records.iter().map(|record| (record.reference.clone(), record.commit.clone())).collect();
+    assert_eq!(reconciled, noted, "every note has a record");
+    assert!(outcome.journal.records.iter().all(|record| !record.justification.is_empty()));
+    let superseded = outcome.journal.records.iter().find(|record| record.id == id(&old_pass)).expect("record");
+    assert!(superseded.justification.contains(&id(&new_pass)[..12]), "{}", superseded.justification);
+    assert!(!store.keys().iter().any(|key| key.contains(&fixture.tree(&pull))), "nothing of the pull request is written");
+    let legacy: Vec<&str> = outcome
+        .journal
+        .records
+        .iter()
+        .filter(|record| record.generation == "legacy-receipt")
+        .map(|record| record.disposition.as_str())
+        .collect();
+    assert_eq!(legacy, ["imported", "superseded-not-imported"]);
+
+    let calls = writes(&store);
+    let again = run(&fixture, &d, &store, &staging, &Counting::new(), None).expect("rerun");
+    assert_eq!(again.journal, outcome.journal, "unwritten notes are planned again to the same records");
+    assert_eq!(writes(&store), calls);
+}
+
+/// Three notes, each its own bundle, on one line of history.
+fn three_bundles() -> (Fixture, String) {
+    let fixture = Fixture::new();
+    let packages = ["alpha", "beta", "gamma"];
+    let reports: Vec<(String, Vec<u8>)> = packages.iter().map(|package| (format!("{package}-L1.xml"), report(package))).collect();
+    let files: Vec<(&str, &[u8])> = reports.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect();
+    let dir = fixture.reports("all", &files);
+    let mut parent: Option<String> = None;
+    for (package, (_, bytes)) in packages.iter().zip(&reports) {
+        let commit = fixture.commit(parent.as_deref(), package);
+        let observed = observation(&Obs::new(package, "pass", &dir, bytes));
+        fixture.note(&local(LINUX), &commit, &collection(LINUX, &commit, &fixture.tree(&commit), &[observed]));
+        parent = Some(commit);
+    }
+    (fixture, parent.expect("tip"))
+}
+
+/// The journal with every entity tag blanked: tags name store versions,
+/// which differ between two stores that hold the same objects.
+fn without_etags(journal: &MigrationJournal) -> MigrationJournal {
+    let mut journal = journal.clone();
+    for write in &mut journal.writes {
+        for known in &mut write.acknowledged {
+            known.etag = "-".to_owned();
+        }
+    }
+    journal
+}
+
+#[test]
+fn import_resumes_after_an_interrupted_write_without_repeating_an_effect() {
+    let (fixture, tip) = three_bundles();
+    let uninterrupted = import(&fixture, &tip, &MemoryStore::new());
+
+    let store = MemoryStore::new();
+    let mut seen = 0;
+    store.hook(Op::PutCreate, "rb/revisions/", u32::MAX, move |_| {
+        seen += 1;
+        (seen == 2).then(|| Fault::Fail(EvidenceError::Unavailable("injected outage".to_owned())))
+    });
+    let staging = fixture.evidence("staging");
+    let reader = Counting::new();
+    let error = run(&fixture, &tip, &store, &staging, &reader, None).expect_err("the outage stops the import");
+    assert!(matches!(error, EvidenceError::Unavailable(_)), "{error}");
+    let interrupted: MigrationJournal =
+        MigrationJournal::load(&store.bytes(JOURNAL).expect("a journal was saved")).expect("valid journal");
+    assert_eq!(interrupted.state, "in-progress");
+    assert_eq!(interrupted.writes.iter().filter(|write| write.state == "complete").count(), 1);
+
+    let written: BTreeMap<String, _> = store
+        .keys()
+        .into_iter()
+        .filter(|key| key != JOURNAL)
+        .map(|key| {
+            let etag = store.with(|objects| objects.etag(&key));
+            (key, etag)
+        })
+        .collect();
+    let resumed = run(&fixture, &tip, &store, &staging, &reader, None).expect("resume");
+    for (key, etag) in &written {
+        assert_eq!(&store.with(|objects| objects.etag(key)), etag, "{key} was written again");
+    }
+    assert_eq!(resumed.journal.state, "reconciled");
+    assert_eq!(without_etags(&resumed.journal), without_etags(&uninterrupted.journal), "the same final journal");
+
+    let calls = writes(&store);
+    let again = run(&fixture, &tip, &store, &staging, &reader, None).expect("third run");
+    assert_eq!(writes(&store), calls, "a second full run is a no-op");
+    assert_eq!(again.completed, 0);
+    assert_eq!(again.journal, resumed.journal);
+}
+
+#[test]
+fn import_reconciles_local_pending_bundles_without_publishing_them() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let tree = fixture.tree(&a);
+    let bytes = report("delta");
+    let run_root = fixture.root.join("run");
+    std::fs::create_dir_all(&run_root).expect("run root");
+    std::fs::write(run_root.join("delta-L1.xml"), &bytes).expect("report");
+    let pending_obs = observation(&Obs::new("delta", "fail", "/elsewhere", &bytes));
+    let recording_request = RecordingRequest {
+        context: RepositoryContext::rusty_biscuit(),
+        scope: Scope::Main,
+        source: SourceContext {
+            repository_id: RepositoryContext::rusty_biscuit().repository_id,
+            reference: "refs/heads/main".to_owned(),
+            head: ObjectId(a.clone()),
+            tree: ObjectId(tree.clone()),
+        },
+        plan: plan().0,
+        collection: collection(LINUX, &a, &tree, &[pending_obs]),
+        run_root,
+    };
+    let host = fixture.evidence("host");
+    let git = GixObjects::open(&fixture.repo).expect("open");
+    let recorded = ready(recording::record(&recording_request, &git, &NativeFiles, &host)).expect("records");
+
+    let store = MemoryStore::new();
+    let staging = fixture.evidence("staging");
+    let outcome = run(&fixture, &a, &store, &staging, &Counting::new(), Some(&host)).expect("import");
+
+    assert_eq!(outcome.journal.pending.len(), 1);
+    let entry = &outcome.journal.pending[0];
+    assert_eq!(entry.bundle, recorded.bundle.id());
+    assert_eq!((entry.scope.as_str(), entry.head.as_str(), entry.acknowledged), ("main", a.as_str(), 0));
+    assert!(entry.targets >= 1);
+    assert!(host.bundle(recorded.bundle.id()).expect("readable").is_some(), "the bundle stays pending");
+    assert!(!store.keys().iter().any(|key| key.contains("/delta/")), "activation replays it, not the import");
+}
+
+#[test]
+fn import_dry_run_plans_the_inventory_and_writes_nothing() {
+    let (fixture, tip) = three_bundles();
+    let store = MemoryStore::new();
+    let git = GixObjects::open(&fixture.repo).expect("open");
+    let reader = Counting::new();
+    let sources = ImportSources { git: &git, revisions: &git, reports: &reader, artifacts: &NoArtifacts, pending: None };
+    let outcome = ready(import_notes(&request(&tip), &sources, ImportMode::DryRun { store: Some(&store) })).expect("inventory");
+    assert!(outcome.dry_run);
+    assert_eq!(writes(&store), 0);
+    assert!(store.keys().is_empty());
+    assert_eq!(outcome.journal.writes.len(), 3);
+    assert!(outcome.journal.writes.iter().all(|write| write.state == "pending" && write.acknowledged.is_empty()));
+    assert_eq!(outcome.journal.count("imported"), 3);
+    assert!(!fixture.root.join("staging").exists(), "nothing is staged locally");
+}
+
+#[test]
+fn import_refuses_once_the_authority_is_r2() {
+    let (fixture, tip) = three_bundles();
+    let store = MemoryStore::new();
+    store.insert("rb/control/cutover.json", r#"{"kind":"cutover_state","reason":"activated","schema_version":1,"state":"r2"}"#);
+    let staging = fixture.evidence("staging");
+    let error = run(&fixture, &tip, &store, &staging, &Counting::new(), None).expect_err("refused");
+    assert!(error.to_string().contains("already r2"), "{error}");
+    assert_eq!(writes(&store), 0);
+}
+
+// --- Journal -------------------------------------------------------------------
+
+fn journal_value() -> Value {
+    let sha = "e".repeat(64);
+    json!({
+        "kind": "migration_journal", "schema_version": 1, "state": "reconciled",
+        "main_tip": "c".repeat(40), "plan_sha256": sha,
+        "refs": [{"ref": "refs/notes/ci-local/ubuntu-latest", "oid": "d".repeat(40)}],
+        "records": [{
+            "id": "f".repeat(64), "ref": "refs/notes/ci-local/ubuntu-latest", "commit": "c".repeat(40), "note": "b".repeat(40),
+            "environment": LINUX, "generation": "collection", "disposition": "imported", "justification": "newest",
+            "package": "alpha", "gate": "L1", "outcome": "pass", "write": sha,
+        }],
+        "writes": [{
+            "id": sha, "kind": "bundle", "state": "complete", "targets": ["rb/main/alpha/ubuntu-latest/L1/tree-x.json"],
+            "acknowledged": [{"index": "rb/main/alpha/ubuntu-latest/L1/tree-x.json", "revision": "rb/revisions/x.json", "etag": "\"1\""}],
+        }],
+        "pending": [{"bundle": "a".repeat(64), "scope": "main", "head": "c".repeat(40), "targets": 2, "acknowledged": 1}],
+    })
+}
+
+fn load(value: &Value) -> Result<MigrationJournal, DocumentError> {
+    MigrationJournal::load(value.to_string().as_bytes())
+}
+
+#[test]
+fn journal_round_trips_through_its_canonical_form() {
+    let journal = load(&journal_value()).expect("valid");
+    let text = journal.to_canonical().expect("canonical");
+    assert_eq!(MigrationJournal::load(text.as_bytes()).expect("reloads"), journal);
+    assert_eq!(keys().migration_journal().expect("key").0, JOURNAL);
+}
+
+#[test]
+fn journal_loader_refuses_duplicate_keys_trailing_content_and_other_versions() {
+    let text = journal_value().to_string();
+    let duplicate = text.replacen("\"state\":", "\"state\":\"in-progress\",\"state\":", 1);
+    let error = MigrationJournal::load(duplicate.as_bytes()).expect_err("duplicate key");
+    assert_eq!(error.problems()[0].code, "duplicate-key", "{error}");
+    let error = MigrationJournal::load(format!("{text} {{}}").as_bytes()).expect_err("trailing content");
+    assert_eq!(error.problems()[0].code, "trailing-content", "{error}");
+    let mut later = journal_value();
+    later["schema_version"] = json!(2);
+    assert!(matches!(load(&later), Err(DocumentError::Incompatible { .. })));
+}
+
+/// Every load-bearing field, by JSON pointer, with a wrong-typed value and
+/// whether an empty string is a distinct refusal.
+const FIELDS: &[(&str, Wrong, bool)] = &[
+    ("/state", Wrong::Number, true),
+    ("/main_tip", Wrong::Number, true),
+    ("/plan_sha256", Wrong::Number, true),
+    ("/refs", Wrong::Text, false),
+    ("/refs/0/ref", Wrong::Number, true),
+    ("/refs/0/oid", Wrong::Number, true),
+    ("/records", Wrong::Text, false),
+    ("/records/0/id", Wrong::Number, true),
+    ("/records/0/ref", Wrong::Number, true),
+    ("/records/0/commit", Wrong::Number, true),
+    ("/records/0/note", Wrong::Number, true),
+    ("/records/0/environment", Wrong::Number, true),
+    ("/records/0/generation", Wrong::Number, true),
+    ("/records/0/disposition", Wrong::Number, true),
+    ("/records/0/justification", Wrong::Number, true),
+    ("/records/0/write", Wrong::Number, true),
+    ("/writes", Wrong::Text, false),
+    ("/writes/0/id", Wrong::Number, true),
+    ("/writes/0/kind", Wrong::Number, true),
+    ("/writes/0/state", Wrong::Number, true),
+    ("/writes/0/targets", Wrong::Text, false),
+    ("/writes/0/acknowledged", Wrong::Text, false),
+    ("/writes/0/acknowledged/0/index", Wrong::Number, true),
+    ("/writes/0/acknowledged/0/revision", Wrong::Number, true),
+    ("/writes/0/acknowledged/0/etag", Wrong::Number, true),
+    ("/pending", Wrong::Text, false),
+    ("/pending/0/bundle", Wrong::Number, true),
+    ("/pending/0/scope", Wrong::Number, true),
+    ("/pending/0/head", Wrong::Number, true),
+    ("/pending/0/targets", Wrong::Text, false),
+    ("/pending/0/acknowledged", Wrong::Text, false),
+];
+
+#[derive(Clone, Copy)]
+enum Wrong {
+    Number,
+    Text,
+}
+
+fn edit(pointer: &str, change: impl FnOnce(&mut serde_json::Map<String, Value>, &str)) -> Value {
+    let mut value = journal_value();
+    let (parent, name) = pointer.rsplit_once('/').expect("a member pointer");
+    let object = value.pointer_mut(parent).and_then(Value::as_object_mut).expect("parent object");
+    change(object, name);
+    value
+}
+
+fn located(value: &Value, pointer: &str, code: &str, case: &str) {
+    let error = load(value).expect_err(case);
+    assert!(
+        error.problems().iter().any(|problem| problem.pointer == pointer && problem.code == code),
+        "{case} at {pointer}: expected {code}, got {error}"
+    );
+}
+
+#[test]
+fn journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location() {
+    for (pointer, wrong, empty) in FIELDS {
+        located(&edit(pointer, |object, name| drop(object.remove(name))), pointer, "missing-field", "absent");
+        located(&edit(pointer, |object, name| drop(object.insert(name.to_owned(), Value::Null))), pointer, "null-field", "null");
+        let wrong = match wrong {
+            Wrong::Number => json!(7),
+            Wrong::Text => json!("seven"),
+        };
+        located(&edit(pointer, |object, name| drop(object.insert(name.to_owned(), wrong))), pointer, "invalid-field", "wrong type");
+        if *empty {
+            located(&edit(pointer, |object, name| drop(object.insert(name.to_owned(), json!("")))), pointer, "invalid-field", "empty");
+        }
+    }
+}
+
+/// One broken invariant: the edit, then the pointer and code it is refused at.
+type Broken = (fn(&mut Value), &'static str, &'static str);
+
+#[test]
+fn journal_refuses_each_broken_invariant_at_its_location() {
+    let cases: &[Broken] = &[
+        (|v| v["refs"][0]["ref"] = json!("refs/notes/ci-local/scope"), "/refs/0/ref", "invalid-field"),
+        (|v| v["refs"] = json!([v["refs"][0], v["refs"][0]]), "/refs", "invalid-field"),
+        (|v| drop(v["records"][0].as_object_mut().map(|o| o.remove("gate"))), "/records/0/package", "invalid-field"),
+        (
+            |v| {
+                let record = v["records"][0].as_object_mut().expect("record");
+                for name in ["package", "gate", "outcome"] {
+                    record.remove(name);
+                }
+                record.insert("test_filter".to_owned(), json!("x"));
+            },
+            "/records/0/package",
+            "invalid-field",
+        ),
+        (|v| drop(v["records"][0].as_object_mut().map(|o| o.remove("write"))), "/records/0/write", "missing-field"),
+        (|v| v["records"][0]["disposition"] = json!("rejected"), "/records/0/write", "invalid-field"),
+        (|v| v["records"][0]["write"] = json!("a".repeat(64)), "/records/0/write", "invalid-field"),
+        (|v| v["writes"][0]["kind"] = json!("legacy"), "/writes/0/targets", "invalid-field"),
+        (|v| v["writes"][0]["acknowledged"] = json!([]), "/writes/0/state", "invalid-field"),
+        (|v| v["writes"][0]["acknowledged"][0]["index"] = json!("rb/main/other.json"), "/writes/0/acknowledged", "invalid-field"),
+        (|v| v["writes"][0]["targets"] = json!([]), "/writes/0/targets", "invalid-field"),
+        (
+            |v| {
+                v["writes"][0]["state"] = json!("pending");
+                v["writes"][0]["acknowledged"] = json!([]);
+            },
+            "/state",
+            "invalid-field",
+        ),
+        (|v| v["pending"][0]["acknowledged"] = json!(3), "/pending/0/acknowledged", "invalid-field"),
+    ];
+    for (index, (change, pointer, code)) in cases.iter().enumerate() {
+        let mut value = journal_value();
+        change(&mut value);
+        located(&value, pointer, code, &format!("case {index}"));
+    }
+}
+
+// --- Export --------------------------------------------------------------------
+
+#[test]
+fn export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let b = fixture.commit(Some(&a), "b");
+    let bytes = report("alpha");
+    let dir = fixture.reports("a", &[("alpha-L1.xml", &bytes)]);
+    let imported = observation(&Obs::new("alpha", "pass", &dir, &bytes));
+    fixture.note(&local(LINUX), &a, &collection(LINUX, &a, &fixture.tree(&a), std::slice::from_ref(&imported)));
+    let store = Arc::new(MemoryStore::new());
+    import(&fixture, &b, &store);
+    let source_refs = fixture.refs();
+
+    // After cutover, a failure is recorded in the bucket only.
+    let run_root = fixture.root.join("run");
+    std::fs::create_dir_all(&run_root).expect("run root");
+    std::fs::write(run_root.join("alpha-L1.xml"), &bytes).expect("report");
+    let failure = observation(&Obs { run: "after", ..Obs::new("alpha", "fail", "/elsewhere", &bytes) });
+    let tree = fixture.tree(&b);
+    let after = RecordingRequest {
+        context: RepositoryContext::rusty_biscuit(),
+        scope: Scope::Main,
+        source: SourceContext {
+            repository_id: RepositoryContext::rusty_biscuit().repository_id,
+            reference: "refs/heads/main".to_owned(),
+            head: ObjectId(b.clone()),
+            tree: ObjectId(tree.clone()),
+        },
+        plan: plan().0,
+        collection: collection(LINUX, &b, &tree, std::slice::from_ref(&failure)),
+        run_root,
+    };
+    let git = GixObjects::open(&fixture.repo).expect("open");
+    let host = fixture.evidence("host");
+    let recorded = ready(recording::record(&after, &git, &NativeFiles, &host)).expect("records");
+    ready(recording::publish(&client(&fixture, store.clone()), &recorded)).publication.expect("published");
+
+    let target = fixture.root.join("target");
+    git_in(&fixture.root, &["clone", "-q", "--no-checkout", fixture.repo.to_str().expect("utf-8 path"), "target"], None);
+    let notes = GitNotes::open(&target).expect("a Git repository");
+    let exported = ready(export_notes(&RepositoryContext::rusty_biscuit(), &*store, &notes)).expect("exports");
+
+    assert_eq!(exported.len(), 1, "{exported:?}");
+    assert_eq!(exported[0].action, ExportAction::Written);
+    assert_eq!(exported[0].commit.0, b);
+    assert_eq!(exported[0].observations, [id(&failure)]);
+    let note = git_in(&target, &["notes", "--ref", &local(LINUX), "show", &b], None);
+    let written: Value = serde_json::from_str(&note).expect("a collection");
+    let ids: Vec<&str> = written["observations"].as_array().expect("observations").iter().map(|o| o["observation_id"].as_str().expect("id")).collect();
+    assert_eq!(ids, [id(&failure).as_str()], "only the post-cutover failure, in note form");
+    assert_eq!(written["observations"][0]["cell"]["outcome"], "fail");
+    assert_eq!(fixture.refs(), source_refs, "the source repository's notes are untouched");
+
+    let again = ready(export_notes(&RepositoryContext::rusty_biscuit(), &*store, &notes)).expect("exports again");
+    assert_eq!(again[0].action, ExportAction::Unchanged);
+}
+
+#[test]
+fn export_without_a_journal_is_missing() {
+    let fixture = Fixture::new();
+    let notes = GitNotes::open(&fixture.repo).expect("repo");
+    let error = ready(export_notes(&RepositoryContext::rusty_biscuit(), &MemoryStore::new(), &notes)).expect_err("no journal");
+    assert!(matches!(error, EvidenceError::Missing(ref key) if key == JOURNAL), "{error}");
+    assert!(matches!(GitNotes::open(&fixture.root), Err(EvidenceError::InvalidInput(_))));
+}
