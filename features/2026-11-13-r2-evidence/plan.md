@@ -3,7 +3,7 @@ kind: plan
 total_phases: 9
 created: 2026-11-15
 status: planned
-phase: 6
+phase: 8
 agent: codex/gpt-6.1-sol
 yolo: true
 source_files_during_phase_1:
@@ -403,6 +403,104 @@ docs_created_during_phase_5:
 skills_files_updated_during_phase_5:
 - .claude/skills/rust-devops/SKILL.md
 - .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_6:
+- .github/actions/setup-dist/action.yml
+- .github/actions/setup-evidence-client/action.yml
+- .github/actions/setup-evidence-client/install.py
+- .github/distribution/build-images.json
+- .github/distribution/rollout.json
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-monitoring.yml
+- docs/deployment.yaml
+- evidence-client/justfile
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/operator.rs
+- evidence-client/lib/src/config.rs
+- evidence-client/lib/src/operator.rs
+- evidence-client/lib/src/operator/cloudflare.rs
+- evidence-client/lib/src/operator/inventory.rs
+- evidence-client/lib/src/operator/journal.rs
+- evidence-client/lib/src/operator/private.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/src/operator/usage.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/operator.rs
+- evidence-client/lib/tests/l1/real_conditional_writes.rs
+- evidence-client/tests/fixtures/qualification/manifest.json
+- scripts/Cargo.toml
+- scripts/ci/affected_scope.py
+- scripts/ci/distribution.py
+- scripts/ci/evidence_client_pin.py
+- scripts/ci/release_path.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_distribution.py
+- scripts/ci/test_setup_evidence_client.py
+- scripts/distribution/build.sh
+- scripts/distribution/inspect_archive.py
+- scripts/distribution/install_check.sh
+- scripts/distribution/test_inspect.py
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+docs_updated_during_phase_6:
+- docs/cicd/evidence-ingestion.md
+- docs/distribution.md
+- docs/releases.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/release.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+docs_created_during_phase_6:
+- evidence-client/docs/installation.md
+- evidence-client/docs/operations.md
+skills_files_updated_during_phase_6:
+- .claude/skills/os/windows.md
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_7:
+- Cargo.toml
+- .gitattributes
+- evidence-client/justfile
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/migration_journal.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/migration.rs
+- evidence-client/lib/src/migration/mod.rs
+- evidence-client/lib/src/migration/notes.rs
+- evidence-client/lib/src/migration/originals.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/migration/export.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/pending.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/git_inputs/identity.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/evaluate.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/migration.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/migration.rs
+- evidence-client/tests/fixtures/differential/
+docs_updated_during_phase_7:
+- evidence-client/README.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/storage.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/fixtures.md
+- evidence-client/docs/qualification.md
+docs_created_during_phase_7:
+- evidence-client/docs/differential.md
+skills_files_updated_during_phase_7:
+- .claude/skills/os/macos.md
 ---
 
 # R2 evidence implementation plan
@@ -619,10 +717,10 @@ Checkpoint: production bucket/lifecycle/credentials exist; retention/capacity is
 
 ### Wave 12 — Migration and decision comparison
 
-- [ ] **Implement resumable migration**
+- [x] **Implement resumable migration**
   - Own `migration`, `import-notes`, `export-notes`, the migration journal, and pre-cutover inventory. Enumerate old environment refs while preserving originals; import each cell's latest qualifying pass and unresolved failures/conflicts with retry dependencies. Adapt v2 once; preserve v3 IDs/bytes/context; import v1 exact-tree envelopes. Do not import open-PR prefixes.
   - Retrieve available original local/artifact report and proof bytes through their validated paths. Journal missing bytes as unavailable, never invent a usable pass. Reconcile every source record as imported/duplicate/rejected/unavailable/superseded-not-imported with IDs, context, and justification; reconcile local pending bundles separately. The journal records final refs and acknowledgement/revision IDs and resumes without duplicate effects.
-- [ ] **Compare verifier decisions**
+- [x] **Compare verifier decisions**
   - Own differential reports. Run Python and Rust on identical pinned plans, Git objects, and original report availability. Compare accepted cells, selected IDs, rejection codes, conflicts, blockers, scope behavior, whole-run reuse, and anchor certification.
   - Keep intended durable-blob availability and verified squash/rebase promotion in separate expected-change fixtures. Do not excuse an unexplained qualification mismatch as transport improvement. Repair every unexplained mismatch and retain a machine-readable zero-mismatch report.
 

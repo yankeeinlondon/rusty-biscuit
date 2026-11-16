@@ -268,6 +268,36 @@ decisions_for_review:
     Python on the host. Under paused, cross-check.sh still calls publish-receipt, which retains the leg
     as a pending bundle (exit 4), and ci-seed still runs every owed leg. A full port of completion.py
     would remove the Python dependency.
+  - |-
+    Provisioning only creates. `operator provision apply` creates a missing bucket, lifecycle rule, or token, and refuses the whole apply when anything existing differs (public access, wrong storage class, a foreign lifecycle rule, a wrongly scoped or extra token). It never deletes, revokes, or edits in place, and it sends each write once (a repeated token creation could leave a second token whose secret nobody holds). Cloudflare's exact default rule (abort unfinished multipart uploads after 7 days) is tolerated and kept. The alternatives were to converge our own rule in place, to treat the default rule as foreign, or to retry creates after a name check. Changing this touches lib/src/operator/provision.rs and its tests.
+  - |-
+    The Cloudflare permission-group names for the tokens (Workers R2 Storage Bucket Item Read and Item Write, and account analytics read) and the GraphQL usage query shape were written from documentation knowledge, because this host has no live account access. They are untested against the real API. If Cloudflare's "Object Read & Write" maps to Item Write alone, existing tokens will be reported as drift on the first live inspect. The S3 secret is derived as SHA-256 of the token value, also from documentation. The first live run is where this gets confirmed or corrected (lib/src/operator/cloudflare.rs, provision.rs, usage.rs).
+  - |-
+    Usage monitoring: storage is the sum of each bucket's monthly peak (an upper bound on GB-month), allowances are decimal (10 GB), unknown operation types count as Class A, and an answer of 10,000 groups is treated as possibly truncated and reported unavailable. Exit 0 is ok, 1 is an alert at 70% or more, and 7 is unavailable. `provision inspect` exits 0 even when it finds drift, and is not journaled. The account ID is treated as a secret and is never printed. The alternatives were averaged storage, a dedicated drift exit code, and journaling reads.
+  - |-
+    The client's first release takes two dispatches. First `distribute-binaries.yml` runs with mode `bootstrap` on main, which builds and smoke-tests the five archives into a publishable bundle without uploading. Then `evidence-client-bootstrap.yml` runs with that run's id. It verifies Git-note evidence, writes the certificate naming the bundle's archive digests, stores it, then tags and releases the client alone. Lint and check cells are proven by main's successful push `ci.yml` run at the commit, because notes do not record those gates. An existing client tag is refused, not recovered (recovery is a `recover` run with the same certificate). Publishing uses a new `client-bootstrap` environment (main only) rather than `evidence-writer`, which holds a bucket credential this job does not need. `actions: read` was added to distribution's preflight and upload jobs so they can read the bootstrap run. The alternatives were building inside the bootstrap workflow (nested workflow calls), rebuilding after tagging (bytes might not match the certificate), or reusing a non-publishable verify bundle (weakens the publishable guard).
+  - |-
+    Pin and installer: the pin format and its validator live in the action's install.py, and the generator imports them, so the two cannot drift. The generator takes GitHub's own per-asset `digest` from the Release JSON rather than re-hashing downloaded archives, and the peeled tag commit as a separate `--commit` argument. Downloads are not retried. A Windows ZIP may be flat or rooted (but not mixed), because dist's ZIP layout could not be confirmed offline. Every installer failure exits 1, and the message's first words name the failure. No schema entry was added under .github/ci/schemas/, because that README lists only documents defined in schema.py.
+  - |-
+    The live conditional-write check is one test, real_conditional_writes::r2_refuses_a_second_create_and_a_stale_etag_and_replaces_at_the_exact_one, a `real_` module inside the existing l1 test binary, run by a now-live `just test-real`. It skips without a read-write configuration, unless EVIDENCE_CLIENT_REAL_R2_REQUIRED=1, which turns the skip into a failure (one switch, after the per-package pattern of the rust-testing skill). It writes one key under rb/acceptance/<run-id>/ and deletes it before any assertion runs. It also requires R2's ETag to be in quoted form. The alternative was a separate `real` test binary; that adds a target for one test.
+  - |-
+    The notes import keeps, for each lane (environment, package, gate, test filter), the newest result, the newest pass, and whatever those retry. Older records are "superseded-not-imported" when a retry link or commit ancestry replaces them. The spec says "each cell's latest qualifying pass"; running the full qualification resolver at main's tip would be more exact, but it needs every candidate to be resolvable. The differential comparison found no case where the heuristic kept the wrong record. Switching means changing lib/src/migration/import.rs and its tests.
+  - |-
+    A version-2 receipt whose report bytes cannot be read is journaled "unavailable" and not imported, because the v2-to-v3 adapter is all-or-nothing, so that receipt's failure history is lost. The spec wants failure history kept even without bytes. Alternative: let the adapter accept a partial report, so failures are kept and can never qualify. That touches contracts/adapter.rs and the import.
+  - |-
+    import-notes runs while the authority is "notes" or "paused" and refuses under "r2". Requiring "paused" would be stricter, but a trial import would then need the operator to pause every publisher first. A one-line check in migration/import.rs decides it.
+  - |-
+    export-notes (the rollback) writes back only main/ collection observations, not command observations, because command observations have no note-era format. Exporting them would need a new note format that the old readers do not understand.
+  - |-
+    import-notes fetches GitHub artifact bytes only when GITHUB_TOKEN or GH_TOKEN is set. Without a token, artifact-only bytes are journaled "unavailable", which is safe but loses passes. Alternative: require the token for a non-dry run. That changes cli/src/migration.rs.
+  - |-
+    The journal is one document at rb/control/migration.json (8 MiB read limit), next to the cutover document, saved after every write with ETag-conditional replacement. Alternatives were per-record journal objects (more requests, no size ceiling) or a local journal file (not shared between operator hosts).
+  - |-
+    The differential comparison records a second expected-change class, "identity-keyed-lookup" (54 rejection diagnostics), in addition to the plan's "durable blob availability" and "squash/rebase promotion". Python lists and rejects old evidence whose gate-input identity and tree both differ from the head's. Rust's point lookup never reads that evidence, by design, so it reports no rejection, and neither side ever accepts it. Alternatives: fold the class into "import rules", or treat it as a spec departure and make Rust list keys (which the storage design avoids). Changing it means editing tests/fixtures/differential/classify.py and regenerating expected/ and report.json.
+  - |-
+    The comparison uses bounded plans (four changed-file groups at two real main commits, plus a nightly and a pruned-reports scenario) instead of `--all` plans, which took about 30 s per test. It has no promotion fixture, because the real data contains no squash/rebase promotion; the Phase 4 promotion tests cover promotion. Alternative: add a synthetic squash commit with a fake GitHub to the fixture.
+  - |-
+    To keep the differential tests under the 5 s budget, the library gained a test-only `test-fixtures` feature (enabled by a self dev-dependency) and `PendingStore::open_unflushed`, which skips stable-storage flushes; production `open` is unchanged. macOS full drive flushes made up most of each test's time. Rejected alternatives: plain fsync instead of F_FULLFSYNC in production (weaker power-loss durability for pending bundles), and serializing the tests in a nextest group (still about 6 s under load, and slower). The root Cargo.toml also gains `[profile.test.package.sha2] opt-level = 3`, which selects 3 packages in CI scope.
 source_files_during_phase_2:
   - Cargo.lock
   - biscuit-hash/lib/Cargo.toml
@@ -604,12 +634,120 @@ docs_created_during_phase_5:
 skills_files_updated_during_phase_5:
   - .claude/skills/rust-devops/SKILL.md
   - .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_6:
+  - .github/actions/setup-dist/action.yml
+  - .github/actions/setup-evidence-client/action.yml
+  - .github/actions/setup-evidence-client/install.py
+  - .github/distribution/build-images.json
+  - .github/distribution/rollout.json
+  - .github/workflows/distribute-binaries.yml
+  - .github/workflows/evidence-client-bootstrap.yml
+  - .github/workflows/evidence-monitoring.yml
+  - docs/deployment.yaml
+  - evidence-client/justfile
+  - evidence-client/cli/src/operator.rs
+  - evidence-client/cli/tests/l1/main.rs
+  - evidence-client/cli/tests/l1/operator.rs
+  - evidence-client/lib/src/config.rs
+  - evidence-client/lib/src/operator.rs
+  - evidence-client/lib/src/operator/cloudflare.rs
+  - evidence-client/lib/src/operator/inventory.rs
+  - evidence-client/lib/src/operator/journal.rs
+  - evidence-client/lib/src/operator/private.rs
+  - evidence-client/lib/src/operator/provision.rs
+  - evidence-client/lib/src/operator/usage.rs
+  - evidence-client/lib/tests/l1/main.rs
+  - evidence-client/lib/tests/l1/operator.rs
+  - evidence-client/lib/tests/l1/real_conditional_writes.rs
+  - evidence-client/tests/fixtures/qualification/manifest.json
+  - scripts/Cargo.toml
+  - scripts/ci/affected_scope.py
+  - scripts/ci/distribution.py
+  - scripts/ci/evidence_client_pin.py
+  - scripts/ci/release_path.py
+  - scripts/ci/test_affected_scope.py
+  - scripts/ci/test_distribution.py
+  - scripts/ci/test_setup_evidence_client.py
+  - scripts/distribution/build.sh
+  - scripts/distribution/inspect_archive.py
+  - scripts/distribution/install_check.sh
+  - scripts/distribution/test_inspect.py
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+  - tools/test-toolkit/tests/fixtures/release_path/driver.py
+docs_updated_during_phase_6:
+  - docs/cicd/evidence-ingestion.md
+  - docs/distribution.md
+  - docs/releases.md
+  - evidence-client/README.md
+  - evidence-client/docs/cli.md
+  - evidence-client/docs/input-validation.md
+  - evidence-client/docs/overview.md
+  - evidence-client/docs/release.md
+  - evidence-client/docs/retention.md
+  - evidence-client/docs/storage.md
+docs_created_during_phase_6:
+  - evidence-client/docs/installation.md
+  - evidence-client/docs/operations.md
+skills_files_updated_during_phase_6:
+  - .claude/skills/os/windows.md
+  - .claude/skills/rust-devops/ci-cd.md
 message_to_agent: |-
-  Phase 5 wired every caller behind the evidence authority (evidence-client/docs/cutover.md): with no storage configured, or no rb/control/cutover.json, everything runs the old Git-note path, and that is what CI does today. Every CLI command in the plan's fixed list now exists except import-notes, export-notes, and the operator writes (pause/activate), which belong to the migration. evidence-client/docs/cli.md is accurate to the code. Read it, plus docs/cicd/evidence-ingestion.md and the Phase 5 log, before Phase 6.
-  - Phase 6 must provide what the r2 workflow jobs already call: .github/actions/setup-evidence-client/ (puts evidence-client on PATH), .github/ci/evidence-client-pin.json, the evidence-writer environment (main only, four EVIDENCE_R2_* secrets), and the four EVIDENCE_R2_READ_* repository secrets. Every r2 job is guarded so a missing action or pin never fails a notes run; grep the workflows for setup-evidence-client.
-  - distribute-binaries.yml has no --bootstrap-certificate path yet (Phase 6's bootstrap).
-  - Windows and WSL2 now run on every push to main; the nightly is recovery plus publication reconciliation. CLAUDE.md's CI Structure section says so.
-  - Gotchas: editing scripts/ci or .github/ci/environments.json changes the qualification corpus (python3 -I evidence-client/tests/fixtures/qualification/capture.py, about 3 minutes; just fixtures-check). The planner suites (test_affected_scope, test_evidence_reuse) take over 10 minutes together, so run them in the background with a long timeout. cli/src/actions.rs (hosted ingest) and cli/src/reuse_actions.rs (reuse check) are two small GitHub Actions clients that could be merged.
+  Phase 7 FAILED: Wave 12 is built and tested, but Wave 13 (activation) was not started, for the same reason Phase 6 failed. This host still has no CLOUDFLARE_API_TOKEN and its gh token is invalid, so no bucket, pin (.github/ci/evidence-client-pin.json), retention certificate, or capacity inventory exists. The authority is still `notes`, and nothing has written rb/control/cutover.json.
+  - Built and tested:
+    - `evidence-client import-notes` (plus `--dry-run` for the inventory) and `export-notes`, in lib/src/migration/ and cli/src/migration.rs;
+    - the `migration_journal` document at rb/control/migration.json;
+    - the differential comparison, tests/fixtures/differential/ (report.json: 0 unexplained mismatches), checked by `just differential-check` from evidence-client/.
+  - Do NOT start Phase 8 consolidation (removing the old-path selector) until activation has happened. Under the plan, that removal is valid only after R2 is the sole authority.
+  - Before activation, in order:
+    - finish Phase 6's operator steps (listed in the Phase 6 log section);
+    - run `evidence-client import-notes --dry-run`, then a real import against the production bucket;
+    - recapture the differential fixture (`just differential-report`) if main's notes have moved;
+    - then do Wave 13. The operator pause/activate commands that write cutover.json are still unbuilt ("planned" in docs/cutover.md and docs/cli.md); building them is the first code task of Wave 13.
+  - The Windows rig refused `just cross-check` on a storage preflight (41.6 GiB free, 50 GiB required). Free space there, or rely on post-merge CI, for Windows evidence.
+  - Gotchas:
+    - a test that stages pending bundles for a reason other than durability should use `PendingStore::open_unflushed` (`test-fixtures` feature), or macOS full flushes push it past 5 s;
+    - do not edit scripts/ci/*.py without regenerating both the qualification and the differential corpora.
+source_files_during_phase_7:
+  - Cargo.toml
+  - .gitattributes
+  - evidence-client/justfile
+  - evidence-client/lib/Cargo.toml
+  - evidence-client/lib/src/contracts.rs
+  - evidence-client/lib/src/contracts/migration_journal.rs
+  - evidence-client/lib/src/keys.rs
+  - evidence-client/lib/src/migration.rs
+  - evidence-client/lib/src/migration/mod.rs
+  - evidence-client/lib/src/migration/notes.rs
+  - evidence-client/lib/src/migration/originals.rs
+  - evidence-client/lib/src/migration/import.rs
+  - evidence-client/lib/src/migration/export.rs
+  - evidence-client/lib/src/recording.rs
+  - evidence-client/lib/src/pending.rs
+  - evidence-client/lib/src/qualification/lookup.rs
+  - evidence-client/lib/src/git_inputs/identity.rs
+  - evidence-client/lib/tests/l1/main.rs
+  - evidence-client/lib/tests/l1/migration.rs
+  - evidence-client/lib/tests/l1/differential.rs
+  - evidence-client/lib/tests/l1/evaluate.rs
+  - evidence-client/cli/src/main.rs
+  - evidence-client/cli/src/migration.rs
+  - evidence-client/cli/tests/l1/main.rs
+  - evidence-client/cli/tests/l1/migration.rs
+  - evidence-client/tests/fixtures/differential/
+docs_updated_during_phase_7:
+  - evidence-client/README.md
+  - evidence-client/docs/cutover.md
+  - evidence-client/docs/cli.md
+  - evidence-client/docs/input-validation.md
+  - evidence-client/docs/input-identity.md
+  - evidence-client/docs/storage.md
+  - evidence-client/docs/overview.md
+  - evidence-client/docs/fixtures.md
+  - evidence-client/docs/qualification.md
+docs_created_during_phase_7:
+  - evidence-client/docs/differential.md
+skills_files_updated_during_phase_7:
+  - .claude/skills/os/macos.md
 ---
 
 # Implementation Log for 2026-11-13-r2-evidence (9 phases)
@@ -1825,3 +1963,441 @@ pre-existing or skipped failures remain.
 - In the `notes` state, Windows and WSL2 post-merge work still waits behind
   validation's 90-minute pull-request wait. Certification uses the whole
   run's `ci-gate` result, not each environment's own.
+
+## Phase 6
+
+### Outcome
+
+The code half of Phase 6 is built and tested. The live half is **blocked**:
+this host has no credential that can reach the production accounts.
+
+- **Cloudflare:** the only token is the 2022 Wrangler v1 OAuth token in
+  `~/.wrangler`, which expired. `CLOUDFLARE_API_TOKEN` and R2 credentials
+  are absent. Only `CLOUDFLARE_ACCOUNT_ID` is set.
+- **GitHub:** `gh auth status` reports the stored token is invalid.
+
+Without those credentials none of these can be done from here:
+
+- create the production bucket, its lifecycle rule, and its tokens, and
+  journal their IDs;
+- run the inventory and the usage read over real data;
+- create the `evidence-writer`, `client-bootstrap`, and
+  `evidence-monitoring` environments and their secrets;
+- dispatch the bootstrap and publish `evidence-client-cli-v0.1.0` with its
+  five assets;
+- generate `.github/ci/evidence-client-pin.json` from those assets;
+- run the `real_` conditional-write check against the production bucket.
+
+Every piece of code they need now exists. What the operator runs is in
+`evidence-client/docs/operations.md` and `docs/distribution.md`. The
+authority is still `notes`, so CI behaves exactly as before.
+
+### How the phase ran
+
+Three foreground subagents worked in parallel on disjoint files:
+
+- **A:** operator provisioning, monitoring, and `operations.md`.
+- **B:** distribution, the bootstrap workflow, and approval.
+- **C:** the setup action, the installer, and the pin generator.
+
+The orchestrator then:
+
+- moved C's new Python suite onto the shared tool guard (`require_tools`),
+  which a workflow-contract test enforces;
+- registered that suite as a `repo-deps` companion in three places:
+  `SUITE_REGISTRY`, `EXPECTED_COMPANION_OWNERS`, and `scripts/Cargo.toml`;
+- added the monitoring workflow to the schedule-distinctness contract and
+  gave it its own contract test;
+- recorded the dist 0.34.0 Windows digest. The upstream `.sha256` sidecar
+  reproduced the already-pinned `x86_64-unknown-linux-gnu` digest
+  byte-for-byte, and the downloaded zip hashed to
+  `7bb53fbc…80c6`;
+- fixed the docs that drifted.
+
+The gates ran once, after all three subagents had finished.
+
+### Provision R2 resources (code complete; live run blocked)
+
+`evidence-client operator` gains these commands:
+
+- `provision inspect` and `provision apply`, each with `[--host NAME]...`,
+  `[--secrets-dir DIR]`, and `[--journal PATH]`;
+- `usage`;
+- `inventory`.
+
+The library modules are under `lib/src/operator/`: `cloudflare`,
+`provision`, `usage`, `inventory`, `journal`, and `private`.
+
+- **Credentials.** Management credentials come only from
+  `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID`. The test seam is
+  `CLOUDFLARE_API_BASE_URL`, which accepts only https, or http to a loopback
+  address. No secret, and not the account ID, reaches stdout, stderr, or the
+  journal.
+- **Bucket.** It must be the private Standard bucket
+  `rusty-biscuit-evidence`. Public access (an r2.dev URL or a custom domain)
+  or the wrong storage class is drift, and apply refuses it with nothing
+  changed.
+- **Lifecycle.** One rule expires `rb/superseded/` after 14 days. Cloudflare's
+  exact default rule (abort multipart uploads after 7 days) is tolerated.
+  Any other rule is drift and is never deleted.
+- **Tokens.** Writer, reader, metrics, and one per host. Their secrets are
+  written only to owner-only files: 0600 on Unix, and an owner-only DACL on
+  Windows (new `config::restrict_to_owner`). The S3 secret is the SHA-256 of
+  the token value. A host's file is a ready `config.json`. Apply only
+  creates; drift is never revoked.
+- **Usage.** Account-wide, so every bucket counts toward the Free
+  allowances. Exit 0 is ok, 1 is an alert at 70% or more, and 7 is
+  unavailable. A read the API refuses, a malformed answer, and a transport
+  failure are all unavailable.
+- **Inventory.** Read-only, using object credentials. It counts release
+  pins, mixed-outcome records, revisions and indexes, superseded grace
+  bytes, sweep pages, and blobs, plus an estimate of report and proof GETs.
+- **Journal.** Append-only JSON lines in
+  `~/.rusty-biscuit/evidence-client/operations/journal.jsonl`, owner-only.
+- **Monitoring.** `.github/workflows/evidence-monitoring.yml` runs daily at
+  12:45 and by dispatch, on the default branch only. It uses the
+  `evidence-monitoring` environment and holds no `EVIDENCE_R2_*` value. It
+  skips with a notice while the pin is absent, and it is not part of
+  `ci-gate`.
+
+### Package client assets (code complete; assets not built)
+
+- **Approval.** `docs/deployment.yaml` approves `evidence-client-cli` with
+  every channel false. `.github/distribution/rollout.json` drops its
+  `approval` entry and keeps `bootstrap`, which is now pending only on the
+  dispatch.
+- **`distribution.py`.** New commands `bootstrap-select`,
+  `bootstrap-certificate`, and `bootstrap-run`, and Windows support in plan
+  validation and config rendering. Other packages keep their four Unix
+  targets.
+- **`release_path.py`.** New commands `bootstrap-check` and
+  `bootstrap-publish`.
+- **`scripts/distribution/`.** `inspect_archive.py` refuses a ZIP member
+  outside its allowlist, and refuses traversal, links, nested, duplicate,
+  and encrypted members, plus a second executable and a non-x86_64 console
+  PE. `build.sh` builds and smoke-tests Windows, and `install_check.sh`
+  gains an `archive` mode.
+- **`setup-dist`.** Finds Python on Windows, maps the MSVC host, and unpacks
+  ZIP files.
+- **Distribution workflow.** `distribute-binaries.yml` gains:
+  - a `bootstrap` dispatch mode;
+  - Windows build, smoke, and install legs;
+  - a `bootstrap-certificate` job, for `evidence-client-cli-v0.1.0` only,
+    that finds the bootstrap run through the GitHub API (never the Release
+    body), and passes `--bootstrap-certificate` to preflight and upload;
+  - a fix for upload rechecks of reused bundles, which kept a
+    `distribution-bundle-run` artifact.
+- **Bootstrap workflow.** New `.github/workflows/evidence-client-bootstrap.yml`:
+  dispatch-only, on main, in group `r2-release-publication` with no
+  cancellation. It has two jobs:
+  - `Verify bootstrap evidence`: requires the `notes` authority, resolves
+    the frozen plan, checks Git-note evidence with `local_evidence.py`,
+    takes lint and check proof from main's push `ci.yml` run, checks the
+    bundle, and uploads the certificate before any tag;
+  - `Publish bootstrap release`: mints the App token in the
+    `client-bootstrap` environment and makes one per-package release-plz
+    call.
+
+  Neither job runs the evidence client.
+- **Installer.** `.github/actions/setup-evidence-client/` is a composite
+  action whose `install.py` is stdlib-only Python. It:
+  - maps the runner from `platform`, so WSL2 gets the GNU Linux asset;
+  - downloads the asset and verifies its size and SHA-256 before
+    extracting;
+  - checks the archive's members against an allowlist;
+  - installs atomically, recovering a partial install;
+  - checks `--version` and `compatibility` against the pin;
+  - exports `GITHUB_PATH` and `BISCUIT_EVIDENCE_CLIENT`.
+
+  A missing pin is a visible failure.
+- **Pin generator.** `scripts/ci/evidence_client_pin.py` has `generate` and
+  `check`. The pin format is `evidence_client_pin` v1, documented in
+  `evidence-client/docs/installation.md`. The pin itself was **not**
+  created, because only the real release's assets can produce it.
+
+### Prove native behavior
+
+See "Cross-OS" under Gates.
+
+### Publish bootstrap pin
+
+Blocked, as described under Outcome. The `real_` live test was not added in
+this phase. It runs only against the production bucket, which does not
+exist yet, so the next phase that has credentials writes and runs it.
+
+### Gates
+
+All of these ran after every subagent had finished.
+
+- **`just test` (evidence-client):** 458 tests, 458 passed, "none at or
+  above 5.0s". The load average was about 5 on this 16+-core host. The new
+  `real_` test was added afterwards. Without credentials it skips, run
+  alone in 0.02 s. `test_layout` passed with it in place.
+- **`just lint` (evidence-client):** exit 0, no warnings.
+- **`just check-tier-coverage evidence-client`:** 0 stranded, both before
+  and after `test-real` became a live recipe.
+- **Qualification corpus:** `python3 -I
+  evidence-client/tests/fixtures/qualification/capture.py` changed only the
+  `scripts/ci/affected_scope.py` source hash in `manifest.json`. Then
+  `just fixtures-check` passed: parity 297 of 297, and the qualification
+  corpus is up to date.
+- **`test-toolkit`:** the `ci_workflow_contracts` binary passed 244 of 244,
+  including after the `build-images.json` change.
+- **Distribution:** `just distribution-test` (which includes
+  `test_distribution` and `test_inspect`) passed 499 tests.
+- **Setup action:** `test_setup_evidence_client.py` passed 35 tests.
+- **Planner:**
+  `test_affected_scope.SuiteOwnershipRegistryTests` passed 13 tests; it is
+  the class that pins the companion registry. The rest of that module was
+  not run (over 10 minutes); its only edit is the one registry row this
+  class checks.
+- **`repo-deps`:** its Rust tests were not run. Its only change is
+  `scripts/Cargo.toml`'s `companion-suites` metadata, which the class above
+  validates, and no Rust code changed.
+
+- **Scope calculator** (run on the final tree): `git status --porcelain
+  --untracked-files=all | awk '{print $NF}' | xargs python3
+  scripts/ci/affected_scope.py` gives `packages` = `evidence-client`,
+  `evidence-client-cli`, `repo-deps`, `test-toolkit`, and `darkmatter`, with
+  `change_class` = `package`, so the gates were required and ran.
+  - `darkmatter` is a narrowed test-input cell: two shipped-schema tests
+    read `docs/cicd/evidence-ingestion.md` and
+    `.claude/skills/os/windows.md`. Both passed:
+    `shipped_schema_corpus::shipped_markdown_inline_schemas_parse_passively`
+    and `shipped_markdown_named_type_references_resolve`.
+- No pre-existing or skipped failures remain on macOS.
+
+### Cross-OS (Prove native behavior)
+
+This is runtime evidence on real hosts, not cross-compilation. Each leg ran
+the focused L1 suite through `just cross-check`, which runs canonical
+nextest on the declared `BUILD_*` hosts.
+
+- **macOS (local):** `evidence-client` and `evidence-client-cli`, 458 of
+  458.
+- **Linux (`build-linux`):** `evidence-client` 411 of 411 (1 skipped: the
+  `real_` test), and `evidence-client-cli` 47 of 47.
+- **WSL2 (`build-wsl`):** `evidence-client` 411 of 411 (1 skipped: the
+  `real_` test), and `evidence-client-cli` 47 of 47. The installer suite (35 tests: local asset server,
+  archive allowlists, partial-install recovery, and quoted paths) passed in
+  the guest with `env -i PATH=/usr/bin:/bin`, where `cargo` is absent. That
+  is toolchain-free execution.
+- **Native Windows (`build-win`): not run, because of rig storage.** The
+  build and the test listing succeeded (408 tests expected). Then the
+  repository's storage preflight refused the run: the `B:` volume had 48.1
+  GiB free against its 50 GiB floor, and the automatic sweep freed nothing.
+  `just cross-check-refresh --os windows --dry-run` found nothing it may
+  retire. The space is held by other checkouts' clones (`shazam--*`, a
+  4-day-old standalone `rusty-biscuit`) and by the kache store. The `os`
+  skill says to free space or use another host, never to override the
+  floor. No other Windows host exists, and nothing there is this session's
+  to delete. A later read showed 49.2 GiB free.
+
+  This is not a test failure, so `os_failing` is not set. The Windows-only
+  code still unproven at runtime:
+  - the new owner-only DACL in `config::restrict_to_owner`;
+  - Windows paths in the operator's secret and journal files;
+  - the MSVC archive and installer legs.
+
+  The post-merge run covers it on Windows CI.
+
+### Requirement → test mapping
+
+| Requirement | Tests |
+| --- | --- |
+| bucket inspect/apply idempotent; public access or wrong class is drift, refused, nothing deleted | `operator::inspect_reports_an_empty_account_missing_and_sends_no_write`, `apply_creates_the_bucket_rule_and_tokens_and_a_rerun_writes_nothing`, `a_correct_account_is_a_no_op_for_apply`, `public_access_or_the_wrong_storage_class_is_drift_and_apply_changes_nothing` |
+| lifecycle: only `rb/superseded/` at 14 days; foreign rule refused and kept | `an_absent_grace_rule_is_added_beside_the_tolerated_default_and_nothing_else`, `a_bucket_without_any_rule_gets_only_the_grace_rule`, `a_foreign_or_wrong_lifecycle_rule_is_drift_refused_and_kept` |
+| separately revocable tokens; secrets only in owner-only files; derived S3 secret | `created_secrets_land_only_in_owner_restricted_files_with_the_derived_s3_secret`, `the_s3_secret_is_the_sha256_hex_of_the_token_value`, `wrongly_scoped_inactive_duplicate_or_extra_tokens_are_drift_and_never_revoked`, `a_secret_file_already_in_place_refuses_apply_before_any_write`, `a_failed_write_is_sent_once`; CLI `apply_writes_secrets_only_to_private_files_and_journals_ids` |
+| account-wide usage, 70% alert boundary, unavailable state | `usage_below_seventy_percent_is_ok_and_aggregates_every_bucket`, `usage_alerts_at_exactly_seventy_percent_of_any_allowance_and_not_at_69_9`, `operations_are_classified_as_the_pricing_page_bills_them`, `unreadable_metrics_are_unavailable_never_ok`, `a_transport_failure_is_retried_with_the_injected_delay_and_then_unavailable`; CLI `usage_exits_0_ok_1_alert_and_7_unavailable` |
+| capacity inventory | `the_inventory_counts_each_class_and_reads_every_indexed_record`, `an_unreadable_index_is_reported_not_counted`; CLI `inventory_without_object_credentials_exits_2` |
+| durable redacted journal | `journal_lines_carry_ids_and_no_secret_in_an_owner_only_file`, `an_unprotected_journal_or_secrets_directory_is_refused` |
+| management credentials never as arguments; missing → exit 2, nothing sent | `missing_or_invalid_management_credentials_are_invalid_input_naming_no_value`, `the_api_base_is_https_or_loopback_http_only`; CLI `missing_management_credentials_exit_2_with_empty_stdout_and_no_request`, `a_plain_http_api_base_off_loopback_is_refused` |
+| monitoring workflow protected, metrics-only, not in `ci-gate` | `ci_workflow_contracts::evidence_monitoring_is_protected_and_holds_no_object_credential`, `scheduled_workflows_are_operationally_distinct` |
+| approval with every channel false; no other package gains Windows | `test_distribution` approval and target cases (B) |
+| archive member allowlist, traversal, links, wrong target/hash/version | `scripts/distribution/test_inspect.py` ZIP cases; `test_setup_evidence_client.ArchiveTests`, `InstallTests` wrong digest/size/target/version/compatibility |
+| unavailable asset is a visible failure, never a skip | `InstallTests` 404 and unreachable host; `ActionTests` missing pin; `test_distribution` unavailable-asset cases |
+| partial installation recovery; quoted paths | `InstallTests` partial and leftover cleanup, reuse of a complete install, a path with spaces and quotes |
+| toolchain-free WSL2 execution | the installer suite on `build-wsl` without `cargo` (above) |
+| bootstrap: dispatch-only, main-only, exact job names, certificate before tag, no evidence-client, shared no-cancel group | `the_client_bootstrap_is_a_default_branch_dispatch_on_the_shared_publication_group`, `the_client_bootstrap_certifies_from_notes_before_any_tag_is_written`, `distribution_reads_the_bootstrap_certificate_for_the_bootstrap_tag_only`, `release_path_bootstraps_the_client_once_without_the_evidence_client` |
+| pin generated only from real immutable assets; strict pin loader | `GeneratorTests` (digest/target/version/tag/commit disagreement, round trip identical bytes), `PinLoaderTests` (field and document matrix) |
+| live create-only / exact-ETag / stale-ETag check | `real_conditional_writes::r2_refuses_a_second_create_and_a_stale_etag_and_replaces_at_the_exact_one` (written, not yet run live) |
+
+The Input Robustness Matrix applies to the Cloudflare API responses
+(through the shared located reader `At`) and to the pin loader. Both state
+the default outcome once: a located error, and nothing applied or
+installed. The rows are in `evidence-client/docs/input-validation.md` and
+in `PinLoaderTests`. Each loader tests duplicate keys and trailing content
+once.
+
+### Plan checkboxes
+
+All four Phase 6 tasks stay unchecked, because none is fully done:
+
+- "Provision R2 resources": the code is complete, but the live
+  provisioning, inventory, and usage reads have not run.
+- "Package client assets": the code is complete, but the five assets have
+  not been built or published.
+- "Prove native behavior": macOS, Linux, and WSL2 are proven; native Windows
+  is not (rig storage, above).
+- "Publish bootstrap pin": blocked on credentials.
+
+## Phase 7
+
+### Preconditions at start (2026-11-15)
+
+Phase 6's live half is still blocked on this host, re-checked at the start of
+this phase:
+
+- `CLOUDFLARE_API_TOKEN` is unset (only `CLOUDFLARE_ACCOUNT_ID` is exported);
+  the only Wrangler credential is the expired 2022 OAuth token.
+- `gh auth status`: "The token in default is invalid."
+- `.github/ci/evidence-client-pin.json` does not exist;
+  `scripts/ci/evidence_client.py authority` prints `notes`.
+
+Wave 13 (coordinated activation) needs the production bucket, the pin, the
+deployed retention certificate, and the capacity inventory, so it cannot run.
+Wave 12 needs none of them. Its code is built and tested against the
+in-memory store and Git fixtures, and its differential comparison runs over
+this repository's real note refs (`refs/notes/ci-local/*`,
+`refs/notes/ci-remote/*`).
+
+### Wave 12: Implement resumable migration (complete)
+
+Built by a foreground subagent, then reviewed and gated by the orchestrator.
+
+- `lib/src/migration.rs` became `lib/src/migration/{mod,notes,originals,import,export}.rs`.
+  `read_authority` is unchanged.
+    - `notes` enumerates `refs/notes/ci-local/<env>` and `refs/notes/ci-remote/<env>`.
+      It refuses `refs/notes/ci-local/scope`.
+    - `originals` fetches report and proof bytes from the host directory or the
+      GitHub artifact, checking digest and length.
+    - `import` plans, checkpoints, writes through the recording/pending path, and
+      resumes.
+    - `export` (`NoteRepository`, `GitNotes`) is the rollback path.
+- A new `migration_journal` v1 contract is stored at `rb/control/migration.json`
+  with an 8 MiB read limit. It is saved create-only before the first write and
+  ETag-conditional after every write; a lost condition stops the import as
+  Unavailable.
+- `recording.rs` was refactored with no behavior change: `CollectionRecords::records`,
+  `bundle_manifest`, and a `pub(crate)` `with_predecessors`. The import builds
+  bundles exactly as recording does.
+- CLI: `import-notes` (with `--dry-run`, the read-only pre-cutover inventory) and
+  `export-notes`, in `cli/src/migration.rs`.
+- Tests: 15 L1 tests in `lib/tests/l1/migration.rs` and 5 in
+  `cli/tests/l1/migration.rs`. The requirement-to-test mapping is below.
+- No live import was run, because no store credential exists.
+
+| Requirement | Test |
+| --- | --- |
+| v3 IDs and bytes kept; note refs unchanged; scope ref refused | `migration::import_keeps_collection_ids_and_bytes_and_leaves_every_note_ref_unchanged`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
+| v2 adapted exactly once | `migration::import_adapts_a_version_2_receipt_exactly_once` |
+| v1 becomes an exact-tree `legacy/` record | `migration::import_writes_a_version_1_receipt_unchanged_as_an_exact_tree_legacy_record` |
+| Missing bytes are `unavailable` and never a pass; failure history kept | `migration::import_journals_missing_report_bytes_as_unavailable_and_keeps_failure_history` |
+| Every record reconciled; open-PR commits never imported; a rerun is a no-op | `migration::import_reconciles_every_source_record_and_never_imports_pull_request_commits` |
+| Resume without duplicate effects | `migration::import_resumes_after_an_interrupted_write_without_repeating_an_effect` |
+| Pending bundles reconciled separately | `migration::import_reconciles_local_pending_bundles_without_publishing_them` |
+| The inventory writes nothing | `migration::import_dry_run_plans_the_inventory_and_writes_nothing`; CLI `migration::import_notes_dry_run_prints_the_inventory_and_writes_nothing` |
+| Refused once the authority is `r2` | `migration::import_refuses_once_the_authority_is_r2` |
+| Journal loader and field matrix | `migration::journal_round_trips_through_its_canonical_form`, `migration::journal_loader_refuses_duplicate_keys_trailing_content_and_other_versions`, `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location` |
+| Export round trip into an isolated repository | `migration::export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository`, `migration::export_without_a_journal_is_missing` |
+| CLI wiring | `migration::import_notes_refuses_a_plan_without_main_s_tip_with_exit_2_and_empty_stdout`, `migration::import_notes_without_a_store_refuses_to_write_with_exit_2`, `migration::export_notes_accepts_a_repository_and_then_needs_the_store`, `migration::export_notes_refuses_a_target_that_is_not_a_repository_with_exit_2` |
+
+There is no CLI success test for `export-notes`. The store configuration
+requires https, and the R2 retry ladder outlasts the 5 s budget. The library
+test covers the success path through the same `GitNotes`.
+
+### Wave 12: Compare verifier decisions (complete)
+
+- The new fixture `evidence-client/tests/fixtures/differential/` (2.2 MB) holds:
+    - `capture.py`, a stdlib-only driver with a `/tmp` sandbox that snapshots this
+      repository's real env note refs and the needed objects into `objects.pack`,
+      pins `affected_scope.py` plans, and records the Python verifier's decisions
+      in `python.json`;
+    - `classify.py`, which writes `expected/` only from causes it can prove;
+    - the checked-in `report.json`.
+- `lib/tests/l1/differential.rs` has 12 tests, one per scenario through
+  `macro_rules!`, plus a guard test. Each rebuilds the fixture, imports through
+  `import_notes` into the memory store, runs `EvidenceClient::evaluate`, and
+  compares every dimension. A stale expectation fails the test.
+- Recipes: `just differential`, `just differential-report`, and
+  `just differential-check`; the check is also wired into `fixtures-check`.
+- Docs: a new `evidence-client/docs/differential.md`.
+- Mismatches found:
+    - **Rust defect, fixed.** One observation filed under both its gate-input
+      identity key and its exact-tree key came back as two candidates, so each
+      rejection was reported twice. `merge_duplicates` in `qualification/lookup.rs`
+      fixes it. The regression test
+      `evaluate::one_observation_found_under_two_keys_is_one_candidate` fails
+      without the fix.
+    - **`durable-blob-availability` (24 expected entries).** These are intended.
+    - **`identity-keyed-lookup` (54 entries, all rejection diagnostics).** Python
+      rejects evidence that Rust's point lookup never reads, and neither side
+      accepts it. This class is not among the plan's named causes, so it is a
+      decision for review.
+- Final `report.json` counts: 0 unexplained, 0 stale.
+
+| Dimension | Compared | Agreed | Expected |
+| --- | --- | --- | --- |
+| accepted | 9 | 1 | 8 |
+| selected | 1 | 1 | 0 |
+| rejections | 68 | 6 | 62 |
+| conflicts | 0 | 0 | 0 |
+| blockers | 4 | 4 | 0 |
+| scope | 142 | 134 | 8 |
+| certification | 2 | 2 | 0 |
+| whole-run reuse | 7 | 7 | 0 |
+
+The real data has no conflicts and no squash/rebase promotion, so neither has
+a fixture here; the promotion tests from Phase 4 still cover promotion.
+
+#### A slow test, fixed at its cause
+
+The first area gate recorded
+`differential::differential_main_tip_claudine_decisions_match_the_python` at
+5.914 s on a quiet host (load 3.3 on 10 cores) and 4.42 s alone.
+
+- Instrumenting the test showed the import taking about 3.9 s for 7 writes.
+- `sample <pid>` put `__fcntl` (`F_FULLFSYNC`) at about 611 of roughly 900 busy
+  samples.
+- The fix is a test-only seam: a new `test-fixtures` feature, enabled through a
+  self dev-dependency, adds `PendingStore::open_unflushed`. Production `open`
+  still flushes every file and directory. The differential tests use the seam,
+  and each now takes 1.1–1.9 s.
+- The subagent's serialized nextest group (`max-threads = 1`) was removed, so
+  `.config/nextest.toml` is unchanged from HEAD. The `os` skill's macOS page
+  records the flush cost and the fix.
+- Kept from the subagent's speed work:
+    - a memoized Just gate-entry cache in `git_inputs/identity.rs`, keyed by the
+      Just files' blob listing, with no behavior change;
+    - `[profile.test.package.sha2] opt-level = 3` in the root `Cargo.toml`.
+      `affected_scope.py Cargo.toml` alone selects 3 packages, not the workspace.
+
+### Wave 13: blocked (not started)
+
+"Switch all publishers" and "Exercise recovery paths" were not attempted. The
+activation CAS requires a pin and portability report, a deployed retention
+certificate, a capacity inventory, and a reachable production bucket. None of
+them exists, because Phase 6's live steps never ran (no Cloudflare API token,
+and an invalid GitHub token). Writing `rb/control/cutover.json` or moving the
+authority would also break every hosted job that installs the client from the
+nonexistent pin. The authority stays `notes`.
+
+### Gates
+
+- `just test` (evidence-client area), final run: 491 passed, 1 skipped,
+  "none at or above 5.0s" (load average 5.6 on 10 cores).
+- `just lint` (evidence-client): clean.
+- `just check-tier-coverage evidence-client`: 0 stranded.
+- `just differential-check`: Python replay matches; 12 passed.
+- Dependent package `repo-deps` (its `ci-push` uses the library), with
+  `-E 'test(/bucket::|orchestration::|ci_push.*evidence/)'`: 87 passed.
+- Scope calculator over the working tree
+  (`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`):
+  `change_class: package`, with packages evidence-client, evidence-client-cli,
+  repo-deps, test-toolkit, darkmatter, simplified-schema, and sniff. The tree
+  still holds Phase 6's uncommitted edits, so the gates were required and ran.
+- `just cross-check evidence-client --os windows`: **not run.** The Windows rig's
+  Cargo storage preflight refused to start, because its volume has 41.6 GiB free
+  against a 50 GiB minimum and the automatic sweep freed nothing. The guard was
+  not overridden. No Windows test failed; no Windows evidence exists for this
+  phase. Post-merge CI runs Windows.
