@@ -186,14 +186,18 @@ Every writer job also checks out default-branch code without persisting Git cred
 None of these jobs is part of `ci-gate`. A failure in ingestion, promotion, certification, or
 publication fails its own run and never blocks a merge.
 
-## Setup still required (planned)
+## Setup still required
 
-These pieces are **planned** and must exist before the authority is set to `r2`:
+These pieces must exist before the authority is set to `r2`:
 
-- the composite action `.github/actions/setup-evidence-client`, which installs the pinned
-  `evidence-client` binary on `PATH`, and its pin file `.github/ci/evidence-client-pin.json`;
+- the pin file `.github/ci/evidence-client-pin.json`, which the composite action
+  `.github/actions/setup-evidence-client` reads to install the pinned `evidence-client` binary on
+  `PATH`. The action exists; the pin is generated from the client's first published release (see
+  [installing the client in CI](../../evidence-client/docs/installation.md)), so until that
+  release exists every step that uses the action fails visibly;
 - the `evidence-writer` environment, with its branch policy and the four writer secrets, and the
-  four `EVIDENCE_R2_READ_*` repository secrets.
+  four `EVIDENCE_R2_READ_*` repository secrets, issued as
+  [the operations guide](../../evidence-client/docs/operations.md) describes.
 
 Until then the authority is `notes`, every `evidence-client` step is skipped, and CI behaves as
 the Git-note path always has.

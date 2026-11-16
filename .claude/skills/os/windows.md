@@ -688,6 +688,13 @@ The `just check-windows` recipe and the GNU-not-MSVC rule are in the
   (its SIMD assembly needs the MSVC assembler). Anything enabling
   `biscuit-hash`'s `blake3` feature inherits this (`repo-deps` does); check
   such `#[cfg(windows)]` code with a throwaway probe (below).
+- `evidence-client` (anything reaching `ring`, through its R2 TLS stack)
+  fails the same check because `ring`'s build script needs a mingw C
+  compiler this host lacks. Use the probe below for its `#[cfg(windows)]`
+  code, or `just cross-check evidence-client --os windows` for real evidence.
+- A probe crate created under `/tmp` resolves a different default toolchain
+  that lacks the Windows target; name the repository's pinned toolchain
+  (`cargo +<rust-toolchain.toml channel>-aarch64-apple-darwin check ...`).
 - Crates reaching `duckdb-sys` (rendezvous-daemon and its dependents)
   overflow mingw's COFF section limit; `check-windows` sets `-Wa,-mbig-obj`
   and a separate target dir, and claudine-cli gates the daemon dev-dependency

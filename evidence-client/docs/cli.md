@@ -29,8 +29,9 @@ library module that implements it.
 - **Order of refusal.** Input is validated first (exit 2, nothing read or
   written). A command that reads or writes the bucket then reads the
   evidence authority (below) and refuses with exit 7 unless it is `r2`.
-  The `release` commands are the exception: they follow the release path's
-  own immutable records (see `release.md`).
+  The `release` commands are an exception: they follow the release path's
+  own immutable records (see `release.md`). So is `operator inventory`,
+  which only reads and measures whatever the bucket holds.
 
 ## The evidence authority
 
@@ -132,9 +133,16 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
 | `plan put` | — | writes | Stores a resolved plan by SHA-256. |
 | `operator cutover` | — | reads | The evidence authority. |
+| `operator provision inspect` | — | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |
+| `operator provision apply` | — | no (Cloudflare API) | Creates what is missing; exit 0 converged, 1 refused on drift. |
+| `operator usage` | — | no (Cloudflare analytics) | Account-wide Free-plan usage; exit 0 ok, 1 alert, 7 unavailable. |
+| `operator inventory` | — | reads | Objects and bytes per class of the layout; read-only. |
+| `import-notes` | — | writes | The one-way, resumable note import; `--dry-run` is the inventory. See [migration](#import-notes-and-export-notes). |
+| `export-notes` | — | reads | Writes post-cutover main evidence back to a repository's notes (the rollback). |
 
-`import-notes`, `export-notes`, and the rest of `operator` belong to the
-migration and are **planned**.
+The `operator` commands that write the evidence authority (pause,
+activate) and retire the old evidence store belong to the migration and
+are **planned**.
 
 ### `verify`
 
@@ -364,6 +372,61 @@ GitHub at `GITHUB_API_URL` with `GITHUB_TOKEN` or `GH_TOKEN`.
 | 2 | a head that is not a full commit ID, an invalid plan, a malformed or unplanned `--cell`, or a read-only credential |
 | 7 | GitHub or storage could not answer, or the authority is not `r2`; no boundary was written |
 
+### `import-notes` and `export-notes`
+
+These two commands move evidence between Git notes and the bucket; the
+procedure, the journal, and every disposition are in `cutover.md`.
+
+```sh
+evidence-client import-notes --plan plan.json [--repo .] [--evidence-dir DIR] [--dry-run] --output json
+evidence-client export-notes --repo <target> --output json
+```
+
+`import-notes` reads the note refs of `--repo`, decides every note on
+`main`'s history, and writes the import, saving the journal
+`rb/control/migration.json` after every write. `--plan` is the resolved
+plan pinned at `main`'s tip; its `head` must be a full lowercase commit ID.
+`--evidence-dir` (absolute; default `BISCUIT_CI_EVIDENCE_DIR`, else
+`~/.rusty-biscuit/ci-evidence`) holds the pending bundles it reports and
+the `migration/` directory it stages into. With `--dry-run` it reads the
+journal if storage is configured, writes nothing, and creates no
+directory. Without it the writer credential is required, and the
+authority must not be `r2`. Report bytes are read from the host's report
+directory, and from GitHub artifacts when `GITHUB_TOKEN` or `GH_TOKEN` is
+set.
+
+```json
+{"kind":"migration_import","dry_run":false,"completed":3,"state":"reconciled",
+ "dispositions":{"imported":4,"duplicate":1,"rejected":2,"unavailable":0,"superseded-not-imported":5},
+ "journal":{"kind":"migration_journal","schema_version":1,"...":"..."}}
+```
+
+`completed` counts the writes this run finished; `journal` is the whole
+journal as stored (or, for a dry run, as it would be stored).
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | the journal is planned (dry run) or saved; `state` says whether every write is complete |
+| 2 | an invalid plan or a plan without `head`, a repository that cannot be opened, a relative `--evidence-dir`, no store configured, or a read-only credential |
+| 7 | storage or Git could not answer, another import holds the journal, or the authority is `r2`; the journal keeps every acknowledgment reached |
+
+`export-notes` writes every `main/` observation the journal does not name
+to `refs/notes/ci-local/<environment>` of `--repo` and prints one entry
+per note:
+
+```json
+{"kind":"migration_export","notes":[
+ {"ref":"refs/notes/ci-local/macos-latest","commit":"<commit>","observations":["<id>"],"action":"written"},
+ {"ref":"refs/notes/ci-local/ubuntu-latest","commit":"<commit>","observations":["<id>"],"action":"skipped","reason":"<commit> is not a commit of the target repository"}]}
+```
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | every note was `written` or `unchanged` |
+| 1 | at least one note was `skipped`; the others were still written |
+| 2 | `--repo` is missing or not a Git repository, or no store is configured |
+| 7 | storage could not answer, no migration journal exists, or the target could not be written |
+
 ### Anchors and reuse
 
 These four commands port `reuse_validation.py`; see `anchors.md`. Their
@@ -445,3 +508,23 @@ commands they follow the release path, not the evidence authority:
 when a batch or candidate needs publication or an operator;
 `distribution-proof --tag <tag>` is read-only and exits 0 only for a proven
 tag.
+
+### Operator
+
+The provisioning, usage, and inventory commands are described task by task
+in [operations.md](operations.md). What they share with the rest of this
+page:
+
+- **Credentials.** `provision` and `usage` read `CLOUDFLARE_ACCOUNT_ID` and
+  `CLOUDFLARE_API_TOKEN` from the environment, never from arguments; either
+  missing is exit 2 with empty stdout and nothing sent. `inventory` uses the
+  object credentials of the [configuration](#what-every-command-shares).
+  No output, error, or journal line carries a secret or the account ID.
+- **Flags.** `provision inspect|apply [--host NAME]... [--secrets-dir DIR]`;
+  `provision apply`, `usage`, and `inventory` also take `--journal PATH`
+  (default `~/.rusty-biscuit/evidence-client/operations/journal.jsonl`).
+- **Documents.** `operator_provision`, `operator_usage`, and
+  `operator_inventory`, each one value on stdout for a data target. A usage
+  result that is `alert` or `unavailable` still prints its document.
+- **`CLOUDFLARE_API_BASE_URL`** overrides the API base: any `https://` URL,
+  or `http://` to a loopback address (tests).

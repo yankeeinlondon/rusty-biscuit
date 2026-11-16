@@ -205,6 +205,7 @@ with `ObjectBody::bytes()`, or hash it as it streams with
 | --- | --- |
 | Cell index, pointer, other control documents | `CONTROL_DOCUMENT_LIMIT`, 1 MiB |
 | Record revision | `RECORD_SIZE_LIMIT`, 256 KiB |
+| Migration journal | `MIGRATION_JOURNAL_LIMIT`, 8 MiB |
 | Blob | `MEMBER_LIMIT`, 64 MiB |
 
 ## Retries and timeouts
@@ -272,8 +273,10 @@ Ordinary evaluation reads by point lookups only, so after an `evaluate` the
 `list` count is zero; the transport suite asserts this against the real
 adapter. Listing is for maintenance, migration, and cleanup sweeps, which
 must consume every page (`ListPage::continuation`) and fail closed on a
-partial listing ([retention.md](retention.md)). Budget monitoring built on
-these counts is **planned**.
+partial listing ([retention.md](retention.md)). These counts are one run's
+diagnostics; `operator inventory` reports its own listing counts this way.
+Monthly usage against Cloudflare's free allowances is read from the
+account's metrics instead ([operations.md](operations.md#check-usage)).
 
 ## Testing against storage
 
@@ -287,3 +290,22 @@ The `l1` suite has two fakes under `lib/tests/l1/common/`:
   and answers from a script. `transport.rs` uses it to assert what the real
   adapter sends: the conditional headers, path-style URLs, the signing
   region, retries, listing guards, and counts.
+
+### The live check
+
+One test runs against the real bucket:
+`real_conditional_writes::r2_refuses_a_second_create_and_a_stale_etag_and_replaces_at_the_exact_one`.
+It proves that R2 honors the semantics the fakes model, through the real
+`R2Store`:
+
+- a second create-only write to a key is refused;
+- a write naming the object's exact quoted ETag replaces it;
+- a write naming the previous (stale) ETag is refused.
+
+Run it with `just test-real` from `evidence-client/`. It needs a read-write
+configuration (`EVIDENCE_R2_*`, or the host configuration file). It writes
+one key under `rb/acceptance/<run-id>/`, where `<run-id>` is `GITHUB_RUN_ID`
+or a timestamp and process ID, and it deletes that key even when a check
+fails. Without a read-write configuration it prints why and skips; set
+`EVIDENCE_CLIENT_REAL_R2_REQUIRED=1` on a host that must have one, and the
+skip becomes a failure. `just test` never runs it.

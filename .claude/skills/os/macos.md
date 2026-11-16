@@ -81,6 +81,14 @@ process-crash durability, call `libc::fsync` under
 `worktree/lib/src/remove/recovery/storage.rs`). Never call std's flush in a
 per-batch loop on macOS without measuring it.
 
+Concurrent processes' full flushes queue on the same drive cache. The
+evidence-client `differential::` tests, which import real notes through the
+pending store, spent most of their time in `F_FULLFSYNC` (seen as `__fcntl`
+in `sample <pid>`): 4.4 s alone and about 6 s in the package run. A test whose
+subject is not durability opens the store with
+`PendingStore::open_unflushed` (`test-fixtures` feature) and takes under
+2 s; do not serialize such tests with a nextest group instead.
+
 ## A binary's first run after any Cargo command costs ~0.6 s
 
 Every `cargo build`/`cargo nextest run`, even one that compiles nothing,

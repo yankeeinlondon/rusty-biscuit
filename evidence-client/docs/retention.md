@@ -308,9 +308,15 @@ Any object that fails its check adds a `cancelled` reason naming it, so
 nothing is deleted while it exists. See [Release](release.md) for how these
 objects are written.
 
+## Expiry of grace copies
+
+Grace copies are not deleted by retention. The bucket's lifecycle rule
+`rb-superseded-grace` expires objects under `rb/superseded/` 14 days after
+they were written, and retention stops counting a grace copy as a
+reference after the same 14 days. `evidence-client operator provision`
+creates and checks that rule (see [Operations](operations.md#provision-the-bucket)).
+
 ## Planned
 
 - **A reader for legacy receipts:** until one exists, any object under
   `rb/legacy/` cancels deletion.
-- **Lifecycle expiry of grace copies** is an operator rule on the bucket;
-  the client only stops counting a grace copy as a reference after 14 days.

@@ -60,6 +60,12 @@ $ evidence-client operator cutover --output json
   commands
 - [Frozen behavior corpora](docs/fixtures.md): the Python parity and
   qualification fixtures the port is checked against
+- [Comparing verifier decisions](docs/differential.md): the Rust and Python
+  verifiers on this repository's real Git-note evidence
 - [Input validation](docs/input-validation.md): how each document format and
   field rejects bad input, and the tests that prove it
+- [Installing the client in CI](docs/installation.md): the setup action, its pin, and
+  how the pin is generated
+- [Operations](docs/operations.md): provisioning the bucket, its lifecycle rule and
+  tokens, usage monitoring, and the capacity inventory
 - [Dependencies](docs/dependencies.md)

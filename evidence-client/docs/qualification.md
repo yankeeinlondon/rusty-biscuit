@@ -145,6 +145,15 @@ change. A narrowed cell (one with a `test_filter`) is looked up only under
 its filter and the head's tree, in all four environments, because a
 narrowed run proves only its exact tree but may come from any environment.
 
+**One observation, one candidate.** A writer records a cell under each of
+its input keys, and a pull-request reader reads several prefixes, so the same
+group can be found more than once: for example, a head whose tree and
+identity both match the recorded commit's finds it under both keys. Before
+deciding, candidates that are the same document on the same commit in the
+same environment are merged into one, which serves every cell any of them
+was found for. Each rejection is then reported once, as the Python reported
+each note once.
+
 **Blobs.** Only complete passes have their report, expected-listing, and
 completion-record blobs fetched; a failure is decided from its record alone,
 so it stays visible even when its bytes were never retained. What a blob

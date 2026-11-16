@@ -5,12 +5,13 @@ port. Before any of that code changes, its current answers are frozen as
 fixtures under `evidence-client/tests/fixtures/`. The Rust port is correct
 when it gives the same answers for the same inputs.
 
-There are two corpora:
+There are three corpora:
 
 | Corpus | Freezes | Regenerate / check |
 | --- | --- | --- |
 | `parity/` | canonical JSON bytes, SHA-256 identities, the v2 receipt adapter, strict-loader refusals, and every validator problem string from `schema.py`, `observation_notes.py`, and `hosted_observations.py` (268 cases) | `python3 -I evidence-client/tests/fixtures/capture_parity.py [--check]` |
 | `qualification/` | real calls the Python qualification code made while its test suites ran: arguments, answers, the Git objects read, the files visible, and callback answers (1365 cases) | `python3 -I evidence-client/tests/fixtures/qualification/capture.py [--check \| --replay]` |
+| `differential/` | the Python verifier's decisions on this repository's real Git-note evidence: a window of `main`, its note refs, real plans, and the Rust comparison's `report.json` with its expected changes ([differential.md](differential.md)) | `just differential` / `just differential-check` (from `evidence-client/`) |
 
 `robustness/` holds the R2 control documents the input-robustness tests edit
 one field at a time: a cell record, a command-observation record with its
@@ -32,7 +33,7 @@ Regenerate them with
 
 ## Checking for drift
 
-Run both checks after changing anything under `scripts/ci/`:
+Run the checks after changing anything under `scripts/ci/`:
 
 ```sh
 just fixtures-check    # from evidence-client/
@@ -40,9 +41,9 @@ just fixtures-check    # from evidence-client/
 
 A difference means the Python's behavior changed. Either the change is
 intended, and the corpus is regenerated in the same change, or it is a
-regression. Both generators need a POSIX host with Python 3 and Git; the
+regression. The generators need a POSIX host with Python 3 and Git; the
 qualification generator takes a few minutes because it runs five test
-suites.
+suites, and the differential replay about two minutes.
 
 ## What the `l1` suite enforces
 

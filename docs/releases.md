@@ -19,8 +19,9 @@ releases**, and the **Release-plz** workflow holds the read-only **Release Dry R
 Today, releasing creates a Git tag (a name marking a specific source revision) and a GitHub
 Release page containing release notes and access to the source. It does **not** publish to
 crates.io, npm, or PyPI. A separate workflow attaches prebuilt binaries, installers, and Homebrew
-formulas for approved command-line packages (see [Binary distribution](#binary-distribution)), but
-no package is approved yet, so those remain **planned** for users. The only binaries built today are
+formulas for approved command-line packages (see [Binary distribution](#binary-distribution)). Only
+`evidence-client-cli` is approved, for GitHub Release archives alone, and it has not been released
+yet, so binaries remain **planned** for users. The only binaries built today are
 the archives for three home-automation integrations (see
 [Integration archives](#7-integration-archives)).
 
@@ -29,7 +30,10 @@ the archives for three home-automation integrations (see
 > an authorization from the evidence client (see
 > [How publication is authorized](#how-publication-is-authorized)), and it runs only once the
 > repository's evidence authority is `r2` (the evidence bucket). Until then the release job reads
-> the authority, prints a notice, and publishes nothing.
+> the authority, prints a notice, and publishes nothing. The one exception is
+> `evidence-client-cli-v0.1.0`, the client's own first release, which a one-time manual workflow
+> publishes from Git-note evidence before that cutover (see
+> [Bootstrapping the evidence client](distribution.md#bootstrapping-the-evidence-client)).
 
 ## 1. How a release flows
 
@@ -257,7 +261,8 @@ Publishing a Release also starts the **Distribute binaries** workflow. For a pac
 [`docs/deployment.yaml`](deployment.yaml) approves, it builds the tagged commit for macOS and Linux
 (and, for `evidence-client-cli` only, Windows) and attaches the archives, a shell installer, and
 checksums to the Release this guide created; for any other package it does nothing. It first
-checks that the Release was published through an evidence-client authorization. The Release therefore briefly has notes but no binaries. Approval
+checks that the Release was published through an evidence-client authorization; for
+`evidence-client-cli-v0.1.0` alone, it checks the bootstrap run's certificate instead. The Release therefore briefly has notes but no binaries. Approval
 must already be in the tagged commit, so it is merged before the release, usually inside the
 release pull request itself.
 

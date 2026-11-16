@@ -1581,6 +1581,13 @@ are a coarse filter, not the authority.
    expected), and `release_path.py publish`. Nothing opens a release proposal any more:
    `release-plz-pr`, `release_path.py release-pr`, and `select prepare` are
    gone; versions and changelogs arrive through ordinary pull requests.
+   The one exception is the client's own first release,
+   `evidence-client-cli-v0.1.0`: `evidence-client-bootstrap.yml` (dispatch on
+   `main`, same concurrency group, `notes` authority only) proves it from Git
+   notes, stores a `client-bootstrap-certificate` artifact before writing the
+   tag, and never runs the evidence client; distribution accepts that
+   certificate for that tag alone (`docs/distribution.md`). It is retired at
+   cutover.
 2. **Writes use only a release App installation token**, minted just before
    publication and only when the request names a candidate, scoped to this
    repository with contents and pull-requests write. Configuration is

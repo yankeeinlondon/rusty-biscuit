@@ -627,6 +627,23 @@ run with its file, line, and field, and nothing is staged.
 | rig expected listing (`expected-L1.json`) | strict JSON object when present | absent leaves the certifier to report it | — |
 | `record-cells` output (`publish-receipt --receipt`) | strict JSON object whose `/bundle` is a 64-digit lowercase hex ID | | `producers::a_hook_publish_refuses_a_receipt_that_is_not_record_cells_output` (CLI) |
 
+#### Migration journal (`MigrationJournal`, `migration_journal` version 1)
+
+Read at `rb/control/migration.json` with an 8 MiB bound; see
+[cutover.md](cutover.md). A failure is the stored object's error, so an
+import or export stops rather than starting over.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/kind`, `/schema_version` | `migration_journal`, version 1; duplicate keys and trailing content refused | | `migration::journal_loader_refuses_duplicate_keys_trailing_content_and_other_versions` |
+| `/state` | `in-progress` or `reconciled`; `reconciled` only when every write is `complete` | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
+| `/main_tip`, `/plan_sha256` | `git_object`; `sha256` | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location` |
+| `/refs/{i}/ref`, `/oid` | a `refs/notes/ci-local/` or `refs/notes/ci-remote/` prefix and a known environment; `git_object`; sorted by ref, unique | **empty is valid** (no note refs); `refs/notes/ci-local/scope` is refused | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
+| `/records/{i}` `id`, `ref`, `commit`, `note`, `environment`, `generation`, `disposition`, `justification` | identity, `string`, `git_object`, `git_object`, a known environment, one of the generations, one of the dispositions, `string`; sorted by ref, commit, and ID, unique | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location` |
+| `/records/{i}` `package`, `gate`, `outcome`, `test_filter`, `write` | `package`, `gate`, and `outcome` together, `test_filter` only with them; `write` names an existing write, required by `imported`, refused by `duplicate`, `rejected`, and `superseded-not-imported` | absent on a record that names no observation | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
+| `/writes/{i}` `id`, `kind`, `state`, `targets`, `acknowledged` | a bundle's ID is a `sha256`, a legacy write's targets are exactly its ID; `targets` a non-empty `sorted_strings`; each acknowledgment's `index` one of the targets, sorted, unique; `complete` exactly when every target is acknowledged | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
+| `/pending/{i}` `bundle`, `scope`, `head`, `targets`, `acknowledged` | `sha256`, `string`, `git_object`, count, count no greater than `targets`; sorted, unique | | `migration::journal_refuses_each_absent_null_wrongly_typed_or_empty_field_at_its_location`, `migration::journal_refuses_each_broken_invariant_at_its_location` |
+
 #### Planned operational state
 
 These have no validator yet. Each is **planned** and adds its rows here with
@@ -635,7 +652,7 @@ its document:
 | Field | Rule |
 |---|---|
 | asset target, version, source, hash, schema capabilities | target and version are exact strings, the hash a `sha256`, capabilities a `sorted_strings` list; an unknown capability is refused |
-| cutover state, ref tips, journal digests | a kind-and-version document; ref tips are `git_object`, digests `sha256` |
+| cutover state | a kind-and-version document |
 
 A missing local inspection root is an empty inspection; a missing bucket
 object is a reuse miss; an authentication, transport, or invalid-JSON failure
@@ -671,6 +688,39 @@ inside one artifact rejects that artifact only.
 | `status.json` and `completion.json` bindings | the cell's package, job, environment, and run | | `hosted::a_lint_status_that_does_not_bind_its_cell_is_rejected_and_the_rest_still_pass` |
 | `hosted emit` inputs | a plan cell of a recordable gate, a `success` or `failure` gate outcome, the plan's head checked out, a completion record of this cell, run, and attempt for a pass | | `hosted::emit_refuses_what_must_earn_no_observation` |
 
+### Cloudflare API responses
+
+The `operator` commands read Cloudflare's answers (see
+[operations.md](operations.md)). Every body goes through `load_strict`, and
+every member a command reads goes through one shared reader
+(`operator::cloudflare::At`): absent is `is absent`, `null` is `is null`, a
+wrong type is `must be a string|boolean|list|object|non-negative
+integer`, and an empty string where text is required is `is empty`. The
+error is `Malformed`, located as `Cloudflare <METHOD> <path>: <pointer>
+…`, with the account ID written as `{account}`. Members a command does not
+read are ignored, since the API adds fields. For provisioning the default
+outcome holds: every read happens before the first write, so a refused
+answer leaves nothing applied. For usage the outcome is the
+`unavailable` state (exit 7), never `ok`.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| envelope `/success` | boolean; `false` is unavailable | | `operator::the_envelope_is_strict_json_with_a_success_flag` |
+| envelope body | `load_strict`: duplicate key, trailing content | | `operator::the_envelope_is_strict_json_with_a_success_flag`, `operator::unreadable_metrics_are_unavailable_never_ok` |
+| bucket `/result`, `/result/name`, `/result/storage_class` | object; non-empty string, the name equal to the bucket requested | | `operator::bucket_and_public_access_fields_are_located_when_absent_null_mistyped_or_empty` |
+| managed domain `/result/enabled` | boolean | | `operator::bucket_and_public_access_fields_are_located_when_absent_null_mistyped_or_empty` |
+| custom domains `/result/domains`, `/result/domains/{i}/domain` | list of objects; non-empty string | **empty is valid** (no custom domain) | `operator::bucket_and_public_access_fields_are_located_when_absent_null_mistyped_or_empty` |
+| lifecycle `/result/rules`, `/result/rules/{i}` | list of objects | **empty is valid** (the grace rule is missing) | `operator::lifecycle_rule_fields_are_located_and_an_empty_list_is_valid` |
+| rule `/id`, `/enabled`, `/conditions/prefix` | non-empty string; boolean; string | **the prefix may be empty** (every object) | `operator::lifecycle_rule_fields_are_located_and_an_empty_list_is_valid` |
+| rule `/deleteObjectsTransition`, `/abortMultipartUploadsTransition` `/condition/type`, `/condition/maxAge` | optional objects; non-empty string; integer for `Age` | **absent is valid** (the rule does not take that action) | `operator::lifecycle_rule_fields_are_located_and_an_empty_list_is_valid` |
+| permission groups `/result/{i}/name`, `/id` | non-empty string; exactly one group of each required name | | `operator::token_and_permission_group_fields_are_located` |
+| token page `/result`, `/result_info/count`, `/result_info/total_count` | list of objects; integers; `count` equal to the page's length | | `operator::token_and_permission_group_fields_are_located`, `operator::every_token_page_is_read_and_other_host_tokens_are_recognized` |
+| token `/id`, `/name`, `/status`, `/policies/{i}/effect`, `/resources`, `/permission_groups/{j}/id` | non-empty strings; an object; a list of objects | | `operator::token_and_permission_group_fields_are_located` |
+| created token `/result/id`, `/result/value` | non-empty strings | a missing value is unavailable and names the token ID to revoke | `operator::apply_creates_the_bucket_rule_and_tokens_and_a_rerun_writes_nothing`, `operator::a_created_token_answered_without_its_value_is_unavailable_and_names_the_token` |
+| analytics `/errors` | a non-empty list is unavailable | **absent, `null`, and `[]` all mean no error**, as GraphQL spells it | `operator::unreadable_metrics_are_unavailable_never_ok` |
+| analytics `/data/viewer/accounts` | a list of exactly one object | | `operator::unreadable_metrics_are_unavailable_never_ok` |
+| `r2StorageAdaptiveGroups`, `r2OperationsAdaptiveGroups` and each group's `/dimensions/bucketName`, `/dimensions/actionType`, `/max/payloadSize`, `/max/metadataSize`, `/sum/requests` | lists of objects, fewer than 10,000; non-empty strings; non-negative integers (never floats or strings) | an unknown `actionType` is counted as Class A and listed | `operator::unreadable_metrics_are_unavailable_never_ok`, `operator::operations_are_classified_as_the_pricing_page_bills_them` |
+
 ## Exceptions to the default
 
 Every exception in one place; the rows above link each to its tests.
@@ -687,6 +737,7 @@ Every exception in one place; the rows above link each to its tests.
 | an unavailable attachment | valid; keeps its audit metadata; proves no pass |
 | a JUnit report that is not well-formed, a blank staging line, an absent `report_present` | a `partial` cell, skipped, and `true`; see [staged hook runs](#staged-hook-runs-recordingstaged) |
 | a GitHub artifact without a digest; a command status other than `success`/`failure` | the computed digest, reported as unverified; no command observation; see [hosted ingestion](#hosted-ingestion) |
+| Cloudflare members a command does not read; an analytics `errors` that is absent, `null`, or `[]`; an empty lifecycle prefix, rule list, or custom-domain list | ignored; no error; valid; see [Cloudflare API responses](#cloudflare-api-responses) |
 | original fields the frozen validator never type-checks (`failure_detail_truncated`, receipt host values, completion `build`/`gate_inputs`/`companions`/`backends`) | accepted as the corpus records; nothing this client decides reads them as a type |
 
 ## Adding a field

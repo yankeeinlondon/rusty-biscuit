@@ -218,6 +218,7 @@ lowercase hex, which keeps the three forms from ever colliding.
 | `legacy` | `rb/legacy/<environment>/<tree>.json` |
 | `promotion` | `rb/promotions/<head>.json` |
 | `anchor` | `rb/anchors/<environment>.json` |
+| `migration_journal` | `rb/control/migration.json` |
 | `release` | `rb/releases/<tag>.json` |
 | `release_result` | `rb/release-results/<tag>.json` |
 | `release_record` | `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json` |
