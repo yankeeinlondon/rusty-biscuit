@@ -1,0 +1,358 @@
+//! `hosted emit` and `hosted ingest`: a hosted cell's evidence artifact, and
+//! its protected import. Their protocol is in `evidence-client/docs/cli.md`
+//! and `evidence-client/docs/hosted.md`.
+
+use std::io::Write as _;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
+
+use clap::{Args, Subcommand};
+use evidence_client::canonical::{Json, Object, canonical, load_strict};
+use evidence_client::git_inputs::{GitObjects, GixObjects};
+use evidence_client::hosted::{
+    self, Collected, EmitRequest, IngestFailure, RunArtifacts, RunContext, build_envelope, collect_run,
+    publish_collected, recent_runs, workflow_path,
+};
+use evidence_client::pending::{self, BundleStatus, PendingStore, TargetState};
+use evidence_client::{EvidenceError, RepositoryContext, Scope};
+
+use crate::actions::GitHubActions;
+use crate::producers::{host_description, rev_parse};
+use crate::support::{NoForge, client, env, refuse_read_only, require_r2};
+
+const EXIT_REFUSED: u8 = 1;
+const EXIT_REJECTED: u8 = 3;
+const EXIT_UNLISTED: u8 = 5;
+const EXIT_UNAVAILABLE: u8 = 7;
+
+#[derive(Subcommand, Debug)]
+pub enum Command {
+    /// Write a hosted cell's observation artifact (no credential; never
+    /// changes the cell's verdict).
+    Emit(EmitArgs),
+    /// Validate a workflow run's evidence artifacts against GitHub and write
+    /// them to the bucket (protected default-branch jobs only).
+    Ingest(IngestArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct EmitArgs {
+    #[arg(long, value_name = "FILE")]
+    plan: PathBuf,
+    /// `package/environment/gate`.
+    #[arg(long)]
+    cell: String,
+    /// The staged JUnit tree.
+    #[arg(long, value_name = "DIR")]
+    stage: PathBuf,
+    /// The cell's completion record, if any.
+    #[arg(long, default_value = "")]
+    completion: String,
+    /// The gate step's outcome.
+    #[arg(long)]
+    gate_outcome: String,
+    #[arg(long)]
+    run_id: String,
+    #[arg(long)]
+    attempt: u64,
+    /// The workflow reference (`owner/repo/.github/workflows/ci.yml@ref`).
+    #[arg(long)]
+    workflow: String,
+    #[arg(long, default_value = "")]
+    host_os: String,
+    #[arg(long, default_value = "")]
+    host_kernel: String,
+    #[arg(long, value_name = "FILE")]
+    out: PathBuf,
+    /// The checkout whose `HEAD` must be the plan's head.
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct IngestArgs {
+    /// `owner/name`; `GITHUB_REPOSITORY` by default. Must be this client's
+    /// repository.
+    #[arg(long)]
+    repository: Option<String>,
+    /// Import this run's evidence artifacts.
+    #[arg(long, value_name = "N", conflicts_with = "recent", required_unless_present = "recent")]
+    run_id: Option<u64>,
+    /// With `--run-id`: the attempt to import (default: the run's latest).
+    #[arg(long, value_name = "N", requires = "run_id", conflicts_with = "recent")]
+    attempt: Option<u64>,
+    /// Recovery: import the newest N completed `ci.yml` runs that are
+    /// pull-request runs or `main`'s push, schedule, and dispatch runs.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=100))]
+    recent: Option<u64>,
+    /// The default-branch checkout whose object database answers gate-input
+    /// identities (fetch the pull request head into it for identity keys)
+    /// and verifies a `main` run's head as `main`'s history (it needs
+    /// `main`'s full history).
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+}
+
+pub fn dispatch(command: &Command) -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "error: the async runtime: {error}");
+            return ExitCode::from(EXIT_UNAVAILABLE);
+        }
+    };
+    match command {
+        Command::Emit(args) => runtime.block_on(emit(args)),
+        Command::Ingest(args) => runtime.block_on(ingest(args)),
+    }
+}
+
+// --- emit --------------------------------------------------------------------
+
+async fn emit(args: &EmitArgs) -> ExitCode {
+    match envelope(args).await {
+        Ok(bytes) => match write_atomic(&args.out, &bytes) {
+            Ok(()) => {
+                let summary = load_strict(&bytes, hosted::ENVELOPE_LIMIT).ok().and_then(|envelope| {
+                    let observation = envelope.as_object()?.get("observation")?.as_object()?.clone();
+                    let id = observation.get("observation_id")?.as_str()?.chars().take(12).collect::<String>();
+                    let outcome = observation.get("cell")?.as_object()?.get("outcome")?.as_str()?.to_owned();
+                    Some((outcome, id))
+                });
+                let (outcome, id) = summary.unwrap_or_default();
+                println!("hosted emit: recorded {outcome} observation {id} for {}", args.cell);
+                ExitCode::SUCCESS
+            }
+            Err(error) => refuse_emit(args, &error.to_string()),
+        },
+        Err(error) => {
+            let reason = match error {
+                EvidenceError::InvalidInput(reason) => reason,
+                other => other.to_string(),
+            };
+            refuse_emit(args, &reason)
+        }
+    }
+}
+
+/// Exit 1 with nothing at `--out`, as `hosted_observations.py` refused.
+fn refuse_emit(args: &EmitArgs, reason: &str) -> ExitCode {
+    let _ = std::fs::remove_file(&args.out);
+    let message = format!("no observation for {}: {reason}", args.cell);
+    let _ = writeln!(std::io::stderr(), "hosted emit: {message}");
+    if env("GITHUB_ACTIONS").is_some() {
+        println!("::warning title=no observation recorded::{message}");
+    }
+    ExitCode::from(EXIT_REFUSED)
+}
+
+async fn envelope(args: &EmitArgs) -> Result<Vec<u8>, EvidenceError> {
+    let plan = std::fs::read(&args.plan)
+        .map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", args.plan.display())))?;
+    let checkout = rev_parse(&args.repo, "HEAD", "commit")?;
+    let git = GixObjects::open(&args.repo)?;
+    let (os, kernel) = host_description();
+    let run = RunContext {
+        run_id: args.run_id.clone(),
+        attempt: args.attempt,
+        workflow: workflow_path(&args.workflow),
+        host_os: if args.host_os.is_empty() { os } else { args.host_os.clone() },
+        host_kernel: if args.host_kernel.is_empty() { kernel } else { args.host_kernel.clone() },
+    };
+    let completion = (!args.completion.is_empty()).then(|| PathBuf::from(&args.completion));
+    let request = EmitRequest {
+        plan: &plan,
+        cell: &args.cell,
+        stage: &args.stage,
+        completion: completion.as_deref(),
+        gate_outcome: &args.gate_outcome,
+        run: &run,
+        checkout: &checkout,
+    };
+    build_envelope(&request, &git).await
+}
+
+fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, path)
+}
+
+// --- ingest ------------------------------------------------------------------
+
+/// One run's line in the summary, and its exit status.
+struct RunSummary {
+    document: Object,
+    code: u8,
+}
+
+async fn ingest(args: &IngestArgs) -> ExitCode {
+    let context = RepositoryContext::rusty_biscuit();
+    let repository = args.repository.clone().or_else(|| env("GITHUB_REPOSITORY")).unwrap_or_default();
+    if repository != context.full_name {
+        let _ = writeln!(
+            std::io::stderr(),
+            "error: invalid input: --repository (or GITHUB_REPOSITORY) must be {}, not '{repository}'",
+            context.full_name
+        );
+        return ExitCode::from(2);
+    }
+    let prepared = async {
+        refuse_read_only("hosted ingest")?;
+        require_r2("hosted ingest").await?;
+        let git = GixObjects::open(&args.repo)?;
+        let client = client(&args.repo, Arc::new(NoForge))?;
+        let directory = pending::evidence_dir(env, std::env::home_dir().as_deref())?;
+        let pending = PendingStore::open(&directory, &context)?;
+        let github = GitHubActions::from_env(&repository, env)?;
+        Ok::<_, EvidenceError>((git, client, pending, github, directory.join("hosted-ingest")))
+    }
+    .await;
+    let (git, client, pending, github, scratch) = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "error: {error}");
+            return ExitCode::from(error.exit_code() as u8);
+        }
+    };
+
+    let runs: Vec<(u64, Option<u64>)> = match (args.run_id, args.recent) {
+        (Some(run), _) => vec![(run, args.attempt)],
+        (None, Some(limit)) => match recent_runs(&github, &context, limit as usize).await {
+            Ok(runs) => {
+                let _ = writeln!(std::io::stderr(), "hosted ingest: recovering {} completed run(s)", runs.len());
+                runs.into_iter().map(|run| (run, None)).collect()
+            }
+            Err(reason) => {
+                let _ = writeln!(std::io::stderr(), "hosted ingest: cannot list recent runs: {reason}");
+                return ExitCode::from(EXIT_UNLISTED);
+            }
+        },
+        (None, None) => unreachable!("clap requires --run-id or --recent"),
+    };
+    let recovering = args.recent.is_some();
+    let mut summaries = Vec::new();
+    for (run, attempt) in runs {
+        let summary = ingest_run(&github, &context, &git, &client, &pending, &scratch, run, attempt).await;
+        // In recovery a run that cannot be collected is reported without
+        // withholding the others, and counts as a rejection, as `--recent` did.
+        let code = if recovering && summary.code == EXIT_UNLISTED { EXIT_REJECTED } else { summary.code };
+        summaries.push(RunSummary { code, ..summary });
+    }
+    let code = [EXIT_UNAVAILABLE, EXIT_UNLISTED, EXIT_REJECTED, EXIT_REFUSED]
+        .into_iter()
+        .find(|code| summaries.iter().any(|summary| summary.code == *code))
+        .unwrap_or(0);
+    let mut document = Object::new();
+    document
+        .insert("kind", "hosted_ingest")
+        .insert("runs", Json::Array(summaries.into_iter().map(|summary| Json::Object(summary.document)).collect()));
+    println!("{}", canonical(&Json::Object(document)));
+    ExitCode::from(code)
+}
+
+fn strings(items: impl IntoIterator<Item = String>) -> Json {
+    Json::Array(items.into_iter().map(|item| Json::string(&item)).collect())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn ingest_run(
+    github: &dyn RunArtifacts,
+    context: &RepositoryContext,
+    git: &dyn GitObjects,
+    client: &evidence_client::EvidenceClient,
+    pending: &PendingStore,
+    scratch: &std::path::Path,
+    run: u64,
+    attempt: Option<u64>,
+) -> RunSummary {
+    let mut document = Object::new();
+    document.insert("run_id", Json::uint(run));
+    let failure = |mut document: Object, code: u8, reason: String| {
+        let _ = writeln!(std::io::stderr(), "hosted ingest: {reason}");
+        document.insert("error", Json::string(&reason));
+        RunSummary { document, code }
+    };
+    let collected: Collected = match collect_run(github, context, git, run, attempt).await {
+        Ok(collected) => collected,
+        Err(IngestFailure::Unlisted(reason)) => return failure(document, EXIT_UNLISTED, format!("cannot read run {run}: {reason}")),
+        Err(IngestFailure::Refused(reason)) => return failure(document, EXIT_REFUSED, format!("not imported: {reason}")),
+        Err(IngestFailure::Git(error)) => return failure(document, EXIT_UNAVAILABLE, error.to_string()),
+    };
+    for reason in &collected.rejected {
+        let _ = writeln!(std::io::stderr(), "hosted ingest: rejected {reason}");
+    }
+    let outcomes = publish_collected(&collected, client, git, pending, scratch).await;
+    let mut code = if collected.rejected.is_empty() { 0 } else { EXIT_REJECTED };
+    let mut written = Vec::new();
+    let mut commands = Vec::new();
+    let mut errors = Vec::new();
+    for outcome in outcomes {
+        match &outcome.result {
+            Ok(result) if result.status == BundleStatus::Published => {
+                written.extend(outcome.observation_ids);
+                commands.extend(outcome.command_ids);
+            }
+            Ok(result) => {
+                code = EXIT_UNAVAILABLE;
+                let reason = result.targets.iter().find_map(|target| match &target.state {
+                    TargetState::Failed(error) => Some(error.to_string()),
+                    _ => None,
+                });
+                errors.push(format!(
+                    "{}: bundle {} stays pending for retry-upload: {}",
+                    outcome.environment,
+                    result.bundle_id,
+                    reason.unwrap_or_else(|| "another replay holds it".to_owned())
+                ));
+            }
+            Err(EvidenceError::InvalidInput(reason)) => {
+                code = code.max(EXIT_REJECTED);
+                errors.push(format!("{}: rejected: {reason}", outcome.environment));
+            }
+            Err(error) => {
+                code = EXIT_UNAVAILABLE;
+                errors.push(format!("{}: {error}", outcome.environment));
+            }
+        }
+    }
+    for error in &errors {
+        let _ = writeln!(std::io::stderr(), "hosted ingest: {error}");
+    }
+    let _ = writeln!(
+        std::io::stderr(),
+        "hosted ingest: run {run} attempt {}: wrote {} observation(s) and {} command observation(s) to {}",
+        collected.run.attempt,
+        written.len(),
+        commands.len(),
+        collected.scope.label()
+    );
+    let archives = collected
+        .digests
+        .iter()
+        .map(|digest| {
+            let mut object = Object::new();
+            object
+                .insert("artifact", Json::string(&digest.artifact))
+                .insert("sha256", Json::string(&digest.sha256))
+                .insert("verified_by_github", Json::Bool(digest.verified_by_github));
+            Json::Object(object)
+        })
+        .collect();
+    document.insert("attempt", Json::uint(collected.run.attempt)).insert("scope", Json::string(&collected.scope.label()));
+    if let Scope::PullRequest(number) = collected.scope {
+        document.insert("pull_request", Json::uint(number));
+    }
+    document
+        .insert("written", strings(written))
+        .insert("commands", strings(commands))
+        .insert("rejected", strings(collected.rejected.iter().cloned().chain(errors)))
+        .insert("archives", Json::Array(archives));
+    RunSummary { document, code }
+}

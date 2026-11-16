@@ -1,0 +1,646 @@
+{
+ "accepted_evidence": [],
+ "archive_guard": {
+  "reason": "no scanned source and no owned guard input changed; a documentation or unrelated configuration change selects no scan",
+  "selected": false
+ },
+ "areas": [
+  {
+   "area": "alpha",
+   "execution_path": "rows",
+   "packages": [
+    "alpha-core"
+   ],
+   "selection_reason": "release candidate package(s) alpha-core"
+  }
+ ],
+ "base": "0000000000000000000000000000000000000000",
+ "builds": [
+  {
+   "artifact": "build-alpha-core-macos-latest-3a5824172f85e8ed",
+   "compatibility_reason": "aarch64-apple-darwin archive produced on macos-latest (aarch64/darwin/libSystem); consumed only by its own producer environment",
+   "compatible_environments": [
+    "macos-latest"
+   ],
+   "consumers": [
+    {
+     "environment": "macos-latest",
+     "gate": "L1"
+    },
+    {
+     "environment": "macos-latest",
+     "gate": "L2"
+    }
+   ],
+   "identity": {
+    "archive_format": "tar.zst",
+    "archive_includes": [],
+    "cargo_config": [],
+    "features": "",
+    "host": "aarch64-apple-darwin",
+    "linker": "cc",
+    "lockfile": "0492dfb688f4ad01",
+    "native": [],
+    "nextest": "latest",
+    "package": "alpha-core",
+    "profile": "test",
+    "rust": "1.97.1",
+    "rustflags": "",
+    "sidecars": [],
+    "source_commit": "0000000000000000000000000000000000000000",
+    "target": "aarch64-apple-darwin",
+    "target_kinds": [
+     "lib"
+    ]
+   },
+   "key": "3a5824172f85e8ed",
+   "package": "alpha-core",
+   "producer": "macos-latest"
+  },
+  {
+   "artifact": "build-alpha-core-ubuntu-latest-117f99706da742fc",
+   "compatibility_reason": "x86_64-unknown-linux-gnu archive produced on ubuntu-latest (x86_64/gnu/glibc); also executable in wsl2-ubuntu \u2014 same architecture, ABI, and libc, hosted by ubuntu-latest",
+   "compatible_environments": [
+    "ubuntu-latest",
+    "wsl2-ubuntu"
+   ],
+   "consumers": [
+    {
+     "environment": "ubuntu-latest",
+     "gate": "L1"
+    },
+    {
+     "environment": "ubuntu-latest",
+     "gate": "L2"
+    },
+    {
+     "environment": "wsl2-ubuntu",
+     "gate": "L1"
+    }
+   ],
+   "identity": {
+    "archive_format": "tar.zst",
+    "archive_includes": [],
+    "cargo_config": [],
+    "features": "",
+    "host": "x86_64-unknown-linux-gnu",
+    "linker": "cc",
+    "lockfile": "0492dfb688f4ad01",
+    "native": [],
+    "nextest": "latest",
+    "package": "alpha-core",
+    "profile": "test",
+    "rust": "1.97.1",
+    "rustflags": "",
+    "sidecars": [],
+    "source_commit": "0000000000000000000000000000000000000000",
+    "target": "x86_64-unknown-linux-gnu",
+    "target_kinds": [
+     "lib"
+    ]
+   },
+   "key": "117f99706da742fc",
+   "package": "alpha-core",
+   "producer": "ubuntu-latest"
+  },
+  {
+   "artifact": "build-alpha-core-windows-latest-ad15083b45589f00",
+   "compatibility_reason": "x86_64-pc-windows-msvc archive produced on windows-latest (x86_64/msvc/msvc); consumed only by its own producer environment",
+   "compatible_environments": [
+    "windows-latest"
+   ],
+   "consumers": [
+    {
+     "environment": "windows-latest",
+     "gate": "L1"
+    }
+   ],
+   "identity": {
+    "archive_format": "tar.zst",
+    "archive_includes": [],
+    "cargo_config": [],
+    "features": "",
+    "host": "x86_64-pc-windows-msvc",
+    "linker": "cc",
+    "lockfile": "0492dfb688f4ad01",
+    "native": [],
+    "nextest": "latest",
+    "package": "alpha-core",
+    "profile": "test",
+    "rust": "1.97.1",
+    "rustflags": "",
+    "sidecars": [],
+    "source_commit": "0000000000000000000000000000000000000000",
+    "target": "x86_64-pc-windows-msvc",
+    "target_kinds": [
+     "lib"
+    ]
+   },
+   "key": "ad15083b45589f00",
+   "package": "alpha-core",
+   "producer": "windows-latest"
+  }
+ ],
+ "cells": [
+  {
+   "area": "alpha",
+   "compile_coverage_from": "",
+   "environment": "ubuntu-latest",
+   "execution": "execute",
+   "gate": "lint",
+   "origin": "ci",
+   "package": "alpha-core",
+   "reusable": false,
+   "selection_reason": "lint gate for alpha-core, hosted on ubuntu-latest",
+   "state": "pending",
+   "target_kinds": [
+    "lib"
+   ]
+  },
+  {
+   "area": "alpha",
+   "compile_coverage_from": "check",
+   "dependents": [
+    "beta-app"
+   ],
+   "environment": "ubuntu-latest",
+   "execution": "execute",
+   "gate": "check",
+   "origin": "ci",
+   "package": "alpha-core",
+   "reusable": false,
+   "selection_reason": "no target kind of alpha-core needs a check; also compiles 1 unchanged dependent(s) against alpha-core's public API: beta-app; checked on ubuntu-latest only",
+   "state": "pending",
+   "target_kinds": []
+  },
+  {
+   "area": "alpha",
+   "build": "117f99706da742fc",
+   "compile_coverage_from": "L1",
+   "environment": "ubuntu-latest",
+   "execution": "execute",
+   "gate": "L1",
+   "origin": "ci",
+   "package": "alpha-core",
+   "profile": "ci",
+   "reusable": true,
+   "selection_reason": "alpha-core declares the L1 tier; ubuntu-latest is a required environment",
+   "state": "pending",
+   "target_kinds": [
+    "lib"
+   ]
+  },
+  {
+   "area": "alpha",
+   "backends": [
+    "tmux"
+   ],
+   "build": "117f99706da742fc",
+   "compile_coverage_from": "",
+   "environment": "ubuntu-latest",
+   "execution": "execute",
+   "gate": "L2",
+   "origin": "ci",
+   "package": "alpha-core",
+   "profile": "ci",
+   "reusable": true,
+   "selection_reason": "alpha-core declares the L2 tier with backend(s) tmux",
+   "state": "pending",
+   "target_kinds": []
+  },
+  {
+   "area": "alpha",
+   "build": "ad15083b45589f00",
+   "compile_coverage_from": "L1",
+   "environment": "windows-latest",
+   "execution": "execute",
+   "gate": "L1",
+   "origin": "ci",
+   "package": "alpha-core",
+   "profile": "ci",
+   "reusable": true,
+   "selection_reason": "alpha-core declares the L1 tier; windows-latest is a required environment",
+   "state": "pending",
+   "target_kinds": [
+    "lib"
+   ]
+  },
+  {
+   "area": "alpha",
+   "compile_coverage_from": "",
+   "environment": "windows-latest",
+   "execution": "omit",
+   "gap": {
+    "capability": "tmux",
+    "expiry": "2027-01-31",
+    "governed": true,
+    "owner": "@yankeeinlondon",
+    "policy": ".github/ci/environments.json",
+    "reason": "no Windows port"
+   },
+   "gate": "L2",
+   "origin": "none",
+   "package": "alpha-core",
+   "reusable": false,
+   "selection_reason": "alpha-core declares the L2 tier with backend(s) tmux",
+   "state": "accepted-gap",
+   "target_kinds": []
+  },
+  {
+   "area": "alpha",
+   "build": "3a5824172f85e8ed",
+   "compile_coverage_from": "L1",
+   "environment": "macos-latest",
+   "execution": "execute",
+   "gate": "L1",
+   "origin": "ci",
+   "package": "alpha-core",
+   "profile": "ci",
+   "reusable": true,
+   "selection_reason": "alpha-core declares the L1 tier; macos-latest is a required environment",
+   "state": "pending",
+   "target_kinds": [
+    "lib"
+   ]
+  },
+  {
+   "area": "alpha",
+   "backends": [
+    "tmux"
+   ],
+   "build": "3a5824172f85e8ed",
+   "compile_coverage_from": "",
+   "environment": "macos-latest",
+   "execution": "execute",
+   "gate": "L2",
+   "origin": "ci",
+   "package": "alpha-core",
+   "profile": "ci",
+   "reusable": true,
+   "selection_reason": "alpha-core declares the L2 tier with backend(s) tmux",
+   "state": "pending",
+   "target_kinds": []
+  },
+  {
+   "area": "alpha",
+   "build": "117f99706da742fc",
+   "compile_coverage_from": "ubuntu-latest archive build",
+   "environment": "wsl2-ubuntu",
+   "execution": "execute",
+   "gate": "L1",
+   "origin": "ci",
+   "package": "alpha-core",
+   "profile": "ci",
+   "reusable": true,
+   "selection_reason": "alpha-core declares the L1 tier; wsl2-ubuntu is a required environment",
+   "state": "pending",
+   "target_kinds": [
+    "lib"
+   ]
+  },
+  {
+   "area": "alpha",
+   "compile_coverage_from": "",
+   "environment": "wsl2-ubuntu",
+   "execution": "omit",
+   "gap": {
+    "capability": "tmux",
+    "expiry": "2026-12-31",
+    "governed": true,
+    "owner": "@yankeeinlondon",
+    "policy": ".github/ci/environments.json",
+    "reason": "archive-only leg"
+   },
+   "gate": "L2",
+   "origin": "none",
+   "package": "alpha-core",
+   "reusable": false,
+   "selection_reason": "alpha-core declares the L2 tier with backend(s) tmux",
+   "state": "accepted-gap",
+   "target_kinds": []
+  }
+ ],
+ "change_class": "package",
+ "change_inventory": {
+  "diff_available": false,
+  "reason": "release-readiness plan for named release candidates; no diff was consulted"
+ },
+ "environments": [
+  {
+   "build": {
+    "archive_format": "tar.zst",
+    "cargo_config": [],
+    "executes": [
+     "ubuntu-latest",
+     "wsl2-ubuntu"
+    ],
+    "host": "x86_64-unknown-linux-gnu",
+    "linker": "cc",
+    "nextest": "latest",
+    "profile": "test",
+    "runtime": {
+     "abi": "gnu",
+     "arch": "x86_64",
+     "libc": "glibc",
+     "native_libraries": []
+    },
+    "rustflags": "",
+    "target": "x86_64-unknown-linux-gnu"
+   },
+   "capabilities": {
+    "archive_only": false,
+    "cargo_toolchain": true,
+    "headless_browser": true,
+    "node_pnpm": true,
+    "tmux": true
+   },
+   "events": [
+    "pull_request",
+    "push",
+    "workflow_dispatch"
+   ],
+   "name": "ubuntu-latest",
+   "native_key": "ubuntu-latest",
+   "runner": "ubuntu-latest"
+  },
+  {
+   "build": {
+    "archive_format": "tar.zst",
+    "cargo_config": [],
+    "executes": [
+     "windows-latest"
+    ],
+    "host": "x86_64-pc-windows-msvc",
+    "linker": "cc",
+    "nextest": "latest",
+    "profile": "test",
+    "runtime": {
+     "abi": "msvc",
+     "arch": "x86_64",
+     "libc": "msvc",
+     "native_libraries": []
+    },
+    "rustflags": "",
+    "target": "x86_64-pc-windows-msvc"
+   },
+   "capabilities": {
+    "archive_only": false,
+    "cargo_toolchain": true,
+    "headless_browser": false,
+    "node_pnpm": false,
+    "tmux": {
+     "available": false,
+     "expiry": "2027-01-31",
+     "owner": "@yankeeinlondon",
+     "reason": "no Windows port"
+    }
+   },
+   "events": [
+    "schedule",
+    "workflow_dispatch"
+   ],
+   "name": "windows-latest",
+   "native_key": "windows-latest",
+   "runner": "windows-latest"
+  },
+  {
+   "build": {
+    "archive_format": "tar.zst",
+    "cargo_config": [],
+    "executes": [
+     "macos-latest"
+    ],
+    "host": "aarch64-apple-darwin",
+    "linker": "cc",
+    "nextest": "latest",
+    "profile": "test",
+    "runtime": {
+     "abi": "darwin",
+     "arch": "aarch64",
+     "libc": "libSystem",
+     "native_libraries": []
+    },
+    "rustflags": "",
+    "target": "aarch64-apple-darwin"
+   },
+   "capabilities": {
+    "archive_only": false,
+    "cargo_toolchain": true,
+    "headless_browser": false,
+    "node_pnpm": false,
+    "tmux": true
+   },
+   "events": [
+    "pull_request",
+    "push",
+    "workflow_dispatch"
+   ],
+   "name": "macos-latest",
+   "native_key": "macos-latest",
+   "runner": "macos-latest"
+  },
+  {
+   "build": {
+    "nextest": "latest",
+    "runtime": {
+     "abi": "gnu",
+     "arch": "x86_64",
+     "libc": "glibc",
+     "native_libraries": []
+    }
+   },
+   "capabilities": {
+    "archive_only": true,
+    "cargo_toolchain": false,
+    "headless_browser": false,
+    "node_pnpm": false,
+    "tmux": {
+     "available": false,
+     "expiry": "2026-12-31",
+     "owner": "@yankeeinlondon",
+     "reason": "archive-only leg"
+    }
+   },
+   "events": [
+    "schedule",
+    "workflow_dispatch"
+   ],
+   "name": "wsl2-ubuntu",
+   "native_key": "ubuntu-latest",
+   "runner": "windows-latest"
+  }
+ ],
+ "evidence_rejections": [],
+ "flags": {
+  "area_drift": false,
+  "claudine": false,
+  "darkmatter": false,
+  "playa": false,
+  "sniff": false
+ },
+ "full_scope": false,
+ "full_scope_gates": [],
+ "head": "0000000000000000000000000000000000000000",
+ "job_estimate": 9,
+ "packages": [
+  {
+   "archive_includes": [],
+   "area": "alpha",
+   "check_args": "-p alpha-core",
+   "companion_suites": [],
+   "dependent_seam": {
+    "check_args": "-p beta-app --bins",
+    "dependents": [
+     "beta-app"
+    ],
+    "native": []
+   },
+   "gates": [
+    "lint",
+    "check",
+    "L1",
+    "L2"
+   ],
+   "input_paths": [],
+   "l1_include_slow": false,
+   "l2_backends": [
+    "tmux"
+   ],
+   "native": {},
+   "package": "alpha-core",
+   "requires_toolchain": false,
+   "runner_tools": [],
+   "selection_reason": "release candidate named by the release package list",
+   "sidecars": [],
+   "targets": [
+    "lib"
+   ],
+   "test_args": "",
+   "tiers": [
+    "L1",
+    "L2"
+   ]
+  }
+ ],
+ "policy_gaps": [
+  {
+   "area": "alpha",
+   "capability": "tmux",
+   "environment": "windows-latest",
+   "expiry": "2027-01-31",
+   "gate": "L2",
+   "governed": true,
+   "owner": "@yankeeinlondon",
+   "package": "alpha-core",
+   "policy": ".github/ci/environments.json",
+   "reason": "no Windows port"
+  },
+  {
+   "area": "alpha",
+   "capability": "tmux",
+   "environment": "wsl2-ubuntu",
+   "expiry": "2026-12-31",
+   "gate": "L2",
+   "governed": true,
+   "owner": "@yankeeinlondon",
+   "package": "alpha-core",
+   "policy": ".github/ci/environments.json",
+   "reason": "archive-only leg"
+  }
+ ],
+ "preflight_os": [
+  "macos-latest",
+  "ubuntu-latest",
+  "windows-latest"
+ ],
+ "preflight_reason": "package-local change across 1 package(s); preflight covers the scope host plus the runner OS hosting each package's required environments and the producers compiling for them",
+ "prohibited_cells": [],
+ "release_scope": {
+  "environments_without_cells": [],
+  "ineligible_packages": [
+   {
+    "package": "delta-tool",
+    "reason": "not enabled for release in release-plz.toml"
+   }
+  ],
+  "packages": [
+   "alpha-core"
+  ]
+ },
+ "reverse_dependencies": [
+  "beta-app"
+ ],
+ "rows": {
+  "alpha": {
+   "check": [
+    {
+     "environment": "ubuntu-latest",
+     "gate": "check",
+     "package": "alpha-core",
+     "runner": "ubuntu-latest"
+    }
+   ],
+   "has_check_rows": true,
+   "has_lint_rows": true,
+   "has_test_rows": true,
+   "has_wsl_rows": true,
+   "lint": [
+    {
+     "environment": "ubuntu-latest",
+     "gate": "lint",
+     "package": "alpha-core",
+     "runner": "ubuntu-latest"
+    }
+   ],
+   "test": [
+    {
+     "environment": "macos-latest",
+     "gate": "L1",
+     "package": "alpha-core",
+     "runner": "macos-latest"
+    },
+    {
+     "environment": "ubuntu-latest",
+     "gate": "L1",
+     "package": "alpha-core",
+     "runner": "ubuntu-latest"
+    },
+    {
+     "environment": "windows-latest",
+     "gate": "L1",
+     "package": "alpha-core",
+     "runner": "windows-latest"
+    },
+    {
+     "environment": "macos-latest",
+     "gate": "L2",
+     "package": "alpha-core",
+     "runner": "macos-latest"
+    },
+    {
+     "environment": "ubuntu-latest",
+     "gate": "L2",
+     "package": "alpha-core",
+     "runner": "ubuntu-latest"
+    }
+   ],
+   "wsl": [
+    {
+     "environment": "wsl2-ubuntu",
+     "gate": "L1",
+     "package": "alpha-core",
+     "runner": "windows-latest"
+    }
+   ]
+  }
+ },
+ "schema_version": 7,
+ "skip_policy": {
+  "content_hash": "ef46db3751d8e999",
+  "entries": [],
+  "source": ".github/ci/ci-baseline.toml"
+ },
+ "source_packages": [
+  "alpha-core"
+ ]
+}

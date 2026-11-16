@@ -209,6 +209,7 @@ otherwise).
 | `cell_index` | 1 MiB | the current revision of a cell record |
 | `main_pointer` | 1 MiB | the revision that proves a cell for one `main` commit |
 | `attachment_manifest` | 1 MiB | a standalone list of attachments |
+| `anchor_envelope` | 1 MiB | one environment's coverage certification, its plan digest, and its cited evidence ([anchors](anchors.md)) |
 
 The field-by-field shapes are in
 [`schemas/ci-evidence.yaml`](../../schemas/ci-evidence.yaml).

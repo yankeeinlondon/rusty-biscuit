@@ -508,6 +508,165 @@ types:
             count(required;min(1);max(262144)) ->
             Size of the revision in bytes.
 
+    merged_pull_request:
+        # A pull request merged into `main`, as the forge reported it when a promotion boundary was computed.
+        number: |-
+            number(required;integer;min(1)) ->
+            Pull request number.
+        head_repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub identifier of the repository the head branch lives in; a fork's differs from this repository's.
+        head_ref: |-
+            string(required;not-empty) ->
+            Head branch as the forge names it, with or without `refs/heads/`.
+        head_sha: |-
+            git_object(required) ->
+            Head commit of the pull request; after a squash or rebase merge `main` never reaches it.
+        merge_commit: |-
+            git_object(required) ->
+            Commit that landed on `main`.
+
+    promoted_cell:
+        # A requested cell and whether promotion carried any evidence for it onto `main`.
+        package: |-
+            string(required;not-empty) ->
+            Cargo package name.
+        environment: |-
+            environment(required) ->
+            CI environment of the cell.
+        gate: |-
+            gate(required) ->
+            Validation gate of the cell.
+        outcome: |-
+            enum(promoted,missing;required) ->
+            `promoted` when at least one context of some source was merged into `main`; `missing` when nothing was found or nothing matched, so the cell stays scheduled.
+
+    source_context:
+        # One original group of a promotion source, and whether its committed inputs matched the promoted head. Exactly one of `collection_id` and `run` is present.
+        collection_id: |-
+            sha256 ->
+            Identity of the original version-3 collection.
+        run: |-
+            command_run ->
+            The hosted run of a command-observation group.
+        environment: |-
+            environment(required) ->
+            Environment of the original group.
+        head: |-
+            git_object(required) ->
+            Original head the group was observed at; promotion keeps it.
+        tree: |-
+            git_object(required) ->
+            Git tree object of `head`.
+        outcome: |-
+            enum(promoted,inputs-differ,inputs-unproved;required) ->
+            `promoted` when the inputs recomputed at `head` equal the promoted head's; `inputs-differ` when they are proved different; `inputs-unproved` when a Git object needed to compare is unavailable.
+
+    promotion_source:
+        # A record found in a merged pull request's prefix or its source branch's prefix at an input key computed at the promoted head.
+        pull_request: |-
+            number(required;integer;min(1)) ->
+            The covered pull request the scope belongs to.
+        scope: |-
+            string(required) ->
+            `prs/<number>` or `branches/<64 hex digits>`.
+        package: |-
+            string(required;not-empty) ->
+            Cargo package name of the key.
+        environment: |-
+            environment(required) ->
+            Environment of the key; for a narrowed key, the producer's.
+        gate: |-
+            gate(required) ->
+            Validation gate of the key.
+        inputs: |-
+            string(required) ->
+            The input-key descriptor read.
+        index: |-
+            string(required;not-empty) ->
+            The cell index key read, without the repository segment.
+        etag: |-
+            string(required;not-empty) ->
+            The index's entity tag when it was read, quotes included.
+        revision: |-
+            string(required) ->
+            The revision the index named; it ends with `/<sha256>.json`.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the revision's bytes.
+        contexts: |-
+            source_context[](required) ->
+            Every original group of the revision, sorted by origin, environment, head, and tree; never empty.
+
+    promotion_boundary:
+        # Version 1: one completed promotion, written create-only at `rb/promotions/<head>.json` only after every covered pull request was processed.
+        kind: |-
+            literal(promotion_boundary;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        head: |-
+            git_object(required) ->
+            The admitted `main` head promotion ran up to.
+        previous: |-
+            git_object ->
+            Head of the latest completed boundary that is an ancestor of `head`. Omitted on the first boundary.
+        plan_sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the exact plan bytes, stored at `rb/plans/sha256/<digest>`.
+        pull_requests: |-
+            merged_pull_request[](required) ->
+            The merged pull requests the boundary covers, sorted by number. Empty for a direct push.
+        cells: |-
+            promoted_cell[](required) ->
+            The requested cells, sorted by package, environment, and gate.
+        sources: |-
+            promotion_source[](required) ->
+            Every record found, sorted by cell, inputs, and scope.
+
+    cited_evidence:
+        # The observation that qualified one covered cell on `main` at the certified head.
+        package: |-
+            string(required;not-empty) ->
+            Cargo package name of the cell.
+        gate: |-
+            gate(required) ->
+            Validation gate of the cell.
+        identifier: |-
+            string(required;not-empty) ->
+            The accepted observation ID, or the synthetic identifier of a receipt cell.
+
+    anchor_envelope:
+        # Version 1: one environment's certified coverage boundary at `rb/anchors/<environment>.json`, replaced only by a conditional write to an equal or descendant head.
+        kind: |-
+            literal(anchor_envelope;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        environment: |-
+            environment(required) ->
+            The environment the anchor covers; the certification's own.
+        head: |-
+            git_object(required) ->
+            The certified head; the certification's own `head`.
+        certification: |-
+            string(required;not-empty) ->
+            The version-1 coverage certification's exact bytes, as text. It must be certified with every required audit passed.
+        certification_sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the certification's bytes.
+        plan_sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the plan bytes stored at `rb/plans/sha256/<digest>`; their canonical identity is the certification's `plan_identity`.
+        evidence: |-
+            cited_evidence[](required) ->
+            One entry per reusable covered cell the run executed or reused, sorted by package and gate; each names a covered cell.
+
     attachment_manifest:
         # Version 1: a standalone list of attachments, for documents that carry attachments outside a cell record.
         kind: |-
@@ -768,3 +927,372 @@ types:
         deleted: |-
             page_ref[](required) ->
             Pages of the revisions and blobs deleted, with the entity tag each had.
+
+    content_ref:
+        # Names exact bytes by digest and length.
+        sha256: |-
+            sha256(required) ->
+            SHA-256 digest of the bytes.
+        bytes: |-
+            count(required;min(1)) ->
+            Length of the bytes.
+
+    release_candidate:
+        # One package version to publish.
+        package: |-
+            string(required;pattern('^[A-Za-z0-9_-]+$')) ->
+            Cargo package name.
+        version: |-
+            string(required;pattern('^[0-9][A-Za-z0-9.+-]*$')) ->
+            SemVer version.
+        tag: |-
+            string(required) ->
+            Exactly `<package>-v<version>`.
+        previous_tag: |-
+            string ->
+            The package's previous release tag, `<package>-v*` and not the tag itself; absent for a first release.
+
+    release_request:
+        # Version 1: the input of a release check; the head and the candidates its publication inventory reports.
+        kind: |-
+            literal(release_request;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        head: |-
+            git_object(required) ->
+            The commit to release.
+        candidates: |-
+            release_candidate[](required) ->
+            Sorted by package, one per package; empty is a request with nothing to release.
+
+    batch_member:
+        # One release of a prepared batch.
+        package: |-
+            string(required) ->
+            Cargo package name.
+        version: |-
+            string(required) ->
+            SemVer version.
+        tag: |-
+            string(required) ->
+            Exactly `<package>-v<version>`.
+        previous_tag: |-
+            string ->
+            The previous release tag; absent for a first release.
+        previous_target: |-
+            git_object ->
+            The commit `previous_tag` peeled to when it was verified as an ancestor of the head; present exactly when `previous_tag` is.
+
+    release_authorization_check:
+        # The final check a manifest records.
+        main_head: |-
+            git_object(required) ->
+            Main's tip at the final check; equals the manifest's head.
+        time: |-
+            count(required) ->
+            When the check passed, in seconds since the Unix epoch.
+        rounds: |-
+            count(required;min(1)) ->
+            Rounds taken; a round whose consulted versions changed is repeated.
+
+    release_manifest:
+        # Version 1: one prepared batch, at `rb/releases/<tag>.json` for every tag of the batch with identical bytes; create-only.
+        kind: |-
+            literal(release_manifest;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        head: |-
+            git_object(required) ->
+            The commit every tag of the batch points at.
+        tree: |-
+            git_object(required) ->
+            The head's tree.
+        batch: |-
+            batch_member[](required) ->
+            Sorted by tag, one per package, non-empty.
+        lead_tag: |-
+            string(required) ->
+            The batch's first tag; record snapshots and pin pages live under `rb/releases/<lead_tag>/`.
+        plan: |-
+            content_ref(required) ->
+            The resolved plan, stored at `rb/plans/sha256/<sha256>`.
+        policy_digest: |-
+            sha256(required) ->
+            Digest of the gate-input policy the decision used.
+        required_cells: |-
+            count(required;min(1)) ->
+            Number of required cells; equals the pin pages' entries.
+        pins: |-
+            page_ref[](required) ->
+            Pin pages, at `rb/releases/<lead_tag>/pins/<sha256>.json`; non-empty, no page twice.
+        consulted: |-
+            page_ref[](required) ->
+            Inventory pages of every consulted key and entity tag, at `rb/maintenance/pages/<sha256>.json`.
+        authorization: |-
+            release_authorization_check(required) ->
+            The final check before the manifest was created.
+
+    release_pin:
+        # The evidence one required cell's pass rests on.
+        cell: |-
+            cell_key(required) ->
+            The cell.
+        observation: |-
+            identity(required) ->
+            The passing observation.
+        index: |-
+            string(required;not-empty) ->
+            Key of the main cell index that named the record.
+        index_etag: |-
+            string(required;not-empty) ->
+            The index's entity tag when it was read.
+        snapshot: |-
+            string(required;not-empty) ->
+            Key of the exact record bytes, `rb/releases/<lead_tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json`, named by their SHA-256.
+        record: |-
+            content_ref(required) ->
+            The record bytes.
+        blobs: |-
+            content_ref[](required) ->
+            Blobs the pass rests on, sorted by digest, unique.
+
+    pin:
+        # Version 1: one content-addressed page of a manifest's pins; create-only.
+        kind: |-
+            literal(pin;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        pins: |-
+            release_pin[](required) ->
+            Sorted by cell, non-empty.
+
+    publication_entry:
+        # What the forge showed of a tag at one time.
+        state: |-
+            enum(tagged,published;required) ->
+            The tag exists at the head; `published` when its Release exists too.
+        tag_target: |-
+            git_object(required) ->
+            The commit the tag peeled to; equals the result's head.
+        release_id: |-
+            number(integer;min(0)) ->
+            The GitHub Release ID; present exactly when the state is `published`.
+        time: |-
+            count(required) ->
+            When it was observed; entries are in time order.
+
+    publication_result:
+        # Version 1: at `rb/release-results/<tag>.json`; appended by a conditional write.
+        kind: |-
+            literal(publication_result;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        tag: |-
+            string(required) ->
+            The tag.
+        head: |-
+            git_object(required) ->
+            The manifest's head.
+        manifest: |-
+            content_ref(required) ->
+            The manifest the tag was authorized by.
+        entries: |-
+            publication_entry[](required) ->
+            Non-empty; a rerun that sees the last entry's state appends nothing.
+
+    authorized_candidate:
+        # One candidate of an authorization.
+        package: |-
+            string(required) ->
+            Cargo package name.
+        version: |-
+            string(required) ->
+            SemVer version.
+        tag: |-
+            string(required) ->
+            Exactly `<package>-v<version>`.
+        previous_tag: |-
+            string ->
+            The previous release tag.
+        previous_target: |-
+            git_object ->
+            The commit the previous tag peeled to.
+        state: |-
+            enum(new,recover,complete,prepared,stale,conflict;required) ->
+            What the executor does: publish `new` and `recover` only.
+
+    release_authorization:
+        # Version 1: the output of `evidence-client release authorize`; never stored.
+        kind: |-
+            literal(release_authorization;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        outcome: |-
+            enum(authorized,nothing-to-release,not-ready,stale-prepared-release,main-advanced,refused;required) ->
+            Whether publication may proceed.
+        basis: |-
+            enum(fresh,rechecked,reevaluated,recovery) ->
+            Why it is authorized; present exactly when the outcome is `authorized`.
+        head: |-
+            git_object(required) ->
+            The commit every tag must point at.
+        main_tip: |-
+            git_object ->
+            Main's tip, when it was read.
+        manifest: |-
+            content_ref ->
+            The batch's manifest; required when authorized.
+        candidates: |-
+            authorized_candidate[](required) ->
+            Sorted by package.
+        reasons: |-
+            string[](required) ->
+            Each starting with a code and a colon; empty exactly when authorized or nothing-to-release.
+
+    release_cell_evidence:
+        # The verified evidence a passing release cell rests on.
+        observation: |-
+            identity(required) ->
+            The passing observation.
+        index: |-
+            string(required;not-empty) ->
+            Key of the main cell index that named the record.
+        index_etag: |-
+            string(required;not-empty) ->
+            The index's entity tag when it was read.
+        record: |-
+            content_ref(required) ->
+            The record bytes the index named.
+        blobs: |-
+            content_ref[](required) ->
+            Blobs the pass rests on, sorted by digest, unique.
+
+    release_cell:
+        # One required cell of a release scope.
+        package: |-
+            string(required;not-empty) ->
+            Cargo package name.
+        environment: |-
+            environment(required) ->
+            CI environment.
+        gate: |-
+            gate(required) ->
+            Validation gate.
+        state: |-
+            enum(pass,missing,gap,fail,conflict,unavailable;required) ->
+            The cell's release state; only `pass` counts.
+        reasons: |-
+            string[](required) ->
+            Each starting with a code and a colon; empty for a pass.
+        evidence: |-
+            release_cell_evidence ->
+            Present exactly when the state is `pass`.
+
+    release_environment:
+        # One package's readiness on one environment.
+        package: |-
+            string(required;not-empty) ->
+            Cargo package name.
+        environment: |-
+            environment(required) ->
+            CI environment.
+        state: |-
+            enum(pass,missing,gap,fail,conflict,unavailable;required) ->
+            The worst state among its cells; `missing` when it has none.
+        cells: |-
+            count(required) ->
+            Required cells of the package on the environment.
+        no_required_cells: |-
+            boolean(required) ->
+            A publication package with no required cell here, so four-environment readiness cannot be established.
+
+    release_readiness:
+        # Version 1: the output of `evidence-client release-ready`; never stored.
+        kind: |-
+            literal(release_readiness;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        repository_id: |-
+            number(required;integer;min(1)) ->
+            Numeric GitHub repository identifier.
+        verdict: |-
+            enum(ready,not-ready,nothing-to-release;required) ->
+            Whether every required cell passes on every environment.
+        head: |-
+            git_object(required) ->
+            The commit to release.
+        tree: |-
+            git_object ->
+            The head's tree; absent for an empty request, which reads nothing.
+        plan: |-
+            content_ref(required) ->
+            The canonical release plan.
+        policy_digest: |-
+            sha256(required) ->
+            Digest of the gate-input policy of the verifier that decided.
+        rounds: |-
+            count(required) ->
+            Evaluation rounds taken; a round whose consulted versions changed is repeated. Zero for an empty request.
+        candidates: |-
+            release_candidate[](required) ->
+            The request's candidates, sorted by package.
+        environments: |-
+            release_environment[](required) ->
+            Packages in name order, each over the four environments.
+        cells: |-
+            release_cell[](required) ->
+            Every required cell, in plan order.
+        consulted: |-
+            inventory_entry[](required) ->
+            Every index and legacy key read, with the entity tag seen; `etag` is omitted for a key that did not exist.
+        unavailable: |-
+            string ->
+            Why storage could not answer; present only on an outage, when every evaluated cell is `unavailable`.
+
+    publication_record:
+        # Version 1: the output of `evidence-client release record-result`; never stored.
+        kind: |-
+            literal(publication_record;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        tag: |-
+            string(required) ->
+            The tag recorded.
+        state: |-
+            enum(not-published,tagged,published,conflict;required) ->
+            What the forge showed of the tag.
+        appended: |-
+            boolean(required) ->
+            Whether this call appended a publication entry.
+        reasons: |-
+            string[](required) ->
+            Each starting with a code and a colon.
+        result: |-
+            publication_result ->
+            The stored result after this call; absent when nothing is recorded.

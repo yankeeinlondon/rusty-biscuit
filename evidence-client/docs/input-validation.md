@@ -325,9 +325,15 @@ pointer of each cell of `robustness_every_validated_plan_field_is_refused_with_i
 Not validated by the client, because qualification reads none of it:
 accepted gaps and constraints, coverage anchors and contracts, and the plan's
 repository identity, base, and tree (the request carries the repository and
-head explicitly). Release package selection is **planned** with release
-readiness, and coverage anchors with anchor certification; each adds its rows
-here.
+head explicitly). Release readiness additionally reads each cell's `gap`
+(an object with a boolean `governed` and an optional string `reason`; any
+other shape is `InvalidInput`) and refuses a `lint` cell off `ubuntu-latest`;
+see the release rows below. Coverage anchors and contracts are read
+only when an anchor advances: `anchors::certification_document` reads the
+plan's `coverage_anchors` entry for the environment (`required_cells`,
+`inherited_cells`, `reopened_cells`) and each cell's `execution`, `state`, and
+`test_filter`, and a missing or mistyped member is `InvalidInput`; see the
+anchor envelope rows below.
 
 ### Storage and maintenance
 
@@ -437,6 +443,69 @@ references.
 | certificate `/cancelled` | `array` of non-empty strings, sorted and unique | **an incomplete certificate names at least one reason, and a cancelled one deleted nothing** | `robustness_retention_document_fields` [incomplete-without-a-reason] [incomplete-with-a-reason] [cancelled-null] [cancelled-unsorted] [cancelled-mixed] [cancelled-yet-deleted] |
 | certificate `/consulted`, `/preserved`, `/compacted`, `/sealed`, `/deleted` | `array` of page references, no page repeated | | `robustness_retention_document_fields` [consulted-page-repeated] [consulted-absent] [preserved-null] [compacted-wrong-type] [sealed-mixed] [deleted-absent] |
 
+#### Promotion boundary (`PromotionBoundary`, `promotion_boundary` version 1)
+
+The document promotion writes create-only at `rb/promotions/<head>.json`
+once every merged pull request it covers was processed;
+[Promotion](promotion.md) explains each field. It is read back when the next
+promotion looks for its previous boundary and by
+`promotion::covered_pull_requests`. It uses the shared strict loader, so
+document-level shapes are not repeated here.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/repository_id` | `positive` | | `robustness_promotion_boundary_fields` [repository-id-zero] |
+| `/head` | `git_object` | | `robustness_promotion_boundary_fields` [head-short] |
+| `/previous` | optional `git_object`, never equal to `head` | **absent on the first boundary**; null is invalid | `robustness_promotion_boundary_fields` [previous-absent] [previous-null] [previous-is-head] |
+| `/plan_sha256` | `sha256` | | `robustness_promotion_boundary_fields` [plan-uppercase] [plan-absent] |
+| `/pull_requests` | `array` of `{number, head_repository_id, head_ref, head_sha, merge_commit}`, sorted and unique by `number` | **empty for a direct push** (and then no source can exist) | `robustness_promotion_boundary_fields` [pulls-absent] [pulls-null] [pulls-wrong-type] [pulls-empty] [pulls-mixed] [pulls-all-invalid] [pulls-duplicate] |
+| `/pull_requests/{i}/…` | `positive`, `positive`, `string`, `git_object`, `git_object`; unknown members refused | | `robustness_promotion_boundary_fields` [pull-number-zero] [pull-head-ref-empty] [pull-merge-commit-absent] [pull-merge-commit-null] [pull-unknown-field] |
+| `/cells` | `array` of `{package, environment, gate, outcome}`, sorted and unique by cell; `environment` and `gate` with `one_of`; `outcome` is `promoted` or `missing` | **empty when no cell was requested** | `robustness_promotion_boundary_fields` [cells-null] [cells-empty] [cell-outcome-unknown] [cell-environment-unknown] [cells-unsorted] |
+| `/sources` | `array`, sorted and unique by cell, inputs, and scope | **empty when nothing was found** | `robustness_promotion_boundary_fields` [sources-null] [sources-empty] [sources-mixed] |
+| `/sources/{i}/pull_request`, `/scope` | `positive`, naming a covered same-repository pull request; `scope` is its `prs/{number}` or its source branch's `branches/{digest}` | | `robustness_promotion_boundary_fields` [source-uncovered-pull] [source-fork-pull] [source-other-scope], and the branch-scope control in the same test |
+| `/sources/{i}/inputs`, `/revision`, `/sha256`, `/index`, `/etag` | input-key descriptor; `string` ending in `/{sha256}.json`; `sha256`; `string`; `string` (the exact ETag, quotes included) | | `robustness_promotion_boundary_fields` [source-inputs-not-a-descriptor] [source-revision-not-content-named] [source-etag-empty] [source-etag-absent] |
+| `/sources/{i}/contexts` | non-empty `array`, sorted and unique by origin, environment, head, and tree | | `robustness_promotion_boundary_fields` [contexts-empty] [contexts-duplicate] |
+| `/sources/{i}/contexts/{j}/…` | exactly one of `collection_id` (`sha256`) or `run` (`{workflow, run_id, attempt}`); `environment` with `one_of`; `head`, `tree` with `git_object`; `outcome` is `promoted`, `inputs-differ`, or `inputs-unproved` | | `robustness_promotion_boundary_fields` [context-two-origins] [context-no-origin] [context-run-attempt-zero] [context-outcome-unknown] [context-outcome-null] |
+| `kind`, `schema_version`, unknown members | shared header | | `robustness_promotion_boundary_fields` [version-other] [unknown-field] |
+
+The forge's merged pull requests are validated before promotion reads any
+evidence: a listed pull request without a merge commit, with a head or merge
+commit that is not a full commit ID, without a number, head repository, or
+head branch, or listed twice with different facts is `Malformed`, and a page
+that cannot be read or a cursor that does not advance is `Unavailable`
+(`promotion::forge_facts_that_cannot_be_verified_leave_no_boundary`,
+`promotion::a_forge_page_that_cannot_be_read_leaves_no_boundary`). None of
+them completes a boundary.
+
+#### Anchor envelope (`AnchorEnvelope`, `anchor_envelope` version 1)
+
+The document `advance_anchor` writes at `rb/anchors/<environment>.json`;
+[Coverage anchors](anchors.md) explains each field. It uses the shared
+strict loader, so document-level shapes are not repeated here. A stored
+envelope that does not load resolves the environment to full recovery
+(`policy-uncertified`), never to an empty change range.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `/environment` | `one_of` the environments; the certification's own | | `robustness_anchor_envelope_fields` [environment-absent] [environment-null] [environment-unknown] [environment-not-certified] |
+| `/head` | `git_object`; the certification's own `head` | | `robustness_anchor_envelope_fields` [head-short] [head-not-certified] |
+| `/certification` | `string`, then the strict loader and the port of `schema.validate_certification`; certified with every audit passed | **the bytes are kept exactly as the run wrote them** | `robustness_anchor_envelope_fields` [certification-absent] [certification-null] [certification-number] [certification-empty] [certification-not-json] [certification-other-version], plus the uncertified and duplicate-key controls in the same test; every field of the certification itself: `anchors::frozen_certification_matrix_edits_never_anchor` |
+| `/certification_sha256` | `sha256`, equal to the SHA-256 of the certification's bytes | | `robustness_anchor_envelope_fields` [certification-sha256-uppercase] [certification-sha256-other] |
+| `/plan_sha256` | `sha256`; on read the plan must exist, hash to it, and have the certification's `plan_identity` | | `robustness_anchor_envelope_fields` [plan-absent] [plan-short]; `anchors::the_cited_plan_must_exist_and_match` |
+| `/evidence` | `array` of `{package, gate, identifier}`, sorted and unique by cell, each a covered cell | **empty is valid** (every covered cell inherited, or none reusable) | `robustness_anchor_envelope_fields` [evidence-absent] [evidence-null] [evidence-wrong-type] [evidence-empty] [evidence-mixed] [evidence-all-invalid] [evidence-duplicate] [evidence-uncovered-cell] |
+| `/evidence/{i}/…` | `string`, `one_of` the gates, `string`; unknown members refused | | `robustness_anchor_envelope_fields` [evidence-gate-unknown] [evidence-identifier-empty] [evidence-unknown-field] |
+| `kind`, `schema_version`, unknown members | shared header | | `robustness_anchor_envelope_fields` [version-other] [unknown-field] |
+
+An advance request (`AnchorAdvance`) is validated before any write: the
+certification against the environment's table row (workflow, a `push` or
+`schedule` event, `environments_digest`, policy version), the plan bytes with the
+strict loader and an 8 MiB bound, the plan's identity against
+`plan_identity`, the certification against the one its plan yields, and the
+head against Git. Each failure is `InvalidInput`
+(`anchors::a_certification_for_another_policy_or_head_is_invalid_input`,
+`anchors::an_accepted_gap_never_counts_as_coverage`,
+`anchors::the_cited_plan_must_exist_and_match`).
+
 #### Planned storage fields
 
 These have no document yet. Each follows the R2 reader rules (required,
@@ -445,9 +514,6 @@ optional, null, unknown) and adds its rows here with its document:
 - **ETags** are opaque strings echoed back for conditional writes; a missing
   ETag on a response that must carry one is unavailable, never "no
   precondition".
-- **Certification head**, **previous promotion boundary**, and **merged pull
-  request identities** are Git object IDs and positive integers read with
-  `git_object` and `positive`.
 - **Source versions** are exact strings; a different version is
   `Incompatible`, never coerced.
 - **Release pins** are SHA-256 digests read with `sha256`.
@@ -501,6 +567,66 @@ carries a credential.
 | `EVIDENCE_R2_*` and `EVIDENCE_R2_READ_*` variables | the same value rules; a family is all four or none; both families at once is refused; an empty value is invalid | | `pending::the_variable_families_name_a_writer_or_a_reader`, `pending::variables_outrank_the_host_file_and_an_absent_file_is_no_configuration` |
 | `BISCUIT_CI_EVIDENCE_DIR` | an absolute path | empty is unset | `pending::the_evidence_directory_comes_from_an_injected_environment` |
 
+#### Release documents
+
+The documents of [release readiness and authorization](release.md). The
+request is caller input; the manifest, pin pages, and publication results
+are stored and read back before any decision; the authorization is the
+document a publication executor acts on. All use the R2 reader rule, and
+each cross-field rule is a located `invalid-field`.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `release_request` `/head` | `git_object` | | `robustness_release_document_fields` [head-short] |
+| `release_request` `/candidates` | sorted by package, unique | **empty is valid** (nothing to release) | `robustness_release_document_fields` [candidates-empty] [candidates-repeated] [candidates-null] [candidates-absent]; `release::an_empty_scope_is_a_successful_no_op_that_reads_nothing` |
+| candidate `/package` | ASCII letters, digits, `-`, `_` | | `robustness_release_document_fields` [package-with-a-slash] |
+| candidate `/version` | SemVer characters, leading digit | | `robustness_release_document_fields` [version-not-semver] |
+| candidate `/tag` | exactly `<package>-v<version>` | | `robustness_release_document_fields` [tag-not-derived] [candidate-tag-not-derived] |
+| candidate `/previous_tag` | an earlier `<package>-v*` tag, not the tag itself | absent for a first release | `robustness_release_document_fields` [previous-tag-other-package] [previous-tag-is-the-tag] [previous-tag-null] [previous-tag-absent] |
+| request `/repository_id` | equals the client's repository | | `evidence-client-cli` `release::an_invalid_request_is_refused_with_exit_2_and_empty_stdout` |
+| plan `lint` cells | `ubuntu-latest` only | | `release::lint_is_required_on_linux_only` |
+| `release_manifest` `/batch` | non-empty, sorted by tag, one per package | | `robustness_release_document_fields` [batch-empty] [batch-unsorted] |
+| `release_manifest` `/batch/{i}/previous_target` | `git_object`, present exactly when `previous_tag` is | | `robustness_release_document_fields` [previous-target-without-tag] [previous-target-absent] [previous-target-short] |
+| `release_manifest` `/lead_tag` | the batch's first tag | | `robustness_release_document_fields` [lead-tag-not-first] |
+| `release_manifest` `/pins`, `/consulted` | page references; pins non-empty; no page twice | `consulted` may be empty | `robustness_release_document_fields` [pins-empty] [pins-repeated] [consulted-empty] |
+| `release_manifest` `/required_cells` | `positive`, equal to the pin pages' entries | | `robustness_release_document_fields` [required-cells-not-the-pins] [required-cells-zero] |
+| `release_manifest` `/authorization` | `main_head` equals `/head`; `rounds` `positive`; `time` `count` | | `robustness_release_document_fields` [main-head-not-the-head] [rounds-zero] [time-null] |
+| `release_manifest` `/plan`, `/policy_digest` | `sha256` and `positive` length | | `robustness_release_document_fields` [plan-sha256-short] [plan-bytes-absent] [policy-digest-null] |
+| stored manifest | names the tag it is stored at and the client's repository; every tag of a batch holds identical bytes | | `release::authorization_pins_exact_records_and_creates_one_manifest_per_tag` |
+| `pin` `/pins` | non-empty, sorted by cell | | `robustness_release_document_fields` [pins-empty] (pin table) |
+| pin `/observation`, `/index_etag`, `/snapshot`, `/record`, `/cell` | `hex_identity`, `string`, object key, content reference, cell key | | `robustness_release_document_fields` [observation-not-hex] [index-etag-absent] [snapshot-null] [record-bytes-zero] [cell-gate-absent] [pin-unknown-field] |
+| pin `/blobs` | sorted by digest, unique | empty is valid (a pass may rest on no blob) | `robustness_release_document_fields` [blobs-repeated] [blobs-empty] |
+| a pin page read by a manifest | digest, length, and entry count match the reference | | `robustness_release_document_fields` (recount) |
+| `publication_result` `/entries` | non-empty, in time order | | `robustness_release_document_fields` [entries-empty] [time-out-of-order] |
+| entry `/state`, `/release_id` | `tagged` or `published`; `release_id` present exactly when published | | `robustness_release_document_fields` [state-unknown] [tagged-with-a-release] [published-without-a-release] [release-id-null] |
+| entry `/tag_target` | equals `/head` | | `robustness_release_document_fields` [tag-target-elsewhere] |
+| stored result | names the tag, head, and manifest it is recorded for | | `release::a_publication_result_is_appended_once_per_state_and_never_rewritten` |
+| `release_authorization` `/outcome`, `/basis`, `/candidates/{i}/state` | `one_of` the published lists | | `robustness_release_document_fields` [outcome-unknown] [basis-unknown] [state-unknown] |
+| `release_authorization` `/basis`, `/manifest` | `basis` present exactly when authorized, then `manifest` required | | `robustness_release_document_fields` [basis-absent] [manifest-absent] [refused-with-basis] |
+| `release_authorization` `/reasons` | strings; empty exactly when authorized or nothing-to-release | | `robustness_release_document_fields` [authorized-with-reasons] [refused-without-reasons] [reasons-mixed] [nothing-to-release] |
+| plan `gap` | an object with a boolean `governed` and an optional string `reason` | | `release::an_accepted_capability_gap_does_not_count_for_release`, `release::a_malformed_gap_is_invalid_input` |
+
+#### Staged hook runs (`recording::staged`)
+
+A staging directory is written by the hook on the same host a moment
+earlier, but it is still read strictly: a malformed line refuses the whole
+run with its file, line, and field, and nothing is staged.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| `manifest.jsonl`, `backend-executions.jsonl`, `gate-backends.jsonl` lines | each non-blank line one strict JSON object | **a blank line is skipped**; an absent file has no lines | `producers::staged_records_skip_blank_lines_and_other_tiers`, `producers::a_malformed_staging_record_is_refused_at_its_line_and_field` |
+| manifest `/tier` | `string`; a tier other than `L1`, `L2`, `browser` skips the record | | `producers::a_malformed_staging_record_is_refused_at_its_line_and_field` |
+| manifest `/package`, `/xml`, `/environment` | `string` | | `producers::a_malformed_staging_record_is_refused_at_its_line_and_field` |
+| manifest `/exit_code` | integer | | `producers::a_malformed_staging_record_is_refused_at_its_line_and_field` |
+| manifest `/duration_s` | number, carried as written | | `hosted::emitted_envelopes_are_byte_identical_to_the_python_emitters` |
+| manifest `/report_present` | boolean | **absent reads as `true`** (older hooks never wrote it) | `producers::staged_records_skip_blank_lines_and_other_tiers` |
+| JUnit report | well-formed XML with integer `tests`, `failures`, `errors`, `skipped` | **not an error**: a report that is not well-formed (a DTD or entity, a duplicate attribute, trailing content) or counts non-integers has no counts and makes its cell `partial` | `producers::junit_counts_sum_suites_and_name_failing_cases`, `producers::a_report_that_is_not_well_formed_or_counts_non_integers_has_no_counts` |
+| prior receipt (`--prior-receipt`) | a valid version-2 receipt with the current receipt's schema, environment, base, head, tree, scope identity, completion, and host | | `producers::a_prior_same_head_receipt_contributes_the_cells_this_run_did_not_execute` |
+| retained reports | every complete cell's report is under `--report-dir` | | `producers::a_receipt_refuses_an_unretained_report_and_a_run_that_staged_nothing` |
+| rig leg | a rig environment, a planned L1 cell, a usable report, tested tree equal to the head's, a clean remote, no filter | an empty `--tested-tree` is `<unknown>` and rejected | `producers::a_rig_run_is_rejected_for_another_tree_a_dirty_remote_or_a_filter`, `producers::a_rig_receipt_is_one_complete_planned_l1_cell_on_a_rig_host` |
+| rig expected listing (`expected-L1.json`) | strict JSON object when present | absent leaves the certifier to report it | — |
+| `record-cells` output (`publish-receipt --receipt`) | strict JSON object whose `/bundle` is a 64-digit lowercase hex ID | | `producers::a_hook_publish_refuses_a_receipt_that_is_not_record_cells_output` (CLI) |
+
 #### Planned operational state
 
 These have no validator yet. Each is **planned** and adds its rows here with
@@ -510,12 +636,40 @@ its document:
 |---|---|
 | asset target, version, source, hash, schema capabilities | target and version are exact strings, the hash a `sha256`, capabilities a `sorted_strings` list; an unknown capability is refused |
 | cutover state, ref tips, journal digests | a kind-and-version document; ref tips are `git_object`, digests `sha256` |
-| certification outcomes and plans | vocabulary values and the plan's own validator |
-| release authorization, tag, head, prior tag, results, inventory | tag strings and `git_object` heads; an empty release scope is a successful no-op |
 
 A missing local inspection root is an empty inspection; a missing bucket
 object is a reuse miss; an authentication, transport, or invalid-JSON failure
 is unavailable or an error, never a miss.
+
+### Hosted ingestion
+
+`hosted ingest` reads GitHub's answers and the archives of a pull-request
+run or a `main` run (see [hosted.md](hosted.md)). A GitHub response field that is wrong
+refuses the run before anything is written, located as
+`GitHub <path>: <pointer> is absent|is null|must be …|is empty`; a problem
+inside one artifact rejects that artifact only.
+
+| Field | Validator | Exception | Tests |
+|---|---|---|---|
+| run `/id`, `/run_attempt`, `/repository/id`, `/head_repository/id` | positive integer | | `hosted::a_run_document_field_is_located_when_absent_null_mistyped_or_empty` |
+| run `/path`, `/event`, `/status`, `/head_sha`, `/head_branch` | non-empty `string` | | `hosted::a_run_document_field_is_located_when_absent_null_mistyped_or_empty` |
+| run `/pull_requests/{i}` | object with `number`, `head.sha`, `head.ref`, `base.repo.id` | | `hosted::a_run_document_field_is_located_when_absent_null_mistyped_or_empty` |
+| run bindings | the requested ID and attempt, `ci.yml`, `pull_request` (or `push`, `schedule`, `workflow_dispatch` of `main`), completed, this repository, not a fork, one matching pull request, GitHub's tree equal to the local one | | `hosted::a_run_is_refused_unless_github_reports_this_repositorys_ci_pull_request_run`, `hosted::a_push_or_schedule_run_of_another_branch_is_refused` |
+| `main` tip `/git/ref/heads/main` `/object/sha`, `/object/type` | a full object ID of type `commit` | | `hosted::a_push_run_on_main_is_written_to_main_and_nothing_under_prs` |
+| `main` run head | the local objects show it is `main`'s tip or one of its ancestors | **unverifiable (missing objects) is refused** | `hosted::a_main_run_whose_head_is_not_verified_as_mains_history_is_refused` |
+| plan `/head` | the run's head; for a `main` run, also a descendant of the run's head that is `main`'s history | | `hosted::a_main_run_that_tested_mains_later_tip_is_written_at_that_tip` |
+| recent-runs `/workflow_runs/{i}/head_branch` | `main` for a `push`, `schedule`, or `workflow_dispatch` entry | absent or `null` is not `main`; the entry is skipped | `hosted::recovery_lists_this_repositorys_pull_request_runs_and_mains_push_and_schedule_runs` |
+| artifact `/id`, `/name`, `/size_in_bytes`, `/expired`, `/workflow_run/id`, `/workflow_run/head_sha` | typed as GitHub documents them | | `hosted::an_artifact_digest_may_be_absent_or_null_and_is_otherwise_strict` |
+| artifact `/digest` | `sha256:` and 64 lowercase hex digits | **absent or `null` is accepted**: the computed digest is used and reported with `verified_by_github: false` | `hosted::an_artifact_digest_may_be_absent_or_null_and_is_otherwise_strict`, `hosted::a_run_without_a_digest_records_the_computed_one_and_a_listing_failure_is_unlisted` |
+| artifact run and head | GitHub lists it under the run's ID and head SHA | | `hosted::an_artifact_github_lists_under_another_run_or_head_is_rejected` |
+| archive bytes | GitHub's digest; a zip archive | | `hosted::an_archive_whose_bytes_are_not_githubs_digest_is_rejected`, `hosted::archive_members_refuse_unsafe_and_oversized_members` |
+| archive members | plain files; relative, `/`-separated names that stay inside the archive; unique; at most 4096; each within the member limit | directories are skipped | `hosted::archive_members_refuse_unsafe_and_oversized_members`, `hosted::a_zip_member_that_leaves_the_archive_is_rejected` |
+| envelope | strict JSON, version 1, a known environment, the run's tested head (the plan's), producer `hosted` with the run's ID, attempt, and workflow, a valid observation | | `hosted::an_envelope_in_another_cells_artifact_is_rejected`, `hosted::emit_refuses_what_must_earn_no_observation` |
+| envelope plan binding | `scope_identity` and `base` of the run's `ci-resolved-plan`; a cell of that plan named by its artifact | | `hosted::an_envelope_not_bound_to_the_runs_plan_is_rejected` |
+| cited reports, expected listing, completion record | the bytes the observation recorded | | `hosted::a_report_whose_bytes_differ_from_the_observation_is_rejected`, `hosted::a_completion_record_other_than_the_proofs_is_rejected` |
+| `status.json` `/result` | `string` | **a result other than `success` or `failure` records no command observation** | `hosted::a_lint_status_that_does_not_bind_its_cell_is_rejected_and_the_rest_still_pass` |
+| `status.json` and `completion.json` bindings | the cell's package, job, environment, and run | | `hosted::a_lint_status_that_does_not_bind_its_cell_is_rejected_and_the_rest_still_pass` |
+| `hosted emit` inputs | a plan cell of a recordable gate, a `success` or `failure` gate outcome, the plan's head checked out, a completion record of this cell, run, and attempt for a pass | | `hosted::emit_refuses_what_must_earn_no_observation` |
 
 ## Exceptions to the default
 
@@ -531,6 +685,8 @@ Every exception in one place; the rows above link each to its tests.
 | empty version-3 `observations`, compacted record groups | valid, and prove nothing |
 | empty version-2 `cells` | invalid |
 | an unavailable attachment | valid; keeps its audit metadata; proves no pass |
+| a JUnit report that is not well-formed, a blank staging line, an absent `report_present` | a `partial` cell, skipped, and `true`; see [staged hook runs](#staged-hook-runs-recordingstaged) |
+| a GitHub artifact without a digest; a command status other than `success`/`failure` | the computed digest, reported as unverified; no command observation; see [hosted ingestion](#hosted-ingestion) |
 | original fields the frozen validator never type-checks (`failure_detail_truncated`, receipt host values, completion `build`/`gate_inputs`/`companions`/`backends`) | accepted as the corpus records; nothing this client decides reads them as a type |
 
 ## Adding a field

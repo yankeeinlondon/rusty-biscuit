@@ -24,6 +24,12 @@ fixtures are rewritten in the same change.
 `hosted-cell/` is a single hosted cell's observation, completion record,
 expected listing, and JUnit report, kept as an input fixture.
 
+`hosted/emit/` holds two hosted cells (a pass with its completion record, a
+failure without one) and the envelope `hosted_observations.py emit` wrote for
+each; the `hosted` tests require `hosted emit` to write the same bytes.
+Regenerate them with
+`python3 -I evidence-client/tests/fixtures/hosted/capture_emit.py`.
+
 ## Checking for drift
 
 Run both checks after changing anything under `scripts/ci/`:

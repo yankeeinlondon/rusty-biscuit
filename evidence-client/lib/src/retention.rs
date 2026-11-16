@@ -12,7 +12,7 @@
 //! content-addressed pages. See `evidence-client/docs/retention.md`.
 
 mod classify;
-mod scan;
+pub(crate) mod scan;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,13 +20,16 @@ use bytes::Bytes;
 
 use crate::client::Services;
 use crate::contracts::{
-    Availability, CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, CellRecordHeader, Document,
-    RECORD_SIZE_LIMIT, StoredCertificate, SweepManifest, SweepPointer,
+    Availability, CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, CellRecordHeader, Document, PinPage,
+    PromotionBoundary, RECORD_SIZE_LIMIT, ReleaseManifest, StoredCertificate, SweepManifest, SweepPointer,
 };
 use crate::error::EvidenceError;
-use crate::keys::{CellCoordinates, Keys, RepositoryContext, Scope, branch_digest};
+use crate::git_inputs::ObjectId;
+use crate::keys::{CellCoordinates, Keys, RepositoryContext, Scope, branch_digest, decode_segment};
+use crate::promotion::covered_pull_requests;
+use crate::release::{manifest_citations, pin_page_key};
 use crate::storage::append::APPEND_ROUNDS;
-use crate::storage::{ETag, ObjectKey, PutOutcome};
+use crate::storage::{ETag, ObjectKey, ObjectMeta, PutOutcome};
 
 pub use crate::contracts::{CertifiedRequest, InventoryEntry};
 
@@ -55,7 +58,8 @@ pub enum RetentionKind {
     /// the records under its `prs/<number>/` prefix and its verified source
     /// branch's prefix, and delete the revisions the last complete sweep
     /// already found released. The caller asserts the closure; whether it
-    /// merged comes from the forge.
+    /// merged comes from the forge, and a merged one is cleaned only once a
+    /// completed promotion boundary under `promotions/` covers it.
     PullRequestClosed { number: u64 },
 }
 
@@ -63,19 +67,15 @@ pub enum RetentionKind {
 pub struct RetentionRequest {
     pub context: RepositoryContext,
     pub kind: RetentionKind,
-    /// The merged pull requests a completed promotion boundary covers. A
-    /// merged pull request missing here is not cleaned. Protected promotion
-    /// fills this from its durable boundaries (planned).
-    pub promoted: BTreeSet<u64>,
 }
 
 impl RetentionRequest {
     pub fn sweep(context: RepositoryContext) -> Self {
-        Self { context, kind: RetentionKind::Sweep, promoted: BTreeSet::new() }
+        Self { context, kind: RetentionKind::Sweep }
     }
 
-    pub fn pull_request_closed(context: RepositoryContext, number: u64, promoted: BTreeSet<u64>) -> Self {
-        Self { context, kind: RetentionKind::PullRequestClosed { number }, promoted }
+    pub fn pull_request_closed(context: RepositoryContext, number: u64) -> Self {
+        Self { context, kind: RetentionKind::PullRequestClosed { number } }
     }
 }
 
@@ -138,11 +138,25 @@ pub(crate) async fn certify(
             }
             let merged = facts.merge_commit.is_some();
             let certified = CertifiedRequest::PullRequestClosed { number: *number, merged };
-            if merged && !request.promoted.contains(number) {
-                let reason = format!(
-                    "pull request #{number} merged and no completed promotion boundary acknowledges it; \
-                     nothing of it is cleaned until one does"
-                );
+            let unacknowledged = if merged {
+                match covered_pull_requests(services.store.as_ref(), &keys, context).await {
+                    Ok(covered) if covered.contains_key(number) => None,
+                    Ok(_) => Some(format!(
+                        "pull request #{number} merged and no completed promotion boundary acknowledges it; \
+                         nothing of it is cleaned until one does"
+                    )),
+                    Err(error @ (EvidenceError::Malformed { .. } | EvidenceError::IncompatibleVersion { .. })) => {
+                        Some(format!(
+                            "pull request #{number} merged and a promotion boundary cannot be read ({error}); \
+                             nothing of it is cleaned until it can"
+                        ))
+                    }
+                    Err(error) => return Err(error),
+                }
+            } else {
+                None
+            };
+            if let Some(reason) = unacknowledged {
                 let outcome = Outcome { cancelled: vec![reason], ..Outcome::default() };
                 return store_certificate(services, &keys, context.repository_id, certified, now, 1, outcome).await;
             }
@@ -274,7 +288,7 @@ struct Round {
     unindexed_now: BTreeMap<ObjectKey, ETag>,
     /// Listed blobs, by SHA-256 (sweeps only).
     blobs: Option<BTreeMap<String, ETag>>,
-    /// Blobs some revision, release snapshot, or grace copy cites.
+    /// Blobs some revision, release snapshot or pin, or grace copy cites.
     referenced: BTreeSet<String>,
     snapshots: BTreeMap<ObjectKey, ETag>,
     pointer: Option<ETag>,
@@ -514,43 +528,194 @@ impl Run<'_> {
         Ok(())
     }
 
-    /// Release snapshots pin every blob they cite. Release manifests,
-    /// promotion boundaries, and legacy envelopes have no reader here yet, so
-    /// any such object cancels deletion until one exists.
+    /// Every object under `releases/`, `promotions/`, and `legacy/` is
+    /// validated, or deletion is cancelled while it exists. Release
+    /// manifests, pin pages, and record snapshots reference every blob they
+    /// cite. A promotion boundary references nothing: the observations it
+    /// promoted live on in main's own revisions, which cite their blobs, and
+    /// pinning the pull-request revisions it read would keep a merged pull
+    /// request from ever being cleaned. `legacy/` has no reader here yet.
     async fn scan_pins(&self, round: &mut Round) -> Result<(), EvidenceError> {
         for area in ["releases", "promotions", "legacy"] {
             let prefix = self.keys.area(area)?;
             let listing = list_all(self.store(), &prefix).await?;
-            for meta in &listing {
-                let snapshot = (area == "releases").then(|| self.keys.parse_release_record(&meta.key)).flatten();
-                let Some((_, cell, inputs)) = snapshot else {
-                    round.blockers.insert(format!(
-                        "{}: this client cannot yet validate {area} documents, so nothing is deleted while one exists",
-                        meta.key.0
-                    ));
-                    continue;
-                };
-                match read::<CellRecord>(self.store(), &meta.key, RECORD_SIZE_LIMIT).await? {
-                    Some(Ok((_, _, record)))
-                        if record.header().repository_id == self.context.repository_id
-                            && record.header().cell == cell
-                            && Some(record.header().inputs.clone()) == inputs.segments().ok().map(|segments| segments.join("/")) =>
-                    {
-                        round.referenced.extend(cited(&record).map(str::to_owned));
-                        round.snapshots.insert(meta.key.clone(), meta.etag.clone());
-                    }
-                    Some(Ok(_)) => {
-                        round.blockers.insert(format!("{} holds the record of another cell or inputs", meta.key.0));
-                    }
-                    Some(Err(why)) => {
-                        round.blockers.insert(why);
-                    }
-                    None => {
-                        round.blockers.insert(format!("{} was listed and is absent", meta.key.0));
+            match area {
+                "releases" => self.scan_releases(round, &prefix, &listing).await?,
+                "promotions" => self.scan_promotions(round, &prefix, &listing).await?,
+                _ => {
+                    for meta in &listing {
+                        round.blockers.insert(format!(
+                            "{}: this client cannot yet validate {area} documents, so nothing is deleted while one exists",
+                            meta.key.0
+                        ));
                     }
                 }
             }
             round.pins.insert(prefix, listing.into_iter().map(|meta| (meta.key, meta.etag)).collect());
+        }
+        Ok(())
+    }
+
+    /// Manifests (`releases/<tag>.json`) first, for what they cite; then pin
+    /// pages (`releases/<lead>/pins/<sha256>.json`) and record snapshots. A
+    /// pin page or snapshot no manifest cites is what an authorization that
+    /// was refused after pinning leaves behind, and is kept and read like a
+    /// cited one.
+    async fn scan_releases(
+        &self,
+        round: &mut Round,
+        prefix: &ObjectKey,
+        listing: &[ObjectMeta],
+    ) -> Result<(), EvidenceError> {
+        let listed: BTreeSet<&ObjectKey> = listing.iter().map(|meta| &meta.key).collect();
+        let mut cited_pages: BTreeSet<ObjectKey> = BTreeSet::new();
+        let mut rest = Vec::new();
+        for meta in listing {
+            let relative = meta.key.0.strip_prefix(&prefix.0).unwrap_or_default();
+            let Some(tag) = relative.strip_suffix(".json").filter(|tag| !tag.contains('/')) else {
+                rest.push(meta);
+                continue;
+            };
+            let why = match read::<ReleaseManifest>(self.store(), &meta.key, CONTROL_DOCUMENT_LIMIT).await? {
+                None => format!("{} was listed and is absent", meta.key.0),
+                Some(Err(why)) => why,
+                Some(Ok((_, _, manifest))) => {
+                    let own = decode_segment(tag).is_ok_and(|tag| {
+                        manifest.member(&tag).is_some() && self.keys.release(&tag).is_ok_and(|key| key == meta.key)
+                    });
+                    if !own || manifest.repository_id != self.context.repository_id {
+                        format!("{} is the manifest of another repository or does not name its own tag", meta.key.0)
+                    } else {
+                        match manifest_citations(self.store(), self.context, &manifest).await? {
+                            Err(why) => why,
+                            Ok(citations) => {
+                                if let Some(missing) = citations.snapshots.iter().find(|key| !listed.contains(key)) {
+                                    format!("{} cites {}, which is absent", meta.key.0, missing.0)
+                                } else {
+                                    round.referenced.extend(citations.blobs);
+                                    cited_pages.extend(citations.pin_pages);
+                                    continue;
+                                }
+                            }
+                        }
+                    }
+                }
+            };
+            round.blockers.insert(why);
+        }
+        for meta in rest {
+            if cited_pages.contains(&meta.key) {
+                continue;
+            }
+            if let Some(why) = self.read_pin_page(round, prefix, meta).await? {
+                round.blockers.insert(why);
+                continue;
+            }
+            let snapshot = self.keys.parse_release_record(&meta.key);
+            let Some((_, cell, inputs, sha256)) = snapshot else {
+                if !self.is_pin_page(prefix, &meta.key) {
+                    round.blockers.insert(format!("{} is not an object of the layout", meta.key.0));
+                }
+                continue;
+            };
+            match read::<CellRecord>(self.store(), &meta.key, RECORD_SIZE_LIMIT).await? {
+                Some(Ok((_, bytes, record)))
+                    if biscuit_hash::sha256_hash_bytes(&bytes) == sha256
+                        && record.header().repository_id == self.context.repository_id
+                        && record.header().cell == cell
+                        && Some(record.header().inputs.clone()) == inputs.segments().ok().map(|segments| segments.join("/")) =>
+                {
+                    round.referenced.extend(cited(&record).map(str::to_owned));
+                    round.snapshots.insert(meta.key.clone(), meta.etag.clone());
+                }
+                Some(Ok(_)) => {
+                    round.blockers.insert(format!(
+                        "{} holds bytes other than its key's digest, or the record of another cell or inputs",
+                        meta.key.0
+                    ));
+                }
+                Some(Err(why)) => {
+                    round.blockers.insert(why);
+                }
+                None => {
+                    round.blockers.insert(format!("{} was listed and is absent", meta.key.0));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// The SHA-256 a pin page key names: `<lead>/pins/<sha256>.json` under
+    /// `prefix`, rebuilt exactly.
+    fn pin_page_digest<'k>(&self, prefix: &ObjectKey, key: &'k ObjectKey) -> Option<&'k str> {
+        let relative = key.0.strip_prefix(&prefix.0)?.strip_suffix(".json")?;
+        let (lead, sha256) = relative.split_once("/pins/")?;
+        let lead = decode_segment(lead).ok()?;
+        pin_page_key(self.context, &lead, sha256).is_ok_and(|rebuilt| rebuilt == *key).then_some(sha256)
+    }
+
+    fn is_pin_page(&self, prefix: &ObjectKey, key: &ObjectKey) -> bool {
+        self.pin_page_digest(prefix, key).is_some()
+    }
+
+    /// Reads an uncited pin page and references its blobs; `Some(why)` when
+    /// it does not verify against its own key. Anything that is not a pin
+    /// page key is left to the caller.
+    async fn read_pin_page(
+        &self,
+        round: &mut Round,
+        prefix: &ObjectKey,
+        meta: &ObjectMeta,
+    ) -> Result<Option<String>, EvidenceError> {
+        let Some(sha256) = self.pin_page_digest(prefix, &meta.key) else {
+            return Ok(None);
+        };
+        Ok(match read::<PinPage>(self.store(), &meta.key, CONTROL_DOCUMENT_LIMIT).await? {
+            None => Some(format!("{} was listed and is absent", meta.key.0)),
+            Some(Err(why)) => Some(why),
+            Some(Ok((_, bytes, _))) if biscuit_hash::sha256_hash_bytes(&bytes) != sha256 => {
+                Some(format!("{} holds bytes other than its key's digest", meta.key.0))
+            }
+            Some(Ok((_, _, page))) => {
+                round.referenced.extend(page.blobs().map(str::to_owned));
+                None
+            }
+        })
+    }
+
+    /// Every boundary must validate at its own key; a valid one blocks and
+    /// references nothing.
+    async fn scan_promotions(
+        &self,
+        round: &mut Round,
+        prefix: &ObjectKey,
+        listing: &[ObjectMeta],
+    ) -> Result<(), EvidenceError> {
+        for meta in listing {
+            let head = meta
+                .key
+                .0
+                .strip_prefix(&prefix.0)
+                .and_then(|rest| rest.strip_suffix(".json"))
+                .map(|head| ObjectId(head.to_owned()))
+                .filter(|head| self.keys.promotion(head).is_ok_and(|key| key == meta.key));
+            let Some(head) = head else {
+                round.blockers.insert(format!("{} is not an object of the layout", meta.key.0));
+                continue;
+            };
+            match read::<PromotionBoundary>(self.store(), &meta.key, CONTROL_DOCUMENT_LIMIT).await? {
+                Some(Ok((_, _, boundary)))
+                    if boundary.head == head.0 && boundary.repository_id == self.context.repository_id => {}
+                Some(Ok(_)) => {
+                    round.blockers.insert(format!("{} describes another head or repository than its key", meta.key.0));
+                }
+                Some(Err(why)) => {
+                    round.blockers.insert(why);
+                }
+                None => {
+                    round.blockers.insert(format!("{} was listed and is absent", meta.key.0));
+                }
+            }
         }
         Ok(())
     }

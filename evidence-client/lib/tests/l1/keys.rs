@@ -139,8 +139,8 @@ fn keys_follow_the_object_layout() {
     assert_eq!(key(keys.release("biscuit-hash-v0.2.0")), "rb/releases/biscuit-hash-v0%2E2%2E0.json");
     assert_eq!(key(keys.release_result("biscuit-hash-v0.2.0")), "rb/release-results/biscuit-hash-v0%2E2%2E0.json");
     assert_eq!(
-        key(keys.release_record("biscuit-hash-v0.2.0", &cell, &identity)),
-        format!("rb/releases/biscuit-hash-v0%2E2%2E0/biscuit-hash/macos-latest/L1/{a}.json")
+        key(keys.release_record("biscuit-hash-v0.2.0", &cell, &identity, &c)),
+        format!("rb/releases/biscuit-hash-v0%2E2%2E0/biscuit-hash/macos-latest/L1/{a}/{c}.json")
     );
     let index = keys.cell_index(&Scope::Main, &cell, &identity).expect("index");
     assert_eq!(
@@ -241,12 +241,13 @@ fn parsed_keys_round_trip_and_anything_else_is_refused() {
             assert_eq!(keys.parse_index(&revision), None);
         }
     }
-    let record = keys.release_record("biscuit-hash-v0.2.0", &cell, &inputs[2]).expect("release record");
+    let record = keys.release_record("biscuit-hash-v0.2.0", &cell, &inputs[2], &sha('c')).expect("release record");
     assert_eq!(
         keys.parse_release_record(&record),
-        Some(("biscuit-hash-v0.2.0".to_owned(), cell.clone(), inputs[2].clone()))
+        Some(("biscuit-hash-v0.2.0".to_owned(), cell.clone(), inputs[2].clone(), sha('c')))
     );
     assert_eq!(keys.parse_release_record(&keys.release("biscuit-hash-v0.2.0").expect("release")), None);
+    assert!(keys.release_record("biscuit-hash-v0.2.0", &cell, &inputs[2], "C0FFEE").is_err());
 
     let a = sha('a');
     for refused in [

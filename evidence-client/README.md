@@ -13,9 +13,11 @@ The area has two packages:
   not Rust (Just recipes, workflows, the Python planner).
 
 The library is being built in stages. Evaluation, recording and replay,
-the R2 transport, and retention are built; promotion and release
-readiness still report `Unimplemented`. See [the overview](docs/overview.md) for
-what exists and what is planned.
+the R2 transport, promotion, coverage anchors, retention, release
+readiness and authorization, hosted ingestion, scope receipts, local
+inspection, and the evidence authority are built; every caller stays on the
+Git-note path until the authority is switched to R2. See [the overview](docs/overview.md)
+for what exists and what is planned.
 
 ## Install
 
@@ -23,23 +25,39 @@ what exists and what is planned.
 just install          # from this directory
 ```
 
-## Example
+## Examples
 
 ```sh
 $ evidence-client compatibility
 {"client_version":"0.1.0","existing":{"collection":3,...},"introduced":{"cell_record":1,...},"kind":"compatibility","schema_version":1}
+$ evidence-client operator cutover --output json
+{"authority":"notes","kind":"cutover_reading","reason":null,"source":"unconfigured","state":null}
 ```
 
 ## Documentation
 
 - [Overview](docs/overview.md): modules, operations, and their status
+- [Command line](docs/cli.md): every command, its flags, output, and exit
+  codes
+- [The evidence authority](docs/cutover.md): how callers choose between Git
+  notes and R2
+- [Hosted evidence](docs/hosted.md), [Scope receipts](docs/scope.md), and
+  [Local inspection](docs/inspection.md)
 - [Qualification](docs/qualification.md): how `evaluate` reads evidence and
   decides each cell
 - [Storage](docs/storage.md): the R2 transport and how an append is
   published
 - [Recording](docs/recording.md): pending bundles, replay, and the protected
   configuration
+- [Promotion](docs/promotion.md): carrying merged pull-request evidence
+  onto `main`
+- [Coverage anchors and whole-run reuse](docs/anchors.md): each
+  environment's certified coverage boundary, and reusing a pull request's
+  run after merge
 - [Retention](docs/retention.md): what is kept, compacted, and deleted
+- [Release readiness and authorization](docs/release.md): clearing a
+  release, pinning its evidence, recovery, and the `release` and `plan put`
+  commands
 - [Frozen behavior corpora](docs/fixtures.md): the Python parity and
   qualification fixtures the port is checked against
 - [Input validation](docs/input-validation.md): how each document format and

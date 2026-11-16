@@ -18,13 +18,16 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use evidence_client::canonical::{load_strict, observation_identity};
 use evidence_client::contracts::{
-    Attachment, Availability, BlobRef, CellIndex, CellRecord, CellRecordHeader, CollectionGroup, Document,
-    InventoryEntry, PageRef, ReferenceKind, StoredCertificate, SweepManifest, SweepPointer, parse_collection,
+    Attachment, Availability, BatchMember, BlobRef, CellIndex, CellOutcome, CellRecord, CellRecordHeader,
+    CollectionGroup, ContentRef, Document, InventoryEntry, MergedPullRequest, PageRef, Pin, PinPage, PromotedCell,
+    PromotionBoundary, ReferenceKind, ReleaseAuthorizationCheck, ReleaseCandidate, ReleaseManifest, StoredCertificate,
+    SweepManifest, SweepPointer, parse_collection,
 };
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::{InputDescriptor, Keys, branch_digest};
-use evidence_client::promotion::PullRequestFacts;
+use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::qualification::Plan;
+use evidence_client::release::pin_page_key;
 use evidence_client::retention::{CertifiedRequest, RETENTION_ROUNDS, RetentionCertificate, RetentionRequest};
 use evidence_client::storage::append::{AppendReceipt, BlobSource, append_record};
 use evidence_client::{
@@ -65,6 +68,18 @@ struct Facts(BTreeMap<u64, PullRequestFacts>);
 impl Forge for Facts {
     async fn pull_request(&self, number: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
         Ok(self.0.get(&number).cloned())
+    }
+    async fn merged_pull_requests(&self, _: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake lists no merged pull requests".to_owned()))
+    }
+    async fn branch_head(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no branches".to_owned()))
+    }
+    async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no tags".to_owned()))
+    }
+    async fn release(&self, _: &str) -> Result<Option<ReleaseFacts>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no releases".to_owned()))
     }
 }
 
@@ -132,9 +147,8 @@ impl World {
         self.sweep().expect("the sweep completes")
     }
 
-    fn close(&self, number: u64, promoted: &[u64]) -> Result<RetentionCertificate, EvidenceError> {
-        let request = RetentionRequest::pull_request_closed(context(), number, promoted.iter().copied().collect());
-        ready(self.client.certify_retention(&request))
+    fn close(&self, number: u64) -> Result<RetentionCertificate, EvidenceError> {
+        ready(self.client.certify_retention(&RetentionRequest::pull_request_closed(context(), number)))
     }
 
     /// The observation IDs the index at `scope`/`environment`/`tree` names.
@@ -632,7 +646,7 @@ fn closing_an_unmerged_pull_request_keeps_only_its_unresolved_failures() {
     let unresolved = pull_request_evidence(&world.store);
     let main_before = objects_under(&world.store, "rb/main/");
 
-    let certificate = world.close(7, &[]).expect("cleans");
+    let certificate = world.close(7).expect("cleans");
 
     assert_eq!(certificate.request, CertifiedRequest::PullRequestClosed { number: 7, merged: false });
     let scope = Scope::PullRequest(7);
@@ -648,29 +662,230 @@ fn closing_an_unmerged_pull_request_keeps_only_its_unresolved_failures() {
 }
 
 #[test]
-fn a_merged_pull_request_without_a_promotion_acknowledgment_keeps_everything() {
+fn a_merged_pull_request_is_cleaned_only_once_a_completed_boundary_covers_it() {
     let world = world_with(MemoryStore::new(), history(&[]), &[pull_request(7, true)]);
     pull_request_evidence(&world.store);
+    let (other, other_bytes) = boundary(5, &[6, 8]);
+    world.store.insert(&other, other_bytes);
     let before = evidence_of(&world.store);
 
-    let certificate = world.close(7, &[6, 8]).expect("answers");
+    let certificate = world.close(7).expect("answers");
 
     assert_eq!(certificate.request, CertifiedRequest::PullRequestClosed { number: 7, merged: true });
     assert!(!certificate.complete && certificate.cancelled[0].contains("promotion"), "{certificate:?}");
     assert!(certificate.consulted.is_empty() && certificate.compacted.is_empty());
     assert_eq!(evidence_of(&world.store), before);
 
-    let acknowledged = world.close(7, &[7]).expect("cleans");
+    // A boundary that does not validate is no acknowledgment, and no error.
+    let damaged = world.keys.promotion(&ObjectId(commit(6))).expect("key").0;
+    world.store.insert(&damaged, b"{}".to_vec());
+    let unreadable = world.close(7).expect("answers");
+    assert!(unreadable.cancelled[0].contains(&damaged), "{unreadable:?}");
+    world.store.with(|objects| objects.remove(&damaged));
+    assert_eq!(evidence_of(&world.store), before);
+
+    let (covering, covering_bytes) = boundary(6, &[7]);
+    world.store.insert(&covering, covering_bytes);
+    let acknowledged = world.close(7).expect("cleans");
     assert_eq!(acknowledged.compacted.len(), 2, "{acknowledged:?}");
 }
 
 #[test]
 fn closing_a_pull_request_the_forge_does_not_know_is_invalid() {
     let world = world();
-    let error = world.close(9, &[]).expect_err("unknown");
+    let error = world.close(9).expect_err("unknown");
     assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error:?}");
     let other = RetentionRequest::sweep(RepositoryContext { repository_id: 1, ..context() });
     assert!(matches!(ready(world.client.certify_retention(&other)), Err(EvidenceError::InvalidInput(_))));
+}
+
+// --- Release and promotion documents -----------------------------------------------
+
+/// A completed promotion boundary at `c<head>` covering the merged pull
+/// requests `numbers`: its key and bytes.
+fn boundary(head: u8, numbers: &[u64]) -> (String, Vec<u8>) {
+    let boundary = PromotionBoundary {
+        repository_id: context().repository_id,
+        head: commit(head),
+        previous: None,
+        plan_sha256: "e".repeat(64),
+        pull_requests: numbers
+            .iter()
+            .map(|&number| MergedPullRequest {
+                number,
+                head_repository_id: context().repository_id,
+                head_ref: format!("refs/heads/feature-{number}"),
+                head_sha: commit(3),
+                merge_commit: commit(head),
+            })
+            .collect(),
+        cells: vec![PromotedCell { cell: cell("macos-latest"), outcome: CellOutcome::Missing }],
+        sources: Vec::new(),
+    };
+    let key = Keys::new(&context()).promotion(&ObjectId(commit(head))).expect("key").0;
+    (key, boundary.to_canonical().expect("a valid boundary").into_bytes())
+}
+
+/// What [`release`] stored.
+struct Released {
+    manifest: String,
+    pin_page: String,
+    snapshot: String,
+    /// Cited by the snapshot's record and its pin.
+    report: String,
+    /// Cited by the pin alone, as a proof blob is.
+    proof: String,
+}
+
+/// A prepared release `alpha-v1.0.0` pinning an Ubuntu pass by run `run`:
+/// its blobs, record snapshot, pin page, and manifest. No index cites any
+/// of it.
+fn release(world: &World, run: &str) -> Released {
+    let tag = "alpha-v1.0.0";
+    let (pass, observation) = single("ubuntu-latest", &commit(2), T1, "pass", run);
+    let report_bytes = report(run);
+    let proof_bytes = format!("proof of {run}");
+    let report_key = world.blob(run);
+    let proof_key = world.keys.blob(&sha256(proof_bytes.as_bytes())).expect("blob key").0;
+    world.store.insert(&report_key, report_bytes.clone());
+    world.store.insert(&proof_key, proof_bytes.clone());
+
+    let snapshot = record(&Scope::Main, "ubuntu-latest", T1, &[&pass]).to_canonical().expect("canonical");
+    let snapshot_key = world
+        .keys
+        .release_record(tag, &cell("ubuntu-latest"), &inputs(T1), &sha256(snapshot.as_bytes()))
+        .expect("key")
+        .0;
+    world.store.insert(&snapshot_key, snapshot.clone());
+    let mut blobs = vec![ContentRef::of(report_bytes.as_bytes()), ContentRef::of(proof_bytes.as_bytes())];
+    blobs.sort_by(|left, right| left.sha256.cmp(&right.sha256));
+    let pin = Pin {
+        cell: cell("ubuntu-latest"),
+        observation,
+        index: world.keys.cell_index(&Scope::Main, &cell("ubuntu-latest"), &inputs(T1)).expect("key").0,
+        index_etag: "\"1\"".to_owned(),
+        snapshot: snapshot_key.clone(),
+        record: ContentRef::of(snapshot.as_bytes()),
+        blobs,
+    };
+    let page = PinPage::new(vec![pin]).expect("a page");
+    let reference = page.reference().expect("reference");
+    let pin_page = pin_page_key(&context(), tag, &reference.sha256).expect("key").0;
+    world.store.insert(&pin_page, page.to_canonical().expect("canonical"));
+
+    let manifest = ReleaseManifest {
+        repository_id: context().repository_id,
+        head: commit(2),
+        tree: T1.to_owned(),
+        batch: vec![BatchMember { candidate: ReleaseCandidate::new("alpha", "1.0.0", None), previous_target: None }],
+        lead_tag: tag.to_owned(),
+        plan: ContentRef::of(b"{}"),
+        policy_digest: "f".repeat(64),
+        required_cells: 1,
+        pins: vec![reference],
+        consulted: Vec::new(),
+        authorization: ReleaseAuthorizationCheck { main_head: commit(2), time: T0, rounds: 1 },
+    };
+    let manifest_key = world.keys.release(tag).expect("key").0;
+    world.store.insert(&manifest_key, manifest.to_canonical().expect("a valid manifest"));
+    Released { manifest: manifest_key, pin_page, snapshot: snapshot_key, report: report_key, proof: proof_key }
+}
+
+#[test]
+fn a_valid_promotion_boundary_and_release_manifest_do_not_cancel_deletion() {
+    let world = world();
+    two_passes(&world.store);
+    world.sweep_at(T0);
+    let (key, bytes) = boundary(5, &[7]);
+    world.store.insert(&key, bytes);
+    release(&world, "run-x");
+
+    let certificate = world.sweep_at(T0 + DAY);
+
+    assert!(certificate.complete && certificate.cancelled.is_empty(), "{certificate:?}");
+    assert_eq!(certificate.deleted.len(), 2, "the superseded revision and its blob go: {certificate:?}");
+}
+
+#[test]
+fn scenario_release_manifest_citations_survive_sweeps() {
+    let world = world();
+    let released = release(&world, "run-x");
+    let stray = world.blob("run-z");
+    world.store.insert(&stray, report("run-z"));
+
+    world.sweep_at(T0);
+    let certificate = world.sweep_at(T0 + DAY);
+    world.sweep_at(T0 + 2 * DAY);
+
+    assert!(certificate.complete && certificate.cancelled.is_empty(), "{certificate:?}");
+    assert_eq!(keys_of(&certificate.deleted), [stray.as_str()], "only the uncited blob goes");
+    for key in [&released.manifest, &released.pin_page, &released.snapshot, &released.report, &released.proof] {
+        assert!(world.has(key), "{key} is cited by a release and kept");
+    }
+    for key in [&released.snapshot, &released.report, &released.proof] {
+        assert!(certificate.preserved.iter().any(|entry| entry.key == **key), "{key}: {certificate:?}");
+    }
+}
+
+#[test]
+fn an_invalid_release_manifest_or_promotion_boundary_cancels_deletion() {
+    fn foreign(key: &str, bytes: &[u8]) -> Vec<u8> {
+        let text = String::from_utf8(bytes.to_vec()).expect("utf-8");
+        let own = format!("\"repository_id\":{}", context().repository_id);
+        let replaced = text.replace(&own, "\"repository_id\":42");
+        assert_ne!(replaced, text, "{key} names its repository");
+        replaced.into_bytes()
+    }
+    /// Stores one damaged document in a world and returns its key.
+    type Damage = fn(&World) -> String;
+    let cases: [(&str, Damage); 6] = [
+        ("another repository's boundary", |world: &World| {
+            let (key, bytes) = boundary(5, &[7]);
+            world.store.insert(&key, foreign(&key, &bytes));
+            key
+        }),
+        ("a boundary under another head's key", |world: &World| {
+            let (_, bytes) = boundary(5, &[7]);
+            let key = world.keys.promotion(&ObjectId(commit(6))).expect("key").0;
+            world.store.insert(&key, bytes);
+            key
+        }),
+        ("another repository's manifest", |world: &World| {
+            let released = release(world, "run-x");
+            let bytes = world.store.bytes(&released.manifest).expect("manifest");
+            world.store.insert(&released.manifest, foreign(&released.manifest, &bytes));
+            released.manifest
+        }),
+        ("a manifest whose pin page is gone", |world: &World| {
+            let released = release(world, "run-x");
+            world.store.with(|objects| objects.remove(&released.pin_page));
+            released.pin_page
+        }),
+        ("a manifest whose snapshot is gone", |world: &World| {
+            let released = release(world, "run-x");
+            world.store.with(|objects| objects.remove(&released.snapshot));
+            released.snapshot
+        }),
+        ("a snapshot whose bytes are not its key's", |world: &World| {
+            let released = release(world, "run-x");
+            let moved = format!("{}/{}.json", released.snapshot.rsplit_once('/').expect("a digest").0, "0".repeat(64));
+            let bytes = world.store.bytes(&released.snapshot).expect("snapshot");
+            world.store.insert(&moved, bytes);
+            moved
+        }),
+    ];
+    for (case, damage) in cases {
+        let world = world();
+        two_passes(&world.store);
+        world.sweep_at(T0);
+        let key = damage(&world);
+        let revisions = objects_under(&world.store, "rb/revisions/");
+        let certificate = world.sweep_at(T0 + DAY);
+        assert!(!certificate.complete, "{case}: {certificate:?}");
+        assert!(certificate.cancelled.iter().any(|reason| reason.contains(key.as_str())), "{case}: {certificate:?}");
+        assert!(certificate.deleted.is_empty() && certificate.sweep.is_none(), "{case}");
+        assert_eq!(objects_under(&world.store, "rb/revisions/"), revisions, "{case}");
+    }
 }
 
 // --- Scripted interleavings ------------------------------------------------------
@@ -864,7 +1079,11 @@ fn scenario_release_pin_appears_during_classification() {
     // the unreferenced blob is written.
     let (cited, _) = single("ubuntu-latest", &commit(1), T1, "pass", "run-x");
     let snapshot = record(&Scope::Main, "ubuntu-latest", T1, &[&cited]).to_canonical().expect("canonical");
-    let snapshot_key = world.keys.release_record("alpha-v1.0.0", &cell("ubuntu-latest"), &inputs(T1)).expect("key").0;
+    let snapshot_key = world
+        .keys
+        .release_record("alpha-v1.0.0", &cell("ubuntu-latest"), &inputs(T1), &sha256(snapshot.as_bytes()))
+        .expect("key")
+        .0;
     world.store.hook(Op::Get, &world.blob("run-p"), 1, {
         let snapshot_key = snapshot_key.clone();
         move |objects| {
@@ -946,7 +1165,7 @@ fn scenario_close_races_with_late_upload() {
         None
     });
 
-    let certificate = world.close(7, &[]).expect("cleans");
+    let certificate = world.close(7).expect("cleans");
 
     assert_eq!(world.indexed(&scope, "macos-latest", T1), BTreeSet::from([p4.clone()]), "the late upload stays: {certificate:?}");
     assert_eq!(world.indexed(&scope, "ubuntu-latest", T1), BTreeSet::from([unresolved]));

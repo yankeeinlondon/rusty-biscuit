@@ -51,9 +51,6 @@ pub enum EvidenceError {
     /// work stays scheduled.
     #[error("evidence unavailable: {0}")]
     Unavailable(String),
-    /// The operation has no implementation in this build of the client.
-    #[error("{0} is not implemented in this build of evidence-client")]
-    Unimplemented(&'static str),
 }
 
 impl EvidenceError {
@@ -71,8 +68,7 @@ impl EvidenceError {
             | Self::Unauthorized(_)
             | Self::Integrity(_)
             | Self::RecordFull { .. }
-            | Self::Unavailable(_)
-            | Self::Unimplemented(_) => EXIT_UNAVAILABLE,
+            | Self::Unavailable(_) => EXIT_UNAVAILABLE,
         }
     }
 }

@@ -50,18 +50,16 @@ without a network:
 
 ## Operations
 
-Each is an async method on `&EvidenceClient`. Until one lands, it returns
-`EvidenceError::Unimplemented`, which the CLI maps to exit 7 (unavailable),
-so an unbuilt operation never reads as "evaluated, nothing found".
+Each is an async method on `&EvidenceClient`.
 
 | Operation | Purpose | Status |
 | --- | --- | --- |
 | `evaluate` | one decision per requested cell ([qualification.md](qualification.md)) | built |
 | `append` | publish a retained bundle: blobs, revision, index ([storage.md](storage.md), [recording.md](recording.md)); the `latest.json` pointer is **planned** | built |
-| `promote` | carry merged pull-request evidence onto `main` | **planned** |
+| `promote` | carry merged pull-request evidence onto `main` ([promotion.md](promotion.md)) | built |
 | `certify_retention` | prove what may be deleted before deleting it, then compact, seal, and delete ([retention.md](retention.md)) | built |
-| `release_ready` | read-only release readiness over all four environments | **planned** |
-| `authorize_release` | pin the evidence a publication rests on | **planned** |
+| `release_ready` | read-only release readiness over all four environments ([release.md](release.md)) | built |
+| `authorize_release` | pin the evidence a publication rests on ([release.md](release.md)) | built |
 
 ## How evaluation decides a cell
 
@@ -142,14 +140,15 @@ documents introduced for R2 storage all start at version 1.
 | `keys` | repository binding, scopes, cell keys; segment encoding, filter and branch digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)) | built |
 | `qualification` | requests and the plan fields they validate, the resolver, the plan's reuse policy, `evaluate`'s point lookups, and lint/check command readiness ([qualification.md](qualification.md)) | built |
 | `storage` | the `ObjectStore` trait, the R2 transport (`R2Store`), and the append protocol ([storage.md](storage.md)) | built |
-| `recording`, `pending` | turning a finished run into a bundle retained on local disk before upload, and replay ([recording.md](recording.md)); producer JSONL, JUnit XML, and lint/check command observations are **planned** | built |
+| `recording`, `pending` | turning a finished run, a staged hook run, or lint/check command results into a bundle retained on local disk before upload, and replay ([recording.md](recording.md)); producer JSONL is **planned** | built |
+| `hosted` | hosted-cell envelopes (`hosted emit`) and the protected import of a pull-request run's artifacts, validated against GitHub ([hosted.md](hosted.md)) | built |
 | `config` | the protected host configuration file and the `EVIDENCE_R2_*` variables ([recording.md](recording.md)) | built |
-| `promotion` | promotion boundaries; the `Forge` trait | trait only |
+| `promotion` | promotion and its completed boundaries; the `Forge` trait ([promotion.md](promotion.md)) | built |
 | `retention` | classification, compaction, grace copies, two-sweep blob collection, and retention certificates ([retention.md](retention.md)) | built |
-| `anchors` | coverage-anchor certification | **planned** |
-| `release` | readiness and publication authorization | **planned** |
-| `scope` | scope receipts, which stay in Git notes | **planned** |
-| `reuse` | whole-run validation artifacts and the bounded reuse wait | **planned** |
-| `inspection` | read-only views for `just ci-evidence` | **planned** |
-| `migration` | import of Git-note evidence and the cutover journal | **planned** |
-| `operator` | bucket setup, lifecycle, metrics, cutover, retirement | **planned** |
+| `anchors` | coverage-anchor certification ([anchors.md](anchors.md)) | built |
+| `release` | readiness, publication authorization, and publication results ([release.md](release.md)) | built |
+| `scope` | scope receipts, which stay in Git notes ([scope.md](scope.md)) | built |
+| `reuse` | whole-run validation artifacts and the bounded reuse wait ([anchors.md](anchors.md)) | built |
+| `inspection` | read-only views for `just ci-evidence` ([inspection.md](inspection.md)) | built |
+| `migration` | the evidence authority every caller reads ([cutover.md](cutover.md)); import of Git-note evidence and the cutover journal (**planned**) | partial |
+| `operator` | reading the evidence authority (`evidence-client operator cutover`, [cli.md](cli.md)); bucket setup, lifecycle, metrics, cutover writes, retirement (**planned**) | partial |

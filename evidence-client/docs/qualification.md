@@ -105,8 +105,8 @@ a key it can compute, or a `head` of a key it already read, and nothing is
 ever listed or read from version history. For each cell it computes the
 cell's input keys, reads each key's *cell index* (a small pointer naming the
 current record revision), then the *cell record* itself, then the blobs a
-pass rests on. Release readiness (`release_ready`, **planned**) will find its
-evidence through these same point lookups, with no listing either.
+pass rests on. [Release readiness](release.md) finds its evidence through
+these same point lookups, with no listing either.
 
 ```mermaid
 flowchart TD

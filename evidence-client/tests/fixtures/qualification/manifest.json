@@ -7376,7 +7376,7 @@
     {
       "entry_point": "reuse_validation.certification_document",
       "file": "cases/test_reuse_validation/CertificationTests.test_the_command_writes_one_artifact_per_anchored_environment-001.json",
-      "sha256": "b7db755cec9092182b8afeea68cec6a573d8cec5237fad0c654fbcf57ab55574",
+      "sha256": "dc282779ca8817ef3a14bd8b34abbb67f989d5a5cc23a99fee842935031206ca",
       "suite": "test_reuse_validation"
     },
     {
@@ -8293,7 +8293,7 @@
   "sandbox": "/tmp/evidence-client-qualification",
   "schema": "qualification-manifest/v1",
   "sources": {
-    "scripts/ci/affected_scope.py": "26a32ed73a04f28c74e28f9c75185474fe4f94f4",
+    "scripts/ci/affected_scope.py": "0a4cd1c97002c8f11a9b56b08333317923bb5599",
     "scripts/ci/build_key.py": "941696fe6b1e1a4b2caa35cc417750d04e7b06e7",
     "scripts/ci/cell_contract.py": "9ae0e5beaeedf3fa8dda4f207137bf0911f5d823",
     "scripts/ci/completion.py": "526589f52f453900d87ac4b107ccc84000e306e8",
@@ -8303,7 +8303,7 @@
     "scripts/ci/observation_notes.py": "1398294e87b292455a5a94a3d0c13821acd25111",
     "scripts/ci/plan_fixtures.py": "0efaff6bfc83d505598107fcdb920ef68bca13c3",
     "scripts/ci/reuse_validation.py": "75628e351a4c6c78a2ec66cf9a74e9b9c226006e",
-    "scripts/ci/schema.py": "9ce29bb60a4b428b1e206f493d0ad9fd7b19514f",
+    "scripts/ci/schema.py": "e3a3e621f8b8d13d509354310b394d4a9c2b80e1",
     "scripts/ci/test_completion.py": "9e88eba9f940f7cc5fb4df5ac6cb9dad6d7bb679",
     "scripts/ci/test_evidence_index.py": "fbda4d1f22ac064fb65efca19200834e8227dc35",
     "scripts/ci/test_evidence_reuse.py": "3fb8a298762ae41a1e6fe2916765e796ff913ee0",

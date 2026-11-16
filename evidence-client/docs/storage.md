@@ -81,9 +81,42 @@ A revision never changes after it is written. Appending writes a new
 revision and points the index at it, so a reader always sees either the old
 revision or the new one, never a half-written record.
 
-Main's pointer, `main/<cell>/latest.json`, is a fifth write and is
-**planned**: moving it forward needs Git ancestry, so it belongs to
-promotion and maintenance, not to `append_record`.
+### Main's pointer
+
+Main's pointer, `main/<package>/<environment>/<gate>/latest.json`
+(`main_pointer` version 1), is a fifth write, made after the index it names.
+It records which revision is current for `main` at one cell, and the `main`
+head that revision was certified for. Original producer heads stay inside
+the record's groups; the pointer never claims a test ran at its head.
+
+`storage::pointer::advance_pointer` writes it, and only ever moves it
+forward. Moving forward needs Git ancestry, so it is not part of
+`append_record`; promotion calls it for every cell it promoted.
+
+| Stored pointer | New pointer | Result |
+| --- | --- | --- |
+| none | any | created with `If-None-Match: *` (`Created`) |
+| byte-for-byte the new one | | nothing written (`Unchanged`) |
+| same head, other revision | | replaced with `If-Match` (`Advanced`) |
+| an ancestor of the new head | | replaced with `If-Match` (`Advanced`) |
+| a descendant, an unrelated head, or one Git cannot place | | left as is (`Refused`) |
+
+When the `If-Match` write fails because another writer replaced the pointer
+first, the writer rereads it and decides again from the table. So when an
+older post-merge run finishes after a newer one, its pointer is refused
+instead of moving `main` back:
+
+```rust,ignore
+use evidence_client::storage::pointer::{advance_pointer, PointerOutcome};
+
+// latest.json names M3; a late run for M2 (an ancestor of M3) tries to write.
+let outcome = advance_pointer(&store, &keys, &git, &cell, &pointer_for_m2).await?;
+assert_eq!(outcome, PointerOutcome::Refused);
+```
+
+The pointer is a hint for maintenance, not retention authority: it cannot
+express a retained pass and several unresolved failures at different input
+keys, so retention never reads it to decide what to keep.
 
 ## Appending a record
 

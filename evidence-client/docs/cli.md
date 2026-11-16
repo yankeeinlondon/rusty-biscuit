@@ -1,0 +1,447 @@
+# The `evidence-client` command line
+
+`evidence-client` is the binary every launcher outside Rust calls: the
+pre-push hook's helpers, `scripts/cross-check.sh`, `just ci-seed`, the
+planner's Python shim (`scripts/ci/evidence_client.py`), and the protected
+workflows. `ci-push` links the library instead and runs the same operations
+in-process. This page is the command surface, its machine protocol, and its
+exit codes; each command's documents are described on the page of the
+library module that implements it.
+
+## What every command shares
+
+- **Output.** Every command that prints a document takes `--output` and
+  `--width` (`terminal`, `plain`, `markdown`, `json`, `yaml`, …). A data
+  target (`json`, `yaml`, …) prints exactly one value on stdout. Human
+  output is a `biscuit-terminal` render tree. Commands that port a Python
+  command whose callers read raw stdout (`scope-record`, `retry-predecessor`,
+  `anchors read`, `reuse check`, `reuse record`) keep that stdout byte for
+  byte and say so below.
+- **Flags.** A command that ports a Python command accepts **the same flag
+  names with the same meaning**, so a launcher switches by changing only the
+  program it runs. Flags that only managed Git-note transport (`--remote`,
+  `--no-push`, `--artifact-repo`) are not accepted. New flags are listed
+  below.
+- **Configuration.** Storage comes from `EVIDENCE_R2_*` (protected writers),
+  `EVIDENCE_R2_READ_*` (read-only jobs), or the owner-only host file
+  `~/.rusty-biscuit/evidence-client/config.json`; see `storage.md`.
+  Credentials are never accepted as arguments.
+- **Order of refusal.** Input is validated first (exit 2, nothing read or
+  written). A command that reads or writes the bucket then reads the
+  evidence authority (below) and refuses with exit 7 unless it is `r2`.
+  The `release` commands are the exception: they follow the release path's
+  own immutable records (see `release.md`).
+
+## The evidence authority
+
+Every command that reuses or publishes bucket evidence follows
+`rb/control/cutover.json` (see `cutover.md`):
+
+| Authority | Meaning for a caller |
+| --- | --- |
+| `notes` | The Git-note path stays authoritative. Callers run their old Python path; R2 commands refuse with exit 7. Also the reading when no storage is configured. |
+| `paused` | Nothing is reused or published on either path. Readers schedule every cell; producers keep what they recorded locally. Also the reading when the document cannot be read. |
+| `r2` | The bucket is the only authority; callers use these commands. |
+
+`evidence-client operator cutover` prints the reading as a
+`cutover_reading` document and exits 0 whatever the authority is:
+
+```json
+{"authority":"notes","kind":"cutover_reading","reason":null,"source":"unconfigured","state":null}
+```
+
+`source` is `unconfigured`, `absent`, `stored`, or `unreadable`.
+
+## Launchers
+
+`scripts/ci/evidence_client.py` is how Python and shell callers reach the
+binary. It decides nothing about evidence: it starts the binary, checks the
+exit code against the table below and that a data command printed exactly
+one JSON value, and projects the result.
+
+- **Which binary.** `BISCUIT_EVIDENCE_CLIENT`, the path of an installed or
+  pinned build, or else this worktree's own build through
+  `cargo run --quiet -p evidence-client-cli --`, so a launcher never runs a
+  client older than its checkout.
+- **`authority`** prints `notes`, `paused`, or `r2`. With no `EVIDENCE_R2_*`
+  or `EVIDENCE_R2_READ_*` variable and no host config file it prints `notes`
+  without starting the binary; otherwise it runs `operator cutover --output
+  json`, and a launch failure, an unexpected exit, or anything but a
+  `cutover_reading` naming one of the three is `paused`.
+- **`verify --plan P --base B --head H [--rejections F] [--repo R]`** runs
+  `verify --output json` and prints the decision's `accepted` array, writing
+  `rejections` to `F`, exactly as `local_evidence.py verify --cells` did. A
+  failure prints its reason on stderr and exits nonzero (the binary's code,
+  or 7 for a protocol failure); nothing is printed on stdout.
+- **`exec -- <command> ...`** runs the binary with inherited input and
+  output and exits with its code (7 when it cannot be started), for
+  commands whose callers read raw stdout, such as `retry-predecessor`.
+
+```sh
+case "$(python3 scripts/ci/evidence_client.py authority)" in
+  r2) python3 scripts/ci/evidence_client.py exec -- retry-predecessor --head HEAD \
+        --environment wsl2-ubuntu --package sniff ;;
+esac
+```
+
+From Python, `evidence_client.authority()`, `run(args, expect=..., data=...)`,
+and `verify(plan, base, head, repo)` give the same answers;
+`verify` returns `(accepted, rejections, blocked)`, with `blocked` keyed by
+`(package, environment, gate)`.
+
+## Exit codes
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Completed. An evaluation in which every cell missed is still 0. |
+| 1 | Command-specific refusal (named below), for example a release that may not proceed. |
+| 2 | Invalid input; nothing was read or written. |
+| 3 | `scope-verify`: no reusable scope receipt (unchanged from Python). `publish-receipt`: nothing was recorded. `hosted ingest`: an artifact was rejected. |
+| 4 | `publish-receipt`, `retry-upload`: recorded and retained locally, not uploaded. |
+| 5 | `hosted ingest`: the run's artifacts could not be listed. |
+| 6 | A document or protocol generation this client does not read. |
+| 7 | Storage or a required service could not answer, or the authority is not `r2`. No cell becomes reusable. |
+
+## Commands
+
+| Command | Replaces | Reads/writes the bucket | Notes |
+| --- | --- | --- | --- |
+| `compatibility` | — | no | Prints the document-generation table. |
+| `verify` | `local_evidence.py verify --cells` | reads | Decision JSON (below). New: `--repo`, `--pull-request N`, `--branch REF`. |
+| `inputs` | — | no | Each planned cell's input keys at `--head`. |
+| `scope-record` | `local_evidence.py scope-record` | no (Git) | Stdout byte-identical. |
+| `scope-verify` | `local_evidence.py scope-verify` | no (Git) | Exit 3 on a miss, reason as before. |
+| `inspect` | `evidence_index.py` | no (local) | Retained, pending, and unpublished runs. |
+| `record-cells` | `local_evidence.py record-cells` | no (local) | Stages a pending bundle; see [producers](#record-cells-and-publish-receipt). New: `--pull-request N` or `--branch REF` (one required), `--repo`. |
+| `publish-receipt` | `observation_notes.py publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. New: `--retry-of ID`, `--repo`. |
+| `retry-predecessor` | `observation_notes.py retry-predecessor` | reads | Prints an observation ID or an empty line. New: `--repo`. |
+| `retry-upload` | — | writes | Replays every pending bundle; see [`retry-upload`](#retry-predecessor-and-retry-upload). |
+| `hosted emit` | `hosted_observations.py emit` | no | Writes the artifact; exit 0 written, 1 refused. New: `--repo`. |
+| `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). |
+| `promote` | — | writes | Protected post-merge only; see [`promote`](#promote). |
+| `anchors read` | `reuse_validation.py nightly-anchors` | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
+| `anchors certify` | `reuse_validation.py certify` | writes | Protected only; also advances each anchor. New: `--repo`. |
+| `reuse check` | `reuse_validation.py check` | no (GitHub) | Writes `GITHUB_OUTPUT` as before. New: `--repo`. |
+| `reuse record` | `reuse_validation.py record` | no | Writes `GITHUB_OUTPUT` as before. New: `--repo`. |
+| `retention certify` | — | writes | One closed pull request's cleanup. |
+| `retention sweep` | — | writes | A full maintenance sweep. |
+| `release ready` | — | reads | Read-only; see `release.md`. |
+| `release authorize` | — | writes | See `release.md`. |
+| `release record-result` | — | writes | See `release.md`. |
+| `release reconcile` | — | writes | Records every prepared batch's tags and classifies each batch; tags nothing. |
+| `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
+| `plan put` | — | writes | Stores a resolved plan by SHA-256. |
+| `operator cutover` | — | reads | The evidence authority. |
+
+`import-notes`, `export-notes`, and the rest of `operator` belong to the
+migration and are **planned**.
+
+### `verify`
+
+```sh
+evidence-client verify --plan plan.json --base <sha> --head <sha> \
+  [--rejections rejected.json] [--repo .] [--pull-request N | --branch refs/heads/<name>] \
+  --output json
+```
+
+`verify` decides every cell of the plan at `--head` against stored
+evidence and prints the decision. Callers pass `--output json`; without it
+the decision is a human table. `--cells` is accepted for callers of
+`local_evidence.py verify --cells` and changes nothing.
+
+- **Scope.** With neither `--pull-request` nor `--branch` only `main/` is
+  read. `--pull-request N` also reads the pull request's and its source
+  branch's evidence, after GitHub (`GITHUB_API_URL`, `GITHUB_TOKEN` or
+  `GH_TOKEN`) confirms the pull request comes from this repository and its
+  head is `--head`; a mismatch is exit 2. `--branch refs/heads/<name>` also
+  reads that branch of this repository.
+- **Base.** `--base` must be a full commit ID (all zeros for none). It is
+  recorded in the decision; evidence is found by input key, so the base no
+  longer bounds what is read.
+- **`--rejections FILE`** is written only for a completed evaluation, with
+  the bytes the Python wrote (`json.dumps(rejections, indent=0)`).
+
+Stdout is one `decision` document, version 1:
+
+```json
+{"accepted":[…],"base":"<sha>|null","blocked":[{"environment":"macos-latest","gate":"L1","package":"sniff","reason":"…"}],
+ "cells":[{"blocker":null,"candidates":["<observation id>"],"environment":"macos-latest","evidence":{…},
+           "gate":"L1","package":"sniff","reasons":[],"state":"accepted"}],
+ "consulted":[{"etag":"\"…\"","key":"rb/main/…"}],"head":"<sha>","kind":"decision",
+ "plan_sha256":"<sha256 of the plan bytes>","policy_digest":"…","rejections":["…"],
+ "repository":{"full_name":"yankeeinlondon/rusty-biscuit","id":1131837348,"segment":"rb"},
+ "rounds":1,"schema_version":1,"scope":"main","tree":"<head tree>"}
+```
+
+| Member | Meaning |
+| --- | --- |
+| `cells` | one entry per plan cell, in plan order. `state` is `accepted`, `missing`, `rejected`, or `unavailable`; only `accepted` lets work be skipped, and its `evidence` is the entry the planner applies |
+| `accepted` | exactly the array `verify --cells` printed: every resolved cell's accepted entry, before plan policy |
+| `rejections` | exactly the list the Python wrote to `--rejections` |
+| `blocked` | `blocking_evidence`'s map as a list, for `affected_scope.inherited_blockers` |
+| `consulted` | every index and legacy key read and the ETag seen (`null` for absent) |
+| `rounds` | evaluation rounds; more than one means evidence changed while it was read |
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | evaluated, even when no cell is accepted |
+| 2 | an unreadable or invalid plan, a base or head that is not a full commit ID, a head not in `--repo`, an invalid `--branch`, both scopes, or a pull request that is not this repository's or whose head differs |
+| 6 | a stored document of a generation this client does not read |
+| 7 | storage or GitHub could not answer, evidence kept changing, or the authority is not `r2`; nothing is reusable |
+
+`evidence_client::qualification::decision_document` builds the same
+document in-process, and `accepted_text` and `rejections_file_text` give
+the Python bytes of the two projections.
+
+### `inputs`
+
+```sh
+evidence-client inputs --plan plan.json --head <sha> [--repo .] [--cell package/environment/gate ...] --output json
+```
+
+Prints the input keys each planned cell's evidence is stored and looked up
+under at `--head` (every cell in plan order, or only each `--cell`), as a
+record header spells them. It reads Git only: no storage and no authority.
+
+```json
+{"cells":[{"environment":"macos-latest","gate":"L1","inputs":["9f2c…","tree-4b1e…"],"package":"sniff"}],
+ "head":"<sha>","tree":"<head tree>"}
+```
+
+A cell with a declared input closure has its gate-input identity first
+(when Git can prove it) and always its exact tree; a narrowed cell has
+`narrowed/<filter digest>/tree-<tree>`. Exit 2 for an invalid plan, head,
+or `--cell`, or a `--cell` the plan lacks.
+
+### `scope-record` and `scope-verify`
+
+```sh
+evidence-client scope-record --plan plan.json --scope scope.json --base <rev> --head <rev> [--repo .]
+evidence-client scope-verify --base <rev> --head <rev> --plan-out plan.json --scope-out scope.json \
+  [--reason-out reason.txt] [--event pull_request|push|schedule|workflow_dispatch] [--repo .]
+```
+
+These port `local_evidence.py`'s scope commands; the receipt and the
+`refs/notes/ci-local/scope` note are described in `scope.md`. They read
+Git only and no evidence authority. Neither takes `--output`.
+
+- **`scope-record`** prints the receipt as one canonical JSON line, byte
+  for byte what the Python printed. It writes no note: the caller publishes
+  it. Exit 0, or 2 when a revision does not resolve, a document is not a
+  JSON object, or the receipt does not validate; nothing is printed then.
+- **`scope-verify`** on a hit writes the carried plan to `--plan-out` and
+  its scope projection to `--scope-out` (canonical JSON, no newline) and
+  exits 0 with nothing on stdout. On a miss it writes the coded reason and a
+  newline to `--reason-out`, prints `scope-verify: <reason>` on stderr, and
+  exits 3. An unknown `--event` is exit 2.
+
+### `inspect`
+
+```sh
+evidence-client inspect [--limit N] [--json] [--repo .]
+```
+
+Lists the local evidence directory (`BISCUIT_CI_EVIDENCE_DIR`, default
+`~/.rusty-biscuit/ci-evidence`): the runs the hook retained and the
+pending-upload bundles not yet acknowledged. `--json` prints
+`evidence_index.py --json`'s document with a `pending` list added;
+otherwise it is a table in the `--output` target. It reads Git and local
+files only and exits 0 whenever the root can be named. See
+`inspection.md`.
+
+### `record-cells` and `publish-receipt`
+
+```sh
+evidence-client record-cells --plan plan.json --stage <dir> --base <rev> --head <rev> \
+  --environment <env> --report-dir <abs dir> [--completion complete] [--prior-receipt FILE] \
+  (--pull-request N | --branch refs/heads/<name>) [--repo .]
+evidence-client publish-receipt --receipt record-cells.json --plan plan.json --head <rev> \
+  --environment <env> [--json] [--repo .]
+evidence-client publish-receipt --kind rig --plan plan.json --package <pkg> --reports-dir <dir> \
+  --evidence-dir <abs dir> --run-id <id> --base <rev> --head <rev> --environment wsl2-ubuntu|windows-latest \
+  --exit-code <n> [--duration S] [--tested-tree SHA] [--remote-dirty] [--run-filters TEXT] \
+  [--host-label TEXT] [--build-key SHA --build-digest SHA] [--retry-of ID] [--repo .]
+```
+
+These record a finished hook run or rig leg; see `recording.md` for the
+receipt they build and the bundle they stage.
+
+- **`record-cells`** turns the staging directory (`manifest.jsonl`, the
+  JUnit reports, the backend files) into a receipt, adapts it to a
+  collection, and stages a pending bundle under the pull request's or
+  branch's scope. `--pull-request N` is verified on GitHub (`/pulls/N` must
+  be a same-repository pull request; its branch becomes the source ref) with
+  `GITHUB_TOKEN` or `GH_TOKEN`; `--branch` needs a full `refs/heads/<name>`.
+  `--report-dir` must be absolute and must already hold every report a
+  complete cell names. It reads no evidence authority and writes no bucket
+  object. Stdout is one line, `{"bundle":"<id>","test":"passed|failed|incomplete"}`;
+  exit 0, 2 for invalid input (nothing staged), 7 when GitHub or Git
+  cannot answer.
+- **`publish-receipt`** (`--kind hook`, the default) publishes the bundle
+  `--receipt` (a file holding `record-cells`' stdout) names. `--head` and
+  `--environment` must be the bundle's. With `--json` it prints
+  `{"attempts":<0|1>,"error":<null|text>,"local":true,"published":<bool>}`.
+- **`publish-receipt --kind rig`** records one rig leg's L1 cell under
+  `main/`. In order it declines (exit 3, `cross-check: publishing no <env>
+  observation - <reason>` on stderr) a non-rig environment, a tested tree
+  other than the head's, a dirty remote, a `--run-filters` narrowing, a plan
+  without the cell, a head that is not an ancestor of `origin/main`, or a
+  missing report; then reads the authority; then copies the report into
+  `<evidence-dir>/<head>/<env>/<pkg>-L1-<run-id>/` and certifies it with the
+  repository's `scripts/ci/completion.py` (run with `python3`, `python` on
+  Windows, or `BISCUIT_PYTHON`). A declined leg leaves no proof directory.
+  Success prints `cross-check: published a passing|a FAILING <env>
+  observation for <pkg> at <head9>.`; a leg kept locally prints `cross-check:
+  recorded … locally; it could not be pushed (<reason>)` on stderr.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | published |
+| 2 | invalid flags or a receipt that is not `record-cells` output; a read-only credential |
+| 3 | nothing recorded: the bundle is not pending here, or the rig leg was declined |
+| 4 | recorded and retained locally: the authority is `paused`, or the append did not finish (`publish-receipt: local only - <reason>` on stderr) |
+| 7 | the authority is `notes`, or it could not be read |
+
+### `retry-predecessor` and `retry-upload`
+
+```sh
+evidence-client retry-predecessor --head <rev> --environment <env> --package <pkg> [--gate L1] [--repo .]
+evidence-client retry-upload [--repo .]
+```
+
+- **`retry-predecessor`** prints, byte for byte as the Python did, the ID of
+  the one unsuperseded observation of the cell at `--head` in `main/` (read
+  under the head's exact tree), or an empty line when there is none. Exit 0;
+  7 with an empty line when the authority is not `r2` or storage cannot
+  answer; 2 with nothing printed when `--head` does not resolve.
+- **`retry-upload`** replays every pending bundle on this host and prints
+  `{"busy":[…],"failed":[{"bundle":…,"error":…}],"published":[…],"retained":[…]}`.
+  Exit 0 when every bundle was published (or none was pending), 4 when any
+  stayed pending, 7 when the authority is not `r2` or the pending store
+  cannot be listed.
+
+### `hosted emit` and `hosted ingest`
+
+```sh
+evidence-client hosted emit --plan plan.json --cell <pkg>/<env>/<gate> --stage <dir> \
+  [--completion FILE] --gate-outcome <outcome> --run-id <id> --attempt <n> --workflow <ref> \
+  [--host-os TEXT] [--host-kernel TEXT] --out FILE [--repo .]
+evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N] | --recent N) [--repo .]
+```
+
+- **`hosted emit`** writes the cell's envelope to `--out` (atomically) and
+  prints `hosted emit: recorded <outcome> observation <id12> for <cell>`.
+  It reads no credential and no authority. A refusal is exit 1: `--out` is
+  removed, `hosted emit: no observation for <cell>: <reason>` goes to stderr
+  and, under GitHub Actions, a `::warning title=no observation recorded::`
+  line to stdout.
+- **`hosted ingest`** validates a run's artifacts against GitHub and writes
+  a pull-request run's under `prs/<n>/`, and a `push`, `schedule`, or
+  `workflow_dispatch` run of `main` under `main/` when `--repo`'s objects
+  verify the run's head as `main`'s history (the checkout needs `main`'s
+  full history). A fork's run, or a push to another branch, is refused.
+  `--recent N` recovers both kinds. `--repository` (default
+  `GITHUB_REPOSITORY`) must be this repository (exit 2 otherwise). Its
+  summary document, checks, and exit codes 0/1/3/5/7 are in `hosted.md`.
+
+### `promote`
+
+```sh
+evidence-client promote --head <sha> --plan plan.json [--cell package/environment/gate ...] [--repo .]
+```
+
+Promotes the evidence of every pull request merged since the last
+completed promotion boundary into `main/` at the admitted head, for every
+plan cell or only the `--cell`s named, and prints the `promotion_boundary`
+it wrote (see `promotion.md`). An empty boundary (a direct push) is still
+exit 0. It needs the writer credential: `EVIDENCE_R2_READ_*` is refused
+with exit 2 before anything is read. It reads merged pull requests from
+GitHub at `GITHUB_API_URL` with `GITHUB_TOKEN` or `GH_TOKEN`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | the boundary was written (or already existed) |
+| 2 | a head that is not a full commit ID, an invalid plan, a malformed or unplanned `--cell`, or a read-only credential |
+| 7 | GitHub or storage could not answer, or the authority is not `r2`; no boundary was written |
+
+### Anchors and reuse
+
+These four commands port `reuse_validation.py`; see `anchors.md`. Their
+stdout is what the Python printed, so they take no `--output`; an error
+goes to stderr only.
+
+```sh
+evidence-client anchors read [--plan plan.json] [--event schedule] [--repo .] > anchors.json
+evidence-client anchors certify --plan plan.json --out certifications --gate-result success [--repo .]
+evidence-client reuse check --wait-minutes 90 [--repo .]
+evidence-client reuse record [--repo .]
+```
+
+- **`anchors read`** resolves the anchor of every environment in
+  `<repo>/.github/ci/environments.json` that `--event` (default `schedule`)
+  plans cells for, at the plan's `head` (with `--plan`) or the checkout's
+  `HEAD`. Stdout is one line of compact JSON, the planner's `--anchors`
+  input; a one-line-per-environment summary goes to stderr and, when
+  `GITHUB_STEP_SUMMARY` is set, under `## Coverage anchors`. A missing,
+  invalid, or unreadable anchor is a full-recovery entry, never an error.
+  Unless the authority is `r2` it exits 7 with nothing on stdout, so the
+  caller keeps its notes path.
+- **`anchors certify`** reads `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`,
+  `GITHUB_RUN_ATTEMPT`, and `GITHUB_EVENT_NAME`, which must be `push` (the
+  merge-triggered run) or `schedule` (nightly recovery). It counts the
+  run's area audits through the GitHub API, writes
+  `<out>/<name>/certification.json` per coverage anchor of the plan, prints
+  `[{"environment":…,"name":…,"certified":…}]`, and then advances each
+  environment's anchor (storing the plan by content). Each advance is
+  reported on stderr and under `## Coverage anchors advanced`. A run that is
+  not certified, or an anchor that may not move, is not an error. The
+  files and stdout are complete before the first advance, so an exit 7
+  after them means only that an anchor did not advance.
+- **`reuse check`** reads `GITHUB_EVENT_PATH`, `GITHUB_SHA`,
+  `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_REPOSITORY`, and
+  `GITHUB_OUTPUT`, and appends `reuse=true|false` and `run_id=<id or
+  empty>` to `GITHUB_OUTPUT`, and `## PR validation reuse` with the reason
+  (and, on reuse, the original run's link and tree) to
+  `GITHUB_STEP_SUMMARY` when it is set. Any GitHub or Git failure is the
+  decision `reuse=false`, not an error. It reads no evidence authority.
+- **`reuse record`** reads `GITHUB_EVENT_PATH` and `GITHUB_OUTPUT`, writes
+  `ci-validation.txt` (the receipt name and a newline) in the current
+  directory, and appends `receipt=ci-validation-v1-<tree>-<base>-<head>`.
+
+| Exit | `anchors read` | `anchors certify` | `reuse check` | `reuse record` |
+| --- | --- | --- | --- | --- |
+| 0 | printed | printed (anchors advanced or refused) | decided, reuse or not | recorded |
+| 1 | | | | the checkout is not the pull request head; nothing written |
+| 2 | an unknown `--event`, an unreadable or invalid table or plan | as `anchors read`, a missing variable, an event other than `push`/`schedule`, or a read-only credential | a missing variable, an unreadable event payload, or a negative wait | a missing variable, or an event with no `pull_request.base.sha`/`head.sha` |
+| 7 | storage could not answer, or the authority is not `r2` | GitHub, Git, or storage could not answer, or the authority is not `r2` | `GITHUB_OUTPUT` could not be written | Git could not answer, or a file could not be written |
+
+### Retention
+
+```sh
+evidence-client retention certify --pull-request <N> [--repo .]
+evidence-client retention sweep [--repo .]
+```
+
+Runs one closed pull request's cleanup or a full sweep (see
+`retention.md`) and prints a `retention_run` summary:
+
+```json
+{"cancelled":[],"certificate":"rb/maintenance/certificates/<sha256>.json","complete":true,
+ "counts":{"compacted":2,"consulted":40,"deleted":0,"preserved":31,"sealed":0},
+ "kind":"retention_run","request":{"kind":"pull_request_closed","merged":true,"number":152},
+ "rounds":1,"schema_version":1,"sweep":null,"time":1800000000}
+```
+
+`certificate` is the stored certificate's key; `cancelled` says why nothing
+was deleted. Both commands need the writer credential and exit 0 whenever a
+certificate was stored, 2 for invalid input or a read-only credential, and 7
+when GitHub or storage could not answer or the authority is not `r2`.
+
+### `release reconcile` and `release distribution-proof`
+
+Their documents and exit codes are in `release.md`. Like the other release
+commands they follow the release path, not the evidence authority:
+`reconcile` takes `release authorize`'s `--request`/`--plan` and exits 1
+when a batch or candidate needs publication or an operator;
+`distribution-proof --tag <tag>` is read-only and exits 0 only for a proven
+tag.

@@ -17,6 +17,7 @@ pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod git_inputs;
+pub mod hosted;
 pub mod inspection;
 pub mod keys;
 pub mod migration;

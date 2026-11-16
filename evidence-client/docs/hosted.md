@@ -1,0 +1,215 @@
+# Hosted cells: artifacts and their protected import
+
+A **hosted cell** is a `{package, environment, gate}` cell that ran on a
+GitHub-hosted runner during a run of `.github/workflows/ci.yml`: a pull
+request's run, or a run of `main` (the post-merge `push` run, the nightly
+`schedule` run, or a manual `workflow_dispatch` run). This page explains how
+such a cell's result becomes bucket evidence without the job that produced it
+ever holding a bucket credential. Read it
+before you change `hosted emit`, `hosted ingest`, the `evidence_client::hosted`
+module, or the workflow jobs that call them.
+
+Some background terms:
+
+- An **artifact** is a zip archive a workflow job uploads with
+  `actions/upload-artifact`. GitHub keeps it with the run and lists it, with
+  its size and (for newer uploads) its SHA-256 `digest`, through the REST API.
+- An **envelope** is the one JSON document `hosted emit` writes for a cell:
+  the cell's observation plus the environment and head it was observed at.
+- The **protected import** is `hosted ingest`, run by a job on the default
+  branch (for example one triggered by `workflow_run`), which is the only
+  place the writer credential (`EVIDENCE_R2_*`) exists.
+
+## How a hosted result reaches the bucket
+
+```mermaid
+sequenceDiagram
+    participant PR as CI job (no credential)
+    participant GH as GitHub Actions
+    participant Ingest as protected ingest job
+    participant R2 as evidence bucket
+    PR->>PR: run the gate, stage JUnit and completion
+    PR->>PR: hosted emit (writes observation.json)
+    PR->>GH: upload observation-, junit-, completion-, status- artifacts
+    GH-->>Ingest: run completed
+    Ingest->>GH: read the run, its pull request or main's tip, its commit, its artifacts
+    Ingest->>Ingest: check every binding and digest
+    Ingest->>R2: append accepted evidence under prs/<n>/ or main/
+```
+
+The CI job never writes to the bucket and never decides what is
+trusted. Everything the import accepts is checked against what GitHub's own
+API reports about the run, never against what an artifact claims about
+itself.
+
+## Writing a cell's envelope: `hosted emit`
+
+```sh
+evidence-client hosted emit --plan plan.json --cell alpha/ubuntu-latest/L1 \
+  --stage target/junit --completion completion.json --gate-outcome success \
+  --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+  --workflow "$GITHUB_WORKFLOW_REF" --out observation.json
+```
+
+The envelope is byte for byte what `scripts/ci/hosted_observations.py emit`
+wrote (the frozen copies under `tests/fixtures/hosted/emit/` prove it). It
+needs no credential and reads no evidence authority. A refusal is exit 1,
+removes any file already at `--out`, and never changes the cell's own
+verdict: the gate step already passed or failed on its own.
+
+A cell earns **no** envelope when:
+
+| Situation | Why |
+| --- | --- |
+| the gate step ended other than `success` or `failure` (cancelled, skipped, empty) | interrupted work is not an observation |
+| the gate is not `L1`, `L2`, or `browser` | other gates produce no report |
+| the checkout's `HEAD` is not the plan's `head` | an observation binds to the revision the plan names |
+| a `success` has no completion record, or one for another cell, run, or attempt | a pass must be proven complete |
+| a `success` whose report records a failure, or a `failure` whose report records none | the outcome would be contradictory or not attributable to a test |
+| the staged report is missing, unreadable, or the cell is partial | there is nothing to cite |
+
+`--workflow` takes `GITHUB_WORKFLOW_REF` (`owner/repo/.github/workflows/ci.yml@ref`)
+and records only the path, `.github/workflows/ci.yml`. `--host-os` and
+`--host-kernel` default to this host's description.
+
+## Importing a run: `hosted ingest`
+
+```sh
+evidence-client hosted ingest --repository yankeeinlondon/rusty-biscuit --run-id 123456 --repo .
+evidence-client hosted ingest --repository yankeeinlondon/rusty-biscuit --recent 20 --repo .
+```
+
+`--run-id` imports one run (its latest attempt, or `--attempt N`);
+`--recent N` (1 to 100) is recovery: of the newest `N` completed `ci.yml`
+runs, each pull-request run and each `push`, `schedule`, or
+`workflow_dispatch` run of `main`, imported independently. The command reads GitHub at
+`GITHUB_API_URL` (HTTPS only) with `GITHUB_TOKEN` or `GH_TOKEN`, and writes
+only when the evidence authority is `r2`.
+
+### What refuses a whole run
+
+Nothing of the run is written (exit 1) unless GitHub reports all of this:
+
+- the run is the requested ID and, with `--attempt`, that attempt;
+- it is a completed run of `.github/workflows/ci.yml` in this repository
+  (matched by repository ID, not name), and its event is `pull_request`, or
+  `push`, `schedule`, or `workflow_dispatch` with `main` as its branch; a
+  push to any other branch is refused;
+- its head repository is this repository: **a fork's run is never imported**;
+- for a pull-request run: it names exactly one pull request of this
+  repository, whose head is the run's head SHA and branch, and `/pulls/<n>`
+  agrees;
+- for a `main` run: `/git/ref/heads/main` names `main`'s current tip, and
+  the local `--repo` objects show the run's head is that tip or one of its
+  ancestors. A head that is not, or that the objects cannot place because
+  `main`'s history is missing, is refused, so `main/` receives observations
+  only at a verified commit of `main`'s history;
+- `/git/commits/<head>` names the tree the local `--repo` object database
+  has for that head (when it has the commit at all).
+
+```sh
+# a post-merge run of main: the checkout needs main's full history
+git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+evidence-client hosted ingest --repository yankeeinlondon/rusty-biscuit --run-id 812 --repo .
+```
+
+#### A `main` run that tested a later tip
+
+A post-merge or nightly run waits in a queue, and when it starts it tests
+`main`'s tip at that moment, which can be newer than the commit GitHub
+reports as the run's head. The run's resolved plan then names that later
+head. The import accepts it only for a `main` run, and only when the local
+objects show the planned head descends from the run's head and is still
+`main`'s tip or one of its ancestors; GitHub's tree for the planned head
+must match the local one. Every envelope must then be at the planned head.
+A pull-request run whose plan names another head than its own is rejected.
+
+```mermaid
+flowchart LR
+    H[run head H] -->|ancestor of| T[planned head T]
+    T -->|ancestor of or equal to| M[main's tip from GitHub]
+    T --> W[evidence written to main/ at T]
+```
+
+### What rejects one artifact
+
+Each artifact is then checked on its own. A rejected artifact (exit 3) is
+reported and skipped; the run's other artifacts are still written.
+
+| Check | Example rejection |
+| --- | --- |
+| GitHub lists the artifact under this run ID and head SHA | `observation-alpha-L1-ubuntu-latest: GitHub lists it under another run or head` |
+| the archive is not expired, listed once, and within 512 MiB | `…: has expired and cannot be imported` |
+| the downloaded bytes have GitHub's recorded SHA-256 | `…: the archive's SHA-256 … is not GitHub's recorded digest …` |
+| every member is a plain file with a relative path inside the archive, at most 4096 members, none over the member limit | `…: ../x is not a relative path inside the archive` |
+| the envelope is version 1, of a known environment, at the run's tested head, produced by `hosted` for this run, attempt, and workflow | `…: belongs to another attempt, not 1` |
+| the envelope's `scope_identity` and `base` are the run's resolved plan's (`ci-resolved-plan`) | `…: is not bound to the run's resolved plan` |
+| the envelope's cell is a cell of that plan, and the one its artifact name says | `…: … is not the cell its artifact names` |
+| each report the envelope cites is in the matching `junit-` artifact with the recorded digest | `…: differs from the digest the observation recorded` |
+| the expected listing and completion record are the bytes the envelope's proof names | `…: differs from the proof` |
+
+When GitHub recorded no digest for an archive (older uploads), the digest
+computed here is used and recorded with `verified_by_github: false` in the
+summary, so the gap is visible rather than hidden.
+
+### Lint and check results
+
+A `lint` or `check` cell has no report. Its `status-` artifact
+(`status.json`, and the cell's `completion-` record when one exists) becomes
+a **command observation**: `success` is a pass, `failure` a fail, and any
+other result (cancelled, skipped) records nothing. The status must name the
+cell's package, job, and environment.
+
+### Where accepted evidence goes
+
+Accepted evidence is recorded through the ordinary recording path (see
+`recording.md`), with the run's branch as the source ref, then appended:
+
+| Run | Scope written | Source ref |
+| --- | --- | --- |
+| `pull_request` | `prs/<n>/` | `refs/heads/<pull request branch>` |
+| `push`, `schedule`, or `workflow_dispatch` of `main` | `main/` | `refs/heads/main` |
+
+A pull-request run is never written to `main/`; a merged pull request's
+evidence reaches `main/` through promotion (`promotion.md`). A `main` run's
+cells, such as the Windows and WSL2 cells only post-merge and nightly runs
+execute, have no pull request to promote from, so their evidence is written
+to `main/` directly; `anchors certify` and release readiness read it there.
+An append that cannot finish leaves the bundle pending on the ingest host
+for `retry-upload` and is exit 7.
+
+Gate-input identity keys need the pull request's head commit in `--repo`'s
+object database (for example `git fetch origin refs/pull/<n>/head`). Without
+it each cell is recorded under its exact tree only, and a command
+observation whose cell declares input paths is rejected.
+
+### Output and exit status
+
+Stdout is one JSON document; progress and every rejection reason go to
+stderr, prefixed `hosted ingest:`.
+
+```json
+{"kind":"hosted_ingest","runs":[{"archives":[{"artifact":"observation-alpha-L1-ubuntu-latest","sha256":"…","verified_by_github":true}],"attempt":1,"commands":["…"],"pull_request":9,"rejected":[],"run_id":123456,"scope":"prs/9","written":["…"]}]}
+```
+
+`scope` is where the run's evidence was written (`prs/<n>` or `main`);
+`pull_request` is present for a pull-request run only. A run that could not
+be imported has an `error` field instead of the counts.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | every artifact was written, or there was nothing to write |
+| 1 | a run was refused (fork, other event, branch, workflow, repository, or attempt, mismatched pull request, a `main` run's head not verified as `main`'s history); nothing of it was written |
+| 2 | invalid flags, or `--repository` is not this repository |
+| 3 | at least one artifact was rejected; the others were written |
+| 5 | a run or its artifact list could not be read from GitHub (with `--recent`, such a run counts as 3) |
+| 7 | storage, Git, or GitHub could not answer for a write, a bundle stays pending, or the authority is not `r2` |
+
+When several runs end differently, the highest-priority status wins:
+7, then 5, then 3, then 1.
+
+## Field rules
+
+The GitHub response fields, archive members, envelopes, and status
+documents the import reads are listed with their validators in
+[input-validation.md](input-validation.md#hosted-ingestion).

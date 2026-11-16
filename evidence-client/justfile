@@ -110,6 +110,10 @@ install *args="":
 cli *args="":
     @cargo run -p evidence-client-cli -- {{args}}
 
+# Decide release readiness of a release_request over a resolved plan (read-only)
+release-ready request plan *args="":
+    @cargo run --quiet -p evidence-client-cli -- release ready --request "{{join(invocation_directory(), request)}}" --plan "{{join(invocation_directory(), plan)}}" --repo "{{justfile_directory()}}/.." {{args}}
+
 # No-op recipe: reference color vars so linters won't report them as unused.
 # Run `just _colors` if you want to exercise this (it does nothing).
 _colors:

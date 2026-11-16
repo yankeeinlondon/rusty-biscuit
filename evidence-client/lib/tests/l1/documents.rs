@@ -6,6 +6,7 @@
 use std::path::Path;
 
 use evidence_client::EvidenceError;
+use evidence_client::anchors::WORKFLOW_PATH;
 use evidence_client::canonical::{self, Json, Object};
 use evidence_client::contracts::{
     self, ArtifactRef, Attachment, AttachmentManifest, Availability, BlobRef, CellIndex,
@@ -1271,7 +1272,7 @@ fn command_body(outcome: &str, attempt: u64) -> CommandObservationBody {
         head: "b".repeat(40),
         tree: "c".repeat(40),
         run: CommandRun {
-            workflow: ".github/workflows/ci.yml".to_owned(),
+            workflow: WORKFLOW_PATH.to_owned(),
             run_id: "500".to_owned(),
             attempt,
         },

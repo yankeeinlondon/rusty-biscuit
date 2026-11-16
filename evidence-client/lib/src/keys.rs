@@ -378,6 +378,17 @@ impl Keys {
         self.key(["anchors".to_owned(), encode_segment(environment)?], ".json")
     }
 
+    /// The evidence authority: `rb/control/cutover.json`.
+    pub fn cutover(&self) -> Result<ObjectKey, EvidenceError> {
+        self.key(["control", "cutover"], ".json")
+    }
+
+    /// A content-addressed canonical plan: `rb/plans/sha256/<sha256>`.
+    pub fn plan(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(sha256, 64..=64, "plan digest")?;
+        self.key(["plans", "sha256", sha256], "")
+    }
+
     /// An immutable prepared release manifest: `rb/releases/<tag>.json`.
     pub fn release(&self, tag: &str) -> Result<ObjectKey, EvidenceError> {
         self.key(["releases".to_owned(), encode_segment(tag)?], ".json")
@@ -388,18 +399,24 @@ impl Keys {
         self.key(["release-results".to_owned(), encode_segment(tag)?], ".json")
     }
 
-    /// A record a release cites:
-    /// `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>.json`.
+    /// A record a release cites, named by the SHA-256 of its bytes:
+    /// `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json`.
+    /// Each version of a record gets its own create-only key, so a record
+    /// that changes between pinning and the final check is pinned again
+    /// beside the old snapshot instead of colliding with it.
     pub fn release_record(
         &self,
         tag: &str,
         cell: &CellKey,
         inputs: &InputDescriptor,
+        sha256: &str,
     ) -> Result<ObjectKey, EvidenceError> {
+        require_hex(sha256, 64..=64, "record digest")?;
         let parts = [
             vec!["releases".to_owned(), encode_segment(tag)?],
             Self::cell_segments(cell)?,
             inputs.segments()?,
+            vec![sha256.to_owned()],
         ];
         self.key(parts.concat(), ".json")
     }
@@ -533,10 +550,12 @@ impl Keys {
         (rebuilt == *key).then(|| (coordinates, revision.to_owned()))
     }
 
-    /// The tag, cell, and inputs of a release-cited record key, when `key`
-    /// is exactly the key [`Self::release_record`] builds for them.
-    pub fn parse_release_record(&self, key: &ObjectKey) -> Option<(String, CellKey, InputDescriptor)> {
+    /// The tag, cell, inputs, and record SHA-256 of a release-cited record
+    /// key, when `key` is exactly the key [`Self::release_record`] builds
+    /// for them.
+    pub fn parse_release_record(&self, key: &ObjectKey) -> Option<(String, CellKey, InputDescriptor, String)> {
         let path = self.relative(key)?.strip_prefix("releases/")?.strip_suffix(".json")?;
+        let (path, sha256) = path.rsplit_once('/')?;
         let segments: Vec<&str> = path.split('/').collect();
         let [tag, package, environment, gate, inputs @ ..] = segments.as_slice() else {
             return None;
@@ -548,7 +567,7 @@ impl Keys {
         };
         let inputs = InputDescriptor::from_segments(inputs)?;
         let tag = decode_segment(tag).ok()?;
-        let rebuilt = self.release_record(&tag, &cell, &inputs).ok()?;
-        (rebuilt == *key).then_some((tag, cell, inputs))
+        let rebuilt = self.release_record(&tag, &cell, &inputs, sha256).ok()?;
+        (rebuilt == *key).then(|| (tag, cell, inputs, sha256.to_owned()))
     }
 }

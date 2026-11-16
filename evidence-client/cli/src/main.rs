@@ -1,4 +1,17 @@
-//! `evidence-client`: the command-line front end of the library.
+//! `evidence-client`: the command-line front end of the library. The command
+//! surface, its machine protocol, and its exit codes are in
+//! `evidence-client/docs/cli.md`.
+
+mod actions;
+mod forge;
+mod hosted;
+mod maintenance;
+mod operator;
+mod producers;
+mod readers;
+mod release;
+mod reuse_actions;
+mod support;
 
 use std::process::ExitCode;
 
@@ -16,6 +29,33 @@ struct Cli {
 enum Command {
     /// Print, as JSON, the document generations this binary reads and writes.
     Compatibility,
+    #[command(flatten)]
+    Readers(readers::Command),
+    #[command(flatten)]
+    Producers(producers::Command),
+    /// A hosted cell's evidence artifact and its protected import.
+    #[command(subcommand)]
+    Hosted(hosted::Command),
+    #[command(flatten)]
+    Maintenance(maintenance::Command),
+    /// Coverage anchors.
+    #[command(subcommand)]
+    Anchors(maintenance::AnchorsCommand),
+    /// Whole-run reuse of a pull request's CI run by its merge push.
+    #[command(subcommand)]
+    Reuse(maintenance::ReuseCommand),
+    /// Retention classification and sweeps.
+    #[command(subcommand)]
+    Retention(maintenance::RetentionCommand),
+    /// Release readiness, authorization, and publication records.
+    #[command(subcommand)]
+    Release(release::ReleaseCommand),
+    /// Store resolved plans.
+    #[command(subcommand)]
+    Plan(release::PlanCommand),
+    /// The evidence authority and operator commands.
+    #[command(subcommand)]
+    Operator(operator::Command),
 }
 
 fn main() -> ExitCode {
@@ -24,6 +64,16 @@ fn main() -> ExitCode {
             println!("{}", compatibility_document());
             ExitCode::SUCCESS
         }
+        Command::Readers(command) => readers::dispatch(&command),
+        Command::Producers(command) => producers::dispatch(&command),
+        Command::Hosted(command) => hosted::dispatch(&command),
+        Command::Maintenance(command) => maintenance::dispatch(&command),
+        Command::Anchors(command) => maintenance::anchors(&command),
+        Command::Reuse(command) => maintenance::reuse(&command),
+        Command::Retention(command) => maintenance::retention(&command),
+        Command::Release(command) => release::release(&command),
+        Command::Plan(command) => release::plan(&command),
+        Command::Operator(command) => operator::dispatch(&command),
     }
 }
 

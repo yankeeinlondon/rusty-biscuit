@@ -80,6 +80,68 @@ let outcome = recording::publish(&client, &recorded).await;
 So a passing run on a host that cannot reach the bucket is still a passing
 run; its evidence waits on disk.
 
+## From a staged hook run to a collection
+
+The pre-push hook does not write a collection itself. It leaves a
+**staging directory** and `evidence-client record-cells` turns that into
+one (`recording::staged`):
+
+```text
+<stage>/
+├── manifest.jsonl            one JSON object per gate invocation
+├── L1/alpha.xml              the JUnit reports the records name
+├── expected-L1.json          the expected test listing (optional)
+├── backend-executions.jsonl  which terminal backends ran (L2 only)
+└── gate-backends.jsonl       which backends each L2 cell requires
+```
+
+A manifest line looks like this; `report_present` may be omitted (it reads
+as `true`), and records of other tiers than `L1`, `L2`, and `browser` are
+skipped:
+
+```json
+{"tier":"L1","package":"alpha","xml":"L1/alpha.xml","exit_code":0,"environment":"macos-latest","duration_s":12.5}
+```
+
+1. `staged::record_cells` reads every record and counts its JUnit report
+   (`junit_counts`). A report that is missing, not well-formed XML, or
+   whose counts are not integers makes the cell `partial`, and so does a
+   failure that names no failing test case.
+2. It assembles a version-2 **receipt**, merging a compatible same-head
+   prior receipt (`--prior-receipt`) for cells this run did not execute,
+   and refuses one that names a complete cell's report the report
+   directory does not hold.
+3. The receipt is adapted to a version-3 collection
+   (`contracts::adapt_receipt_with`) and recorded as above.
+
+A rig leg (`publish-receipt --kind rig`) builds a one-cell receipt the same
+way with `staged::rig_receipt`, after `staged::cross_check_rejection` has
+ruled out a tree other than the head's, a dirty remote worktree, and a
+filtered run.
+
+## Recording `lint` and `check` results
+
+A `lint` or `check` cell has no test report, so it is recorded as a
+**command observation** instead (see [contracts.md](contracts.md)).
+`recording::record_with_commands` stages command observations in the same
+bundle as a run's test observations:
+
+```rust,ignore
+let command = CommandEvidence { observation, status, completion };
+let recorded = recording::record_with_commands(&request, &[command], &git, &NativeFiles, &pending).await?;
+```
+
+Each command observation must be of the request's repository, head, and
+tree, of a plan cell, and its `status` and `completion` bytes must be the
+ones it cites; otherwise nothing is staged. It is recorded under the cell's
+exact tree and, when its gate-input identity is provable and equal to the
+one it recorded, under that identity. Hosted ingestion is the producer that
+uses this today (see [hosted.md](hosted.md)).
+
+`recording::main_retry_predecessor` reads back the `main/` record of a
+cell's exact tree and returns the observation a new run at the same head
+retries, which is what `retry-predecessor` prints.
+
 ## Where bundles live
 
 The evidence directory is `BISCUIT_CI_EVIDENCE_DIR` when set (it must be an
@@ -200,11 +262,11 @@ An insecure file is an `InvalidInput` error saying what is wrong with it
 
 These are decided but not built yet:
 
-- recording the observations of `lint` and `check` commands, not only test
-  cells;
 - reading a producer's line-per-observation JSONL output directly;
-- reading JUnit XML report contents during recording (today a report is
-  attached by digest, not parsed).
+- reading JUnit XML report contents in `recording::record` itself (today a
+  collection's report is attached by digest; only the staging step above
+  parses JUnit).
 
 See [input-validation.md](input-validation.md#operational-state) for every
-field rule of the bundle, acknowledgment, and configuration documents.
+field rule of the bundle, acknowledgment, configuration, and staging
+documents.

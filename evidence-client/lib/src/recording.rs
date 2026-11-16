@@ -8,6 +8,8 @@
 //! failure stays visible and a pass without bytes is recorded but can never
 //! prove. See `evidence-client/docs/recording.md`.
 
+pub mod staged;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
@@ -17,18 +19,20 @@ use biscuit_file::{FileReference, FileReferenceError, FileReferenceKind, FileRes
 use crate::canonical::Json;
 use crate::client::{EvidenceClient, LocalBytes};
 use crate::contracts::{
-    Attachment, Availability, BlobRef, COLLECTION_SIZE_LIMIT, CellRecord, CellRecordHeader,
-    CollectionGroup, Document, MEMBER_LIMIT, Observation, ParsedCollection, ReferenceKind,
-    parse_collection,
+    Attachment, Availability, BlobRef, COLLECTION_SIZE_LIMIT, CONTROL_DOCUMENT_LIMIT, CellIndex,
+    CellRecord, CellRecordHeader, CollectionGroup, CommandGroup, CommandObservation, Document,
+    MEMBER_LIMIT, Observation, ParsedCollection, RECORD_SIZE_LIMIT, ReferenceKind,
+    command_artifact_problems, parse_collection,
 };
 use crate::error::EvidenceError;
-use crate::git_inputs::GitObjects;
-use crate::keys::{CellKey, RepositoryContext, Scope, branch_digest};
+use crate::git_inputs::{GitObjects, ObjectId};
+use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
 use crate::pending::{
     AppendResult, BundleTarget, MemberRef, PendingBundle, PendingManifest, PendingStore,
     SourceContext, scope_text,
 };
-use crate::qualification::{Plan, ProofFile, input_descriptors};
+use crate::qualification::{Plan, ProofFile, input_descriptors, retry_predecessor};
+use crate::storage::ObjectStore;
 
 /// One finished run to record. Nothing is inferred from the current
 /// directory: the plan, scope, source context, and run root are explicit.
@@ -92,6 +96,36 @@ pub struct RunOutcome {
 /// `Integrity` and `Unavailable` come from staging.
 pub async fn record(
     request: &RecordingRequest,
+    git: &dyn GitObjects,
+    local: &dyn LocalBytes,
+    pending: &PendingStore,
+) -> Result<Recorded, EvidenceError> {
+    record_with_commands(request, &[], git, local, pending).await
+}
+
+/// A `lint` or `check` command observation and the original artifact
+/// bytes it cites (plan rule 27).
+#[derive(Debug, Clone)]
+pub struct CommandEvidence {
+    pub observation: CommandObservation,
+    pub status: Vec<u8>,
+    /// Absent for a failure that produced no completion record.
+    pub completion: Option<Vec<u8>>,
+}
+
+/// [`record`], with command observations of the same run staged in the
+/// same bundle: each under its cell's exact tree and, when it is the
+/// cell's provable gate-input identity, under that identity too. The
+/// test outcome describes the collection's observations only.
+///
+/// # Errors
+///
+/// As [`record`]; also `InvalidInput` when a command observation is not
+/// of the source's head and tree or a plan cell, or its artifact bytes are
+/// not the ones it cites or do not bind to its cell and run.
+pub async fn record_with_commands(
+    request: &RecordingRequest,
+    commands: &[CommandEvidence],
     git: &dyn GitObjects,
     local: &dyn LocalBytes,
     pending: &PendingStore,
@@ -181,8 +215,94 @@ pub async fn record(
         }
     }
 
+    let mut command_blobs: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+    let mut by_command_cell: BTreeMap<CellKey, Vec<&CommandEvidence>> = BTreeMap::new();
+    for evidence in commands {
+        let body = evidence.observation.body();
+        let cell = CellKey { package: body.package.clone(), environment: body.environment.clone(), gate: body.gate.clone() };
+        let label = format!("command observation {} of {}/{}/{}", evidence.observation.id(), cell.package, cell.environment, cell.gate);
+        if body.head != source.head.0 || body.tree != source.tree.0 || body.repository_id != request.context.repository_id {
+            return Err(EvidenceError::InvalidInput(format!("{label} is not of the run's repository, head, and tree")));
+        }
+        let problems = command_artifact_problems(&evidence.observation, &evidence.status, evidence.completion.as_deref());
+        if !problems.is_empty() {
+            let joined: Vec<String> = problems.iter().map(ToString::to_string).collect();
+            return Err(EvidenceError::InvalidInput(format!("{label}: {}", joined.join("; "))));
+        }
+        by_command_cell.entry(cell).or_default().push(evidence);
+    }
+    for (cell, evidence) in &by_command_cell {
+        let Some(planned) = request.plan.cell(cell) else {
+            return Err(EvidenceError::InvalidInput(format!(
+                "a command observation is of {}/{}/{}, which is not a cell of the plan",
+                cell.package, cell.environment, cell.gate
+            )));
+        };
+        for inputs in input_descriptors(git, &request.plan, planned, &source.head, &source.tree).await? {
+            let keyed: Vec<&CommandEvidence> = evidence
+                .iter()
+                .copied()
+                .filter(|evidence| match &inputs {
+                    InputDescriptor::Identity(identity) => &evidence.observation.body().gate_input_identity == identity,
+                    InputDescriptor::Tree(_) => true,
+                    InputDescriptor::Narrowed { .. } => false,
+                })
+                .collect();
+            if keyed.is_empty() {
+                continue;
+            }
+            let inputs_text = inputs.segments()?.join("/");
+            let place = format!("the command record of {}/{}/{} at {inputs_text}", cell.package, cell.environment, cell.gate);
+            let mut attachments = Vec::new();
+            for evidence in &keyed {
+                let body = evidence.observation.body();
+                let mut cite = |kind, artifact: &crate::contracts::ArtifactRef, bytes: &[u8]| {
+                    let blob = BlobRef::of(bytes);
+                    command_blobs.entry(blob.sha256.clone()).or_insert_with(|| bytes.to_vec());
+                    attachments.push(Attachment {
+                        observation_id: evidence.observation.id().to_owned(),
+                        reference_kind: kind,
+                        original_reference: artifact.reference.clone(),
+                        original_digest: artifact.sha256.clone(),
+                        availability: Availability::Available(blob),
+                    });
+                };
+                cite(ReferenceKind::CommandStatus, &body.status, &evidence.status);
+                if let (Some(artifact), Some(bytes)) = (&body.completion, &evidence.completion) {
+                    cite(ReferenceKind::CommandCompletion, artifact, bytes);
+                }
+            }
+            let mut runs: BTreeMap<_, Vec<CommandObservation>> = BTreeMap::new();
+            for evidence in &keyed {
+                runs.entry(evidence.observation.body().run.clone()).or_default().push(evidence.observation.clone());
+            }
+            let groups = runs
+                .into_values()
+                .map(CommandGroup::new)
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.into_input_error(&place))?;
+            let header = CellRecordHeader {
+                repository_id: request.context.repository_id,
+                scope: scope_text(&request.scope),
+                cell: cell.clone(),
+                inputs: inputs_text.clone(),
+            };
+            let record = CellRecord::new(header, Vec::new(), groups, attachments)
+                .map_err(|error| error.into_input_error(&place))?;
+            let text = record.to_canonical().map_err(|error| error.into_input_error(&place))?;
+            if targets.iter().any(|target: &BundleTarget| target.cell == *cell && target.inputs == inputs_text) {
+                return Err(EvidenceError::InvalidInput(format!("{place} is also a test record's key")));
+            }
+            targets.push(BundleTarget { cell: cell.clone(), inputs: inputs_text, record: MemberRef::of(text.as_bytes()) });
+            records.push(text.into_bytes());
+        }
+    }
+
     let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
     members.insert(biscuit_hash::sha256_hash_bytes(&request.collection), request.collection.clone());
+    for (digest, bytes) in command_blobs {
+        members.insert(digest, bytes);
+    }
     for record in records {
         members.insert(biscuit_hash::sha256_hash_bytes(&record), record);
     }
@@ -420,6 +540,72 @@ impl<'a> LocalFiles<'a> {
         }
         Ok(attachments)
     }
+}
+
+/// The verified cell record at one key, or `None` when no index exists.
+///
+/// # Errors
+///
+/// `Malformed`/`IncompatibleVersion` for an index or revision that does not
+/// validate or is not the one the index names; the store's own errors.
+pub async fn read_record(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    scope: &Scope,
+    cell: &CellKey,
+    inputs: &InputDescriptor,
+) -> Result<Option<CellRecord>, EvidenceError> {
+    let index_key = keys.cell_index(scope, cell, inputs)?;
+    let Some(body) = store.get(&index_key, CONTROL_DOCUMENT_LIMIT as u64).await? else {
+        return Ok(None);
+    };
+    let bytes = body.bytes().await?;
+    let index = CellIndex::load(&bytes).map_err(|error| error.into_stored_error(&index_key.0))?;
+    let revision = keys.revision(scope, cell, inputs, &index.sha256)?;
+    let relative = revision.0.split_once('/').map_or(revision.0.as_str(), |(_, rest)| rest);
+    let malformed = |reason: String| EvidenceError::Malformed { key: index_key.0.clone(), reason };
+    if index.revision != relative {
+        return Err(malformed(format!("names revision {}, which is not this cell's revision", index.revision)));
+    }
+    let Some(body) = store.get(&revision, RECORD_SIZE_LIMIT as u64).await? else {
+        return Err(malformed(format!("names revision {}, which is absent", revision.0)));
+    };
+    let content = body.bytes().await?;
+    index.verify(&content).map_err(|error| error.into_stored_error(&revision.0))?;
+    CellRecord::load(&content).map(Some).map_err(|error| error.into_stored_error(&revision.0))
+}
+
+/// `observation_notes.retry_predecessor` over the bucket: the one
+/// unsuperseded whole-tier observation of `cell` that main's exact-tree
+/// record holds from a run at `head`, which a run of the cell starting
+/// now retries. `None` when there is no record, no such observation, or
+/// several (which are themselves unordered).
+///
+/// Only main is read: a rig, the one caller that names a predecessor,
+/// records main observations only.
+///
+/// # Errors
+///
+/// As [`read_record`].
+pub async fn main_retry_predecessor(
+    store: &dyn ObjectStore,
+    context: &RepositoryContext,
+    cell: &CellKey,
+    head: &ObjectId,
+    tree: &ObjectId,
+) -> Result<Option<String>, EvidenceError> {
+    let keys = Keys::new(context);
+    let inputs = InputDescriptor::Tree(tree.clone());
+    let Some(record) = read_record(store, &keys, &Scope::Main, cell, &inputs).await? else {
+        return Ok(None);
+    };
+    let observations: Vec<Observation> = record
+        .groups()
+        .iter()
+        .filter(|group| group.head() == head.0 && group.environment() == cell.environment)
+        .flat_map(|group| group.observations().iter().cloned())
+        .collect();
+    Ok(retry_predecessor(&observations, &cell.package, &cell.gate))
 }
 
 /// [`LocalBytes`] over this host's filesystem.

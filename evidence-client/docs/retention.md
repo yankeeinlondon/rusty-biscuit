@@ -32,10 +32,10 @@ let certificate = client
     .certify_retention(&RetentionRequest::sweep(context.clone()))
     .await?;
 
-// A pull request was closed. `promoted` lists the merged pull requests a
-// completed promotion boundary covers (empty until promotion fills it).
+// A pull request was closed. A merged one is cleaned only once a completed
+// promotion boundary under `rb/promotions/` covers it.
 let certificate = client
-    .certify_retention(&RetentionRequest::pull_request_closed(context, 152, promoted))
+    .certify_retention(&RetentionRequest::pull_request_closed(context, 152))
     .await?;
 
 assert!(certificate.cancelled.is_empty() || certificate.deleted.is_empty());
@@ -44,6 +44,11 @@ assert!(certificate.cancelled.is_empty() || certificate.deleted.is_empty());
 Both calls return a `RetentionCertificate` and also store it. Running either
 again is always safe: a second run finds less to do, never something new to
 lose.
+
+The protected maintenance workflow runs them as `evidence-client retention
+sweep` and `evidence-client retention certify --pull-request 152`; each
+prints a `retention_run` summary naming the stored certificate (see
+[the CLI page](cli.md#retention)).
 
 ## What retention keeps
 
@@ -180,9 +185,12 @@ came from. A pull request the forge does not know is `InvalidInput`.
   conflicts, and retry predecessors. Revisions the last complete sweep
   already found released are deleted the same way a sweep deletes them.
 - **Merged:** cleanup needs proof that the merged result's evidence has been
-  promoted. A merged pull request missing from `RetentionRequest::promoted`
-  gets a stored certificate whose `cancelled` says so, and nothing is read,
-  compacted, or deleted.
+  promoted: a completed promotion boundary (`rb/promotions/<head>.json`)
+  whose `pull_requests` lists it. Retention reads every boundary itself
+  (`promotion::covered_pull_requests`). When none covers the pull request,
+  or a boundary does not validate, the stored certificate's `cancelled` says
+  so, and nothing is read, compacted, or deleted. See
+  [Promotion](promotion.md).
 
 An observation that lands while the cleanup runs (one the request did not
 see when it first read that index) is always kept and left for the next
@@ -262,22 +270,47 @@ Retention fails closed: when it cannot be sure, it keeps.
 |---|---|
 | A listing errors or cannot be completed, or the store refuses a request | `Err`, nothing changed |
 | An index, revision, sweep manifest, or page is unreadable or does not validate | a `cancelled` reason, `complete: false`, nothing deleted (compaction elsewhere still runs) |
-| An object outside the layout, a prepared release manifest (`rb/releases/<tag>.json`), a promotion, or a legacy receipt | a `cancelled` reason: this client cannot validate those yet, so nothing is deleted |
+| An object outside the layout, a release manifest, pin page, record snapshot, or promotion boundary that does not validate, or any legacy receipt | a `cancelled` reason, nothing deleted (a legacy receipt has no reader yet) |
 | No complete sweep yet, or the last one is less than 24 hours old | a `cancelled` reason, nothing deleted |
 | The store changed before deletion in every one of 3 rounds | `Unavailable` |
 | Another sweep moved the pointer first | `Unavailable`; the next sweep compares against that one |
 | A request for another repository | `InvalidInput` |
 
-Release snapshots (`rb/releases/<tag>/<cell>/<inputs>.json`) are read as
-cell records, and every blob they cite is kept.
+## Release and promotion documents
+
+Retention never deletes anything under `rb/releases/` or `rb/promotions/`,
+and it reads every object there on each request, because those documents
+decide what else must stay:
+
+| Object | Retention checks | Then keeps |
+|---|---|---|
+| A release manifest, `rb/releases/<tag>.json` | it validates, is this repository's, and names `<tag>` in its batch; its pin pages verify; every snapshot its pins name exists | every blob its pins cite |
+| A pin page, `rb/releases/<lead tag>/pins/<sha256>.json` | its bytes hash to its key | every blob its pins cite, even when no manifest names it |
+| A record snapshot, `rb/releases/<lead tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json` | its bytes hash to its key and it is the record of that cell and inputs | every blob its record cites |
+| A promotion boundary, `rb/promotions/<head>.json` | it validates and describes `<head>` and this repository | nothing |
+
+A pin page or snapshot that no manifest names is what an authorization
+leaves when it was refused after pinning (for example, main moved). It is
+kept and read like a cited one.
+
+A promotion boundary keeps nothing alive. The observations it promoted were
+merged into main's own records, which cite their blobs; the pull-request
+revisions it read are exactly what pull-request cleanup is meant to remove
+once the boundary exists.
+
+```text
+rb/releases/alpha-v1%2E0%2E0.json                                    manifest
+rb/releases/alpha-v1%2E0%2E0/pins/9f….json                           pin page  -> blobs
+rb/releases/alpha-v1%2E0%2E0/alpha/macos-latest/L1/tree-cc…/4b….json  snapshot  -> blobs
+```
+
+Any object that fails its check adds a `cancelled` reason naming it, so
+nothing is deleted while it exists. See [Release](release.md) for how these
+objects are written.
 
 ## Planned
 
-- **Promotion acknowledgments:** protected promotion will fill
-  `RetentionRequest::promoted` from its durable boundaries; until then a
-  merged pull request is never cleaned.
-- **Readers for release manifests, promotions, and legacy receipts:** once
-  these documents are defined, retention will read the pins they hold
-  instead of cancelling deletion whenever one exists.
+- **A reader for legacy receipts:** until one exists, any object under
+  `rb/legacy/` cancels deletion.
 - **Lifecycle expiry of grace copies** is an operator rule on the bucket;
   the client only stops counting a grace copy as a reference after 14 days.

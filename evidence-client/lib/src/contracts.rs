@@ -20,16 +20,24 @@
 //! the documents.
 
 mod adapter;
+mod anchor_envelope;
 mod attachment;
 mod cell_record;
 mod command;
+mod cutover_state;
 mod document;
 mod maintenance;
 mod original;
 mod parse;
 mod pointers;
+mod promotion_boundary;
 mod proofs;
+mod release_manifest;
 
+pub use anchor_envelope::*;
+pub use cutover_state::*;
+pub use promotion_boundary::*;
+pub use release_manifest::*;
 pub use adapter::{
     AdaptedReceipt, AdapterOptions, HostReportReader, ReportReadFailure, ReportReader,
     adapt_receipt, adapt_receipt_with,
@@ -146,6 +154,22 @@ pub const INTRODUCED: &[Generation] = &[
     },
     Generation {
         kind: "publication_result",
+        version: 1,
+    },
+    Generation {
+        kind: "release_request",
+        version: 1,
+    },
+    Generation {
+        kind: "release_readiness",
+        version: 1,
+    },
+    Generation {
+        kind: "release_authorization",
+        version: 1,
+    },
+    Generation {
+        kind: "publication_record",
         version: 1,
     },
     Generation {

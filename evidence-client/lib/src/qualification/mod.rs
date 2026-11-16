@@ -8,6 +8,7 @@
 //! point lookups and calls it. See `evidence-client/docs/qualification.md`.
 
 mod commands;
+mod decision;
 mod lineage;
 mod lookup;
 mod plan;
@@ -23,6 +24,10 @@ use crate::keys::{CellKey, RepositoryContext, Scope};
 use crate::storage::{ETag, ObjectKey};
 
 pub use commands::{CommandArtifacts, CommandDecision, resolve_command_proofs};
+pub use decision::{
+    DECISION_SCHEMA_VERSION, DecisionBinding, accepted_json, accepted_text, blocked_json, decision_document,
+    rejections_file_text, rejections_json,
+};
 pub use lineage::{merge_observations, retry_predecessor};
 pub use lookup::{FRESHNESS_ROUNDS, input_descriptors};
 pub(crate) use lookup::evaluate;

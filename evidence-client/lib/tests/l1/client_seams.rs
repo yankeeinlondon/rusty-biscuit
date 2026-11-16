@@ -1,31 +1,20 @@
 //! The public seams compile against injected fakes, and the error-to-exit
 //! mapping callers rely on is fixed.
 
-use std::future::Future;
 use std::path::Path;
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::{Context, Poll, Waker};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use evidence_client::git_inputs::{ObjectId, RawTreeEntry, TreeEntry};
-use evidence_client::promotion::{PromotionRequest, PullRequestFacts};
+use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::storage::{ETag, ListPage, ObjectBody, ObjectKey, ObjectMeta, PutOutcome};
 use evidence_client::{
     CellDecision, CellKey, CellState, Clock, EvidenceClient, EvidenceError, Forge, GitObjects,
     LocalBytes, ObjectStore, RepositoryContext, Services,
     VerificationResult,
 };
-
-/// Every fake below answers synchronously, so one poll completes the future.
-fn ready<F: Future>(future: F) -> F::Output {
-    match pin!(future).as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a fake service suspended"),
-    }
-}
 
 struct Empty;
 
@@ -75,6 +64,18 @@ impl Forge for Empty {
     async fn pull_request(&self, _: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
         Ok(None)
     }
+    async fn merged_pull_requests(&self, _: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake lists no merged pull requests".to_owned()))
+    }
+    async fn branch_head(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no branches".to_owned()))
+    }
+    async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no tags".to_owned()))
+    }
+    async fn release(&self, _: &str) -> Result<Option<ReleaseFacts>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no releases".to_owned()))
+    }
 }
 
 impl Clock for Empty {
@@ -113,18 +114,6 @@ fn the_repository_binding_is_rusty_biscuit() {
     assert_eq!(context.repository_id, 1_131_837_348);
     assert_eq!(context.full_name, "yankeeinlondon/rusty-biscuit");
     assert_eq!(client().context(), &context);
-}
-
-#[test]
-fn unbuilt_operations_report_unimplemented_and_exit_unavailable() {
-    let client = client();
-    let head = ObjectId("a".repeat(40));
-    let promotion = PromotionRequest { context: client.context().clone(), main_head: head };
-    let error = ready(client.promote(&promotion)).expect_err("promote is not built yet");
-    assert!(matches!(error, EvidenceError::Unimplemented("promote")), "{error:?}");
-    // An unbuilt operation must never read as a completed operation that
-    // found nothing: work stays scheduled.
-    assert_eq!(error.exit_code(), 7);
 }
 
 #[test]

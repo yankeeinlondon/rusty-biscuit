@@ -22,7 +22,7 @@ use evidence_client::contracts::{
 };
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::{InputDescriptor, Keys, branch_digest};
-use evidence_client::promotion::PullRequestFacts;
+use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::qualification::{FRESHNESS_ROUNDS, Plan};
 use evidence_client::storage::{ETag, ListPage, ObjectBody, ObjectKey, ObjectMeta, PutOutcome};
 use evidence_client::{
@@ -160,6 +160,18 @@ struct Facts(Option<PullRequestFacts>);
 impl Forge for Facts {
     async fn pull_request(&self, _: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
         Ok(self.0.clone())
+    }
+    async fn merged_pull_requests(&self, _: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake lists no merged pull requests".to_owned()))
+    }
+    async fn branch_head(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no branches".to_owned()))
+    }
+    async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no tags".to_owned()))
+    }
+    async fn release(&self, _: &str) -> Result<Option<ReleaseFacts>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no releases".to_owned()))
     }
 }
 

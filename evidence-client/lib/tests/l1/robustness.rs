@@ -2284,3 +2284,432 @@ fn robustness_pending_state_and_host_config_fields() {
         assert_eq!(problems[0].code, code, "{name}: {problems:?}");
     }
 }
+
+// --- Promotion boundaries ------------------------------------------------
+
+const PROMOTION_BOUNDARY_CELLS: &[Cell] = &[
+    ("control", &[], &[]),
+    ("repository-id-zero", &[Set("/repository_id", "0")], &[("invalid-field", "/repository_id")]),
+    ("head-short", &[Set("/head", r#""abc""#)], &[("invalid-field", "/head")]),
+    // The first boundary has no previous one.
+    ("previous-absent", &[Remove("/previous")], &[]),
+    ("previous-null", &[Set("/previous", "null")], &[("null-field", "/previous")]),
+    ("previous-is-head", &[Set("/previous", r#""2222222222222222222222222222222222222222""#)], &[("invalid-field", "/previous")]),
+    ("plan-uppercase", &[Set("/plan_sha256", r#""EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE""#)], &[("invalid-field", "/plan_sha256")]),
+    ("plan-absent", &[Remove("/plan_sha256")], &[("missing-field", "/plan_sha256")]),
+    // Merged pull requests: the shared list walk.
+    ("pulls-absent", &[Remove("/pull_requests")], &[("missing-field", "/pull_requests")]),
+    ("pulls-null", &[Set("/pull_requests", "null")], &[("null-field", "/pull_requests")]),
+    ("pulls-wrong-type", &[Set("/pull_requests", "{}")], &[("invalid-field", "/pull_requests")]),
+    // A direct push covers no pull request and so reads no source.
+    ("pulls-empty", &[Set("/pull_requests", "[]"), Set("/sources", "[]")], &[]),
+    ("pulls-mixed", &[Set("/pull_requests/1", "7")], &[("invalid-field", "/pull_requests/1")]),
+    (
+        "pulls-all-invalid",
+        &[Set("/pull_requests/0", "7"), Set("/pull_requests/1", r#""one""#)],
+        &[("invalid-field", "/pull_requests/0"), ("invalid-field", "/pull_requests/1")],
+    ),
+    ("pulls-duplicate", &[Set("/pull_requests/1/number", "1")], &[("invalid-field", "/pull_requests")]),
+    ("pull-number-zero", &[Set("/pull_requests/0/number", "0")], &[("invalid-field", "/pull_requests/0/number")]),
+    ("pull-head-ref-empty", &[Set("/pull_requests/0/head_ref", r#""""#)], &[("invalid-field", "/pull_requests/0/head_ref")]),
+    ("pull-merge-commit-absent", &[Remove("/pull_requests/0/merge_commit")], &[("missing-field", "/pull_requests/0/merge_commit")]),
+    ("pull-merge-commit-null", &[Set("/pull_requests/0/merge_commit", "null")], &[("null-field", "/pull_requests/0/merge_commit")]),
+    ("pull-unknown-field", &[Set("/pull_requests/0/merged_at", "1")], &[("unknown-field", "/pull_requests/0/merged_at")]),
+    // Cells.
+    ("cells-null", &[Set("/cells", "null")], &[("null-field", "/cells")]),
+    ("cells-empty", &[Set("/cells", "[]")], &[]),
+    ("cell-outcome-unknown", &[Set("/cells/0/outcome", r#""skipped""#)], &[("invalid-field", "/cells/0/outcome")]),
+    ("cell-environment-unknown", &[Set("/cells/0/environment", r#""freebsd""#)], &[("invalid-field", "/cells/0/environment")]),
+    ("cells-unsorted", &[Set("/cells/0/package", r#""zeta""#)], &[("invalid-field", "/cells")]),
+    // Sources.
+    ("sources-null", &[Set("/sources", "null")], &[("null-field", "/sources")]),
+    ("sources-empty", &[Set("/sources", "[]")], &[]),
+    ("sources-mixed", &[Set("/sources/1", "7")], &[("invalid-field", "/sources/1")]),
+    ("source-uncovered-pull", &[Set("/sources/0/pull_request", "9")], &[("invalid-field", "/sources/0/pull_request")]),
+    ("source-fork-pull", &[Set("/sources/0/pull_request", "2")], &[("invalid-field", "/sources/0/pull_request")]),
+    ("source-other-scope", &[Set("/sources/0/scope", r#""prs/2""#)], &[("invalid-field", "/sources/0/scope")]),
+    ("source-inputs-not-a-descriptor", &[Set("/sources/0/inputs", r#""latest""#)], &[("invalid-field", "/sources/0/inputs")]),
+    ("source-revision-not-content-named", &[Set("/sources/0/revision", r#""revisions/prs/1/x.json""#)], &[("integrity", "/sources/0/revision")]),
+    ("source-etag-empty", &[Set("/sources/0/etag", r#""""#)], &[("invalid-field", "/sources/0/etag")]),
+    ("source-etag-absent", &[Remove("/sources/0/etag")], &[("missing-field", "/sources/0/etag")]),
+    ("contexts-empty", &[Set("/sources/0/contexts", "[]")], &[("invalid-field", "/sources/0/contexts")]),
+    ("contexts-duplicate", &[Set("/sources/0/contexts/1", r#"{"collection_id":"dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd","environment":"macos-latest","head":"1111111111111111111111111111111111111111","outcome":"promoted","tree":"cccccccccccccccccccccccccccccccccccccccc"}"#)], &[("invalid-field", "/sources/0/contexts")]),
+    (
+        "context-two-origins",
+        &[Set("/sources/0/contexts/0/run", r#"{"attempt":1,"run_id":"7","workflow":"ci"}"#)],
+        &[("invalid-field", "/sources/0/contexts/0/collection_id")],
+    ),
+    ("context-no-origin", &[Remove("/sources/0/contexts/0/collection_id")], &[("invalid-field", "/sources/0/contexts/0/collection_id")]),
+    ("context-run-attempt-zero", &[Set("/sources/0/contexts/1/run/attempt", "0")], &[("invalid-field", "/sources/0/contexts/1/run/attempt")]),
+    ("context-outcome-unknown", &[Set("/sources/0/contexts/0/outcome", r#""passed""#)], &[("invalid-field", "/sources/0/contexts/0/outcome")]),
+    ("context-outcome-null", &[Set("/sources/0/contexts/0/outcome", "null")], &[("null-field", "/sources/0/contexts/0/outcome")]),
+    ("version-other", &[Set("/schema_version", "2")], &[("incompatible", "/schema_version")]),
+    ("unknown-field", &[Set("/covered", "[1]")], &[("unknown-field", "/covered")]),
+];
+
+#[test]
+fn robustness_promotion_boundary_fields() {
+    use evidence_client::contracts::{
+        CellOutcome, CommandRun, ContextOrigin, ContextOutcome, MergedPullRequest, PromotedCell,
+        PromotionBoundary, PromotionSource, SourceContext,
+    };
+
+    let git = |digit: char| digit.to_string().repeat(40);
+    let digest = "d".repeat(64);
+    let cell = |package: &str| CellKey { package: package.into(), environment: "macos-latest".into(), gate: "L1".into() };
+    let pull = |number: u64, head_repository_id: u64| MergedPullRequest {
+        number,
+        head_repository_id,
+        head_ref: format!("refs/heads/feature-{number}"),
+        head_sha: git('1'),
+        merge_commit: git('2'),
+    };
+    let context = |origin: ContextOrigin, outcome: ContextOutcome| SourceContext {
+        origin,
+        environment: "macos-latest".into(),
+        head: git('1'),
+        tree: git('c'),
+        outcome,
+    };
+    let source = |inputs: String| PromotionSource {
+        pull_request: 1,
+        scope: "prs/1".into(),
+        cell: cell("alpha"),
+        index: format!("prs/1/alpha/macos-latest/L1/{inputs}.json"),
+        revision: format!("revisions/prs/1/alpha/macos-latest/L1/{inputs}/{digest}.json"),
+        inputs,
+        etag: "\"m1\"".into(),
+        sha256: digest.clone(),
+        contexts: vec![
+            context(ContextOrigin::Collection(digest.clone()), ContextOutcome::Promoted),
+            context(
+                ContextOrigin::Command(CommandRun { workflow: "ci".into(), run_id: "7".into(), attempt: 1 }),
+                ContextOutcome::InputsDiffer,
+            ),
+        ],
+    };
+    let boundary = PromotionBoundary {
+        repository_id: 1_131_837_348,
+        head: git('2'),
+        previous: Some(git('0')),
+        plan_sha256: "e".repeat(64),
+        // #2 is a fork: covered, never read.
+        pull_requests: vec![pull(1, 1_131_837_348), pull(2, 4242)],
+        cells: vec![
+            PromotedCell { cell: cell("alpha"), outcome: CellOutcome::Promoted },
+            PromotedCell { cell: cell("beta"), outcome: CellOutcome::Missing },
+        ],
+        sources: vec![source("a".repeat(64)), source(format!("tree-{}", git('c')))],
+    };
+    let text = boundary.to_canonical().expect("the control is valid");
+    assert_eq!(PromotionBoundary::load(text.as_bytes()).expect("control"), boundary);
+
+    run(&json(text.as_bytes()), PROMOTION_BOUNDARY_CELLS, plain, document_problems::<PromotionBoundary>);
+
+    // A source branch's scope is its digest of the head repository and ref.
+    let branch = boundary.pull_requests[0].branch_scope();
+    assert_eq!(branch, format!("branches/{}", evidence_client::keys::branch_digest(1_131_837_348, "feature-1")));
+    let mut sourced = boundary.clone();
+    sourced.sources[0].scope = branch;
+    sourced.sources.sort_by(|left, right| (&left.cell, &left.inputs, &left.scope).cmp(&(&right.cell, &right.inputs, &right.scope)));
+    assert!(sourced.to_canonical().is_ok(), "the branch scope is a source of #1");
+}
+
+// --- Anchor envelopes -----------------------------------------------------
+
+/// A certified `wsl2-ubuntu` certification at commit `1…1`, built as a
+/// nightly builds it, with `certified` as given.
+fn anchor_certification(certified: bool) -> String {
+    use evidence_client::anchors::{EnvironmentPolicy, RunFacts, certification_document};
+
+    let contract = canonical::identity("alpha/L1");
+    let plan = json(
+        format!(
+            r#"{{"cells":[{{"environment":"wsl2-ubuntu","execution":"execute","gate":"L1","package":"alpha","reusable":true,"state":"pending"}}],
+            "coverage_anchors":[{{"anchor":null,"environment":"wsl2-ubuntu","inherited_cells":[],"mode":"full","policy_delta":[],
+            "reason":"bootstrap-no-run","reopened_cells":[],"required_cells":[{{"contract":"{contract}","gate":"L1","package":"alpha"}}],
+            "source":{{"head":null,"kind":"none","run_id":null}}}}]}}"#
+        )
+        .as_bytes(),
+    );
+    let run = RunFacts { run_id: 21, attempt: 1, head: "1".repeat(40), tree: "a".repeat(40) };
+    let policy = EnvironmentPolicy::new("wsl2-ubuntu", &["schedule", "workflow_dispatch"]);
+    let document = certification_document(&plan, "wsl2-ubuntu", &run, &[policy], (1, 1), certified).expect("certifiable");
+    canonical::canonical(&document)
+}
+
+fn anchor_envelope(certification: String) -> contracts::AnchorEnvelope {
+    contracts::AnchorEnvelope {
+        environment: "wsl2-ubuntu".to_owned(),
+        head: "1".repeat(40),
+        certification_sha256: biscuit_hash::sha256_hash_bytes(certification.as_bytes()),
+        certification,
+        plan_sha256: "e".repeat(64),
+        evidence: vec![contracts::CitedEvidence {
+            package: "alpha".to_owned(),
+            gate: "L1".to_owned(),
+            identifier: "0".repeat(64),
+        }],
+    }
+}
+
+/// [`plain`], with `certification_sha256` recomputed unless the cell edits
+/// it, so a certification edit tests the certification.
+fn resealed(control: &Json, edits: &[Edit]) -> Json {
+    let document = edited(control, edits);
+    let touches_digest = edits.iter().any(|edit| match edit {
+        Set(pointer, _) | Remove(pointer) => pointer.starts_with("/certification_sha256"),
+    });
+    let text = document.as_object().and_then(|object| object.get("certification")).and_then(Json::as_str);
+    match text {
+        Some(text) if !touches_digest => {
+            let digest = biscuit_hash::sha256_hash_bytes(text.as_bytes());
+            put(&document, &tokens("/certification_sha256"), Some(&Json::string(&digest)))
+        }
+        _ => document,
+    }
+}
+
+const ANCHOR_ENVELOPE_CELLS: &[Cell] = &[
+    ("control", &[], &[]),
+    ("version-other", &[Set("/schema_version", "2")], &[("incompatible", "/schema_version")]),
+    ("environment-absent", &[Remove("/environment")], &[("missing-field", "/environment")]),
+    ("environment-null", &[Set("/environment", "null")], &[("null-field", "/environment")]),
+    ("environment-unknown", &[Set("/environment", r#""freebsd""#)], &[("invalid-field", "/environment")]),
+    ("environment-not-certified", &[Set("/environment", r#""windows-latest""#)], &[("invalid-field", "/certification")]),
+    ("head-short", &[Set("/head", r#""1111""#)], &[("invalid-field", "/head")]),
+    ("head-not-certified", &[Set("/head", r#""2222222222222222222222222222222222222222""#)], &[("invalid-field", "/head")]),
+    ("certification-absent", &[Remove("/certification")], &[("missing-field", "/certification")]),
+    ("certification-null", &[Set("/certification", "null")], &[("null-field", "/certification")]),
+    ("certification-number", &[Set("/certification", "7")], &[("invalid-field", "/certification")]),
+    ("certification-empty", &[Set("/certification", r#""""#)], &[("invalid-field", "/certification")]),
+    ("certification-not-json", &[Set("/certification", r#""{\"head\":""#)], &[("invalid-certification", "/certification")]),
+    (
+        "certification-other-version",
+        &[Set("/certification", r#""{\"schema_version\":2}""#)],
+        &[("invalid-certification", "/certification")],
+    ),
+    ("certification-sha256-uppercase", &[Set("/certification_sha256", r#""AA""#)], &[("invalid-field", "/certification_sha256")]),
+    (
+        "certification-sha256-other",
+        &[Set("/certification_sha256", r#""0000000000000000000000000000000000000000000000000000000000000000""#)],
+        &[("integrity", "/certification_sha256")],
+    ),
+    ("plan-absent", &[Remove("/plan_sha256")], &[("missing-field", "/plan_sha256")]),
+    ("plan-short", &[Set("/plan_sha256", r#""eeee""#)], &[("invalid-field", "/plan_sha256")]),
+    ("evidence-absent", &[Remove("/evidence")], &[("missing-field", "/evidence")]),
+    ("evidence-null", &[Set("/evidence", "null")], &[("null-field", "/evidence")]),
+    ("evidence-wrong-type", &[Set("/evidence", r#""alpha""#)], &[("invalid-field", "/evidence")]),
+    ("evidence-empty", &[Set("/evidence", "[]")], &[]),
+    (
+        "evidence-mixed",
+        &[Set("/evidence/1", r#"{"package":"alpha"}"#)],
+        &[("missing-field", "/evidence/1/gate"), ("missing-field", "/evidence/1/identifier")],
+    ),
+    ("evidence-all-invalid", &[Set("/evidence", "[7]")], &[("invalid-field", "/evidence/0")]),
+    (
+        "evidence-duplicate",
+        &[Set("/evidence/1", r#"{"gate":"L1","identifier":"x","package":"alpha"}"#)],
+        &[("invalid-field", "/evidence")],
+    ),
+    ("evidence-uncovered-cell", &[Set("/evidence/0/package", r#""beta""#)], &[("invalid-field", "/evidence")]),
+    ("evidence-gate-unknown", &[Set("/evidence/0/gate", r#""L9""#)], &[("invalid-field", "/evidence/0/gate")]),
+    ("evidence-identifier-empty", &[Set("/evidence/0/identifier", r#""""#)], &[("invalid-field", "/evidence/0/identifier")]),
+    ("evidence-unknown-field", &[Set("/evidence/0/run", "1")], &[("unknown-field", "/evidence/0/run")]),
+    ("unknown-field", &[Set("/anchor", r#""x""#)], &[("unknown-field", "/anchor")]),
+];
+
+#[test]
+fn robustness_anchor_envelope_fields() {
+    let control = anchor_envelope(anchor_certification(true));
+    let text = control.to_canonical().expect("the control is valid");
+    assert_eq!(contracts::AnchorEnvelope::load(text.as_bytes()).expect("loads"), control);
+    run(&json(text.as_bytes()), ANCHOR_ENVELOPE_CELLS, resealed, document_problems::<contracts::AnchorEnvelope>);
+
+    // A certification that is valid but not certified can never anchor.
+    let uncertified = canonical::canonical(&anchor_envelope(anchor_certification(false)).to_json());
+    let problems = document_problems::<contracts::AnchorEnvelope>(&json(uncertified.as_bytes()));
+    assert_eq!(located(&problems), expected(&[("not-certified", "/certification")]));
+
+    // The certification's own bytes go through the strict loader: a
+    // duplicate key inside them is refused.
+    let certification = anchor_certification(true).replacen('{', r#"{"head":"x","#, 1);
+    let duplicate = canonical::canonical(&anchor_envelope(certification).to_json());
+    let problems = document_problems::<contracts::AnchorEnvelope>(&json(duplicate.as_bytes()));
+    assert_eq!(located(&problems), expected(&[("invalid-certification", "/certification")]));
+    assert!(problems[0].message.contains("duplicate key"), "{problems:?}");
+}
+
+// --- Release documents ----------------------------------------------------
+
+const RELEASE_REQUEST_CELLS: &[Cell] = &[
+    ("control", &[], &[]),
+    // An empty inventory is a valid request with nothing to release.
+    ("candidates-empty", &[Set("/candidates", "[]")], &[]),
+    ("candidates-null", &[Set("/candidates", "null")], &[("null-field", "/candidates")]),
+    ("candidates-absent", &[Remove("/candidates")], &[("missing-field", "/candidates")]),
+    ("candidates-repeated", &[Set("/candidates/1", r#"{"package":"alpha","tag":"alpha-v1.0.0","version":"1.0.0"}"#)], &[("invalid-field", "/candidates")]),
+    ("head-short", &[Set("/head", r#""2222""#)], &[("invalid-field", "/head")]),
+    ("package-with-a-slash", &[Set("/candidates/0/package", r#""al/pha""#), Set("/candidates/0/tag", r#""al/pha-v1.0.0""#), Remove("/candidates/0/previous_tag")], &[("invalid-field", "/candidates/0/package")]),
+    ("version-not-semver", &[Set("/candidates/0/version", r#""v1""#), Set("/candidates/0/tag", r#""alpha-vv1""#)], &[("invalid-field", "/candidates/0/version")]),
+    ("tag-not-derived", &[Set("/candidates/0/tag", r#""alpha-1.0.0""#)], &[("invalid-field", "/candidates/0/tag")]),
+    ("previous-tag-other-package", &[Set("/candidates/0/previous_tag", r#""beta-v0.9.0""#)], &[("invalid-field", "/candidates/0/previous_tag")]),
+    ("previous-tag-is-the-tag", &[Set("/candidates/0/previous_tag", r#""alpha-v1.0.0""#)], &[("invalid-field", "/candidates/0/previous_tag")]),
+    ("previous-tag-null", &[Set("/candidates/0/previous_tag", "null")], &[("null-field", "/candidates/0/previous_tag")]),
+    // A first release has no previous tag.
+    ("previous-tag-absent", &[Remove("/candidates/0/previous_tag")], &[]),
+    ("candidate-unknown-field", &[Set("/candidates/0/state", r#""new""#)], &[("unknown-field", "/candidates/0/state")]),
+    ("version-other", &[Set("/schema_version", "2")], &[("incompatible", "/schema_version")]),
+];
+
+const RELEASE_MANIFEST_CELLS: &[Cell] = &[
+    ("control", &[], &[]),
+    ("batch-empty", &[Set("/batch", "[]")], &[("invalid-field", "/batch")]),
+    ("batch-unsorted", &[Set("/batch/0/package", r#""zeta""#), Set("/batch/0/tag", r#""zeta-v1.0.0""#), Set("/batch/0/previous_tag", r#""zeta-v0.9.0""#), Set("/lead_tag", r#""zeta-v1.0.0""#)], &[("invalid-field", "/batch")]),
+    ("lead-tag-not-first", &[Set("/lead_tag", r#""beta-v1.1.0""#)], &[("invalid-field", "/lead_tag")]),
+    ("previous-target-without-tag", &[Remove("/batch/0/previous_tag")], &[("invalid-field", "/batch/0/previous_target")]),
+    ("previous-target-absent", &[Remove("/batch/0/previous_target")], &[("invalid-field", "/batch/0/previous_target")]),
+    ("previous-target-short", &[Set("/batch/0/previous_target", r#""1111""#)], &[("invalid-field", "/batch/0/previous_target")]),
+    ("main-head-not-the-head", &[Set("/authorization/main_head", r#""3333333333333333333333333333333333333333""#)], &[("invalid-field", "/authorization/main_head")]),
+    ("rounds-zero", &[Set("/authorization/rounds", "0")], &[("invalid-field", "/authorization/rounds")]),
+    ("time-null", &[Set("/authorization/time", "null")], &[("null-field", "/authorization/time")]),
+    ("pins-empty", &[Set("/pins", "[]")], &[("invalid-field", "/pins")]),
+    ("pins-repeated", &[Set("/pins/0", REF), Set("/pins/1", REF)], &[("invalid-field", "/pins")]),
+    ("required-cells-not-the-pins", &[Set("/required_cells", "3")], &[("invalid-field", "/required_cells")]),
+    ("required-cells-zero", &[Set("/required_cells", "0")], &[("invalid-field", "/required_cells")]),
+    ("consulted-empty", &[Set("/consulted", "[]")], &[]),
+    ("plan-sha256-short", &[Set("/plan/sha256", r#""eeee""#)], &[("invalid-field", "/plan/sha256")]),
+    ("plan-bytes-absent", &[Remove("/plan/bytes")], &[("missing-field", "/plan/bytes")]),
+    ("policy-digest-null", &[Set("/policy_digest", "null")], &[("null-field", "/policy_digest")]),
+    ("unknown-field", &[Set("/tag", r#""alpha-v1.0.0""#)], &[("unknown-field", "/tag")]),
+];
+
+const PIN_CELLS: &[Cell] = &[
+    ("control", &[], &[]),
+    ("pins-empty", &[Set("/pins", "[]")], &[("invalid-field", "/pins")]),
+    ("observation-not-hex", &[Set("/pins/0/observation", r#""not-an-id""#)], &[("invalid-field", "/pins/0/observation")]),
+    ("index-etag-absent", &[Remove("/pins/0/index_etag")], &[("missing-field", "/pins/0/index_etag")]),
+    ("snapshot-null", &[Set("/pins/0/snapshot", "null")], &[("null-field", "/pins/0/snapshot")]),
+    ("record-bytes-zero", &[Set("/pins/0/record/bytes", "0")], &[("invalid-field", "/pins/0/record/bytes")]),
+    ("blobs-repeated", &[Set("/pins/0/blobs/1", r#"{"bytes":24,"sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#)], &[("invalid-field", "/pins/0/blobs")]),
+    ("blobs-empty", &[Set("/pins/0/blobs", "[]")], &[]),
+    ("cell-gate-absent", &[Remove("/pins/0/cell/gate")], &[("missing-field", "/pins/0/cell/gate")]),
+    ("pin-unknown-field", &[Set("/pins/0/etag", r#""\"m1\"""#)], &[("unknown-field", "/pins/0/etag")]),
+];
+
+const PUBLICATION_RESULT_CELLS: &[Cell] = &[
+    ("control", &[], &[]),
+    ("entries-empty", &[Set("/entries", "[]")], &[("invalid-field", "/entries")]),
+    ("state-unknown", &[Set("/entries/0/state", r#""drafted""#)], &[("invalid-field", "/entries/0/state")]),
+    ("tagged-with-a-release", &[Set("/entries/0/state", r#""tagged""#)], &[("invalid-field", "/entries/0/release_id")]),
+    ("published-without-a-release", &[Remove("/entries/0/release_id")], &[("invalid-field", "/entries/0/release_id")]),
+    ("tag-target-elsewhere", &[Set("/entries/0/tag_target", r#""3333333333333333333333333333333333333333""#)], &[("invalid-field", "/entries/0/tag_target")]),
+    ("time-out-of-order", &[Set("/entries/1", r#"{"release_id":900,"state":"published","tag_target":"2222222222222222222222222222222222222222","time":5}"#)], &[("invalid-field", "/entries")]),
+    ("release-id-null", &[Set("/entries/0/release_id", "null")], &[("null-field", "/entries/0/release_id")]),
+    ("manifest-absent", &[Remove("/manifest")], &[("missing-field", "/manifest")]),
+];
+
+const AUTHORIZATION_CELLS: &[Cell] = &[
+    ("control", &[], &[]),
+    ("outcome-unknown", &[Set("/outcome", r#""approved""#)], &[("invalid-field", "/outcome")]),
+    ("basis-unknown", &[Set("/basis", r#""trusted""#)], &[("invalid-field", "/basis")]),
+    ("basis-absent", &[Remove("/basis")], &[("invalid-field", "/basis")]),
+    ("manifest-absent", &[Remove("/manifest")], &[("missing-field", "/manifest")]),
+    ("authorized-with-reasons", &[Set("/reasons", r#"["main-advanced: 3333"]"#)], &[("invalid-field", "/reasons")]),
+    ("refused-without-reasons", &[Set("/outcome", r#""main-advanced""#), Remove("/basis")], &[("invalid-field", "/reasons")]),
+    ("refused-with-basis", &[Set("/outcome", r#""main-advanced""#), Set("/reasons", r#"["main-advanced: 3333"]"#)], &[("invalid-field", "/basis")]),
+    ("nothing-to-release", &[Set("/outcome", r#""nothing-to-release""#), Remove("/basis"), Remove("/manifest"), Set("/candidates", "[]")], &[]),
+    ("state-unknown", &[Set("/candidates/0/state", r#""queued""#)], &[("invalid-field", "/candidates/0/state")]),
+    ("candidate-tag-not-derived", &[Set("/candidates/0/tag", r#""alpha""#)], &[("invalid-field", "/candidates/0/tag")]),
+    ("main-tip-null", &[Set("/main_tip", "null")], &[("null-field", "/main_tip")]),
+    ("reasons-mixed", &[Set("/outcome", r#""not-ready""#), Remove("/basis"), Set("/reasons", r#"["ok", 7]"#)], &[("invalid-field", "/reasons/1")]),
+];
+
+#[test]
+fn robustness_release_document_fields() {
+    use evidence_client::contracts::{
+        AuthorizedCandidate, BatchMember, ContentRef, Pin, PinPage, PublicationEntry, PublicationResult,
+        PublishedState, ReleaseAuthorization, ReleaseAuthorizationCheck, ReleaseCandidate, ReleaseManifest,
+        ReleaseRequestDocument,
+    };
+
+    let git = |digit: char| digit.to_string().repeat(40);
+    let content = |digit: char| ContentRef { sha256: digit.to_string().repeat(64), bytes: 24 };
+    let repository_id = 1_131_837_348;
+    let candidates = vec![
+        ReleaseCandidate::new("alpha", "1.0.0", Some("alpha-v0.9.0")),
+        ReleaseCandidate::new("beta", "1.1.0", Some("beta-v1.0.0")),
+    ];
+    let request = ReleaseRequestDocument { repository_id, head: git('2'), candidates: candidates.clone() };
+
+    let pin = |package: &str| Pin {
+        cell: CellKey { package: package.into(), environment: "macos-latest".into(), gate: "L1".into() },
+        observation: "a".repeat(64),
+        index: format!("rb/main/{package}/macos-latest/L1/tree-{}.json", git('c')),
+        index_etag: "\"m1\"".into(),
+        snapshot: format!("rb/releases/alpha-v1%2E0%2E0/{package}/macos-latest/L1/tree-{}/{}.json", git('c'), "d".repeat(64)),
+        record: content('d'),
+        blobs: vec![content('b')],
+    };
+    let page = PinPage::new(vec![pin("alpha"), pin("beta")]).expect("a valid page");
+    let page_text = page.to_canonical().expect("canonical");
+    let reference = page.reference().expect("reference");
+    assert_eq!(PinPage::verify(&reference, page_text.as_bytes()).expect("verifies"), page);
+    let recount = PageRef { entries: 3, ..reference.clone() };
+    assert!(PinPage::verify(&recount, page_text.as_bytes()).is_err(), "a page is bound to its count");
+
+    let manifest = ReleaseManifest {
+        repository_id,
+        head: git('2'),
+        tree: git('c'),
+        batch: candidates
+            .iter()
+            .map(|candidate| BatchMember { candidate: candidate.clone(), previous_target: Some(git('1')) })
+            .collect(),
+        lead_tag: "alpha-v1.0.0".into(),
+        plan: content('e'),
+        policy_digest: "f".repeat(64),
+        required_cells: 4,
+        pins: vec![PageRef { entries: 2, ..reference.clone() }, PageRef { entries: 2, sha256: "9".repeat(64), ..reference.clone() }],
+        consulted: vec![PageRef { bytes: 10, entries: 1, sha256: "8".repeat(64) }],
+        authorization: ReleaseAuthorizationCheck { main_head: git('2'), time: 1_800_000_000, rounds: 1 },
+    };
+    let manifest_ref = ContentRef::of(manifest.to_canonical().expect("canonical").as_bytes());
+    let result = PublicationResult {
+        repository_id,
+        tag: "alpha-v1.0.0".into(),
+        head: git('2'),
+        manifest: manifest_ref.clone(),
+        entries: vec![
+            PublicationEntry { state: PublishedState::Published, tag_target: git('2'), release_id: Some(900), time: 10 },
+        ],
+    };
+    let authorization = ReleaseAuthorization {
+        repository_id,
+        outcome: "authorized".into(),
+        basis: Some("fresh".into()),
+        head: git('2'),
+        main_tip: Some(git('2')),
+        manifest: Some(manifest_ref),
+        candidates: candidates
+            .iter()
+            .map(|candidate| AuthorizedCandidate {
+                candidate: candidate.clone(),
+                previous_target: Some(git('1')),
+                state: "new".into(),
+            })
+            .collect(),
+        reasons: Vec::new(),
+    };
+
+    fn control<T: Document + PartialEq + std::fmt::Debug>(document: &T) -> Json {
+        let text = document.to_canonical().expect("the control is valid");
+        assert_eq!(&T::load(text.as_bytes()).expect("control"), document);
+        json(text.as_bytes())
+    }
+    run(&control(&request), RELEASE_REQUEST_CELLS, plain, document_problems::<ReleaseRequestDocument>);
+    run(&control(&manifest), RELEASE_MANIFEST_CELLS, plain, document_problems::<ReleaseManifest>);
+    run(&control(&page), PIN_CELLS, plain, document_problems::<PinPage>);
+    run(&control(&result), PUBLICATION_RESULT_CELLS, plain, document_problems::<PublicationResult>);
+    run(&control(&authorization), AUTHORIZATION_CELLS, plain, document_problems::<ReleaseAuthorization>);
+}

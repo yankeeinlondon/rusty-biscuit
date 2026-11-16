@@ -4,4 +4,10 @@
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
 mod compatibility;
+mod cutover;
+mod hosted;
+mod maintenance;
+mod producers;
+mod readers;
+mod release;
 mod test_layout;

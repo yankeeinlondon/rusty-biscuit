@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Mutex;
 
+use evidence_client::anchors::WORKFLOW_PATH;
 use evidence_client::canonical::{Json, Object, canonical, load_strict, observation_identity};
 use evidence_client::contracts::{
     ArtifactRef, CommandGroup, CommandObservation, CommandObservationBody, CommandRun, Companion,
@@ -1050,7 +1051,7 @@ fn command_body(outcome: &str) -> CommandObservationBody {
         environment: "ubuntu-latest".to_owned(),
         head: "b".repeat(40),
         tree: "c".repeat(40),
-        run: CommandRun { workflow: ".github/workflows/ci.yml".to_owned(), run_id: "500".to_owned(), attempt: 1 },
+        run: CommandRun { workflow: WORKFLOW_PATH.to_owned(), run_id: "500".to_owned(), attempt: 1 },
         package: "alpha".to_owned(),
         gate: "check".to_owned(),
         gate_input_identity: "deadbeefcafe".to_owned(),

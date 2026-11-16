@@ -13,6 +13,8 @@ need.
 | `http` 1 | status and header access in `R2Store`'s HTTP connector, which owns retries |
 | `gix` `=0.90.0` (`sha1`, `parallel`; default features off) | `GixObjects`: committed tree entries, blobs, and ancestry for the gate-input identity, read from the object database, never the checkout. Pinned with `sniff` and `repo-deps`; `parallel` makes the repository handle `Send` and `Sync` |
 | `object_store` `=0.14.2` (`aws-base`, `reqwest`, `ring`; default features off) | the S3 backend `R2Store` wraps: request signing, conditional `PutObject`, listings. The `aws` convenience feature is never enabled: it pulls in `aws-lc`, which aborts while seeding randomness under parallel load on native Windows |
+| `roxmltree` 0.21.1 (`std` only; default features off) | JUnit report counts when a staged hook run becomes a receipt (`recording::staged::junit_counts`); its parser refuses a DTD, an entity declaration, and a duplicate attribute |
+| `zip` 6 (`deflate-flate2` only; default features off) and `flate2` 1.1 (`rust_backend`; default features off) | hosted ingestion reads GitHub Actions artifact archives, which are deflated zips; inflation is pure Rust (`miniz_oxide`), with no C zlib, on every OS |
 | `reqwest` 0.13.2 (`http2`, `rustls-no-provider`; default features off) | the HTTP client behind `R2Store`'s connector |
 | `rustls` 0.23 (`ring`, `std`, `tls12`; default features off) and `webpki-roots` 1 | the connector's TLS configuration on the ring provider with WebPKI roots |
 | `thiserror` 2 | `EvidenceError`'s `Display` and `Error` implementations |
@@ -28,8 +30,14 @@ file's owner and access-control list).
 Dev-dependencies add `tokio` 1 (`rt`, `net`, `time`) for the loopback S3
 fake's transport tests.
 
-The CLI adds `clap` 4.5 (argument parsing) and `serde_json` 1 (machine-read
-output).
+The CLI adds `clap` 4.5 (argument parsing), `serde_json` 1 (machine-read
+output), `biscuit-terminal` and `renderable` (path; `--output`/`--width`
+dispatch and the render tree of human output), `async-trait` 0.1 (its
+`GitHubForge` implements the library's `Forge`), `reqwest` 0.13.2 (`http2`,
+`rustls-no-provider`; the forge's GitHub REST client on the library's ring TLS
+configuration), and `tokio` 1 (`rt`, `net`, `time`; a current-thread runtime
+for the async library calls). Its tests add `tempfile` 3 for an empty
+repository and `HOME`.
 
 ## Consumers
 

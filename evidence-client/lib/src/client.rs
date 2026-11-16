@@ -48,8 +48,8 @@ pub struct Services {
 }
 
 pub struct EvidenceClient {
-    context: RepositoryContext,
-    services: Services,
+    pub(crate) context: RepositoryContext,
+    pub(crate) services: Services,
 }
 
 impl EvidenceClient {
@@ -104,9 +104,9 @@ impl EvidenceClient {
 
     pub async fn promote(
         &self,
-        _request: &PromotionRequest,
+        request: &PromotionRequest,
     ) -> Result<PromotionBoundary, EvidenceError> {
-        Err(EvidenceError::Unimplemented("promote"))
+        crate::promotion::promote(&self.context, &self.services, request).await
     }
 
     /// Run one retention request: a full maintenance sweep or one closed
@@ -137,15 +137,15 @@ impl EvidenceClient {
     /// environment.
     pub async fn release_ready(
         &self,
-        _request: &ReleaseRequest,
+        request: &ReleaseRequest,
     ) -> Result<ReadinessReport, EvidenceError> {
-        Err(EvidenceError::Unimplemented("release_ready"))
+        crate::release::ready(&self.context, &self.services, request).await
     }
 
     pub async fn authorize_release(
         &self,
-        _request: &ReleaseRequest,
+        request: &ReleaseRequest,
     ) -> Result<PreparedPublication, EvidenceError> {
-        Err(EvidenceError::Unimplemented("authorize_release"))
+        crate::release::authorize(&self.context, &self.services, request).await
     }
 }

@@ -15,7 +15,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use evidence_client::canonical::load_strict;
 use evidence_client::git_inputs::ObjectId;
-use evidence_client::promotion::PullRequestFacts;
+use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::qualification::Plan;
 use evidence_client::storage::r2::{R2Options, R2Settings, R2Store, RetryPolicy, tls_config};
 use evidence_client::storage::{ETag, ObjectKey, PutOutcome};
@@ -450,6 +450,18 @@ impl Forge for Quiet {
             head_sha: ObjectId(HEAD.to_owned()),
             merge_commit: None,
         }))
+    }
+    async fn merged_pull_requests(&self, _: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake lists no merged pull requests".to_owned()))
+    }
+    async fn branch_head(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no branches".to_owned()))
+    }
+    async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no tags".to_owned()))
+    }
+    async fn release(&self, _: &str) -> Result<Option<ReleaseFacts>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no releases".to_owned()))
     }
 }
 

@@ -39,6 +39,14 @@ reqwest = { version = "0.13.2", default-features = false, features = ["http2", "
 # The connector's TLS: ring provider and WebPKI roots, never aws-lc.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
+# JUnit report counts in recording (`recording::staged::junit_counts`). Its
+# default parser refuses DTDs and entity declarations, and duplicate
+# attributes; already in the workspace lock through `biscuit-visualized`.
+roxmltree = { version = "0.21.1", default-features = false, features = ["std"] }
+# Hosted ingestion reads GitHub Actions artifact archives (deflated zips);
+# pure-Rust inflate through flate2's miniz_oxide backend, no C zlib.
+zip = { version = "6", default-features = false, features = ["deflate-flate2"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
 # The production retry delay.
 tokio = { version = "1", default-features = false, features = ["time"] }
 # Python's `str.isprintable`, which decides how a frozen problem string's

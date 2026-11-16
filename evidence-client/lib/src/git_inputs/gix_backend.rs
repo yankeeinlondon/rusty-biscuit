@@ -50,6 +50,80 @@ impl GixObjects {
         Ok(object.map(|object| (object.kind, object.detach().data)))
     }
 
+    /// What `name` names, as `git rev-parse --verify` answers for the two
+    /// spellings callers pass: a full 40-hex object ID (any case; returned
+    /// lowercased and, like Git, not looked up), or a reference (`HEAD`, a
+    /// full ref, or a short name Git's lookup rules expand) peeled to the
+    /// object it finally names. `None` for anything else, including an
+    /// abbreviated ID or a `~`/`^` suffix.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::Unavailable`] when the reference store cannot be read.
+    pub fn resolve(&self, name: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        if name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Ok(Some(ObjectId(name.to_ascii_lowercase())));
+        }
+        if name.is_empty() || name.contains(['~', '^', ':', '@']) {
+            return Ok(None);
+        }
+        let repository = self.repository.to_thread_local();
+        let unavailable = |error: &dyn std::fmt::Display| EvidenceError::Unavailable(format!("resolve {name}: {error}"));
+        let Ok(found) = repository.try_find_reference(name) else {
+            // An invalid reference name names nothing.
+            return Ok(None);
+        };
+        match found {
+            Some(mut reference) => {
+                let id = reference.peel_to_id().map_err(|error| unavailable(&error))?;
+                Ok(Some(ObjectId(id.detach().to_hex().to_string())))
+            }
+            None => Ok(None),
+        }
+    }
+
+    /// Every local branch and remote-tracking reference, peeled, as
+    /// `(full name, commit)` sorted by name, branches first.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::Unavailable`] when the reference store cannot be read.
+    pub fn branch_references(&self) -> Result<Vec<(String, ObjectId)>, EvidenceError> {
+        let repository = self.repository.to_thread_local();
+        let unavailable = |error: &dyn std::fmt::Display| EvidenceError::Unavailable(format!("list references: {error}"));
+        let platform = repository.references().map_err(|error| unavailable(&error))?;
+        let mut found = Vec::new();
+        for iterator in [platform.local_branches(), platform.remote_branches()] {
+            let mut group = Vec::new();
+            for reference in iterator.map_err(|error| unavailable(&error))? {
+                let mut reference = reference.map_err(|error| unavailable(&error))?;
+                let name = reference.name().as_bstr().to_string();
+                // A symbolic `refs/remotes/origin/HEAD` names a branch already listed.
+                if name.ends_with("/HEAD") {
+                    continue;
+                }
+                if let Ok(id) = reference.peel_to_id() {
+                    group.push((name, ObjectId(id.detach().to_hex().to_string())));
+                }
+            }
+            group.sort();
+            found.extend(group);
+        }
+        Ok(found)
+    }
+
+    /// A commit object's raw bytes; `None` when absent or not a commit.
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::Unavailable`] when the object database cannot be read.
+    pub fn commit_object(&self, id: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
+        Ok(match self.read(id)? {
+            Some((gix::object::Kind::Commit, data)) => Some(data),
+            _ => None,
+        })
+    }
+
     fn malformed(id: &ObjectId, kind: &str) -> EvidenceError {
         EvidenceError::Malformed { key: format!("git:{}", id.0), reason: format!("unparsable {kind} object") }
     }

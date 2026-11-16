@@ -15,7 +15,7 @@ use evidence_client::contracts::{Availability, CellRecord, ReferenceKind};
 use evidence_client::git_inputs::{GitObjects, InputIdentity, ObjectId, RawTreeEntry, gate_input_identity};
 use evidence_client::keys::InputDescriptor;
 use evidence_client::pending::{BundleStatus, PendingStore, SourceContext, TargetState};
-use evidence_client::promotion::PullRequestFacts;
+use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::qualification::{Plan, input_descriptors};
 use evidence_client::recording::{self, NativeFiles, Recorded, RecordingRequest, TestOutcome};
 use evidence_client::{
@@ -59,6 +59,18 @@ struct NoForge;
 impl Forge for NoForge {
     async fn pull_request(&self, _: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
         Ok(None)
+    }
+    async fn merged_pull_requests(&self, _: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake lists no merged pull requests".to_owned()))
+    }
+    async fn branch_head(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no branches".to_owned()))
+    }
+    async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no tags".to_owned()))
+    }
+    async fn release(&self, _: &str) -> Result<Option<ReleaseFacts>, EvidenceError> {
+        Err(EvidenceError::Unavailable("this fake has no releases".to_owned()))
     }
 }
 

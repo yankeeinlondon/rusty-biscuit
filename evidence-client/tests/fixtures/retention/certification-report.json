@@ -55,6 +55,12 @@
       "asserts": ["no-pass-with-missing-bytes"]
     },
     {
+      "id": "release-manifest-citations-survive-sweeps",
+      "description": "A prepared release manifest pins a record snapshot, a report, and a proof blob that no index cites; three sweeps a day apart delete an uncited blob and keep the manifest, its pin page, its snapshot, and both cited blobs.",
+      "test": "retention::scenario_release_manifest_citations_survive_sweeps",
+      "asserts": ["no-pass-with-missing-bytes"]
+    },
+    {
       "id": "inputs-change-and-later-revert",
       "description": "A cell's inputs change and fail, then revert: classification keeps the latest pass at the old inputs and the failure at the changed ones, and the reverted head is accepted.",
       "test": "retention::scenario_inputs_change_and_later_revert",
@@ -94,7 +100,17 @@
     },
     {
       "rule": "An unreadable record or a pinned document this client cannot validate cancels deletion",
-      "tests": ["retention::an_unreadable_record_or_unknown_pinned_document_cancels_deletion"]
+      "tests": [
+        "retention::an_unreadable_record_or_unknown_pinned_document_cancels_deletion",
+        "retention::an_invalid_release_manifest_or_promotion_boundary_cancels_deletion"
+      ]
+    },
+    {
+      "rule": "A valid promotion boundary blocks and pins nothing; a valid release manifest pins its record snapshots and every blob its pins cite",
+      "tests": [
+        "retention::a_valid_promotion_boundary_and_release_manifest_do_not_cancel_deletion",
+        "retention::scenario_release_manifest_citations_survive_sweeps"
+      ]
     },
     {
       "rule": "Changed versions invalidate the certificate and require recalculation, bounded by RETENTION_ROUNDS",
@@ -108,10 +124,10 @@
       "tests": ["retention::the_stored_certificate_manifest_and_pointer_name_each_other"]
     },
     {
-      "rule": "Pull-request close cleanup compacts its prefixes; an unmerged PR keeps unresolved failures; a merged PR needs a durable promotion acknowledgment",
+      "rule": "Pull-request close cleanup compacts its prefixes; an unmerged PR keeps unresolved failures; a merged PR needs a completed promotion boundary under promotions/ that covers it",
       "tests": [
         "retention::closing_an_unmerged_pull_request_keeps_only_its_unresolved_failures",
-        "retention::a_merged_pull_request_without_a_promotion_acknowledgment_keeps_everything",
+        "retention::a_merged_pull_request_is_cleaned_only_once_a_completed_boundary_covers_it",
         "retention::closing_a_pull_request_the_forge_does_not_know_is_invalid"
       ]
     }

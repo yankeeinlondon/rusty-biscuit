@@ -14,6 +14,8 @@ use futures_core::Stream;
 use crate::error::EvidenceError;
 
 pub mod append;
+pub mod plans;
+pub mod pointer;
 pub mod r2;
 
 /// A full object key, `rb/...`, already segment-encoded.

@@ -220,7 +220,7 @@ lowercase hex, which keeps the three forms from ever colliding.
 | `anchor` | `rb/anchors/<environment>.json` |
 | `release` | `rb/releases/<tag>.json` |
 | `release_result` | `rb/release-results/<tag>.json` |
-| `release_record` | `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>.json` |
+| `release_record` | `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json` |
 | `superseded` | `rb/superseded/<yyyy-mm-dd>/<the original key without rb/>` |
 | `sweep` | `rb/maintenance/sweeps/<sha256>.json` |
 | `sweep_pointer` | `rb/maintenance/sweeps/latest.json` |
