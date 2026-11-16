@@ -3,7 +3,7 @@ kind: plan
 total_phases: 9
 created: 2026-11-15
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.1-sol
 yolo: true
 source_files_during_phase_1:
@@ -66,6 +66,7 @@ packages:
 - evidence-client-cli
 - repo-deps
 - biscuit-hash
+- test-toolkit
 source_files_during_phase_2:
 - Cargo.lock
 - biscuit-hash/lib/Cargo.toml
@@ -200,6 +201,208 @@ docs_created_during_phase_3:
 - evidence-client/docs/retention.md
 skills_files_updated_during_phase_3:
 - .claude/skills/biscuit-hash/library-api.md
+source_files_during_phase_4:
+- Cargo.lock
+- .github/ci/schemas/contract.json
+- .github/distribution/rollout.json
+- release-plz.toml
+- schemas/ci-evidence.yaml
+- scripts/ci/affected_scope.py
+- scripts/ci/distribution.py
+- scripts/ci/release_path.py
+- scripts/ci/schema.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_distribution.py
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- evidence-client/justfile
+- evidence-client/cli/Cargo.toml
+- evidence-client/cli/src/forge.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/release.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/coverage.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/anchor_envelope.rs
+- evidence-client/lib/src/contracts/promotion_boundary.rs
+- evidence-client/lib/src/contracts/release_manifest.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/authorize.rs
+- evidence-client/lib/src/release/publication.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/reuse.rs
+- evidence-client/lib/src/storage.rs
+- evidence-client/lib/src/storage/plans.rs
+- evidence-client/lib/src/storage/pointer.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/client_seams.rs
+- evidence-client/lib/tests/l1/documents.rs
+- evidence-client/lib/tests/l1/evaluate.rs
+- evidence-client/lib/tests/l1/keys.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/qualification.rs
+- evidence-client/lib/tests/l1/recording.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/robustness.rs
+- evidence-client/lib/tests/l1/transport.rs
+- evidence-client/tests/fixtures/qualification/manifest.json
+- evidence-client/tests/fixtures/release-plan/capture.py
+- evidence-client/tests/fixtures/release-plan/plan.json
+- evidence-client/tests/fixtures/release-plan/release-packages.json
+- evidence-client/tests/fixtures/retention/certification-report.json
+docs_updated_during_phase_4:
+- .github/ci/schemas/README.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/distribution.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+docs_created_during_phase_4:
+- docs/cicd/release-planning.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/release.md
+- evidence-client/tests/fixtures/release-plan/README.md
+skills_files_updated_during_phase_4:
+- .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/rust-devops/SKILL.md
+source_files_during_phase_5:
+- .github/ci/environments.json
+- .github/workflows/_package-ci.yml
+- .github/workflows/_wsl-ci.yml
+- .github/workflows/ci.yml
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/release-plz.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- evidence-client/cli/src/actions.rs
+- evidence-client/cli/src/forge.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/producers.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/src/reuse_actions.rs
+- evidence-client/cli/src/support.rs
+- evidence-client/cli/tests/l1/cutover.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/cli/tests/l1/release.rs
+- evidence-client/justfile
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/cutover_state.rs
+- evidence-client/lib/src/error.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/inspection.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/migration.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/release/reconcile.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/client_seams.rs
+- evidence-client/lib/tests/l1/cutover.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/producers.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/tests/fixtures/hosted/
+- evidence-client/tests/fixtures/qualification/
+- just/ci-local.just
+- scripts/Cargo.toml
+- scripts/ci-plan-render.rs
+- scripts/ci-plan-tests.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/launcher.rs
+- scripts/ci-push/integration/push.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/review.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/mod.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/distribution.py
+- scripts/ci/evidence_client.py
+- scripts/ci/release_path.py
+- scripts/ci/seed.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_distribution.py
+- scripts/ci/test_evidence_client.py
+- scripts/ci/test_seed.py
+- scripts/cross-check.sh
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+docs_updated_during_phase_5:
+- CLAUDE.md
+- .github/ci/README.md
+- docs/cicd/release-planning.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/distribution.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/fixtures.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/recording.md
+- evidence-client/docs/release.md
+- evidence-client/docs/retention.md
+docs_created_during_phase_5:
+- docs/cicd/evidence-ingestion.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inspection.md
+- evidence-client/docs/scope.md
+skills_files_updated_during_phase_5:
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/rust-devops/ci-cd.md
 ---
 
 # R2 evidence implementation plan
@@ -340,22 +543,22 @@ Checkpoint: offline public API and HTTP-wire tests prove R2 semantics, recovery,
 
 ### Wave 6 — Independent domain services
 
-- [ ] **Implement promotion recovery**
+- [x] **Implement promotion recovery**
   - Own `promotion`, GitHub merged-PR metadata validation, and durable boundaries. Follow rule 15 with pagination, direct pushes, missing candidates, squash/rebase provenance, identical-input promotion, and merge into existing main records. Record source index/revision versions and original producer contexts.
   - Inject a crash after each copied cell and before boundary creation; replay must converge without skipping earlier merged PRs. Failed lookups leave the boundary incomplete and cleanup ineligible.
-- [ ] **Preserve coverage anchors**
+- [x] **Preserve coverage anchors**
   - Own `anchors` and `reuse` certification logic. Port whole-run receipts/waits and coverage-contract validation. Use R2 certified anchor envelopes plus content-addressed plans; keep promotion progress independent from each environment's coverage.
   - Prove old-head refusal, equal-head idempotence, failing/partial/canceled refusal, missing ancestry fallback, policy-delta expansion, and reopening inherited cells on failure/conflict.
-- [ ] **Implement release readiness**
+- [x] **Implement release readiness**
   - Own `release`'s pure readiness, exact pinning, final authorization, manifest/result recovery, and `just release-ready`. Consume a canonical all-environment release plan and the publication inventory, verify only main candidates, and render per-package/environment pass/fail/conflict/missing/gap/unavailable states.
   - Cover empty scope, zero-cell environments, lint's Linux-only scope, unchanged-consumer compile seams, no narrowed-to-full substitution, stale source ETags/main, pin failure, prepared-but-untagged stale versions, batch recovery, and missing Release after a successful tag. Test ordering with a fake Forge: no external write before pins and verified authorization.
 
 ### Wave 7 — Canonical planner and release execution
 
-- [ ] **Add release planning**
+- [x] **Add release planning**
   - Own `affected_scope.py`'s release mode and its tests, plan-blob writing, and read-only version/tag candidate input. Resolve all-OS readiness using existing selection/cell policy, preserving event behavior in all existing modes. Validate package lists before any planner work.
   - Add a plan fixture showing selected packages, reported affected consumers, actual owning check cells, required capability gaps, and release-ineligible packages. Rust may evaluate that output but may not add cells.
-- [ ] **Adapt publication execution**
+- [x] **Adapt publication execution**
   - Own `release_path.py` and its focused tests. Replace proposal ancestry/event assumptions with verified head/authorization input while preserving App token use, patched pinned release-plz, candidate inventory, per-package configuration, existing-tag conflicts, and tag-without-Release recovery. Recheck previous-tag ancestry before each tag operation.
   - Retain deterministic update/calculation diagnostics. Remove automatic proposal creation commands only after workflow callers move in Phase 5. Do not change crates.io settings, channel approvals, rollout policy, or unrelated package allowlists.
   - Update distribution's provenance adapters, selection reader, upload recheck, and fixtures under rule 26. Preserve legacy proposal verification for historical distribution recovery and prove that a new direct release cannot use an unverified legacy/Release-body claim. These files belong to this task in Wave 7; Phase 6's asset task builds on this completed provenance seam.
@@ -366,20 +569,20 @@ Checkpoint: end-to-end fakes prove promotion to main, independent anchor certifi
 
 ### Wave 8 — Disjoint caller adapters
 
-- [ ] **Wire host adapters**
+- [x] **Wire host adapters**
   - Own `scripts/ci-push/{evidence,review,host}.rs`, their production service boundaries/tests, `.githooks/`, `just/ci-local.just`, `scripts/cross-check.sh`, and `scripts/ci/seed.py`. Call the library in-process from `ci-push`; preserve worktree-aware Cargo freshness and existing scope publication. Other launchers use the exact CLI surface below.
   - Replace record/publish/retry-predecessor/verify calls, remove per-environment note fetches, select verified PR/branch destinations, and retain scope refs. Preserve pinned-clean-main seed checks, resumable seed locks, rig environment attribution, dirty/filtered-run refusal, local bans, interruption handling, and publication exit precedence.
-- [ ] **Wire planner inspection**
+- [x] **Wire planner inspection**
   - Own `scripts/ci/evidence_client.py`, planner evidence adapters, `inspection`, `scope`, and `scripts/ci-rollup.rs` locator rendering. The Python shim only launches the fresh/pinned binary, validates protocol/exit, and projects results. Replace `blocking_inherited_cells`'s `local_evidence` import and `main`'s hosted `gh_probe`; Rust owns report availability and qualification.
   - Keep `--apply-to` and constraint projection in Python. Migrate `just ci-evidence` to public Rust inspection with local retained/pending/unavailable-commit data. Preserve scope record/verify bytes and Git transport. Update accepted-evidence fixtures without bumping unrelated formats.
 
 ### Wave 9 — Hosted integration
 
-- [ ] **Wire protected ingestion**
+- [x] **Wire protected ingestion**
   - Own `.github/workflows/evidence-ingest.yml`, protected recovery/PR-close maintenance workflow, hosted CLI emission/import, and `_package-ci.yml`/`_wsl-ci.yml` producer steps. Emit artifacts on success and complete failure without write secrets. Validate rules 13–14 at the protected import boundary; keep artifacts for recovery after failed ingestion.
   - Add workflow contracts proving default-branch tooling, no PR write credentials, no fork secrets/ingestion, and no candidate-controlled execution. Test wrong run attempt, repository, PR, head/tree, planned cell, zip member, archive digest, report digest, and proof binding.
   - Emit and ingest the existing non-test status/completion artifacts as rule 27 command observations. Keep the audit's status/completion requirements and test-count presentation unchanged; do not limit evidence emission to the old schedule-only test step.
-- [ ] **Connect postmerge execution**
+- [x] **Connect postmerge execution**
   - Own `ci.yml`, the post-merge queue entry/reusable workflow, environment-table events, `_area-ci.yml` integration, and hosted certification/publication routing. Acquire the shared queue before admission and final planning; promote first, resolve environment anchors, then run the canonical missing-cell plan. Preserve area fan-out, WSL archive producer selection, normal PR Linux/macOS scope, and `ci:all-os`.
   - Move Windows/WSL2 to merge-triggered execution; nightly becomes recovery and includes publication reconciliation. Include Linux/macOS required misses after fork merges. Connect dispatch, post-merge completion, and nightly recovery to one release job using the common publication concurrency group. Remove `release-plz-pr` and old merged-release-PR publication jobs from `release-plz.yml`, retaining its read-only dry run.
   - Update `tools/test-toolkit/tests/ci_workflow_contracts.rs` and owner companion suites to assert the new exact job graph, secret exposure, area coverage, and unchanged policy-free `ci-gate`. Do not add monitoring/publication to merge gating. Verify no parent concurrency cancellation can kill active post-merge work.

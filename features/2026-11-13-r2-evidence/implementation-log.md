@@ -63,6 +63,7 @@ packages:
   - evidence-client-cli
   - repo-deps
   - biscuit-hash
+  - test-toolkit
 decisions_for_review:
   - |-
     Placeholder operations return an error instead of panicking. The plan fixes the six core async methods of EvidenceClient, but they are built in Phases 2 to 4. Until then each one returns EvidenceError::Unimplemented, which the CLI maps to exit 7 ("unavailable"), so an unbuilt operation can never look like a finished evaluation that found nothing. The alternatives were todo!() panics, or leaving the methods out until their phase. The variant is deleted once the last operation lands. Picking another option means editing only lib/src/client.rs, lib/src/error.rs, and one test.
@@ -110,6 +111,163 @@ decisions_for_review:
     Orphan revisions and blobs need two complete sweeps at least 24 hours apart. A revision no index names is deleted only when the previous complete sweep listed it with the same ETag and nothing in it needs keeping beyond what the index already has. It gets a grace copy only if it held something released. A blob is deleted only when it is unreferenced now and was unreferenced, with the same ETag, in the baseline sweep. A sweep within 24 hours of the last one deletes nothing and writes no manifest, and the first sweep only records. Any document that has no reader yet (release manifests, promotion boundaries, legacy envelopes) cancels all deletion, as does an unreadable record. That is safe but means nothing is deleted once such documents exist, until their readers land. Each rule is in lib/src/retention/.
   - |-
     biscuit-hash gains Sha256Hasher, an incremental SHA-256 in its existing sha256 feature. It hashes a streamed blob of up to 64 MiB without holding it in memory, where the transport had added sha2 directly. This keeps the repository rule that hashing goes through biscuit-hash. The alternative was buffering whole blobs and calling sha256_hash_bytes. Reverting it touches biscuit-hash/lib/src/sha256.rs and evidence-client/lib/src/storage.rs.
+  - |-
+    Promotion needs four more forge reads, and they are required methods of the
+    Forge trait with no defaults: listing merged pull requests page by page, a
+    branch's head, a tag's target, and a GitHub Release. A missing
+    implementation is then a compile error, not a silent gap. The alternative,
+    default methods that return "unavailable", would have spared the five test
+    fakes from changing. Undoing it touches lib/src/promotion.rs and those
+    fakes.
+  - |-
+    Promotion is all-or-nothing. A malformed pull-request record, a cited blob
+    missing from the bucket, or two pull requests' records that conflict stops
+    the whole promotion with an error, and no boundary is written, following the
+    rule that any storage error leaves promotion incomplete. The cost is that
+    one bad record blocks every later promotion until someone repairs or removes
+    it. The alternative is to record such a record as a miss and keep going.
+    That is about one error mapping per case in promotion's source reader.
+  - |-
+    Promotion finds its starting point by listing rb/promotions/ and taking the
+    newest boundary whose head is an ancestor of the admitted head. That costs
+    one listing and one ancestry check per boundary. The alternative is a
+    promotions/latest pointer, which needs a new document and its own
+    conditional writes. A boundary that already exists at the head is returned
+    as is, even when the request's plan differs; failing on a different plan
+    digest would be a one-line change.
+  - |-
+    Anchors are advanced only for certifications whose event is "schedule", the
+    frozen verifier's rule (anchors::CERTIFICATION_EVENT). Before advancing, the
+    client rebuilds the certification from the cited plan and requires an exact
+    match, which is how gaps and unplanned cells are refused. That requires the
+    stored plans to carry their execution, state, and coverage-anchor sections.
+    Whole-run validation receipts stay GitHub workflow artifacts, read through
+    an injected Actions API, because R2 has no equivalent document yet. If post-
+    merge push runs should certify anchors, the change is one constant and its
+    tests.
+  - |-
+    `evidence-client release authorize` exits 1 when authorization is refused
+    (stale head, a gap, a missing pass), so a workflow step fails closed.
+    `release-ready` follows the general rule instead and exits 0 whether or not
+    the release is ready, with the answer in its JSON. The alternative is exit 0
+    for both, with callers reading the outcome field; that change is in
+    cli/src/release.rs and its tests.
+  - |-
+    Release pins are laid out per batch. A batch of packages released from one
+    head shares one manifest, written byte for byte under every tag. Record
+    snapshots and pin pages live only under the lead tag (first in sort order),
+    at rb/releases/<lead tag>/<package>/<environment>/<gate>/<inputs>/<record
+    sha256>.json. The digest segment was added after integration, so that a
+    record that changes between pinning and the final check can be pinned again
+    rather than colliding. The alternative, one manifest and snapshot set per
+    tag, multiplies writes by batch size. Changing it touches keys.rs,
+    release/authorize.rs, retention's pin scan, and their tests.
+  - |-
+    The CLI has its own GitHub forge (cli/src/forge.rs, reading GITHUB_TOKEN or
+    GH_TOKEN and an https-only GITHUB_API_URL) for release reads. It does not
+    read pull requests yet, so EvidenceError::Unimplemented was kept rather than
+    deleted when the last library operation landed, as an earlier decision had
+    planned. Phase 5 callers fill in the pull-request reads.
+  - |-
+    Retention no longer takes the set of promoted pull requests from its caller.
+    Closing a pull request now reads completed promotion boundaries itself, and
+    a malformed boundary cancels deletion with a reason. A valid boundary keeps
+    nothing alive: the observations it promoted live on in main's own records,
+    so keeping the pull-request revisions it read would mean a merged pull
+    request is never cleaned. Leftover pins from an authorization refused after
+    pinning are kept, and their blobs counted, rather than blocking retention
+    forever. The alternatives are to keep the source revisions a boundary names
+    (a few lines in retention) and to restore the caller-supplied set.
+  - |-
+    The planner's release mode adds an optional release_scope field to the
+    existing resolved-plan version 7 (the packages, the ineligible packages, and
+    the environments without cells), following the precedent of other optional
+    plan fields, instead of bumping the plan version or wrapping the plan.
+    Packages not enabled for release are dropped from the plan and reported, not
+    refused. Gaps and consumers are read from the existing policy_gaps,
+    reverse_dependencies, and dependents fields. The input is a versioned
+    release_packages object, not a bare array. Reversing the field choice is
+    about an hour of schema, docs, and tests.
+  - |-
+    Until Phase 5 rewires the workflows, `release_path.py select publish` always
+    skips. Merging a release proposal therefore publishes nothing in the
+    meantime, rather than publishing through the old proposal trigger.
+    Distribution's R2 proof is read from `evidence-client release record-
+    result`, because the planned `release distribution-proof` command does not
+    exist yet. The bootstrap proof's workflow path, job names, artifact name,
+    and certificate fields are new names, marked planned in the docs.
+    .github/distribution/rollout.json gains two pending records for the client
+    (approval, bootstrap), and docs/deployment.yaml still lists the client as
+    unapproved. The alternative was to keep the old trigger working until Phase
+    5, leaving two publication paths alive at once.
+  - |-
+    The evidence authority's readings. With no storage configured, or with no rb/control/cutover.json in
+    the bucket, every caller stays on the Git-note path; any read or validation failure reads as
+    "paused" (reuse nothing, publish nothing, keep recorded work locally), never "notes" or "r2". The
+    plan names the three states but not what an absent or unreadable document means. Alternatives: treat
+    an unreadable document as "notes" (risks reactivating the old path after cutover) or as an error
+    that stops the caller (a bucket outage would then block pushes). Changing it means editing
+    migration::read_authority, its 6 tests, scripts/ci/evidence_client.py's authority(), and
+    docs/cutover.md. A related choice: ci-push reads an unusable storage configuration as paused, and
+    ci.yml's scope step reads an unset AUTHORITY as paused.
+  - |-
+    Hosts publish to the branch prefix only. The hook writes every run to branches/<digest of the pushed
+    branch>, never prs/<n>, so it needs no GitHub lookup before the pull request exists; readers of a
+    pull request read main, the pull request, and the branch digest. Pushes to main or to another
+    repository withhold publication. Alternative: look up an open pull request and write prs/<n> (one
+    GitHub call per push, and a pre-push run cannot match the pull request's head yet). Changing it is
+    local to scripts/ci-push/evidence.rs and its bucket tests.
+  - |-
+    Scope receipts stay outside the cutover. scope-record and scope publication in ci-push still run
+    through Python and refs/notes/ci-local/scope, and ci.yml's scope-verify stays on Python; the Rust
+    scope-record/scope-verify commands exist and match Python byte for byte but no caller uses them yet.
+    evidence-client scope-verify --scope-out writes the receipt's recorded scope projection instead of
+    recomputing it with affected_scope.legacy_scope_document, because recomputing would be a second
+    planner calculation. Alternative: switch callers now and add a projection mode to affected_scope.py.
+    The switch is small and belongs with Phase 8's consolidation.
+  - |-
+    ci-push still produces its receipt with Python's local_evidence.py record-cells, then records and
+    publishes it in-process. A Rust port of the staging (recording::staged) now exists, and the CLI's
+    record-cells prints a bundle document {"bundle","test"} rather than the old receipt, with publish-
+    receipt --kind hook reading that document. Switching ci-push to the Rust staging is a few lines in
+    scripts/ci-push/evidence.rs.
+  - |-
+    Coverage anchors may be certified by push runs as well as schedule runs.
+    anchors::CERTIFICATION_EVENT became CERTIFICATION_EVENTS = [push, schedule], because Windows and
+    WSL2 now run after merge. Python's validate_certification already accepts any event and no frozen
+    case uses push. anchors read gained --event (default schedule) so the post-merge run reads the
+    environments a push proves. Reverting is one constant and two tests, but the post-merge workflow
+    would then never advance an anchor.
+  - |-
+    The release commands (release ready, authorize, record-result, reconcile, distribution-proof) do not
+    check the evidence authority. A release manifest is the release path's own immutable record, and
+    distribution-proof refusing under notes would break recovery of historical releases (distribution.py
+    treats exits other than 0/1 as errors and would never fall back to the legacy proposal). Under notes
+    these commands fail anyway for lack of storage. Adding the check is one line per command plus one
+    test.
+  - |-
+    Windows and WSL2 now run on every push to main (environments.json events), in ci.yml's push run
+    under a shared queue group (ci-post-merge, no cancellation), instead of a separate post-merge
+    workflow. Certification and release run in evidence-ingest.yml after that run's evidence is
+    ingested. Under notes, publish-observations now also publishes on push. Alternatives: a dedicated
+    post-merge.yml (cleaner job graph, but duplicates ci.yml's fan-out), or keeping Windows/WSL2 nightly
+    until cutover (the plan moves them in this phase). Expect the policy digest change to force one full
+    anchor recovery after cutover.
+  - |-
+    hosted ingest writes main runs at the plan's head when it is later than the run head GitHub reports.
+    Because a queued push or nightly run rereads main's tip at admission, its plan can name a newer
+    commit; that head is accepted only for a main run, only when it descends from the reported head, is
+    still main's history, and GitHub's tree for it matches. An archive with no GitHub digest is accepted
+    with the computed digest (verified_by_github: false). Exit 1 from hosted ingest (a refused run such
+    as a fork's) and from release reconcile (something needs publication) are notices, not job failures.
+    Alternatives: accept only GitHub-reported heads (queued runs' evidence would then be rejected),
+    reject digest-less archives, or fail the jobs.
+  - |-
+    Rig legs are certified by running scripts/ci/completion.py from the Rust publish-receipt --kind rig
+    (via python3, or BISCUIT_PYTHON), rather than porting about 900 lines, so the rig path still needs
+    Python on the host. Under paused, cross-check.sh still calls publish-receipt, which retains the leg
+    as a pending bundle (exit 4), and ci-seed still runs every owed leg. A full port of completion.py
+    would remove the Python dependency.
 source_files_during_phase_2:
   - Cargo.lock
   - biscuit-hash/lib/Cargo.toml
@@ -183,20 +341,6 @@ skills_files_updated_during_phase_2:
   - .claude/skills/biscuit-hash/library-api.md
   - .claude/skills/rust-devops/ci-cd.md
   - .claude/skills/os/SKILL.md
-message_to_agent: |-
-  Phase 3 built the R2 transport, append, pending bundles and replay, the host configuration, and retention. Promotion, anchors, and release still return Unimplemented.
-  - Read first: evidence-client/docs/{storage,recording,retention}.md, then overview.md.
-  - Phase 4 builds on:
-    - storage::append::append_record, the one write path (blobs, revision, index). Promotion should call it with a BlobSource that reads the bucket, since a promoted record cites blobs that already exist there.
-    - Keys builders, including the rb/maintenance/... keys and parse_index / parse_revision / parse_release_record.
-    - EvidenceError::RecordFull, for a merge past 256 KiB.
-  - Pending items the next phase owns:
-    - Append does not write latest.json. Pointer advancement (same or descendant head only) is still to do.
-    - Retention fails closed on any releases/<tag>.json, promotions/, or legacy/ object, because none has a reader yet. When you define promotion_boundary or release_manifest, teach retention/scan.rs to read it and pin what it cites; otherwise every sweep after the first promotion deletes nothing.
-    - RetentionRequest::promoted is a caller-supplied set of merged PRs; fill it from completed promotion boundaries.
-  - Tests: tests/l1/common/memory.rs is a conditional in-memory store with hooks for scripted interleavings, and tests/l1/common/s3_fake.rs is the loopback S3 fake for wire tests. Reuse both.
-  - Keep the Input Robustness Matrix current (docs/input-validation.md plus tests/l1/robustness.rs) for every new document.
-  - Worktree notes, unchanged from Phase 2: Phase 3 and the later part of Phase 2 are uncommitted. The staged rename lib/src/qualification.rs -> qualification_old.rs is still in the index and must not be committed. features/2026-11-06-python-retirement/plan.md has an edit from outside this work.
 source_files_during_phase_3:
   - Cargo.lock
   - biscuit-hash/lib/src/lib.rs
@@ -258,6 +402,214 @@ docs_created_during_phase_3:
   - evidence-client/docs/retention.md
 skills_files_updated_during_phase_3:
   - .claude/skills/biscuit-hash/library-api.md
+source_files_during_phase_4:
+  - Cargo.lock
+  - .github/ci/schemas/contract.json
+  - .github/distribution/rollout.json
+  - release-plz.toml
+  - schemas/ci-evidence.yaml
+  - scripts/ci/affected_scope.py
+  - scripts/ci/distribution.py
+  - scripts/ci/release_path.py
+  - scripts/ci/schema.py
+  - scripts/ci/test_affected_scope.py
+  - scripts/ci/test_distribution.py
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+  - tools/test-toolkit/tests/fixtures/release_path/driver.py
+  - evidence-client/justfile
+  - evidence-client/cli/Cargo.toml
+  - evidence-client/cli/src/forge.rs
+  - evidence-client/cli/src/main.rs
+  - evidence-client/cli/src/release.rs
+  - evidence-client/cli/tests/l1/main.rs
+  - evidence-client/cli/tests/l1/release.rs
+  - evidence-client/lib/src/anchors.rs
+  - evidence-client/lib/src/anchors/certify.rs
+  - evidence-client/lib/src/anchors/coverage.rs
+  - evidence-client/lib/src/client.rs
+  - evidence-client/lib/src/contracts.rs
+  - evidence-client/lib/src/contracts/anchor_envelope.rs
+  - evidence-client/lib/src/contracts/promotion_boundary.rs
+  - evidence-client/lib/src/contracts/release_manifest.rs
+  - evidence-client/lib/src/keys.rs
+  - evidence-client/lib/src/promotion.rs
+  - evidence-client/lib/src/release.rs
+  - evidence-client/lib/src/release/authorize.rs
+  - evidence-client/lib/src/release/publication.rs
+  - evidence-client/lib/src/release/readiness.rs
+  - evidence-client/lib/src/retention.rs
+  - evidence-client/lib/src/reuse.rs
+  - evidence-client/lib/src/storage.rs
+  - evidence-client/lib/src/storage/plans.rs
+  - evidence-client/lib/src/storage/pointer.rs
+  - evidence-client/lib/tests/l1/anchors.rs
+  - evidence-client/lib/tests/l1/client_seams.rs
+  - evidence-client/lib/tests/l1/documents.rs
+  - evidence-client/lib/tests/l1/evaluate.rs
+  - evidence-client/lib/tests/l1/keys.rs
+  - evidence-client/lib/tests/l1/main.rs
+  - evidence-client/lib/tests/l1/promotion.rs
+  - evidence-client/lib/tests/l1/qualification.rs
+  - evidence-client/lib/tests/l1/recording.rs
+  - evidence-client/lib/tests/l1/release.rs
+  - evidence-client/lib/tests/l1/retention.rs
+  - evidence-client/lib/tests/l1/robustness.rs
+  - evidence-client/lib/tests/l1/transport.rs
+  - evidence-client/tests/fixtures/qualification/manifest.json
+  - evidence-client/tests/fixtures/release-plan/capture.py
+  - evidence-client/tests/fixtures/release-plan/plan.json
+  - evidence-client/tests/fixtures/release-plan/release-packages.json
+  - evidence-client/tests/fixtures/retention/certification-report.json
+docs_updated_during_phase_4:
+  - .github/ci/schemas/README.md
+  - docs/cicd/schema-versions.md
+  - docs/dependencies.md
+  - docs/distribution.md
+  - docs/releases.md
+  - docs/topics/ci-cd.md
+  - evidence-client/README.md
+  - evidence-client/docs/contracts.md
+  - evidence-client/docs/dependencies.md
+  - evidence-client/docs/input-identity.md
+  - evidence-client/docs/input-validation.md
+  - evidence-client/docs/overview.md
+  - evidence-client/docs/qualification.md
+  - evidence-client/docs/retention.md
+  - evidence-client/docs/storage.md
+docs_created_during_phase_4:
+  - docs/cicd/release-planning.md
+  - evidence-client/docs/anchors.md
+  - evidence-client/docs/promotion.md
+  - evidence-client/docs/release.md
+  - evidence-client/tests/fixtures/release-plan/README.md
+skills_files_updated_during_phase_4:
+  - .claude/skills/rust-devops/ci-cd.md
+  - .claude/skills/rust-devops/SKILL.md
+source_files_during_phase_5:
+  - .github/ci/environments.json
+  - .github/workflows/_package-ci.yml
+  - .github/workflows/_wsl-ci.yml
+  - .github/workflows/ci.yml
+  - .github/workflows/distribute-binaries.yml
+  - .github/workflows/evidence-ingest.yml
+  - .github/workflows/evidence-maintenance.yml
+  - .github/workflows/release-plz.yml
+  - .github/workflows/release-publication.yml
+  - Cargo.lock
+  - evidence-client/cli/src/actions.rs
+  - evidence-client/cli/src/forge.rs
+  - evidence-client/cli/src/hosted.rs
+  - evidence-client/cli/src/main.rs
+  - evidence-client/cli/src/maintenance.rs
+  - evidence-client/cli/src/operator.rs
+  - evidence-client/cli/src/producers.rs
+  - evidence-client/cli/src/readers.rs
+  - evidence-client/cli/src/release.rs
+  - evidence-client/cli/src/reuse_actions.rs
+  - evidence-client/cli/src/support.rs
+  - evidence-client/cli/tests/l1/cutover.rs
+  - evidence-client/cli/tests/l1/hosted.rs
+  - evidence-client/cli/tests/l1/main.rs
+  - evidence-client/cli/tests/l1/maintenance.rs
+  - evidence-client/cli/tests/l1/producers.rs
+  - evidence-client/cli/tests/l1/readers.rs
+  - evidence-client/cli/tests/l1/release.rs
+  - evidence-client/justfile
+  - evidence-client/lib/Cargo.toml
+  - evidence-client/lib/src/anchors.rs
+  - evidence-client/lib/src/anchors/certify.rs
+  - evidence-client/lib/src/contracts.rs
+  - evidence-client/lib/src/contracts/cutover_state.rs
+  - evidence-client/lib/src/error.rs
+  - evidence-client/lib/src/git_inputs/gix_backend.rs
+  - evidence-client/lib/src/hosted.rs
+  - evidence-client/lib/src/inspection.rs
+  - evidence-client/lib/src/keys.rs
+  - evidence-client/lib/src/lib.rs
+  - evidence-client/lib/src/migration.rs
+  - evidence-client/lib/src/qualification/decision.rs
+  - evidence-client/lib/src/qualification/mod.rs
+  - evidence-client/lib/src/recording.rs
+  - evidence-client/lib/src/recording/staged.rs
+  - evidence-client/lib/src/release.rs
+  - evidence-client/lib/src/release/readiness.rs
+  - evidence-client/lib/src/release/reconcile.rs
+  - evidence-client/lib/src/scope.rs
+  - evidence-client/lib/tests/l1/anchors.rs
+  - evidence-client/lib/tests/l1/client_seams.rs
+  - evidence-client/lib/tests/l1/cutover.rs
+  - evidence-client/lib/tests/l1/hosted.rs
+  - evidence-client/lib/tests/l1/main.rs
+  - evidence-client/lib/tests/l1/producers.rs
+  - evidence-client/lib/tests/l1/readers.rs
+  - evidence-client/lib/tests/l1/release.rs
+  - evidence-client/tests/fixtures/hosted/
+  - evidence-client/tests/fixtures/qualification/
+  - just/ci-local.just
+  - scripts/Cargo.toml
+  - scripts/ci-plan-render.rs
+  - scripts/ci-plan-tests.rs
+  - scripts/ci-push/bucket.rs
+  - scripts/ci-push/evidence.rs
+  - scripts/ci-push/host.rs
+  - scripts/ci-push/integration/launcher.rs
+  - scripts/ci-push/integration/push.rs
+  - scripts/ci-push/mod.rs
+  - scripts/ci-push/review.rs
+  - scripts/ci-push/tests/bucket.rs
+  - scripts/ci-push/tests/mod.rs
+  - scripts/ci-push/tests/orchestration.rs
+  - scripts/ci-rollup-tests.rs
+  - scripts/ci-rollup.rs
+  - scripts/ci/affected_scope.py
+  - scripts/ci/distribution.py
+  - scripts/ci/evidence_client.py
+  - scripts/ci/release_path.py
+  - scripts/ci/seed.py
+  - scripts/ci/test_affected_scope.py
+  - scripts/ci/test_ci_local.py
+  - scripts/ci/test_cross_check.py
+  - scripts/ci/test_distribution.py
+  - scripts/ci/test_evidence_client.py
+  - scripts/ci/test_seed.py
+  - scripts/cross-check.sh
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+  - tools/test-toolkit/tests/fixtures/release_path/driver.py
+docs_updated_during_phase_5:
+  - CLAUDE.md
+  - .github/ci/README.md
+  - docs/cicd/release-planning.md
+  - docs/cicd/schema-versions.md
+  - docs/dependencies.md
+  - docs/distribution.md
+  - docs/releases.md
+  - docs/topics/ci-cd.md
+  - evidence-client/README.md
+  - evidence-client/docs/anchors.md
+  - evidence-client/docs/dependencies.md
+  - evidence-client/docs/fixtures.md
+  - evidence-client/docs/input-validation.md
+  - evidence-client/docs/overview.md
+  - evidence-client/docs/promotion.md
+  - evidence-client/docs/recording.md
+  - evidence-client/docs/release.md
+  - evidence-client/docs/retention.md
+docs_created_during_phase_5:
+  - docs/cicd/evidence-ingestion.md
+  - evidence-client/docs/cli.md
+  - evidence-client/docs/cutover.md
+  - evidence-client/docs/hosted.md
+  - evidence-client/docs/inspection.md
+  - evidence-client/docs/scope.md
+skills_files_updated_during_phase_5:
+  - .claude/skills/rust-devops/SKILL.md
+  - .claude/skills/rust-devops/ci-cd.md
+message_to_agent: |-
+  Phase 5 wired every caller behind the evidence authority (evidence-client/docs/cutover.md): with no storage configured, or no rb/control/cutover.json, everything runs the old Git-note path, and that is what CI does today. Every CLI command in the plan's fixed list now exists except import-notes, export-notes, and the operator writes (pause/activate), which belong to the migration. evidence-client/docs/cli.md is accurate to the code. Read it, plus docs/cicd/evidence-ingestion.md and the Phase 5 log, before Phase 6.
+  - Phase 6 must provide what the r2 workflow jobs already call: .github/actions/setup-evidence-client/ (puts evidence-client on PATH), .github/ci/evidence-client-pin.json, the evidence-writer environment (main only, four EVIDENCE_R2_* secrets), and the four EVIDENCE_R2_READ_* repository secrets. Every r2 job is guarded so a missing action or pin never fails a notes run; grep the workflows for setup-evidence-client.
+  - distribute-binaries.yml has no --bootstrap-certificate path yet (Phase 6's bootstrap).
+  - Windows and WSL2 now run on every push to main; the nightly is recovery plus publication reconciliation. CLAUDE.md's CI Structure section says so.
+  - Gotchas: editing scripts/ci or .github/ci/environments.json changes the qualification corpus (python3 -I evidence-client/tests/fixtures/qualification/capture.py, about 3 minutes; just fixtures-check). The planner suites (test_affected_scope, test_evidence_reuse) take over 10 minutes together, so run them in the background with a long timeout. cli/src/actions.rs (hosted ingest) and cli/src/reuse_actions.rs (reuse check) are two small GitHub Actions clients that could be merged.
 ---
 
 # Implementation Log for 2026-11-13-r2-evidence (9 phases)
@@ -976,3 +1328,500 @@ empty by meaning.
   readers for release manifests, promotion boundaries, and legacy envelopes
   (until they exist, any such object cancels deletion).
 - The bucket lifecycle rule that expires `superseded/` (operator, Phase 6).
+
+## Phase 4
+
+### Setup (orchestrator)
+
+- Phase 3 is committed (`d8ca603ba`); the working tree was clean at the
+  start, so the uncommitted-tree notes from earlier phases no longer apply.
+- Seams written before Wave 6 so its subagents edit disjoint files:
+  - `Forge` (in `lib/src/promotion.rs`) gains four reads:
+    `merged_pull_requests` (paged, cursor passed back verbatim),
+    `branch_head`, `tag_target`, and `release`, with `PullRequestPage` and
+    `ReleaseFacts`. They are required trait methods, not defaults, so a
+    production forge cannot silently lack one; the five existing test fakes
+    answer them with `Unavailable`.
+  - `EvidenceClient::{promote, release_ready, authorize_release}` delegate to
+    `promotion::promote`, `release::ready`, and `release::authorize`; the
+    client's fields are `pub(crate)` so a module can add its own
+    `impl EvidenceClient` block.
+  - `contracts/{promotion_boundary, anchor_envelope, release_manifest}.rs`
+    are declared and glob-re-exported, one file per owner.
+  - `Keys::plan` (`rb/plans/sha256/<sha256>`) and `storage::plans::{put_plan,
+    get_plan}`, the content-addressed plan store anchors and releases cite.
+  - `retention::scan` is `pub(crate)` so other modules reuse `read` and
+    `put_content_named`.
+  - `l1` modules `promotion`, `anchors`, and `release` declared up front.
+
+### How the phase ran
+
+- Wave 6 (promotion, anchors, release readiness) and the Python half of
+  Wave 7 ("Add release planning", which reads no Rust) ran as four parallel
+  subagents with disjoint files. They started in the background, not the
+  foreground as intended, and the orchestrator waited for all four in-turn
+  before going on. A second round of two parallel foreground subagents
+  followed: Rust integration follow-ups, and "Adapt publication
+  execution", which needed the authorization contract `docs/release.md`
+  had just fixed. The orchestrator ran every gate once, after all
+  subagents had finished.
+
+### Implement promotion recovery
+
+- `EvidenceClient::promote(&PromotionRequest)`. The request carries an
+  explicit validated plan and cell list (`PromotionRequest::new` or
+  `every_cell`). Promotion finds the newest completed ancestor boundary under
+  `rb/promotions/` and reads every `Forge::merged_pull_requests` page; a
+  repeated cursor is `Unavailable`. It keeps the pull requests whose merge
+  commit is an ancestor of H and not of the previous boundary, then reads
+  each one's `prs/<n>/` and verified branch keys at every cell's input keys
+  at H. A source collection group is promoted only when its committed
+  inputs at its original head equal H's. Each outcome is recorded per
+  context (`promoted`, `inputs-differ`, `inputs-unproved`). The promotion
+  merges into main through `append_record`, with a bucket-backed
+  `BlobSource`, and writes `promotions/<H>.json` create-only after every
+  candidate. An absent record is a recorded miss. A forge, storage, or
+  integrity error leaves no boundary.
+- `storage::pointer::advance_pointer` writes `latest.json` by create or
+  `If-Match`, only to the same head or a descendant. A writer that loses the
+  race rereads and decides again by ancestry, and an unrelated head is
+  `Refused`.
+- `promotion::covered_pull_requests` is what retention reads.
+- Crash replay: six injected crash points each converge to the same main,
+  revision, and boundary bytes as an uninterrupted run.
+
+### Preserve coverage anchors
+
+- `anchor_envelope` v1 at `rb/anchors/<environment>.json` holds the
+  unchanged v1 certification bytes plus the cited plan digest (the plan is
+  stored by `put_plan`) and the cited observation IDs.
+  `EvidenceClient::advance_anchor` recomputes the certification with the
+  ported `certification_document`, requires it to match, evaluates every
+  cited reusable cell on main, and advances by create or `If-Match` only to
+  an equal or descendant head.
+- `resolve_anchors` turns a missing, invalid, unreadable, non-ancestor, or
+  unplaceable anchor into `FullRecovery { reason }`, never an empty range.
+  `plan_coverage` ports policy delta and the reopening of inherited cells.
+- `reuse` ports `find_validation`/`check_validation` with the 90-minute wait
+  on an injected clock and waiter. Whole-run receipts are still GitHub
+  workflow artifacts, read through an `ActionsApi` trait.
+- Frozen `test_reuse_validation` corpus: 142 of 165 cases ported. Not
+  ported: 16 cases of GitHub nightly discovery (R2 replaces it), 6
+  `legacy_audits_passed` cases, and one "other run" matrix case that R2 has
+  no run ID to bind.
+
+### Implement release readiness
+
+- `release_ready` reads main by point lookup only (no LIST) over the
+  canonical release plan and reports, per package and environment, `pass`,
+  `fail`, `conflict`, `missing`, `gap`, or `unavailable`. An environment with
+  no cells is not ready. Lint is Linux-only. A compile seam counts only
+  inside its owning check cell. A narrowed result never stands in for a
+  full-tier cell, and an accepted gap never counts. An empty scope is a
+  no-op that reads nothing.
+- `authorize_release` pins exact record bytes under
+  `releases/<lead tag>/.../<inputs>/<sha256>.json` and stores the plan. It
+  then rechecks main's tip and every source ETag, with three rounds of
+  reevaluation, and creates one immutable `release_manifest` per tag.
+  `stale-prepared-release`, recovery of a partly tagged batch, and a tag
+  whose Release is missing are all covered. `record_publication` appends
+  `publication_result` documents. `publish_release` runs a
+  `ReleaseExecutor`, and an ordering test proves no external write happens
+  before the pins and a verified authorization.
+- CLI: `release-ready`, `release authorize`, `release record-result`, and
+  `plan put`, plus the area recipe `just release-ready`. The JSON contracts
+  are in `evidence-client/docs/release.md`.
+
+### Add release planning
+
+- `affected_scope.py --release-packages-file` takes a strict
+  `release_packages` v1 document, validated before any workspace read. It
+  plans all four environments through the existing selection and adds an
+  optional `release_scope` (packages, ineligible packages, environments
+  without cells) to the v7 plan; `schema.py` validates it. Gaps and
+  consumers reuse `policy_gaps`, `reverse_dependencies`, and `dependents`.
+- Golden fixture: `evidence-client/tests/fixtures/release-plan/`
+  (`capture.py --check`).
+
+### Adapt publication execution
+
+- `release_path.py request` and `publish`: publication runs `evidence-client
+  release authorize` through an injectable runner. It validates the
+  authorization strictly and cross-checks the head, main's tip, candidates,
+  and each previous tag's ancestry, rechecked before each tag operation.
+  After each package it calls `release record-result`.
+  `publication_candidates` is now the untagged enabled subset at H.
+  `APPROVED_RELEASE_SET` adds `evidence-client-cli`, and `release-plz.toml`
+  opts it in.
+- `distribution.py`: a tagged `publication_proof` (`r2-authorization`,
+  `legacy-proposal` in recovery only, and `client-bootstrap` only for
+  `evidence-client-cli-v0.1.0`, validated from GitHub facts and never from
+  a Release body). The proof is checked again at upload. Each package has
+  its own target list (only the client adds the x86_64 MSVC ZIP). The
+  client is in `ROSTER`, and it alone is exempt from the `bh` rollout
+  prerequisite.
+- Because the workflows move in Phase 5, `select publish` now always skips:
+  until `release-plz.yml` calls `request`/`publish`, a merge publishes
+  nothing.
+
+### Orchestrator follow-ups
+
+- **A release pin could never be re-pinned.** Snapshot keys had no revision
+  segment, so a record that changed between pinning and the final check
+  collided and failed with `Integrity`, which defeats bounded reevaluation.
+  The key now ends in the record's SHA-256.
+  `release::a_record_changed_after_pinning_is_pinned_again_beside_the_old_snapshot`
+  fails with the old layout and passes with the new one.
+- **Retention reads the new documents.** Promotion boundaries and release
+  manifests are validated. Everything a manifest cites (snapshots, pin
+  pages, blobs) is preserved, and an invalid document still cancels
+  deletion. `legacy/` still blocks deletion, because its reader comes in a
+  later phase.
+- `RetentionRequest::promoted` was removed: closing a pull request now reads
+  `promotion::covered_pull_requests` itself.
+- Schema catalog: `release_readiness` and `publication_record` added.
+- **A CI test-input regression.** The literal `.github/workflows/ci.yml` in
+  `documents.rs` and `qualification.rs` made the test-input index treat those
+  tests as readers of `ci.yml` (`test_resolved_plan` failed). They now use
+  `evidence_client::anchors::WORKFLOW_PATH`.
+- `test-toolkit`'s `no_ci_python_suite_gates_a_host_tool_outside_the_shared_guard`
+  failed on a new planner test that used `skipUnless(shutil.which("cargo"))`.
+  It now calls `require_tools("cargo", enforced_by=CARGO_ENFORCED_BY)`.
+- `evidence-client/tests/fixtures/qualification/manifest.json` was
+  regenerated (`capture.py`). Only the recorded blob hashes of
+  `affected_scope.py` and `schema.py` changed, and every case still
+  matches.
+- `EvidenceError::Unimplemented` is kept: the CLI's GitHub forge has no
+  pull-request reads yet (Phase 5 callers).
+
+### Gates
+
+All run after both rounds, with no subagent running (load average 5.5).
+
+- `just test` (evidence-client): 318 tests, 318 passed; "none at or above
+  5.0s".
+- `just lint` (evidence-client): exit 0, no warnings.
+- `just check-tier-coverage evidence-client`: 0 stranded.
+- `just fixtures-check`: parity corpus 297 files match. The qualification
+  corpus differed only in `manifest.json` source hashes; regenerated.
+- `test-toolkit` (`ci_workflow_contracts`, edited this phase): 233 passed,
+  after the `require_tools` fix above.
+- `repo-deps`: `cargo check -p repo-deps --features local-tools` compiles.
+  It only links the library, so its tests were not run.
+- Python: `test_affected_scope.py` full suite 513 OK (subagent); after later
+  edits, its release classes (19) OK; `test_resolved_plan` +
+  `test_schema` 306 OK; `test_distribution.py` 214 OK (pinned PyYAML/semver
+  venv); the release-path driver ran through `ci_workflow_contracts`.
+- `darkmatter` `meta_schema_repo_schemas` (3) passed after the last
+  `schemas/ci-evidence.yaml` edit (subagent).
+- Scope calculator: `git status --porcelain --untracked-files=all | awk
+  '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` gives
+  `packages` = `evidence-client, evidence-client-cli, repo-deps,
+  test-toolkit, darkmatter, sniff` and `change_class` = `package`, so the
+  gates were required, and they ran. `darkmatter` comes from
+  `schemas/ci-evidence.yaml` (its schema-classification test passed), and
+  `sniff` from the shared skill and doc edits, not from code this phase
+  changed.
+- Cross-OS: not run. This phase's code is pure logic over injected stores,
+  Git, and forge fakes, plus an HTTPS client in the CLI. It adds no path,
+  permission, lock, or process-spawn behavior, so the Windows check from
+  Phase 3 still covers the OS-sensitive code. CI's nightly proves Windows
+  and WSL2.
+
+### Requirement → test mapping
+
+All tests are `evidence-client` L1 (`lib/tests/l1/`) unless a row names
+another suite.
+
+| Requirement | Tests |
+| --- | --- |
+| promotion: pagination, direct push, misses, squash/rebase, identical inputs, inputs differ, merge into main, forks, errors, crash replay, restart from the last boundary (rule 15) | `promotion::*` (19), including `every_forge_page_is_read_and_each_merged_pull_request_promoted`, `a_direct_push_with_no_pull_requests_completes_an_empty_boundary`, `a_squash_merge_promotes_evidence_from_a_head_main_never_reaches`, `a_crash_after_each_copied_cell_converges_on_replay`, `a_second_promotion_starts_at_the_last_completed_boundary` |
+| `latest.json` advances only forward | `promotion::the_pointer_never_moves_backward`, `an_equal_pointer_is_unchanged_and_an_equal_head_may_name_a_newer_revision`, `a_pointer_writer_that_loses_the_race_decides_again_by_ancestry` |
+| anchors: old head, equal head, failing/partial/canceled runs, ancestry fallback, missing/invalid anchors, policy delta, reopening, gaps, CAS race, 90-minute wait, plan binding (rule 21) | `anchors::*` (22), including `an_older_head_is_refused_and_the_anchor_does_not_move_backward`, `an_equal_head_is_idempotent`, `a_failing_canceled_or_partial_run_cannot_advance_the_anchor`, `a_missing_invalid_or_unreadable_anchor_recovers_fully`, `the_reuse_wait_gives_up_after_ninety_minutes_on_the_injected_clock`, `the_cited_plan_must_exist_and_match`, plus 142 frozen corpus cases |
+| readiness: empty scope, zero-cell environment, Linux-only lint, compile seam, no narrowed substitution, gaps, outages, no LIST | `release::an_empty_scope_is_a_successful_no_op_that_reads_nothing`, `a_publication_package_without_cells_on_an_environment_is_not_ready`, `lint_is_required_on_linux_only`, `an_unchanged_consumer_compiles_only_inside_its_owning_check_cell`, `narrowed_evidence_never_stands_in_for_a_full_tier_cell`, `an_accepted_capability_gap_does_not_count_for_release`, `failures_conflicts_and_outages_are_never_ready`, `a_ready_scope_reads_main_by_point_lookup_and_never_lists` |
+| authorization: exact pins, stale ETags, main advanced, pin failure, stale prepared release, batch recovery, missing Release, results, ordering (rule 18) | `release::authorization_pins_exact_records_and_creates_one_manifest_per_tag`, `a_source_change_between_readiness_and_authorization_reevaluates`, `a_record_changed_after_pinning_is_pinned_again_beside_the_old_snapshot`, `main_advanced_before_authorization_is_refused_without_a_write`, `a_failed_pin_blocks_the_release_before_any_external_write`, `a_prepared_release_whose_head_went_stale_before_any_tag_is_retained`, `a_partly_tagged_batch_recovers_its_authorized_head_without_main`, `a_tag_whose_release_is_missing_is_recovered_without_moving_the_tag`, `a_publication_result_is_appended_once_per_state_and_never_rewritten`, `no_external_write_happens_before_pins_and_a_verified_authorization` |
+| CLI wiring (exit 2 with empty stdout, nothing to release) | `evidence-client-cli` `release::an_invalid_request_is_refused_with_exit_2_and_empty_stdout`, `release::nothing_to_release_completes_as_one_json_value` |
+| retention reads boundaries and manifests; merged pull requests are cleaned from boundaries | `retention::a_valid_promotion_boundary_and_release_manifest_do_not_cancel_deletion`, `scenario_release_manifest_citations_survive_sweeps`, `an_invalid_release_manifest_or_promotion_boundary_cancels_deletion`, `a_merged_pull_request_is_cleaned_only_once_a_completed_boundary_covers_it` |
+| release planning mode (rule 16) | `test_affected_scope.py`: `ReleasePackagesFileTests` (4), `ReleasePlanTests` (12, including the golden fixture test and `test_a_plan_without_release_packages_is_unchanged`), `ReleaseEligibilityTests` (3) |
+| publication execution and distribution provenance (rules 16, 18, 26) | release-path driver cases (42, via `test-toolkit` `ci_workflow_contracts`), including `publication_refuses_without_a_verified_authorization`, `previous_tag_ancestry_is_rechecked_before_each_tag`, `a_partial_batch_resumes_idempotently`, `candidates_are_the_untagged_enabled_subset_at_the_head`; `test_distribution.py`: `GatherProofTests`, `GitHubR2ProofTests`, `BootstrapProofTests`, `BootstrapUploadTests`, `AssetsOnlyClientTests` |
+| Input Robustness Matrix for new documents | `robustness::robustness_promotion_boundary_fields`, `robustness_anchor_envelope_fields`, `robustness_release_document_fields`; `ReleasePackagesFileTests.test_every_invalid_shape_is_refused_naming_the_file_and_the_location` (20 shapes); `malformed_authorizations_are_refused_at_a_located_path` |
+
+The matrix applies, because this phase adds readers for promotion boundaries,
+anchor envelopes, the release documents, forge pages, the release-packages
+file, and the client's authorization in Python. Rows are in
+`evidence-client/docs/input-validation.md`. The code-smell grep found one
+load-bearing `unwrap_or_default()` (release readiness, on proof artifacts
+that could not be read again). It now yields `unavailable` with reason
+`record-unavailable`. No skipped or pre-existing failures remain.
+
+### Not done in this phase (by plan)
+
+- Workflows: `release-plz.yml` must call `release_path.py request` and then
+  `publish`, and `distribute-binaries.yml` must pass `--evidence-client`.
+  `release-pr`/`select prepare` are removed in Phase 5. Until then a merge
+  publishes nothing.
+- CLI commands replacing `reuse_validation.py`'s modes, and the forge's
+  pull-request reads: Phase 5.
+- The bootstrap workflow, Windows build runner, and client approval in
+  `docs/deployment.yaml`: Phase 6.
+- A reader for `legacy/` envelopes: migration (Phase 7).
+
+## Phase 5
+
+### Setup (orchestrator)
+
+- Phase 4 is still uncommitted in the working tree, so the tree holds both
+  phases' changes; Phase 5's own files are listed in the frontmatter.
+- Seams written before the parallel work so subagents edit disjoint files:
+  - The evidence authority. `contracts/cutover_state.rs` (`cutover_state`
+    v1: `state` in `notes|paused|r2`, `reason`), `Keys::cutover()`
+    (`rb/control/cutover.json`), and `migration::read_authority`: no storage
+    configured or an absent document is `notes`; any read or validation
+    failure is `paused`; never an error. Tests: `l1 cutover::*` (6, including
+    the field and document matrix) and CLI `cutover::*` (2).
+  - The CLI's command surface. `cli/src/main.rs` routes every fixed command
+    name to one owner file: `readers.rs`, `producers.rs`, `hosted.rs`,
+    `maintenance.rs` (with the `anchors`, `reuse`, `retention` groups),
+    `release.rs`, and `operator.rs`. Shared output, runtime, store, client,
+    and authority helpers moved from `release.rs` into `support.rs`.
+    `release-ready` became `release ready`, as the plan's fixed surface
+    names it (`just release-ready` keeps its recipe name).
+  - `operator cutover` prints the reading (`cutover_reading`).
+  - `evidence-client/docs/cli.md` fixes the protocol every launcher codes
+    against: ported commands take the Python flags unchanged (minus note
+    transport flags), the exit table, and the decision projections.
+    `evidence-client/docs/cutover.md` describes the authority.
+
+### How the phase ran
+
+- Six subagents worked in parallel on disjoint files: reader commands (A1),
+  producer and hosted commands (A2), maintenance and release commands (A3),
+  `ci-push` (B), the Python launchers and plan renderers (C), and the
+  workflows (D). They were meant to run in the foreground but started in
+  the background; the orchestrator waited for all six in-turn. Two more
+  foreground subagents followed, one after the other: one reconciled every
+  `evidence-client` call with the flags that were actually built, and one
+  closed the main-scope ingestion gap that reconciliation found. The
+  orchestrator ran the gates once, after all subagents had finished.
+- The plan says the queue and event changes of
+  `2026-11-06-merge-triggered-os-runs` are integrated in this wave; they
+  were (D), and that spec's queue ruling is implemented here rather than
+  left as a prerequisite.
+
+### Wire host adapters
+
+- `ci-push` (B): `scripts/ci-push/bucket.rs` is the single blocking facade
+  over the library. The authority is read once per push through the
+  `PushSession` seam (`evidence_store`, `evidence_git`):
+  - `notes`: the Python helpers run unchanged; an unconfigured host never
+    reads the bucket.
+  - `paused`: nothing is reused (one advisory line); a validated run is
+    staged as a pending bundle and not uploaded (`Validation::Paused`,
+    advisory).
+  - `r2`: reuse through `EvidenceClient::evaluate`, writing `accepted.json`
+    and `rejected.json` byte-identical to Python's verifier for
+    `--apply-to`; publication through `recording::record` then `publish`
+    into the pushed branch's `branches/<digest>/` scope. A push to main or
+    to another repository withholds (`MainDestination`,
+    `UnverifiedDestination`). No `refs/notes/ci-local/<environment>` read
+    remains on this path. Scope record and publication stay on Python and
+    `refs/notes/ci-local/scope`.
+  - Integration tests strip all eight `EVIDENCE_R2_*` variables.
+- Launchers (C): new `scripts/ci/evidence_client.py` (binary from
+  `BISCUIT_EVIDENCE_CLIENT`, else a fresh `cargo run`; `authority()`
+  answers `notes` without launching when nothing is configured; any
+  launch or protocol failure is `paused`; `run`, `verify`, and a command
+  line with `authority`, `verify`, `exec`). `cross-check.sh`, `seed.py`, and
+  `just ci-local --plan` follow the authority; `seed.py` stops fetching rig
+  notes under `r2`; a failed preview verifier is now reported instead of
+  swallowed. `just ci-evidence` runs `evidence-client inspect`.
+- CLI producers (A2): `record-cells` (stages a bundle; prints
+  `{"bundle","test"}`), `publish-receipt --kind hook|rig` (0/3/4 kept; a
+  rig writes `main` only at a verified ancestor of `origin/main`),
+  `retry-predecessor`, `retry-upload`. The hook's staging, JUnit counting,
+  and receipts were ported into `recording/staged.rs`.
+
+### Wire planner inspection
+
+- CLI readers (A1): `verify` prints a `decision` v1 document with
+  `accepted`, `rejections`, and `blocked` projections; the library builds
+  it (`qualification::decision_document`, `accepted_text`,
+  `rejections_file_text`), which `ci-push` reuses. `inputs`.
+  `scope-record` and `scope-verify` (lib `scope`) reproduce all 12 frozen
+  `verify_scope` cases and re-record both corpus receipts byte for byte.
+  `inspect` (lib `inspection`) ports `evidence_index.py` and adds pending
+  bundles. `GitHubForge` gains `pull_request` and `merged_pull_requests`.
+- Planner (C): `affected_scope.inherited_blockers` reads the client's
+  `blocked` projection under `r2`, `local_evidence.blocking_evidence` under
+  `notes`, and blocks every inherited cell under `paused` or on an outage.
+  `hosted_observations.gh_probe` is imported only under `notes`.
+  `--apply-to` and constraint projection are unchanged.
+- Renderers (C): `ci-rollup` and `ci-plan-render` render
+  `r2:rb/<key>#<observation>` locators with an optional revision; the v1
+  "not recorded" rendering and the off-run proof check are unchanged.
+
+### Wire protected ingestion
+
+- `hosted emit` (A2) writes envelopes byte-identical to Python's
+  (`emitted_envelopes_are_byte_identical_to_the_python_emitters`, frozen
+  under `evidence-client/tests/fixtures/hosted/emit/`). The workflows keep
+  the Python emitter until cutover, because the notes publisher reads the
+  same artifact.
+- `hosted ingest` (A2, then the follow-up) validates the run, attempt,
+  repository, workflow, event, pull request, head and tree, planned cell,
+  archive digest, every zip member, and every report and proof digest
+  against GitHub before writing. It builds `command_observation`s from
+  lint/check `status-*` and `completion-*` artifacts. Same-repository
+  pull-request runs go to `prs/<n>/`; `push`, `schedule`, and
+  `workflow_dispatch` runs of `ci.yml` on `main` go to `main/`, only when
+  the head is main's tip or its ancestor in the checkout's objects. Forks
+  and other branches are refused. Recovery (`--recent N`) uses the same
+  validator.
+- Workflows (D): producers in `_package-ci.yml` and `_wsl-ci.yml` emit on
+  every event (`!cancelled()`, no secrets). New `evidence-ingest.yml`
+  (`workflow_run` on CI completion, default-branch checkout, fork guard,
+  objects-only fetch of the pull-request head, writer secrets only in the
+  protected `evidence-writer` environment) runs ingest, then anchor
+  certification, then the release workflow. New `evidence-maintenance.yml`
+  (schedule and dispatch only) runs `retention certify` for recently closed
+  pull requests, then `retention sweep`.
+
+### Connect postmerge execution
+
+- `ci.yml` (D): pushes and the nightly share the queue group
+  `ci-post-merge` with no cancellation (one running, one replaceable
+  pending); pull requests still cancel per branch. Admission rereads
+  main's tip. Under `r2`, the new `promote` job runs before `scope`,
+  ingests recovery runs, and promotes; `scope` then reads `anchors read`
+  and plans. Under `notes`, `certify-nightly` and `publish-observations`
+  stay as they were, and `publish-observations` now also runs on push.
+- `.github/ci/environments.json`: Windows and WSL2 also run on `push`, so a
+  merge proves all four environments. A full-workspace `--event push` plan
+  gives 176 Linux cells and 86 each on macOS, Windows, and WSL2; a pull
+  request is unchanged.
+- Release: new `release-publication.yml` on group `r2-release-publication`
+  (no cancellation), called by ingestion after certification, by dispatch,
+  and by nightly recovery. Its order is reconcile, request, plan,
+  clean-tree check, App token, publish. `release-plz.yml` keeps only the
+  read-only dry run. `release_path.py` loses `release-pr` and
+  `select prepare` (7 driver cases removed); `select_publication` stays as
+  historical verification. `distribute-binaries.yml` passes
+  `--evidence-client` under `r2`.
+- Maintenance commands (A3): `promote`, `anchors read` (with `--event`),
+  `anchors certify`, `reuse check`, `reuse record`, `retention certify`,
+  `retention sweep`, `release reconcile`, and `release distribution-proof`,
+  which `distribution.py` now runs instead of `record-result`.
+  `support::refuse_read_only` turns a read-only credential into exit 2 for
+  the writer commands.
+- CLAUDE.md "CI Structure", `docs/topics/ci-cd.md`, `docs/releases.md`,
+  `docs/cicd/release-planning.md`, the new `docs/cicd/evidence-ingestion.md`,
+  and the `rust-devops` skill describe the merge-triggered schedule, the
+  nightly recovery, and the authority.
+
+### Orchestrator follow-ups
+
+- **Callers did not match the CLI that was built.** The workflows were
+  written against assumed flags. Reconciliation fixed:
+  - `promote --repository` (does not exist);
+  - `anchors certify --run-id/--attempt` (it reads the `GITHUB_*` variables;
+    the ingestion job overrides them for that one command to the completed
+    CI run's values);
+  - `release reconcile` without `--request`/`--plan`;
+  - `verify` without `--output json`;
+  - `hosted ingest --recent` without a count;
+  - `cross-check.sh` without `--repo .`.
+  An unset `AUTHORITY` in `ci.yml`'s scope step failed 29
+  `WorkflowScopeStepTests` with "unbound variable". It now reads as
+  `paused`, and the harness passes the authority.
+- **Post-merge evidence never reached `main/`.** Ingestion took only
+  pull-request runs, so anchors could never certify a merge's Windows/WSL2
+  coverage. Fixed as described under protected ingestion.
+- `EvidenceError::Unimplemented` was removed, with its test and its
+  overview paragraph, because every operation and command now exists.
+  `readiness::is_outage` no longer names it.
+- `just fixtures-check`: the qualification corpus was regenerated. Besides
+  the source hashes, one frozen case changed:
+  `CertificationTests.test_the_command_writes_one_artifact_per_anchored_environment-001`.
+  It freezes the real environment table, whose digest moved when `push`
+  was added to Windows and WSL2. The Rust case reads its table from the
+  case, so the corpus stays consistent.
+
+### Gates
+
+Run once after every subagent had finished.
+
+- `just test` (evidence-client): 422 tests, 422 passed, "none at or above
+  5.0s" (load average 8.4 at the start). After that, one test-only fix (the
+  Windows separator below) was rerun in `readers::` (22 passed).
+- `just lint` (evidence-client): exit 0, no warnings.
+- `just check-tier-coverage evidence-client`: 0 stranded.
+- `just fixtures-check`: the parity corpus (297 files) matches, and the
+  regenerated qualification corpus is up to date.
+- `repo-deps`: `cargo nextest run -p repo-deps --features local-tools --lib
+  --test ci-push --bin ci-rollup`, 734 passed. `cargo clippy -p repo-deps
+  --features local-tools --all-targets -- -D warnings` is clean.
+- `test-toolkit`: the full `ci_workflow_contracts` binary passed 239 of
+  239.
+- Python:
+  - `test_ci_local`, `test_evidence_client`, `test_seed`,
+    `test_cross_check`, `test_resolved_plan`, `test_schema`: 525 OK.
+  - `test_affected_scope`, `test_evidence_reuse`, `test_constraints`: 750
+    OK. Together they take 17 minutes, so they ran in the background.
+  - `test_distribution`: 215 OK (subagent, pinned venv).
+- Scope calculator: `git status --porcelain --untracked-files=all | awk
+  '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` gives
+  `packages` = `evidence-client, evidence-client-cli, repo-deps,
+  test-toolkit, darkmatter, sniff` and `change_class` = `package`, so the
+  gates ran. The narrowed `darkmatter` cell (2 shipped-schema tests) and
+  `sniff` cell (2 lockfile tests) each passed.
+- Cross-OS (Windows): `just cross-check evidence-client --os windows`
+  first failed 1 of 379. `readers::every_recorded_listing_is_reproduced`
+  compared native `\` listing paths with the corpus's POSIX paths. The
+  production output is correct, because it prints native paths, so the
+  test's normalization was fixed. The second run passed 379 of 379.
+  `evidence-client-cli`: 41 of 41.
+
+### Requirement → test mapping
+
+| Requirement | Tests |
+| --- | --- |
+| evidence authority: unconfigured, absent, each state, outage, invalid document (field and document matrix) | `evidence-client` `cutover::*` (6); CLI `cutover::an_unconfigured_host_reads_the_notes_authority`, `a_partial_configuration_is_refused_with_exit_2_and_empty_stdout`; `test_evidence_client.AuthorityTests` |
+| hook: notes unchanged, paused retains without upload, r2 reuse feeds `--apply-to`, publication only to the branch prefix, main/foreign withheld, outage schedules everything and constraints still refuse | `repo-deps` `ci_push::tests::bucket::*` (9), including `an_r2_outage_schedules_every_cell_and_local_constraints_still_refuse`; existing orchestration/parity suites unchanged |
+| launchers follow the authority (cross-check, seed, ci-local preview, inherited blockers) | `test_cross_check` r2/paused/notes cases, `test_seed.AuthorityTests`, `test_ci_local.PlanPreviewEvidenceTests`, `test_affected_scope.InheritedBlockersAuthorityTests`, `test_ci_local.WorkflowScopeStepTests.test_an_unreported_authority_is_paused_and_reuses_nothing` |
+| decision document and Python-shape projections | `readers::the_decision_document_binds_the_request_and_carries_every_cell_and_projection`, `the_projections_have_the_python_bytes`; CLI `readers::verify_*` |
+| scope receipts byte-identical (rule 12) | `readers::every_recorded_scope_verification_is_reproduced`, `a_recorded_receipt_is_rerecorded_byte_for_byte`, `every_receipt_field_refuses_absent_null_wrong_type_and_empty_values` |
+| local inspection of unpublished runs and unknown commits, plus pending bundles | `readers::every_recorded_listing_is_reproduced` and the ported `test_evidence_index` cases; `the_pending_upload_directory_is_not_a_run_and_its_bundles_report_acknowledgments` |
+| R2 locators rendered; off-run check kept | `ci-rollup` `an_evidence_store_locator_is_rendered_with_its_revision`, `an_evidence_store_locator_still_needs_off_run_proof`; `ci-plan-render` `a_reused_cell_from_the_evidence_store_shows_its_locator_and_revision` |
+| hosted emit byte-compatible; never changes a verdict | `hosted::emitted_envelopes_are_byte_identical_to_the_python_emitters`, `emit_refuses_what_must_earn_no_observation`; CLI `hosted::an_interrupted_gate_emits_nothing_and_removes_a_stale_artifact` |
+| protected ingestion: wrong attempt, repository, fork, PR, head/tree, planned cell, zip member, archive digest, report digest, proof binding; command observations (rules 14, 27) | `hosted::a_run_is_refused_unless_github_reports_this_repositorys_ci_pull_request_run`, `an_envelope_not_bound_to_the_runs_plan_is_rejected`, `an_envelope_in_another_cells_artifact_is_rejected`, `a_zip_member_that_leaves_the_archive_is_rejected`, `an_archive_whose_bytes_are_not_githubs_digest_is_rejected`, `a_report_whose_bytes_differ_from_the_observation_is_rejected`, `a_completion_record_other_than_the_proofs_is_rejected`, `a_lint_status_that_does_not_bind_its_cell_is_rejected_and_the_rest_still_pass`, `archive_members_refuse_unsafe_and_oversized_members` |
+| post-merge evidence reaches main only from main's history | `hosted::a_push_run_on_main_is_written_to_main_and_nothing_under_prs`, `a_schedule_run_on_main_is_written_to_main`, `a_main_run_whose_head_is_not_verified_as_mains_history_is_refused`, `a_push_or_schedule_run_of_another_branch_is_refused`, `recovery_lists_this_repositorys_pull_request_runs_and_mains_push_and_schedule_runs` |
+| producers: rig refusals, main only at a verified ancestor, retry predecessor, exit mapping 0/3/4/7 | `producers::a_rig_run_is_rejected_for_another_tree_a_dirty_remote_or_a_filter`, `a_rig_receipt_is_one_complete_planned_l1_cell_on_a_rig_host`, `the_main_retry_predecessor_is_the_recorded_failure_at_this_head`; CLI `producers::*` (6) |
+| certification by post-merge runs; anchor input bytes | `anchors::a_merge_triggered_push_run_certifies_and_a_nightly_advances_past_it`, `only_push_and_schedule_runs_certify_coverage`, `an_anchored_entry_lists_covered_cells_as_the_planner_read_them` |
+| reconciliation and distribution proof | `release::reconciliation_records_each_prepared_batch_and_never_tags`, `an_untagged_batch_behind_main_is_reported_stale_and_kept`, `the_distribution_proof_binds_the_manifest_head_to_the_tag_and_its_release`; `test_distribution.GitHubR2ProofTests` |
+| maintenance and release CLI wiring (exit 2 / exit 7 under notes) | CLI `maintenance::each_bucket_command_refuses_with_exit_7_while_the_authority_is_notes`, `invalid_input_is_refused_with_exit_2_and_empty_stdout`, `reuse_check_outside_a_push_to_main_decides_normal_ci_without_github`, `reuse_record_writes_the_receipt_of_the_checked_out_pull_request_head` |
+| workflows: default-branch ingestion, no PR write credentials, no fork ingestion, queue without cancellation, promote before plan, ingest then certify then release, policy-free `ci-gate`, emission on every event, dry run without credentials | `ci_workflow_contracts::the_evidence_writer_credential_is_held_only_by_protected_jobs`, `evidence_ingestion_runs_only_trusted_default_branch_code`, `post_merge_ingestion_certifies_before_it_releases`, `the_post_merge_run_promotes_before_it_reads_anchors_and_plans`, `post_merge_work_is_queued_and_never_cancelled`, `ci_gate_folds_no_evidence_publication`, `evidence_maintenance_is_never_reached_by_a_pull_request`, `every_hosted_producer_records_and_uploads_its_cell_on_every_event`, `each_event_proves_its_environments`, release-group tests |
+| Windows/WSL2 scheduled on push | `test_affected_scope.PostMergeSchedulingTests` |
+
+The Input Robustness Matrix applies, because this phase adds readers: the
+cutover document, scope receipts, inspection manifests, hosted run,
+artifact, and envelope documents, staged hook records, the environment
+table, GitHub event payloads, and the distribution proof. The rows are in
+`evidence-client/docs/input-validation.md`. The deliberate fail-safe `.ok()`
+calls in `scope.rs` and `inspection.rs` follow Python, where any Git error
+is a scope miss and the listing tolerates what it cannot read. No
+pre-existing or skipped failures remain.
+
+### Not done in this phase
+
+- The client setup action, the pin, the `evidence-writer` environment, the
+  secrets, and distribution's `--bootstrap-certificate` path: Phase 6. Every
+  `r2` job is guarded so that their absence never fails a `notes` run.
+- `import-notes`, `export-notes`, and the operator's pause and activate
+  writes: Phase 7.
+- Callers still on Python by decision: scope-record/scope-verify,
+  `ci-push`'s receipt staging, and the workflow emitter (until cutover).
+  The two GitHub Actions clients (`cli/src/actions.rs`,
+  `cli/src/reuse_actions.rs`) could be merged in Phase 8.
+- In the `notes` state, Windows and WSL2 post-merge work still waits behind
+  validation's 90-minute pull-request wait. Certification uses the whole
+  run's `ci-gate` result, not each environment's own.
