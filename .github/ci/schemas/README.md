@@ -198,6 +198,17 @@ ownership. A cell whose `area` disagrees with its package record is invalid.
 - `accepted_evidence[]`, `policy_gaps[]`, `prohibited_cells[]` — the three
   reasons a cell is not executed, kept as separate lists so none can be
   silently read as another.
+- `release_scope` — present exactly on a release-readiness plan
+  (`affected_scope.py --release-packages-file`) and absent on every other, so
+  no other plan changes by a byte and the version does not move for it.
+  `packages` are the release candidates the plan selected (sorted; each holds
+  a package record), `ineligible_packages` are `{package, reason}` for each
+  requested package `release-plz.toml` does not enable (each holds no record),
+  and `environments_without_cells` names, in table order, exactly the
+  environments of `environments` that own no cell. Such a plan consulted no
+  diff, so its `change_inventory` is `diff_available: false` with a reason.
+  How to produce and read one:
+  [`docs/cicd/release-planning.md`](../../../docs/cicd/release-planning.md).
 
 `execution`, `origin`, and `state` are independent axes. The cross-field rules
 that make a combination meaningful — a reused cell must name its evidence, an

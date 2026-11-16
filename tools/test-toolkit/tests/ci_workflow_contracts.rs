@@ -1457,39 +1457,45 @@ fn latest_stable_advisory_is_separate_and_non_required() {
 
 #[test]
 fn release_automation_follows_successful_ci() {
-    let release = workflow("release-plz.yml");
+    // The release job runs only after a CI run's evidence is ingested, from the
+    // protected `workflow_run` workflow, never on a bare push.
+    let ingest = workflow("evidence-ingest.yml");
     assert!(
-        release.contains("workflow_run:") && release.contains(r#"workflows: ["Continuous integration"]"#),
-        "release-plz must be triggered by the ci workflow, not race it"
+        ingest.contains("workflow_run:") && ingest.contains(r#"workflows: ["Continuous integration"]"#),
+        "release publication must follow the ci workflow through evidence ingestion, not race it"
     );
-    assert!(
-        release.contains("github.event.workflow_run.conclusion == 'success'"),
-        "release-plz must run only after CI concludes successfully"
-    );
-    assert!(
-        release.contains("github.event.workflow_run.head_branch == 'main'"),
-        "release-plz must gate on main"
-    );
-    assert!(
-        !release.contains("\n  push:\n"),
-        "release-plz must not run release calculation on a bare push to main"
-    );
+    let release = named_job("evidence-ingest.yml", "release");
+    for required in [
+        "needs: [authority, ingest, certify]",
+        "uses: ./.github/workflows/release-publication.yml",
+        "github.event.workflow_run.head_branch == github.event.repository.default_branch",
+        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')",
+        "needs.authority.outputs.authority == 'r2'",
+    ] {
+        assert!(release.contains(required), "the post-merge release must require `{required}`:\n{release}");
+    }
+    for file in ["release-plz.yml", "release-publication.yml"] {
+        let source = workflow(file);
+        assert!(
+            !source.contains("\n  push:\n") && !source.contains("\n  pull_request:\n"),
+            "{file} must not run on a bare push or a pull request event"
+        );
+    }
 }
 
-/// `workflow_run` reports the triggering workflow by its title, and
-/// `release_path.py select prepare` compares that title again. Renaming
-/// `ci.yml` without moving both silently stops every release proposal.
+/// `workflow_run` names the triggering workflow by its title. Renaming `ci.yml`
+/// without moving the ingestion trigger silently stops every ingestion,
+/// certification, and release.
 #[test]
-fn release_preparation_accepts_the_ci_workflow_title() {
+fn evidence_ingestion_triggers_on_the_ci_workflow_title() {
     let title = workflow_title(&workflow("ci.yml"));
-    let module = read("scripts/ci/release_path.py");
     assert!(
-        module.contains(&format!(r#"CI_WORKFLOW_TITLE = "{title}""#)),
-        "release_path.py must select runs of the workflow titled {title:?}"
+        workflow("evidence-ingest.yml").contains(&format!(r#"workflows: ["{title}"]"#)),
+        "evidence-ingest.yml must trigger on the workflow titled {title:?}"
     );
     assert!(
-        workflow("release-plz.yml").contains(&format!(r#"workflows: ["{title}"]"#)),
-        "release-plz.yml must trigger on the workflow titled {title:?}"
+        !read("scripts/ci/release_path.py").contains("CI_WORKFLOW_TITLE"),
+        "release_path.py selects no workflow run any more"
     );
 }
 
@@ -1498,39 +1504,41 @@ fn release_preparation_accepts_the_ci_workflow_title() {
 /// pinned to a bare SHA detaches HEAD, that expression answers `fatal: HEAD
 /// does not point to a branch`, and the calculation dies before computing a
 /// single version — which is how every release run between 2026-08-31 and
-/// 2026-09-13 failed. The validated SHA must still be honoured, as a freshness
-/// comparison against the branch tip rather than as the checkout ref.
+/// 2026-09-13 failed. The release job checks out the default branch and
+/// releases its tip; every package is then released from its own clone
+/// detached at the authorized head.
 #[test]
 fn the_release_calculation_runs_on_a_branch_not_a_detached_head() {
-    let release = workflow("release-plz.yml");
+    for file in ["release-plz.yml", "release-publication.yml", "evidence-ingest.yml"] {
+        assert!(
+            !workflow(file).contains("ref: ${{ github.event.workflow_run.head_sha }}"),
+            "{file} must not check out a bare SHA; a detached HEAD has no `@{{upstream}}`"
+        );
+    }
+    let publish = named_job("release-publication.yml", "publish");
+    let checkout = steps(&publish)
+        .into_iter()
+        .find(|step| step.contains("uses: actions/checkout@"))
+        .expect("the release job checks out the repository");
     assert!(
-        !release.contains("ref: ${{ github.event.workflow_run.head_sha }}"),
-        "release-plz must not check out a bare SHA; a detached HEAD has no `@{{upstream}}`"
+        checkout.contains("ref: ${{ github.event.repository.default_branch }}") && checkout.contains("fetch-depth: 0"),
+        "the release job must check out the default branch with its history:\n{checkout}"
     );
-    let preparation = job_block("release-plz.yml", "  release-plz-pr:");
     assert!(
-        preparation.contains("ref: main") && preparation.contains("release_path.py select prepare"),
-        "preparation must check out the branch and let `select prepare` judge freshness"
-    );
-    // The executable freshness behavior is driven by
-    // `release_path_commands_write_step_outputs_and_locate_errors`.
-    let module = read("scripts/ci/release_path.py");
-    assert!(
-        module.contains(r#"req_sha(event, "workflow_run.head_sha")"#) && module.contains("def verify_freshness("),
-        "the validated SHA must still be compared against the checked-out branch tip"
+        publish.contains(r#"head="$(git rev-parse HEAD)""#),
+        "the released head is the checked-out tip, read once"
     );
 }
 
-/// The `workflow_run` definition is read from the default branch, so the
-/// release calculation cannot be proven on a pull request. `workflow_dispatch`
-/// honours the selected ref, so it is the one seam that can — and it must stay
-/// unable to publish.
+/// `workflow_dispatch` honours the selected ref, so the dry run is the one seam
+/// that proves the calculation from a branch — and it must stay unable to
+/// publish.
 #[test]
 fn the_release_calculation_is_provable_from_a_branch_without_releasing() {
     let release = workflow("release-plz.yml");
     assert!(
         release.contains("workflow_dispatch:"),
-        "release-plz needs a dispatchable seam; `workflow_run` always runs the default branch's definition"
+        "release-plz needs a dispatchable seam that honours the selected ref"
     );
     let dry_run = job_block("release-plz.yml", "  release-dry-run:");
     assert!(
@@ -1541,27 +1549,19 @@ fn the_release_calculation_is_provable_from_a_branch_without_releasing() {
         dry_run.contains("contents: read"),
         "the dry run must drop write permissions; it may not release"
     );
-    // Both calculations go through `release_path.py`, which adds the shared
+    // The calculation goes through `release_path.py`, which adds the shared
     // calculation environment (`calculation_env`); a bare `release-plz`
-    // invocation in either job would calculate without it. The environment
-    // itself is driven by `update_calculates_in_the_shared_environment_without_credentials`
-    // and `release_pr_refuses_incomplete_credentials_and_leaves_the_checkout_clean`.
+    // invocation would calculate without it. The environment itself is
+    // driven by `update_calculates_in_the_shared_environment_without_credentials`.
     assert!(
         dry_run.contains("python3 scripts/ci/release_path.py update"),
         "the dry run must exercise the version calculation in the shared calculation environment"
     );
-    let preparation = job_block("release-plz.yml", "  release-plz-pr:");
     assert!(
-        preparation.contains("python3 scripts/ci/release_path.py release-pr"),
-        "preparation must calculate through release_path.py release-pr"
+        !dry_run.lines().any(|line| line.trim_start().starts_with("release-plz ")),
+        "the dry run must not run release-plz outside the shared calculation environment"
     );
-    for (job, block) in [("release-dry-run", &dry_run), ("release-plz-pr", &preparation)] {
-        assert!(
-            !block.lines().any(|line| line.trim_start().starts_with("release-plz ")),
-            "{job} must not run release-plz outside the shared calculation environment"
-        );
-    }
-    for forbidden in ["command: release-pr", "command: release\n", "GITHUB_TOKEN"] {
+    for forbidden in ["command: release-pr", "command: release\n", "GITHUB_TOKEN", "release_path.py publish"] {
         assert!(
             !dry_run.contains(forbidden),
             "the dry run must not reach a publishing path (found {forbidden:?})"
@@ -1586,18 +1586,15 @@ fn lockfiles_are_tracked_and_the_release_premise_says_so() {
 
 #[test]
 fn release_calculation_asserts_a_clean_tracked_worktree() {
-    let release = workflow("release-plz.yml");
+    let release = workflow("release-publication.yml");
     assert!(
         release.contains("git status --porcelain --untracked-files=no"),
-        "release-plz must assert a clean tracked worktree around release calculation"
+        "the release job must assert a clean tracked worktree before publication"
     );
-    for step in [
-        "Assert clean tracked worktree before release calculation",
-        "Assert clean tracked worktree after release calculation",
-        "Assert clean tracked worktree before publication",
-    ] {
-        assert!(release.contains(step), "release-plz must keep the step `{step}`");
-    }
+    assert!(
+        release.contains("Assert clean tracked worktree before publication"),
+        "the release job must keep the step `Assert clean tracked worktree before publication`"
+    );
 }
 
 /// All three release jobs install the tool through one composite action, so the
@@ -1776,10 +1773,10 @@ fn tag_only_recovery_relies_on_the_release_plz_version_it_was_verified_against()
 }
 
 /// The first release through a never-proven publication path may create tags
-/// for exactly two packages. Everything else that shapes those tags and
+/// for exactly three packages. Everything else that shapes those tags and
 /// Releases is unchanged.
 #[test]
-fn release_eligibility_is_the_temporary_two_package_allowlist() {
+fn release_eligibility_is_the_temporary_three_package_allowlist() {
     let config: toml::Table = read("release-plz.toml").parse().expect("release-plz.toml parses");
     let workspace = config["workspace"].as_table().expect("[workspace]");
     for (key, expected) in [
@@ -1816,7 +1813,7 @@ fn release_eligibility_is_the_temporary_two_package_allowlist() {
             changelogs.insert(name, path.as_str().expect("changelog_path string").to_string());
         }
     }
-    assert_eq!(enabled, ["sniff-detection-cli", "git-wt-cli"]);
+    assert_eq!(enabled, ["sniff-detection-cli", "git-wt-cli", "evidence-client-cli"]);
     assert_eq!(excluded, ["biscuit-tui", "biscuit-tui-cli", "tabby", "ui"]);
     assert_eq!(changelogs["sniff-detection-cli"], "sniff/cli/CHANGELOG.md");
     assert_eq!(changelogs["git-wt-cli"], "worktree/cli/CHANGELOG.md");
@@ -1827,7 +1824,9 @@ fn release_eligibility_is_the_temporary_two_package_allowlist() {
     );
 }
 
-const RELEASE_JOBS: [&str; 3] = ["  release-plz-pr:", "  release-plz-release:", "  release-dry-run:"];
+/// The two jobs that run release-plz: the one release job and the dry run.
+const RELEASE_JOBS: [(&str, &str); 2] =
+    [("release-publication.yml", "  publish:"), ("release-plz.yml", "  release-dry-run:")];
 
 /// Everything from a step's `run:` key to the end of the step; `run:` is the
 /// last key of every step in the release workflows.
@@ -1835,57 +1834,58 @@ fn step_run(step: &str) -> Option<&str> {
     step.split_once("\n        run:").map(|(_, run)| run)
 }
 
-/// The workflow's own token only reads. The single place `write` appears is
-/// the App token request, which scopes its own installation token.
+/// The workflows' own tokens only read. The single place `write` appears is
+/// the release job's App token request, which scopes its own installation
+/// token.
 #[test]
 fn the_release_workflow_token_only_reads() {
-    let release = workflow("release-plz.yml");
-    let preamble = release.split_once("\njobs:\n").expect("release-plz.yml declares jobs").0;
-    assert!(
-        preamble.contains("\npermissions:\n  contents: read\n"),
-        "release-plz.yml's default permissions must be `contents: read`"
-    );
-    for header in RELEASE_JOBS {
+    for file in ["release-plz.yml", "release-publication.yml"] {
+        let source = workflow(file);
+        let preamble = source.split_once("\njobs:\n").expect("a release workflow declares jobs").0;
+        assert!(
+            preamble.contains("\npermissions:\n  contents: read\n"),
+            "{file}'s default permissions must be `contents: read`"
+        );
+    }
+    for (file, header) in RELEASE_JOBS {
         assert_eq!(
-            job_permissions(&job_block("release-plz.yml", header)),
+            job_permissions(&job_block(file, header)),
             [("contents".to_owned(), "read".to_owned())],
-            "`{}` must grant its own token `contents: read` alone",
+            "{file} `{}` must grant its own token `contents: read` alone",
             header.trim()
         );
     }
-    let writes: Vec<&str> = release
+    assert!(
+        !workflow("release-plz.yml").lines().any(|line| !line.trim().starts_with('#') && line.contains("write")),
+        "the dry run's workflow may not ask for write access"
+    );
+    let publication = workflow("release-publication.yml");
+    let writes: Vec<&str> = publication
         .lines()
         .map(str::trim)
-        .filter(|line| !line.starts_with('#') && line.contains("write"))
+        .filter(|line| !line.starts_with('#') && line.ends_with(": write"))
         .collect();
     assert_eq!(
         writes,
-        [
-            "permission-contents: write",
-            "permission-pull-requests: write",
-            "permission-contents: write",
-            "permission-pull-requests: write",
-        ],
-        "only the two App token requests may ask for write access"
+        ["permission-contents: write", "permission-pull-requests: write"],
+        "only the one App token request may ask for write access"
     );
 }
 
-/// Preparation and publication each queue on one fixed group, so a second
-/// event waits for the first instead of canceling it mid-publication.
+/// Every route to a tag or Release queues on one fixed group, so a second
+/// request waits for an active publication instead of canceling it.
 #[test]
 fn release_jobs_queue_on_fixed_groups_without_canceling() {
-    for (header, group) in [
-        ("  release-plz-pr:", "release-plz-pr"),
-        ("  release-plz-release:", "release-plz-release"),
-    ] {
-        assert!(
-            job_block("release-plz.yml", header).contains(&format!(
-                "\n    concurrency:\n      group: {group}\n      cancel-in-progress: false\n"
-            )),
-            "`{}` must queue on the fixed `{group}` group without canceling",
-            header.trim()
-        );
-    }
+    assert!(
+        named_job("release-publication.yml", "publish")
+            .contains("\n    concurrency:\n      group: r2-release-publication\n      cancel-in-progress: false\n"),
+        "the release job must queue on the fixed `r2-release-publication` group without canceling"
+    );
+    assert!(
+        !workflow("release-plz.yml").contains("  release-plz-pr:")
+            && !workflow("release-plz.yml").contains("  release-plz-release:"),
+        "release-plz.yml must neither open a release proposal nor publish"
+    );
 }
 
 /// Every release job installs release-plz through the shared action, and no
@@ -1893,86 +1893,94 @@ fn release_jobs_queue_on_fixed_groups_without_canceling() {
 /// push with.
 #[test]
 fn release_jobs_share_one_tool_setup_and_drop_checkout_credentials() {
-    for header in RELEASE_JOBS {
-        let steps = steps(&job_block("release-plz.yml", header));
+    for (file, header) in RELEASE_JOBS {
+        let steps = steps(&job_block(file, header));
         let setups = steps
             .iter()
             .filter(|step| step.contains("uses: ./.github/actions/setup-release-plz\n"))
             .count();
-        assert_eq!(setups, 1, "`{}` must install release-plz through the shared action once", header.trim());
+        assert_eq!(setups, 1, "{file} `{}` must install release-plz through the shared action once", header.trim());
         let checkouts: Vec<&String> = steps.iter().filter(|step| step.contains("uses: actions/checkout@")).collect();
-        assert!(!checkouts.is_empty(), "`{}` must check out the repository", header.trim());
+        assert!(!checkouts.is_empty(), "{file} `{}` must check out the repository", header.trim());
         for checkout in checkouts {
             assert!(
                 checkout.contains("\n          persist-credentials: false\n"),
-                "`{}`: every checkout must drop its credentials:\n{checkout}",
+                "{file} `{}`: every checkout must drop its credentials:\n{checkout}",
                 header.trim()
             );
         }
+        assert!(
+            !workflow(file).contains("uses: release-plz/action"),
+            "{file} must not delegate to release-plz/action"
+        );
     }
-    assert!(
-        !workflow("release-plz.yml").contains("uses: release-plz/action"),
-        "release-plz.yml must not delegate to release-plz/action"
-    );
 }
 
-/// Each App token is minted only once the event is selected and the checkout
-/// is proven clean, immediately before the step that hands it to release-plz,
-/// and asks for exactly the two scopes a proposal and a Release need.
+/// The App token is minted only once there is a candidate and the checkout is
+/// proven clean, immediately before the step that hands it to release-plz,
+/// and asks for exactly the scopes a Release needs.
 #[test]
 fn release_app_tokens_are_minted_after_selection_and_before_release_plz() {
-    for (header, invocation) in [
-        ("  release-plz-pr:", "release_path.py release-pr"),
-        ("  release-plz-release:", "release_path.py publish"),
-    ] {
-        let job = header.trim();
-        let steps = steps(&job_block("release-plz.yml", header));
-        let index = |needle: &str| {
-            let found: Vec<usize> = (0..steps.len()).filter(|&at| steps[at].contains(needle)).collect();
-            assert_eq!(found.len(), 1, "`{job}` must have exactly one step containing `{needle}`");
-            found[0]
-        };
-        let select = index("\n        id: select\n");
-        let clean = index("- name: Assert clean tracked worktree before ");
-        let token = index("uses: actions/create-github-app-token@v2\n");
-        let invoke = index(invocation);
-        assert!(
-            select < clean && clean < token && token < invoke,
-            "`{job}`: select ({select}) < clean-tree check ({clean}) < token ({token}) < release-plz ({invoke})"
-        );
-        let mint = &steps[token];
-        assert!(
-            mint.contains("\n        if: steps.select.outputs.selected == 'true'\n"),
-            "`{job}`: the token is minted only for a selected event"
-        );
-        let inputs: Vec<(&str, &str)> = mint
-            .split_once("\n        with:\n")
-            .unwrap_or_else(|| panic!("`{job}`: the token step takes inputs"))
-            .1
-            .lines()
-            .take_while(|line| line.starts_with("          "))
-            .map(|line| line.trim().split_once(": ").expect("an input is `key: value`"))
-            .collect();
-        assert_eq!(
-            inputs,
-            [
-                ("app-id", "${{ vars.RELEASE_APP_ID }}"),
-                ("private-key", "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"),
-                ("owner", "${{ github.repository_owner }}"),
-                ("repositories", "${{ github.event.repository.name }}"),
-                ("permission-contents", "write"),
-                ("permission-pull-requests", "write"),
-            ],
-            "`{job}`: the token is scoped to this repository and two permissions"
-        );
-        let release_plz = &steps[invoke];
-        assert!(
-            release_plz.contains("GIT_TOKEN: ${{ steps.app-token.outputs.token }}")
-                && !release_plz.contains("github.token")
-                && !release_plz.contains("GITHUB_TOKEN"),
-            "`{job}`: release-plz receives the App token and never the workflow token"
-        );
-    }
+    let steps = steps(&named_job("release-publication.yml", "publish"));
+    let index = |needle: &str| {
+        let found: Vec<usize> = (0..steps.len()).filter(|&at| steps[at].contains(needle)).collect();
+        assert_eq!(found.len(), 1, "the release job must have exactly one step containing `{needle}`");
+        found[0]
+    };
+    // `release reconcile` reads the request and its plan, so it follows both
+    // and still precedes every GitHub write.
+    let request = index("\n        id: request\n");
+    let plan = index("- name: Resolve the release plan\n");
+    let reconcile = index("evidence-client release reconcile");
+    let clean = index("- name: Assert clean tracked worktree before ");
+    let token = index("uses: actions/create-github-app-token@v2\n");
+    let invoke = index("release_path.py publish");
+    assert!(
+        request < plan && plan < reconcile && reconcile < clean && clean < token && token < invoke,
+        "request ({request}) < plan ({plan}) < reconcile ({reconcile}) < clean-tree check ({clean}) < token ({token}) < publish ({invoke})"
+    );
+    let reconciliation = &steps[reconcile];
+    assert!(
+        reconciliation.contains(r#"--request "${RUNNER_TEMP}/release-path/request.json""#)
+            && reconciliation.contains(r#"--plan "${RUNNER_TEMP}/release-path/release-plan.json""#),
+        "reconciliation reads the request and plan the job wrote:\n{reconciliation}"
+    );
+    let mint = &steps[token];
+    assert!(
+        mint.contains("\n        if: steps.request.outputs.candidates != '0'\n"),
+        "the token is minted only when the request names a candidate"
+    );
+    let inputs: Vec<(&str, &str)> = mint
+        .split_once("\n        with:\n")
+        .expect("the token step takes inputs")
+        .1
+        .lines()
+        .take_while(|line| line.starts_with("          "))
+        .map(|line| line.trim().split_once(": ").expect("an input is `key: value`"))
+        .collect();
+    assert_eq!(
+        inputs,
+        [
+            ("app-id", "${{ vars.RELEASE_APP_ID }}"),
+            ("private-key", "${{ secrets.RELEASE_APP_PRIVATE_KEY }}"),
+            ("owner", "${{ github.repository_owner }}"),
+            ("repositories", "${{ github.event.repository.name }}"),
+            ("permission-contents", "write"),
+            ("permission-pull-requests", "write"),
+        ],
+        "the token is scoped to this repository and two permissions"
+    );
+    let publish = &steps[invoke];
+    assert!(
+        publish.contains("GIT_TOKEN: ${{ steps.app-token.outputs.token }}")
+            && !publish.contains("github.token")
+            && !publish.contains("GITHUB_TOKEN"),
+        "release-plz receives the App token and never the workflow token"
+    );
+    assert!(
+        publish.contains(r#"--evidence-client "$(command -v evidence-client)""#),
+        "publication is authorized by the evidence client"
+    );
 }
 
 /// The dry run calculates from any branch, so it must hold nothing that could
@@ -1980,7 +1988,7 @@ fn release_app_tokens_are_minted_after_selection_and_before_release_plz() {
 #[test]
 fn the_release_dry_run_holds_no_credential() {
     let dry_run = job_block("release-plz.yml", "  release-dry-run:");
-    for forbidden in ["secrets.", "app-token", "create-github-app-token", "github.token", "GIT_TOKEN"] {
+    for forbidden in ["secrets.", "app-token", "create-github-app-token", "github.token", "GIT_TOKEN", "environment:"] {
         assert!(!dry_run.contains(forbidden), "the dry run must not reference `{forbidden}`");
     }
 }
@@ -1989,52 +1997,51 @@ fn the_release_dry_run_holds_no_credential() {
 #[test]
 fn release_artifacts_upload_even_after_a_failure() {
     let mut uploads = 0;
-    for header in RELEASE_JOBS {
-        for step in steps(&job_block("release-plz.yml", header)) {
+    for (file, header) in RELEASE_JOBS {
+        for step in steps(&job_block(file, header)) {
             if step.contains("uses: actions/upload-artifact@") {
                 uploads += 1;
-                assert!(step.contains("\n        if: always()"), "`{}` must upload with `if: always()`:\n{step}", header.trim());
+                assert!(step.contains("\n        if: always()"), "{file} `{}` must upload with `if: always()`:\n{step}", header.trim());
             }
         }
     }
     assert_eq!(uploads, 2, "the publication inventory and the dry-run diagnostics are both uploaded");
 }
 
-/// Release automation starts only from a completed `ci` run on `main`, a
-/// closed pull request into `main`, or a manual dispatch. Opening, updating or
-/// marking a proposal ready never runs it.
+/// The release job is reached only from protected ingestion of a `main` run
+/// or a manual dispatch, and the dry run only by dispatch. No pull request
+/// event reaches either.
 #[test]
-fn release_triggers_are_ci_completion_a_closed_pull_request_and_dispatch() {
-    let release = workflow("release-plz.yml");
-    let on = release
-        .split_once("\non:\n")
-        .and_then(|(_, rest)| rest.split_once("\nenv:\n"))
-        .expect("release-plz.yml declares `on:` before `env:`")
-        .0;
-    let triggers: Vec<&str> = on
-        .lines()
-        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-        .collect();
-    assert_eq!(
-        triggers,
-        [
-            "  workflow_run:",
-            r#"    workflows: ["Continuous integration"]"#,
-            "    types:",
-            "      - completed",
-            "    branches:",
-            "      - main",
-            "  pull_request:",
-            "    branches:",
-            "      - main",
-            "    types:",
-            "      - closed",
-            "  workflow_dispatch:",
-        ]
-    );
-    for forbidden in ["ready_for_review", "opened", "synchronize", "pull_request_target"] {
-        assert!(!release.contains(forbidden), "release-plz.yml must not mention `{forbidden}`");
+fn release_triggers_are_ingestion_and_dispatch() {
+    let triggers = |file: &str| -> Vec<String> {
+        let source = workflow(file);
+        source
+            .split_once("\non:\n")
+            .and_then(|(_, rest)| rest.split_once("\nenv:\n"))
+            .unwrap_or_else(|| panic!("{file} declares `on:` before `env:`"))
+            .0
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(triggers("release-plz.yml"), ["  workflow_dispatch:"]);
+    assert_eq!(triggers("release-publication.yml"), ["  workflow_call:", "  workflow_dispatch:"]);
+    for file in ["release-plz.yml", "release-publication.yml"] {
+        let source = workflow(file);
+        for forbidden in ["pull_request", "ready_for_review", "workflow_run:"] {
+            assert!(
+                !executable_lines(&source).contains(forbidden),
+                "{file} must not be reachable through `{forbidden}`"
+            );
+        }
     }
+    let callers: Vec<String> = std::fs::read_dir(repo_root().join(".github/workflows"))
+        .expect("the workflows directory is readable")
+        .map(|entry| entry.expect("a workflow entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".yml") && workflow(name).contains("uses: ./.github/workflows/release-publication.yml"))
+        .collect();
+    assert_eq!(callers, ["evidence-ingest.yml"], "only protected ingestion calls the release job");
 }
 
 /// An integration build checks out the commit its tag was resolved to, proves
@@ -2092,15 +2099,13 @@ fn integration_builds_check_out_and_upload_exactly_the_selected_tag() {
         !workflow("build-integrations.yml").contains("github.event.release"),
         "event values reach the build only through the selector's outputs"
     );
-    for (file, headers) in [
-        ("release-plz.yml", RELEASE_JOBS.to_vec()),
-        ("build-integrations.yml", vec!["  select:", "  build:"]),
-    ] {
-        for header in headers {
-            for step in steps(&job_block(file, header)) {
-                if let Some(run) = step_run(&step) {
-                    assert!(!run.contains("${{"), "{file}: no expression may be interpolated into a run script:\n{step}");
-                }
+    for (file, header) in RELEASE_JOBS
+        .into_iter()
+        .chain([("build-integrations.yml", "  select:"), ("build-integrations.yml", "  build:")])
+    {
+        for step in steps(&job_block(file, header)) {
+            if let Some(run) = step_run(&step) {
+                assert!(!run.contains("${{"), "{file}: no expression may be interpolated into a run script:\n{step}");
             }
         }
     }
@@ -2376,7 +2381,7 @@ fn release_history_walk_back_across_the_crlf_rule_aborts_on_a_stale_stat_cache()
 }
 
 /// The repair for the historical failure above, exercised with the environment
-/// `release_path.py` itself builds for `release-plz update` and `release-pr`
+/// `release_path.py` itself builds for `release-plz update`
 /// (`calculation_env`): the same walk back across the rule now reaches the
 /// oldest commit, and returning to the newest leaves the tree clean. The
 /// fallback rule must be the repository's own PowerShell rule, or it would
@@ -2516,38 +2521,44 @@ fn run_release_path_cases(driver: &Path, modules: &[PathBuf], cases: &[&str]) {
 }
 
 const RELEASE_SELECTION_CASES: &[&str] = &[
-    "preparation_selects_only_a_successful_ci_push_run_on_main",
-    "preparation_refuses_a_foreign_head_repository_and_malformed_fields",
     "publication_selects_the_release_apps_merged_proposal",
     "unrelated_pull_requests_are_no_ops",
     "a_plausible_proposal_failing_identity_is_refused",
-    "app_configuration_is_required_without_a_default_token_fallback",
     "the_strict_json_loader_refuses_ambiguous_documents",
-    "the_shipped_configuration_is_the_two_package_allowlist",
+    "the_shipped_configuration_is_the_three_package_allowlist",
     "per_package_configuration_keeps_settings_and_disables_tags_only_on_recovery",
     "remote_tags_are_peeled_to_their_commit",
     "automation_env_scopes_the_token_and_identity_to_one_process",
-    "release_pr_output_names_only_approved_packages",
     "only_an_exact_integration_tag_selects_one_build",
 ];
 const RELEASE_REVISION_CASES: &[&str] = &[
-    "topology_accepts_only_a_two_parent_merge_of_the_final_commit",
-    "candidates_come_from_the_proposal_not_a_later_main",
+    "candidates_are_the_untagged_enabled_subset_at_the_head",
+    "previous_release_tags_follow_semver_precedence",
 ];
 const RELEASE_PUBLICATION_CASES: &[&str] = &[
-    "new_candidates_are_published_from_the_final_commit_one_package_each",
+    "new_candidates_are_published_from_the_head_one_package_each",
     "a_complete_rerun_writes_nothing",
+    "results_are_recorded_after_each_github_write",
 ];
 const RELEASE_RECOVERY_CASES: &[&str] = &[
     "a_tag_without_its_release_is_recovered_without_moving_the_tag",
     "a_failure_after_the_first_package_keeps_its_status_and_inventory",
+    "a_partial_batch_resumes_idempotently",
 ];
-const RELEASE_REFUSAL_CASES: &[&str] = &["refused_remote_states_stop_before_any_release_command"];
-const RELEASE_COMMAND_CASES: &[&str] = &["the_select_command_writes_outputs_and_locates_errors"];
+const RELEASE_REFUSAL_CASES: &[&str] = &[
+    "refused_remote_states_stop_before_any_release_command",
+    "publication_refuses_without_a_verified_authorization",
+    "previous_tag_ancestry_is_rechecked_before_each_tag",
+];
+const RELEASE_COMMAND_CASES: &[&str] = &[
+    "the_select_command_writes_outputs_and_locates_errors",
+    "the_request_and_publish_commands_act_only_on_the_clients_authorization",
+];
 const RELEASE_FIELD_CASES: &[&str] = &[
     "shared_validators_locate_every_field_shape",
+    "malformed_authorizations_are_refused_at_a_located_path",
+    "publication_records_are_validated_and_bound_to_the_authorization",
     "label_lists_are_read_whole_or_refused",
-    "preparation_reads_every_selector_strictly",
     "publication_reads_every_selector_strictly",
 ];
 const RELEASE_CONFIG_CASES: &[&str] = &[
@@ -2562,17 +2573,14 @@ const RELEASE_REMOTE_TAG_CASES: &[&str] = &[
     "remote_tag_targets_are_peeled_from_a_real_origin",
     "integration_select_resolves_the_tag_commit_from_origin",
 ];
-const RELEASE_SELECT_LOADER_CASES: &[&str] = &["select_commands_refuse_a_malformed_configuration_before_any_credential"];
-const RELEASE_PR_COMMAND_CASES: &[&str] = &[
-    "release_pr_refuses_incomplete_credentials_and_leaves_the_checkout_clean",
+const RELEASE_DRY_RUN_COMMAND_CASES: &[&str] = &[
     "update_calculates_in_the_shared_environment_without_credentials",
     "calculation_report_lists_the_approved_bumps_and_every_change",
 ];
 
-/// Nightly, manual and pull-request CI runs, failed or incomplete runs, a
-/// foreign head repository, unrelated or forged proposals, missing App
-/// configuration, malformed event and configuration shapes, and integration
-/// tags that only resemble a release, all decided before any credential.
+/// Unrelated or forged proposals, malformed event and configuration shapes,
+/// and integration tags that only resemble a release, all decided before any
+/// credential.
 #[test]
 fn release_path_selects_only_trusted_events() {
     run_release_path_cases(
@@ -2585,10 +2593,11 @@ fn release_path_selects_only_trusted_events() {
     );
 }
 
-/// A squash, a rebase, a moved proposal, or a checkout other than the merge
-/// commit is refused, and a later `main` cannot change what is released.
+/// Candidates are the release-enabled versions at the head with no tag (or a
+/// tag at the head itself), each with the release it follows; a later `main`
+/// cannot change what is released.
 #[test]
-fn release_path_publishes_only_the_reviewed_final_commit() {
+fn release_path_selects_only_untagged_versions_at_the_head() {
     run_release_path_cases(
         &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
         &[repo_root().join("scripts/ci/release_path.py")],
@@ -2614,8 +2623,10 @@ fn release_path_recovers_a_missing_release_and_keeps_a_failing_status() {
     );
 }
 
-/// A tag at another commit, a Release without its tag, a draft Release, and an
-/// API failure each stop publication before any release command runs.
+/// A tag at another commit, a Release without its tag, a draft Release, an
+/// API failure, an authorization the client did not grant or that disagrees
+/// with Git or the forge, and a previous tag outside the head's history each
+/// stop publication before the release command it would have run.
 #[test]
 fn release_path_refuses_inconsistent_remote_state_before_mutation() {
     run_release_path_cases(
@@ -2687,21 +2698,14 @@ fn release_path_resolves_tags_to_their_peeled_commit_on_origin() {
     );
 }
 
+/// The dry run's commands: `update` calculates in the shared environment
+/// with no credential, and `calculation-report` lists what it changed.
 #[test]
-fn release_path_select_commands_refuse_a_malformed_configuration() {
+fn release_path_dry_run_commands_calculate_without_credentials() {
     run_release_path_cases(
         &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
         &[repo_root().join("scripts/ci/release_path.py")],
-        RELEASE_SELECT_LOADER_CASES,
-    );
-}
-
-#[test]
-fn release_path_release_pr_refuses_incomplete_credentials_and_stays_clean() {
-    run_release_path_cases(
-        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
-        &[repo_root().join("scripts/ci/release_path.py")],
-        RELEASE_PR_COMMAND_CASES,
+        RELEASE_DRY_RUN_COMMAND_CASES,
     );
 }
 
@@ -2731,8 +2735,7 @@ fn release_path_case_groups_cover_every_driver_case() {
         RELEASE_CONFIG_CASES,
         RELEASE_FORGE_CASES,
         RELEASE_REMOTE_TAG_CASES,
-        RELEASE_SELECT_LOADER_CASES,
-        RELEASE_PR_COMMAND_CASES,
+        RELEASE_DRY_RUN_COMMAND_CASES,
     ]
     .concat()
     .into_iter()
@@ -2746,10 +2749,11 @@ fn release_path_case_groups_cover_every_driver_case() {
 
 #[test]
 fn scheduled_workflows_are_operationally_distinct() {
-    const SCHEDULED: [&str; 3] = [
+    const SCHEDULED: [&str; 4] = [
         "fuzz-nightly.yml",
         "sniff-performance.yml",
         "maintenance-audit.yml",
+        "evidence-maintenance.yml",
     ];
 
     let mut names: Vec<String> = Vec::new();
@@ -4150,9 +4154,11 @@ fn every_top_level_job_is_either_folded_by_ci_gate_or_the_advisory_report() {
         // The certification publishes after the gate and is checked by its own
         // contract; folding it would make the gate wait on its own output. The
         // observation publisher runs beside the gate and is checked by its own
-        // contract too.
+        // contract too. Promotion writes evidence for the post-merge plan;
+        // publication never gates a merge, and a failed promotion is seen
+        // through the plan that scope still resolves.
         .filter(|name| {
-            !["ci-gate", "ci-reporting", "certify-nightly", "publish-observations"]
+            !["ci-gate", "ci-reporting", "certify-nightly", "publish-observations", "promote"]
                 .contains(&name.as_str())
         })
         .collect::<Vec<_>>();
@@ -4175,8 +4181,8 @@ fn post_merge_reuse_preserves_the_gate_and_normal_ci_fallback() {
     );
     let scope = job_block("ci.yml", "  scope:");
     assert!(
-        scope.contains("needs: validation")
-            && scope.contains("if: ${{ !cancelled() }}")
+        scope.contains("needs: [validation, promote]")
+            && scope.contains("if: ${{ !cancelled() && needs.validation.outputs.head != '' }}")
             && scope.contains("reuse_validation.py record")
             && scope.contains("name: ${{ steps.receipt.outputs.receipt }}")
             && scope.contains("if: github.event_name == 'pull_request'"),
@@ -5555,11 +5561,11 @@ fn archive_guard_registry_entry() -> String {
 #[test]
 fn a_failing_archive_path_guard_blocks_the_merge_through_the_existing_fold() {
     assert_eq!(
-        11,
+        12,
         TARGET_CI_JOBS.len(),
         "the guard must add NO top-level job beyond the nightly's \
-         `certify-nightly` and `publish-observations` and the permission-change \
-         report; ci.yml now declares {TARGET_CI_JOBS:?}"
+         `certify-nightly` and `publish-observations`, the R2 path's `promote`, \
+         and the permission-change report; ci.yml now declares {TARGET_CI_JOBS:?}"
     );
     assert_eq!(
         7,
@@ -6231,6 +6237,7 @@ const NAMING_CONTRACT: [WorkflowNaming; 4] = [
         title: "Continuous integration",
         jobs: &[
             ("validation", Some("Check prior pull request validation")),
+            ("promote", Some("Promote merged evidence")),
             ("scope", Some("Choose required work")),
             ("preflight", Some("Verify build prerequisites")),
             ("build", None),
@@ -6801,12 +6808,19 @@ fn the_verdict_consumers_are_rewired_when_the_job_goes() {
 // every area coverage audit must read the plan, policy, and baseline.
 // ---------------------------------------------------------------------------
 
-/// Spec §5: `reuse_validation.py`, `release-plz.yml`, and `ci-infra-retry.yml`
-/// all key on the `ci` run's conclusion, which after the migration is also
-/// what branch protection folds.
+/// Spec §5: `reuse_validation.py` and `ci-infra-retry.yml` key on the `ci`
+/// run's conclusion, which after the migration is also what branch protection
+/// folds. Publication no longer does: `release-plz.yml` is a dispatch-only dry
+/// run, and the release job is reached through `evidence-ingest.yml`, which
+/// runs whatever the run concluded because release authorization reads the
+/// evidence itself.
 #[test]
 fn every_downstream_consumer_reads_the_same_ci_run_conclusion() {
-    for file in ["release-plz.yml", "ci-infra-retry.yml"] {
+    assert!(
+        !workflow("release-plz.yml").contains("workflow_run:"),
+        "release-plz.yml publishes nothing, so it must not follow a `ci` run"
+    );
+    for file in ["ci-infra-retry.yml"] {
         let source = workflow(file);
         assert!(
             source.contains("workflow_run:"),
@@ -7494,14 +7508,17 @@ fn ci_chain_checkouts() -> Vec<(&'static str, String, String)> {
 /// `pull_request` checks out the MERGE branch by default while the plan is
 /// labelled with the pull-request head, and `ci-build` refuses any checkout
 /// that is not `plan.head`. Left unpinned, the owner could not produce and no
-/// consumer could verify. So: the two jobs that run before a plan exists read
-/// the event expression, everything after reads the plan's own `head`, and the
-/// reusable workflows are TOLD it rather than recomputing it.
+/// consumer could verify. So: `validation` admits one head (the event
+/// expression, or `main`'s tip on a post-merge run), the jobs that run before a
+/// plan exists check out what it admitted, everything after reads the plan's
+/// own `head`, and the reusable workflows are TOLD it rather than recomputing
+/// it.
 #[test]
 fn every_ci_checkout_pins_the_one_revision_the_plan_names() {
     let scope_sourced = "${{ needs.scope.outputs.head }}";
     let passed_down = "${{ inputs.tested-revision }}";
-    let before_the_plan = "${{ env.TESTED_REVISION }}";
+    let admitted = "${{ steps.admit.outputs.head }}";
+    let validated = "${{ needs.validation.outputs.head }}";
 
     let checkouts = ci_chain_checkouts();
     assert!(
@@ -7511,9 +7528,11 @@ fn every_ci_checkout_pins_the_one_revision_the_plan_names() {
     );
     for (file, header, pinned) in &checkouts {
         let allowed: &[&str] = match (*file, header.as_str()) {
-            // No plan exists yet: `validation` decides whether to compute one
-            // and `scope` is the job that does.
-            ("ci.yml", "validation:" | "scope:") => &[before_the_plan],
+            // No plan exists yet. `validation` admits the head (on a post-merge
+            // run, `main`'s tip when the run leaves the queue, not the pushed
+            // commit), and `promote` and `scope` check out what it admitted.
+            ("ci.yml", "validation:") => &[admitted],
+            ("ci.yml", "promote:" | "scope:") => &[validated],
             ("ci.yml", _) => &[scope_sourced],
             _ => &[passed_down],
         };
@@ -8917,10 +8936,12 @@ fn top_level_job_ids(file: &str) -> Vec<String> {
 /// the advisory `summary` became `ci-reporting`; `build` and `area-drift`
 /// arrived with the single-OS-compile fix; `certify-nightly` publishes a
 /// finished nightly's coverage and sits outside the gate's fold, as does
-/// `publish-observations`, which turns the nightly's hosted cell observations
-/// into notes.
-const TARGET_CI_JOBS: [&str; 11] = [
+/// `publish-observations`, which turns post-merge and nightly hosted cell
+/// observations into notes; `promote` (R2 path) copies merged pull requests'
+/// evidence into `main` before a post-merge plan, also outside the fold.
+const TARGET_CI_JOBS: [&str; 12] = [
     "validation",
+    "promote",
     "scope",
     "preflight",
     "build",
@@ -9763,13 +9784,14 @@ fn the_nightly_certification_is_schedule_only_gated_on_the_final_gate_and_read_o
     let body = executable_lines(&certify);
     for required in [
         "github.event_name == 'schedule'",
+        "needs.validation.outputs.authority == 'notes'",
         "needs.ci-gate.result == 'success'",
         "needs.scope.result == 'success'",
     ] {
         assert!(body.contains(required), "certify-nightly must require `{required}`");
     }
     assert!(
-        body.contains("needs: [scope, ci-gate]"),
+        body.contains("needs: [validation, scope, ci-gate]"),
         "certify-nightly must wait for the final gate"
     );
     assert_eq!(
@@ -9814,8 +9836,11 @@ fn the_nightly_certification_is_schedule_only_gated_on_the_final_gate_and_read_o
     );
 }
 
+/// A pull request proves Linux and macOS; the post-merge push proves all four
+/// environments, so Windows and WSL2 failures surface on the merge that caused
+/// them; the nightly is recovery for Windows and WSL2.
 #[test]
-fn pull_requests_and_pushes_still_prove_linux_and_macos_only() {
+fn each_event_proves_its_environments() {
     let table: serde_json::Value =
         serde_json::from_str(&read(".github/ci/environments.json")).expect("environments.json");
     let environments = table["environments"].as_array().expect("environments list");
@@ -9830,17 +9855,20 @@ fn pull_requests_and_pushes_still_prove_linux_and_macos_only() {
             .filter_map(|record| record["name"].as_str())
             .collect()
     };
-    for event in ["pull_request", "push"] {
-        assert_eq!(
-            vec!["ubuntu-latest", "macos-latest"],
-            scheduled_on(event),
-            "{event} proves Linux and macOS only"
-        );
-    }
+    assert_eq!(
+        vec!["ubuntu-latest", "macos-latest"],
+        scheduled_on("pull_request"),
+        "a pull request proves Linux and macOS only"
+    );
+    assert_eq!(
+        vec!["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"],
+        scheduled_on("push"),
+        "the post-merge push proves every environment"
+    );
     assert_eq!(
         vec!["windows-latest", "wsl2-ubuntu"],
         scheduled_on("schedule"),
-        "the nightly proves native Windows and WSL2"
+        "the nightly recovers native Windows and WSL2"
     );
     let validation = executable_lines(&named_job("ci.yml", "validation"));
     assert!(
@@ -9871,8 +9899,8 @@ fn observation_producers() -> [(&'static str, &'static str, &'static str, &'stat
 }
 
 #[test]
-fn every_hosted_producer_records_and_uploads_its_cell_on_the_nightly_only() {
-    let guard = "if: ${{ !cancelled() && github.event_name == 'schedule' }}";
+fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
+    let guard = "if: ${{ !cancelled() }}";
     for (file, header, gate_id, artifact) in observation_producers() {
         let job = job_block(file, header);
         let all = steps(&job);
@@ -9896,7 +9924,7 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_the_nightly_only() {
         assert!(
             recorder.contains(guard) && recorder.contains("continue-on-error: true"),
             "{file}: the recorder runs on `!cancelled()` (a failed gate records its honest failure, \
-             a cancelled job records nothing), only on the nightly, and never changes the verdict"
+             a cancelled job records nothing), on every event, and never changes the verdict"
         );
         assert!(
             recorder.contains("scripts/ci/hosted_observations.py emit")
@@ -9912,7 +9940,7 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_the_nightly_only() {
         // A name the cell contract supplies is empty when the contract never
         // resolved, so that upload also requires it.
         let upload_guard = if artifact.contains("steps.cell.outputs.") {
-            "if: ${{ !cancelled() && github.event_name == 'schedule' && steps.cell.outputs.package != '' }}"
+            "if: ${{ !cancelled() && steps.cell.outputs.package != '' }}"
         } else {
             guard
         };
@@ -9935,16 +9963,17 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_the_nightly_only() {
 
 #[test]
 fn the_observation_recorder_changes_nothing_a_pull_request_can_reach() {
-    // Every step that touches an observation is guarded by the nightly event;
-    // a pull request or a push never runs one.
+    // Every event records and uploads its observation, pull requests
+    // included, so no step that touches one may hold a credential: the
+    // artifact is data that a protected reader validates later.
     for file in ["_package-ci.yml", "_wsl-ci.yml"] {
         for job in jobs(&workflow(file)) {
             for step in steps(&job) {
                 let text = executable_lines(&step);
                 if text.contains("hosted_observations.py") || text.contains("name: observation-") {
                     assert!(
-                        text.contains("github.event_name == 'schedule'"),
-                        "{file}: `{}` handles observations and must be schedule-only",
+                        !text.contains("secrets.") && !text.contains("github.token"),
+                        "{file}: `{}` handles observations and must hold no credential",
                         step_name(&step)
                     );
                 }
@@ -9969,14 +9998,15 @@ fn the_observation_recorder_changes_nothing_a_pull_request_can_reach() {
 }
 
 #[test]
-fn the_observation_publisher_is_a_trusted_schedule_only_job_outside_the_gate() {
+fn the_observation_publisher_is_a_trusted_post_merge_job_outside_the_gate() {
     let publisher = named_job("ci.yml", "publish-observations");
     let body = executable_lines(&publisher);
     for required in [
         "always()",
-        "github.event_name == 'schedule'",
+        "(github.event_name == 'push' || github.event_name == 'schedule')",
+        "needs.validation.outputs.authority == 'notes'",
         "needs.scope.result == 'success'",
-        "needs: [scope, area-ci]",
+        "needs: [validation, scope, area-ci]",
         "ref: ${{ needs.scope.outputs.head }}",
         "scripts/ci/hosted_observations.py publish",
         r#"--run-id "$GITHUB_RUN_ID""#,
@@ -10043,7 +10073,7 @@ fn earlier_nightlies_unpublished_observations_are_recovered_without_a_new_creden
         "the nightly planner probes hosted artifacts when it checks inherited coverage"
     );
     let guard = scope[..recovery]
-        .rfind(r#"if [[ "$EVENT_NAME" == "schedule" ]]; then"#)
+        .rfind(r#"[[ "$EVENT_NAME" == "schedule" && "$AUTHORITY" == "notes" ]]; then"#)
         .expect("recovery is guarded by the nightly event");
     assert!(
         !scope[guard..recovery].lines().any(|line| line.trim() == "fi"),
@@ -10151,6 +10181,14 @@ fn active_cadence_guidance_agrees_with_the_environment_table() {
             "a push to main adds windows-latest",
             "windows is proven by every push",
             "only windows runs",
+        ]);
+    }
+    if windows_on_push {
+        contradicted.extend([
+            "a pull request and a push to main prove linux and macos",
+            "a push to main proves linux and macos",
+            "a push proves linux and macos",
+            "push to main no longer adds windows",
         ]);
     }
     if windows_nightly {
@@ -10424,7 +10462,10 @@ fn job_condition(block: &str) -> String {
 
 /// The workflow token reads everywhere except `upload`, the only writer;
 /// `reuse-bundle` alone may read another run's artifacts. The tap token
-/// reaches the tap publisher only, and no job holds any other secret.
+/// reaches the tap publisher only; the evidence bucket's read-only
+/// credential reaches the two jobs that ask the evidence client for release
+/// authorization; and no job holds any other secret, least of all the
+/// bucket's writer credential.
 #[test]
 fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
     let source = workflow(DISTRIBUTION);
@@ -10452,12 +10493,22 @@ fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
             .filter(|line| line.contains("secrets."))
             .map(str::trim)
             .collect();
-        let allowed: &[&str] = if id == "homebrew-tap" {
-            &["HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}"]
-        } else {
-            &[]
+        let allowed: &[&str] = match id.as_str() {
+            "homebrew-tap" => &["HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}"],
+            "preflight" | "upload" => &[
+                "EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}",
+                "EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}",
+                "EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}",
+                "EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}",
+            ],
+            _ => &[],
         };
-        assert_eq!(secrets, allowed, "`{id}` may hold only its own secret");
+        let mut distinct = secrets.clone();
+        distinct.sort_unstable();
+        distinct.dedup();
+        let mut expected_secrets = allowed.to_vec();
+        expected_secrets.sort_unstable();
+        assert_eq!(distinct, expected_secrets, "`{id}` may hold only its own secrets");
         for step in steps(&block) {
             if step.contains("uses: actions/checkout@") {
                 assert!(
@@ -10780,6 +10831,7 @@ fn dispatched_subcommands(source: &str) -> Vec<String> {
 fn distribution_workflow_calls_only_declared_script_entry_points() {
     let scripts = [
         ("scripts/ci/distribution.py", read("scripts/ci/distribution.py")),
+        ("scripts/ci/evidence_client.py", read("scripts/ci/evidence_client.py")),
         ("scripts/distribution/build.sh", read("scripts/distribution/build.sh")),
         ("scripts/distribution/install_check.sh", read("scripts/distribution/install_check.sh")),
         ("scripts/distribution/installers.py", read("scripts/distribution/installers.py")),
@@ -10801,8 +10853,16 @@ fn distribution_workflow_calls_only_declared_script_entry_points() {
                 .unwrap_or(tail.len());
             let path = &tail[..end];
             if path.ends_with(".py") || path.ends_with(".sh") {
-                let next = tail[end..].split_whitespace().next().unwrap_or_default();
-                calls.push((path.to_owned(), next.to_owned()));
+                // A subcommand ends at the first character no subcommand
+                // name has, such as a command substitution's `)"`.
+                let next: String = tail[end..]
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))
+                    .collect();
+                calls.push((path.to_owned(), next));
             }
             rest = &tail[end..];
         }
@@ -10945,4 +11005,304 @@ fn distribution_suites_run_through_the_registered_companion_recipe() {
         assert!(entry.contains(field), "the `distribution` registry entry must declare {field}:\n{entry}");
     }
     assert!(read("scripts/Cargo.toml").contains("\n    \"distribution\",\n"), "repo-deps declares the `distribution` companion suite");
+}
+
+// ---------------------------------------------------------------------------
+// Evidence ingestion, post-merge execution, and the writer credential
+// ---------------------------------------------------------------------------
+
+/// Every workflow file under `.github/workflows/`.
+fn workflow_files() -> Vec<String> {
+    let mut files: Vec<String> = fs::read_dir(repo_root().join(".github/workflows"))
+        .expect("the workflows directory is readable")
+        .map(|entry| entry.expect("a workflow entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".yml") || name.ends_with(".yaml"))
+        .collect();
+    files.sort();
+    files
+}
+
+/// A line that hands the bucket's WRITER credential to a step; the
+/// `EVIDENCE_R2_READ_*` credential only reads.
+fn holds_the_writer_credential(text: &str) -> bool {
+    text.lines()
+        .any(|line| line.contains("secrets.EVIDENCE_R2_") && !line.contains("secrets.EVIDENCE_R2_READ_"))
+}
+
+/// The writer credential reaches exactly the protected jobs that write, each
+/// through the `evidence-writer` environment (whose deployment branch policy
+/// admits the default branch alone). No producer, no pull-request job, and no
+/// reusable CI workflow can name it.
+#[test]
+fn the_evidence_writer_credential_is_held_only_by_protected_jobs() {
+    let mut holders = Vec::new();
+    for file in workflow_files() {
+        for block in jobs(&workflow(&file)) {
+            if holds_the_writer_credential(&executable_lines(&block)) {
+                let id = job_id(&block);
+                assert!(
+                    block.contains("\n    environment: evidence-writer\n"),
+                    "{file} `{id}` holds the writer credential outside the `evidence-writer` environment"
+                );
+                holders.push(format!("{file}:{id}"));
+            }
+        }
+    }
+    assert_eq!(
+        holders,
+        [
+            "ci.yml:promote",
+            "evidence-ingest.yml:ingest",
+            "evidence-ingest.yml:certify",
+            "evidence-maintenance.yml:retention",
+            "release-publication.yml:publish",
+        ],
+        "only promotion, ingestion, certification, retention, and the release job write evidence"
+    );
+    let promote = named_job("ci.yml", "promote");
+    assert!(
+        job_condition(&promote).contains("needs.validation.outputs.authority == 'r2'")
+            && job_condition(&promote).contains("(github.event_name == 'push' || github.event_name == 'schedule')"),
+        "promotion runs only on the R2 path and the post-merge queue's events"
+    );
+}
+
+/// `workflow_run` executes the default branch's copy of the ingestion
+/// workflow; every job also checks out the default branch, uses no action a
+/// pull request could supply, and skips a fork's run.
+#[test]
+fn evidence_ingestion_runs_only_trusted_default_branch_code() {
+    const FILE: &str = "evidence-ingest.yml";
+    let source = workflow(FILE);
+    let on = source
+        .split_once("\non:\n")
+        .and_then(|(_, rest)| rest.split_once("\npermissions:\n"))
+        .expect("evidence-ingest.yml declares `on:` before `permissions:`")
+        .0;
+    let triggers: Vec<&str> = on
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .collect();
+    assert_eq!(
+        triggers,
+        [
+            "  workflow_run:",
+            r#"    workflows: ["Continuous integration"]"#,
+            "    types:",
+            "      - completed",
+        ]
+    );
+    assert!(
+        source.contains("\nconcurrency:\n  group: evidence-ingest-${{ github.event.workflow_run.id }}\n  cancel-in-progress: false\n"),
+        "one ingestion per run, and a re-run's attempt queues instead of cancelling"
+    );
+    let preamble = source.split_once("\njobs:\n").expect("jobs").0;
+    assert!(preamble.contains("\npermissions:\n  contents: read\n"), "the default token only reads");
+
+    let authority = named_job(FILE, "authority");
+    let condition = job_condition(&authority);
+    assert!(
+        condition.contains("github.event.workflow_run.head_repository.full_name == github.repository")
+            && condition.contains("github.event.workflow_run.repository.full_name == github.repository"),
+        "a fork's run is never ingested: {condition}"
+    );
+    assert!(!holds_the_writer_credential(&authority), "reading the authority needs no writer credential");
+    for id in ["ingest", "certify", "release"] {
+        let job = named_job(FILE, id);
+        assert!(
+            (job.contains("\n    needs: authority\n") || job.contains("\n    needs: [authority, "))
+                && job_condition(&job).contains("needs.authority.outputs.authority == 'r2'"),
+            "`{id}` runs only on the R2 path, after the fork check"
+        );
+    }
+
+    let executable = executable_lines(&source);
+    let uses: Vec<&str> = executable
+        .lines()
+        .filter_map(|line| line.trim().trim_start_matches("- ").strip_prefix("uses: "))
+        .map(str::trim)
+        .collect();
+    assert!(!uses.is_empty(), "{FILE} declares its actions");
+    for used in &uses {
+        assert!(
+            ["actions/checkout@v5", "actions/download-artifact@v7", "./.github/actions/setup-evidence-client", "./.github/workflows/release-publication.yml"]
+                .contains(used),
+            "{FILE} uses `{used}`; only pinned actions and default-branch definitions may run"
+        );
+    }
+    for block in jobs(&source) {
+        for step in steps(&block) {
+            if step.contains("uses: actions/checkout@") {
+                assert!(
+                    step.contains("\n          ref: ${{ github.event.repository.default_branch }}\n")
+                        && step.contains("\n          persist-credentials: false\n"),
+                    "{FILE} `{}`: every checkout is the default branch without credentials:\n{step}",
+                    job_id(&block)
+                );
+            }
+        }
+    }
+    for forbidden in ["workflow_run.head_sha", "workflow_run.head_branch }}", "pull_request_target", "cargo install", "pip install"] {
+        assert!(
+            !executable_lines(&source).contains(forbidden),
+            "{FILE} must not check out, run, or install from the candidate (found `{forbidden}`)"
+        );
+    }
+}
+
+/// Post-merge completion on the R2 path, in order: ingestion writes the run's
+/// evidence, then its anchors are certified from the run's own plan and gate,
+/// then the one release job runs. Certification and release follow a `main`
+/// post-merge or recovery run only.
+#[test]
+fn post_merge_ingestion_certifies_before_it_releases() {
+    const FILE: &str = "evidence-ingest.yml";
+    let ingest = executable_lines(&named_job(FILE, "ingest"));
+    assert!(
+        ingest.contains(r#"evidence-client hosted ingest --repository "$GITHUB_REPOSITORY""#)
+            && ingest.contains(r#"--run-id "$RUN_ID" --attempt "$RUN_ATTEMPT""#),
+        "ingestion names the completed run and attempt"
+    );
+    assert!(
+        ingest.contains("fetch-depth: 0") && ingest.contains(r#"git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main""#),
+        "a `main` run is imported only when the checkout's objects verify its head as main's history"
+    );
+    let main_post_merge = [
+        "github.event.workflow_run.head_branch == github.event.repository.default_branch",
+        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')",
+    ];
+    let certify = named_job(FILE, "certify");
+    assert!(certify.contains("\n    needs: [authority, ingest]\n"), "certification waits for ingestion");
+    for required in main_post_merge {
+        assert!(job_condition(&certify).contains(required), "certify must require `{required}`");
+    }
+    let body = executable_lines(&certify);
+    assert!(
+        body.contains("name: ci-resolved-plan")
+            && body.contains("run-id: ${{ github.event.workflow_run.id }}")
+            && body.contains(r#"select(.name == "ci-gate")"#)
+            && body.contains("evidence-client anchors certify")
+            && body.contains(r#"--gate-result "${gate:-failure}""#),
+        "certification reads the run's own plan and `ci-gate` conclusion, and a missing gate is a failure"
+    );
+    let release = named_job(FILE, "release");
+    assert!(
+        release.contains("\n    needs: [authority, ingest, certify]\n") && job_condition(&release).trim_start().starts_with("!cancelled() &&"),
+        "the release job follows certification whatever it concluded"
+    );
+    for required in main_post_merge {
+        assert!(job_condition(&release).contains(required), "release must require `{required}`");
+    }
+}
+
+/// Inside `ci.yml`, the R2 post-merge plan is promote, then anchors, then plan:
+/// scope waits for promotion and reads the event's anchors from the bucket;
+/// the head is `main`'s tip when the run leaves the queue.
+#[test]
+fn the_post_merge_run_promotes_before_it_reads_anchors_and_plans() {
+    let validation = named_job("ci.yml", "validation");
+    let admit = steps(&validation)
+        .into_iter()
+        .find(|step| step.contains("\n        id: admit\n"))
+        .expect("validation admits the tested head");
+    assert!(
+        admit.contains(r#"gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha'"#),
+        "a post-merge run admits main's tip, re-read when the run leaves the queue:\n{admit}"
+    );
+    assert!(validation.contains("head: ${{ steps.admit.outputs.head }}"));
+
+    let promote = executable_lines(&named_job("ci.yml", "promote"));
+    assert!(
+        promote.find("evidence-client hosted ingest").expect("the nightly recovers first")
+            < promote.find("evidence-client promote").expect("promotion"),
+        "the nightly recovers unpublished artifacts before it promotes"
+    );
+    let scope = executable_lines(&named_job("ci.yml", "scope"));
+    assert!(scope.contains("needs: [validation, promote]"), "the plan waits for promotion");
+    let anchors = scope.find("evidence-client anchors read --event \"$EVENT_NAME\"").expect("the R2 plan reads anchors");
+    let plan = scope
+        .find(r#"python3 scripts/ci/affected_scope.py "${scope_args[@]}""#)
+        .expect("the scope job plans");
+    assert!(anchors < plan, "anchors are read before the planner runs");
+    assert!(
+        scope.contains(r#""$EVENT_NAME" == "push" && "${PROVEN_BY_PULL_REQUEST:-}" == "true" && "$AUTHORITY" == "notes""#),
+        "only the frozen Git-note path narrows a push by its pull request's reuse"
+    );
+}
+
+/// The post-merge queue: pushes to `main` and the nightly share one group and
+/// are never cancelled, so a merge's Windows and WSL2 work is not lost to the
+/// next merge. Pull requests keep cancelling superseded runs.
+#[test]
+fn post_merge_work_is_queued_and_never_cancelled() {
+    let ci = workflow("ci.yml");
+    assert!(
+        ci.contains(
+            "\nconcurrency:\n  group: ci-${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'post-merge' || github.ref }}\n  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}\n"
+        ),
+        "push and schedule share the `ci-post-merge` group without cancellation"
+    );
+}
+
+/// `ci-gate` stays a policy-free fold: promotion, ingestion, certification,
+/// and publication never gate a merge.
+#[test]
+fn ci_gate_folds_no_evidence_publication() {
+    let gate = executable_lines(&named_job("ci.yml", "ci-gate"));
+    let needs: Vec<&str> = gate
+        .lines()
+        .skip_while(|line| line.trim() != "needs:")
+        .skip(1)
+        .take_while(|line| line.trim_start().starts_with("- "))
+        .map(|line| line.trim_start_matches([' ', '-']))
+        .collect();
+    assert_eq!(
+        needs,
+        ["validation", "scope", "preflight", "build", "area-ci", "area-drift", "permission-scope"],
+        "ci-gate's needs are unchanged"
+    );
+    for forbidden in ["promote", "publish-observations", "certify", "evidence-client", "release"] {
+        assert!(!gate.contains(forbidden), "ci-gate must not reference `{forbidden}`");
+    }
+}
+
+/// Retention runs on its own schedule and by dispatch, on the default branch
+/// only; no pull request event reaches the job that deletes evidence.
+#[test]
+fn evidence_maintenance_is_never_reached_by_a_pull_request() {
+    const FILE: &str = "evidence-maintenance.yml";
+    let source = workflow(FILE);
+    let on = source
+        .split_once("\non:\n")
+        .and_then(|(_, rest)| rest.split_once("\npermissions:\n"))
+        .expect("evidence-maintenance.yml declares `on:` before `permissions:`")
+        .0;
+    let triggers: Vec<&str> = on
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(line).trim_end())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(triggers, ["  schedule:", r#"    - cron: "15 11 * * *""#, "  workflow_dispatch:"]);
+    assert!(
+        source.contains("\nconcurrency:\n  group: evidence-maintenance\n  cancel-in-progress: false\n"),
+        "a second pass waits rather than interrupting a sweep"
+    );
+    assert!(
+        job_condition(&named_job(FILE, "authority"))
+            .contains("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"),
+        "maintenance runs on the default branch only"
+    );
+    let retention = named_job(FILE, "retention");
+    assert!(job_condition(&retention).contains("needs.authority.outputs.authority == 'r2'"));
+    assert_eq!(
+        job_permissions(&retention),
+        [("contents".to_owned(), "read".to_owned()), ("pull-requests".to_owned(), "read".to_owned())],
+        "retention reads pull requests and writes only the bucket"
+    );
+    let body = executable_lines(&retention);
+    assert!(
+        body.find("evidence-client retention certify").expect("certification")
+            < body.find("evidence-client retention sweep").expect("the sweep"),
+        "closed pull requests are certified before the sweep"
+    );
 }

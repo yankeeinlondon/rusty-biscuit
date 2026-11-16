@@ -329,16 +329,38 @@ ci-local *args="":
     # whose caller — the hook — verified and overlaid the evidence already, so
     # `merge_base` is empty and this block is skipped for it. `plan_file` is
     # read and rewritten by the one Python process, and stdout goes to the
-    # separate `scope_file`.
-    if (( show_plan == 1 )) && [[ -n "${merge_base}" ]] && [[ -f scripts/ci/local_evidence.py ]]; then
+    # separate `scope_file`. The verifier follows the evidence authority:
+    # `notes` is `local_evidence.py`, `r2` is `evidence-client verify` through
+    # its launcher (same flags, same output), and `paused` reuses nothing. A
+    # verifier that fails leaves the plan unreused and says why.
+    if (( show_plan == 1 )) && [[ -n "${merge_base}" ]] && [[ -f scripts/ci/evidence_client.py ]]; then
         head_sha="$(git rev-parse HEAD)"
-        if "${python[@]}" scripts/ci/local_evidence.py verify --cells \
-            --plan "${plan_view}" --base "${merge_base}" --head "${head_sha}" \
-            --rejections "${rejected_file}" > "${accepted_file}" 2>/dev/null; then
-            "${python[@]}" scripts/ci/affected_scope.py --apply-to "${plan_file}" \
-                --accepted-cells "${accepted_file}" \
-                --evidence-rejections "${rejected_file}" \
-                --resolved-plan --plan-out "${plan_file}" > "${scope_file}"
+        authority="$("${python[@]}" scripts/ci/evidence_client.py authority)" || authority="paused"
+        verifier=()
+        case "${authority}" in
+            notes)
+                if [[ -f scripts/ci/local_evidence.py ]]; then
+                    verifier=("${python[@]}" scripts/ci/local_evidence.py verify --cells)
+                fi
+                ;;
+            r2) verifier=("${python[@]}" scripts/ci/evidence_client.py verify) ;;
+            *) echo "ci-local: evidence authority is ${authority}; the preview reuses no evidence." >&2 ;;
+        esac
+        if (( ${#verifier[@]} > 0 )); then
+            verify_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-verify.XXXXXX")"
+            verify_status=0
+            "${verifier[@]}" --plan "${plan_view}" --base "${merge_base}" --head "${head_sha}" \
+                --rejections "${rejected_file}" > "${accepted_file}" 2> "${verify_errors}" || verify_status=$?
+            if (( verify_status == 0 )); then
+                "${python[@]}" scripts/ci/affected_scope.py --apply-to "${plan_file}" \
+                    --accepted-cells "${accepted_file}" \
+                    --evidence-rejections "${rejected_file}" \
+                    --resolved-plan --plan-out "${plan_file}" > "${scope_file}"
+            else
+                echo "ci-local: warning: evidence verification failed (exit ${verify_status}); the preview reuses no evidence." >&2
+                sed 's/^/  /' "${verify_errors}" >&2
+            fi
+            rm -f "${verify_errors}"
         fi
     fi
 
@@ -587,8 +609,9 @@ ci-local *args="":
     # `test_consolidation.py` runs here and nowhere else: its toolkit is
     # local-only by ruling, so it is deliberately absent from `SUITE_REGISTRY`
     # (`2026-09-21-consolidated-test-binaries`, R1).
-    # `test_evidence_index.py` covers `just ci-evidence`, which reads the store
-    # this recipe's hook writes; it is local-only for the same reason.
+    # `test_evidence_index.py` covers `evidence_index.py`, the store reader
+    # `just ci-evidence` used before `evidence-client inspect`; it is
+    # local-only for the same reason and stays until that module is retired.
     for suite in test_schema.py test_affected_scope.py test_resolved_plan.py test_ci_local.py test_completion.py test_constraints.py test_publish_gaps.py test_runner_loss.py test_build_key.py test_consolidation.py test_evidence_index.py; do
         if "${python[@]}" "scripts/ci/${suite}" > "${selftest_log}" 2>&1; then
             passed+=("ci-infra ${suite}")
@@ -804,14 +827,15 @@ ci-local *args="":
     echo
     echo -e "{{ green }}All ${#passed[@]} gate(s) passed for this host and scope.{{ reset }}"
 
-# List the local evidence store readably: one row per pushed commit, newest
-# first, with its branch, environments, cell count, result, total cell time and
-# subject. The store stays keyed by commit SHA because each receipt (a git note
-# on that commit) names its directory; this only joins it with Git history.
+# List the local evidence store readably: one row per run, newest first, with
+# its branch, environments, cell count, result, total cell time and subject,
+# including runs that were never published and commits Git no longer has.
+# `evidence-client inspect` reads only this host's store, so it needs no
+# storage configuration and runs under every evidence authority.
 #
 # Usage:
 #   just ci-evidence                 every run
 #   just ci-evidence --limit 10      the ten most recent runs
 #   just ci-evidence --json          machine-readable, with full paths
 ci-evidence *args="":
-    @python3 scripts/ci/evidence_index.py {{ args }}
+    @python3 scripts/ci/evidence_client.py exec -- inspect {{ args }}

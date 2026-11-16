@@ -526,6 +526,24 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     #: environment's comparison anchor is and why (`COVERAGE_ANCHOR_FIELDS`).
     #: Optional and absent on every other event, so no other plan changes.
     "coverage_anchors": False,
+    #: Present exactly on a release-readiness plan (`affected_scope.py
+    #: --release-packages-file`): the candidates it selected, the named
+    #: packages it refused as release-ineligible, and the environments of its
+    #: table that own no cell (`RELEASE_SCOPE_FIELDS`). Optional and absent on
+    #: every other plan, so no other plan changes by a byte.
+    "release_scope": False,
+}
+
+RELEASE_SCOPE_FIELDS: dict[str, bool] = {
+    #: The release candidates the plan selected: its publication scope. The
+    #: consumers it reports (`reverse_dependencies`, a check cell's
+    #: `dependents`) widen the evidence a release needs, never this list.
+    "packages": True,
+    #: `{package, reason}` for each named package `release-plz.toml` does not
+    #: enable; such a package holds no record and no cell.
+    "ineligible_packages": True,
+    #: Table environments owning no cell. One cannot establish readiness.
+    "environments_without_cells": True,
 }
 
 COVERAGE_ANCHOR_FIELDS: dict[str, bool] = {
@@ -1128,6 +1146,7 @@ def contract() -> dict[str, Any]:
             "archive_guard": ARCHIVE_GUARD_FIELDS,
             "coverage_anchor": COVERAGE_ANCHOR_FIELDS,
             "coverage_source": COVERAGE_SOURCE_FIELDS,
+            "release_scope": RELEASE_SCOPE_FIELDS,
         },
         "certification": {
             "schema_version": CERTIFICATION_SCHEMA_VERSION,
@@ -1989,6 +2008,74 @@ def validate_resolved_plan(document: Any, today: Any = None) -> list[str]:
                             f"malformed-receipt: resolved plan coverage_anchors entry "
                             f"{name!r} reopens a cell the plan does not schedule"
                         )
+    if "release_scope" in document:
+        problems += _release_scope(document, packages)
+    return problems
+
+
+def _release_scope(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
+    """Every reason a plan's `release_scope` disagrees with the plan it rides in.
+
+    Each list is checked against the plan rather than trusted: a candidate
+    holds a package record, an ineligible package holds none, and the
+    environments without cells are exactly the table's cell-less ones.
+    """
+    where = "resolved plan release_scope"
+    scope = document["release_scope"]
+    problems = _keys(where, scope, RELEASE_SCOPE_FIELDS)
+    if problems:
+        return problems
+    names = scope["packages"]
+    shape = _str_list(f"{where} packages", names)
+    problems += shape
+    if not shape:
+        if names != sorted(set(names)):
+            problems.append(f"malformed-receipt: {where} packages must be sorted and distinct")
+        problems += [
+            f"unknown-package: {where} names candidate {name!r}, which holds no package record"
+            for name in names
+            if isinstance(name, str) and name not in packages
+        ]
+    refused = scope["ineligible_packages"]
+    if not isinstance(refused, list):
+        problems.append(f"malformed-receipt: {where} ineligible_packages must be a list")
+    else:
+        for entry in refused:
+            if (
+                not isinstance(entry, dict)
+                or set(entry) != {"package", "reason"}
+                or not isinstance(entry["package"], str)
+                or not entry["package"]
+                or not isinstance(entry["reason"], str)
+                or not entry["reason"]
+            ):
+                problems.append(
+                    f"malformed-receipt: {where} ineligible_packages entry {entry!r} "
+                    "must be {package, reason} with non-empty strings"
+                )
+            elif entry["package"] in packages or (not shape and entry["package"] in names):
+                problems.append(
+                    f"unknown-package: {where} reports {entry['package']!r} as "
+                    "ineligible and must not also select it"
+                )
+    empty = scope["environments_without_cells"]
+    problems += _str_list(f"{where} environments_without_cells", empty)
+    if isinstance(empty, list) and isinstance(document.get("environments"), list):
+        owned = {
+            cell.get("environment")
+            for cell in document.get("cells") or []
+            if isinstance(cell, dict)
+        }
+        expected = [
+            environment.get("name")
+            for environment in document["environments"]
+            if isinstance(environment, dict) and environment.get("name") not in owned
+        ]
+        if empty != expected:
+            problems.append(
+                f"malformed-receipt: {where} environments_without_cells is {empty!r}, "
+                f"but the plan's cell-less environments are {expected!r}"
+            )
     return problems
 
 

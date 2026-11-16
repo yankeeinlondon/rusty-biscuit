@@ -330,14 +330,20 @@ impl fmt::Display for Origin {
 
 /// What a reused cell's result can be traced back to.
 ///
-/// CI cannot link to a file on a developer host, so the link is the Git notes
-/// ref that carried the receipt (Design Decision 6). The full report stays on
-/// the producing host, and `report` records where, so a reviewer can ask for it.
+/// CI cannot link to a file on a developer host, so the link is the record
+/// that carried the receipt (Design Decision 6): a Git notes ref, or an
+/// evidence-store locator. The full report stays on the producing host, and
+/// `report` records where, so a reviewer can ask for it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 struct Evidence {
-    /// `refs/notes/ci-local/<environment>`.
+    /// `refs/notes/ci-local/<environment>`, or the credential-free store
+    /// locator `r2:rb/<index-key>#<observation-id>` (`r2:rb/legacy/...` for an
+    /// imported version-1 receipt).
     #[serde(rename = "ref")]
     reference: String,
+    /// The store revision the locator was read at, when the verifier named one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    revision: String,
     /// The note commit the receipt was read from, when the verifier recorded it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     commit: String,
@@ -350,6 +356,17 @@ struct Evidence {
     /// The producing host's report directory, when the receipt named one.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     report: String,
+}
+
+impl Evidence {
+    /// The locator as a reviewer reads it, with the store revision when known.
+    fn locator(&self) -> String {
+        if self.revision.is_empty() {
+            self.reference.clone()
+        } else {
+            format!("{} (revision {})", self.reference, self.revision)
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1643,6 +1660,8 @@ enum EvidenceLink {
         commit: String,
         #[serde(default)]
         host: Option<ReceiptHost>,
+        #[serde(default)]
+        revision: String,
     },
 }
 
@@ -1696,8 +1715,10 @@ impl PlanEvidence {
                 reference,
                 commit,
                 host,
+                revision,
             }) => Evidence {
                 reference: reference.clone(),
+                revision: revision.clone(),
                 commit: commit.clone(),
                 host: host
                     .as_ref()
@@ -2800,7 +2821,7 @@ fn classify_one(
     if let Some(result) = reused.filter(|_| !reuse_contested) {
         reasons.push(format!(
             "reused {} evidence from {}: {}",
-            result.origin, result.evidence.reference, result.evidence.measurements
+            result.origin, result.evidence.locator(), result.evidence.measurements
         ));
         counts = result.counts.unwrap_or_default();
         counts_measured = result.counts.is_some();
@@ -3111,7 +3132,7 @@ fn status_cells(
                 },
                 Some(format!(
                     "reused {} evidence from {}: {}",
-                    result.origin, result.evidence.reference, result.evidence.measurements
+                    result.origin, result.evidence.locator(), result.evidence.measurements
                 )),
             ),
             (None, None) => (
@@ -4121,8 +4142,8 @@ fn render_grid(rollup: &Rollup) -> String {
     if !reused.is_empty() {
         out.push_str(
             "### Reused results\n\nNo test runner started for these cells. Their evidence \
-             is the Git note that carried the receipt; the full report stays on the \
-             producing host.\n\n\
+             is the record that carried the receipt (a Git notes ref or an `r2:` \
+             evidence-store locator); the full report stays on the producing host.\n\n\
              | cell | origin | measurements | evidence |\n| --- | --- | --- | --- |\n",
         );
         for cell in reused {
@@ -4132,7 +4153,7 @@ fn render_grid(rollup: &Rollup) -> String {
                 cell_text(&cell.key.to_string()),
                 cell.origin,
                 cell_text(&evidence.measurements),
-                cell_text(&evidence.reference),
+                cell_text(&evidence.locator()),
                 if evidence.host.is_empty() {
                     String::new()
                 } else {

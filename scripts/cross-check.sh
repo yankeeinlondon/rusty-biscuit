@@ -91,11 +91,16 @@
 # tests, exactly as CI's producers do, and keeps its staging directory until
 # this script has fetched it. The judging runs HERE, over the fetched files,
 # because the native Windows rig has no usable `python3`: `completion.py` must
-# find every expected test reported, and the observation is recorded by
-# `observation_notes.py publish-receipt --kind rig` with the per-run proof
-# directory (`$BISCUIT_CI_EVIDENCE_DIR`, default
-# `~/.rusty-biscuit/ci-evidence/<head>/<environment>/<package>-L1-<run id>/`) as
-# its `report_dir`. A completed failure is published as a failing observation;
+# find every expected test reported, and the observation is recorded by the
+# publisher the evidence authority names (`evidence_client.py authority`, read
+# per leg): `notes` runs `observation_notes.py publish-receipt --kind rig`,
+# `r2` runs `evidence-client publish-receipt --kind rig` with the same flags
+# minus `--remote` plus `--repo .` (the checkout whose `completion.py`
+# certifies the leg), and `paused` runs the same command, which keeps the leg as
+# a local pending bundle (exit 4) and uploads nothing. That directory
+# (`$BISCUIT_CI_EVIDENCE_DIR`, default
+# `~/.rusty-biscuit/ci-evidence/<head>/<environment>/<package>-L1-<run id>/`) is
+# the observation's `report_dir`. A completed failure is published as a failing observation;
 # an incomplete or interrupted leg publishes nothing. Every run that does not
 # qualify — a tree that is not the outgoing head's, a dirty remote, a filter, a
 # native-mode run, a failed manifest — prints the reason and publishes nothing:
@@ -314,6 +319,8 @@ plan_file="${work_dir}/cross-check-${run_id}-plan.json"
 declare -a BUILD_KEY=("" "" "" "")
 declare -a BUILD_ARTIFACT=("" "" "" "")
 declare -a RETRY_OF=("" "" "" "")
+# Each rig leg's evidence authority, read when the leg starts.
+declare -a AUTHORITY=("" "" "" "")
 if [[ "${mode}" == "archive" ]]; then
     if ! python3 scripts/ci/affected_scope.py --all --resolved-plan \
         --base "${base_sha}" --head "${tested_revision}" > "${plan_file}"; then
@@ -613,8 +620,9 @@ discard_remote_reports() {
 # Turn one finished rig leg into a published `rig` observation for that leg's
 # own environment, or print why it cannot be one.
 #
-# "Qualifying" is `observation_notes.py publish-receipt --kind rig`'s decision,
-# not this script's: exact outgoing tree, clean remote worktree, unfiltered
+# "Qualifying" is the publisher's decision (`publish-receipt --kind rig`, from
+# `observation_notes.py` or `evidence-client` per the authority), not this
+# script's: exact outgoing tree, clean remote worktree, unfiltered
 # run, a real expected-test manifest, and a `completion.py` verdict over the
 # fetched staging directory. Anything else prints the reason and publishes
 # nothing (spec section 3.8). A native-mode run never gets here.
@@ -673,18 +681,32 @@ publish_rig_observation() {
     # observation cites is retained in the durable evidence directory the
     # pre-push hook also uses; the publisher creates the per-run directory.
     local status=0 rig_label="WSL2"
+    local evidence_dir="${BISCUIT_CI_EVIDENCE_DIR:-${HOME}/.rusty-biscuit/ci-evidence}"
     [[ "${os}" == "windows" ]] && rig_label="native Windows"
-    python3 scripts/ci/observation_notes.py publish-receipt --kind rig \
-        --plan "${plan_file}" --package "${package}" --environment "${environment}" \
-        --reports-dir "${fetch}/cross-check-${run_id}-reports" \
-        --evidence-dir "${BISCUIT_CI_EVIDENCE_DIR:-${HOME}/.rusty-biscuit/ci-evidence}" \
-        --run-id "${run_id}" --head "${head_sha}" --base "${merge_base}" \
-        --tested-tree "${tested_tree:-}" \
-        --exit-code "${exit_code}" --duration "${duration:-0}" \
-        --host-label "${rig_label} (${HOST[${os}]}, cross-check archive mode)" \
-        --remote origin "${extra[@]+"${extra[@]}"}" || status=$?
+    local -a receipt=(
+        --plan "${plan_file}" --package "${package}" --environment "${environment}"
+        --reports-dir "${fetch}/cross-check-${run_id}-reports"
+        --evidence-dir "${evidence_dir}"
+        --run-id "${run_id}" --head "${head_sha}" --base "${merge_base}"
+        --tested-tree "${tested_tree:-}"
+        --exit-code "${exit_code}" --duration "${duration:-0}"
+        --host-label "${rig_label} (${HOST[${os}]}, cross-check archive mode)"
+    )
+    if [[ "${AUTHORITY[${os}]}" == "notes" ]]; then
+        python3 scripts/ci/observation_notes.py publish-receipt --kind rig \
+            "${receipt[@]}" --remote origin "${extra[@]+"${extra[@]}"}" || status=$?
+    else
+        # `r2` uploads; `paused` (or an unreadable authority) makes the client
+        # keep the leg as a pending bundle and exit 4, so nothing reaches a
+        # remote and the proof outlives this script's work directory.
+        [[ "${AUTHORITY[${os}]}" == "r2" ]] \
+            || echo "cross-check: evidence publication paused; rerun after cutover - the ${environment} leg is kept as a pending bundle"
+        python3 scripts/ci/evidence_client.py exec -- publish-receipt --kind rig \
+            "${receipt[@]}" --repo . "${extra[@]+"${extra[@]}"}" || status=$?
+    fi
     case "${status}" in
         0 | 4 | 3) ;; # the publisher printed which
+        7) echo "cross-check: publishing no ${environment} observation - the evidence store could not be reached or is not the authority (exit 7)" ;;
         *) echo "cross-check: publishing no ${environment} observation - the publisher failed (exit ${status})" ;;
     esac
 }
@@ -928,7 +950,7 @@ on_interrupt() {
         if [[ "${phase}" == "leg" ]]; then
             echo "cross-check: ${current_os} interrupted; no observation recorded" >&2
         else
-            echo "cross-check: ${current_os} interrupted while recording its observation; the local notes ref may or may not hold it, and it was not reported as published" >&2
+            echo "cross-check: ${current_os} interrupted while recording its observation; the local notes ref or pending evidence may or may not hold it, and it was not reported as published" >&2
         fi
     else
         echo "cross-check: interrupted between legs; observations already published are unchanged" >&2
@@ -955,10 +977,24 @@ for os in "${ORDER[@]}"; do
         echo "== ${os} (${HOST[${os}]}, native) =="
     fi
     # A leg retries only an observation that exists before it starts; naming one
-    # after the run would let a delayed publication pose as its predecessor.
+    # after the run would let a delayed publication pose as its predecessor. The
+    # authority is read once per leg, here, so the predecessor and the
+    # publication come from the same path.
     if [[ "${mode}" == "archive" ]] && is_rig "${os}"; then
-        RETRY_OF[${os}]="$(python3 scripts/ci/observation_notes.py retry-predecessor \
-            --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" 2> /dev/null || true)"
+        AUTHORITY[${os}]="$(python3 scripts/ci/evidence_client.py authority 2> /dev/null)" \
+            || AUTHORITY[${os}]="paused"
+        case "${AUTHORITY[${os}]}" in
+            notes)
+                RETRY_OF[${os}]="$(python3 scripts/ci/observation_notes.py retry-predecessor \
+                    --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" 2> /dev/null || true)"
+                ;;
+            r2)
+                RETRY_OF[${os}]="$(python3 scripts/ci/evidence_client.py exec -- retry-predecessor \
+                    --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" --repo . \
+                    2> /dev/null || true)"
+                ;;
+            *) RETRY_OF[${os}]="" ;;
+        esac
     fi
     current_os="${os}"
     phase="leg"

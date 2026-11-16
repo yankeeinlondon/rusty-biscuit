@@ -157,6 +157,16 @@ fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewe
         .env("CI_PUSH_STANDIN_LOG", &repository.log)
         .env("RUSTY_BISCUIT_PRE_PUSH", "strict")
         .env_remove("RUSTY_BISCUIT_PRE_PUSH_AREAS")
+        // Host bucket credentials would make the hook read its real
+        // evidence authority.
+        .env_remove("EVIDENCE_R2_ENDPOINT")
+        .env_remove("EVIDENCE_R2_BUCKET")
+        .env_remove("EVIDENCE_R2_ACCESS_KEY_ID")
+        .env_remove("EVIDENCE_R2_SECRET_ACCESS_KEY")
+        .env_remove("EVIDENCE_R2_READ_ENDPOINT")
+        .env_remove("EVIDENCE_R2_READ_BUCKET")
+        .env_remove("EVIDENCE_R2_READ_ACCESS_KEY_ID")
+        .env_remove("EVIDENCE_R2_READ_SECRET_ACCESS_KEY")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

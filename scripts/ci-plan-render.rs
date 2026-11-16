@@ -206,18 +206,27 @@ impl Cell {
             );
         }
         if let Some(evidence) = &self.evidence {
-            let source = evidence
-                .get("evidence")
+            // A notes ref or an `r2:rb/<index-key>#<observation-id>` locator,
+            // shown as given; the store revision follows when one was named.
+            let inner = evidence.get("evidence");
+            let reference = inner
                 .and_then(|inner| inner.get("ref"))
                 .or_else(|| evidence.get("ref"))
                 .and_then(serde_json::Value::as_str)
                 .unwrap_or("published evidence");
+            let source = match inner
+                .and_then(|inner| inner.get("revision"))
+                .and_then(serde_json::Value::as_str)
+            {
+                Some(revision) if !revision.is_empty() => format!("{reference} (revision {revision})"),
+                _ => reference.to_owned(),
+            };
             let measured = evidence
                 .get("measurements")
                 .and_then(serde_json::Value::as_str);
             return match measured {
                 Some(measurements) => format!("{source} — {measurements}"),
-                None => source.to_owned(),
+                None => source,
             };
         }
         self.selection_reason.clone()

@@ -3,6 +3,7 @@
 use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result};
 use biscuit_terminal::prelude::{Terminal, TerminalRenderable, UnorderedList};
@@ -17,7 +18,9 @@ use super::git::{
 use super::process::{CancelSignal, Cancellation, ChildCommand, Completed, ProcessError, Termination};
 use super::python::PythonSelectionError;
 use super::worktree::{CleanupFailure, CreateError, RuntimeWorktree};
-use super::{BlockReason, Diagnostic, PushRequest, PushServices, PushSession, PythonCommand};
+use super::{
+    BlockReason, Diagnostic, EvidenceStore, PushRequest, PushServices, PushSession, PythonCommand,
+};
 
 /// Services that read the host `ci-push` runs on. Diagnostics go to stderr
 /// as they happen.
@@ -246,6 +249,21 @@ impl PushSession for HostSession<'_> {
         // A host whose OS cannot be read publishes no validation receipt.
         let os = sniff::os::detect_os_with_request(&sniff::request::OsRequest::summary()).ok()?;
         ci_environment(&os.os_type, &os.kernel).map(str::to_owned)
+    }
+
+    fn evidence_store(&mut self) -> EvidenceStore {
+        let home = self.home();
+        let configured = evidence_client::config::load(|name| std::env::var(name).ok(), home.as_deref())
+            .and_then(|config| config.map(|config| evidence_client::storage::r2::R2Store::new(&config.settings)).transpose());
+        match configured {
+            Ok(None) => EvidenceStore::Unconfigured,
+            Ok(Some(store)) => EvidenceStore::Configured(Arc::new(store)),
+            Err(error) => EvidenceStore::Invalid(error.to_string()),
+        }
+    }
+
+    fn evidence_git(&mut self) -> Result<Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {
+        Ok(Arc::new(evidence_client::git_inputs::GixObjects::open(self.repository.root())?))
     }
 
     fn home(&self) -> Option<PathBuf> {

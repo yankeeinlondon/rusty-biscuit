@@ -17,6 +17,14 @@
 //! 3. publish HEAD's scope receipt (advisory);
 //! 4. resolve `auto`, then run `just pre-push` for `strict`/`warn`;
 //! 5. decide and publish the validation receipt ([`evidence`]).
+//!
+//! The evidence authority (`evidence-client/docs/cutover.md`) is read once,
+//! before the review, and decides how steps 2 and 5 reuse and publish
+//! evidence: through the Git-note helpers (`notes`), not at all (`paused`),
+//! or through the in-process evidence client (`r2`). Scope receipts are not
+//! part of the cutover and stay on their notes ref in every state.
+
+mod bucket;
 
 pub mod constraints;
 mod documents;
@@ -42,6 +50,7 @@ pub use documents::{
     ConstraintCell, ConstraintRecord, DocumentError, PlanCell, PullRequest, ResolvedPlan,
     parse_constraint_plan, parse_constraint_record, parse_pull_requests, parse_resolved_plan,
 };
+pub use bucket::{Authority, EvidenceStore};
 pub use evidence::{ScopePublication, Validation, ci_environment, short};
 pub use host::HostServices;
 pub use mode::{ModeError, ModeSetting, PushMode, SelectionError, parse_selection};
@@ -140,6 +149,13 @@ pub trait PushSession {
     ) -> Result<Completed, ProcessError>;
     /// This host's CI environment name; `None` when CI has none for its OS.
     fn environment(&mut self) -> Option<String>;
+    /// The evidence store this host's configuration names
+    /// (`evidence_client::config::load`). Called once per push, inside the
+    /// runtime the store's calls run on.
+    fn evidence_store(&mut self) -> EvidenceStore;
+    /// The developer checkout's committed objects, which evidence is
+    /// evaluated and recorded against.
+    fn evidence_git(&mut self) -> Result<std::sync::Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError>;
     /// The home directory (`USERPROFILE` on native Windows, else `HOME`).
     fn home(&self) -> Option<PathBuf>;
     fn variable(&self, name: &str) -> Option<OsString>;
@@ -208,6 +224,12 @@ pub enum WithholdReason {
     Interrupted,
     UnsupportedOs,
     ReportRetentionFailed,
+    /// The bucket is the authority and the push publishes to `main`, which
+    /// only verified rigs and protected CI write.
+    MainDestination,
+    /// The bucket is the authority and the remote is not this repository on
+    /// GitHub, so the pushed branch is no verified destination.
+    UnverifiedDestination,
 }
 
 impl fmt::Display for WithholdReason {
@@ -243,6 +265,12 @@ impl fmt::Display for WithholdReason {
             }
             WithholdReason::UnsupportedOs => "this host's operating system has no CI environment",
             WithholdReason::ReportRetentionFailed => "the staged reports could not be retained",
+            WithholdReason::MainDestination => {
+                "this push publishes to main, and a host writes only pull-request and branch evidence; main's comes from verified rigs and CI"
+            }
+            WithholdReason::UnverifiedDestination => {
+                "the remote is not this repository on GitHub, so the pushed branch is no verified evidence destination"
+            }
         })
     }
 }
@@ -513,9 +541,11 @@ fn reviewed_push(
         .prefix("ci-push-")
         .tempdir()
         .map_err(|error| anyhow::anyhow!("cannot create a staging directory: {error}"))?;
+    let bucket = bucket::Bucket::read(session);
     let mut flow = Flow {
         session,
         report: Report { outcome },
+        bucket,
     };
 
     let review = match review::review_push(
@@ -571,6 +601,8 @@ fn reviewed_push(
 struct Flow<'s, 'o> {
     session: &'s mut dyn PushSession,
     report: Report<'o>,
+    /// The evidence authority, read once for the whole push.
+    bucket: bucket::Bucket,
 }
 
 impl Flow<'_, '_> {

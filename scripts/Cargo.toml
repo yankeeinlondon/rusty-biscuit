@@ -32,6 +32,7 @@ default = ["local-tools"]
 build-tools = ["dep:biscuit-hash", "dep:biscuit-terminal", "dep:object", "dep:find-msvc-tools"]
 local-tools = [
     "build-tools",
+    "dep:async-trait",
     "dep:cargo_metadata",
     "dep:chrono",
     "dep:ctrlc",
@@ -43,6 +44,7 @@ local-tools = [
     "dep:libgit2-sys",
     "dep:sniff",
     "dep:tempfile",
+    "dep:tokio",
     "dep:windows-sys",
 ]
 
@@ -127,6 +129,11 @@ sniff = { path = "../sniff/lib", optional = true }
 # Never `build-tools`: the planner's hash binaries must not compile the
 # evidence client's storage stack.
 evidence-client = { path = "../evidence-client/lib", optional = true }
+# `ci-push`'s one blocking facade around the async evidence client: a
+# current-thread runtime per push, and the `Forge` it implements to read
+# nothing from GitHub.
+async-trait = { version = "0.1", optional = true }
+tokio = { version = "1", default-features = false, features = ["rt"], optional = true }
 
 object = { version = "0.37.3", default-features = false, features = ["read", "std"], optional = true }
 
@@ -170,6 +177,9 @@ windows-sys = { version = "0.61", optional = true, features = [
 
 [dev-dependencies]
 biscuit-test-harness = { path = "../biscuit-test-harness" }
+# The in-memory `ObjectStore` `ci-push`'s evidence tests publish into.
+bytes = "1"
+futures-core = "0.3"
 rstest = "0.23"
 test-toolkit = { path = "../tools/test-toolkit" }
 
@@ -193,6 +203,7 @@ companion-suites = [
     "test_completion.py",
     "test_constraints.py",
     "test_cross_check.py",
+    "test_evidence_client.py",
     "test_evidence_reuse.py",
     "test_hosted_observations.py",
     "test_local_evidence.py",

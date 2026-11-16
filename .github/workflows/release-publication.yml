@@ -1,0 +1,223 @@
+name: Release publication
+
+# THE ONE RELEASE JOB. Every route to a tag or a Release goes through it:
+#
+# - post-merge completion and nightly recovery, called by
+#   `evidence-ingest.yml` once a `main` run's evidence is ingested;
+# - a manual dispatch on the default branch.
+#
+# It lists the untagged release candidates at `main`'s tip, resolves their
+# all-environment release plan with the canonical planner, reconciles every
+# prepared release those candidates name (a batch interrupted after its
+# first tag is finished at its authorized head), and publishes only what
+# `evidence-client release authorize` authorizes for exactly that head. The
+# operational guide is `docs/releases.md`; the release machinery is
+# `scripts/ci/release_path.py`.
+#
+# Every caller shares the `r2-release-publication` group with cancellation
+# disabled, so a second request waits for an active publication instead of
+# interrupting it. The workflow's own token only reads: the bucket's writer
+# credential comes from the `evidence-writer` environment (default branch
+# only), and every GitHub write uses the release App's short-lived
+# installation token, minted immediately before release-plz runs. It runs on
+# the R2 path only; on the Git-note path there is nothing to authorize with,
+# so nothing is published.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+env:
+  # release-plz shells out to Cargo, which compiles. The repository tracks no
+  # rustc wrapper; cleared explicitly so a stray environment value cannot
+  # intercept a release build.
+  RUSTC_WRAPPER: ""
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+jobs:
+  authority:
+    name: Read the evidence authority
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.repository == 'yankeeinlondon/rusty-biscuit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      authority: ${{ steps.authority.outputs.authority }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+          if [ "$authority" != r2 ]; then
+            echo "::notice title=release publication::the evidence authority is ${authority}; nothing is authorized or published"
+          fi
+
+  publish:
+    name: Authorize and publish releases
+    needs: authority
+    if: needs.authority.outputs.authority == 'r2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: evidence-writer
+    permissions:
+      contents: read
+    concurrency:
+      group: r2-release-publication
+      cancel-in-progress: false
+    steps:
+      # The default branch with its tags and full history: the head released
+      # is `main`'s tip when this job starts, and every earlier tag is read
+      # from it.
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+
+      - name: Write the release request
+        id: request
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          mkdir -p "${RUNNER_TEMP}/release-path"
+          python3 scripts/ci/release_path.py request --head-sha "${head}" \
+            --request-out "${RUNNER_TEMP}/release-path/request.json" \
+            --packages-out "${RUNNER_TEMP}/release-path/packages.json"
+          echo "candidates=$(jq '.candidates | length' "${RUNNER_TEMP}/release-path/request.json")" >>"$GITHUB_OUTPUT"
+          echo "head=${head}" >>"$GITHUB_OUTPUT"
+
+      # The canonical planner resolves the candidates' release scope on all
+      # four environments; the client may evaluate that plan, never extend it.
+      - name: Resolve the release plan
+        if: steps.request.outputs.candidates != '0'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.request.outputs.head }}
+        run: |
+          set -euo pipefail
+          rustup show
+          python3 scripts/ci/affected_scope.py \
+            --release-packages-file "${RUNNER_TEMP}/release-path/packages.json" \
+            --base 0000000000000000000000000000000000000000 --head "${HEAD_SHA}" \
+            --plan-out "${RUNNER_TEMP}/release-path/release-plan.json" > /dev/null
+
+      # Publication reconciliation: every tag of each prepared batch the
+      # request's candidates name is recorded as GitHub shows it, and each
+      # batch is classified, before any new authorization is considered; it
+      # tags nothing. Exit 1 (a batch or candidate still needs publication,
+      # which every new candidate does) is expected: the publish step below
+      # finishes or starts it. The document is kept with the publication
+      # inventory.
+      - name: Reconcile prepared releases
+        if: steps.request.outputs.candidates != '0'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          status=0
+          evidence-client release reconcile \
+            --request "${RUNNER_TEMP}/release-path/request.json" \
+            --plan "${RUNNER_TEMP}/release-path/release-plan.json" \
+            --repo . --output json > "${RUNNER_TEMP}/release-path/reconciliation.json" || status=$?
+          cat "${RUNNER_TEMP}/release-path/reconciliation.json"
+          case "$status" in
+            0 | 1) ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Set up release-plz
+        if: steps.request.outputs.candidates != '0'
+        uses: ./.github/actions/setup-release-plz
+
+      - name: Assert clean tracked worktree before publication
+        if: steps.request.outputs.candidates != '0'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error title=release publication::tracked files were modified before publication began"
+            git status --porcelain --untracked-files=no
+            exit 1
+          fi
+
+      - name: Mint the release App token
+        if: steps.request.outputs.candidates != '0'
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # `release_path.py publish` asks the client to authorize the request
+      # against the plan, then releases each authorized package from a fresh
+      # clone detached at the authorized head and records every GitHub write
+      # through the client. Re-running this job is the recovery path.
+      - name: Publish tags and Releases
+        if: steps.request.outputs.candidates != '0'
+        shell: bash
+        env:
+          GIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/release_path.py publish \
+            --request "${RUNNER_TEMP}/release-path/request.json" \
+            --plan "${RUNNER_TEMP}/release-path/release-plan.json" \
+            --evidence-client "$(command -v evidence-client)" \
+            --workdir "${RUNNER_TEMP}/release-path/packages" \
+            --output "${RUNNER_TEMP}/release-path/publication.json"
+
+      - name: Keep the publication inventory
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: release-publication-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/release-path/*.json
+          if-no-files-found: warn
+
+      - name: Remove disposable clones
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/release-path"

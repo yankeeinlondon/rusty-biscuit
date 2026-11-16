@@ -4204,12 +4204,14 @@ dependencies = [
  "biscuit-hash",
  "biscuit-test-harness",
  "bytes",
+ "flate2",
  "futures-core",
  "gix",
  "http 1.4.0",
  "libc",
  "object_store",
  "reqwest 0.13.2",
+ "roxmltree 0.21.1",
  "rustls",
  "serde_json",
  "tempfile",
@@ -4219,17 +4221,24 @@ dependencies = [
  "unicode-general-category",
  "webpki-roots",
  "windows 0.62.2",
+ "zip",
 ]
 
 [[package]]
 name = "evidence-client-cli"
 version = "0.1.0"
 dependencies = [
+ "async-trait",
+ "biscuit-terminal",
  "biscuit-test-harness",
  "clap 4.6.1",
  "evidence-client",
+ "renderable",
+ "reqwest 0.13.2",
  "serde_json",
+ "tempfile",
  "test-toolkit",
+ "tokio",
 ]
 
 [[package]]
@@ -11739,15 +11748,18 @@ name = "repo-deps"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "async-trait",
  "biscuit-hash",
  "biscuit-terminal",
  "biscuit-test-harness",
+ "bytes",
  "cargo_metadata 0.18.1",
  "chrono",
  "ctrlc",
  "dirs",
  "evidence-client",
  "find-msvc-tools",
+ "futures-core",
  "git2",
  "gix",
  "libc",
@@ -11760,6 +11772,7 @@ dependencies = [
  "sniff",
  "tempfile",
  "test-toolkit",
+ "tokio",
  "toml 1.1.2+spec-1.1.0",
  "windows-sys 0.61.2",
 ]

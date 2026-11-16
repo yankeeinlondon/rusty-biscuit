@@ -29,17 +29,28 @@
   `{package, environment, gate}` cell per unit of work. Every consumer reads
   that document; nothing recalculates scope.
 - **Environments are scheduled by event** (`events` in
-  `.github/ci/environments.json`): a pull request and a push to `main` prove
-  Linux and macOS, the nightly schedule proves native Windows and WSL2 over
-  what changed since the last successful nightly, and `lint`/`check` run on
-  Linux only. A push whose pull request already passed on the same tree runs
-  nothing, and one merged before its pull request's CI finished waits for that
-  run instead of repeating it. Windows and WSL2 failures are found after merge
-  and fixed forward; they never gate a merge. The `ci:all-os` label opts a
-  pull request back into every environment, and `workflow_dispatch` runs all
-  four. `just ci-seed` proves the nightly's Windows and WSL2 cells on the test
-  rigs ahead of it; the nightly reuses that proof per cell and runs only what
-  no verified observation covers.
+  `.github/ci/environments.json`): a pull request proves Linux and macOS; the
+  post-merge run (a push to `main`) proves all four environments, reusing
+  what its pull request proved on the same tree and executing the rest, so
+  Windows and WSL2 failures surface on the merge that caused them; the
+  nightly schedule is recovery for native Windows and WSL2 over what changed
+  since each environment's coverage anchor; and `lint`/`check` run on Linux
+  only. Pushes and the nightly share one post-merge queue that is never
+  cancelled, and each run tests `main`'s tip when it leaves the queue. A push
+  merged before its pull request's CI finished waits for that run instead of
+  repeating it. Windows and WSL2 failures are fixed forward; they never gate
+  a merge. The `ci:all-os` label opts a pull request into every environment,
+  and `workflow_dispatch` runs all four. `just ci-seed` proves Windows and
+  WSL2 cells on the test rigs ahead of CI; a post-merge or nightly run reuses
+  that proof per cell and runs only what no verified observation covers.
+- **Evidence authority.** `python3 scripts/ci/evidence_client.py authority`
+  prints `notes`, `paused`, or `r2`. Under `notes` the Git-note path is
+  authoritative; `paused` refuses reuse and publication and keeps every
+  artifact; `r2` selects the evidence bucket, where `evidence-ingest.yml`
+  ingests every completed run, certifies post-merge coverage anchors, and
+  calls the one release job (`release-publication.yml`). Only jobs in the
+  `evidence-writer` environment hold the bucket's writer credential, and none
+  of them is in `ci-gate`. See `docs/cicd/evidence-ingestion.md`.
 - **Compile coverage is per target kind.** L1 covers `lib`, `bin`, and `test`; a
   `check` cell exists where `example` or `bench` targets are declared, and on
   `ubuntu-latest` for a package with unchanged direct reverse dependencies,

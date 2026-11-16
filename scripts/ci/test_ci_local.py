@@ -74,6 +74,13 @@ def thread_policy_recipe() -> str:
 
 def clean_policy_environment() -> dict[str, str]:
     environment = os.environ.copy()
+    # Evidence storage would make `evidence_client.py` launch the binary.
+    for key in (
+        "BISCUIT_EVIDENCE_CLIENT",
+        *(f"EVIDENCE_R2_{family}{name}" for family in ("", "READ_")
+          for name in ("ENDPOINT", "BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY")),
+    ):
+        environment.pop(key, None)
     for key in (
         "CI",
         "GITHUB_ACTIONS",
@@ -1340,6 +1347,140 @@ PLANNER = ROOT / "scripts" / "ci" / "affected_scope.py"
 
 
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
+class PlanPreviewEvidenceTests(unittest.TestCase):
+    """`just ci-local --plan` over a diff: which verifier previews reuse.
+
+    The verifier follows the evidence authority. The planner and the Python
+    verifier are stubs that log their calls; `evidence_client.py` is the real
+    launcher in front of a fake binary, so the authority reading and the
+    `verify` projection are the shipped ones.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        require_tools("just", "jq", "git", enforced_by=CI_TOOLING)
+
+    PLANNER = (
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps(['planner', *args]) + '\\n')\n"
+        "source = args[args.index('--apply-to') + 1] if '--apply-to' in args else os.environ['TEST_PLAN']\n"
+        "text = Path(source).read_text(encoding='utf-8')\n"
+        "if '--plan-out' in args:\n"
+        "    Path(args[args.index('--plan-out') + 1]).write_text(text, encoding='utf-8')\n"
+        "print(text)\n"
+    )
+    VERIFIER = (
+        "import json, os, sys\n"
+        "from pathlib import Path\n"
+        "args = sys.argv[1:]\n"
+        "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps(['local_evidence', *args]) + '\\n')\n"
+        "Path(args[args.index('--rejections') + 1]).write_text('[]', encoding='utf-8')\n"
+        "print('[]')\n"
+    )
+    CLIENT = (
+        "import json, os, sys\n"
+        "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps(['evidence-client', *sys.argv[1:]]) + '\\n')\n"
+        "if sys.argv[1:3] == ['operator', 'cutover']:\n"
+        "    word = os.environ['TEST_AUTHORITY']\n"
+        "    print(json.dumps({'authority': word, 'kind': 'cutover_reading', 'reason': None,\n"
+        "                      'source': 'stored', 'state': word}))\n"
+        "elif sys.argv[1:2] == ['verify']:\n"
+        "    if os.environ.get('TEST_VERIFY_EXIT'):\n"
+        "        sys.stderr.write('storage unavailable\\n')\n"
+        "        raise SystemExit(int(os.environ['TEST_VERIFY_EXIT']))\n"
+        "    print(json.dumps({'kind': 'decision', 'accepted': [], 'rejections': [], 'blocked': []}))\n"
+    )
+
+    def preview(self, authority: str | None, verify_exit: str = "") -> tuple[subprocess.CompletedProcess, list]:
+        """`ci-local --plan` with `authority` (`None`: no storage configured)."""
+        with tempfile.TemporaryDirectory(prefix="ci-local-preview-") as temporary:
+            root = Path(temporary).resolve()
+            scripts = root / "scripts" / "ci"
+            scripts.mkdir(parents=True)
+            shutil.copyfile(RECIPE, root / "ci-local.just")
+            (root / "policy.just").write_text(thread_policy_recipe(), encoding="utf-8")
+            (root / "justfile").write_text(
+                'red := ""\ngreen := ""\nreset := ""\nimport "ci-local.just"\n', encoding="utf-8"
+            )
+            for module in ("constraints.py", "diff_scope.py", "evidence_client.py", "schema.py"):
+                shutil.copyfile(ROOT / "scripts" / "ci" / module, scripts / module)
+            (scripts / "affected_scope.py").write_text(self.PLANNER, encoding="utf-8")
+            (scripts / "local_evidence.py").write_text(self.VERIFIER, encoding="utf-8")
+            plan = root / "fixture-plan.json"
+            plan.write_text(schema.canonical(PlanSurfaceTests().resolved_plan(True)), encoding="utf-8")
+            client = root / "evidence-client"
+            client.write_text(f"#!{sys.executable}\n{self.CLIENT}", encoding="utf-8")
+            client.chmod(0o755)
+            (root / "lib.rs").write_text("pub fn a() {}\n", encoding="utf-8")
+            fixture_git(root, "init", "-q", "-b", "main")
+            fixture_git(root, "add", "-A")
+            fixture_git(root, "commit", "-q", "-m", "base")
+            base = fixture_git(root, "rev-parse", "HEAD")
+            (root / "lib.rs").write_text("pub fn a() { let _ = 1; }\n", encoding="utf-8")
+            fixture_git(root, "commit", "-q", "-am", "head")
+
+            log = root / "calls.jsonl"
+            environment = clean_policy_environment()
+            relocate_home(environment, root / "home")
+            for key in ("BISCUIT_CI_SCOPE_OUT", "BISCUIT_CI_PLAN_OUT", "BISCUIT_CI_PLAN_IN",
+                        "BISCUIT_CI_PLAN_BIN", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+                environment.pop(key, None)
+            environment.update({
+                "CI_LOCAL_BASE": base,
+                "TEST_CALL_LOG": str(log),
+                "TEST_PLAN": str(plan),
+                "TEST_AUTHORITY": authority or "",
+                "TEST_VERIFY_EXIT": verify_exit,
+                "BISCUIT_EVIDENCE_CLIENT": str(client),
+            })
+            if authority is not None:
+                environment["EVIDENCE_R2_READ_BUCKET"] = "fixture"
+            result = subprocess.run(
+                [JUST, "--justfile", str(root / "justfile"), "ci-local", "--plan"],
+                cwd=root, env=environment, capture_output=True, text=True, timeout=60,
+            )
+            calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+            return result, calls
+
+    @staticmethod
+    def overlaid(calls: list) -> bool:
+        return any(call[0] == "planner" and "--apply-to" in call for call in calls)
+
+    def test_without_storage_the_python_verifier_previews_reuse(self) -> None:
+        result, calls = self.preview(None)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertTrue([c for c in calls if c[:3] == ["local_evidence", "verify", "--cells"]], calls)
+        self.assertEqual([], [c for c in calls if c[0] == "evidence-client"], "nothing is launched")
+        self.assertTrue(self.overlaid(calls), calls)
+
+    def test_r2_previews_reuse_through_the_client(self) -> None:
+        result, calls = self.preview("r2")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([], [c for c in calls if c[0] == "local_evidence"])
+        (verify,) = [c for c in calls if c[:2] == ["evidence-client", "verify"]]
+        self.assertIn("--head", verify)
+        self.assertTrue(self.overlaid(calls), calls)
+
+    def test_paused_previews_no_reuse_and_says_so(self) -> None:
+        result, calls = self.preview("paused")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("evidence authority is paused; the preview reuses no evidence", result.stderr)
+        self.assertEqual([], [c for c in calls if c[0] == "local_evidence" or c[1:2] == ["verify"]])
+        self.assertFalse(self.overlaid(calls), calls)
+
+    def test_a_failed_verifier_is_reported_not_swallowed(self) -> None:
+        result, calls = self.preview("r2", verify_exit="7")
+        self.assertEqual(0, result.returncode, "a preview without reuse is still a preview")
+        self.assertIn("evidence verification failed (exit 7)", result.stderr)
+        self.assertIn("storage unavailable", result.stderr)
+        self.assertFalse(self.overlaid(calls), calls)
+
+
 class PlanFedRunTests(unittest.TestCase):
     """The hook's path (ruling D2, audit W14): gates run FROM a resolved plan.
 
@@ -2068,6 +2209,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
         overlay_failure: bool = False,
         all_environments: bool = False,
         seed=None,
+        authority: str | None = "notes",
     ) -> StepRun:
         """The job's run steps through the scope step, for one event, over a
         fresh fixture repository.
@@ -2091,7 +2233,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
         overlay write straight into `resolved-plan.json` would hand the
         fan-out a corrupt plan. `all_environments` is the `ci:all-os` label on
         the pull request (`ALL_ENVIRONMENTS`, `true` or `false` as GitHub
-        renders it).
+        renders it). `authority` is the validation job's `authority` output
+        (`AUTHORITY`); `notes` is what an unconfigured repository reads, and
+        `None` leaves it unset, as when that reading never ran.
         """
         with tempfile.TemporaryDirectory(prefix="ci-scope-step-") as temporary:
             root = Path(temporary).resolve()
@@ -2189,6 +2333,8 @@ class WorkflowScopeStepTests(unittest.TestCase):
             )
             if push_base == "FIRST":
                 environment["PUSH_BASE"] = first
+            if authority is not None:
+                environment["AUTHORITY"] = authority
             if verifier_failure is not None:
                 environment["TEST_VERIFIER_FAILURE"] = verifier_failure
             if overlay_failure:
@@ -2762,6 +2908,12 @@ class WorkflowScopeStepTests(unittest.TestCase):
         )
         self.assertEqual(run.scope["job_estimate"], run.plan["job_estimate"])
         self.assertEqual(str(run.plan["job_estimate"]), run.outputs["job_estimate"])
+
+    def test_an_unreported_authority_is_paused_and_reuses_nothing(self) -> None:
+        # A failed reading is `paused` (`evidence-client/docs/cutover.md`).
+        run = self.run_step("pull_request", validation_receipt=True, authority=None)
+        self.assertNotIn("reuse", self.reused_l1(run))
+        self.assertIn("the evidence authority is paused", run.result.stdout)
 
     def test_evidence_on_a_scope_miss_is_applied_after_one_selection_run(self) -> None:
         run = self.run_step("pull_request", validation_receipt=True)

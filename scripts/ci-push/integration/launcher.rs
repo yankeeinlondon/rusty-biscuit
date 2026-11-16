@@ -32,7 +32,7 @@ const CARGO_RUN: [&str; 10] = [
 
 /// Inherited variables that would point the fixture's Git at another
 /// repository, or choose the hook's mode for it.
-const SCRUBBED: [&str; 12] = [
+const SCRUBBED: [&str; 20] = [
     "GIT_DIR",
     "GIT_WORK_TREE",
     "GIT_INDEX_FILE",
@@ -45,6 +45,16 @@ const SCRUBBED: [&str; 12] = [
     "RUSTY_BISCUIT_PRE_PUSH",
     "RUSTY_BISCUIT_PRE_PUSH_AREAS",
     "BISCUIT_CI_PLAN_IN",
+    // A host's bucket credentials would make the hook read its real
+    // evidence authority; the fixture's home holds no configuration file.
+    "EVIDENCE_R2_ENDPOINT",
+    "EVIDENCE_R2_BUCKET",
+    "EVIDENCE_R2_ACCESS_KEY_ID",
+    "EVIDENCE_R2_SECRET_ACCESS_KEY",
+    "EVIDENCE_R2_READ_ENDPOINT",
+    "EVIDENCE_R2_READ_BUCKET",
+    "EVIDENCE_R2_READ_ACCESS_KEY_ID",
+    "EVIDENCE_R2_READ_SECRET_ACCESS_KEY",
 ];
 
 pub(crate) const HOOK: &str = ".githooks/pre-push";

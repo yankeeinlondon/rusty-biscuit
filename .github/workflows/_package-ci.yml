@@ -1089,17 +1089,20 @@ jobs:
         with:
           name: ${{ steps.cell.outputs.completion_artifact }}
           path: ${{ runner.temp }}/completion
-      # THE CELL'S DURABLE OBSERVATION, scheduled runs only.
+      # THE CELL'S DURABLE OBSERVATION, on every event.
       #
       # The JUnit and completion artifacts above die with the run's verdict:
-      # nothing outside the run can find them, so a nightly that failed
-      # elsewhere used to discard every cell it had proved. This records the
-      # finished cell as an observation (`hosted_observations.py emit`) and
-      # uploads it before the area or the workflow knows how it ended; the
-      # trusted `publish-observations` job in `ci.yml` turns the run's
-      # observations into notes. `github.event_name` inside a called workflow
-      # is the CALLER's event, so this is `schedule` exactly when `ci.yml` was
-      # started by the nightly; a pull request or push never reaches it.
+      # nothing outside the run can find them, so a run that failed elsewhere
+      # used to discard every cell it had proved. This records the finished
+      # cell as an observation (`hosted_observations.py emit`) and uploads it
+      # before the area or the workflow knows how it ended. Two readers
+      # collect it: on the Git-note path the trusted `publish-observations`
+      # job in `ci.yml` (pushes to `main` and the nightly), and on the R2 path
+      # the protected `evidence-ingest.yml` (every same-repository
+      # pull-request run). The step holds no credential: the artifact
+      # is data that a protected job validates before anything is written.
+      # The Python emitter stays until the cutover; `evidence-client hosted
+      # emit` writes the same bytes and replaces it then.
       #
       # `!cancelled()` is `always()` minus cancellation, which is the point: a
       # failed gate still records its honest failure, while a cancelled job
@@ -1109,7 +1112,7 @@ jobs:
       # verdict; it refuses (and annotates why) rather than invent proof for a
       # cell with no usable report, an unfinished gate, or no completion record.
       - name: Record this cell's observation
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        if: ${{ !cancelled() }}
         continue-on-error: true
         shell: bash
         env:
@@ -1128,7 +1131,7 @@ jobs:
             --workflow "$GITHUB_WORKFLOW_REF" \
             --out "$RUNNER_TEMP/observation/observation.json"
       - name: Upload this cell's observation
-        if: ${{ !cancelled() && github.event_name == 'schedule' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
           name: observation-${{ matrix.package }}-${{ matrix.gate }}-${{ matrix.environment }}

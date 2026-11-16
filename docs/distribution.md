@@ -8,7 +8,8 @@ automation needs, and the checks you can run before changing any of it.
 
 Distribution starts where [releasing a version](releases.md) ends. Releasing creates a Git tag and
 a GitHub **Release** page (the page on GitHub that shows a version's notes and downloadable
-files). Distribution then builds that tagged source for four platforms and attaches the results to
+files). Distribution then builds that tagged source for four platforms (five for the evidence
+client) and attaches the results to
 the Release that already exists. It never creates, edits, or deletes a Release and never moves a
 tag.
 
@@ -16,13 +17,13 @@ tag.
 > live**. Every entry in [`docs/deployment.yaml`](deployment.yaml) is disabled, and the first live
 > release (a `bh` release proving the whole chain) has not happened yet; `biscuit-hash-cli` must
 > also become eligible for release first (see
-> [the two-package restriction](releases.md#the-temporary-two-package-restriction)). Every
+> [the three-package restriction](releases.md#the-temporary-three-package-restriction)). Every
 > installation route below is therefore **planned**. The commands show the syntax that the automation tests; do not
 > advertise them until the [rollout ledger](#7-the-rollout-ledger) records a verified release.
 
 ## 1. What gets distributed
 
-Eight packages can ship a binary. A **package** is a Rust project with its own `Cargo.toml`, name,
+Nine packages can ship a binary. A **package** is a Rust project with its own `Cargo.toml`, name,
 and version; the **command** is the program a user types. They are usually named differently:
 
 | Package (Cargo name)  | Command    |
@@ -35,6 +36,13 @@ and version; the **command** is the program a user types. They are usually named
 | `darkmatter-cli`      | `md`       |
 | `darkmatter-lsp`      | `dmls`     |
 | `claudine-cli`        | `claudine` |
+| `evidence-client-cli` | `evidence-client` |
+
+`evidence-client-cli` is different from the others: it ships **GitHub Release assets only**. It can
+never enable a package-manager channel (Homebrew or cargo-binstall), its `Cargo.toml` carries no
+`[package.metadata.binstall]` table, and it does not wait for the `bh` rollout (see
+[The rollout ledger](#7-the-rollout-ledger)). CI downloads it from its Release, so it must not
+depend on a channel that is proven later.
 
 This list says what *can* ship, not what is approved; approval is a separate decision (see
 [Approving a package](#6-approving-a-package)). Libraries and the home-automation integrations are
@@ -48,8 +56,10 @@ might build for testing.
 
 ## 2. Supported platforms
 
-Every distributed package is built for four targets. A **target** names a CPU and operating system
-in Rust's spelling:
+Every distributed package is built for the four targets below. A **target** names a CPU and
+operating system in Rust's spelling. `evidence-client-cli` alone adds a fifth,
+`x86_64-pc-windows-msvc` (64-bit Windows), shipped as a `.zip` archive instead of `.tar.xz`, so that
+Windows CI hosts can download it:
 
 | Target                      | Runs on                                          | Minimum                |
 | --------------------------- | ------------------------------------------------ | ---------------------- |
@@ -87,8 +97,12 @@ The Homebrew formula carries the same two floors and refuses at install time.
 ### WSL2 and Windows
 
 WSL2 (the Windows Subsystem for Linux) runs a real Linux distribution, so it uses the Linux
-archive for its CPU; there is no separate WSL2 build. Native Windows binaries and a PowerShell
-installer are **planned** and not shipped yet. musl-based Linux and Windows on ARM are out of scope.
+archive for its CPU; there is no separate WSL2 build. The evidence client's x86_64 Windows ZIP is
+decided but **planned**: until [`build-images.json`](../.github/distribution/build-images.json)
+pins a Windows runner for `x86_64-pc-windows-msvc`, a distribution run for it stops at the build
+matrix with `targets.x86_64-pc-windows-msvc: is required`. The shell installer never covers
+Windows. Native Windows binaries for the other packages and a PowerShell installer are **planned**
+and not shipped yet. musl-based Linux and Windows on ARM are out of scope.
 
 ### `claudine` needs ALSA on Linux
 
@@ -140,7 +154,7 @@ tar -xJf biscuit-hash-cli-aarch64-apple-darwin.tar.xz
 ```
 
 Move the command to any directory on your `PATH`. `sha256.sum` on the same Release lists the
-checksums of all four archives in one file.
+checksums of every archive in one file.
 
 ### Run the shell installer
 
@@ -205,7 +219,8 @@ After a complete distribution, a package's Release holds these files (GitHub cal
 | --------------------------------------- | --------------------------------------------------------------------------------------------- |
 | `<package>-<target>.tar.xz` (four)      | The archive for one target                                                                    |
 | `<package>-<target>.tar.xz.sha256`      | That archive's SHA-256 checksum                                                               |
-| `sha256.sum`                            | The checksums of all four archives                                                            |
+| `evidence-client-cli-x86_64-pc-windows-msvc.zip` and its `.zip.sha256` | The evidence client's Windows archive and checksum (that package only) |
+| `sha256.sum`                            | The checksums of every archive                                                                |
 | `<package>-installer.sh`                | The shell installer, including the platform check                                             |
 | `<formula>.rb`                          | The Homebrew formula, only when the package's `brew` channel is on                            |
 | `distribution-provenance.json`          | What was built and from what: package, command, version, tag, commit, targets, Rust toolchain, `dist` version, build images, and every asset's size and checksum |
@@ -246,7 +261,7 @@ a Release is published, and every decision it makes comes from
 ```mermaid
 flowchart TD
     R["release-plz publishes the Release<br/>(tag + notes, no binaries yet)"] --> P
-    P["Preflight<br/>approval, tag, proposal, rollout ledger"] -->|not approved| N["Ignored: notice only,<br/>nothing built"]
+    P["Preflight<br/>approval, tag, publication proof, rollout ledger"] -->|not approved| N["Ignored: notice only,<br/>nothing built"]
     P -->|setup missing or check fails| F["Run fails with the reason"]
     P -->|selected| B["Prepare + Build x4<br/>each target on its own platform"]
     B --> K["Package<br/>installer, formula, checksums, provenance;<br/>keeps the build bundle"]
@@ -287,13 +302,53 @@ Preflight selects a Release only when all of these hold; an unapproved package i
 run succeeds with a notice and builds nothing), and any other failure stops the run with a located
 message:
 
-- the tag names one of the [eight packages](#1-what-gets-distributed) and is in this repository;
+- the tag names one of the [nine packages](#1-what-gets-distributed) and is in this repository;
 - the package is approved in both the tagged and the current `docs/deployment.yaml`;
 - the package's `Cargo.toml` version equals the tag's version, and the checkout is the tag's commit;
 - the Release exists and is published, not a draft;
-- the tag points at the final commit of a merged, reviewed release proposal;
-- for any package other than `biscuit-hash-cli`, the [rollout ledger](#7-the-rollout-ledger) holds a
-  verified `biscuit-hash-cli` entry that records every channel as `pass`.
+- a **publication proof** (below) shows the Release was published through a reviewed path, at the
+  tag's commit;
+- for any package other than `biscuit-hash-cli` and `evidence-client-cli`, the
+  [rollout ledger](#7-the-rollout-ledger) holds a verified `biscuit-hash-cli` entry that records
+  every channel as `pass`.
+
+### The publication proof
+
+Preflight records which proof it accepted as `publication_proof` in its selection, with a `kind`
+naming one of three variants. `upload` gathers the proof again, exactly as preflight did,
+immediately before it writes, and uploads nothing if it is not the same proof. Nothing is ever read
+from the Release's notes (its body): text there claiming an authorization is ignored, and a Release
+with no other proof is refused.
+
+| `kind` | When it applies | What is checked |
+| --- | --- | --- |
+| `r2-authorization` | every newly published Release | the read-only `evidence-client release distribution-proof --tag TAG` reports `proven`: the tag's immutable release manifest exists and validates, its authorized head is the tag's commit, and this Release (same Release id) is published; see [the evidence client's release guide](../evidence-client/docs/release.md) |
+| `legacy-proposal` | `recover` runs only, for a Release published before the evidence client existed | the tag's commit is the final commit of a merged release proposal opened by the release App, checked as the old release path did |
+| `client-bootstrap` | `evidence-client-cli-v0.1.0` only, the client's own first release, which cannot be authorized by a client that does not exist yet | a bootstrap certificate (below), checked against GitHub's own record of the run that produced it |
+
+For example, a `release: published` run for `git-wt-cli-v0.2.0` whose client lookup finds no
+record fails with `no evidence-client authorization records a published Release at <commit>`; a
+valid merged release proposal does not help, because that variant applies only to `recover` runs.
+When the client is not available to the run, preflight reports setup pending (exit status 3)
+naming `--evidence-client`.
+
+**The bootstrap certificate (planned).** The protected bootstrap workflow that produces it,
+`.github/workflows/evidence-client-bootstrap.yml`, does not exist yet, and the distribution
+workflow does not pass `--bootstrap-certificate` yet. When it runs, it stores a
+`client_bootstrap_certificate` JSON document as its `client-bootstrap-certificate` artifact before
+writing the tag. Preflight accepts it only when all of these hold:
+
+- the certificate is version 1, has exactly the expected fields, names this repository and the tag
+  `evidence-client-cli-v0.1.0`, a source commit, a run id and attempt, the release App, the old
+  verifier's plan digest, selected cell ids, and `refs/notes/` refs, and the SHA-256 of each
+  archive it built;
+- GitHub reports that run attempt as a `workflow_dispatch` of the bootstrap workflow on `main`, in
+  this repository, at the source commit, with the jobs `Verify bootstrap evidence` and
+  `Publish bootstrap release` both successful, and the certificate artifact still stored;
+- the tag points at the source commit, and both the certificate and GitHub name the release App
+  (`RELEASE_APP_BOT_LOGIN`) as the Release's author.
+
+At upload, every archive the certificate names must have exactly the digest it records.
 
 ### Following a run
 
@@ -351,7 +406,7 @@ Rules that follow from where the policy is read:
 
 - **Both copies must approve.** Preflight reads the policy at the tag and on the default branch.
   Approval at the tag is what makes a release eligible, so the approval change must be merged before
-  the release is tagged. In practice it lands through a normal reviewed release proposal.
+  the release is tagged. In practice it lands through the normal reviewed release pull request.
 - **Approving later does not reach back.** A release that was unapproved when tagged is ignored even
   if `main` approves the package now.
 - **Revoking on `main` stops later runs.** If `main` no longer approves the package, a run for an
@@ -371,6 +426,11 @@ holds a `biscuit-hash-cli` entry that proves the **complete chain**, meaning all
 `pass`, and whose `run_id` GitHub reports as a successful run of `distribute-binaries.yml`. That
 holds even when `docs/deployment.yaml` approves the other package. Ledger entries are evidence,
 never approvals: a verified entry does not approve anything by itself.
+
+The one exception is `evidence-client-cli`. It ships Release assets only, so it can never record a
+`brew` or `binstall` result, and CI needs it before the `bh` chain is proven; preflight does not
+consult the ledger for it. Its own verified entries, like every other package's, record all of its
+targets, so they list five.
 
 So the `bh` release that opens the rollout must have both `brew` and `binstall` turned on. A `bh`
 entry with a `disabled` or `unchanged` channel is still a valid record of that release, but it does
@@ -409,7 +469,7 @@ through a reviewed pull request. An entry has this shape:
 ```
 
 Each channel result says how the run proved that channel. `pass` always means the run itself
-installed through the channel on all four targets; publishing something is never enough:
+installed through the channel on every target; publishing something is never enough:
 
 | Channel           | `pass` means                                                                                       | Other allowed values |
 | ----------------- | -------------------------------------------------------------------------------------------------- | -------------------- |
@@ -554,19 +614,24 @@ Credentials are scoped to the one job that needs them:
   and see no secrets.
 - Only `upload` may write to the repository (`contents: write`), and only to add Release assets.
 - Only `homebrew-tap` sees the tap credentials.
+- Only `preflight` and `upload` see the evidence bucket's read-only credential.
 
 The repository owner configures these under **Settings → Secrets and variables → Actions** (a
 **secret** is hidden from logs; a **variable** is not):
 
 | Name                    | Kind     | Used by        | Purpose                                                                                       |
 | ----------------------- | -------- | -------------- | --------------------------------------------------------------------------------------------- |
-| `RELEASE_APP_BOT_LOGIN` | variable | `preflight`, `upload` | The release App's bot login; proves a tag came from a reviewed proposal ([set up in releases](releases.md#2-set-up-the-release-app)) |
+| `RELEASE_APP_BOT_LOGIN` | variable | `preflight`, `upload` | The release App's bot login; checks a historical proposal's author in `recover` runs and the bootstrap Release's author ([set up in releases](releases.md#2-set-up-the-release-app)) |
+| `EVIDENCE_R2_READ_ENDPOINT`, `EVIDENCE_R2_READ_BUCKET`, `EVIDENCE_R2_READ_ACCESS_KEY_ID`, `EVIDENCE_R2_READ_SECRET_ACCESS_KEY` | secrets | `preflight`, `upload` | The evidence bucket's read-only credential, for reading the evidence authority and the client's `release distribution-proof`; the writer credential never reaches this workflow |
 | `HOMEBREW_TAP_TOKEN`    | secret   | `homebrew-tap` | A token with Contents write access to the tap repository only                                 |
 | `HOMEBREW_TAP_AUTHOR`   | variable | `homebrew-tap` | The token owner's login; tap commits must be authored by it                                   |
 
-A missing credential is never skipped. Without `RELEASE_APP_BOT_LOGIN`, preflight reports
-"setup pending" (exit status 3) and the run fails with the instruction; it is never treated as a
-pass. Without the tap token or author, an enabled `brew` channel fails `homebrew-tap` with an
+A missing credential is never skipped. Without `RELEASE_APP_BOT_LOGIN` where a proof needs it, or
+without the pinned evidence client (`distribution.py preflight --evidence-client PATH`, also given
+to `publish`), preflight reports "setup pending" (exit status 3) and the run fails with the
+instruction; it is never treated as a pass. `distribute-binaries.yml` reads the evidence
+authority in `preflight` and `upload` and passes `--evidence-client` only when it is `r2`, so on
+the Git-note path every `release` run reports setup pending. Without the tap token or author, an enabled `brew` channel fails `homebrew-tap` with an
 instruction.
 
 ## 11. Refreshing the build image

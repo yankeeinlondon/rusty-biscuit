@@ -22,8 +22,9 @@ use crate::ci_push::process::{CancelSignal, Completed, ProcessError, Termination
 use crate::ci_push::python::PythonSelectionError;
 use crate::ci_push::worktree::{CleanupFailure, CreateError};
 use crate::ci_push::{
-    BlockReason, ContextSource, Diagnostic, PushMode, PushOutcome, PushRequest, PushServices,
-    PushSession, ReviewStatus, ScopePublication, TreeSource, Validation, WithholdReason, run,
+    BlockReason, ContextSource, Diagnostic, EvidenceStore, PushMode, PushOutcome, PushRequest,
+    PushServices, PushSession, ReviewStatus, ScopePublication, TreeSource, Validation,
+    WithholdReason, run,
 };
 
 pub(super) const MACOS_EXECUTING: &str = include_str!("../../ci/fixtures/pre-push/plans/plan-macos-executing.json");
@@ -161,6 +162,15 @@ pub(super) struct Fake {
     pub(super) transition: Option<(&'static str, Transition)>,
     pub(super) head_unreadable: bool,
     pub(super) status_unreadable: bool,
+    /// The evidence store the host is configured for; none by default, so
+    /// the Git-note path is authoritative.
+    pub(super) store: EvidenceStore,
+    /// `record-cells` prints a valid version-2 receipt of the staged
+    /// reports instead of a stub.
+    pub(super) valid_receipt: bool,
+    /// Each `--apply-to` run's `(flag, file contents)` of its evidence
+    /// inputs, read before the staging directory goes.
+    pub(super) applied: Vec<HashMap<String, Vec<u8>>>,
     cancelled: Cell<Option<CancelSignal>>,
     /// The `--arguments-file` contents each planner run was handed.
     arguments_seen: Vec<Vec<u8>>,
@@ -208,6 +218,9 @@ impl Fake {
             transition: None,
             head_unreadable: false,
             status_unreadable: false,
+            store: EvidenceStore::Unconfigured,
+            valid_receipt: false,
+            applied: Vec::new(),
             cancelled: Cell::new(None),
             arguments_seen: Vec::new(),
             counts: HashMap::new(),
@@ -428,6 +441,12 @@ impl PushSession for Fake {
                 b"[]\n".to_vec()
             }
             "apply" => {
+                self.applied.push(
+                    ["--accepted-cells", "--evidence-rejections"]
+                        .into_iter()
+                        .map(|flag| (flag.to_owned(), std::fs::read(value(&args, flag)).unwrap()))
+                        .collect(),
+                );
                 let review = if self.unreadable_review {
                     format!("{{\"base\": \"{MAIN_TIP}\", \"head\": \"{HEAD}\", \"cells\": 7}}")
                 } else {
@@ -437,6 +456,7 @@ impl PushSession for Fake {
                 Vec::new()
             }
             "scope-record" => b"{\"receipt\": \"scope\"}\n".to_vec(),
+            "record-cells" if self.valid_receipt => super::bucket::receipt(&args),
             "record-cells" => b"{\"cells\": [{}, {}]}\n".to_vec(),
             _ => Vec::new(),
         };
@@ -506,6 +526,16 @@ impl PushSession for Fake {
 
     fn environment(&mut self) -> Option<String> {
         self.environment.map(str::to_owned)
+    }
+
+    fn evidence_store(&mut self) -> EvidenceStore {
+        self.store.clone()
+    }
+
+    fn evidence_git(
+        &mut self,
+    ) -> Result<std::sync::Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {
+        Ok(std::sync::Arc::new(super::bucket::FakeGit))
     }
 
     fn home(&self) -> Option<PathBuf> {

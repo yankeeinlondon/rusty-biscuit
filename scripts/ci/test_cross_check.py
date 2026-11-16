@@ -36,6 +36,7 @@ from typing import Callable
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import affected_scope  # noqa: E402
+import evidence_client  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 
@@ -90,6 +91,28 @@ elif command == 'bash -ls':
     if os.environ.get('CROSS_CHECK_REMOTE_CODING_DIR'):
         env['CODING_DIR'] = os.environ['CROSS_CHECK_REMOTE_CODING_DIR']
     raise SystemExit(subprocess.run(['bash', '-c', command], env=env).returncode)
+"""
+
+#: A stand-in `evidence-client` (named by `BISCUIT_EVIDENCE_CLIENT`): it logs
+#: each argv to `CROSS_CHECK_CLIENT_LOG` and answers from
+#: `CROSS_CHECK_CLIENT` (`{authority, predecessor, publish_exit}`); an
+#: `authority` of `garbage` prints an unreadable reading.
+CLIENT_STUB = """#!/usr/bin/env python3
+import json, os, sys
+with open(os.environ['CROSS_CHECK_CLIENT_LOG'], 'a', encoding='utf-8') as log:
+    log.write(json.dumps(sys.argv[1:]) + '\\n')
+answers = json.loads(os.environ['CROSS_CHECK_CLIENT'])
+if sys.argv[1:3] == ['operator', 'cutover']:
+    if answers['authority'] == 'garbage':
+        print('not a reading')
+    else:
+        print(json.dumps({'authority': answers['authority'], 'kind': 'cutover_reading',
+                          'reason': None, 'source': 'stored', 'state': answers['authority']}))
+elif sys.argv[1:2] == ['retry-predecessor']:
+    print(answers.get('predecessor', ''))
+elif sys.argv[1:2] == ['publish-receipt']:
+    print('evidence-client: publish-receipt answered')
+    raise SystemExit(answers.get('publish_exit', 0))
 """
 
 #: What the Windows host answers for its clone directory, minus the offset.
@@ -286,6 +309,7 @@ class CrossCheckHarness(unittest.TestCase):
         os_arg: str | None = None,
         remote_runs: dict[str, dict] | None = None,
         fetch_dirs: dict[str, Path] | None = None,
+        client: dict | None = None,
     ) -> dict:
         """Run the script for one OS and return everything it shipped.
 
@@ -305,7 +329,9 @@ class CrossCheckHarness(unittest.TestCase):
         interrupt}`) replays what a rig printed for its run script, and
         `fetch_dirs` (destination -> directory) is what `scp -r` fetches from it.
         `declared` names every OS the environment declares and `os_arg` is the
-        `--os` value (default: `os_name`).
+        `--os` value (default: `os_name`). `client` configures evidence storage
+        and installs `CLIENT_STUB` as the binary, answering as it says; without
+        it every storage variable is removed, so the authority is `notes`.
         """
         with tempfile.TemporaryDirectory(prefix="cross-check-") as temporary:
             root = Path(temporary)
@@ -394,6 +420,19 @@ class CrossCheckHarness(unittest.TestCase):
             }
             # The developer's own layout is not the remote's.
             environment.pop("CODING_DIR", None)
+            for variable in evidence_client.STORAGE_VARIABLES + (evidence_client.BINARY_VARIABLE,):
+                environment.pop(variable, None)
+            client_log = root / "client.jsonl"
+            if client is not None:
+                stub = bin_dir / "evidence-client"
+                stub.write_text(CLIENT_STUB, encoding="utf-8")
+                stub.chmod(0o755)
+                environment.update({
+                    evidence_client.BINARY_VARIABLE: str(stub),
+                    "EVIDENCE_R2_READ_BUCKET": "fixture",
+                    "CROSS_CHECK_CLIENT": json.dumps(client),
+                    "CROSS_CHECK_CLIENT_LOG": str(client_log),
+                })
             for other, (variable, name) in HOSTS.items():
                 environment[variable] = name
                 if other not in (declared or (os_name,)):
@@ -458,6 +497,10 @@ class CrossCheckHarness(unittest.TestCase):
                     str(p.relative_to(root / "evidence"))
                     for p in (root / "evidence").rglob("*") if p.is_file()
                 ),
+                "client_calls": [
+                    json.loads(line)
+                    for line in (client_log.read_text().splitlines() if client_log.is_file() else [])
+                ],
             }
             if replay:
                 report.update(self.replay_prelude(Path(clone_dir), shipped, remote))
@@ -1158,6 +1201,71 @@ class RigPublicationRunTests(CrossCheckHarness):
         (observation,) = self.observations(self.leg("wsl"), "wsl")
         self.assertNotIn("retry_of", observation)
 
+    # -- the evidence authority picks the publisher --------------------------------
+
+    def client_calls(self, run: dict, command: str) -> list[list[str]]:
+        return [call for call in run["client_calls"] if call[:1] == [command]]
+
+    def test_under_r2_a_leg_publishes_through_the_client_and_writes_no_note(self) -> None:
+        run = self.leg("wsl", client={"authority": "r2", "predecessor": "obs-9"})
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertIn("publish-receipt answered", run["stdout"])
+        (predecessor,) = self.client_calls(run, "retry-predecessor")
+        self.assertEqual(
+            ["retry-predecessor", "--head", "HEAD", "--environment", "wsl2-ubuntu", "--package", PACKAGE,
+             "--repo", "."],
+            predecessor,
+        )
+        (publish,) = self.client_calls(run, "publish-receipt")
+        self.assertEqual(["publish-receipt", "--kind", "rig"], publish[:3])
+        self.assertEqual("wsl2-ubuntu", publish[publish.index("--environment") + 1])
+        self.assertEqual("obs-9", publish[publish.index("--retry-of") + 1])
+        self.assertNotIn("--remote", publish, "the client owns its transport")
+        self.assertIn("--evidence-dir", publish)
+        self.assertEqual(".", publish[publish.index("--repo") + 1], "the checkout certifies the leg")
+        order = [call[0] for call in run["client_calls"]]
+        self.assertLess(order.index("retry-predecessor"), order.index("publish-receipt"))
+        for name, note in run["notes"].items():
+            self.assertIsNone(note, f"the r2 path must write no {name} note")
+        self.assertEqual([], [r for r in run["remote_refs"] if "ci-local" in r])
+
+    def test_under_r2_the_publishers_exits_keep_their_meaning(self) -> None:
+        for code, expected in ((3, None), (4, None), (7, "could not be reached or is not the authority (exit 7)"),
+                               (9, "the publisher failed (exit 9)")):
+            with self.subTest(code):
+                run = self.leg("windows", client={"authority": "r2", "publish_exit": code})
+                self.assertEqual(0, run["returncode"], "the leg passed; publication never fails it")
+                output = run["stdout"] + run["stderr"]
+                if expected is None:
+                    self.assertNotIn("publishing no windows-latest observation", output)
+                else:
+                    self.assertIn(expected, output)
+
+    def test_under_r2_a_leg_with_nothing_to_retry_passes_no_predecessor(self) -> None:
+        run = self.leg("wsl", client={"authority": "r2"})
+        (publish,) = self.client_calls(run, "publish-receipt")
+        self.assertNotIn("--retry-of", publish)
+
+    def test_paused_keeps_the_leg_as_a_pending_bundle_and_names_no_predecessor(self) -> None:
+        for answer in ("paused", "garbage"):
+            with self.subTest(answer):
+                run = self.leg("wsl", client={"authority": answer, "publish_exit": 4})
+                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                self.assertIn("evidence publication paused; rerun after cutover", run["stdout"])
+                (publish,) = self.client_calls(run, "publish-receipt")
+                self.assertNotIn("--retry-of", publish)
+                self.assertEqual([], self.client_calls(run, "retry-predecessor"))
+                self.assertNotIn("publisher failed", run["stdout"], "exit 4 is the client's own report")
+                for name, note in run["notes"].items():
+                    self.assertIsNone(note, f"a paused leg must write no {name} note")
+
+    def test_a_configured_notes_authority_keeps_the_python_publisher(self) -> None:
+        run = self.leg("wsl", client={"authority": "notes"})
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertIn("published a passing wsl2-ubuntu observation", run["stdout"])
+        self.assertEqual([], self.client_calls(run, "publish-receipt"))
+        self.assertIsNotNone(run["notes"]["wsl2-ubuntu"])
+
     # -- publication declined, with the reason printed ----------------------------
 
     def assertDeclined(self, run: dict, os_name: str, reason: str) -> None:
@@ -1341,6 +1449,7 @@ class RigPublicationContractTests(unittest.TestCase):
     def test_publication_goes_through_the_observation_publisher_only(self) -> None:
         body = self.function_body("publish_rig_observation")
         self.assertIn("scripts/ci/observation_notes.py publish-receipt --kind rig", body)
+        self.assertIn("scripts/ci/evidence_client.py exec -- publish-receipt --kind rig", body)
         self.assertNotIn("git notes", body)
         self.assertNotIn("git push", body)
         self.assertNotIn("publish_wsl_receipt", self.text())

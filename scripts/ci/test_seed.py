@@ -258,6 +258,83 @@ class SeedRunTests(unittest.TestCase):
         self.assertIn("5 cell(s)", text)
 
 
+class AuthorityTests(unittest.TestCase):
+    """Which verifier a pass uses, and the per-environment note fetch, follow
+    the evidence authority. `evidence_client` itself is stubbed here; its
+    protocol checks are `test_evidence_client.py`'s."""
+
+    def preview(self, authority: str, verify=None) -> tuple[int, list, Pass]:
+        """`main(["--plan"])` under `authority`; returns its exit, the note
+        fetches it made, and the pass it built."""
+        fetched: list = []
+        built: list = []
+        real_pass = seed.Pass
+
+        def resolve(path: Path, cwd: Path = seed.ROOT) -> dict:
+            path.write_text(json.dumps(PLAN), encoding="utf-8")
+            return PLAN
+
+        def capture(*args, **kwargs) -> Pass:
+            built.append(real_pass(*args, **kwargs))
+            return built[-1]
+
+        patches = [
+            unittest.mock.patch.object(seed, "pin_revision", return_value=("c" * 40, "d" * 40)),
+            unittest.mock.patch.object(seed, "fetch_notes", side_effect=lambda: fetched.append(1) or []),
+            unittest.mock.patch.object(seed, "resolve_plan", side_effect=resolve),
+            unittest.mock.patch.object(seed, "Pass", side_effect=capture),
+            unittest.mock.patch.object(seed.evidence_client, "authority", return_value=authority),
+            unittest.mock.patch.object(seed.evidence_client, "verify", side_effect=verify),
+            unittest.mock.patch.object(seed.local_evidence, "verify_cells", return_value=([], [])),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        with unittest.mock.patch("sys.stdout", io.StringIO()), \
+                unittest.mock.patch("sys.stderr", io.StringIO()) as stderr:
+            code = seed.main(["--plan"])
+        self.stderr = stderr.getvalue()
+        return code, fetched, built[0]
+
+    def test_notes_fetches_the_rig_notes_and_verifies_in_python(self) -> None:
+        code, fetched, result = self.preview("notes")
+        self.assertEqual(0, code)
+        self.assertEqual([1], fetched)
+        self.assertIs(seed.verified_cells, result.verify)
+
+    def test_r2_fetches_no_notes_and_reuses_what_the_client_verifies(self) -> None:
+        accepted = [{"package": "alpha", "environment": "windows-latest", "gate": "L1"}]
+        calls: list = []
+
+        def verify(plan, base, head, repo, **_):
+            calls.append((base, head))
+            return accepted, [], {}
+
+        code, fetched, result = self.preview("r2", verify)
+        self.assertEqual(0, code)
+        self.assertEqual([], fetched, "the r2 path must not fetch per-environment notes")
+        self.assertEqual([(seed.local_evidence.ZERO_REVISION, "c" * 40)], calls[:1])
+        statuses = {cell.key: cell.status for cell in result.cells}
+        self.assertEqual("reused", statuses["alpha/windows-latest/L1"])
+        self.assertEqual("pending", statuses["beta/windows-latest/L1"])
+
+    def test_an_r2_outage_reuses_nothing_and_says_so(self) -> None:
+        def verify(*_args, **_kwargs):
+            raise seed.evidence_client.EvidenceClientError("storage unavailable", 7)
+
+        code, _, result = self.preview("r2", verify)
+        self.assertEqual(0, code)
+        self.assertNotIn("reused", {cell.status for cell in result.cells})
+        self.assertIn("storage unavailable", self.stderr)
+
+    def test_paused_reuses_nothing_and_fetches_nothing(self) -> None:
+        code, fetched, result = self.preview("paused")
+        self.assertEqual(0, code)
+        self.assertEqual([], fetched)
+        self.assertIs(seed.nothing_verified, result.verify)
+        self.assertIn("paused", self.stderr)
+
+
 class StateTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary = tempfile.TemporaryDirectory()

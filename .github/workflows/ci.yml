@@ -1,12 +1,14 @@
 name: Continuous integration
 
-# Dependency-aware CI for pull requests, pushes to main, and a nightly full
-# run. Each environment names the events that schedule it in
-# `.github/ci/environments.json`: a pull request and a push to main prove
-# Linux (and macOS, normally from the hook's local evidence), and the nightly
-# run proves native Windows and WSL2. A main push reuses successful PR
-# validation only with an identical tested tree and integration base, and then
-# plans nothing; it waits for a PR run still in progress, and missing evidence
+# Dependency-aware CI for pull requests, the post-merge run of every update to
+# main, and a nightly recovery run. Each environment names the events that
+# schedule it in `.github/ci/environments.json`: a pull request proves Linux
+# (and macOS, normally from the hook's local evidence); a push to main is the
+# post-merge run, which adds native Windows and WSL2; the nightly runs Windows
+# and WSL2 again over what no verified observation covers. A main push reuses
+# successful PR validation only with an identical tested tree and integration
+# base, and then plans only the environments the pull request event does not
+# schedule; it waits for a PR run still in progress, and missing evidence
 # falls back to the normal grid. Source-changed workspace
 # packages receive every gate; an unchanged direct reverse dependency receives
 # no area, no job, and no result cell, and is reported by name instead. The
@@ -30,13 +32,13 @@ on:
   pull_request:
   push:
     branches: [main]
-  # The nightly Windows and WSL2 run. Which environments it plans is the
-  # environment table's decision, not this file's: `windows-latest` and
-  # `wsl2-ubuntu` name `schedule` in their `events`
-  # (features/2026-10-08-windows-to-nightly). WSL2's Linux producer joins the
-  # plan for its archives only, cell-less; Linux and macOS are proven by pull
-  # requests and pushes, macOS by the development Mac through the hook. The scope is what changed
-  # since the last successful nightly, so an unchanged workspace plans nothing.
+  # The nightly recovery run. Which environments it plans is the environment
+  # table's decision, not this file's: `windows-latest` and `wsl2-ubuntu`
+  # name `schedule` (and `push`) in their `events`. WSL2's Linux producer
+  # joins the plan for its archives only, cell-less. It catches what a
+  # post-merge run lost (a lost trigger, an interrupted run, a failed
+  # publication): the scope is what changed since each environment's coverage
+  # anchor, so a fully proved head plans nothing.
   schedule:
     - cron: "0 8 * * *"
   # `measure-compiler-work` is the Phase 1 baseline switch of
@@ -56,29 +58,34 @@ on:
 permissions:
   contents: read
 
-# The nightly run keeps its own group so it neither cancels a push to `main`
-# that lands during it nor is cancelled by one.
+# THE POST-MERGE QUEUE. A push to `main` and the nightly share one group that
+# never cancels: GitHub keeps the active run and at most one pending run,
+# replacing the pending one when another request arrives, so active
+# post-merge work always finishes and a burst of merges leaves one request for
+# the newest head. The admitted head is read again when the run starts
+# (`validation`'s admission step), so a replaced request's changes are planned
+# by the run that replaced it. Pull requests and manual runs keep their own
+# per-ref groups, where a newer run cancels an obsolete one; none of those
+# groups can name, and so cancel, the post-merge queue.
 concurrency:
-  group: ci-${{ github.event_name == 'schedule' && 'nightly' || github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'post-merge' || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}
 
-# THE tested revision, for the two jobs that run before a plan exists.
-#
-# `pull_request` checks out GitHub's MERGE branch by default — a commit GitHub
-# recreates and never guarantees to be stable — while the plan is labelled with
-# `github.event.pull_request.head.sha`. `ci-build` binds an archive to
-# `plan.head` and refuses any other checkout (`build-source-mismatch`), so the
-# default merge checkout left the owner unable to produce and every consumer
-# unable to verify, and scope read `cargo metadata` from a revision the plan
-# did not name. The PR head is immutable and is the revision the plan already
-# names, so that is the one this run tests end to end. `github.sha` covers
-# `push` and `workflow_dispatch`, which carry no pull-request payload;
+# THE event's revision. `pull_request` checks out GitHub's MERGE branch by
+# default — a commit GitHub recreates and never guarantees to be stable —
+# while the plan is labelled with `github.event.pull_request.head.sha`.
+# `ci-build` binds an archive to `plan.head` and refuses any other checkout
+# (`build-source-mismatch`), so the default merge checkout left the owner
+# unable to produce and every consumer unable to verify. The PR head is
+# immutable and is the revision the plan names. `github.sha` covers `push`,
+# `schedule`, and `workflow_dispatch`, which carry no pull-request payload;
 # `_area-ci.yml` resolves its check-run SHA the same way.
 #
-# Once the plan exists this expression is not evaluated again: every later job
-# checks out `needs.scope.outputs.head`, and every reusable workflow receives
-# it as `tested-revision`. The document decides which checkout may produce and
-# verify its archives, so the document is what downstream jobs read.
+# It is read once, by `validation`'s admission step, which replaces it with
+# the current `main` tip on the post-merge queue's events. Every later job
+# checks out `needs.validation.outputs.head` until the plan exists and
+# `needs.scope.outputs.head` after, and every reusable workflow receives the
+# plan's head as `tested-revision`.
 env:
   TESTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
 
@@ -96,10 +103,71 @@ jobs:
     outputs:
       reuse: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.reuse || 'false' }}
       run_id: ${{ steps.reuse.outputs.run_id }}
+      # The admitted head: the revision every later job tests.
+      head: ${{ steps.admit.outputs.head }}
+      # `notes`, `paused`, or `r2` (`evidence-client/docs/cutover.md`).
+      authority: ${{ steps.authority.outputs.authority }}
     steps:
+      # ADMISSION. This job starts only once the run holds its concurrency
+      # slot, so on the post-merge queue (a push to `main`, the nightly) the
+      # head is read again here: a run that waited behind active work tests
+      # the current `main` tip, never a commit `main` has already moved past,
+      # and a delayed older request cannot move the tested head backward. The
+      # triggering commit stays in the summary when it differs. Every other
+      # event tests its own revision.
+      - name: Admit the tested head
+        id: admit
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_REVISION: ${{ env.TESTED_REVISION }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          head="$EVENT_REVISION"
+          if [[ "$EVENT_NAME" == "push" || "$EVENT_NAME" == "schedule" ]]; then
+            head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          fi
+          if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error title=CI admission::could not resolve the head to test (got '${head}')"
+            exit 1
+          fi
+          echo "head=$head" >>"$GITHUB_OUTPUT"
+          {
+            echo "## Admitted head"
+            echo ""
+            echo "| field | value |"
+            echo "|---|---|"
+            echo "| event | ${EVENT_NAME} |"
+            echo "| triggering commit | ${EVENT_REVISION} |"
+            echo "| tested head | ${head} |"
+          } >>"$GITHUB_STEP_SUMMARY"
+          if [[ "$head" != "$EVENT_REVISION" ]]; then
+            echo "::notice title=CI admission::main moved from ${EVENT_REVISION:0:9} to ${head:0:9} while this request waited; this run tests ${head:0:9}"
+          fi
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.TESTED_REVISION }}
+          ref: ${{ steps.admit.outputs.head }}
+      # Which evidence path every later job takes. Only the read-only bucket
+      # credential is offered: a fork's run has none and reads `notes`, and a
+      # reading that fails is `paused`, which reuses and publishes nothing.
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+          echo "Evidence authority: $authority"
       - name: Verify prior PR validation
         id: reuse
         continue-on-error: true
@@ -108,21 +176,110 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/ci/reuse_validation.py check --wait-minutes 90
 
+  # PROMOTION, the first post-merge step on the R2 path (rule: promote, then
+  # read anchors, then plan). Every pull request merged since the last
+  # completed promotion boundary has its verified evidence copied into
+  # `main/` at the admitted head, so the plan below reuses what the pull
+  # requests proved and executes only what is missing. The nightly recovers
+  # earlier runs' unpublished artifacts first, through the same validator
+  # `evidence-ingest.yml` uses.
+  #
+  # PROTECTED. This is the only `ci.yml` job holding the bucket's writer
+  # credential, and it receives it through the `evidence-writer` environment,
+  # whose deployment branch policy admits `main` alone: a pull request that
+  # edited this job could not obtain it. It runs default-branch code on the
+  # post-merge queue's events only, checks out the admitted head without
+  # persisting credentials, and reads GitHub with read-only scopes. Not in
+  # `ci-gate`'s `needs`: publication never gates a merge, and a failure fails
+  # this run instead. On the Git-note path it does not run.
+  promote:
+    name: Promote merged evidence
+    needs: validation
+    if: >-
+      needs.validation.outputs.authority == 'r2' &&
+      (github.event_name == 'push' || github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: evidence-writer
+    permissions:
+      contents: read
+      actions: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.validation.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+      - name: Recover earlier runs' unpublished evidence
+        if: github.event_name == 'schedule'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        # The newest 20 pull-request runs and `main` push, schedule, and
+        # dispatch runs, each validated as the per-run ingestion would.
+        # Pull-request heads are fetched as objects only (never checked out
+        # or run) so gate-input identity keys can be computed; `main`'s
+        # history is already here (`fetch-depth: 0`).
+        # Exit 1 is a run the validator refuses (a fork's, for one): expected,
+        # and nothing of it is written.
+        run: |
+          set -uo pipefail
+          git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pull/*'
+          status=0
+          evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" --recent 20 --repo . || status=$?
+          case "$status" in
+            0) ;;
+            1) echo "::notice title=evidence recovery::at least one recent run is not ingestible (a fork's run, for one); nothing of it was written" ;;
+            *) exit "$status" ;;
+          esac
+      # Promotion requests every cell of the full plan at the head, so no
+      # merged pull request's proof is left behind for a cell this run does
+      # not happen to select. A failed recovery still lets promotion run
+      # (`!cancelled()`) and leaves the job red.
+      - name: Promote merged pull requests' evidence into main
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          HEAD: ${{ needs.validation.outputs.head }}
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          rustup show
+          python3 scripts/ci/affected_scope.py --all --resolved-plan \
+            --base 0000000000000000000000000000000000000000 --head "$HEAD" \
+            --plan-out promotion-plan.json > /dev/null
+          evidence-client promote --head "$HEAD" --plan promotion-plan.json --repo .
+
   scope:
     name: Choose required work
-    needs: validation
+    # `promote` is ordering only: on the R2 path a post-merge plan reads main's
+    # evidence after promotion has copied the merged pull requests' into it.
+    # A failed or skipped promotion leaves less to reuse, never less to run.
+    needs: [validation, promote]
     # Always, including on a reused PR validation: that reuse proves the
-    # environments the pull request event schedules, and the push event may
-    # schedule more. Scope plans exactly the difference, which is nothing
-    # while the events agree — and then every job downstream skips.
-    if: ${{ !cancelled() }}
+    # environments the pull request event schedules, and the push event
+    # schedules more (Windows and WSL2). Scope plans exactly the difference.
+    # A failed admission resolved no head, so nothing is planned for it.
+    if: ${{ !cancelled() && needs.validation.outputs.head != '' }}
     runs-on: ubuntu-latest
     # `actions: read` is for reading Actions data: the nightly's anchor lookup
     # (the run list, the per-environment certification artifacts, and a legacy
     # run's jobs), the hosted-artifact probe behind evidence verification, and
     # the nightly's recovery of earlier runs' observation artifacts. Nothing
     # here writes anything remote; that recovery writes notes in this runner's
-    # own checkout only.
+    # own checkout only. On the R2 path the bucket is read with the read-only
+    # credential and nothing else.
     permissions:
       contents: read
       actions: read
@@ -150,8 +307,9 @@ jobs:
       # revision out, so a consumer's tree is the tree its archive was bound
       # to and `ci-build` has nothing to refuse.
       head: ${{ steps.scope.outputs.head }}
-      # The environments a nightly plan anchored (`[]` on every other event),
-      # one certification each; read by `certify-nightly`.
+      # The environments the plan anchored (a nightly, or an R2 post-merge
+      # run; `[]` otherwise), one certification each; read by
+      # `certify-nightly` on the Git-note path.
       coverage_environments: ${{ steps.scope.outputs.coverage_environments }}
       # When the plan became available. Every owner leg's queue time is measured
       # against it: an owner cannot start before the plan that names it exists,
@@ -161,11 +319,25 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.TESTED_REVISION }}
+          ref: ${{ needs.validation.outputs.head }}
           fetch-depth: 0
+      # On the R2 path only the scope receipts still live in notes.
       - name: Fetch local test evidence
         continue-on-error: true
-        run: git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*'
+        shell: bash
+        env:
+          AUTHORITY: ${{ needs.validation.outputs.authority }}
+        run: |
+          if [[ "$AUTHORITY" == "r2" ]]; then
+            git fetch origin '+refs/notes/ci-local/scope:refs/notes/ci-local/scope'
+          else
+            git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*'
+          fi
+      # The pinned client, on the R2 path only; nothing on the Git-note path
+      # needs it. The action and its pin are provisioned with the bucket.
+      - name: Set up the evidence client
+        if: needs.validation.outputs.authority == 'r2'
+        uses: ./.github/actions/setup-evidence-client
       # No toolchain step here on purpose: the receipt path is Python and jq
       # end to end, and the calculate step materializes the pinned toolchain
       # itself, only when selection (and so `cargo metadata`) is about to run.
@@ -175,9 +347,17 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           PUSH_BASE: ${{ github.event.before }}
-          PUSH_HEAD: ${{ github.sha }}
+          # The admitted head, which is `main`'s tip when the run started
+          # rather than the pushed commit when the two differ.
+          PUSH_HEAD: ${{ needs.validation.outputs.head }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          AUTHORITY: ${{ needs.validation.outputs.authority }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
           # The `ci:all-os` label plans every environment for this pull
           # request. Read from the event payload, so it takes effect on the
           # next push after it is applied.
@@ -190,6 +370,13 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          # No reported authority means its reading never ran, and a failed
+          # reading is `paused` (`evidence-client/docs/cutover.md`): reuse
+          # nothing and lend no anchor.
+          case "${AUTHORITY:-}" in
+            notes|paused|r2) ;;
+            *) AUTHORITY=paused ;;
+          esac
           scope_args=()
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             # A manual full run has no diff range. Its plan records the
@@ -203,7 +390,7 @@ jobs:
             if [[ "$EVENT_NAME" == "pull_request" ]]; then
               base="$PR_BASE"
               head="$PR_HEAD"
-            elif [[ "$EVENT_NAME" == "schedule" ]]; then
+            elif [[ "$EVENT_NAME" == "schedule" && "$AUTHORITY" == "notes" ]]; then
               # The nightly has no single comparison base: each scheduled
               # environment is planned from the diff since the newest
               # successful nightly that proved IT (or the full gated
@@ -236,15 +423,33 @@ jobs:
               fi
               base="0000000000000000000000000000000000000000"
               head="$PUSH_HEAD"
+            elif [[ "$AUTHORITY" == "r2" && ( "$EVENT_NAME" == "push" || "$EVENT_NAME" == "schedule" ) ]]; then
+              # The R2 post-merge and recovery plan: every environment the
+              # event schedules is planned from its own coverage anchor in
+              # the bucket (or in full, with a coded reason), after `promote`
+              # moved the merged pull requests' evidence into `main`. A
+              # replaced pending request's changes lie between an anchor and
+              # this head, so they are planned here; Linux and macOS cells a
+              # fork's merge left unproved on `main` are selected the same way.
+              evidence-client anchors read --event "$EVENT_NAME" > nightly-anchors.json
+              base="0000000000000000000000000000000000000000"
+              head="$PUSH_HEAD"
+            elif [[ "$EVENT_NAME" == "schedule" ]]; then
+              # A paused authority lends no anchor's coverage: the nightly
+              # plans its environments in full.
+              base="0000000000000000000000000000000000000000"
+              head="$PUSH_HEAD"
             else
               base="$PUSH_BASE"
               head="$PUSH_HEAD"
             fi
 
-            if [[ "$EVENT_NAME" == "schedule" ]]; then
+            if [[ "$EVENT_NAME" == "schedule" && "$AUTHORITY" == "notes" ]]; then
               # The probe lets a hosted passing retry supersede a failure on
               # a cell the anchor would otherwise lend this run.
               scope_args=(--anchors nightly-anchors.json --artifact-repo "$GITHUB_REPOSITORY")
+            elif [[ -f nightly-anchors.json ]]; then
+              scope_args=(--anchors nightly-anchors.json)
             elif [[ -z "$base" || "$base" =~ ^0+$ ]]; then
               scope_args=(--all)
             else
@@ -269,7 +474,10 @@ jobs:
           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             event_args+=(--all-environments)
           fi
-          if [[ "$EVENT_NAME" == "push" && "${PROVEN_BY_PULL_REQUEST:-}" == "true" ]]; then
+          # Whole-run reuse narrows only the Git-note path's push plan: the
+          # R2 plan is anchored (and an anchor already accounts for what the
+          # pull request proved), and a paused authority reuses nothing.
+          if [[ "$EVENT_NAME" == "push" && "${PROVEN_BY_PULL_REQUEST:-}" == "true" && "$AUTHORITY" == "notes" ]]; then
             event_args+=(--proven-event pull_request)
           fi
           # Ahead of the file list: after its `--` argparse reads everything,
@@ -294,7 +502,9 @@ jobs:
             scope_source="CI ($EVENT_NAME ignores local scope)"
           elif [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             scope_source="CI (ci:all-os plans every environment)"
-          elif [[ "$EVENT_NAME" == "push" && "${PROVEN_BY_PULL_REQUEST:-}" == "true" ]]; then
+          elif [[ -f nightly-anchors.json ]]; then
+            scope_source="CI (post-merge plan from coverage anchors)"
+          elif [[ "$EVENT_NAME" == "push" && "${PROVEN_BY_PULL_REQUEST:-}" == "true" && "$AUTHORITY" == "notes" ]]; then
             scope_source="CI (reused pull request validation narrows the plan)"
           elif [[ -n "$base" && ! "$base" =~ ^0+$ ]]; then
             if python3 scripts/ci/local_evidence.py scope-verify \
@@ -337,15 +547,40 @@ jobs:
             # overlay writes its result beside the plan and replaces it only
             # on success, so a crash mid-write cannot leave a half-written
             # resolved-plan.json for the fan-out.
+            #
+            # The authority picks the verifier: the frozen note verifier on
+            # `notes`, the pinned client on `r2` (its decision's `accepted`
+            # projection is exactly the list the note verifier printed), and
+            # none while `paused`.
             verifier_status=0
-            python3 scripts/ci/local_evidence.py verify --cells \
-              --plan resolved-plan.json \
-              --base "$base" \
-              --head "$head" \
-              --artifact-repo "$GITHUB_REPOSITORY" \
-              --rejections evidence-rejections.json > accepted-cells.json \
-              || verifier_status=$?
-            if (( verifier_status != 0 )); then
+            if [[ "$AUTHORITY" == "r2" ]]; then
+              scope_flags=()
+              if [[ "$EVENT_NAME" == "pull_request" ]]; then
+                scope_flags=(--pull-request "$PR_NUMBER")
+              fi
+              evidence-client verify \
+                --plan resolved-plan.json \
+                --base "$base" \
+                --head "$head" \
+                "${scope_flags[@]}" \
+                --rejections evidence-rejections.json \
+                --output json > evidence-decision.json \
+                || verifier_status=$?
+              if (( verifier_status == 0 )); then
+                jq '.accepted' evidence-decision.json > accepted-cells.json || verifier_status=$?
+              fi
+            elif [[ "$AUTHORITY" == "notes" ]]; then
+              python3 scripts/ci/local_evidence.py verify --cells \
+                --plan resolved-plan.json \
+                --base "$base" \
+                --head "$head" \
+                --artifact-repo "$GITHUB_REPOSITORY" \
+                --rejections evidence-rejections.json > accepted-cells.json \
+                || verifier_status=$?
+            fi
+            if [[ "$AUTHORITY" == "paused" ]]; then
+              evidence_failure="not consulted: the evidence authority is paused"
+            elif (( verifier_status != 0 )); then
               evidence_failure="verifier failed (exit ${verifier_status})"
             elif ! jq -e 'type == "array"' accepted-cells.json >/dev/null 2>&1; then
               evidence_failure="verifier output is not a JSON list"
@@ -464,6 +699,9 @@ jobs:
               end' resolved-plan.json)"
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             validation_environments="n/a ($EVENT_NAME runs no verifier)"
+          elif [[ "$AUTHORITY" != "notes" ]]; then
+            matched="$(jq -r '[.cells[] | select(.execution == "reuse") | .environment] | unique | join(", ")' resolved-plan.json)"
+            validation_environments="evidence authority ${AUTHORITY}; matched: ${matched:-none}"
           else
             consulted="$(git for-each-ref --format='%(refname:strip=3)' 'refs/notes/ci-local/' \
               | jq -Rrs '[split("\n")[] | select(length > 0 and . != "scope")] | join(", ")')"
@@ -1268,6 +1506,9 @@ jobs:
 
   # Publishes what a finished nightly proved, one artifact per anchored
   # environment, so the next nightly can plan from it (`nightly-anchors`).
+  # Git-note path only: on the R2 path `evidence-ingest.yml` certifies each
+  # environment's anchor in the bucket after this run's evidence is ingested,
+  # for post-merge runs and the nightly alike.
   #
   # It runs only on `schedule`, and only after the final gate passed, so a
   # failed, cancelled, or incomplete run publishes nothing and is never a
@@ -1282,10 +1523,11 @@ jobs:
   # contents, which stay with the accepted-gaps publisher.
   certify-nightly:
     name: Publish nightly coverage evidence
-    needs: [scope, ci-gate]
+    needs: [validation, scope, ci-gate]
     if: >-
       always() &&
       github.event_name == 'schedule' &&
+      needs.validation.outputs.authority == 'notes' &&
       needs.ci-gate.result == 'success' &&
       needs.scope.result == 'success' &&
       needs.scope.outputs.coverage_environments != '[]'
@@ -1332,28 +1574,34 @@ jobs:
           retention-days: 90
           if-no-files-found: error
 
-  # Turns the observations this nightly's hosted producers uploaded into notes
-  # (`refs/notes/ci-local/<environment>`), so a later run can reuse a cell this
-  # one proved even when something else in this run failed.
+  # Turns the observations this post-merge or nightly run's hosted producers
+  # uploaded into notes (`refs/notes/ci-local/<environment>`), so a later run
+  # can reuse a cell this one proved even when something else in this run
+  # failed. Git-note path only: on the R2 path the protected
+  # `evidence-ingest.yml` ingests every same-repository run's artifacts, and
+  # while the authority is paused nothing is published and the artifacts are
+  # kept for recovery.
   #
   # WHY IT IS A JOB OF ITS OWN. `package-ci` and `area-ci` keep
   # `contents: read`; the one credential that can write a ref lives here, in a
-  # job that runs only on `schedule` (so only default-branch code, never pull
-  # request code), checks out the tested revision, and runs a script from that
-  # checkout. It writes only the notes refs, never a branch, and `accepted-gaps`
-  # stays the sole owner of `checks: write`.
+  # job that runs only on a push to `main` or `schedule` (so only
+  # default-branch code, never pull request code), checks out the tested
+  # revision, and runs a script from that checkout. It writes only the notes
+  # refs, never a branch, and `accepted-gaps` stays the sole owner of
+  # `checks: write`.
   #
   # WHEN IT RUNS. `always()` so an unrelated red area, or a cancelled one,
   # cannot lose a cell that finished: each producer uploads its observation
   # before the area knows how it ended, and this job collects whatever exists.
   # It is deliberately NOT in `ci-gate`'s `needs` (the gate stays a policy-free
   # fold of what blocks a merge); a failure here fails the RUN instead, so a
-  # nightly whose proof could not be published is visibly red.
+  # run whose proof could not be published is visibly red.
   #
   # WHEN IT DOES NOT RUN. On a cancelled run `always()` still schedules this
   # job under a normal cancel, but a force-cancel, a lost runner, or the
   # 15-minute limit leaves the observations as artifacts (90 days) with no
-  # note. Recovery is automatic and bounded: the next nightly's `scope` job
+  # note. Recovery of a nightly's is automatic and bounded (a post-merge
+  # run's is reached by `publish --run-id N`): the next nightly's `scope` job
   # records the newest `RECOVERY_RUNS` completed scheduled runs' observations
   # locally before it plans, and this job's second step pushes them. A run
   # older than that window is reached only by `publish --run-id N` by hand.
@@ -1367,10 +1615,11 @@ jobs:
   # A literal `name:`: a skipped job is never labelled from its matrix.
   publish-observations:
     name: Publish test observations
-    needs: [scope, area-ci]
+    needs: [validation, scope, area-ci]
     if: >-
       always() &&
-      github.event_name == 'schedule' &&
+      (github.event_name == 'push' || github.event_name == 'schedule') &&
+      needs.validation.outputs.authority == 'notes' &&
       needs.scope.result == 'success' &&
       needs.scope.outputs.has_packages == 'true'
     runs-on: ubuntu-latest
@@ -1402,9 +1651,10 @@ jobs:
             --run-id "$GITHUB_RUN_ID"
       # Pushes what the `scope` job could only record locally: earlier
       # nightlies' observations whose own run never published them. `always()`
-      # so this run's publication failing does not also withhold theirs.
+      # so this run's publication failing does not also withhold theirs; the
+      # nightly alone recorded them.
       - name: Publish earlier nightlies' unpublished observations
-        if: always()
+        if: always() && github.event_name == 'schedule'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

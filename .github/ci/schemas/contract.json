@@ -31,7 +31,8 @@
       "deferred_environments": false,
       "proven_environments": false,
       "producing_environments": false,
-      "coverage_anchors": false
+      "coverage_anchors": false,
+      "release_scope": false
     },
     "area": {
       "area": true,
@@ -174,6 +175,11 @@
       "kind": true,
       "run_id": true,
       "head": true
+    },
+    "release_scope": {
+      "packages": true,
+      "ineligible_packages": true,
+      "environments_without_cells": true
     }
   },
   "certification": {

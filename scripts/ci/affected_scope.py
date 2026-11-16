@@ -254,6 +254,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_completion.py",
             "test_constraints.py",
             "test_cross_check.py",
+            "test_evidence_client.py",
             "test_evidence_reuse.py",
             "test_hosted_observations.py",
             "test_local_evidence.py",
@@ -365,6 +366,10 @@ SUITE_OWNER_PATHS: dict[str, tuple[str, ...]] = {
     ".github/distribution/rollout.json": ("repo-deps",),
     # Defines `distribution-test`, the `distribution` suite's canonical recipe.
     "just/distribution.just": ("repo-deps",),
+    # The release-readiness plan fixture: `test_affected_scope.py` compares
+    # these bytes with what the planner resolves, from outside any member.
+    "evidence-client/tests/fixtures/release-plan/plan.json": ("repo-deps",),
+    "evidence-client/tests/fixtures/release-plan/release-packages.json": ("repo-deps",),
 }
 
 # AC15 makes `sniff` the authority on package areas: this planner replicates
@@ -4084,25 +4089,64 @@ def inherited_blockers(
 ) -> dict[tuple[str, str, str], str]:
     """The would-be inherited `cells` that published evidence requires to execute.
 
-    Asked of `local_evidence.blocking_evidence` over the plan these cells
-    would form if they were selected, builds included, so a result qualifies
-    for an inherited cell exactly as it would for a selected one: same tree or
-    gate-input equivalence, same backends and features, same supersession.
-    Notes are read from `root`'s repository.
+    Asked over the plan these cells would form if they were selected, builds
+    included, so a result qualifies for an inherited cell exactly as it would
+    for a selected one: same tree or gate-input equivalence, same backends and
+    features, same supersession. The evidence authority picks the reader:
+    `notes` asks `local_evidence.blocking_evidence` over `root`'s notes (with
+    `report_probe`), `r2` takes the `blocked` projection of
+    `evidence-client verify`, which owns report availability itself. Under
+    `paused`, or when the client cannot answer, every cell is blocked: an
+    unreadable authority adds work and never removes it.
     """
     if not cells:
         return {}
-    import contextlib
-    import local_evidence  # local import: it imports this module
-
     candidates = copy.deepcopy(cells)
     builds = derive_build_records(candidates, package_records, environments, root, head)
-    with contextlib.chdir(root):
-        return local_evidence.blocking_evidence(
-            {"cells": candidates, "packages": package_records, "builds": builds},
-            head,
-            report_probe,
-        )
+    plan = {"cells": candidates, "packages": package_records, "builds": builds}
+    authority = evidence_authority(root)
+    if authority == "notes":
+        import contextlib
+        import local_evidence  # local import: it imports this module
+
+        with contextlib.chdir(root):
+            return local_evidence.blocking_evidence(plan, head, report_probe)
+    why = "nothing readable: the evidence authority is paused, so the inherited cell runs"
+    if authority == "r2":
+        blocked, problem = client_blockers(plan, head, root)
+        if blocked is not None:
+            return blocked
+        why = f"nothing readable: evidence-client could not verify it ({problem})"
+    return {(cell["package"], cell["environment"], cell["gate"]): why for cell in candidates}
+
+
+def evidence_authority(root: Path) -> str:
+    """`notes`, `paused`, or `r2`, read through `evidence_client.py`."""
+    import evidence_client  # noqa: PLC0415  (only anchored plans read evidence)
+
+    return evidence_client.authority(root=root)
+
+
+def client_blockers(
+    plan: dict[str, Any], head: str, root: Path
+) -> tuple[dict[tuple[str, str, str], str] | None, str]:
+    """`(blocked, "")` from `evidence-client verify`, or `(None, why)` when it failed.
+
+    Only cells of `plan` are returned, whatever else the decision names.
+    """
+    import tempfile
+    import evidence_client  # noqa: PLC0415
+
+    wanted = {(cell["package"], cell["environment"], cell["gate"]) for cell in plan["cells"]}
+    with tempfile.TemporaryDirectory(prefix="inherited-plan-") as scratch:
+        path = Path(scratch) / "plan.json"
+        path.write_text(schema.canonical(plan), encoding="utf-8")
+        try:
+            _, _, blocked = evidence_client.verify(path, NULL_OID, head, root, root=root)
+        except evidence_client.EvidenceClientError as error:
+            print(f"affected_scope: inherited coverage is not confirmed: {error}", file=sys.stderr)
+            return None, str(error)
+    return {key: reason for key, reason in blocked.items() if key in wanted}, ""
 
 
 def apply_policy_delta(
@@ -4301,6 +4345,8 @@ def calculate_scope(
     input_reader: Callable[[str], str | None] | None = None,
     coverage_groups: Sequence[dict[str, Any]] | None = None,
     report_probe: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
+    release_packages: Sequence[str] | None = None,
+    release_eligible: frozenset[str] = frozenset(),
 ) -> dict[str, Any]:
     """The canonical resolved plan for one event.
 
@@ -4351,8 +4397,36 @@ def calculate_scope(
     (`local_evidence.verify_cells`). Without groups the single
     `files`/`force_all` selection applies to every scheduled environment,
     exactly as before.
+
+    `release_packages` resolves a release-readiness plan instead of a diff's:
+    the named workspace members are selected as if their source changed, on
+    every environment of the table whatever the events say, and the plan
+    carries `release_scope`. A name outside `release_eligible` (the packages
+    `release-plz.toml` enables) is reported there as ineligible and selected
+    nowhere. It excludes every diff, event, evidence, and anchor input: what a
+    release needs is decided against the published records, not reused here.
     """
     packages = workspace_packages(metadata)
+    release_ids: set[str] = set()
+    ineligible: list[str] = []
+    if release_packages is not None:
+        if (
+            files or force_all or deleted or renamed_from or coverage_groups is not None
+            or event is not None or all_environments or proven_event is not None
+            or accepted_cells or accepted_environments or prohibitions or evidence_rejections
+        ):
+            raise RuntimeError(
+                "a release-readiness plan selects its packages by name: it takes no "
+                "diff, event, evidence, constraint, or anchor input"
+            )
+        member_ids = {entry["name"]: package_id for package_id, entry in packages.items()}
+        unknown = [name for name in release_packages if name not in member_ids]
+        if unknown:
+            raise RuntimeError(
+                f"release packages name {unknown!r}, which are not workspace members"
+            )
+        release_ids = {member_ids[name] for name in release_packages if name in release_eligible}
+        ineligible = sorted(name for name in release_packages if name not in release_eligible)
     graph = member_dependency_graph(metadata)
     table = environments
     cell_environments, deferred_environments, proven_environments = schedule_environments(
@@ -4412,7 +4486,10 @@ def calculate_scope(
                 embedded_paths.setdefault(ids_by_package_name[reference.package], []).append(
                     reference.path
                 )
-        source_ids = set(source_paths) | set(embedded_paths)
+        # A release candidate stands where a source change would: its own
+        # gates, and the seam of every unchanged direct consumer, are exactly
+        # what a source change to it requires.
+        source_ids = set(source_paths) | set(embedded_paths) | release_ids
         # A suite owner selected by a changed input rather than by its own source:
         # its gates run, but the changed path says nothing about its public API, so
         # it contributes no reverse-dependency seam below.
@@ -4477,6 +4554,8 @@ def calculate_scope(
             area = package_area(manifest_directory(root, packages[package_id]))
             if full_scope:
                 reason = "explicit full-scope request"
+            elif package_id in release_ids:
+                reason = "release candidate named by the release package list"
             elif package_id in source_paths:
                 reason = f"source change in {source_paths[package_id][0]}"
             elif package_id in embedded_paths:
@@ -4560,7 +4639,17 @@ def calculate_scope(
                 package_record["dependent_seam"] = seam
             package_records.append(package_record)
 
-        inventory = change_inventory(files, full_scope, deleted)
+        inventory = (
+            {
+                "diff_available": False,
+                "reason": (
+                    "release-readiness plan for named release candidates; no diff "
+                    "was consulted"
+                ),
+            }
+            if release_packages is not None
+            else change_inventory(files, full_scope, deleted)
+        )
         guard = archive_guard_scope(
             files,
             full_scope,
@@ -4752,6 +4841,7 @@ def calculate_scope(
             full_scope,
             {packages[package_id]["name"] for package_id in suite_ids},
             {packages[package_id]["name"] for package_id in input_ids},
+            {packages[package_id]["name"] for package_id in release_ids},
         ),
         "packages": package_records,
         "source_packages": sorted(
@@ -4790,6 +4880,24 @@ def calculate_scope(
         plan["coverage_anchors"] = sorted(
             coverage_anchors, key=lambda entry: entry["environment"]
         )
+    if release_packages is not None:
+        # Gaps are `policy_gaps` and consumers are `reverse_dependencies` and
+        # the owning check cell's `dependents`; this adds only what no other
+        # field says. A table environment that owns no cell cannot establish
+        # four-environment readiness, so it is named rather than left implied.
+        owned = {cell["environment"] for cell in cells}
+        plan["release_scope"] = {
+            "packages": sorted(packages[package_id]["name"] for package_id in release_ids),
+            "ineligible_packages": [
+                {"package": name, "reason": "not enabled for release in release-plz.toml"}
+                for name in ineligible
+            ],
+            "environments_without_cells": [
+                environment["name"]
+                for environment in cell_environments
+                if environment["name"] not in owned
+            ],
+        }
     plan["rows"] = attach_rows(plan)
     # Refused here, before the CLI writes `--plan-out` or prints a projection:
     # a cell naming an environment the event did not schedule would otherwise
@@ -4999,6 +5107,7 @@ def area_records(
     full_scope: bool,
     suite_owners: set[str] | None = None,
     input_readers: set[str] | None = None,
+    release_candidates: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Areas grouped from their packages, in sorted order.
 
@@ -5009,13 +5118,15 @@ def area_records(
     own verifies a changed input rather than because their own source changed;
     an area holding only those must not claim a source change it did not see.
     `input_readers` are the packages selected only because a test of theirs
-    reads a changed file, under the same rule.
+    reads a changed file, under the same rule. `release_candidates` are the
+    packages a release-readiness plan selected by name; no source changed.
 
     Every area states [`EXECUTION_PATH`]: one path per area per run, stated on
     the record itself (ruling R9).
     """
     owners = suite_owners or set()
     readers = input_readers or set()
+    candidates = release_candidates or set()
     grouped: dict[str, list[str]] = {}
     for entry in package_records:
         grouped.setdefault(entry["area"], []).append(entry["package"])
@@ -5024,6 +5135,8 @@ def area_records(
         if full_scope:
             return "explicit full-scope request"
         named = ", ".join(sorted(members))
+        if candidates and set(members) <= candidates:
+            return f"release candidate package(s) {named}"
         if set(members) <= owners:
             return f"changed suite input owned by package(s) {named}"
         if set(members) <= readers:
@@ -5904,7 +6017,8 @@ def parse_args() -> argparse.Namespace:
         help=(
             "with --anchors: the repository whose workflow artifacts back hosted "
             "observations, so a passing retry can supersede a failure on an "
-            "inherited cell (as `local_evidence.py verify --artifact-repo`)"
+            "inherited cell (as `local_evidence.py verify --artifact-repo`). Read "
+            "only while the evidence authority is `notes`"
         ),
     )
     parser.add_argument("--base", default=NULL_OID, help="base revision under test")
@@ -5960,8 +6074,28 @@ def parse_args() -> argparse.Namespace:
             "output) from FILE instead of argv"
         ),
     )
+    parser.add_argument(
+        "--release-packages-file",
+        metavar="FILE",
+        help=(
+            "resolve a release-readiness plan for the release candidates this "
+            "JSON document names, on every environment; prints the resolved "
+            "plan and takes only --base, --head, and --plan-out besides"
+        ),
+    )
     parser.add_argument("files", nargs="*", help="changed repository-relative paths")
     args = parser.parse_args(expand_arguments_file(sys.argv[1:]))
+    if args.release_packages_file and (
+        args.apply_to or args.all or args.files or args.deleted or args.renamed_from
+        or args.event or args.all_environments or args.proven_event or args.anchors
+        or args.artifact_repo or args.constraints or args.accepted_cells
+        or args.accepted_environment or args.evidence_rejections
+    ):
+        parser.error(
+            "--release-packages-file selects its packages by name on every "
+            "environment: it combines only with --base, --head, --plan-out, and "
+            "--resolved-plan"
+        )
     if args.anchors and (
         args.apply_to or args.all or args.files or args.deleted or args.renamed_from
         or args.all_environments or args.proven_event
@@ -5984,6 +6118,74 @@ def parse_args() -> argparse.Namespace:
             "file list"
         )
     return args
+
+
+RELEASE_PACKAGES_KIND = "release_packages"
+RELEASE_PACKAGES_SCHEMA_VERSION = 1
+RELEASE_PACKAGES_FIELDS = ("kind", "schema_version", "packages")
+
+
+def read_release_packages(source: str) -> list[str]:
+    """The release candidates `--release-packages-file` names, validated.
+
+    The document is exactly
+    `{"kind": "release_packages", "schema_version": 1, "packages": [...]}`:
+    distinct, non-empty package names, in any order. An empty list is valid
+    and plans nothing. Read before any metadata or policy is loaded, so a bad
+    list costs no planner work; whether each name is a workspace member is
+    checked by `calculate_scope`, which holds the workspace.
+
+    ## Errors
+
+    Raises ``RuntimeError`` naming the file and the offending location for
+    unreadable or non-UTF-8 bytes, a byte-order mark, invalid JSON (duplicate
+    keys, `NaN`, trailing content), and any other shape.
+    """
+    where = f"release packages file {source}"
+    try:
+        text = Path(source).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as error:
+        raise RuntimeError(f"{where}: unreadable: {error}") from None
+    if text.startswith("\ufeff"):
+        raise RuntimeError(f"{where}: starts with a byte-order mark")
+    try:
+        document = schema.loads_strict(text)
+    except ValueError as error:
+        raise RuntimeError(f"{where}: invalid JSON: {error}") from None
+    if not isinstance(document, dict):
+        raise RuntimeError(f"{where}: must be an object, found {type(document).__name__}")
+    missing = [name for name in RELEASE_PACKAGES_FIELDS if name not in document]
+    unknown = sorted(set(document) - set(RELEASE_PACKAGES_FIELDS))
+    if missing or unknown:
+        raise RuntimeError(f"{where}: missing fields {missing}, unknown fields {unknown}")
+    if document["kind"] != RELEASE_PACKAGES_KIND:
+        raise RuntimeError(f"{where}: kind is {document['kind']!r}, expected {RELEASE_PACKAGES_KIND!r}")
+    if not schema.is_version(document["schema_version"], RELEASE_PACKAGES_SCHEMA_VERSION):
+        raise RuntimeError(
+            f"{where}: schema_version is {document['schema_version']!r}, expected "
+            f"{RELEASE_PACKAGES_SCHEMA_VERSION}"
+        )
+    names = document["packages"]
+    if not isinstance(names, list):
+        raise RuntimeError(f"{where}: packages must be a list, found {type(names).__name__}")
+    seen: set[str] = set()
+    for index, name in enumerate(names):
+        if not isinstance(name, str) or not name:
+            raise RuntimeError(f"{where}: packages[{index}] must be a non-empty string, found {name!r}")
+        if name in seen:
+            raise RuntimeError(f"{where}: packages[{index}] repeats {name!r}")
+        seen.add(name)
+    return list(names)
+
+
+def release_eligible_packages(root: Path) -> frozenset[str]:
+    """The packages `release-plz.toml` enables, through publication's own loader."""
+    import release_path  # noqa: PLC0415  (only release mode reads the release config)
+
+    config = root / "release-plz.toml"
+    return release_path.load_release_config(
+        config.read_text(encoding="utf-8"), source=config.name
+    ).enabled
 
 
 def read_accepted_cells(source: str | None) -> list[dict[str, Any]]:
@@ -6043,6 +6245,11 @@ def read_evidence_rejections(source: str | None) -> list[str]:
 
 def main() -> None:
     args = parse_args()
+    release_packages = (
+        read_release_packages(args.release_packages_file)
+        if args.release_packages_file
+        else None
+    )
     accepted_cells = read_accepted_cells(args.accepted_cells)
     evidence_rejections = read_evidence_rejections(args.evidence_rejections)
     if args.apply_to:
@@ -6068,7 +6275,9 @@ def main() -> None:
                 args.head,
                 ROOT,
             )
-            if args.artifact_repo:
+            # The probe serves the notes reader only; under `r2` the client
+            # owns report availability, and nothing is probed when paused.
+            if args.artifact_repo and evidence_authority(ROOT) == "notes":
                 import hosted_observations  # noqa: PLC0415  (only the nightly reaches the network)
 
                 probe = hosted_observations.gh_probe(args.artifact_repo)
@@ -6092,10 +6301,18 @@ def main() -> None:
             renamed_from=args.renamed_from,
             coverage_groups=groups,
             report_probe=probe,
+            release_packages=release_packages,
+            release_eligible=(
+                release_eligible_packages(ROOT) if release_packages is not None else frozenset()
+            ),
         )
     if args.plan_out:
         Path(args.plan_out).write_text(schema.canonical(plan), encoding="utf-8")
-    document = plan if args.resolved_plan else legacy_scope_document(plan)
+    # The legacy projection drops `release_scope`, which is the point of the mode.
+    document = (
+        plan if args.resolved_plan or release_packages is not None
+        else legacy_scope_document(plan)
+    )
     print(json.dumps(document, separators=(",", ":")))
 
 

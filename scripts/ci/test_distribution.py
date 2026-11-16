@@ -34,6 +34,16 @@ REPO = Path(__file__).resolve().parents[2]
 POLICY_PATH = REPO / "docs" / "deployment.yaml"
 TAG_SHA = "1" * 40
 MERGE_SHA = "2" * 40
+MANIFEST_SHA = "ab" * 32
+
+
+def r2(tag: str = "biscuit-hash-cli-v0.1.0", head: str = TAG_SHA, release_id: int = 42) -> d.R2Authorization:
+    """The evidence client's recorded publication of `tag` at `head`."""
+    return d.R2Authorization(tag, head, MANIFEST_SHA, 900, release_id)
+
+
+def r2_fixture(head: str = TAG_SHA, release_id: int = 42) -> dict:
+    return {"head": head, "manifest": {"sha256": MANIFEST_SHA, "bytes": 900}, "release_id": release_id}
 
 
 def _real_metadata() -> str:
@@ -105,7 +115,7 @@ def facts(tag: str = "biscuit-hash-cli-v0.1.0", **overrides) -> d.ReleaseFacts:
         release=release(tag),
         tag_commit=TAG_SHA,
         checkout_commit=TAG_SHA,
-        proposal=d.ProposalProof(17, TAG_SHA, MERGE_SHA),
+        publication_proof=r2(tag),
     )
     values.update(overrides)
     return d.ReleaseFacts(**values)
@@ -380,7 +390,9 @@ class SelectReleaseTests(unittest.TestCase):
              "targets": list(d.TARGETS), "prerelease": False, "formula_update": False},
         )
         self.assertEqual(record["build_matrix"], [{"target": target} for target in d.TARGETS])
-        self.assertEqual(record["proposal"], {"number": 17, "head_sha": TAG_SHA, "merge_sha": MERGE_SHA})
+        self.assertEqual(record["publication_proof"], {"kind": "r2-authorization", "tag": "biscuit-hash-cli-v0.1.0",
+                                                       "head": TAG_SHA, "manifest": {"sha256": MANIFEST_SHA, "bytes": 900},
+                                                       "release_id": 42})
         self.assertEqual(record["tools"], {"dist": "0.34.0", "binstall": "1.26.2"})
 
     def test_every_roster_package_passes_its_manifest_checks_when_approved(self) -> None:
@@ -493,28 +505,42 @@ class SelectReleaseTests(unittest.TestCase):
             (dict(release=release("other-v1.0.0")), "the Release names tag"),
             (dict(tag_commit=None), "does not exist"),
             (dict(checkout_commit="3" * 40), "but the checkout is"),
-            (dict(proposal=None), "no merged release proposal"),
-            (dict(proposal=d.ProposalProof(17, "4" * 40, MERGE_SHA)), "release proposal #17 ended at"),
+            (dict(publication_proof=None), "no evidence-client authorization records a published Release"),
+            (dict(publication_proof=r2(head="4" * 40)), "but the evidence client authorized"),
+            (dict(publication_proof=r2("biscuit-hash-cli-v0.0.9")), "but the evidence client authorized"),
+            (dict(publication_proof=r2(release_id=43)), "but the evidence client recorded Release 43"),
+            # A new direct release cannot rest on a legacy proposal, however valid.
+            (dict(publication_proof=d.ProposalProof(17, TAG_SHA, MERGE_SHA)), "a newly published Release needs an evidence-client authorization"),
+            (dict(mode="recovery", publication_proof=d.ProposalProof(17, "4" * 40, MERGE_SHA)), "release proposal #17 ended at"),
+            (dict(mode="recovery", publication_proof=None), "and no merged release proposal ended there"),
         )
         for change, message in cases:
             with self.subTest(change=change):
                 self.assertRefused(message, event=facts(**change))
 
     def test_missing_release_app_is_pending_setup(self) -> None:
-        result = self.select(facts(proposal=d.PendingSetup("RELEASE_APP_BOT_LOGIN", "configure it")))
+        result = self.select(facts(publication_proof=d.PendingSetup("RELEASE_APP_BOT_LOGIN", "configure it")))
         self.assertEqual((result.status, result.as_json()["build_matrix"]), (d.PENDING_SETUP, []))
         self.assertIn("RELEASE_APP_BOT_LOGIN", result.reason)
 
     def test_manual_recovery_runs_the_same_checks(self) -> None:
         self.assertEqual(self.select(facts(mode="recovery")).record["mode"], "recovery")
+        legacy = self.select(facts(mode="recovery", publication_proof=d.ProposalProof(17, TAG_SHA, MERGE_SHA)))
+        self.assertEqual(legacy.record["publication_proof"],
+                         {"kind": "legacy-proposal", "number": 17, "head_sha": TAG_SHA, "merge_sha": MERGE_SHA})
         self.assertRefused("is a draft", event=facts(mode="recovery", release=release("biscuit-hash-cli-v0.1.0", draft=True)))
         self.assertRefused("unknown mode", event=facts(mode="schedule"))
 
 
 class FakeForge(d.Forge):
-    def __init__(self, releases=None, tags=None, proposals=None) -> None:
+    def __init__(self, releases=None, tags=None, proposals=None, publications=None) -> None:
         self.releases, self.tags, self.proposals = releases or {}, tags or {}, proposals or {}
+        self.publications = publications or {}
         self.calls: list[str] = []
+
+    def r2_publication(self, tag):
+        self.calls.append(f"r2 {tag}")
+        return self.publications.get(tag)
 
     def release(self, tag):
         self.calls.append(f"release {tag}")
@@ -542,7 +568,8 @@ class GatherFactsTests(unittest.TestCase):
     TAG = "biscuit-hash-cli-v0.1.0"
 
     def forge(self) -> FakeForge:
-        return FakeForge({self.TAG: release(self.TAG)}, {self.TAG: TAG_SHA}, {TAG_SHA: d.ProposalProof(17, TAG_SHA, MERGE_SHA)})
+        return FakeForge({self.TAG: release(self.TAG)}, {self.TAG: TAG_SHA}, {TAG_SHA: d.ProposalProof(17, TAG_SHA, MERGE_SHA)},
+                         {self.TAG: r2(self.TAG)})
 
     def gather(self, event_name: str, payload, forge: d.Forge) -> d.ReleaseFacts | d.Preflight:
         return d.gather_facts(event_name, payload, source="event.json", repository=d.CANONICAL_REPOSITORY,
@@ -583,8 +610,9 @@ class GatherFactsTests(unittest.TestCase):
 
 
 class StubbedGitHubForge(d.GitHubForge):
-    def __init__(self, responses: dict, bot_login: str | None = "release-app[bot]") -> None:
-        super().__init__(repository=d.CANONICAL_REPOSITORY, token=None, bot_login=bot_login, repo=REPO)
+    def __init__(self, responses: dict, bot_login: str | None = "release-app[bot]",
+                 client: d.EvidenceClientRunner | None = None) -> None:
+        super().__init__(repository=d.CANONICAL_REPOSITORY, token=None, bot_login=bot_login, repo=REPO, client=client)
         self.responses = responses
 
     def _get(self, path: str):
@@ -1128,7 +1156,8 @@ class PreflightFixture:
         (self.dir / "approved.yaml").write_text(approve(POLICY_TEXT, "biscuit-hash-cli"), encoding="utf-8")
         (self.dir / "event.json").write_text(json.dumps(release_event(self.TAG)), encoding="utf-8")
         forge = {"releases": {self.TAG: release_event(self.TAG)["release"]}, "tags": {self.TAG: TAG_SHA},
-                 "proposals": {TAG_SHA: {"number": 17, "head_sha": TAG_SHA, "merge_sha": MERGE_SHA}}}
+                 "proposals": {TAG_SHA: {"number": 17, "head_sha": TAG_SHA, "merge_sha": MERGE_SHA}},
+                 "publications": {self.TAG: r2_fixture()}}
         (self.dir / "forge.json").write_text(json.dumps(forge), encoding="utf-8")
 
     def run_main(self, *argv: str) -> tuple[int, str, str]:
@@ -1195,9 +1224,9 @@ class CliTests(PreflightFixture, unittest.TestCase):
         self.assertEqual((code, json.loads(out.getvalue())["status"]), (2, "invalid"))
         self.assertIn("GITHUB_REPOSITORY: is required", err.getvalue())
 
-    def test_pending_release_app_exits_with_its_own_status(self) -> None:
+    def test_pending_evidence_client_exits_with_its_own_status(self) -> None:
         forge = json.loads((self.dir / "forge.json").read_text())
-        forge["proposals"][TAG_SHA] = "pending"
+        forge["publications"][self.TAG] = "pending"
         (self.dir / "forge.json").write_text(json.dumps(forge), encoding="utf-8")
         code, out, _ = self.preflight()
         self.assertEqual((code, json.loads(out)["status"]), (3, "pending-setup"))
@@ -1283,9 +1312,9 @@ class VerificationSelectionTests(unittest.TestCase):
         record = result.as_json()
         self.assertEqual(
             {k: record[k] for k in ("package", "command", "version", "tag", "commit", "mode", "publishable", "release",
-                                    "proposal", "channels", "revoked_channels", "formula_update", "prerelease", "targets")},
+                                    "publication_proof", "channels", "revoked_channels", "formula_update", "prerelease", "targets")},
             {"package": "biscuit-hash-cli", "command": "bh", "version": "0.1.0", "tag": "biscuit-hash-cli-v0.1.0",
-             "commit": TAG_SHA, "mode": "verify", "publishable": False, "release": None, "proposal": None,
+             "commit": TAG_SHA, "mode": "verify", "publishable": False, "release": None, "publication_proof": None,
              "channels": {}, "revoked_channels": [], "formula_update": False, "prerelease": False, "targets": list(d.TARGETS)},
         )
         # The later build steps accept it unchanged: config, plan, provenance.
@@ -1508,6 +1537,7 @@ class FakePublishForge(d.PublishForge):
         self.releases = {self.tag: release(self.tag)}
         self.tags = {self.tag: TAG_SHA}
         self.proposals = {TAG_SHA: d.ProposalProof(17, TAG_SHA, MERGE_SHA)}
+        self.publications = {self.tag: r2(self.tag)}
         self.assets = dict(existing or {})
         self.races: dict[str, bytes] = {}
         self.truncated: set[str] = set()
@@ -1524,6 +1554,10 @@ class FakePublishForge(d.PublishForge):
     def proposal(self, commit):
         self.calls.append(("proposal", commit))
         return self.proposals.get(commit)
+
+    def r2_publication(self, tag):
+        self.calls.append(("r2", tag))
+        return self.publications.get(tag)
 
     def list_assets(self, release_id):
         self.calls.append(("list", release_id))
@@ -1585,7 +1619,7 @@ class PublishTests(unittest.TestCase):
         self.assertEqual(self.forge.assets, self.local)
         # Every identity is rechecked before the first listing or write.
         first_list = self.forge.calls.index(("list", 42))
-        self.assertEqual(self.forge.calls[:first_list], [("release", self.forge.tag), ("tag", self.forge.tag), ("proposal", TAG_SHA)])
+        self.assertEqual(self.forge.calls[:first_list], [("release", self.forge.tag), ("tag", self.forge.tag), ("r2", self.forge.tag)])
 
     def test_an_identical_retry_uploads_nothing(self) -> None:
         self.forge.assets = dict(self.local)
@@ -1638,8 +1672,9 @@ class PublishTests(unittest.TestCase):
             (lambda f: f.releases.update({tag: release(tag, draft=True)}), "is a draft"),
             (lambda f: f.tags.update({tag: "3" * 40}), "a published tag is never moved"),
             (lambda f: f.tags.pop(tag), "does not exist"),
-            (lambda f: f.proposals.update({TAG_SHA: d.ProposalProof(18, TAG_SHA, MERGE_SHA)}), "release proposal is #18"),
-            (lambda f: f.proposals.pop(TAG_SHA), "release proposal is none"),
+            (lambda f: f.publications.update({tag: d.R2Authorization(tag, TAG_SHA, "cd" * 32, 900, 42)}), "but preflight proved"),
+            (lambda f: f.publications.update({tag: r2(tag, release_id=99)}), "but the evidence client recorded Release 99"),
+            (lambda f: f.publications.pop(tag), "no evidence-client authorization records a published Release"),
         )
         for damage, message in cases:
             with self.subTest(message=message):
@@ -1648,8 +1683,8 @@ class PublishTests(unittest.TestCase):
                 self.assertNoEffect(message)
                 self.assertNotIn(("list", 42), self.forge.calls)
         self.forge = FakePublishForge(self.selection)
-        self.forge.proposals[TAG_SHA] = d.PendingSetup("RELEASE_APP_BOT_LOGIN", "configure it")
-        self.assertNoEffect("RELEASE_APP_BOT_LOGIN", error=d.PendingSetup)
+        self.forge.publications[tag] = d.PendingSetup("--evidence-client", "configure it")
+        self.assertNoEffect("--evidence-client", error=d.PendingSetup)
 
     def test_a_selection_without_release_identity_is_refused(self) -> None:
         record = self.selection.record | {"release": None}
@@ -1690,12 +1725,48 @@ class PublishTests(unittest.TestCase):
         self.assertNotIn("notes.txt", self.forge.uploads())
 
 
+def distribution_proof(tag: str, state: str = "proven", head: str = TAG_SHA, release_id: int = 42) -> dict:
+    """What `evidence-client release distribution-proof --output json` prints."""
+    proof = None
+    if state == "proven":
+        proof = {"kind": "r2-authorization", "tag": tag, "head": head,
+                 "manifest": {"sha256": MANIFEST_SHA, "bytes": 900}, "release_id": release_id}
+    reasons = {"proven": [], "absent": ["no-manifest: none"], "unpublished": ["release-missing: none"],
+               "conflict": ["tag-conflict: elsewhere"]}[state]
+    return {"kind": "distribution_proof", "schema_version": 1, "repository_id": 1131837348, "tag": tag,
+            "state": state, "proof": proof, "reasons": reasons}
+
+
+def proof_answer(state: str = "proven", **changes):
+    """A fake client answer: exit 0 exactly for a proven tag."""
+    return lambda tag: (0 if state == "proven" else 1, json.dumps(distribution_proof(tag, state, **changes)))
+
+
+class FakeClientProcess:
+    """The evidence client behind `EvidenceClientRunner`: `answer(tag)` is
+    `(exit status, stdout)`; every argv is recorded."""
+
+    def __init__(self, answer) -> None:
+        self.answer, self.calls = answer, []
+
+    def run(self, argv, *, cwd, env=None):
+        self.calls.append(list(argv))
+        code, out = self.answer(argv[argv.index("--tag") + 1])
+        return subprocess.CompletedProcess(argv, code, out, "")
+
+
+def stub_client(answer=None) -> d.EvidenceClientRunner:
+    answer = answer or proof_answer()
+    return d.EvidenceClientRunner(FakeClientProcess(answer), "evidence-client", repo=REPO, env={})
+
+
 class StubbedPublishGitHub(d.GitHubPublishForge):
     """The real GitHub adapter with its transport stubbed: every request it
     would make is recorded with its method."""
 
     def __init__(self, remote: dict[str, bytes]) -> None:
-        super().__init__(repository=d.CANONICAL_REPOSITORY, token="token", bot_login="release-app[bot]", repo=REPO)
+        super().__init__(repository=d.CANONICAL_REPOSITORY, token="token", bot_login="release-app[bot]", repo=REPO,
+                         client=stub_client())
         tag = "biscuit-hash-cli-v0.1.0"
         self.responses = {
             f"/repos/{d.CANONICAL_REPOSITORY}/releases/tags/{tag}": (200, release_event(tag)["release"]),
@@ -1761,6 +1832,418 @@ class GitHubPublishForgeTests(unittest.TestCase):
         for method in ("PATCH", "DELETE", "PUT"):
             self.assertNotIn(f'method="{method}"', source)
         self.assertEqual(re.findall(r'method="(\w+)"', source), ["POST"])
+
+
+CLIENT = "evidence-client-cli"
+BOT = "release-app[bot]"
+BOOT_SHA = "7" * 40
+BOOT_RUN = 5150
+ZIP_NAME = f"{CLIENT}-{d.MSVC_TARGET}.zip"
+
+
+class GitHubR2ProofTests(unittest.TestCase):
+    """The `r2-authorization` proof is the client's read-only `release
+    distribution-proof`."""
+
+    TAG = "biscuit-hash-cli-v0.1.0"
+
+    def proof(self, answer):
+        process = FakeClientProcess(answer)
+        forge = StubbedGitHubForge({}, client=d.EvidenceClientRunner(process, "evidence-client", repo=REPO, env={}))
+        return forge.r2_publication(self.TAG), process
+
+    def test_a_proven_tag_is_the_proof(self) -> None:
+        proof, process = self.proof(proof_answer())
+        self.assertEqual(proof, r2(self.TAG))
+        self.assertEqual(process.calls, [["evidence-client", "release", "distribution-proof", "--tag", self.TAG,
+                                          "--repo", str(REPO), "--output", "json"]])
+
+    def test_an_absent_or_unpublished_tag_is_no_proof(self) -> None:
+        for state in ("absent", "unpublished"):
+            with self.subTest(state):
+                self.assertIsNone(self.proof(proof_answer(state))[0])
+
+    def test_a_conflict_invalid_input_or_outage_is_an_error_not_absence(self) -> None:
+        with self.assertRaisesRegex(d.DistributionError, "conflict: tag-conflict"):
+            self.proof(proof_answer("conflict"))
+        for code, message in ((2, "no evidence store is configured"), (7, "R2 unavailable")):
+            with self.subTest(code), self.assertRaisesRegex(d.DistributionError, f"exited {code}: {message}"):
+                self.proof(lambda tag: (code, json.dumps({"error": {"exit_code": code, "message": message}})))
+
+    def test_an_exit_status_that_disagrees_with_the_state_is_refused(self) -> None:
+        with self.assertRaisesRegex(d.DistributionError, "exited 1 with state 'proven'"):
+            self.proof(lambda tag: (1, json.dumps(distribution_proof(tag))))
+        with self.assertRaisesRegex(d.DistributionError, "exited 0 with state 'absent'"):
+            self.proof(lambda tag: (0, json.dumps(distribution_proof(tag, "absent"))))
+
+    def test_every_malformed_proof_is_refused_at_its_location(self) -> None:
+        def edited(edit):
+            document = distribution_proof(self.TAG)
+            edit(document)
+            return lambda tag: (0, json.dumps(document))
+
+        cases = {
+            "not JSON": (lambda tag: (0, "{"), "is not JSON"),
+            "an extra member": (edited(lambda d_: d_.update(extra=1)), "exactly"),
+            "another kind": (edited(lambda d_: d_.update(kind="publication_record")), "not distribution_proof"),
+            "another version": (edited(lambda d_: d_.update(schema_version=2)), "not distribution_proof"),
+            "a boolean version": (edited(lambda d_: d_.update(schema_version=True)), "not distribution_proof"),
+            "another repository": (edited(lambda d_: d_.update(repository_id=1)), r"\.repository_id"),
+            "another tag": (edited(lambda d_: d_.update(tag="other-v1.0.0")), r"\.tag"),
+            "an unknown state": (edited(lambda d_: d_.update(state="maybe")), r"\.state"),
+            "reasons not strings": (edited(lambda d_: d_.update(reasons=[1])), r"\.reasons"),
+            "a proof on another tag": (edited(lambda d_: d_["proof"].update(tag="other-v1.0.0")), r"\.proof\.tag"),
+            "a short head": (edited(lambda d_: d_["proof"].update(head="abc")), r"\.proof\.head"),
+            "a manifest without bytes": (edited(lambda d_: d_["proof"].update(manifest={"sha256": MANIFEST_SHA})),
+                                         r"\.proof\.manifest"),
+            "a short digest": (edited(lambda d_: d_["proof"]["manifest"].update(sha256="ab")), r"\.proof\.manifest\.sha256"),
+            "a zero release": (edited(lambda d_: d_["proof"].update(release_id=0)), r"\.proof\.release_id"),
+            "a proof on an absent tag": (lambda tag: (1, json.dumps({**distribution_proof(tag, "absent"),
+                                                                     "proof": distribution_proof(tag)["proof"]})),
+                                         r"\.proof"),
+        }
+        for name, (answer, location) in cases.items():
+            with self.subTest(name), self.assertRaisesRegex(d.DistributionError, location):
+                self.proof(answer)
+
+    def test_no_client_is_pending_setup(self) -> None:
+        pending = StubbedGitHubForge({}).r2_publication(self.TAG)
+        self.assertIsInstance(pending, d.PendingSetup)
+        self.assertEqual(pending.setting, "--evidence-client")
+
+
+class GatherProofTests(unittest.TestCase):
+    """A release event consults only the evidence client; recovery alone may
+    fall back to a historical proposal. The Release body is never read."""
+
+    TAG = "biscuit-hash-cli-v0.1.0"
+
+    def forge(self, publications=None) -> FakeForge:
+        return FakeForge({self.TAG: release(self.TAG)}, {self.TAG: TAG_SHA},
+                         {TAG_SHA: d.ProposalProof(17, TAG_SHA, MERGE_SHA)}, publications)
+
+    def test_a_release_never_consults_a_legacy_proposal(self) -> None:
+        forge = self.forge()
+        self.assertIsNone(d.gather_proof("release", self.TAG, TAG_SHA, release(self.TAG), forge))
+        self.assertEqual(forge.calls, [f"r2 {self.TAG}"])
+
+    def test_recovery_prefers_the_client_and_falls_back_to_the_proposal(self) -> None:
+        forge = self.forge({self.TAG: r2(self.TAG)})
+        self.assertEqual(d.gather_proof("recovery", self.TAG, TAG_SHA, release(self.TAG), forge), r2(self.TAG))
+        self.assertEqual(forge.calls, [f"r2 {self.TAG}"])
+        self.assertEqual(d.gather_proof("recovery", self.TAG, TAG_SHA, release(self.TAG), self.forge()),
+                         d.ProposalProof(17, TAG_SHA, MERGE_SHA))
+
+    def test_a_release_body_claim_is_never_a_proof(self) -> None:
+        event = release_event(self.TAG)
+        event["release"]["body"] = ("Authorized by evidence-client release authorize.\n"
+                                    f'{json.dumps(distribution_proof(self.TAG))}\n'
+                                    f"client-bootstrap certificate: {'a' * 64}")
+        forge = self.forge()
+        gathered = d.gather_facts("release", event, source="event.json", repository=d.CANONICAL_REPOSITORY,
+                                  forge=forge, checkout_commit=TAG_SHA, tagged=WORKSPACE)
+        self.assertIsNone(gathered.publication_proof)
+        with self.assertRaisesRegex(d.DistributionError, "no evidence-client authorization records a published Release"):
+            d.select_release(gathered, policies(approve(POLICY_TEXT, "biscuit-hash-cli")), WORKSPACE)
+
+
+def bootstrap_certificate(**changes) -> dict:
+    certificate = {
+        "kind": d.BOOTSTRAP_CERTIFICATE_KIND, "schema_version": 1, "repository": d.CANONICAL_REPOSITORY,
+        "tag": d.BOOTSTRAP_TAG, "source_commit": BOOT_SHA, "run": {"id": BOOT_RUN, "attempt": 2},
+        "release_app": BOT,
+        "old_verifier": {"plan_sha256": "c" * 64, "selected_ids": ["evidence-client-cli/macos-latest/L1"],
+                         "note_refs": ["refs/notes/ci-evidence"]},
+        "artifacts": [{"name": ZIP_NAME, "sha256": "d" * 64}],
+    }
+    certificate.update(changes)
+    return certificate
+
+
+def bootstrap_run(**changes) -> dict:
+    run = {"id": BOOT_RUN, "run_attempt": 2, "repository": {"full_name": d.CANONICAL_REPOSITORY}, "head_branch": "main",
+           "event": "workflow_dispatch", "head_sha": BOOT_SHA, "path": f"{d.BOOTSTRAP_WORKFLOW}@refs/heads/main"}
+    run.update(changes)
+    return run
+
+
+def bootstrap_jobs(**conclusions) -> dict:
+    jobs = [{"name": name, "conclusion": conclusions.get(name, "success")} for name in d.BOOTSTRAP_REQUIRED_JOBS]
+    return {"total_count": len(jobs), "jobs": jobs}
+
+
+def bootstrap_artifacts(expired: bool = False, name: str = d.BOOTSTRAP_CERTIFICATE_ARTIFACT) -> dict:
+    return {"total_count": 1, "artifacts": [{"name": name, "expired": expired}]}
+
+
+class BootstrapForge(FakeForge):
+    def __init__(self, bot_login: str | None = BOT) -> None:
+        super().__init__()
+        self.bot_login = bot_login
+        self.run, self.jobs, self.artifacts = bootstrap_run(), bootstrap_jobs(), bootstrap_artifacts()
+
+    def workflow_run(self, run_id):
+        self.calls.append(f"run {run_id}")
+        return self.run if run_id == self.run.get("id") else None
+
+    def workflow_jobs(self, run_id, attempt):
+        self.calls.append(f"jobs {run_id}/{attempt}")
+        return self.jobs
+
+    def run_artifacts(self, run_id):
+        self.calls.append(f"artifacts {run_id}")
+        return self.artifacts
+
+
+def boot_release(author: str | None = BOT) -> d.ReleaseState:
+    return d.ReleaseState(d.BOOTSTRAP_TAG, 77, False, False, f"{d.CANONICAL_URL}/releases/tag/{d.BOOTSTRAP_TAG}", author)
+
+
+class BootstrapProofTests(unittest.TestCase):
+    """`client-bootstrap`: only `evidence-client-cli-v0.1.0`, validated from
+    the certificate and GitHub's record of the run that stored it."""
+
+    def verify(self, certificate=None, *, forge=None, tag=d.BOOTSTRAP_TAG, commit=BOOT_SHA, release_state=None):
+        body = certificate if isinstance(certificate, bytes) else json.dumps(certificate or bootstrap_certificate()).encode()
+        return d.verify_bootstrap(body, source="certificate.json", tag=tag, commit=commit,
+                                  release=release_state or boot_release(), forge=forge or BootstrapForge())
+
+    def test_the_control_certificate_is_the_proof(self) -> None:
+        body = json.dumps(bootstrap_certificate()).encode()
+        proof = self.verify(body)
+        self.assertEqual(proof, d.ClientBootstrap(d.BOOTSTRAP_TAG, BOOT_RUN, 2, BOOT_SHA, d.hashlib.sha256(body).hexdigest(),
+                                                  "c" * 64, ("evidence-client-cli/macos-latest/L1",),
+                                                  ("refs/notes/ci-evidence",), ((ZIP_NAME, "d" * 64),)))
+        self.assertEqual(proof.as_json()["kind"], "client-bootstrap")
+        d.check_publication_proof(proof, "release", d.BOOTSTRAP_TAG, BOOT_SHA, boot_release())
+
+    def test_each_certificate_field_is_validated(self) -> None:
+        cases = (
+            (dict(kind="release_authorization"), "kind: must be"),
+            (dict(schema_version=2), "schema_version: must be 1"),
+            (dict(extra=True), "extra"),
+            (dict(repository="someone/fork"), "repository: must be"),
+            (dict(tag="evidence-client-cli-v0.1.1"), "proves only evidence-client-cli-v0.1.0"),
+            (dict(source_commit="abc"), "source_commit"),
+            (dict(run={"id": 0, "attempt": 2}), "must name a positive run id"),
+            (dict(run={"id": BOOT_RUN}), "run.attempt: is required"),
+            (dict(release_app="someone[bot]"), "not the release App"),
+            (dict(release_app=None), "release_app: must not be null"),
+            (dict(old_verifier={"plan_sha256": "C" * 64, "selected_ids": ["x"], "note_refs": ["refs/notes/x"]}), "64 lowercase hex"),
+            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": [], "note_refs": ["refs/notes/x"]}), "selected_ids"),
+            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": ["x"], "note_refs": ["refs/heads/x"]}), "must be a refs/notes/ ref"),
+            (dict(artifacts=[]), "artifacts"),
+            (dict(artifacts=[{"name": ZIP_NAME, "sha256": "d" * 64}] * 2), "duplicate artifact"),
+            (dict(artifacts=[{"name": ZIP_NAME, "sha256": "short"}]), "64 lowercase hex"),
+        )
+        for change, message in cases:
+            with self.subTest(change=change), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.verify(bootstrap_certificate(**change))
+        with self.assertRaisesRegex(d.DistributionError, "duplicate"):
+            self.verify(b'{"kind": "a", "kind": "b"}')
+
+    def test_another_tag_is_refused_even_with_a_valid_certificate(self) -> None:
+        with self.assertRaisesRegex(d.DistributionError, "this run distributes evidence-client-cli-v0.2.0"):
+            self.verify(tag="evidence-client-cli-v0.2.0")
+        proof = self.verify()
+        with self.assertRaisesRegex(d.DistributionError, "proves only evidence-client-cli-v0.1.0"):
+            d.check_publication_proof(proof, "release", "biscuit-hash-cli-v0.1.0", BOOT_SHA, boot_release())
+
+    def test_the_tag_and_release_must_be_the_bootstrap_runs(self) -> None:
+        with self.assertRaisesRegex(d.DistributionError, "but the bootstrap run built"):
+            self.verify(commit="8" * 40)
+        with self.assertRaisesRegex(d.DistributionError, "was not published by the release App"):
+            self.verify(release_state=boot_release(author="someone"))
+        with self.assertRaisesRegex(d.DistributionError, "was not published by the release App"):
+            self.verify(release_state=boot_release(author=None))
+
+    def test_the_run_record_must_be_the_default_branch_bootstrap_dispatch(self) -> None:
+        cases = (
+            (dict(head_branch="feature"), "head_branch: must be 'main'"),
+            (dict(event="push"), "event: must be 'workflow_dispatch'"),
+            (dict(head_sha="8" * 40), "head_sha: must be"),
+            (dict(repository={"full_name": "someone/fork"}), "repository.full_name: must be"),
+            (dict(run_attempt=1), "run_attempt: must be 2"),
+            (dict(path=".github/workflows/release-plz.yml@refs/heads/main"), "only .github/workflows/evidence-client-bootstrap.yml"),
+        )
+        for change, message in cases:
+            forge = BootstrapForge()
+            forge.run = bootstrap_run(**change)
+            with self.subTest(change=change), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.verify(forge=forge)
+        forge = BootstrapForge()
+        forge.run = bootstrap_run(id=BOOT_RUN + 1)
+        with self.assertRaisesRegex(d.DistributionError, "does not exist"):
+            self.verify(forge=forge)
+
+    def test_every_required_job_must_succeed_once(self) -> None:
+        for name in d.BOOTSTRAP_REQUIRED_JOBS:
+            forge = BootstrapForge()
+            forge.jobs = bootstrap_jobs(**{name: "failure"})
+            with self.subTest(failed=name), self.assertRaisesRegex(d.DistributionError, "job must succeed"):
+                self.verify(forge=forge)
+            forge = BootstrapForge()
+            forge.jobs = {"total_count": 1, "jobs": [job for job in bootstrap_jobs()["jobs"] if job["name"] != name]}
+            with self.subTest(missing=name), self.assertRaisesRegex(d.DistributionError, "found 0"):
+                self.verify(forge=forge)
+
+    def test_the_certificate_must_be_stored_unexpired(self) -> None:
+        for artifacts in (bootstrap_artifacts(expired=True), bootstrap_artifacts(name="other"),
+                          {"total_count": 0, "artifacts": []}):
+            forge = BootstrapForge()
+            forge.artifacts = artifacts
+            with self.subTest(artifacts=artifacts), self.assertRaisesRegex(d.DistributionError, "unexpired"):
+                self.verify(forge=forge)
+
+    def test_an_unknown_release_app_is_pending_setup(self) -> None:
+        forge = BootstrapForge(bot_login=None)
+        pending = self.verify(forge=forge)
+        self.assertIsInstance(pending, d.PendingSetup)
+        self.assertEqual(pending.setting, "RELEASE_APP_BOT_LOGIN")
+        self.assertEqual(forge.calls, [])
+
+    def test_a_certificate_replaces_the_client_lookup(self) -> None:
+        forge = BootstrapForge()
+        body = json.dumps(bootstrap_certificate()).encode()
+        proof = d.gather_proof("release", d.BOOTSTRAP_TAG, BOOT_SHA, boot_release(), forge, certificate=body)
+        self.assertIsInstance(proof, d.ClientBootstrap)
+        self.assertNotIn(f"r2 {d.BOOTSTRAP_TAG}", forge.calls)
+
+
+class AssetsOnlyClientTests(unittest.TestCase):
+    """The evidence client ships GitHub Release assets only, for the four
+    default targets plus an x86_64 MSVC ZIP; no other package changes."""
+
+    def test_the_client_alone_adds_the_msvc_zip(self) -> None:
+        selection = selection_for(CLIENT)
+        self.assertEqual(selection.targets, [*d.TARGETS, d.MSVC_TARGET])
+        self.assertEqual(selection.record["build_matrix"], [{"target": target} for target in selection.targets])
+        self.assertEqual(d.archive_name(CLIENT, d.MSVC_TARGET), ZIP_NAME)
+        self.assertIn(ZIP_NAME, d.expected_release_assets(selection))
+        self.assertIn(f"{ZIP_NAME}.sha256", d.expected_release_assets(selection))
+        self.assertEqual(d.installer_targets(selection), list(d.TARGETS))
+        self.assertEqual(verification(CLIENT).targets, [*d.TARGETS, d.MSVC_TARGET])
+        for package in d.ROSTER:
+            if package != CLIENT:
+                with self.subTest(package=package):
+                    self.assertEqual(d.package_targets(package), d.TARGETS)
+
+    def test_a_selection_must_carry_its_packages_targets(self) -> None:
+        record = selection_for(CLIENT).record
+        with self.assertRaisesRegex(d.DistributionError, "targets: must be"):
+            d.Selection.from_json({**record, "targets": list(d.TARGETS)}, source="s")
+
+    def test_the_msvc_build_needs_a_pinned_windows_runner(self) -> None:
+        images = d.load_json(BUILD_IMAGES.read_bytes(), source="images")
+        selection = selection_for(CLIENT)
+        with self.assertRaisesRegex(d.DistributionError, f"targets.{d.MSVC_TARGET}: is required"):
+            d.build_matrix(selection, images, source="images")
+        pinned = edited(images, lambda i: i["targets"].update({d.MSVC_TARGET: {"runner": "windows-2025", "os": "windows"}}))
+        self.assertEqual(d.build_matrix(selection, pinned, source="images")[-1],
+                         {"target": d.MSVC_TARGET, "runner": "windows-2025", "os": "windows"})
+        wrong = edited(images, lambda i: i["targets"].update({d.MSVC_TARGET: {"runner": "ubuntu-22.04", "os": "linux"}}))
+        with self.assertRaisesRegex(d.DistributionError, "must be 'windows'"):
+            d.build_matrix(selection, wrong, source="images")
+
+    def test_no_package_manager_channel_is_accepted(self) -> None:
+        for channel in ("brew", "binstall"):
+            with self.subTest(channel=channel), self.assertRaisesRegex(d.DistributionError, "GitHub Release assets only"):
+                d.select_release(facts(d.BOOTSTRAP_TAG), policies(approve(POLICY_TEXT, CLIENT, **{channel: "true"})), WORKSPACE)
+            with self.subTest(verify=channel), self.assertRaisesRegex(d.DistributionError, "GitHub Release assets only"):
+                d.select_verification(CLIENT, WORKSPACE, TAG_SHA, {channel: CLIENT})
+        with self.assertRaisesRegex(d.DistributionError, "package.metadata.binstall: must be absent"):
+            d.select_release(facts(d.BOOTSTRAP_TAG), policies(approve(POLICY_TEXT, CLIENT)),
+                             with_package(CLIENT, metadata=ENABLED_BINSTALL))
+
+    def test_only_the_client_is_exempt_from_the_first_chain(self) -> None:
+        empty = ledger(ledger_text())
+        self.assertIsNone(d.check_rollout(CLIENT, empty))
+        for package in d.ROSTER:
+            if package not in (CLIENT, d.FIRST_PACKAGE):
+                with self.subTest(package=package), self.assertRaisesRegex(d.DistributionError, "cannot be distributed before"):
+                    d.check_rollout(package, empty)
+
+    def test_a_client_rollout_entry_records_all_five_targets(self) -> None:
+        tag = d.BOOTSTRAP_TAG
+        result = d.select_release(facts(tag), policies(approve(POLICY_TEXT, CLIENT)), WORKSPACE)
+        entry = d.rollout_candidate(d.Selection.from_json(result.as_json(), source="s"), run_id=LEDGER_RUN_ID, **NO_CHANNELS)
+        self.assertEqual(sorted(entry["targets"]), sorted([*d.TARGETS, d.MSVC_TARGET]))
+        self.assertEqual(ledger(ledger_text([bh_entry(), entry])).verified[-1].package, CLIENT)
+        short = {**entry, "targets": {target: "pass" for target in d.TARGETS}}
+        with self.assertRaisesRegex(d.DistributionError, d.MSVC_TARGET):
+            ledger(ledger_text([short]))
+
+
+class BootstrapPublishForge(BootstrapForge, d.PublishForge):
+    """A bootstrap Release that starts with no assets; uploads are kept."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.uploads: list[str] = []
+        self.stored: dict[str, bytes] = {}
+
+    def list_assets(self, release_id):
+        return [d.RemoteAsset(name, len(body), index, f"https://example.invalid/{name}")
+                for index, (name, body) in enumerate(sorted(self.stored.items()))]
+
+    def read_asset(self, asset):
+        yield self.stored[asset.name]
+
+    def upload_asset(self, release_id, name, path):
+        self.uploads.append(name)
+        self.stored[name] = path.read_bytes()
+        return d.RemoteAsset(name, len(self.stored[name]), 1, f"https://example.invalid/{name}")
+
+
+class BootstrapUploadTests(unittest.TestCase):
+    """Upload rechecks a bootstrap proof from the certificate and requires its
+    artifact digests to be the bundle's bytes."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        self.zip = self.dir / ZIP_NAME
+        self.zip.write_bytes(b"client zip bytes")
+        self.certificate = json.dumps(bootstrap_certificate(
+            artifacts=[{"name": ZIP_NAME, "sha256": d.hashlib.sha256(b"client zip bytes").hexdigest()}])).encode()
+
+    def selection(self) -> tuple[d.Selection, BootstrapPublishForge]:
+        forge = BootstrapPublishForge()
+        forge.releases = {d.BOOTSTRAP_TAG: boot_release()}
+        forge.tags = {d.BOOTSTRAP_TAG: BOOT_SHA}
+        gathered = d.gather_facts("workflow_dispatch", {"inputs": {"tag": d.BOOTSTRAP_TAG}}, source="event.json",
+                                  repository=d.CANONICAL_REPOSITORY, forge=forge, checkout_commit=BOOT_SHA,
+                                  tagged=WORKSPACE, certificate=self.certificate)
+        result = d.select_release(gathered, policies(approve(POLICY_TEXT, CLIENT)), WORKSPACE)
+        self.assertEqual(result.record["publication_proof"]["kind"], "client-bootstrap")
+        return d.Selection.from_json(result.as_json(), source="s"), forge
+
+    def test_preflight_records_the_bootstrap_proof(self) -> None:
+        selection, forge = self.selection()
+        self.assertEqual(selection.record["publication_proof"]["artifacts"][0]["name"], ZIP_NAME)
+        self.assertNotIn(f"r2 {d.BOOTSTRAP_TAG}", forge.calls)
+        self.assertNotIn(f"proposal {BOOT_SHA}", forge.calls)
+
+    def test_upload_refuses_assets_the_certificate_does_not_name(self) -> None:
+        selection, forge = self.selection()
+        assets = {name: self.dir / name for name in d.bundle_assets(selection)}
+        for name, path in assets.items():
+            if name != ZIP_NAME:
+                path.write_bytes(name.encode())
+        self.zip.write_bytes(b"rebuilt, different bytes")
+        with self.assertRaisesRegex(d.DistributionError, f"asset {re.escape(ZIP_NAME)}: is not the bootstrap certificate's artifact"):
+            d.publish_release_assets(selection, assets, forge, policy(approve(POLICY_TEXT, CLIENT), "current"),
+                                     fresh_rebuild=True, certificate=self.certificate)
+        # Without the certificate nothing proves the bootstrap Release.
+        with self.assertRaisesRegex(d.DistributionError, "no evidence-client authorization records a published Release"):
+            d.publish_release_assets(selection, assets, forge, policy(approve(POLICY_TEXT, CLIENT), "current"),
+                                     fresh_rebuild=True, certificate=None)
+        self.assertEqual(forge.uploads, [])
+        self.zip.write_bytes(b"client zip bytes")
+        d.publish_release_assets(selection, assets, forge, policy(approve(POLICY_TEXT, CLIENT), "current"),
+                                 fresh_rebuild=True, certificate=self.certificate)
+        self.assertEqual(sorted(forge.uploads), sorted(assets))
 
 
 class NewCommandTests(unittest.TestCase):
@@ -1883,7 +2366,7 @@ class NewCommandTests(unittest.TestCase):
             code, out, _ = self.publish(selection, bundle, env)
         self.assertEqual((code, out["status"], out["conflicts"], conflicted.uploads()), (1, "refused", ["sha256.sum"], []))
         pending = FakePublishForge(prov.selection)
-        pending.proposals[TAG_SHA] = d.PendingSetup("RELEASE_APP_BOT_LOGIN", "configure it")
+        pending.publications[pending.tag] = d.PendingSetup("--evidence-client", "configure it")
         with mock.patch.object(d, "GitHubPublishForge", return_value=pending):
             code, out, _ = self.publish(selection, bundle, env)
         self.assertEqual((code, out["status"], pending.uploads()), (3, "pending-setup", []))
@@ -2685,6 +3168,7 @@ class RolloutPreflightTests(PreflightFixture, unittest.TestCase):
         (self.dir / "md-event.json").write_text(json.dumps(release_event(self.tag)), encoding="utf-8")
         self.forge = {"releases": {self.tag: release_event(self.tag)["release"]}, "tags": {self.tag: TAG_SHA},
                       "proposals": {TAG_SHA: {"number": 17, "head_sha": TAG_SHA, "merge_sha": MERGE_SHA}},
+                      "publications": {self.tag: r2_fixture()},
                       "runs": {str(LEDGER_RUN_ID): successful_run()}}
         self.write_ledger(ledger_text([bh_entry()]))
 

@@ -7,6 +7,13 @@
 
 ## Recent Dependency Notes
 
+- `repo-deps` (`scripts/`) adds optional `tokio` 1 (`rt` only) and
+  `async-trait` 0.1 to its `local-tools` feature (2026-11-15): `ci-push`
+  wraps the async evidence client in one blocking facade, a current-thread
+  runtime per push, and implements its `Forge` trait. Its dev-dependencies
+  add `bytes` 1 and `futures-core` 0.3 for the in-memory bucket its evidence
+  tests publish into. All four were already in the lockfile; `ci-rollup`
+  and the `build-tools` binaries link none of them.
 - `evidence-client` (library) adds its R2 transport and local durability
   (2026-11-15): `object_store` `=0.14.2` with default features off and
   `aws-base`, `reqwest`, `ring` (never `aws`, which pulls `aws-lc`),
@@ -18,6 +25,12 @@
   `aws-lc-rs` is not in either evidence-client package's graph.
   `biscuit-hash` gains `Sha256Hasher` (incremental SHA-256) in its existing
   `sha256` feature; no new crate.
+- `evidence-client` (library) adds `roxmltree` 0.21.1 (`std` only), `zip` 6
+  (`deflate-flate2` only), and `flate2` 1.1 (`rust_backend` only), all with
+  default features off (2026-11-15): JUnit counts for hook receipts, and the
+  GitHub Actions artifact archives hosted ingestion reads, inflated in pure
+  Rust on every OS. All three were already in the lockfile; see
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
 - `evidence-client/lib` and `evidence-client/cli` are new workspace crates
   (2026-11-15). The library depends on `async-trait` 0.1 (object-safe injected
   storage, Git, and forge traits), `bytes` 1 and `futures-core` 0.3 (streamed
@@ -325,8 +338,8 @@
   three feature levels: `build-tools` carries `biscuit-hash`,
   `biscuit-terminal`, `object`, and `find-msvc-tools`; the default `local-tools`
   includes `build-tools` and adds `cargo_metadata`, `ctrlc`, and `sniff`, plus
-  `ci-push`'s `gix`, `git2`, `chrono`, `dirs`, `tempfile`, `libc`, and
-  `windows-sys`; and
+  `ci-push`'s `gix`, `git2`, `chrono`, `dirs`, `tempfile`, `tokio`,
+  `async-trait`, `libc`, and `windows-sys`; and
   the always-runs merge-gate build stays
   `cargo build -p repo-deps --no-default-features --bin ci-rollup`, which links
   none of them.
@@ -665,8 +678,8 @@ This is a Rust workspace with the following modules:
 - `biscuit-file/lib/Cargo.toml` - File format utilities (PDF, TOML, YAML)
 - `biscuit-file/cli/Cargo.toml` - File utilities CLI (`bf`)
 - `biscuit-hash/lib/Cargo.toml` - Hashing library (xxHash, BLAKE3, Argon2id)
-- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, futures-core, gix, http, object_store, reqwest, rustls, thiserror, tokio, unicode-general-category, webpki-roots)
-- `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`)
+- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, flate2, futures-core, gix, http, object_store, reqwest, roxmltree, rustls, thiserror, tokio, unicode-general-category, webpki-roots, zip)
+- `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`) (async-trait, biscuit-terminal, clap, renderable, reqwest, serde_json, tokio)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)
 - `content-policy/cli/Cargo.toml` - Content policy CLI (`policy`) (clap, clap_complete, biscuit-terminal, chrono)

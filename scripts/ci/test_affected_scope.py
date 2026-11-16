@@ -2915,7 +2915,9 @@ class EventSchedulingTests(unittest.TestCase):
 
     @staticmethod
     def shipped_events() -> list[dict[str, object]]:
-        """The test table carrying the shipped table's `events` policy."""
+        """The test table carrying the nightly-only Windows and WSL2 `events`
+        policy the shipped table had before they moved to post-merge runs;
+        `PostMergeSchedulingTests` covers the shipped one."""
         events = {
             "ubuntu-latest": ["pull_request", "push", "workflow_dispatch"],
             "windows-latest": ["schedule", "workflow_dispatch"],
@@ -2946,18 +2948,10 @@ class EventSchedulingTests(unittest.TestCase):
     def test_the_shipped_table_schedules_each_environment_as_decided(self) -> None:
         environments = load_environments(ENVIRONMENTS_CONFIG, today=TODAY)
         events = {environment["name"]: environment["events"] for environment in environments}
-        # Pull requests and pushes prove Linux and macOS; native Windows and
-        # WSL2 are the nightly's (features/2026-10-08-windows-to-nightly), and
-        # Linux joins the nightly as WSL2's producer without cells of its own.
-        self.assertEqual(
-            {
-                "ubuntu-latest": ["pull_request", "push", "workflow_dispatch"],
-                "windows-latest": ["schedule", "workflow_dispatch"],
-                "macos-latest": ["pull_request", "push", "workflow_dispatch"],
-                "wsl2-ubuntu": ["schedule", "workflow_dispatch"],
-            },
-            events,
-        )
+        # Pull requests prove Linux and macOS; a push to main (the post-merge
+        # run) adds native Windows and WSL2, and the nightly keeps them as its
+        # recovery run.
+        self.assertEqual(PostMergeSchedulingTests.EVENTS, events)
 
     def test_a_table_without_events_or_with_an_unknown_one_is_refused(self) -> None:
         for mutate, fragment in (
@@ -3208,6 +3202,122 @@ class EventSchedulingTests(unittest.TestCase):
         )
         self.assertNotEqual(0, result.returncode)
         self.assertIn("--event", result.stderr)
+
+
+class PostMergeSchedulingTests(unittest.TestCase):
+    """Windows and WSL2 run after every update to `main`, not only nightly.
+
+    A push to `main` schedules all four environments; a reused pull request
+    validation proves only the environments the pull request event
+    schedules, so the push still plans Windows and WSL2. Pull requests and
+    the `ci:all-os` label are unchanged.
+    """
+
+    EVENTS = {
+        "ubuntu-latest": ["pull_request", "push", "workflow_dispatch"],
+        "windows-latest": ["push", "schedule", "workflow_dispatch"],
+        "macos-latest": ["pull_request", "push", "workflow_dispatch"],
+        "wsl2-ubuntu": ["push", "schedule", "workflow_dispatch"],
+    }
+
+    setUp = EventSchedulingTests.setUp
+    tearDown = EventSchedulingTests.tearDown
+
+    def environments(self) -> list[dict[str, object]]:
+        environments = environments_for_tests()
+        for environment in environments:
+            environment["events"] = self.EVENTS[environment["name"]]
+        return environments
+
+    def plan(self, **kwargs: object) -> dict[str, object]:
+        plan = calculate_scope(
+            ["alpha/lib/src/lib.rs"],
+            self.root,
+            self.metadata,
+            self.environments(),
+            self.policy,
+            **kwargs,  # type: ignore[arg-type]
+        )
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    @staticmethod
+    def names(environments: list[dict[str, object]]) -> list[str]:
+        return [environment["name"] for environment in environments]
+
+    def test_each_event_schedules_its_environments(self) -> None:
+        every = ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"]
+        cases = {
+            "pull_request": ["ubuntu-latest", "macos-latest"],
+            "push": every,
+            "schedule": ["windows-latest", "wsl2-ubuntu"],
+            "workflow_dispatch": every,
+        }
+        for event, expected in cases.items():
+            with self.subTest(event=event):
+                scheduled, deferred, proven = schedule_environments(self.environments(), event)
+                self.assertEqual(expected, self.names(scheduled))
+                self.assertEqual(
+                    [name for name in every if name not in expected],
+                    [entry["name"] for entry in deferred],
+                )
+                self.assertEqual([], proven)
+
+    def test_a_push_plans_windows_and_wsl2_cells(self) -> None:
+        plan = self.plan(event="push")
+        self.assertEqual("push", plan["event"])
+        self.assertEqual(
+            {"ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"},
+            {cell["environment"] for cell in plan["cells"]},
+        )
+        self.assertNotIn("deferred_environments", plan)
+        self.assertEqual(
+            ["alpha-core"],
+            [row["package"] for document in row_sets_of(plan).values() for row in document["wsl"]],
+        )
+
+    def test_a_reused_pull_request_leaves_its_push_windows_and_wsl2(self) -> None:
+        # The pull request proved Linux and macOS for this tree; the push
+        # still owes Windows and WSL2, and Linux returns only to build WSL2's
+        # archive, without cells of its own (a producing environment is
+        # listed as producing, not as proven).
+        plan = self.plan(event="push", proven_event="pull_request")
+        self.assertEqual(
+            [{"name": "macos-latest", "event": "pull_request"}], plan["proven_environments"]
+        )
+        self.assertEqual(
+            {"windows-latest", "wsl2-ubuntu"}, {cell["environment"] for cell in plan["cells"]}
+        )
+        self.assertEqual(
+            [{"name": "ubuntu-latest", "for": ["wsl2-ubuntu"]}], plan["producing_environments"]
+        )
+        self.assertEqual(
+            {"ubuntu-latest", "windows-latest"}, {record["producer"] for record in plan["builds"]}
+        )
+        self.assertNotEqual([], legacy_scope_document(plan)["scheduled_areas"])
+
+    def test_pull_requests_and_the_label_are_unchanged(self) -> None:
+        plan = self.plan(event="pull_request")
+        self.assertEqual(["ubuntu-latest", "macos-latest"], self.names(plan["environments"]))
+        self.assertEqual(
+            [
+                {"name": "windows-latest", "events": ["push", "schedule", "workflow_dispatch"]},
+                {"name": "wsl2-ubuntu", "events": ["push", "schedule", "workflow_dispatch"]},
+            ],
+            plan["deferred_environments"],
+        )
+        labeled = self.plan(event="pull_request", all_environments=True)
+        self.assertEqual(4, len(labeled["environments"]))
+        self.assertNotIn("deferred_environments", labeled)
+
+    def test_the_nightly_recovery_plans_windows_and_wsl2_alone(self) -> None:
+        plan = self.plan(event="schedule")
+        self.assertEqual(
+            {"windows-latest", "wsl2-ubuntu"}, {cell["environment"] for cell in plan["cells"]}
+        )
+        self.assertEqual(
+            ["macos-latest"], [entry["name"] for entry in plan["deferred_environments"]]
+        )
 
 
 class DependentCheckSchedulingTests(unittest.TestCase):
@@ -4447,6 +4557,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "test_completion.py": "repo-deps",
         "test_constraints.py": "repo-deps",
         "test_cross_check.py": "repo-deps",
+        "test_evidence_client.py": "repo-deps",
         "test_evidence_reuse.py": "repo-deps",
         "test_hosted_observations.py": "repo-deps",
         "test_local_evidence.py": "repo-deps",
@@ -5387,10 +5498,11 @@ class ArchiveGuardScopeTests(unittest.TestCase):
 
     def test_a_proven_linux_environment_gains_no_guard_execution(self) -> None:
         # The other half of the nightly rule. A pull request that already
-        # proved ubuntu-latest leaves the follow-up push nothing to schedule;
-        # the guard is hosted on Linux alone, so it must accept that the scan
-        # already ran rather than invent the extra run the specification's
-        # "without inventing an extra Linux run" forbids.
+        # proved ubuntu-latest leaves the follow-up push only Windows and
+        # WSL2, with Linux as WSL2's producer; the guard is hosted on Linux
+        # alone, so it must accept that the scan already ran rather than
+        # invent the extra run the specification's "without inventing an
+        # extra Linux run" forbids.
         environments = load_environments(ENVIRONMENTS_CONFIG, today=TODAY)
         plan = calculate_scope(
             ["alpha/lib/src/lib.rs"],
@@ -5401,7 +5513,12 @@ class ArchiveGuardScopeTests(unittest.TestCase):
             event="push",
             proven_event="pull_request",
         )
-        self.assertEqual([], [item["name"] for item in plan["environments"]])
+        self.assertEqual(
+            ["macos-latest"], [item["name"] for item in plan["proven_environments"]]
+        )
+        self.assertEqual(
+            [{"name": "ubuntu-latest", "for": ["wsl2-ubuntu"]}], plan["producing_environments"]
+        )
         guard = plan["archive_guard"]
         self.assertFalse(guard["selected"], guard["reason"])
         self.assertIn("ubuntu-latest", guard["reason"])
@@ -10707,6 +10824,117 @@ class InheritedCoverageEvidenceTests(unittest.TestCase):
         self.assertIn("nothing orders", reason)
 
 
+class InheritedBlockersAuthorityTests(unittest.TestCase):
+    """Which reader decides inherited coverage follows the evidence authority.
+
+    `InheritedCoverageEvidenceTests` runs the `notes` reader end to end; these
+    pin the switch: `r2` takes the client's `blocked` projection, `paused` and
+    a client outage block every inherited cell, and the hosted artifact probe
+    is built for the notes reader only.
+    """
+
+    CELLS = [
+        {"package": "alpha-core", "environment": "windows-latest", "gate": "L1"},
+        {"package": "beta-core", "environment": "windows-latest", "gate": "L1"},
+    ]
+    RECORDS = [{"package": "alpha-core"}, {"package": "beta-core"}]
+
+    def blockers(self, authority: str, **patches) -> dict:
+        """`inherited_blockers` under `authority`; `patches` maps `module.name` to a stand-in."""
+        import importlib
+
+        with contextlib.ExitStack() as stack:
+            stack.enter_context(unittest.mock.patch.object(affected_scope, "derive_build_records", return_value=[]))
+            stack.enter_context(unittest.mock.patch.object(affected_scope, "evidence_authority", return_value=authority))
+            for target, value in patches.items():
+                module, name = target.split(".")
+                stack.enter_context(unittest.mock.patch.object(importlib.import_module(module), name, value))
+            return affected_scope.inherited_blockers(
+                self.CELLS, self.RECORDS, [], Path("."), "c" * 40, None
+            )
+
+    def test_notes_asks_the_python_reader(self) -> None:
+        reader = unittest.mock.Mock(return_value={("alpha-core", "windows-latest", "L1"): "a failure"})
+        client = unittest.mock.Mock()
+        blocked = self.blockers("notes", **{"local_evidence.blocking_evidence": reader,
+                                            "evidence_client.verify": client})
+        self.assertEqual({("alpha-core", "windows-latest", "L1"): "a failure"}, blocked)
+        client.assert_not_called()
+        plan, head, probe = reader.call_args.args
+        self.assertEqual(self.CELLS, plan["cells"])
+        self.assertEqual("c" * 40, head)
+
+    def test_r2_takes_the_clients_blocked_cells_and_only_inherited_ones(self) -> None:
+        seen = {}
+
+        def verify(plan, base, head, repo, **_):
+            seen["plan"] = json.loads(Path(plan).read_text(encoding="utf-8"))
+            seen["base"], seen["head"] = base, head
+            return [], [], {
+                ("beta-core", "windows-latest", "L1"): "a newer failure",
+                ("gamma-core", "windows-latest", "L1"): "not asked about",
+            }
+
+        reader = unittest.mock.Mock()
+        blocked = self.blockers("r2", **{"evidence_client.verify": verify,
+                                         "local_evidence.blocking_evidence": reader})
+        self.assertEqual({("beta-core", "windows-latest", "L1"): "a newer failure"}, blocked)
+        reader.assert_not_called()
+        self.assertEqual(self.CELLS, seen["plan"]["cells"])
+        self.assertEqual(("0" * 40, "c" * 40), (seen["base"], seen["head"]))
+
+    def test_paused_or_a_client_outage_blocks_every_inherited_cell(self) -> None:
+        import evidence_client
+
+        def outage(*_args, **_kwargs):
+            raise evidence_client.EvidenceClientError("storage unavailable", 7)
+
+        everything = {(c["package"], c["environment"], c["gate"]) for c in self.CELLS}
+        paused = self.blockers("paused")
+        self.assertEqual(everything, set(paused))
+        self.assertIn("paused", paused[("alpha-core", "windows-latest", "L1")])
+        with contextlib.redirect_stderr(io.StringIO()):
+            failed = self.blockers("r2", **{"evidence_client.verify": outage})
+        self.assertEqual(everything, set(failed))
+        self.assertIn("storage unavailable", failed[("beta-core", "windows-latest", "L1")])
+
+    def main_probe(self, authority: str) -> tuple[object, list]:
+        """`main` with `--anchors --artifact-repo`: the probe it hands the planner."""
+        built: list = []
+        captured: dict = {}
+        hosted = type(sys)("hosted_observations")
+        hosted.gh_probe = lambda repository: built.append(repository) or "probe"
+
+        def calculate(*_args, **kwargs):
+            captured["probe"] = kwargs["report_probe"]
+            return {"cells": []}
+
+        with tempfile.TemporaryDirectory() as scratch:
+            anchors = Path(scratch) / "anchors.json"
+            anchors.write_text('{"schema_version": 1, "anchors": []}', encoding="utf-8")
+            argv = ["affected_scope.py", "--anchors", str(anchors), "--artifact-repo", "o/r",
+                    "--head", "c" * 40, "--resolved-plan"]
+            with unittest.mock.patch.object(sys, "argv", argv), \
+                    unittest.mock.patch.dict(sys.modules, {"hosted_observations": hosted}), \
+                    unittest.mock.patch.object(affected_scope, "evidence_authority", return_value=authority), \
+                    unittest.mock.patch.object(affected_scope, "load_environments", return_value=[]), \
+                    unittest.mock.patch.object(affected_scope, "load_metadata", return_value={}), \
+                    unittest.mock.patch.object(affected_scope, "validate_no_shadow_workspaces"), \
+                    unittest.mock.patch.object(affected_scope, "workspace_packages", return_value=[]), \
+                    unittest.mock.patch.object(affected_scope, "package_ci_policy", return_value={}), \
+                    unittest.mock.patch.object(affected_scope, "coverage_anchor_groups", return_value=[]), \
+                    unittest.mock.patch.object(affected_scope, "calculate_scope", side_effect=calculate), \
+                    contextlib.redirect_stdout(io.StringIO()):
+                affected_scope.main()
+        return captured["probe"], built
+
+    def test_the_artifact_probe_is_built_for_the_notes_reader_only(self) -> None:
+        self.assertEqual(("probe", ["o/r"]), self.main_probe("notes"))
+        for authority in ("r2", "paused"):
+            with self.subTest(authority):
+                self.assertEqual((None, []), self.main_probe(authority))
+
+
 class CoverageAnchorTests(unittest.TestCase):
     """A nightly plans each environment from its own comparison anchor.
 
@@ -11117,6 +11345,422 @@ class CoverageAnchorTests(unittest.TestCase):
                 sys, "argv", ["affected_scope.py", "--anchors", "a.json", *extra]
             ), self.assertRaises(SystemExit):
                 affected_scope.parse_args()
+
+
+
+#: The committed release-readiness plan Rust evaluates, and the input it was
+#: resolved from. `release_plan_fixture` is their only generator; the
+#: directory's `capture.py` writes them and `--check` compares.
+RELEASE_PLAN_FIXTURE = ROOT / "evidence-client" / "tests" / "fixtures" / "release-plan"
+
+#: What `release-plz.toml` would enable in the fixture workspace. Injected, not
+#: read, so the fixture does not move when the live allowlist does.
+RELEASE_FIXTURE_ELIGIBLE = frozenset({"alpha-core", "gamma-pending"})
+
+
+def release_fixture_workspace(
+    root: Path,
+) -> tuple[dict[str, object], list[dict[str, object]], dict[str, dict[str, object]]]:
+    """The four-package workspace every release-planning case resolves against.
+
+    - `alpha-core`: an eligible library declaring L1 and tmux L2, which the
+      shipped table cannot host on Windows or WSL2 (two governed gaps).
+    - `beta-app`: an unchanged binary consuming `alpha-core`.
+    - `gamma-pending`: eligible, `unimplemented` with no tests, so it owns a
+      Linux lint cell and nothing else.
+    - `delta-tool`: a binary `release-plz.toml` does not enable.
+
+    The environment table carries the shipped `events`, under which a pull
+    request plans neither Windows nor WSL2.
+    """
+    seed_build_inputs(root)
+    packages = [
+        package(
+            root, "alpha-core", "alpha/lib/Cargo.toml",
+            ci=ci_policy(tests={"tiers": ["L1", "L2"], "l2-backends": ["tmux"]}),
+            targets=["lib"],
+        ),
+        package(root, "beta-app", "beta/app/Cargo.toml", targets=["bin"]),
+        package(
+            root, "gamma-pending", "gamma/lib/Cargo.toml",
+            ci=ci_policy(tests={"unimplemented": "not built yet"}), targets=["lib"],
+        ),
+        package(root, "delta-tool", "delta/cli/Cargo.toml", targets=["bin"]),
+    ]
+    metadata: dict[str, object] = {
+        "workspace_members": [item["id"] for item in packages],
+        "packages": packages,
+        "resolve": None,
+    }
+    declare_dependencies(metadata, {"beta-app": ["alpha-core"]})
+    policy = package_ci_policy(
+        workspace_packages_from(metadata),
+        runner_labels={"ubuntu-latest", "windows-latest", "macos-latest"},
+        root=root,
+        today=TODAY,
+    )
+    return metadata, EventSchedulingTests.shipped_events(), policy
+
+
+def release_plan_fixture() -> tuple[dict[str, object], dict[str, object]]:
+    """`(input, plan)`: the committed release-packages document and its plan."""
+    document = {
+        "kind": "release_packages",
+        "schema_version": 1,
+        "packages": ["alpha-core", "delta-tool"],
+    }
+    with tempfile.TemporaryDirectory() as temporary:
+        root = Path(temporary).resolve()
+        metadata, environments, policy = release_fixture_workspace(root)
+        plan = calculate_scope(
+            [], root, metadata, environments, policy,
+            release_packages=document["packages"],
+            release_eligible=RELEASE_FIXTURE_ELIGIBLE,
+        )
+    return document, plan
+
+
+class ReleasePackagesFileTests(unittest.TestCase):
+    """`--release-packages-file` is validated whole before any planner work."""
+
+    VALID = '{"kind": "release_packages", "schema_version": 1, "packages": ["a", "b"]}'
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.directory = Path(self.temporary_directory.name)
+
+    def tearDown(self) -> None:
+        self.temporary_directory.cleanup()
+
+    def write(self, content: str | bytes) -> str:
+        path = self.directory / "release-packages.json"
+        if isinstance(content, bytes):
+            path.write_bytes(content)
+        else:
+            path.write_text(content, encoding="utf-8")
+        return str(path)
+
+    def test_a_valid_list_is_returned_in_its_order_and_an_empty_one_is_valid(self) -> None:
+        self.assertEqual(["a", "b"], affected_scope.read_release_packages(self.write(self.VALID)))
+        empty = self.VALID.replace('["a", "b"]', "[]")
+        self.assertEqual([], affected_scope.read_release_packages(self.write(empty)))
+
+    def test_every_invalid_shape_is_refused_naming_the_file_and_the_location(self) -> None:
+        valid = self.VALID
+        cases: dict[str, tuple[str | bytes, str]] = {
+            "a list instead of an object": ('["a"]', "must be an object"),
+            "null": ("null", "must be an object"),
+            "a string": ('"a"', "must be an object"),
+            "wrong kind": (valid.replace('"release_packages"', '"packages"'), "kind is"),
+            "version true": (valid.replace('"schema_version": 1', '"schema_version": true'), "schema_version"),
+            "version 1.0": (valid.replace('"schema_version": 1', '"schema_version": 1.0'), "schema_version"),
+            "version 2": (valid.replace('"schema_version": 1', '"schema_version": 2'), "schema_version"),
+            "missing packages": ('{"kind": "release_packages", "schema_version": 1}', "missing fields ['packages']"),
+            "unknown field": (valid.replace("{", '{"extra": 1, ', 1), "unknown fields ['extra']"),
+            "packages null": (valid.replace('["a", "b"]', "null"), "packages must be a list"),
+            "packages a string": (valid.replace('["a", "b"]', '"a"'), "packages must be a list"),
+            "a non-string name": (valid.replace('["a", "b"]', '["a", 1]'), "packages[1]"),
+            "a null name": (valid.replace('["a", "b"]', '["a", null]'), "packages[1]"),
+            "an empty name": (valid.replace('["a", "b"]', '["a", ""]'), "packages[1]"),
+            "a duplicate name": (valid.replace('["a", "b"]', '["a", "b", "a"]'), "packages[2] repeats 'a'"),
+            "a duplicate key": (valid.replace("{", '{"kind": "release_packages", ', 1), "duplicate key"),
+            "trailing content": (valid + "{}", "invalid JSON"),
+            "NaN": (valid.replace('["a", "b"]', "[NaN]"), "invalid JSON"),
+            "a byte-order mark": ("﻿" + valid, "byte-order mark"),
+            "malformed UTF-8": (b'{"kind": "\xff"}', "unreadable"),
+        }
+        for label, (content, located) in cases.items():
+            with self.subTest(label):
+                path = self.write(content)
+                with self.assertRaises(RuntimeError) as raised:
+                    affected_scope.read_release_packages(path)
+                self.assertIn(path, str(raised.exception))
+                self.assertIn(located, str(raised.exception))
+        with self.assertRaises(RuntimeError):
+            affected_scope.read_release_packages(str(self.directory / "absent.json"))
+
+    def run_planner(self, *args: str) -> subprocess.CompletedProcess:
+        # A refused list must cost no planner work: any `cargo metadata` fails.
+        bin_dir = self.directory / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        stub = bin_dir / "cargo"
+        stub.write_text("#!/bin/sh\necho 'cargo ran before the list was validated' >&2\nexit 97\n")
+        stub.chmod(0o755)
+        environment = {**os.environ, "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", "")}
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci" / "affected_scope.py"), *args],
+            cwd=self.directory, env=environment, capture_output=True, text=True, timeout=120,
+        )
+
+    @unittest.skipIf(os.name == "nt", "the cargo stub is a POSIX shell script")
+    def test_the_command_refuses_a_bad_list_before_reading_the_workspace(self) -> None:
+        for content in (self.VALID + "[]", self.VALID.replace('["a", "b"]', '["a", "a"]')):
+            with self.subTest(content=content):
+                result = self.run_planner("--release-packages-file", self.write(content))
+                self.assertNotEqual(0, result.returncode)
+                self.assertIn("release packages file", result.stderr)
+                self.assertNotIn("cargo ran", result.stderr)
+                self.assertEqual("", result.stdout)
+
+    def test_the_command_refuses_release_mode_beside_any_other_selection_input(self) -> None:
+        for extra in (
+            ["--all"], ["some/file.rs"], ["--event", "push"], ["--all-environments"],
+            ["--proven-event", "pull_request"], ["--anchors", "a.json"],
+            ["--accepted-cells", "c.json"], ["--accepted-environment", "macos-latest"],
+            ["--constraints", "d"], ["--apply-to", "p.json"], ["--deleted", "x"],
+            ["--evidence-rejections", "r.json"],
+        ):
+            with self.subTest(extra=extra), unittest.mock.patch.object(
+                sys, "argv", ["affected_scope.py", "--release-packages-file", "l.json", *extra]
+            ), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                affected_scope.parse_args()
+        with unittest.mock.patch.object(
+            sys, "argv",
+            ["affected_scope.py", "--release-packages-file", "l.json", "--head", "f" * 40,
+             "--plan-out", "p.json", "--resolved-plan"],
+        ):
+            self.assertEqual("l.json", affected_scope.parse_args().release_packages_file)
+
+
+class ReleasePlanTests(unittest.TestCase):
+    """A release-readiness plan, resolved through the ordinary selection."""
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.temporary_directory.name).resolve()
+        self.metadata, self.environments, self.policy = release_fixture_workspace(self.root)
+
+    def tearDown(self) -> None:
+        self.temporary_directory.cleanup()
+
+    def plan(self, names: list[str], **kwargs: object) -> dict:
+        return calculate_scope(
+            [], self.root, self.metadata, self.environments, self.policy,  # type: ignore[arg-type]
+            release_packages=names, release_eligible=RELEASE_FIXTURE_ELIGIBLE,
+            **kwargs,  # type: ignore[arg-type]
+        )
+
+    def test_every_environment_is_planned_whatever_the_events_schedule(self) -> None:
+        plan = self.plan(["alpha-core"])
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        everywhere = ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"]
+        self.assertEqual(everywhere, [entry["name"] for entry in plan["environments"]])
+        for field in ("event", "deferred_environments", "proven_environments", "producing_environments"):
+            self.assertNotIn(field, plan)
+        self.assertEqual(
+            set(everywhere),
+            {cell["environment"] for cell in plan["cells"] if cell["gate"] == "L1"},
+        )
+        # The same package changed on a pull request plans no Windows or WSL2,
+        # so the four environments above came from the mode, not the table.
+        pull_request = calculate_scope(
+            ["alpha/lib/src/lib.rs"], self.root, self.metadata, self.environments,
+            self.policy, event="pull_request",
+        )
+        self.assertEqual(
+            ["windows-latest", "wsl2-ubuntu"],
+            [entry["name"] for entry in pull_request["deferred_environments"]],
+        )
+        # Capabilities are read, never rewritten: the table is planned verbatim.
+        self.assertEqual(self.environments, plan["environments"])
+
+    def test_lint_and_check_stay_on_linux(self) -> None:
+        plan = self.plan(["alpha-core", "gamma-pending"])
+        for gate in ("lint", "check"):
+            self.assertEqual(
+                {"ubuntu-latest"},
+                {cell["environment"] for cell in plan["cells"] if cell["gate"] == gate},
+                gate,
+            )
+        self.assertEqual(
+            {"alpha-core", "gamma-pending"},
+            {cell["package"] for cell in plan["cells"] if cell["gate"] == "lint"},
+        )
+
+    def test_an_unchanged_consumer_stays_in_the_owning_check_cell(self) -> None:
+        plan = self.plan(["alpha-core"])
+        self.assertEqual(["beta-app"], plan["reverse_dependencies"])
+        self.assertEqual(["alpha-core"], plan["release_scope"]["packages"])
+        self.assertEqual(["alpha-core"], [entry["package"] for entry in plan["packages"]])
+        self.assertEqual([], [cell for cell in plan["cells"] if cell["package"] != "alpha-core"])
+        checks = [cell for cell in plan["cells"] if cell["gate"] == "check"]
+        self.assertEqual(
+            [("alpha-core", "ubuntu-latest", ["beta-app"])],
+            [(cell["package"], cell["environment"], cell["dependents"]) for cell in checks],
+        )
+        self.assertEqual(
+            {"dependents": ["beta-app"], "check_args": "-p beta-app --bins", "native": []},
+            plan["packages"][0]["dependent_seam"],
+        )
+
+    def test_a_required_capability_gap_is_reported(self) -> None:
+        plan = self.plan(["alpha-core"])
+        self.assertEqual(
+            [("windows-latest", "L2", "tmux", True), ("wsl2-ubuntu", "L2", "tmux", True)],
+            [
+                (gap["environment"], gap["gate"], gap["capability"], gap["governed"])
+                for gap in plan["policy_gaps"]
+            ],
+        )
+        gapped = [cell for cell in plan["cells"] if "gap" in cell]
+        self.assertEqual(["accepted-gap", "accepted-gap"], [cell["state"] for cell in gapped])
+        self.assertEqual([], plan["release_scope"]["environments_without_cells"])
+
+    def test_an_environment_without_cells_is_named(self) -> None:
+        plan = self.plan(["gamma-pending"])
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        self.assertEqual(
+            [("gamma-pending", "ubuntu-latest", "lint")],
+            [(cell["package"], cell["environment"], cell["gate"]) for cell in plan["cells"]],
+        )
+        self.assertEqual(
+            ["windows-latest", "macos-latest", "wsl2-ubuntu"],
+            plan["release_scope"]["environments_without_cells"],
+        )
+
+    def test_a_release_ineligible_package_is_reported_and_planned_nowhere(self) -> None:
+        plan = self.plan(["delta-tool", "alpha-core"])
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        self.assertEqual(
+            [{"package": "delta-tool", "reason": "not enabled for release in release-plz.toml"}],
+            plan["release_scope"]["ineligible_packages"],
+        )
+        self.assertNotIn("delta-tool", [entry["package"] for entry in plan["packages"]])
+        self.assertNotIn("delta-tool", {cell["package"] for cell in plan["cells"]})
+
+    def test_an_empty_list_is_a_successful_empty_plan(self) -> None:
+        plan = self.plan([])
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        self.assertEqual(([], [], []), (plan["packages"], plan["cells"], plan["builds"]))
+        self.assertEqual(
+            {
+                "packages": [],
+                "ineligible_packages": [],
+                "environments_without_cells": [
+                    "ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu",
+                ],
+            },
+            plan["release_scope"],
+        )
+
+    def test_a_name_outside_the_workspace_is_refused(self) -> None:
+        with self.assertRaisesRegex(RuntimeError, "not workspace members"):
+            self.plan(["alpha-core", "omega"])
+
+    def test_release_mode_takes_no_diff_event_or_evidence_input(self) -> None:
+        for kwargs in (
+            {"event": "push"}, {"all_environments": True}, {"proven_event": "pull_request"},
+            {"accepted_cells": [{"package": "alpha-core", "environment": "macos-latest",
+                                 "gate": "L1", "outcome": "pass"}]},
+            {"prohibitions": {"macos-latest": {}}}, {"deleted": ["x"]},
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(RuntimeError):
+                self.plan(["alpha-core"], **kwargs)
+        with self.assertRaises(RuntimeError):
+            calculate_scope(
+                ["alpha/lib/src/lib.rs"], self.root, self.metadata, self.environments,
+                self.policy, release_packages=["alpha-core"],
+            )
+
+    def test_a_plan_without_release_packages_is_unchanged(self) -> None:
+        files = ["alpha/lib/src/lib.rs"]
+        before = calculate_scope(files, self.root, self.metadata, self.environments, self.policy)
+        explicit = calculate_scope(
+            files, self.root, self.metadata, self.environments, self.policy,
+            release_packages=None, release_eligible=RELEASE_FIXTURE_ELIGIBLE,
+        )
+        self.assertEqual(schema.canonical(before), schema.canonical(explicit))
+        self.assertNotIn("release_scope", before)
+        self.assertIs(True, before["change_inventory"]["diff_available"])
+        self.assertEqual("source change in package(s) alpha-core", before["areas"][0]["selection_reason"])
+
+    def test_the_validator_refuses_a_release_scope_that_disagrees_with_its_plan(self) -> None:
+        plan = self.plan(["alpha-core", "delta-tool"])
+        cases = {
+            "a cell-owning environment listed as empty": ("environments_without_cells", ["macos-latest"]),
+            "a candidate without a record": ("packages", ["alpha-core", "beta-app"]),
+            "unsorted candidates": ("packages", ["b", "a"]),
+            "non-string candidates": ("packages", [1]),
+            "an ineligible package also selected": (
+                "ineligible_packages", [{"package": "alpha-core", "reason": "x"}]),
+            "an ineligible entry without a reason": (
+                "ineligible_packages", [{"package": "delta-tool"}]),
+        }
+        for label, (field, value) in cases.items():
+            with self.subTest(label):
+                tampered = copy.deepcopy(plan)
+                tampered["release_scope"][field] = value
+                self.assertNotEqual([], schema.validate_resolved_plan(tampered))
+        extra = copy.deepcopy(plan)
+        extra["release_scope"]["ready"] = True
+        self.assertIn(
+            "malformed-receipt: resolved plan release_scope has unknown field 'ready'",
+            schema.validate_resolved_plan(extra),
+        )
+
+    def test_the_committed_fixture_is_what_the_planner_resolves(self) -> None:
+        document, plan = release_plan_fixture()
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        self.assertEqual(
+            schema.canonical(document),
+            (RELEASE_PLAN_FIXTURE / "release-packages.json").read_text(encoding="utf-8"),
+            "regenerate with evidence-client/tests/fixtures/release-plan/capture.py",
+        )
+        self.assertEqual(
+            schema.canonical(plan),
+            (RELEASE_PLAN_FIXTURE / "plan.json").read_text(encoding="utf-8"),
+            "regenerate with evidence-client/tests/fixtures/release-plan/capture.py",
+        )
+        # The shapes the fixture exists to show, so a regeneration cannot
+        # quietly lose one.
+        self.assertEqual(["beta-app"], plan["reverse_dependencies"])
+        self.assertTrue(plan["policy_gaps"])
+        self.assertEqual(["delta-tool"], [
+            entry["package"] for entry in plan["release_scope"]["ineligible_packages"]
+        ])
+        self.assertTrue(any(cell.get("dependents") for cell in plan["cells"]))
+
+
+class ReleaseEligibilityTests(unittest.TestCase):
+    """Eligibility is publication's own `release-plz.toml` loader, unwrapped."""
+
+    def test_the_shipped_configuration_enables_the_approved_set(self) -> None:
+        import release_path
+
+        self.assertEqual(
+            release_path.APPROVED_RELEASE_SET, affected_scope.release_eligible_packages(ROOT)
+        )
+
+    def test_an_invalid_configuration_is_refused_by_that_loader(self) -> None:
+        import release_path
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "release-plz.toml").write_text("[workspace]\nrelease = true\n", encoding="utf-8")
+            with self.assertRaises(release_path.ReleasePathError):
+                affected_scope.release_eligible_packages(root)
+
+    def test_the_command_prints_a_release_plan_for_the_real_workspace(self) -> None:
+        require_tools("cargo", enforced_by=CARGO_ENFORCED_BY)
+        with tempfile.TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            source = directory / "release-packages.json"
+            source.write_text(
+                '{"kind": "release_packages", "schema_version": 1, "packages": []}',
+                encoding="utf-8",
+            )
+            out = directory / "plan.json"
+            result = subprocess.run(
+                [sys.executable, str(ROOT / "scripts" / "ci" / "affected_scope.py"),
+                 "--release-packages-file", str(source), "--plan-out", str(out)],
+                cwd=ROOT, capture_output=True, text=True, timeout=300,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            printed = json.loads(result.stdout)
+            self.assertEqual(printed, json.loads(out.read_text(encoding="utf-8")))
+            self.assertEqual([], schema.validate_resolved_plan(printed))
+            self.assertEqual([], printed["release_scope"]["packages"])
+            self.assertEqual([], printed["cells"])
 
 
 if __name__ == "__main__":

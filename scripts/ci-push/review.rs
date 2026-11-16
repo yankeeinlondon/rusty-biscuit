@@ -16,8 +16,12 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use evidence_client::keys::{Scope, branch_digest};
+use evidence_client::qualification::{Plan, VerificationRequest, accepted_text, rejections_file_text};
+use evidence_client::EvidenceError;
 use gix::ObjectId;
 
+use super::bucket::{self, Authority};
 use super::constraints;
 use super::git::{GithubRemote, github_repo_of};
 use super::{
@@ -64,6 +68,9 @@ pub(super) struct FirstContext {
     pub raw_plan: PathBuf,
     /// The plan with verified evidence applied, as reviewed.
     pub review_plan: PathBuf,
+    /// The remote branch of HEAD's update, where the bucket path publishes.
+    pub branch: String,
+    pub event: TriggerEvent,
 }
 
 /// A scope receipt `scope-record` wrote for HEAD's first context.
@@ -89,6 +96,9 @@ pub(super) struct PushReview {
     pub starts_run: bool,
     pub first: Option<FirstContext>,
     pub scope_receipt: Option<ScopeReceipt>,
+    /// The remote is this repository on GitHub, so its branches are the
+    /// source branches the bucket's branch scopes name.
+    pub this_repository: bool,
 }
 
 /// Reviews every branch update in Git's order. The first failure blocks the
@@ -120,6 +130,16 @@ pub(super) fn review_push(
             problem: format!("the planner and evidence helpers need Python: {error}"),
         });
     }
+    if flow.bucket.authority() == Authority::Paused {
+        flow.say(super::Diagnostic::Advisory(format!(
+            "Evidence reuse and publication are paused ({}): every planned cell is scheduled, and a validated run is kept locally as a pending bundle.",
+            flow.bucket.source()
+        )));
+    }
+    let remote = Remote {
+        name: remote_name.to_owned(),
+        url: flow.session.remote_url().map(str::to_owned),
+    };
     let mut review = PushReview {
         head: head.commit,
         initial_dirty,
@@ -127,10 +147,11 @@ pub(super) fn review_push(
         starts_run: false,
         first: None,
         scope_receipt: None,
-    };
-    let remote = Remote {
-        name: remote_name.to_owned(),
-        url: flow.session.remote_url().map(str::to_owned),
+        this_repository: matches!(
+            github_repo_of(remote.url()),
+            GithubRemote::Repository(repository)
+                if repository.eq_ignore_ascii_case(&bucket::context().full_name)
+        ),
     };
     for (index, update) in updates.iter().enumerate() {
         if !update.is_reviewed() {
@@ -557,28 +578,39 @@ fn review_context(
     write(&files.scope, &scope.stdout).map_err(blocked)?;
 
     let checkout = flow.session.root().to_path_buf();
-    let verify: Vec<OsString> = vec![
-        scripts.join("local_evidence.py").into(),
-        "verify".into(),
-        "--cells".into(),
-        "--plan".into(),
-        files.raw_plan.clone().into(),
-        "--base".into(),
-        base.to_string().into(),
-        "--head".into(),
-        target.trigger.to_string().into(),
-        "--rejections".into(),
-        files.rejected.clone().into(),
-    ];
-    let accepted = flow.helper(&checkout, &verify).map_err(|error| {
-        error.block(|detail| {
-            blocked(format!(
-                "published evidence could not be verified against the resolved plan of {}: {detail}",
-                short(target.trigger)
-            ))
-        })
-    })?;
-    write(&files.accepted, &accepted.stdout).map_err(blocked)?;
+    let unverified = |detail: String| {
+        blocked(format!(
+            "published evidence could not be verified against the resolved plan of {}: {detail}",
+            short(target.trigger)
+        ))
+    };
+    match flow.bucket.authority() {
+        Authority::Notes => {
+            let verify: Vec<OsString> = vec![
+                scripts.join("local_evidence.py").into(),
+                "verify".into(),
+                "--cells".into(),
+                "--plan".into(),
+                files.raw_plan.clone().into(),
+                "--base".into(),
+                base.to_string().into(),
+                "--head".into(),
+                target.trigger.to_string().into(),
+                "--rejections".into(),
+                files.rejected.clone().into(),
+            ];
+            let accepted = flow
+                .helper(&checkout, &verify)
+                .map_err(|error| error.block(unverified))?;
+            write(&files.accepted, &accepted.stdout).map_err(blocked)?;
+        }
+        // Announced once when the review began.
+        Authority::Paused => write_projections(&files, NO_ACCEPTED, NO_REJECTIONS).map_err(blocked)?,
+        Authority::R2 => {
+            let scope = reader_scope(review, context, target);
+            verify_in_bucket(flow, &files, target.trigger, scope, unverified)?;
+        }
+    }
 
     let apply: Vec<OsString> = vec![
         scripts.join("affected_scope.py").into(),
@@ -624,6 +656,8 @@ fn review_context(
             base,
             raw_plan: files.raw_plan.clone(),
             review_plan: files.review_plan.clone(),
+            branch: target.branches[0].clone(),
+            event: context.event,
         });
         record_scope(flow, review, target, &files)?;
     }
@@ -654,6 +688,81 @@ impl ContextFiles {
             scope_receipt: directory.join("scope-receipt.json"),
         }
     }
+}
+
+/// The bucket scopes a context's evidence is read from: `main`, plus the
+/// pushed branch's scope when the remote is this repository and the branch
+/// is not `main` itself.
+fn reader_scope(review: &PushReview, context: &ReviewContext, target: &Target<'_>) -> Scope {
+    let branch = &target.branches[0];
+    if context.event == TriggerEvent::Push || !review.this_repository || branch == "main" {
+        Scope::Main
+    } else {
+        Scope::Branch {
+            digest: branch_digest(bucket::context().repository_id, branch),
+        }
+    }
+}
+
+/// Decides every cell of the context's resolved plan in the bucket and
+/// writes the two projections `--apply-to` reads: `accepted.json`, the
+/// array `local_evidence.py verify --cells` printed, and `rejected.json`,
+/// its `--rejections` file. Input the client cannot evaluate blocks the
+/// review; any other failure is an outage, which reuses nothing and leaves
+/// every cell scheduled.
+fn verify_in_bucket(
+    flow: &mut Flow<'_, '_>,
+    files: &ContextFiles,
+    trigger: ObjectId,
+    scope: Scope,
+    unverified: impl Fn(String) -> BlockReason,
+) -> Result<(), BlockReason> {
+    let label = scope.label();
+    let source = files.raw_plan.display().to_string();
+    let request = std::fs::read(&files.raw_plan)
+        .map_err(|error| format!("cannot read {source}: {error}"))
+        .and_then(|bytes| {
+            let plan = Plan::from_bytes(&bytes, &source).map_err(|error| error.to_string())?;
+            VerificationRequest::every_cell(
+                bucket::context(),
+                scope,
+                evidence_client::git_inputs::ObjectId(trigger.to_string()),
+                plan,
+            )
+            .map_err(|error| error.to_string())
+        })
+        .map_err(&unverified)?;
+    let evaluated = flow.bucket.evaluate(&mut *flow.session, &request);
+    flow.interruption()?;
+    let result = match evaluated {
+        Ok(result) => result,
+        Err(EvidenceError::InvalidInput(problem)) => return Err(unverified(problem)),
+        Err(error) => {
+            flow.say(super::Diagnostic::Advisory(format!(
+                "Evidence could not be read from the bucket ({error}); no cell is reused, so every planned cell of {} is scheduled.",
+                short(trigger)
+            )));
+            return write_projections(files, NO_ACCEPTED, NO_REJECTIONS).map_err(&unverified);
+        }
+    };
+    flow.info(format!(
+        "Bucket evidence ({label}) covers {} of the {} planned cell(s) of {}.",
+        result.accepted().count(),
+        result.decisions.len(),
+        short(trigger)
+    ));
+    let accepted = format!("{}\n", accepted_text(&result));
+    write_projections(files, &accepted, &rejections_file_text(&result)).map_err(&unverified)
+}
+
+/// The projections of an evaluation that reused nothing, as the Python
+/// verifier wrote them.
+const NO_ACCEPTED: &str = "[]\n";
+const NO_REJECTIONS: &str = "[]";
+
+fn write_projections(files: &ContextFiles, accepted: &str, rejections: &str) -> Result<(), String> {
+    write(&files.accepted, accepted.as_bytes())?;
+    write(&files.rejected, rejections.as_bytes())
 }
 
 fn write(path: &Path, bytes: &[u8]) -> Result<(), String> {

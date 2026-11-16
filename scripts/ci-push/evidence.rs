@@ -8,14 +8,27 @@
 //! may not have been the outgoing tree's or may not have finished. Reports
 //! move to their durable home before a receipt names them; publication
 //! failures are advisory, because CI then calculates and executes itself.
+//!
+//! The evidence authority decides where a validation receipt goes: the
+//! environment's notes ref (`notes`), a pending bundle that is not uploaded
+//! (`paused`), or a pending bundle uploaded to the pushed branch's scope in
+//! the bucket (`r2`). Scope receipts stay on their notes ref in every state.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
+use evidence_client::contracts::{
+    AdapterOptions, COLLECTION_SIZE_LIMIT, HostReportReader, adapt_receipt_with, parse_receipt,
+};
+use evidence_client::keys::{Scope, branch_digest};
+use evidence_client::pending::{BundleStatus, SourceContext};
+use evidence_client::qualification::Plan;
+use evidence_client::recording::RecordingRequest;
 use gix::ObjectId;
 use sniff::os::OsType;
 
-use super::review::PushReview;
+use super::bucket::{self, Authority};
+use super::review::{FirstContext, PushReview};
 use super::{Diagnostic, Flow, GateRun, HelperError, WithholdReason};
 
 /// The notes ref HEAD's scope receipt is published on.
@@ -58,6 +71,13 @@ pub enum Validation {
     RecordedLocally { environment: String, report_dir: PathBuf },
     /// The observation could not be recorded.
     PublishFailed { report_dir: PathBuf },
+    /// Evidence publication is paused: the run is staged as a pending
+    /// bundle and not uploaded.
+    Paused {
+        environment: String,
+        report_dir: PathBuf,
+        bundle: PathBuf,
+    },
 }
 
 /// The first nine hex digits, as the hook names commits.
@@ -128,13 +148,19 @@ pub(super) fn publish_validation(
     let Some(environment) = flow.session.environment() else {
         return withhold(flow, WithholdReason::UnsupportedOs);
     };
+    let authority = flow.bucket.authority();
+    if authority != Authority::Notes {
+        if let Err(reason) = destination(review, first) {
+            return withhold(flow, reason);
+        }
+    }
     let head = short(review.head);
 
     // The staging directory dies with this process, so the reports move to
     // their durable home first and the receipt names that location; a receipt
     // is never written for reports that are not there.
-    let report_dir = match evidence_root(flow) {
-        Ok(root) => root.join(review.head.to_string()).join(&environment),
+    let root = match evidence_root(flow) {
+        Ok(root) => root,
         Err(problem) => {
             flow.say(Diagnostic::Advisory(format!(
                 "Could not retain the staged reports: {problem}; no receipt is published."
@@ -143,6 +169,7 @@ pub(super) fn publish_validation(
             return false;
         }
     };
+    let report_dir = root.join(review.head.to_string()).join(&environment);
     if let Err(error) = std::fs::create_dir_all(&report_dir).and_then(|()| copy_tree(&reports, &report_dir)) {
         flow.say(Diagnostic::Advisory(format!(
             "Could not retain the staged reports under {} ({error}); no receipt is published.",
@@ -203,6 +230,16 @@ pub(super) fn publish_validation(
     let cells = serde_json::from_slice::<serde_json::Value>(&recorded.stdout)
         .ok()
         .and_then(|receipt| receipt.get("cells").and_then(|cells| cells.as_array()).map(Vec::len));
+    if authority != Authority::Notes {
+        let receipt = Receipt {
+            bytes: &recorded.stdout,
+            cells,
+            environment,
+            report_dir,
+        };
+        stage_bundle(flow, review, first, receipt, &root);
+        return true;
+    }
 
     let publish: Vec<OsString> = vec![
         scripts.join("observation_notes.py").into(),
@@ -255,6 +292,185 @@ pub(super) fn publish_validation(
         }
     });
     true
+}
+
+/// Why the bucket path has no verified destination for this run: hosts
+/// write the pushed branch's scope of this repository, never `main`.
+fn destination(review: &PushReview, first: &FirstContext) -> Result<(), WithholdReason> {
+    if first.event == super::TriggerEvent::Push || first.branch == "main" {
+        return Err(WithholdReason::MainDestination);
+    }
+    if !review.this_repository || first.branch.is_empty() {
+        return Err(WithholdReason::UnverifiedDestination);
+    }
+    Ok(())
+}
+
+/// A validation receipt `record-cells` wrote, with the facts publication
+/// reports.
+struct Receipt<'a> {
+    bytes: &'a [u8],
+    cells: Option<usize>,
+    environment: String,
+    report_dir: PathBuf,
+}
+
+/// The `paused` and `r2` publication: the receipt becomes the version-3
+/// collection `observation_notes.py` would have written, is staged as a
+/// pending bundle in the evidence directory, and, under `r2` only, is
+/// uploaded to the pushed branch's scope.
+fn stage_bundle(flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, receipt: Receipt<'_>, root: &Path) {
+    let head = short(review.head);
+    let Receipt {
+        bytes,
+        cells,
+        environment,
+        report_dir,
+    } = receipt;
+    let recorded = recording_request(flow, review, first, bytes, &report_dir)
+        .and_then(|request| flow.bucket.record(&mut *flow.session, &request, root).map_err(|error| error.to_string()));
+    let recorded = match recorded {
+        Ok(recorded) => recorded,
+        Err(detail) => {
+            flow.say(Diagnostic::Advisory(format!(
+                "No validation receipt for {head}: the run could not be staged as a pending bundle. {detail}"
+            )));
+            flow.report.outcome.validation = Some(Validation::RecordFailed { report_dir });
+            return;
+        }
+    };
+    let count = cells.map_or_else(|| "the".to_owned(), |cells| cells.to_string());
+    let bundle = recorded.bundle.path().to_path_buf();
+    if flow.bucket.authority() == Authority::Paused {
+        flow.say(Diagnostic::Advisory(format!(
+            "Evidence publication is paused ({}): {count} {environment} cell(s) of evidence for {head} are retained locally as pending bundle {} and are not uploaded. Reports retained under {}.",
+            flow.bucket.source(),
+            bundle.display(),
+            report_dir.display()
+        )));
+        flow.report.outcome.validation = Some(Validation::Paused {
+            environment,
+            report_dir,
+            bundle,
+        });
+        return;
+    }
+    let published = flow.bucket.publish(&mut *flow.session, &recorded);
+    let validation = match published.map(|outcome| outcome.publication) {
+        Ok(Ok(result)) if result.status == BundleStatus::Published => {
+            flow.info(format!(
+                "Published {count} {environment} cell(s) of evidence for {head} (base {}) to the bucket. Reports retained under {}.",
+                short(first.base),
+                report_dir.display()
+            ));
+            Validation::Published {
+                environment,
+                cells,
+                report_dir,
+            }
+        }
+        // Retained (a target failed) or busy (another replay holds the
+        // bundle): either way the bundle stays pending for a replay.
+        Ok(Ok(result)) => {
+            let failures: Vec<String> = result
+                .targets
+                .iter()
+                .filter_map(|target| match &target.state {
+                    evidence_client::pending::TargetState::Failed(error) => Some(error.to_string()),
+                    _ => None,
+                })
+                .collect();
+            let why = if failures.is_empty() {
+                "another upload holds the bundle".to_owned()
+            } else {
+                failures.join("; ")
+            };
+            flow.say(Diagnostic::Advisory(format!(
+                "Local evidence recorded as pending bundle {} but not uploaded ({why}); CI will retain {environment}.",
+                bundle.display()
+            )));
+            Validation::RecordedLocally {
+                environment,
+                report_dir,
+            }
+        }
+        Ok(Err(error)) | Err(error) => {
+            flow.say(Diagnostic::Advisory(format!(
+                "No validation receipt for {head}: the pending bundle could not be uploaded. {error}"
+            )));
+            Validation::PublishFailed { report_dir }
+        }
+    };
+    flow.report.outcome.validation = Some(validation);
+}
+
+/// The recording of `receipt`: its version-3 collection, adapted exactly as
+/// `observation_notes.py publish-receipt` adapts a hook receipt, recorded
+/// under the pushed branch's scope with the retained reports as run root.
+fn recording_request(
+    flow: &mut Flow<'_, '_>,
+    review: &PushReview,
+    first: &FirstContext,
+    receipt: &[u8],
+    report_dir: &Path,
+) -> Result<RecordingRequest, String> {
+    let parsed = parse_receipt(receipt, COLLECTION_SIZE_LIMIT).map_err(|problems| problems_text("the receipt", &problems))?;
+    let plan_bytes = std::fs::read(&first.raw_plan)
+        .map_err(|error| format!("cannot read {}: {error}", first.raw_plan.display()))?;
+    let source = first.raw_plan.display().to_string();
+    let plan = Plan::from_bytes(&plan_bytes, &source).map_err(|error| error.to_string())?;
+    let options = AdapterOptions {
+        package_features: hook_features(&plan_bytes),
+        ..AdapterOptions::default()
+    };
+    let home = flow.session.home().unwrap_or_default();
+    let adapted = adapt_receipt_with(&parsed, &HostReportReader::new(home), &options)
+        .map_err(|problems| problems_text("the receipt's collection", &problems))?;
+    let head = evidence_client::git_inputs::ObjectId(review.head.to_string());
+    let tree = flow
+        .bucket
+        .commit_tree(&mut *flow.session, &head)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("{} is not a commit of the checkout", review.head))?;
+    let context = bucket::context();
+    Ok(RecordingRequest {
+        scope: Scope::Branch {
+            digest: branch_digest(context.repository_id, &first.branch),
+        },
+        source: SourceContext {
+            repository_id: context.repository_id,
+            reference: format!("refs/heads/{}", first.branch),
+            head,
+            tree,
+        },
+        context,
+        plan,
+        collection: adapted.canonical.into_bytes(),
+        run_root: report_dir.to_path_buf(),
+    })
+}
+
+/// `observation_notes.hook_features`: each package's plan `test_args`, the
+/// feature arguments its hook-run cells ran with.
+fn hook_features(plan: &[u8]) -> Vec<(String, String)> {
+    let Ok(plan) = serde_json::from_slice::<serde_json::Value>(plan) else {
+        return Vec::new();
+    };
+    plan.get("packages")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|package| {
+            let name = package.get("package")?.as_str()?;
+            let arguments = package.get("test_args").and_then(serde_json::Value::as_str).unwrap_or_default();
+            Some((name.to_owned(), arguments.to_owned()))
+        })
+        .collect()
+}
+
+fn problems_text(what: &str, problems: &[evidence_client::canonical::Problem]) -> String {
+    let problems: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    format!("{what} is invalid: {}", problems.join("; "))
 }
 
 /// The first reason the gate run is not exact-tree, complete-run evidence

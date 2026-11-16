@@ -89,7 +89,7 @@ nowhere else.
 
 ## `ci.yml`'s jobs
 
-`ci.yml` defines exactly 11 top-level jobs, and a contract test
+`ci.yml` defines exactly 12 top-level jobs, and a contract test
 (`ci_defines_exactly_the_surviving_top_level_jobs`) pins the set:
 
 | job | blocks the merge? | what it is for |
@@ -102,8 +102,9 @@ nowhere else.
 | `area-drift` | yes | checks that the planner's areas match `sniff`; skipped when nothing can move area derivation |
 | `permission-scope` | yes | reports whether the change may widen the repository's committed permissions, using only the base commit's trusted code, as one pull-request comment when it may; compiles the checker only when a permission input changed, and fails only when the checker errors |
 | `ci-gate` | yes — **the required check** | a policy-free fold of the seven above |
-| `certify-nightly` | no | publishes successful nightly coverage certifications; failure still fails the scheduled run |
-| `publish-observations` | no | publishes finished nightly cells' observations; failure still fails the scheduled run |
+| `promote` | no | R2 path only: copies merged pull requests' evidence into `main` before a post-merge or nightly run plans; holds the writer credential through the `evidence-writer` environment |
+| `certify-nightly` | no | Git-note path only: publishes successful nightly coverage certifications; failure still fails the scheduled run |
+| `publish-observations` | no | Git-note path only: publishes finished post-merge and nightly cells' observations; failure still fails the run |
 | `ci-reporting` | no (`continue-on-error: true`) | renders one reader-facing report of the run |
 
 There is no job that owns a test suite on CI's behalf. Every suite belongs to a
@@ -328,13 +329,13 @@ the outgoing head's exact tree on a clean remote worktree with no test filter.
 Any other run prints why it published nothing — it ships the developer's local
 tree, uncommitted work included, so most of its runs test a tree no head names.
 
-**Hosted observations.** On the nightly (`schedule` only), each hosted test producer
+**Hosted observations.** On every event, each hosted test producer
 (`_package-ci.yml` `test`, `_wsl-ci.yml` `wsl`) runs `scripts/ci/hosted_observations.py emit` after its
 completion step and uploads `observation-<package>-<gate>-<environment>` (90 days). A passing cell
 needs a succeeded gate and a completion record bound to this cell, head, run, and attempt; an honest
 failure with a real report is recorded without one; a cancelled, skipped, report-less, or unproven
 cell records nothing and the step says why (it is `continue-on-error`, so it never changes the
-cell's verdict). The `publish-observations` job in `ci.yml` (`schedule` only, `always()` so an
+cell's verdict; the step holds no credential). On the Git-note path the `publish-observations` job in `ci.yml` (push and `schedule`, `always()` so an
 unrelated failure or cancellation does not lose finished cells, `contents: write` + `actions: read`,
 outside `ci-gate`'s fold) downloads the run's `observation-*` artifacts, drops any that fail
 `schema.validate_observation`, and publishes the rest through `observation_notes.py` under
@@ -437,11 +438,14 @@ and its preflight runner, still cell-less, and is listed in
 (fixes/2026-09-18-ci-cadence, narrowed 2026-09-19): `ubuntu-latest` on
 `pull_request`, `push`, and `workflow_dispatch`; `macos-latest` the same,
 since the development Mac proves it on every push through the hook;
-`windows-latest` and `wsl2-ubuntu` on `schedule` and `workflow_dispatch`
-only. So a pull request and a push to `main` prove Linux and macOS, and the
-nightly `schedule` (08:00 UTC, `ci.yml`) runs native Windows and WSL2 — each
-over the packages that changed since the newest successful nightly that proved
-*that* environment (`reuse_validation.py nightly-anchors`; the full gated
+`windows-latest` and `wsl2-ubuntu` on `push`, `schedule`, and
+`workflow_dispatch`. So a pull request proves Linux and macOS; the post-merge
+push proves all four, its Linux and macOS cells narrowed by the pull
+request's same-tree proof; and the nightly `schedule` (08:00 UTC, `ci.yml`) is
+recovery for native Windows and WSL2 — each
+over the packages that changed since the newest successful run that proved
+*that* environment (`reuse_validation.py nightly-anchors` on the Git-note
+path, `evidence-client anchors read` on the R2 path; the full gated
 workspace, with a coded reason, when there is none), plus every cell current
 policy requires that the anchor did not certify under the same coverage
 contract, plus every certified cell that later published evidence contradicts

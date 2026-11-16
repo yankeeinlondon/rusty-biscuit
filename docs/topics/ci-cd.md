@@ -4,8 +4,8 @@
 
 Rusty Biscuit's CI/CD runs on **GitHub Actions** and is layered to match the [testing tier
 taxonomy](../testing-strategy.md): fast feedback first, then full coverage, then
-nightly/advisory work. [release-plz](https://release-plz.dev) automates release PRs, version tags,
-and GitHub releases. **Automated crates.io publishing is disabled. Prebuilt CLI binaries are
+nightly/advisory work. [release-plz](https://release-plz.dev) calculates versions and changelogs and
+creates version tags and GitHub releases. **Automated crates.io publishing is disabled. Prebuilt CLI binaries are
 built and attached to a package's Release only once that package is approved, and no package is
 approved yet.** See [Release Strategy](#release-strategy) for the release process and
 [Binary distribution](../distribution.md) for the distribution workflow.
@@ -91,8 +91,11 @@ reports themselves are retained on the producing host under
 `$BISCUIT_CI_EVIDENCE_DIR/<head sha>/<environment>/` (root default `~/.rusty-biscuit/ci-evidence`)
 before the receipt is written; `host.report_dir` names that directory, and a copy that fails
 publishes no receipt. The directories are named by commit SHA because the receipt, a git note on
-that commit, points at its own; `just ci-evidence` lists them readably, newest first, with each
-commit's branch, environments, cell count, result, total cell time and subject.
+that commit, points at its own; `just ci-evidence` (`evidence-client inspect`) lists them readably,
+newest first, with each commit's branch, environments, cell count, result, total cell time and
+subject. It reads only this host's directory, so it needs no bucket configuration, and it lists runs
+that were never published and commits Git no longer has. It takes `--limit N`, `--json`, and
+`--repo PATH`.
 
 The receipt is not stored as-is. `scripts/ci/observation_notes.py` turns each of its cells into an
 immutable **observation** (cited by report digest) and unions them into the **observation
@@ -103,13 +106,15 @@ lost race up to five times; a failure leaves the proof on the local ref and the 
 scheduled for CI. A retry of a cell links to the observation it replaces (`retry_of`), and the
 verifier orders results only by that link and by commit ancestry, never by time: a later failure
 beats an earlier pass, a later pass beats an earlier failure, and results nothing orders that
-disagree make the cell execute.
+disagree make the cell execute. This is the hook's `notes` path; [The evidence
+authority](#the-evidence-authority) describes the other two.
 
 The link is set by whoever ran the retry, from what it knew when the retry started, never from the
 order observations reach the note:
 
-- a `cross-check.sh` rig leg asks `observation_notes.py retry-predecessor` before it runs and names
-  the cell's one unsuperseded observation, if there is exactly one;
+- a `cross-check.sh` rig leg asks `retry-predecessor` before it runs and names the cell's one
+  unsuperseded observation, if there is exactly one (`observation_notes.py` under the `notes`
+  authority, `evidence-client` under `r2`; under `paused` it names none);
 - a hosted re-run attempt names the earlier attempt of the same workflow run and cell;
 - a hook receipt names nothing.
 
@@ -182,6 +187,20 @@ all kept in one per-run directory; a completed failure is recorded too (without 
 record, which `completion.py` refuses for a failing test), and an interrupted or incomplete leg
 records nothing, so an earlier leg's proof survives it.
 
+Each leg reads the [evidence authority](#the-evidence-authority) when it starts
+(`python3 scripts/ci/evidence_client.py authority`) and uses one publisher for the whole leg:
+
+| Authority | Predecessor and publication |
+| --- | --- |
+| `notes` | `observation_notes.py retry-predecessor`, then `observation_notes.py publish-receipt --kind rig --remote origin` |
+| `r2` | `evidence-client retry-predecessor`, then `evidence-client publish-receipt --kind rig` with the same flags minus `--remote` |
+| `paused` | no predecessor; the leg prints `evidence publication paused; rerun after cutover` and `evidence-client publish-receipt --kind rig` keeps it as a local pending bundle (exit `4`), which uploads after cutover |
+
+The publisher's exit keeps its meaning on every path: `0` published, `3` nothing recorded, `4`
+recorded locally only, each with its own printed line; from `evidence-client`, `7` means the bucket
+or the authority could not answer, and any other status is reported as a publisher failure. None
+of them changes the leg's result.
+
 ### Execution constraints
 
 Reuse qualifying passing evidence per required cell on every OS. If no
@@ -203,7 +222,11 @@ malformed one blocks, because an instruction that cannot be read is not one that
 `just ci-local --plan` is the pre-trigger review surface: it resolves the plan, prints every cell
 with its execution, origin, state, evidence, and governance, and exits non-zero when a prohibited
 cell has no qualifying evidence. It runs no gate and starts no build. `--plan-out <path>` writes
-the same cells as canonical JSON.
+the same cells as canonical JSON. Its reuse preview follows the
+[evidence authority](#the-evidence-authority): `local_evidence.py verify --cells` under `notes`,
+`evidence-client verify` (through `scripts/ci/evidence_client.py verify`, which prints the same
+accepted cells and rejections file) under `r2`, and no reuse under `paused`, which it says. A
+verifier that fails prints a warning with its message and the preview shows no reused cell.
 
 Parallel test workers default to `max(1, logical_cores - 2)` locally. CI uses
 all logical cores when there are four or fewer, and `logical_cores - 2` on
@@ -240,6 +263,72 @@ stable dispatcher rather than a symlink to one checkout. At invocation it
 resolves `git rev-parse --show-toplevel` and executes that worktree's
 `.githooks/pre-push`; this prevents an older checkout's receipt schema from
 silently replacing the branch's current evidence protocol.
+
+#### The evidence authority
+
+Evidence is moving from Git notes to a private R2 bucket in one step. Until
+that step, everything above is what the hook does; the bucket path is built
+in and waits behind one switch. The switch is the **evidence authority**,
+which `ci-push` reads once per push, before the review, from the bucket's
+`rb/control/cutover.json` (`evidence-client/docs/cutover.md`). A host with no
+bucket configured (no `EVIDENCE_R2_*` variables and no
+`~/.rusty-biscuit/evidence-client/config.json`) reads nothing and stays on
+the notes path.
+
+```mermaid
+flowchart TD
+    A[git push] --> C{Bucket configured?}
+    C -->|no| N[notes]
+    C -->|yes| R{rb/control/cutover.json}
+    R -->|absent or state notes| N
+    R -->|state paused, unreadable, or invalid| P[paused]
+    R -->|state r2| B[r2]
+    N --> N1[Python helpers: verify against refs/notes/ci-local/*, publish to the environment's notes ref]
+    P --> P1[reuse nothing; keep the run as a local pending bundle]
+    B --> B1[evidence client in-process: verify in the bucket, upload to the pushed branch's scope]
+```
+
+| Step | `notes` | `paused` | `r2` |
+| --- | --- | --- | --- |
+| Reuse during the review | `local_evidence.py verify` | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope |
+| Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then uploaded |
+| Scope receipt | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` |
+| Execution constraints | enforced | enforced | enforced |
+
+Scope receipts are not part of the move and keep their notes ref in every
+state. Under `r2` the hook reads no `refs/notes/ci-local/<environment>` ref,
+and it hands `affected_scope.py --apply-to` the same two files the Python
+verifier wrote: the accepted cells and the rejections.
+
+A host writes only branch evidence. The destination is the pushed branch of
+this repository, keyed by its branch digest; a pull-request number is never
+used, because the branch already identifies the pull request's evidence and
+needs no GitHub lookup. Under `paused` and `r2` a run publishes nothing, and
+says which reason applies, when:
+
+- it pushes `main` (`main`'s evidence comes from verified rigs and CI), or
+- the remote is not this repository on GitHub, so the branch is no verified
+  destination.
+
+Every withholding rule above (dirty checkout, override, interruption, and
+the rest) still applies first, and reports are still copied to
+`$BISCUIT_CI_EVIDENCE_DIR/<head sha>/<environment>/` before anything names
+them. Bundles are staged under `$BISCUIT_CI_EVIDENCE_DIR/pending-upload/rb/`.
+Publication stays advisory and never changes the hook's exit status:
+
+| Outcome | What the hook reports |
+| --- | --- |
+| Uploaded | the published cell count |
+| Bundle kept (a target failed, or another upload holds it) | recorded locally; CI runs the cells |
+| Bundle could not be uploaded at all | the observation could not be recorded |
+| The run could not be staged | no validation receipt, with the reason |
+| `paused` | the run is retained locally as a pending bundle and not uploaded |
+
+When the bucket cannot answer during the review, nothing is reused and every
+planned cell is scheduled; the hook still checks execution constraints on
+that plan, so a prohibited cell still blocks the push. Input the client
+cannot evaluate (an invalid plan, for example) blocks the review with exit
+status 2, as a failed verifier does on the notes path.
 
 #### How the hook runs
 
@@ -350,7 +439,8 @@ them rather than skipping.
 
 ### Layer 2 — Dependency-scoped CI
 
-`ci.yml` runs on pull requests, pushes to `main`, a nightly schedule, and manual dispatch.
+`ci.yml` runs on pull requests, pushes to `main` (the **post-merge run**), a nightly recovery
+schedule, and manual dispatch.
 `validation` first checks whether successful pull-request CI already proves the tree. When work
 remains, `scope` obtains the changed file set from the event's exact base and head SHAs, verifies
 published evidence per cell, and resolves the plan. `preflight` checks bootstrap prerequisites
@@ -360,20 +450,50 @@ and the canonical recipe surface on the selected runners before execution.
 GitHub events that schedule it, and the planner plans nothing for an environment the event does
 not schedule (recorded as `deferred_environments`). A pull request proves `ubuntu-latest` and
 `macos-latest`, the latter normally from the pre-push hook's local evidence; a push to `main`
-schedules the same two;
-the nightly run (08:00 UTC) plans `windows-latest` and `wsl2-ubuntu`, each over the packages that
-changed since the last successful nightly that proved that environment, with `ubuntu-latest` joining cell-less as the producer
-of WSL2's archives; `workflow_dispatch` plans every environment over the full workspace. A push to
-`main` whose pull request validation is reused therefore plans nothing, and every downstream job
-skips. The `ci:all-os` label plans every environment for a pull request from its next push.
+schedules all four, so a Windows or WSL2 failure surfaces on the merge that caused it; the nightly
+run (08:00 UTC) is recovery for `windows-latest` and `wsl2-ubuntu`, each over the packages that
+changed since that environment's coverage anchor, with `ubuntu-latest` joining cell-less as the
+producer of WSL2's archives; `workflow_dispatch` plans every environment over the full workspace.
+A push to `main` whose pull request validation is reused plans only the environments the pull
+request did not prove: Windows and WSL2. The `ci:all-os` label plans every environment for a pull
+request from its next push.
+
+**The post-merge queue.** Pushes to `main` and the nightly share one concurrency group
+(`ci-post-merge`) with cancellation off, so a merge's Windows and WSL2 work is never cancelled by
+the next merge. GitHub keeps at most one run waiting in a group: when a third run arrives, the
+waiting one is replaced, and its changes are covered by the newer run, which tests `main`'s tip
+when it leaves the queue rather than its own pushed commit. Pull requests still cancel superseded
+runs.
+
+```mermaid
+flowchart LR
+    A[push: merge A] --> Q{post-merge queue}
+    B[push: merge B] --> Q
+    N[nightly recovery] --> Q
+    Q -->|one at a time| R["run at main's tip when it starts"]
+    R --> E[evidence ingestion]
+```
+
+**The evidence authority.** Which evidence store CI reads and writes is one setting,
+read by `python3 scripts/ci/evidence_client.py authority`:
+
+| Authority | Reuse and planning | Publication |
+|---|---|---|
+| `notes` | the Git-note path: `reuse_validation.py`, `local_evidence.py verify`, `nightly-anchors` | `certify-nightly` and `publish-observations` in `ci.yml` |
+| `paused` | nothing is reused; the nightly plans in full | nothing is published; every artifact is kept for recovery |
+| `r2` | `promote`, then `evidence-client anchors read`, then the planner, then `evidence-client verify` | `evidence-ingest.yml` ingests, certifies, and calls the release job |
+
+Under `r2` the push's Linux and macOS cells are reused from the pull request's evidence after
+`promote` copies it into `main`, rather than dropped by `--proven-event`. See
+[Evidence ingestion](../cicd/evidence-ingestion.md).
 
 ```mermaid
 flowchart LR
     PR[pull request] -->|Linux + macOS| Merge[merge to main]
-    Merge -->|same tree already green| Skip[push plans nothing]
+    Merge -->|same tree already green| Win[push plans Windows + WSL2]
     Merge -->|PR run still going| Wait[wait up to 90 min, then reuse]
-    Merge -->|tree never tested| Grid[Linux + macOS grid]
-    Main[main since last green nightly] --> Nightly[nightly: Windows + WSL2]
+    Merge -->|tree never tested| Grid[all four environments]
+    Main[main since each anchor] --> Nightly[nightly recovery: Windows + WSL2]
 ```
 
 Nightly scope is per environment, not per run. Each scheduled environment is anchored to the
@@ -431,6 +551,12 @@ and a failure that nothing orders, the cell is selected and listed in `reopened_
 selection reason names the evidence, and it builds, dispatches, and executes like any selected
 cell. The anchor and every other inherited cell stand.
 
+The planner asks the reader the [evidence authority](#the-evidence-authority) names: the notes
+verifier under `notes` (with the hosted artifact probe that `--artifact-repo` builds, which is used
+on this path only), the `blocked` cells of `evidence-client verify` under `r2`, which checks report
+availability itself. Under `paused`, or when the client cannot answer, every inherited cell is
+reopened: an evidence outage adds work and never removes it.
+
 ```sh
 just cross-check alpha --os windows   # after a green nightly; the rig run fails and is published
 # next nightly, with nothing changed in alpha (or only docs changed):
@@ -480,7 +606,12 @@ just ci-seed --os wsl --package ui   # narrow a pass to one environment or packa
 
 It resolves the full-workspace nightly plan, asks the nightly's own verifier which cells are already
 proved (by an earlier seed, the pre-push hook, or another host), and runs `just cross-check <package>
---os windows|wsl` for each package still owing a cell. Every finished leg publishes its observation
+--os windows|wsl` for each package still owing a cell. The verifier follows the
+[evidence authority](#the-evidence-authority): under `notes` the seed first fetches the
+`windows-latest` and `wsl2-ubuntu` notes (never overwriting local ones) and verifies in Python;
+under `r2` it fetches no notes and asks `evidence-client verify`; under `paused` it reuses nothing
+and says so: every owed cell runs, each leg is kept as a local pending bundle, and the cells stay
+unproved (the command exits nonzero) until those bundles upload after cutover. Every finished leg publishes its observation
 at once, so stopping a pass loses only the leg in flight; running the command again continues where
 it stopped, because what is owed is always re-derived from published proof, never from the progress
 file (`<evidence dir>/seed/<seed id>/state.json`), which only records attempts and their logs.
@@ -506,11 +637,13 @@ An optional Windows-risk workflow, running selected Windows cells before a push,
 
 ### Hosted cell observations
 
-A nightly that fails in one place no longer discards the cells it proved elsewhere. Every scheduled
-hosted producer (a native test job in `_package-ci.yml`, or the WSL2 guest job in `_wsl-ci.yml`)
+A run that fails in one place no longer discards the cells it proved elsewhere. Every
+hosted producer, on every event, (a native test job in `_package-ci.yml`, or the WSL2 guest job in `_wsl-ci.yml`)
 records its finished cell as an observation and uploads it before its area or the workflow knows how
-it ended. A trusted job then publishes the run's observations to the notes refs, where the normal
-verifier reads them like any other producer's.
+it ended; the step holds no credential, so a pull request's upload is data only. On the Git-note
+path a trusted job then publishes a post-merge or nightly run's observations to the notes refs,
+where the normal verifier reads them like any other producer's; on the R2 path
+`evidence-ingest.yml` reads the same artifacts.
 
 ```mermaid
 flowchart LR
@@ -520,7 +653,7 @@ flowchart LR
     comp --> emit["hosted_observations.py emit"]
     gate -. "failed: no completion record" .-> emit
     emit --> obs[upload observation-pkg-gate-env]
-    obs --> pub["publish-observations (schedule only, contents: write)"]
+    obs --> pub["publish-observations (push and schedule, notes path, contents: write)"]
     pub --> notes["refs/notes/ci-local/ENV"]
     obs -. "publisher never ran" .-> recover["next nightly: publish --recent"]
     recover --> notes
@@ -573,7 +706,8 @@ else (expired, altered, deleted, API failure) answers "unavailable" and the cell
 The report artifacts keep the repository's default artifact retention, so hosted proof is reusable
 for that long and no longer; an expired artifact makes the cell run again rather than fail.
 
-`publish-observations` runs only on `schedule`, holds `contents: write` and `actions: read`, and
+`publish-observations` runs only on `push` and `schedule` under the `notes` authority, holds
+`contents: write` and `actions: read`, and
 runs default-branch code from the tested checkout (full history, so an earlier run's head can carry
 its note). It writes notes refs only. A push the remote
 refuses leaves the proof local and prints "hosted observations are local to this runner; remote reuse
@@ -613,24 +747,25 @@ flowchart LR
 A pass from the pre-push hook, a rig, or a hosted cell counts only for its own environment, on the
 same tree or one with the same gate inputs; WSL2 proof never stands in for native Windows.
 
-**Planned release evidence policy:** native Windows and WSL2 passes are not
-required for ordinary merges to `main`. A release will require qualifying
-passing evidence for its release scope on macOS, Linux, native Windows, and
-WSL2. Defining that scope, aggregating its evidence, enforcing the release
-gate, and handling capability gaps are deferred release-process work; this
-policy is not yet implemented by the cadence correction.
+**Release evidence policy:** native Windows and WSL2 passes are not required
+for ordinary merges to `main`. A release requires qualifying passing evidence
+for its release scope on macOS, Linux, native Windows, and WSL2: the planner
+resolves that scope (`--release-packages-file`) and `evidence-client release
+authorize` refuses anything less. The release job runs on the `r2` authority
+only.
 
-`ci.yml` defines exactly 11 top-level jobs: `validation`
-(does successful PR validation cover this tree?), `scope` (source the plan), `preflight`
+`ci.yml` defines exactly 12 top-level jobs: `validation`
+(admit the head; does successful PR validation cover this tree?), `promote` (R2 path: copy merged
+pull requests' evidence into `main` before planning), `scope` (source the plan), `preflight`
 (bootstrap prerequisites per selected OS — no test suite), `build` (the native build owners),
 `area-ci` (one caller identity per selected area), `area-drift` (the planner's areas match
 `sniff`), `permission-scope` (does this change widen the repository's permissions? see
 [Permission-change report](#permission-change-report)), `ci-gate` (the required
 check, a policy-free fold of the other seven blocking jobs),
-`certify-nightly` (publish a successful nightly's coverage certification), `publish-observations`
-(publish finished nightly cells' observations), and advisory `ci-reporting`. Certification and
-observation publication are outside the merge gate; either can fail the scheduled run without
-changing the gate's decision. Every suite belongs to a package, so the plan places it once and
+`certify-nightly` (Git-note path: publish a successful nightly's coverage certification),
+`publish-observations` (Git-note path: publish finished cells' observations), and advisory
+`ci-reporting`. Promotion, certification, and observation publication are outside the merge gate;
+each can fail the run without changing the gate's decision. Every suite belongs to a package, so the plan places it once and
 one owner answers for it. Suites run in their package's cells, except the compile-dependent
 Schematic fresh-output guard described under [native build owners](#one-native-owner-compiles-every-tier-consumes).
 
@@ -734,9 +869,9 @@ is keyed on a displayed name.
 
 **The `ci.yml` title is load-bearing.** A `workflow_run` trigger (a workflow that starts when
 another one finishes) names the workflow it waits for by its *title*, not its file. Both
-`release-plz.yml` and `ci-infra-retry.yml` wait for `Continuous integration`. Renaming the title
-without changing those two triggers would silently stop release preparation and the lost-runner
-retry; nothing would turn red. The `ci_workflow_contracts` suite compares each trigger with
+`evidence-ingest.yml` and `ci-infra-retry.yml` wait for `Continuous integration`. Renaming the title
+without changing those two triggers would silently stop evidence ingestion, release publication,
+and the lost-runner retry; nothing would turn red. The `ci_workflow_contracts` suite compares each trigger with
 `ci.yml`'s actual title, so that mistake fails a test instead.
 
 #### Infrastructure jobs
@@ -746,7 +881,8 @@ is what `needs:`, the plan, and the scripts use; the name is only what you see.
 
 | Job identifier | Displayed name | What it does |
 |---|---|---|
-| `validation` | `Check prior pull request validation` | decides whether a passing pull-request run already proved this tree |
+| `validation` | `Check prior pull request validation` | admits the tested head and decides whether a passing pull-request run already proved this tree |
+| `promote` | `Promote merged evidence` | R2 path: copies merged pull requests' evidence into `main` before planning |
 | `scope` | `Choose required work` | computes the one resolved plan |
 | `preflight` | `Verify build prerequisites (<runner>)` | checks toolchains and tools per selected OS; runs no tests |
 | `build` | automatic: `build (<producer>)` | prepares test archives (see below) |
@@ -1494,14 +1630,17 @@ than the release tag, so the archives are not guaranteed to match the tagged sou
 
 ## Release Strategy
 
-A developer releases by reviewing and merging a draft release pull request: a proposed change
-containing package versions and changelog entries. The release-plz tool prepares it after
-successful automated checks on `main`. A developer can edit the versions and notes before
-merging; publication then creates package tags and GitHub releases from the approved versions.
+A developer releases by reviewing and merging an ordinary pull request that changes package
+versions and changelog entries, calculated with release-plz (the read-only **Release Dry Run**
+shows the calculation for any branch). Merging records the versions on `main`. After the merge's
+post-merge run is ingested, the one release job (`release-publication.yml`, concurrency group
+`r2-release-publication`, never cancelled) finishes any interrupted publication, then creates
+package tags and GitHub releases for the untagged versions at `main`'s tip, and only after the
+evidence client authorizes that exact commit. Nothing opens a release proposal.
 
 Start with [Releasing a version](../releases.md) for the steps, examples of choosing a version,
 changelog locations, and the current limits of internal dependency management. That guide also
-explains what to do when no release proposal appears and how to inspect a calculation without
+explains what to do when nothing is published and how to inspect a calculation without
 publishing anything.
 
 The current configuration disables crates.io publication. The `Distribute binaries` workflow

@@ -1,0 +1,122 @@
+name: Evidence maintenance
+
+# Retention for the evidence bucket, without a service: each recently closed
+# pull request's evidence is classified and its cleanup certified
+# (`retention certify`), then one full sweep collects what two complete
+# sweeps at least a day apart both found unreferenced (`retention sweep`).
+# The rules are in `evidence-client/docs/retention.md`.
+#
+# PROTECTED. It runs on a schedule and by dispatch on the default branch
+# only, never on a pull request event, and checks out the default branch.
+# The writer credential comes from the `evidence-writer` environment, whose
+# deployment branch policy admits the default branch alone. On the Git-note
+# path, and while the authority is paused, there is nothing to maintain and
+# nothing runs. A failure fails this workflow, never `ci-gate`.
+on:
+  schedule:
+    - cron: "15 11 * * *" # after the 08:00 UTC Continuous integration recovery run
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One maintenance pass at a time; a second waits rather than interrupting a
+# sweep.
+concurrency:
+  group: evidence-maintenance
+  cancel-in-progress: false
+
+jobs:
+  authority:
+    name: Read the evidence authority
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.repository == 'yankeeinlondon/rusty-biscuit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      authority: ${{ steps.authority.outputs.authority }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+          if [ "$authority" != r2 ]; then
+            echo "::notice title=evidence maintenance::the evidence authority is ${authority}; nothing to maintain"
+          fi
+
+  retention:
+    name: Certify retention and sweep
+    needs: authority
+    if: needs.authority.outputs.authority == 'r2'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: evidence-writer
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+      # Pull requests closed in the last seven days, so a missed day is
+      # covered by the next one; they are among the hundred most recently
+      # updated closed ones. Certification is idempotent; a merged pull
+      # request whose promotion is not acknowledged yet is refused and
+      # retried here tomorrow.
+      - name: Certify recently closed pull requests
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          since="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
+          numbers="$(gh api \
+            "repos/${GITHUB_REPOSITORY}/pulls?state=closed&sort=updated&direction=desc&per_page=100" \
+            --jq ".[] | select(.closed_at != null and .closed_at >= \"${since}\") | .number")"
+          failed=""
+          for number in ${numbers}; do
+            evidence-client retention certify --pull-request "${number}" || failed="${failed} #${number}"
+          done
+          if [ -n "${failed}" ]; then
+            echo "::error title=evidence retention::certification failed for${failed}"
+            exit 1
+          fi
+      # A sweep that cannot read every listing deletes nothing.
+      - name: Sweep released revisions and unreferenced blobs
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: evidence-client retention sweep

@@ -7713,6 +7713,39 @@ fn a_version_one_whole_environment_acceptance_still_reads_as_reused() {
     assert_eq!(Some(0), verdict, "{summary}");
 }
 
+#[test]
+fn an_evidence_store_locator_is_rendered_with_its_revision() {
+    let temp = TempDir::new("reused-r2");
+    let locator = "r2:rb/main/claudine/windows-latest/L1/0123abcd.json#obs-1";
+    let mut cell = reused_windows_cell();
+    cell["evidence"]["evidence"] = json!({
+        "ref": locator,
+        "commit": "f".repeat(40),
+        "host": null,
+        "observation": "obs-1",
+        "revision": "rev-7",
+    });
+    let (rolled, verdict, summary) = audit_plan(&temp, &nightly_plan(vec![cell]), &[], &[]);
+    assert_eq!(0, rolled.unwrap(), "{summary}");
+    assert_eq!(Some(0), verdict, "{summary}");
+    let results = load_rollup(&temp.path().join("results.json")).unwrap();
+    let evidence = results.cells[0].evidence.clone().expect("the reused cell keeps its link");
+    assert_eq!(locator, evidence.reference);
+    assert_eq!("rev-7", evidence.revision);
+    let markdown = render_grid(&results);
+    assert!(markdown.contains(&format!("`{locator} (revision rev-7)`")), "{markdown}");
+}
+
+#[test]
+fn an_evidence_store_locator_still_needs_off_run_proof() {
+    let temp = TempDir::new("reused-r2-ci");
+    let mut cell = reused_windows_cell();
+    cell["evidence"]["origin"] = json!("ci");
+    cell["evidence"]["evidence"]["ref"] = json!("r2:rb/main/claudine/windows-latest/L1/0123abcd.json#obs-1");
+    let error = refusal_of(&nightly_plan(vec![cell]), &temp);
+    assert!(error.contains("not produced off this run"), "{error}");
+}
+
 fn anchored_plan_text(anchors: Option<serde_json::Value>) -> ResolvedPlan {
     let mut document = json!({
         "schema_version": PLAN_SCHEMA_VERSION,

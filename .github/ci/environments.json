@@ -56,7 +56,7 @@
       "name": "windows-latest",
       "runner": "windows-latest",
       "native_key": "windows-latest",
-      "events": ["schedule", "workflow_dispatch"],
+      "events": ["push", "schedule", "workflow_dispatch"],
       "capabilities": {
         "tmux": {
           "available": false,
@@ -175,7 +175,7 @@
       "name": "wsl2-ubuntu",
       "runner": "windows-latest",
       "native_key": "ubuntu-latest",
-      "events": ["schedule", "workflow_dispatch"],
+      "events": ["push", "schedule", "workflow_dispatch"],
       "capabilities": {
         "tmux": {
           "available": false,

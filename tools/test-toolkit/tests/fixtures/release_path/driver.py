@@ -12,7 +12,7 @@ against a hermetic Git repository or a real-shaped event, with Git, the forge,
 and release-plz at the boundary: Git is real and isolated from host
 configuration (remotes are local bare repositories), the forge is an in-memory
 fake or the real `GitHubForge` against a local HTTP server on 127.0.0.1, and
-release-plz is a recording fake. Nothing reaches the network. Prints one line
+release-plz and the evidence client are recording fakes. Nothing reaches the network. Prints one line
 per named case and exits 1 on any failure or unknown name.
 """
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import atexit
 import copy
+import fnmatch
 import io
 import json
 import os
@@ -32,6 +33,7 @@ import tempfile
 import threading
 import tomllib
 import traceback
+import urllib.parse
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -63,11 +65,6 @@ for leaked in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT",
 CANONICAL = rp.CANONICAL_REPOSITORY
 BOT = "rusty-biscuit-release[bot]"
 SHIPPED_CONFIG = (ROOT / "release-plz.toml").read_text(encoding="utf-8")
-# The shipped `ci.yml` title, read rather than restated, so a rename that the
-# selector does not follow fails the positive preparation case.
-CI_TITLE = next(line.removeprefix("name:").strip()
-                for line in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8").splitlines()
-                if line.startswith("name:"))
 CASES: list = []
 
 
@@ -86,26 +83,6 @@ def expect_error(path_fragment: str, function, *args, **kwargs) -> None:
 
 
 # --- events -----------------------------------------------------------------
-
-def workflow_run_event(**overrides) -> dict:
-    event = {
-        "action": "completed",
-        "workflow_run": {
-            "name": CI_TITLE,
-            "status": "completed",
-            "conclusion": "success",
-            "event": "push",
-            "head_branch": "main",
-            "head_sha": "a" * 40,
-            "repository": {"full_name": CANONICAL},
-            "head_repository": {"full_name": CANONICAL},
-            "id": 1,
-        },
-        "repository": {"full_name": CANONICAL},
-    }
-    event["workflow_run"].update(overrides)
-    return event
-
 
 def pull_request_event() -> dict:
     return {
@@ -134,43 +111,6 @@ def edited(event: dict, path: str, value) -> dict:
     else:
         node[last] = value
     return copy_
-
-
-@case
-def preparation_selects_only_a_successful_ci_push_run_on_main():
-    selection = rp.select_preparation("workflow_run", CANONICAL, workflow_run_event())
-    assert selection.selected and selection.outputs == {"validated_sha": "a" * 40}, selection
-    for overrides, reason in [
-        ({"event": "schedule"}, "schedule"),
-        ({"event": "workflow_dispatch"}, "workflow_dispatch"),
-        ({"event": "pull_request"}, "pull_request"),
-        ({"conclusion": "failure"}, "failure"),
-        ({"status": "in_progress"}, "not completed"),
-        ({"head_branch": "feature"}, "feature"),
-        ({"name": "nightly"}, "nightly"),
-        ({"name": "Release automation"}, "Release automation"),
-        # The pre-rename title: `release-plz.yml` on `main` no longer triggers
-        # on it, so a run carrying it cannot be a current CI run.
-        ({"name": "ci"}, "'ci'"),
-    ]:
-        selection = rp.select_preparation("workflow_run", CANONICAL, workflow_run_event(**overrides))
-        assert not selection.selected and reason in selection.reason, (overrides, selection)
-    assert not rp.select_preparation("push", CANONICAL, workflow_run_event()).selected
-    assert not rp.select_preparation("workflow_run", "someone/fork", workflow_run_event()).selected
-
-
-@case
-def preparation_refuses_a_foreign_head_repository_and_malformed_fields():
-    event = workflow_run_event(head_repository={"full_name": "someone/fork"})
-    expect_error("workflow_run.head_repository.full_name", rp.select_preparation, "workflow_run", CANONICAL, event)
-    expect_error("workflow_run.head_repository", rp.select_preparation, "workflow_run", CANONICAL,
-                 workflow_run_event(head_repository=None))
-    for value, path in [(None, "workflow_run.event"), (rp._ABSENT, "workflow_run.event"), (7, "workflow_run.event"),
-                        ("", "workflow_run.event")]:
-        event = edited(workflow_run_event(), "workflow_run.event", value)
-        expect_error(path, rp.select_preparation, "workflow_run", CANONICAL, event)
-    expect_error("workflow_run.head_sha", rp.select_preparation, "workflow_run", CANONICAL,
-                 workflow_run_event(head_sha="abc123"))
 
 
 @case
@@ -218,24 +158,6 @@ def a_plausible_proposal_failing_identity_is_refused():
 
 
 @case
-def app_configuration_is_required_without_a_default_token_fallback():
-    complete = {"RELEASE_APP_ID": "123", "HAS_RELEASE_APP_PRIVATE_KEY": "true", "RELEASE_APP_BOT_LOGIN": BOT}
-    rp.require_app_configuration(complete, need_bot_login=True)
-    for key, value, named in [
-        ("RELEASE_APP_ID", "", "RELEASE_APP_ID"),
-        ("HAS_RELEASE_APP_PRIVATE_KEY", "false", "RELEASE_APP_PRIVATE_KEY"),
-        ("RELEASE_APP_BOT_LOGIN", "", "RELEASE_APP_BOT_LOGIN"),
-        ("RELEASE_APP_BOT_LOGIN", "rusty-biscuit-release", "RELEASE_APP_BOT_LOGIN"),
-    ]:
-        try:
-            rp.require_app_configuration({**complete, key: value}, need_bot_login=True)
-        except rp.ReleasePathError as error:
-            assert named in str(error), error
-        else:
-            raise AssertionError(f"{key}={value!r} must be refused")
-
-
-@case
 def the_strict_json_loader_refuses_ambiguous_documents():
     assert rp.load_json('{"a": [1, {"b": null}]}', source="x") == {"a": [1, {"b": None}]}
     for text in ['{"a": 1, "a": 2}', '{"a": NaN}', '{"a": Infinity}', '{"a": 1} trailing', '{"a": 1', ""]:
@@ -246,9 +168,9 @@ def the_strict_json_loader_refuses_ambiguous_documents():
 
 
 @case
-def the_shipped_configuration_is_the_two_package_allowlist():
+def the_shipped_configuration_is_the_three_package_allowlist():
     config = rp.load_release_config(SHIPPED_CONFIG)
-    assert config.enabled == rp.APPROVED_RELEASE_SET
+    assert config.enabled == rp.APPROVED_RELEASE_SET == {"git-wt-cli", "sniff-detection-cli", "evidence-client-cli"}
     widened = SHIPPED_CONFIG.replace('name = "darkmatter"\n', 'name = "darkmatter"\nrelease = true\n')
     expect_error("package", rp.load_release_config, widened)
     expect_error("workspace.git_only", rp.load_release_config, SHIPPED_CONFIG.replace("git_only = true", "git_only = false"))
@@ -276,7 +198,7 @@ def per_package_configuration_keeps_settings_and_disables_tags_only_on_recovery(
     expect_error("package darkmatter", rp.package_release_config, config, "darkmatter", recovery=False)
 
 
-# --- a real merge graph -----------------------------------------------------
+# --- a real release history -------------------------------------------------
 
 def git(repo: Path, *args: str) -> str:
     completed = subprocess.run(["git", *args], cwd=repo, capture_output=True, text=True, encoding="utf-8",
@@ -294,89 +216,63 @@ def manifest(name: str, version: str) -> str:
     return f'[package]\nname = "{name}"\nversion = {version}\n'
 
 
-_TEMPLATES: dict[bool, dict] = {}
+# Where each release-enabled package's manifest lives in the fixture.
+PACKAGE_DIRS = {"sniff-detection-cli": "sniff/cli", "git-wt-cli": "worktree/cli",
+                "evidence-client-cli": "evidence-client/cli"}
+_TEMPLATES: dict[str, dict] = {}
 
 
-def release_repository(name: str, *, extra_bump: bool = False) -> dict:
-    """main: A → B, release-plz-x: A → H (bumps both CLIs), M = merge of H
-    into B with a merge commit, then main advances to C, which bumps a CLI
-    again; checked out detached at M. Returns the commits. Each graph is built
-    once per process and copied for every later caller."""
-    if extra_bump not in _TEMPLATES:
-        _TEMPLATES[extra_bump] = _build_release_repository(f"template-{extra_bump}", extra_bump=extra_bump)
-    template = _TEMPLATES[extra_bump]
+def release_repository(name: str) -> dict:
+    """main: A (every package at 0.1.0) → H (bumps `sniff-detection-cli` to
+    0.2.0 and `git-wt-cli` to 0.1.1) → C (main moves on: `sniff-detection-cli`
+    9.9.9); `side`: A → S, never merged. Checked out detached at H. Returns
+    the commits. The graph is built once per process and copied for every
+    later caller."""
+    if "graph" not in _TEMPLATES:
+        _TEMPLATES["graph"] = _build_release_repository("template")
+    template = _TEMPLATES["graph"]
     repo = SCRATCH / name
     shutil.copytree(template["repo"], repo, symlinks=True)
     return {**template, "repo": repo}
 
 
-def _build_release_repository(name: str, *, extra_bump: bool) -> dict:
+def _build_release_repository(name: str) -> dict:
     repo = SCRATCH / name
     repo.mkdir()
     git(repo, "init", "--quiet", "--initial-branch=main")
-    write(repo, "Cargo.toml", '[workspace]\nmembers = ["sniff/cli", "worktree/cli", "other"]\n'
+    write(repo, "Cargo.toml", '[workspace]\nmembers = ["sniff/cli", "worktree/cli", "evidence-client/cli", "other"]\n'
                               '[workspace.package]\nversion = "0.1.0"\n')
     write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"0.1.0"'))
     write(repo, "worktree/cli/Cargo.toml", manifest("git-wt-cli", "{ workspace = true }"))
+    write(repo, "evidence-client/cli/Cargo.toml", manifest("evidence-client-cli", '"0.1.0"'))
     write(repo, "other/Cargo.toml", manifest("other", '"0.1.0"'))
-    # An unchanged fixture that is not valid TOML is never read.
+    # A fixture outside the workspace that is not valid TOML is never read.
     write(repo, "fixtures/broken/Cargo.toml", "this is [not toml\n")
     write(repo, "release-plz.toml", SHIPPED_CONFIG)
+    write(repo, "README.md", "fixture\n")
     git(repo, "add", "-A")
     git(repo, "commit", "--quiet", "-m", "A")
     a = git(repo, "rev-parse", "HEAD")
-    git(repo, "switch", "--quiet", "-c", "release-plz-x")
+    git(repo, "switch", "--quiet", "-c", "side")
+    write(repo, "README.md", "side\n")
+    git(repo, "add", "-A")
+    git(repo, "commit", "--quiet", "-m", "S")
+    side = git(repo, "rev-parse", "HEAD")
+    git(repo, "switch", "--quiet", "main")
     write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"0.2.0"'))
     write(repo, "worktree/cli/Cargo.toml", manifest("git-wt-cli", '"0.1.1"'))
     write(repo, "sniff/cli/CHANGELOG.md", "## [0.2.0]\n")
-    if extra_bump:
-        write(repo, "other/Cargo.toml", manifest("other", '"0.2.0"'))
-    git(repo, "commit", "--quiet", "-am", "chore: release")
     git(repo, "add", "-A")
-    git(repo, "commit", "--quiet", "--allow-empty", "-m", "changelog")
+    git(repo, "commit", "--quiet", "-m", "H: release versions")
     h = git(repo, "rev-parse", "HEAD")
-    git(repo, "switch", "--quiet", "main")
-    write(repo, "README.md", "unrelated\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "--quiet", "-m", "B")
-    b = git(repo, "rev-parse", "HEAD")
-    git(repo, "merge", "--quiet", "--no-ff", "-m", "M", "release-plz-x")
-    m = git(repo, "rev-parse", "HEAD")
     write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"9.9.9"'))
     git(repo, "commit", "--quiet", "-am", "C")
     c = git(repo, "rev-parse", "HEAD")
-    git(repo, "checkout", "--quiet", "--detach", m)
-    return {"repo": repo, "A": a, "B": b, "H": h, "M": m, "C": c}
+    git(repo, "checkout", "--quiet", "--detach", h)
+    return {"repo": repo, "A": a, "S": side, "H": h, "C": c}
 
 
-@case
-def topology_accepts_only_a_two_parent_merge_of_the_final_commit():
-    graph = release_repository("topology")
-    runner = rp.Runner()
-    repo = graph["repo"]
-    assert rp.verify_publication_topology(runner, repo, graph["M"], graph["H"]) == graph["A"]
-    # A different final commit (the proposal moved after review).
-    expect_error("pull_request.merge_commit_sha", rp.verify_publication_topology, runner, repo, graph["M"], graph["B"])
-    # The checkout is not the event's merge commit.
-    expect_error("checkout", rp.verify_publication_topology, runner, repo, graph["C"], graph["H"])
-    # Squash or rebase: a single-parent commit.
-    git(repo, "checkout", "--quiet", "--detach", graph["C"])
-    expect_error("pull_request.merge_commit_sha", rp.verify_publication_topology, runner, repo, graph["C"], graph["H"])
-
-
-@case
-def candidates_come_from_the_proposal_not_a_later_main():
-    graph = release_repository("candidates")
-    candidates = rp.publication_candidates(rp.Runner(), graph["repo"], graph["A"], graph["H"])
-    assert [(c.package, c.tag, c.manifest) for c in candidates] == [
-        ("git-wt-cli", "git-wt-cli-v0.1.1", "worktree/cli/Cargo.toml"),
-        ("sniff-detection-cli", "sniff-detection-cli-v0.2.0", "sniff/cli/Cargo.toml"),
-    ], candidates
-    extra = release_repository("candidates-extra", extra_bump=True)
-    expect_error("proposal", rp.publication_candidates, rp.Runner(), extra["repo"], extra["A"], extra["H"])
-
-
-# --- remote state, publication, recovery ------------------------------------
+# --- remote state, the evidence client, publication, recovery ---------------
 
 class FakeForge(rp.Forge):
     def __init__(self):
@@ -389,6 +285,9 @@ class FakeForge(rp.Forge):
             raise rp.ReleasePathError(f"ls-remote {tag}", "HTTP 503")
         return self.tags.get(tag)
 
+    def remote_tags(self, prefix):
+        return {tag: target for tag, target in self.tags.items() if tag.startswith(prefix)}
+
     def release(self, tag):
         return self.releases.get(tag, rp.ReleaseRecord(exists=False))
 
@@ -396,20 +295,81 @@ class FakeForge(rp.Forge):
         return 4242
 
 
+def released_before(forge: FakeForge, graph: dict) -> None:
+    """Every package's 0.1.0 tag names A, with its Release."""
+    for package in PACKAGE_DIRS:
+        forge.tags[f"{package}-v0.1.0"] = graph["A"]
+        forge.releases[f"{package}-v0.1.0"] = rp.ReleaseRecord(exists=True, url="u")
+
+
+MANIFEST_REF = {"sha256": "ab" * 32, "bytes": 900}
+
+
+def _forge_state(forge: FakeForge, tag: str, head: str) -> str:
+    target, record = forge.tags.get(tag), forge.releases.get(tag, rp.ReleaseRecord(exists=False))
+    if target is None:
+        return "new"
+    return "complete" if record.exists else "recover"
+
+
+def client_authorization(forge: FakeForge, request: dict, **overrides) -> dict:
+    """What the real client prints for `request` against `forge`: authorized,
+    with each candidate's forge state, every previous tag's target, and
+    `recovery` once any tag exists."""
+    head = request["head"]
+    candidates = []
+    for entry in request["candidates"]:
+        item = dict(entry, state=_forge_state(forge, entry["tag"], head))
+        if "previous_tag" in entry:
+            item["previous_target"] = forge.tags[entry["previous_tag"]]
+        candidates.append(item)
+    recovery = any(item["state"] != "new" for item in candidates)
+    document = {"kind": "release_authorization", "schema_version": 1, "repository_id": rp.CANONICAL_REPOSITORY_ID,
+                "outcome": "authorized", "basis": "recovery" if recovery else "fresh", "head": head,
+                "manifest": dict(MANIFEST_REF), "candidates": candidates, "reasons": []}
+    if not recovery:
+        document["main_tip"] = head
+    document.update(overrides)
+    return {key: value for key, value in document.items() if value is not rp._ABSENT}
+
+
+def client_record(forge: FakeForge, tag: str, head: str) -> dict:
+    """What the real client's `record-result` prints for `tag`."""
+    state = {"new": "not-published", "recover": "tagged", "complete": "published"}[_forge_state(forge, tag, head)]
+    document = {"kind": "publication_record", "schema_version": 1, "tag": tag, "state": state, "appended": True,
+                "reasons": []}
+    if state != "not-published":
+        entry = {"state": state, "tag_target": head, "time": 1800000000}
+        if state == "published":
+            entry["release_id"] = 900
+        document["result"] = {"kind": "publication_result", "schema_version": 1,
+                              "repository_id": rp.CANONICAL_REPOSITORY_ID, "tag": tag, "head": head,
+                              "manifest": dict(MANIFEST_REF), "entries": [entry]}
+    return document
+
+
 class FakeReleasePlz(rp.Runner):
     """Real Git; a recording release-plz that creates what its configuration
-    asks for on the fake forge."""
+    asks for on the fake forge, and a fake `evidence-client` that answers
+    from the same forge. `events` orders every release-plz and client call."""
 
-    def __init__(self, forge: FakeForge, head: str, exit_for: dict[str, int] | None = None):
+    def __init__(self, forge: FakeForge, head: str, exit_for: dict[str, int] | None = None,
+                 authorization: dict | None = None, client_exit: int | None = None):
         self.forge, self.head, self.exit_for, self.calls = forge, head, exit_for or {}, []
+        self.authorization, self.client_exit = authorization, client_exit
+        self.events: list[tuple[str, str]] = []
+        self.client_calls: list[dict] = []
 
     def run(self, argv, *, cwd, env=None):
+        if argv[0] == "evidence-client":
+            return self.client(argv, env)
         if argv[0] != "release-plz":
             return super().run(argv, cwd=cwd, env=env)
         config = tomllib.loads(Path(argv[argv.index("--config") + 1]).read_text(encoding="utf-8"))
         package = config["package"][0]["name"]
-        version = tomllib.loads((cwd / f"{'sniff' if package.startswith('sniff') else 'worktree'}/cli/Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
+        version = tomllib.loads((cwd / PACKAGE_DIRS[package] / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
         tag = f"{package}-v{version}"
+        self.events.append(("release-plz", tag))
         self.calls.append({
             "argv": list(argv), "package": package, "config": config,
             "head": git(cwd, "rev-parse", "HEAD"), "local_tags": git(cwd, "tag", "--list").split(),
@@ -422,26 +382,218 @@ class FakeReleasePlz(rp.Runner):
             self.forge.releases[tag] = rp.ReleaseRecord(exists=True, url=f"https://example.invalid/{tag}")
         return subprocess.CompletedProcess(argv, code, "", "")
 
+    def client(self, argv, env):
+        self.client_calls.append({"argv": list(argv), "env": dict(env or {})})
+        if self.client_exit is not None:
+            envelope = {"error": {"exit_code": self.client_exit, "message": "store unavailable"}}
+            return subprocess.CompletedProcess(argv, self.client_exit, json.dumps(envelope), "")
+        if argv[2] == "authorize":
+            self.events.append(("authorize", ""))
+            request = json.loads(Path(argv[argv.index("--request") + 1]).read_text(encoding="utf-8"))
+            document = self.authorization or client_authorization(self.forge, request)
+            code = 0 if document["outcome"] in ("authorized", "nothing-to-release") else 1
+            return subprocess.CompletedProcess(argv, code, json.dumps(document), "")
+        tag = argv[argv.index("--tag") + 1]
+        self.events.append(("record", tag))
+        document = client_record(self.forge, tag, self.head)
+        return subprocess.CompletedProcess(argv, 0 if document["state"] in ("tagged", "published") else 1,
+                                           json.dumps(document), "")
 
-def run_publication(name: str, prepare=None, exit_for=None, local_tag: str | None = None):
-    graph = release_repository(name)
+
+def authorized(forge: FakeForge, graph: dict, candidates, **overrides) -> rp.Authorization:
+    request = rp.release_request(graph["H"], candidates)
+    return rp.parse_authorization(json.dumps(client_authorization(forge, request, **overrides)))
+
+
+def run_publication(name: str, prepare=None, exit_for=None, local_tag: str | None = None, overrides=None,
+                    graph: dict | None = None, forge: FakeForge | None = None):
+    graph = graph or release_repository(name)
     if local_tag:
         git(graph["repo"], "tag", local_tag, graph["H"])
-    forge = FakeForge()
-    if prepare:
-        prepare(forge, graph["H"])
+    if forge is None:
+        forge = FakeForge()
+        released_before(forge, graph)
+        if prepare:
+            prepare(forge, graph["H"])
     runner = FakeReleasePlz(forge, graph["H"], exit_for)
-    candidates = rp.publication_candidates(runner, graph["repo"], graph["A"], graph["H"])
+    config = rp.load_release_config(SHIPPED_CONFIG)
+    candidates = rp.publication_candidates(runner, graph["repo"], graph["H"], config, forge)
+    authorization = authorized(forge, graph, candidates, **(overrides or {}))
+    client = rp.EvidenceClientRunner(runner, "evidence-client", repo=graph["repo"], env={})
     env = rp.automation_env({"PATH": os.environ["PATH"], "GITHUB_TOKEN": "default"}, token="app-token", bot_login=BOT, bot_id=4242)
     with redirect_stdout(io.StringIO()):
         result = rp.publish(runner=runner, forge=forge, repo=graph["repo"], workdir=SCRATCH / f"{name}-work",
-                            config=rp.load_release_config(SHIPPED_CONFIG), candidates=candidates,
-                            head_sha=graph["H"], env=env)
+                            config=config, candidates=candidates, head_sha=graph["H"], authorization=authorization,
+                            record=client.record_result, env=env)
     return result, runner, forge, graph
 
 
 @case
-def new_candidates_are_published_from_the_final_commit_one_package_each():
+def candidates_are_the_untagged_enabled_subset_at_the_head():
+    graph = release_repository("candidates")
+    config = rp.load_release_config(SHIPPED_CONFIG)
+    forge = FakeForge()
+    released_before(forge, graph)
+    forge.tags["git-wt-cli-v0.0.9"] = graph["A"]
+    forge.tags["git-wt-cli-v0.1.1-rc.1"] = graph["A"]
+    forge.tags["git-wt-cli-v0.2.0"] = graph["S"]  # a later version is never "previous"
+    forge.tags["git-wt-cli-vnext"] = graph["A"]  # not a SemVer tag of this package
+    candidates = rp.publication_candidates(rp.Runner(), graph["repo"], graph["H"], config, forge)
+    # evidence-client-cli 0.1.0 was released at A: not a candidate. Only an
+    # untagged enabled version is, never "exactly the approved set".
+    assert [(c.package, c.tag, c.manifest, c.previous_tag, c.previous_target) for c in candidates] == [
+        ("git-wt-cli", "git-wt-cli-v0.1.1", "worktree/cli/Cargo.toml", "git-wt-cli-v0.1.1-rc.1", graph["A"]),
+        ("sniff-detection-cli", "sniff-detection-cli-v0.2.0", "sniff/cli/Cargo.toml", "sniff-detection-cli-v0.1.0", graph["A"]),
+    ], candidates
+    # A tag at the head stays in the batch (an unfinished publication); a
+    # first release has no previous tag.
+    forge.tags["git-wt-cli-v0.1.1"] = graph["H"]
+    del forge.tags["evidence-client-cli-v0.1.0"]
+    candidates = rp.publication_candidates(rp.Runner(), graph["repo"], graph["H"], config, forge)
+    assert [(c.package, c.previous_tag) for c in candidates] == [
+        ("evidence-client-cli", None), ("git-wt-cli", "git-wt-cli-v0.1.1-rc.1"),
+        ("sniff-detection-cli", "sniff-detection-cli-v0.1.0")], candidates
+    # Main moved on: the head's candidates do not change.
+    later = rp.publication_candidates(rp.Runner(), graph["repo"], graph["C"], config, forge)
+    assert ("sniff-detection-cli", "sniff-detection-cli-v9.9.9") in [(c.package, c.tag) for c in later], later
+    # Nothing untagged: an empty request, which plans and publishes nothing.
+    for tag in ("evidence-client-cli-v0.1.0", "git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"):
+        forge.tags[tag] = graph["A"]
+    assert rp.publication_candidates(rp.Runner(), graph["repo"], graph["H"], config, forge) == []
+    assert rp.release_packages([]) == {"kind": "release_packages", "schema_version": 1, "packages": []}
+    assert rp.release_request(graph["H"], []) == {"kind": "release_request", "schema_version": 1,
+                                                  "repository_id": rp.CANONICAL_REPOSITORY_ID, "head": graph["H"],
+                                                  "candidates": []}
+    # A release-enabled package no workspace member declares is refused.
+    missing = rp.ReleaseConfig(config.workspace, {**config.packages, "gone-cli": {"name": "gone-cli", "release": True}})
+    expect_error(f"{graph['H']}:gone-cli", rp.publication_candidates, rp.Runner(), graph["repo"], graph["H"], missing,
+                 forge)
+
+
+@case
+def previous_release_tags_follow_semver_precedence():
+    tags = {f"x-v{version}": "a" * 40 for version in
+            ("1.0.0-alpha", "1.0.0-alpha.1", "1.0.0-alpha.beta", "1.0.0-beta.2", "1.0.0-beta.11", "1.0.0-rc.1",
+             "1.0.0", "0.9.10", "0.10.0", "2.0.0")}
+    tags["x-vbroken"] = "a" * 40
+    tags["x-extra-v9.0.0"] = "a" * 40
+    for version, previous in [("1.0.1", "x-v1.0.0"), ("1.0.0", "x-v1.0.0-rc.1"), ("1.0.0-rc.1", "x-v1.0.0-beta.11"),
+                              ("1.0.0-beta.11", "x-v1.0.0-beta.2"), ("1.0.0-alpha.beta", "x-v1.0.0-alpha.1"),
+                              ("0.10.0", "x-v0.9.10"), ("0.9.10", None), ("1.0.0+build.7", "x-v1.0.0-rc.1")]:
+        assert rp.previous_release_tag("x", version, tags) == previous, (version, previous)
+
+
+@case
+def malformed_authorizations_are_refused_at_a_located_path():
+    head, previous = "1" * 40, "2" * 40
+    control = {"kind": "release_authorization", "schema_version": 1, "repository_id": rp.CANONICAL_REPOSITORY_ID,
+               "outcome": "authorized", "basis": "fresh", "head": head, "main_tip": head,
+               "manifest": dict(MANIFEST_REF),
+               "candidates": [{"package": "git-wt-cli", "version": "0.1.1", "tag": "git-wt-cli-v0.1.1",
+                               "previous_tag": "git-wt-cli-v0.1.0", "previous_target": previous, "state": "new"}],
+               "reasons": []}
+    parsed = rp.parse_authorization(json.dumps(control))
+    assert parsed.head == head and parsed.manifest == rp.ContentRef("ab" * 32, 900), parsed
+    assert parsed.candidates[0].previous_target == previous and parsed.candidates[0].state == "new"
+    refused = rp.parse_authorization(json.dumps({**{k: v for k, v in control.items() if k not in ("basis", "manifest", "main_tip")},
+                                                 "outcome": "not-ready", "reasons": ["not-ready: x"]}))
+    assert refused.outcome == "not-ready" and refused.basis is None
+
+    def candidate(**changes):
+        entry = {**control["candidates"][0], **changes}
+        return [{k: v for k, v in entry.items() if v is not rp._ABSENT}]
+
+    src = "release_authorization"
+    for changes, path, message in [
+        ({"kind": "release_manifest"}, f"{src}.kind", "must be 'release_authorization'"),
+        ({"kind": rp._ABSENT, "repository_id": "x"}, f"{src}.kind", "found absent"),
+        ({"schema_version": 2, "outcome": 7}, f"{src}.schema_version", "must be 1"),
+        ({"schema_version": True}, f"{src}.schema_version", "must be 1"),
+        ({"extra": 1}, f"{src}.extra", "is not a field"),
+        ({"main_tip": None}, f"{src}.main_tip", "is null"),
+        ({"head": rp._ABSENT}, f"{src}.head", "is absent"),
+        ({"head": "A" * 40}, f"{src}.head", "40-digit"),
+        ({"repository_id": 0}, f"{src}.repository_id", "must be positive"),
+        ({"repository_id": "1"}, f"{src}.repository_id", "must be an integer"),
+        ({"outcome": "published"}, f"{src}.outcome", "must be one of"),
+        ({"basis": "later"}, f"{src}.basis", "must be one of"),
+        ({"basis": rp._ABSENT}, f"{src}.basis", "exactly when the outcome is authorized"),
+        ({"manifest": rp._ABSENT}, f"{src}.manifest", "cites its manifest"),
+        ({"manifest": {"sha256": "AB" * 32, "bytes": 900}}, f"{src}.manifest.sha256", "64 lowercase hex"),
+        ({"manifest": {"sha256": "ab" * 32, "bytes": 0}}, f"{src}.manifest.bytes", "must be positive"),
+        ({"manifest": {**MANIFEST_REF, "key": "x"}}, f"{src}.manifest.key", "is not a field"),
+        ({"reasons": ["not-ready: x"]}, f"{src}.reasons", "must be empty exactly when"),
+        ({"reasons": [""]}, f"{src}.reasons[0]", "non-empty string"),
+        ({"candidates": {}}, f"{src}.candidates", "must be a list"),
+        ({"candidates": candidate(tag="git-wt-cli-v9")}, f"{src}.candidates[0].tag", "must be git-wt-cli-v0.1.1"),
+        ({"candidates": candidate(version="0.1")}, f"{src}.candidates[0].version", "SemVer"),
+        ({"candidates": candidate(state="published")}, f"{src}.candidates[0].state", "must be one of"),
+        ({"candidates": candidate(state=rp._ABSENT)}, f"{src}.candidates[0].state", "is absent"),
+        ({"candidates": candidate(previous_target=rp._ABSENT)}, f"{src}.candidates[0].previous_target", "exactly when"),
+        ({"candidates": candidate(previous_tag="sniff-v1.0.0")}, f"{src}.candidates[0].previous_tag", "earlier git-wt-cli-v*"),
+        ({"candidates": candidate(previous_tag="git-wt-cli-v0.1.1")}, f"{src}.candidates[0].previous_tag", "earlier"),
+        ({"candidates": candidate(previous_target="z" * 40)}, f"{src}.candidates[0].previous_target", "40-digit"),
+        ({"candidates": candidate(extra=1)}, f"{src}.candidates[0].extra", "is not a field"),
+        ({"candidates": candidate() + candidate()}, f"{src}.candidates", "sorted by package"),
+    ]:
+        document = {k: v for k, v in {**control, **changes}.items() if v is not rp._ABSENT}
+        at(path, message, rp.parse_authorization, json.dumps(document))
+    duplicate = json.dumps(control)[:-1] + ', "outcome": "authorized"}'
+    at(src, "duplicate", rp.parse_authorization, duplicate)
+    at(src, "must be an object", rp.parse_authorization, "[]")
+
+
+@case
+def publication_records_are_validated_and_bound_to_the_authorization():
+    forge, head = FakeForge(), "1" * 40
+    forge.tags["x-v1.0.0"] = head
+    forge.releases["x-v1.0.0"] = rp.ReleaseRecord(exists=True, url="u")
+    control = client_record(forge, "x-v1.0.0", head)
+    record = rp.parse_publication_record(json.dumps(control))
+    assert (record.state, record.head, record.manifest, record.last_state) == (
+        "published", head, rp.ContentRef("ab" * 32, 900), "published"), record
+    unpublished = {key: value for key, value in control.items() if key != "result"}
+    assert rp.parse_publication_record(json.dumps({**unpublished, "state": "not-published"})).head is None
+
+    def result(**changes):
+        return {**control["result"], **changes}
+
+    def entry(**changes):
+        item = {**control["result"]["entries"][0], **changes}
+        return [{k: v for k, v in item.items() if v is not rp._ABSENT}]
+
+    src, res = "publication_record", "publication_record.result"
+    for changes, path, message in [
+        ({"kind": "publication_result"}, f"{src}.kind", "must be 'publication_record'"),
+        ({"schema_version": 3}, f"{src}.schema_version", "must be 1"),
+        ({"state": "done"}, f"{src}.state", "must be one of"),
+        ({"appended": "yes"}, f"{src}.appended", "must be a boolean"),
+        ({"result": rp._ABSENT}, f"{src}.result", "is absent, but the state is 'published'"),
+        ({"result": result(kind="publication_record")}, f"{res}.kind", "must be 'publication_result'"),
+        ({"result": result(repository_id=7)}, f"{res}.repository_id", f"must be {rp.CANONICAL_REPOSITORY_ID}"),
+        ({"result": result(tag="y-v1.0.0")}, f"{res}.tag", "must be 'x-v1.0.0'"),
+        ({"result": result(entries=[])}, f"{res}.entries", "non-empty"),
+        ({"result": result(entries=entry(tag_target="2" * 40))}, f"{res}.entries[0].tag_target", "result's head"),
+        ({"result": result(entries=entry(release_id=rp._ABSENT))}, f"{res}.entries[0].release_id", "exactly when"),
+        ({"result": result(entries=entry(time=-1))}, f"{res}.entries[0].time", "negative"),
+        ({"result": result(extra=1)}, f"{res}.extra", "is not a field"),
+    ]:
+        document = {k: v for k, v in {**control, **changes}.items() if v is not rp._ABSENT}
+        at(path, message, rp.parse_publication_record, json.dumps(document))
+    graph_head = head
+    authorization = rp.Authorization(rp.CANONICAL_REPOSITORY_ID, "authorized", "fresh", graph_head, graph_head,
+                                     rp.ContentRef("ab" * 32, 900), (), ())
+    rp.check_publication_record(record, authorization, "x-v1.0.0")
+    at("publication result x-v1.0.0.head", "authorized at", rp.check_publication_record, record,
+       rp.Authorization(**{**authorization.__dict__, "head": "3" * 40}), "x-v1.0.0")
+    at("publication result x-v1.0.0.manifest", "prepared manifest", rp.check_publication_record, record,
+       rp.Authorization(**{**authorization.__dict__, "manifest": rp.ContentRef("cd" * 32, 900)}), "x-v1.0.0")
+    conflict = rp.PublicationRecord("x-v1.0.0", "conflict", False, ("tag-conflict: elsewhere",), None, None, None)
+    at("publication result x-v1.0.0", "tag-conflict", rp.check_publication_record, conflict, authorization, "x-v1.0.0")
+
+
+@case
+def new_candidates_are_published_from_the_head_one_package_each():
     result, runner, forge, graph = run_publication("publish-new")
     assert result.exit_status == 0 and not result.failures, result
     assert [call["package"] for call in runner.calls] == ["git-wt-cli", "sniff-detection-cli"]
@@ -453,8 +605,42 @@ def new_candidates_are_published_from_the_final_commit_one_package_each():
         assert "--manifest-path" in call["argv"] and "--forge" in call["argv"]
         assert "GITHUB_TOKEN" not in call["env"] and call["env"]["GIT_TOKEN"] == "app-token"
         assert call["env"]["GIT_COMMITTER_EMAIL"] == f"4242+{BOT}@users.noreply.github.com"
-    assert set(forge.tags.values()) == {graph["H"]} and len(forge.tags) == 2
+    assert {tag: target for tag, target in forge.tags.items() if target == graph["H"]} == {
+        "git-wt-cli-v0.1.1": graph["H"], "sniff-detection-cli-v0.2.0": graph["H"]}
     assert all(c.state == rp.COMPLETE for c in result.candidates)
+
+
+@case
+def results_are_recorded_after_each_github_write():
+    result, runner, _, _ = run_publication("publish-order")
+    assert result.exit_status == 0, result
+    assert runner.events == [("release-plz", "git-wt-cli-v0.1.1"), ("record", "git-wt-cli-v0.1.1"),
+                             ("release-plz", "sniff-detection-cli-v0.2.0"), ("record", "sniff-detection-cli-v0.2.0")], \
+        runner.events
+    for call in runner.client_calls:
+        assert call["argv"][:3] == ["evidence-client", "release", "record-result"], call
+        assert call["argv"][-2:] == ["--output", "json"], call
+
+    # A record that does not bind the authorization stops the batch after the
+    # first write; nothing further is released.
+    graph = release_repository("publish-record-mismatch")
+    forge = FakeForge()
+    released_before(forge, graph)
+    runner = FakeReleasePlz(forge, graph["H"])
+    config = rp.load_release_config(SHIPPED_CONFIG)
+    candidates = rp.publication_candidates(runner, graph["repo"], graph["H"], config, forge)
+    authorization = authorized(forge, graph, candidates, manifest={"sha256": "cd" * 32, "bytes": 900})
+
+    def record(tag):
+        runner.events.append(("record", tag))
+        return rp.parse_publication_record(json.dumps(client_record(forge, tag, graph["H"])))
+
+    with redirect_stdout(io.StringIO()):
+        result = rp.publish(runner=runner, forge=forge, repo=graph["repo"], workdir=SCRATCH / "mismatch-work",
+                            config=config, candidates=candidates, head_sha=graph["H"], authorization=authorization, record=record,
+                            env={"PATH": os.environ["PATH"]})
+    assert result.exit_status == 1 and [call["package"] for call in runner.calls] == ["git-wt-cli"], result
+    assert any("prepared manifest" in failure for failure in result.failures), result.failures
 
 
 @case
@@ -465,6 +651,9 @@ def a_complete_rerun_writes_nothing():
             forge.releases[tag] = rp.ReleaseRecord(exists=True, url="u")
     result, runner, _, _ = run_publication("publish-rerun", complete)
     assert result.exit_status == 0 and runner.calls == [], (result, runner.calls)
+    # Each complete tag's result is still reconciled; the client writes
+    # nothing when the state is unchanged.
+    assert runner.events == [("record", "git-wt-cli-v0.1.1"), ("record", "sniff-detection-cli-v0.2.0")], runner.events
 
 
 @case
@@ -482,6 +671,106 @@ def a_tag_without_its_release_is_recovered_without_moving_the_tag():
 
 
 @case
+def a_partial_batch_resumes_idempotently():
+    graph = release_repository("publish-resume")
+    forge = FakeForge()
+    released_before(forge, graph)
+    first, runner, forge, _ = run_publication("publish-resume", exit_for={"sniff-detection-cli": 3}, graph=graph,
+                                              forge=forge)
+    assert first.exit_status == 3 and [call["package"] for call in runner.calls] == ["git-wt-cli", "sniff-detection-cli"]
+    # Main moved on; the rerun recovers at the authorized head, not main's tip.
+    second, runner, forge, _ = run_publication("publish-resume-2", graph=graph, forge=forge)
+    assert second.exit_status == 0 and [call["package"] for call in runner.calls] == ["sniff-detection-cli"], second
+    assert runner.events == [("record", "git-wt-cli-v0.1.1"), ("release-plz", "sniff-detection-cli-v0.2.0"),
+                             ("record", "sniff-detection-cli-v0.2.0")], runner.events
+    assert forge.tags["git-wt-cli-v0.1.1"] == forge.tags["sniff-detection-cli-v0.2.0"] == graph["H"]
+    third, runner, _, _ = run_publication("publish-resume-3", graph=graph, forge=forge)
+    assert third.exit_status == 0 and runner.calls == [], third
+
+
+@case
+def publication_refuses_without_a_verified_authorization():
+    head_failures = [
+        ({"outcome": "not-ready", "basis": rp._ABSENT, "reasons": ["not-ready: alpha/macos-latest/L1 missing"]},
+         "not-ready"),
+        ({"outcome": "main-advanced", "basis": rp._ABSENT, "reasons": ["main-advanced: tip moved"]}, "main-advanced"),
+        ({"outcome": "stale-prepared-release", "basis": rp._ABSENT, "reasons": ["stale-prepared-release: x"]},
+         "stale-prepared-release"),
+        ({"repository_id": 7}, "repository_id"),
+        ({"head": "f" * 40, "main_tip": "f" * 40}, "but the request is for"),
+        ({"main_tip": "e" * 40}, "holds only at main's tip"),
+        ({"main_tip": rp._ABSENT}, "holds only at main's tip"),
+        ({"basis": "recovery", "main_tip": rp._ABSENT}, "no candidate's tag exists"),
+    ]
+    for index, (overrides, reason) in enumerate(head_failures):
+        result, runner, _, _ = run_publication(f"refuse-auth-{index}", overrides=overrides)
+        assert result.exit_status == 1 and runner.calls == [], (overrides, result, runner.calls)
+        assert any(reason in failure for failure in result.failures), (overrides, result.failures)
+
+    # The client's candidates, states, and previous targets must match Git and the forge.
+    graph = release_repository("refuse-candidates")
+    forge = FakeForge()
+    released_before(forge, graph)
+    config = rp.load_release_config(SHIPPED_CONFIG)
+    candidates = rp.publication_candidates(rp.Runner(), graph["repo"], graph["H"], config, forge)
+    request = rp.release_request(graph["H"], candidates)
+    base = client_authorization(forge, request)
+    for edit, reason in [
+        (lambda doc: doc["candidates"].pop(), "but the candidates at"),
+        (lambda doc: doc["candidates"][0].update(state="prepared"), "only ['complete', 'new', 'recover']"),
+        (lambda doc: doc["candidates"][0].update(state="complete"), "the forge now shows"),
+        (lambda doc: doc["candidates"][0].update(previous_target="d" * 40), "previous_target"),
+    ]:
+        document = copy.deepcopy(base)
+        edit(document)
+        runner = FakeReleasePlz(forge, graph["H"])
+        with redirect_stdout(io.StringIO()):
+            result = rp.publish(runner=runner, forge=forge, repo=graph["repo"], workdir=SCRATCH / "refuse-work",
+                                config=config, candidates=candidates, head_sha=graph["H"],
+                                authorization=rp.parse_authorization(json.dumps(document)),
+                                record=lambda tag: (_ for _ in ()).throw(AssertionError("nothing is recorded")),
+                                env={"PATH": os.environ["PATH"]})
+        assert result.exit_status == 1 and runner.calls == [] and runner.events == [], (reason, result)
+        assert any(reason in failure for failure in result.failures), (reason, result.failures)
+
+
+@case
+def previous_tag_ancestry_is_rechecked_before_each_tag():
+    # A previous tag outside the head's history is refused before any write.
+    def diverged(forge, head):
+        forge.tags["sniff-detection-cli-v0.1.5"] = _TEMPLATES["graph"]["S"]
+    result, runner, _, _ = run_publication("ancestry-side", diverged)
+    assert result.exit_status == 1 and runner.calls == [], result
+    assert any("is not an ancestor" in failure for failure in result.failures), result.failures
+
+    # A previous tag that moves after authorization stops the batch before
+    # that package's tag; the earlier package is published and recorded.
+    graph = release_repository("ancestry-moved")
+    forge = FakeForge()
+    released_before(forge, graph)
+
+    class MovingReleasePlz(FakeReleasePlz):
+        def run(self, argv, *, cwd, env=None):
+            completed = super().run(argv, cwd=cwd, env=env)
+            if argv[0] == "release-plz":
+                self.forge.tags["sniff-detection-cli-v0.1.0"] = graph["S"]
+            return completed
+
+    runner = MovingReleasePlz(forge, graph["H"])
+    config = rp.load_release_config(SHIPPED_CONFIG)
+    candidates = rp.publication_candidates(runner, graph["repo"], graph["H"], config, forge)
+    client = rp.EvidenceClientRunner(runner, "evidence-client", repo=graph["repo"], env={})
+    with redirect_stdout(io.StringIO()):
+        result = rp.publish(runner=runner, forge=forge, repo=graph["repo"], workdir=SCRATCH / "moved-work",
+                            config=config, candidates=candidates, head_sha=graph["H"], authorization=authorized(forge, graph, candidates),
+                            record=client.record_result, env={"PATH": os.environ["PATH"]})
+    assert result.exit_status == 1 and [call["package"] for call in runner.calls] == ["git-wt-cli"], result
+    assert runner.events == [("release-plz", "git-wt-cli-v0.1.1"), ("record", "git-wt-cli-v0.1.1")], runner.events
+    assert any("tag sniff-detection-cli-v0.1.0" in failure and "authorized after" in failure
+               for failure in result.failures), result.failures
+
+
+@case
 def refused_remote_states_stop_before_any_release_command():
     def wrong_target(forge, head):
         forge.tags["sniff-detection-cli-v0.2.0"] = "f" * 40
@@ -493,18 +782,35 @@ def refused_remote_states_stop_before_any_release_command():
         forge.tags["git-wt-cli-v0.1.1"] = head
         forge.releases["git-wt-cli-v0.1.1"] = rp.ReleaseRecord(exists=True, draft=True, url="u")
 
-    def api_failure(forge, head):
-        forge.failing.add("sniff-detection-cli-v0.2.0")
-
     for name, prepare, reason in [
-        ("refuse-wrong-target", wrong_target, "never moved"),
         ("refuse-release-only", release_only, "its tag does not"),
         ("refuse-draft", draft, "draft"),
-        ("refuse-api", api_failure, "HTTP 503"),
     ]:
         result, runner, _, _ = run_publication(name, prepare)
         assert result.exit_status == 1 and runner.calls == [], (name, result, runner.calls)
         assert any(reason in failure for failure in result.failures), (name, result.failures)
+
+    # A tag that appears at another commit after selection, or an API
+    # failure, is refused through the same pre-mutation check.
+    graph = release_repository("refuse-late")
+    for label, change, reason in [("moved", wrong_target, "never moved"),
+                                  ("api", lambda forge, head: forge.failing.add("sniff-detection-cli-v0.2.0"), "HTTP 503")]:
+        forge = FakeForge()
+        released_before(forge, graph)
+        config = rp.load_release_config(SHIPPED_CONFIG)
+        candidates = rp.publication_candidates(rp.Runner(), graph["repo"], graph["H"], config, forge)
+        authorization = authorized(forge, graph, candidates)
+        change(forge, graph["H"])
+        runner = FakeReleasePlz(forge, graph["H"])
+        with redirect_stdout(io.StringIO()):
+            try:
+                result = rp.publish(runner=runner, forge=forge, repo=graph["repo"], workdir=SCRATCH / f"late-{label}",
+                                    config=config, candidates=candidates, head_sha=graph["H"], authorization=authorization,
+                                    record=lambda tag: None, env={"PATH": os.environ["PATH"]})
+            except rp.ReleasePathError as error:
+                raise AssertionError(f"{label}: publish must report, not raise: {error}") from None
+        assert result.exit_status == 1 and runner.calls == [], (label, result)
+        assert any(reason in failure for failure in result.failures), (label, result.failures)
 
 
 @case
@@ -514,6 +820,8 @@ def a_failure_after_the_first_package_keeps_its_status_and_inventory():
     states = {c.package: c.state for c in result.candidates}
     assert states == {"git-wt-cli": rp.COMPLETE, "sniff-detection-cli": rp.NEW}, states
     assert any("exited 3" in failure for failure in result.failures), result.failures
+    # The failed write is still reconciled with the client.
+    assert runner.events[-1] == ("record", "sniff-detection-cli-v0.2.0"), runner.events
 
 
 @case
@@ -536,17 +844,6 @@ def automation_env_scopes_the_token_and_identity_to_one_process():
     assert (env["GIT_CONFIG_KEY_1"], env["GIT_CONFIG_VALUE_1"]) == ("credential.helper", "")
     assert "${GIT_TOKEN}" in env["GIT_CONFIG_VALUE_2"] and "app" not in env["GIT_CONFIG_VALUE_2"]
     assert env["GIT_AUTHOR_EMAIL"] == f"9+{BOT}@users.noreply.github.com"
-
-
-@case
-def release_pr_output_names_only_approved_packages():
-    assert rp.validate_release_pr_output('{"prs": []}') == []
-    named = rp.validate_release_pr_output(json.dumps(
-        {"prs": [{"releases": [{"package_name": "git-wt-cli", "version": "0.1.1"}]}]}))
-    assert named == ["git-wt-cli"]
-    expect_error("prs", rp.validate_release_pr_output,
-                 json.dumps({"prs": [{"releases": [{"package_name": "darkmatter"}]}]}))
-    expect_error("prs", rp.validate_release_pr_output, '{"prs": null}')
 
 
 # --- integration routing ----------------------------------------------------
@@ -604,19 +901,10 @@ def the_select_command_writes_outputs_and_locates_errors():
     graph = release_repository("cli")
     repo = graph["repo"]
     git(repo, "checkout", "--quiet", "main")
-    head = git(repo, "rev-parse", "HEAD")
-    code, text, outputs = run_cli("release_path.py", ["select", "prepare"], workflow_run_event(event="schedule"),
-                                  "workflow_run", repo)
-    assert code == 0 and outputs == {"selected": "false"} and "::notice" in text, (code, text, outputs)
-    code, text, outputs = run_cli("release_path.py", ["select", "prepare"], workflow_run_event(head_sha="d" * 40),
-                                  "workflow_run", repo)
-    assert code == 0 and outputs == {"selected": "false"} and "main advanced" in text, (code, text, outputs)
-    code, text, outputs = run_cli("release_path.py", ["select", "prepare"], workflow_run_event(head_sha=head),
-                                  "workflow_run", repo)
-    assert code == 1 and "RELEASE_APP_ID" in text and outputs == {}, (code, text, outputs)
-    code, text, outputs = run_cli("release_path.py", ["select", "prepare"], '{"workflow_run": {}, "workflow_run": {}}',
-                                  "workflow_run", repo)
-    assert code == 1 and "duplicate object key" in text and outputs == {}, (code, text, outputs)
+    # `release_path.py` has no event selector any more: nothing it runs is
+    # decided by an event payload.
+    code, text, _ = run_cli("release_path.py", ["select", "prepare"], {}, "workflow_run", repo)
+    assert code == 2 and "invalid choice" in text, (code, text)
     code, text, outputs = run_cli("integration_release.py", ["select", "--no-resolve"],
                                   release_event("sony-receiver-integration-v1.0.0"), "release", repo)
     assert code == 0 and outputs["selected"] == "true" and json.loads(outputs["matrix"])["include"][0]["package"] == \
@@ -712,33 +1000,6 @@ def label_lists_are_read_whole_or_refused():
 
 
 @case
-def preparation_reads_every_selector_strictly():
-    extra = workflow_run_event()
-    extra["sender"] = {"login": "someone", "unexpected": [1, 2]}
-    extra["workflow_run"].update(pull_requests=[], display_title=None, run_attempt=2)
-    assert rp.select_preparation("workflow_run", CANONICAL, extra).selected, "unknown fields are ignored"
-    # GitHub sends a null conclusion while a run is in progress; status decides first.
-    running = edited(workflow_run_event(status="in_progress"), "workflow_run.conclusion", None)
-    assert not rp.select_preparation("workflow_run", CANONICAL, running).selected
-    for path, value, message in [
-        ("workflow_run", None, "is null"),
-        ("workflow_run.status", 7, "must be a string"),
-        ("workflow_run.conclusion", None, "is null"),
-        ("workflow_run.name", rp._ABSENT, "is absent"),
-        ("workflow_run.event", [], "must be a string"),
-        ("workflow_run.head_branch", "", "must not be empty"),
-        ("workflow_run.repository", None, "is null"),
-        ("workflow_run.repository.full_name", "rusty-biscuit", "owner/name"),
-        ("workflow_run.head_repository.full_name", 7, "must be a string"),
-        ("workflow_run.head_sha", "A" * 40, "40-digit"),
-    ]:
-        at(path, message, rp.select_preparation, "workflow_run", CANONICAL, edited(workflow_run_event(), path, value))
-    at("workflow_run.status", "is absent", rp.select_preparation, "workflow_run", CANONICAL, {"action": "completed"})
-    at("workflow_run.repository.full_name", CANONICAL, rp.select_preparation, "workflow_run", CANONICAL,
-       workflow_run_event(repository={"full_name": "someone/fork"}))
-
-
-@case
 def publication_reads_every_selector_strictly():
     extra = pull_request_event()
     extra["sender"] = {"login": BOT}
@@ -784,7 +1045,8 @@ _WORKSPACE_CELLS = {
     "git_tag_name": '"{{ package }}-v{{ version }}"',
 }
 _PACKAGES = ('[[package]]\nname = "git-wt-cli"\nrelease = true\n\n'
-             '[[package]]\nname = "sniff-detection-cli"\nrelease = true\nchangelog_path = "sniff/cli/CHANGELOG.md"\n')
+             '[[package]]\nname = "sniff-detection-cli"\nrelease = true\nchangelog_path = "sniff/cli/CHANGELOG.md"\n\n'
+             '[[package]]\nname = "evidence-client-cli"\nrelease = true\n')
 
 
 def config_text(packages: str = _PACKAGES, **cells) -> str:
@@ -805,13 +1067,15 @@ def the_toml_loader_accepts_equivalent_syntax_and_refuses_ambiguity():
         "git_tag_name = '{{ package }}-v{{ version }}'\n\n"
         "[[package]]\nname = 'git-wt-cli'\nrelease = true\n"
         '[[package]]\n"name" = "sniff-detection-cli"\nrelease = true\nchangelog_path = """sniff/cli/CHANGELOG.md"""\n'
+        "[[package]]\nname = 'evidence-client-cli' # the client\nrelease = true\n"
     )
     dotted_and_inline = (
         "workspace.release = false\nworkspace.git_only = true\nworkspace.publish = false\n"
         "workspace.release_always = false\nworkspace.pr_branch_prefix = \"release-plz-\"\n"
         "workspace.git_tag_name = \"{{ package }}-v{{ version }}\"\n"
         'package = [\n  { name = "git-wt-cli", release = true },\n'
-        '  { name = "sniff-detection-cli", release = true, changelog_path = "sniff/cli/CHANGELOG.md" },\n]\n'
+        '  { name = "sniff-detection-cli", release = true, changelog_path = "sniff/cli/CHANGELOG.md" },\n'
+        '  { name = "evidence-client-cli", release = true },\n]\n'
     )
     for text in (literal_and_comments, dotted_and_inline):
         config = rp.load_release_config(text)
@@ -835,7 +1099,7 @@ def the_toml_loader_accepts_equivalent_syntax_and_refuses_ambiguity():
         ('package = ["git-wt-cli"]\n', "release-plz.toml:package[0]", "must be a table"),
         ("[[package]]\nrelease = true\n", "release-plz.toml:package[0].name", "is absent"),
         ("[[package]]\nname = 7\n", "release-plz.toml:package[0].name", "must be a string"),
-        (_PACKAGES + '[[package]]\nname = "git-wt-cli"\n', "release-plz.toml:package[2].name", "duplicate"),
+        (_PACKAGES + '[[package]]\nname = "git-wt-cli"\n', "release-plz.toml:package[3].name", "duplicate"),
         (_PACKAGES.replace('"sniff/cli/CHANGELOG.md"', "7"), "release-plz.toml:package[1].changelog_path",
          "must be a string"),
         (_PACKAGES.replace('"sniff/cli/CHANGELOG.md"', '""'), "release-plz.toml:package[1].changelog_path",
@@ -1176,64 +1440,17 @@ class RecordingRunner(rp.Runner):
         return super().run(argv, cwd=cwd, env=env)
 
 
-APP_ENV = {"RELEASE_APP_ID": "123", "HAS_RELEASE_APP_PRIVATE_KEY": "true", "RELEASE_APP_BOT_LOGIN": BOT}
-
-
-@case
-def select_commands_refuse_a_malformed_configuration_before_any_credential():
-    graph = release_repository("cli-config")
-    repo = graph["repo"]
-    argv = ["select", "publish", "--repo", str(repo)]
-    merged = edited(edited(pull_request_event(), "pull_request.merge_commit_sha", graph["M"]),
-                    "pull_request.head.sha", graph["H"])
-    code, text, outputs = run_main(rp.main, argv, merged, "pull_request", APP_ENV)
-    assert code == 0 and outputs == {"selected": "true", "merge_sha": graph["M"], "head_sha": graph["H"],
-                                     "number": "7", "base_sha": graph["A"]}, (code, text, outputs)
-
-    # A deleted head repository on a plausible proposal: refused before Git or a credential is touched.
-    runner = RecordingRunner()
-    code, text, outputs = run_main(rp.main, argv, edited(merged, "pull_request.head.repo", None), "pull_request",
-                                   APP_ENV, runner=runner)
-    assert code == 1 and "pull_request.head.repo: is null" in text and outputs == {}, (code, text, outputs)
-    assert runner.calls == [], runner.calls
-
-    # The configuration at the proposal's final commit has a duplicate key.
-    git(repo, "checkout", "--quiet", "release-plz-x")
-    write(repo, "release-plz.toml", SHIPPED_CONFIG.replace("git_only = true\n", "git_only = true\ngit_only = true\n"))
-    git(repo, "commit", "--quiet", "-am", "duplicate key")
-    final = git(repo, "rev-parse", "HEAD")
-    git(repo, "checkout", "--quiet", "--detach", graph["B"])
-    git(repo, "merge", "--quiet", "--no-ff", "-m", "M2", final)
-    merge = git(repo, "rev-parse", "HEAD")
-    event = edited(edited(merged, "pull_request.merge_commit_sha", merge), "pull_request.head.sha", final)
-    code, text, outputs = run_main(rp.main, argv, event, "pull_request", APP_ENV)
-    assert code == 1 and f"{final}:release-plz.toml: invalid TOML" in text and outputs == {}, (code, text, outputs)
-
-    # Preparation reads the checked-out `main`'s configuration.
-    git(repo, "checkout", "--quiet", "main")
-    head = git(repo, "rev-parse", "HEAD")
-    prepare = ["select", "prepare", "--repo", str(repo)]
-    code, text, outputs = run_main(rp.main, prepare, workflow_run_event(head_sha=head), "workflow_run", APP_ENV)
-    assert code == 0 and outputs == {"selected": "true", "validated_sha": head}, (code, text, outputs)
-    for config, located in [
-        (SHIPPED_CONFIG.replace("publish = false\n", "publish = false\npublish = false\n"), "release-plz.toml: invalid TOML"),
-        (SHIPPED_CONFIG.replace("git_only = true", 'git_only = "true"'), "release-plz.toml:workspace.git_only"),
-    ]:
-        write(repo, "release-plz.toml", config)
-        code, text, outputs = run_main(rp.main, prepare, workflow_run_event(head_sha=head), "workflow_run", APP_ENV)
-        assert code == 1 and located in text and outputs == {}, (code, text, outputs)
-
-
 @case
 def calculation_report_lists_the_approved_bumps_and_every_change():
     graph = release_repository("calculation-report")
     repo = graph["repo"]
     git(repo, "checkout", "--quiet", "main")
-    # What `release-plz update` leaves: both CLIs bumped from main's 9.9.9 and
-    # 0.1.1, a tracked edit sorted first, and a new changelog.
+    # What `release-plz update` leaves: the three CLIs bumped from main's
+    # 9.9.9, 0.1.1, and 0.1.0, a tracked edit sorted first, and a new changelog.
     write(repo, "README.md", "edited\n")
     write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"9.9.10"'))
     write(repo, "worktree/cli/Cargo.toml", manifest("git-wt-cli", '"0.1.2"'))
+    write(repo, "evidence-client/cli/Cargo.toml", manifest("evidence-client-cli", '"0.1.1"'))
     write(repo, "worktree/cli/CHANGELOG.md", "## [0.1.2]\n")
     output = SCRATCH / "calculation-report" / "report.json"
     argv = ["calculation-report", "--repo", str(repo), "--output", str(output)]
@@ -1241,10 +1458,12 @@ def calculation_report_lists_the_approved_bumps_and_every_change():
     assert code == 0, text
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["version_changes"] == {
+        "evidence-client-cli": {"from": "0.1.0", "to": "0.1.1", "manifest": "evidence-client/cli/Cargo.toml"},
         "git-wt-cli": {"from": "0.1.1", "to": "0.1.2", "manifest": "worktree/cli/Cargo.toml"},
         "sniff-detection-cli": {"from": "9.9.9", "to": "9.9.10", "manifest": "sniff/cli/Cargo.toml"},
     }, report
-    assert report["tracked_changes"] == [" M README.md", " M sniff/cli/Cargo.toml", " M worktree/cli/Cargo.toml"]
+    assert report["tracked_changes"] == [" M README.md", " M evidence-client/cli/Cargo.toml", " M sniff/cli/Cargo.toml",
+                                         " M worktree/cli/Cargo.toml"]
     assert report["untracked_not_ignored"] == ["worktree/cli/CHANGELOG.md"]
     assert report["proves_initial_release"] is True and report["unexpected_packages"] == []
     assert "`git-wt-cli`: 0.1.1 → 0.1.2" in text and "new: `worktree/cli/CHANGELOG.md`" in text, text
@@ -1261,7 +1480,113 @@ def calculation_report_lists_the_approved_bumps_and_every_change():
     code, text, _ = run_main(rp.main, argv, {}, "workflow_dispatch")
     report = json.loads(output.read_text(encoding="utf-8"))
     assert code == 0 and report["proves_initial_release"] is False and report["tracked_changes"] == [], report
-    assert "does not prove the initial two-package proposal" in text, text
+    assert "does not prove the initial release of the approved packages" in text, text
+
+
+class CliForgeRunner(FakeReleasePlz):
+    """`FakeReleasePlz` behind the command entry points: `git ls-remote`
+    against origin is answered from the fake forge."""
+
+    def run(self, argv, *, cwd, env=None):
+        if list(argv[:3]) == ["git", "ls-remote", "--tags"]:
+            pattern = argv[-1]
+            lines = [f"{target}\trefs/tags/{tag}" for tag, target in sorted(self.forge.tags.items())
+                     if fnmatch.fnmatchcase(f"refs/tags/{tag}", pattern) or argv[4:] == [f"refs/tags/{tag}", f"refs/tags/{tag}^{{}}"]]
+            return subprocess.CompletedProcess(argv, 0, "\n".join(lines) + ("\n" if lines else ""), "")
+        return super().run(argv, cwd=cwd, env=env)
+
+
+class ForgeRoutes(dict):
+    """`FakeApi` routes answered from a `FakeForge`'s current Releases."""
+
+    def __init__(self, forge: FakeForge, user: str):
+        super().__init__()
+        self.forge, self.user = forge, user
+
+    def get(self, path, default=None):
+        by_tag = f"/repos/{CANONICAL}/releases/tags/"
+        if path.startswith(by_tag):
+            tag = urllib.parse.unquote(path[len(by_tag):])
+            record = self.forge.releases.get(tag)
+            return (200, release_body(tag)) if record and record.exists else (404, {"message": "Not Found"})
+        if path.startswith(f"/repos/{CANONICAL}/releases?"):
+            return (200, [])
+        if path == self.user:
+            return (200, {"id": 4242, "login": BOT})
+        return default
+
+
+@case
+def the_request_and_publish_commands_act_only_on_the_clients_authorization():
+    graph = release_repository("cli-publish")
+    repo = graph["repo"]
+    forge = FakeForge()
+    released_before(forge, graph)
+    request, packages = SCRATCH / "cli-publish-request.json", SCRATCH / "cli-publish-packages.json"
+    plan = SCRATCH / "cli-publish-plan.json"
+    plan.write_text("{}", encoding="utf-8")
+    user = f"/users/{BOT.replace('[', '%5B').replace(']', '%5D')}"
+    with serving() as api:
+        api.reset(ForgeRoutes(forge, user))
+        runner = CliForgeRunner(forge, graph["H"])
+        code, text, _ = run_main(rp.main, ["request", "--repo", str(repo), "--head-sha", graph["H"], "--request-out",
+                                           str(request), "--packages-out", str(packages)], {}, "workflow_dispatch",
+                                 runner=runner)
+        assert code == 0 and "git-wt-cli-v0.1.1" in text, (code, text)
+        written = json.loads(request.read_text(encoding="utf-8"))
+        assert [c["tag"] for c in written["candidates"]] == ["git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"], written
+        assert json.loads(packages.read_text(encoding="utf-8"))["packages"] == ["git-wt-cli", "sniff-detection-cli"]
+
+        publish = ["publish", "--repo", str(repo), "--request", str(request), "--plan", str(plan),
+                   "--workdir", str(SCRATCH / "cli-publish-work")]
+        app = {"GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_TOKEN": "default"}
+
+        # A request that no longer names the candidates at its head is refused before the client runs.
+        stale = SCRATCH / "cli-publish-stale.json"
+        stale.write_text(json.dumps({**written, "candidates": written["candidates"][:1]}), encoding="utf-8")
+        runner = CliForgeRunner(forge, graph["H"])
+        code, text, _ = run_main(rp.main, ["publish", "--repo", str(repo), "--request", str(stale), "--plan", str(plan),
+                                           "--workdir", str(SCRATCH / "w")], {}, "workflow_dispatch", app, runner=runner)
+        assert code == 1 and "does not name the release candidates" in text and runner.client_calls == [], (code, text)
+
+        # The client's outage or a refusal publishes nothing.
+        for client_exit, authorization, named in [
+            (7, None, "exited 7: store unavailable"),
+            (None, {**client_authorization(forge, written), "outcome": "not-ready", "basis": rp._ABSENT,
+                    "reasons": ["not-ready: wsl2-ubuntu has no required cells"]}, "not-ready"),
+        ]:
+            if authorization is not None:
+                authorization = {k: v for k, v in authorization.items() if v is not rp._ABSENT}
+            runner = CliForgeRunner(forge, graph["H"], authorization=authorization, client_exit=client_exit)
+            code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
+            assert code == 1 and named in text and runner.calls == [], (code, text)
+
+        runner = CliForgeRunner(forge, graph["H"])
+        code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
+        assert code == 0, text
+        [authorize, *records] = runner.client_calls
+        assert authorize["argv"] == ["evidence-client", "release", "authorize", "--request", str(request), "--plan",
+                                     str(plan), "--repo", str(repo.resolve()), "--output", "json"], authorize
+        assert authorize["env"]["GITHUB_TOKEN"] == "app-token", "the client reads drafts with the App token"
+        assert [record["argv"][4] for record in records] == ["git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"]
+        assert [call["package"] for call in runner.calls] == ["git-wt-cli", "sniff-detection-cli"]
+
+        # A rerun at the same head reconciles the complete batch and writes no tag or Release.
+        runner = CliForgeRunner(forge, graph["H"])
+        code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
+        assert code == 0 and runner.calls == [] and len(runner.client_calls) == 3, (code, text, runner.client_calls)
+
+        # Nothing untagged at a later head: the request is empty and
+        # publication is a no-op that never runs the client.
+        forge.tags["sniff-detection-cli-v9.9.9"] = graph["A"]
+        runner = CliForgeRunner(forge, graph["C"])
+        code, text, _ = run_main(rp.main, ["request", "--repo", str(repo), "--head-sha", graph["C"], "--request-out",
+                                           str(request), "--packages-out", str(packages)], {}, "workflow_dispatch",
+                                 runner=runner)
+        assert code == 0 and "nothing to release" in text, text
+        assert json.loads(request.read_text(encoding="utf-8"))["candidates"] == []
+        code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
+        assert code == 0 and runner.client_calls == [] and runner.calls == [], (code, text)
 
 
 def calculation_attributes(env: dict, *, outside: Path) -> Path:
@@ -1306,61 +1631,6 @@ def update_calculates_in_the_shared_environment_without_credentials():
     runner = RecordingRunner(lambda argv, cwd, env: subprocess.CompletedProcess(argv, 1, "", "cannot find package"))
     code, text, _ = run_main(rp.main, ["update", "--repo", str(repo)], {}, "workflow_dispatch", {}, runner=runner)
     assert code == 1 and "release-plz update exited 1" in text and "cannot find package" in text, (code, text)
-
-
-@case
-def release_pr_refuses_incomplete_credentials_and_leaves_the_checkout_clean():
-    graph = release_repository("release-pr")
-    repo = graph["repo"]
-    git(repo, "checkout", "--quiet", "main")
-    head = git(repo, "rev-parse", "HEAD")
-    proposal = json.dumps({"prs": [{"releases": [{"package_name": "git-wt-cli", "version": "0.1.1"}]}]})
-
-    seen_attributes: list[Path] = []
-
-    def release_plz(argv, cwd, env):
-        seen_attributes.append(calculation_attributes(env, outside=repo))
-        # A proposal commit on its own branch, written without touching the checkout.
-        commit = git(cwd, "commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "chore: release")
-        git(cwd, "update-ref", "refs/heads/release-plz-proposal", commit)
-        return subprocess.CompletedProcess(argv, 0, proposal, "")
-
-    output = SCRATCH / "release-pr-output" / "release-pr.json"
-    argv = ["release-pr", "--repo", str(repo), "--output", str(output)]
-    user = f"/users/{BOT.replace('[', '%5B').replace(']', '%5D')}"
-    with serving() as api:
-        for env, named in [({"RELEASE_APP_BOT_LOGIN": BOT}, "GIT_TOKEN"),
-                           ({"GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": " "}, "RELEASE_APP_BOT_LOGIN")]:
-            api.reset({user: (200, {"id": 4242})})
-            runner = RecordingRunner()
-            code, text, _ = run_main(rp.main, argv, {}, "workflow_run", env, runner=runner)
-            assert code == 1 and f"{named}:" in text, (code, text)
-            assert runner.calls == [] and api.requests == [], (runner.calls, [r["path"] for r in api.requests])
-
-        api.reset({user: (200, {"id": 4242, "login": BOT})})
-        runner = RecordingRunner(release_plz)
-        code, text, _ = run_main(rp.main, argv, {}, "workflow_run",
-                                 {"GIT_TOKEN": "app-token", "GITHUB_TOKEN": "default", "RELEASE_APP_BOT_LOGIN": BOT},
-                                 runner=runner)
-        assert code == 0 and "packages: git-wt-cli" in text, (code, text)
-        [call] = runner.calls
-        assert call["argv"][:2] == ["release-plz", "release-pr"] and call["cwd"] == repo.resolve(), call
-        assert call["argv"][call["argv"].index("--repo-url") + 1] == f"https://github.com/{CANONICAL}"
-        assert call["env"]["GIT_TOKEN"] == "app-token" and "GITHUB_TOKEN" not in call["env"]
-        assert call["env"]["GIT_AUTHOR_EMAIL"] == f"4242+{BOT}@users.noreply.github.com"
-        # The calculation entry comes first; the credential helper is appended after it.
-        assert call["env"]["GIT_CONFIG_KEY_0"] == "core.attributesFile", call["env"]
-        assert call["env"]["GIT_CONFIG_KEY_1"] == "credential.helper" and call["env"]["GIT_CONFIG_COUNT"] == "3"
-        assert len(seen_attributes) == 1 and not seen_attributes[0].exists(), "removed after the run"
-        assert [r["headers"]["Authorization"] for r in api.requests] == ["Bearer app-token"]
-        assert output.read_text(encoding="utf-8") == proposal
-        assert git(repo, "status", "--porcelain") == "" and git(repo, "rev-parse", "HEAD") == head
-        assert git(repo, "rev-parse", "release-plz-proposal^") == head
-
-        runner = RecordingRunner(lambda argv, cwd, env: subprocess.CompletedProcess(argv, 2, "", "boom"))
-        code, text, _ = run_main(rp.main, argv, {}, "workflow_run", {"GIT_TOKEN": "app-token",
-                                                                     "RELEASE_APP_BOT_LOGIN": BOT}, runner=runner)
-        assert code == 2 and "exited 2" in text and "boom" in text, (code, text)
 
 
 if sys.argv[2:] == ["--list"]:

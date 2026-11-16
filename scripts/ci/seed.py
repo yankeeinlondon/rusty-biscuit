@@ -11,10 +11,13 @@ The pass is resumable by construction rather than by bookkeeping:
 1. One plan is resolved: `affected_scope.py --all --event schedule` at the
    pinned revision, which must be the clean checkout and reachable from
    `origin/main`.
-2. The cells already proved are found by the same verifier the nightly runs
-   (`local_evidence.verify_cells` with the all-zero bootstrap base), so a
-   cell proved by any earlier pass, the pre-push hook, or another host is
-   reused and never run again.
+2. The cells already proved are found by the same verifier the nightly runs,
+   with the all-zero bootstrap base, so a cell proved by any earlier pass, the
+   pre-push hook, or another host is reused and never run again. Which
+   verifier follows the evidence authority (`evidence_client.py authority`):
+   `notes` fetches the rig environments' notes and runs
+   `local_evidence.verify_cells`; `r2` asks `evidence-client verify`; `paused`
+   reuses nothing, so every owed cell runs and stays unproved until cutover.
 3. Each package still owing a cell runs `scripts/cross-check.sh <package>
    --os windows|wsl`. That script publishes one observation per finished leg
    the moment the leg ends, so an interruption loses only the leg in flight.
@@ -53,6 +56,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterator
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import evidence_client  # noqa: E402
 import local_evidence  # noqa: E402
 import schema  # noqa: E402
 
@@ -223,6 +227,27 @@ def verified_cells(plan_path: Path, commit: str) -> set[tuple[str, str, str]]:
     return {(cell["package"], cell["environment"], cell["gate"]) for cell in accepted}
 
 
+def client_verified_cells(plan_path: Path, commit: str) -> set[tuple[str, str, str]]:
+    """`verified_cells` under the `r2` authority. An outage verifies nothing."""
+    try:
+        accepted, _, _ = evidence_client.verify(
+            plan_path, local_evidence.ZERO_REVISION, commit, ROOT
+        )
+    except evidence_client.EvidenceClientError as error:
+        print(f"warning: no cell is reused: {error}", file=sys.stderr)
+        return set()
+    return {(cell["package"], cell["environment"], cell["gate"]) for cell in accepted}
+
+
+def nothing_verified(_plan_path: Path, _commit: str) -> set[tuple[str, str, str]]:
+    return set()
+
+
+def verifier_for(authority: str) -> Callable[[Path, str], set[tuple[str, str, str]]]:
+    """The verifier the evidence authority selects; `paused` reuses nothing."""
+    return {"notes": verified_cells, "r2": client_verified_cells}.get(authority, nothing_verified)
+
+
 def classify(exit_code: int, proved: bool) -> tuple[str, str]:
     if proved:
         return "proved", "proved by this pass"
@@ -383,14 +408,23 @@ def main(argv: list[str] | None = None) -> int:
     evidence = Path(os.environ.get("BISCUIT_CI_EVIDENCE_DIR") or Path.home() / ".rusty-biscuit/ci-evidence")
     try:
         commit, tree = pin_revision(args.revision, preview=args.plan)
-        for warning in fetch_notes():
-            print(f"warning: {warning}", file=sys.stderr)
+        authority = evidence_client.authority()
+        if authority == "notes":
+            for warning in fetch_notes():
+                print(f"warning: {warning}", file=sys.stderr)
+        elif authority == "paused":
+            print(
+                "warning: evidence authority is paused: nothing is reused or published; "
+                "every owed cell runs and stays unproved until after cutover",
+                file=sys.stderr,
+            )
         with tempfile.TemporaryDirectory(prefix="ci-seed-") as scratch:
             plan_path = Path(scratch) / "plan.json"
             plan = resolve_plan(plan_path)
             identity = seed_id(commit, plan_path)
             directory = evidence / "seed" / identity
-            seed = Pass(plan_path, plan, commit, oses, set(args.package) if args.package else None)
+            seed = Pass(plan_path, plan, commit, oses, set(args.package) if args.package else None,
+                        verifier_for(authority))
             if args.package and not seed.cells:
                 raise SeedError(f"no {'/'.join(oses)} cell is planned for {', '.join(args.package)}")
             seed.refresh()

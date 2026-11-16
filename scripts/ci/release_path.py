@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
 """Checks, diagnostics, and publication for the release workflow (`release-plz.yml`).
 
-- `select prepare|publish` decides whether the triggering event may prepare or
-  publish a release, before any credential exists: preparation only from a
-  successful `ci` push run on current `main`; publication only from a merged
-  release proposal authored by the release App, merged with a merge commit.
+- `request` lists the release candidates at a head *H*: each release-enabled
+  package whose manifest version at *H* has no tag yet, or whose tag names *H*
+  itself (an unfinished publication). It writes the evidence client's
+  `release_request` and the planner's `release_packages` list.
+- `publish` invokes `evidence-client release authorize` and acts only on the
+  verified `release_authorization` it prints, cross-checked against Git and
+  the forge. It releases each authorized candidate from a fresh clone detached
+  at *H*, one release-plz process per package, recovering a tag whose Release
+  is missing without ever moving a tag, rechecks each previous tag's ancestry
+  immediately before that package's tag operation, and hands every GitHub
+  write back through `evidence-client release record-result`.
 - `inventory` reports each candidate package's remote tag and Release.
-- `publish` releases each candidate from a fresh clone detached at the
-  proposal's final commit, one release-plz process per package, recovering a
-  tag whose Release is missing without ever moving a tag.
-- `release-pr` opens or updates the proposal with the App's identity.
-- `update` is the dry run's calculation: `release-plz update` in the same
-  calculation environment `release-pr` uses (`calculation_env`).
+- `select_publication` is no command: it is the read-only check distribution
+  uses to recognize a historical, proposal-published release. Nothing opens
+  or publishes a release proposal any more.
+- `update` is the dry run's calculation: `release-plz update` in the release
+  calculation environment (`calculation_env`).
 - `calculation-report` and `diagnose` are the dry run's read-only evidence.
   `diagnose` captures the Git state a calculation runs in; every Git call runs
   with `GIT_OPTIONAL_LOCKS=0`, so not even the index stat cache is refreshed,
@@ -24,6 +30,7 @@ The operational guide is `docs/releases.md`.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import json
 import os
 import re
@@ -38,7 +45,7 @@ import urllib.request
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 # The file a historical calculation reported as locally modified, and the
 # revision it was checking out at the time.
@@ -250,17 +257,17 @@ def render_summary(report: dict[str, Any]) -> str:
 CANONICAL_REPOSITORY = "yankeeinlondon/rusty-biscuit"
 RELEASE_BRANCH = "main"
 RELEASE_LABEL = "release"
-# The `name:` of `.github/workflows/ci.yml`, which is what a `workflow_run`
-# event reports as `workflow_run.name`. It must equal the title
-# `release-plz.yml` triggers on; `release_preparation_accepts_the_ci_workflow_title`
-# in `ci_workflow_contracts.rs` fails when either drifts.
-CI_WORKFLOW_TITLE = "Continuous integration"
 PR_BRANCH_PREFIX = "release-plz-"
 TAG_TEMPLATE = "{{ package }}-v{{ version }}"
 # The temporary first-release allowlist `release-plz.toml` declares. A
-# calculation or proposal that names any other package is an error, never a
-# reason to release it. Restoring workspace-wide eligibility edits both.
-APPROVED_RELEASE_SET = frozenset({"git-wt-cli", "sniff-detection-cli"})
+# calculation that names any other package is an error, never a reason to
+# release it. Restoring workspace-wide eligibility edits both.
+APPROVED_RELEASE_SET = frozenset({"git-wt-cli", "sniff-detection-cli", "evidence-client-cli"})
+# GitHub's numeric ID for `CANONICAL_REPOSITORY`, which every evidence-client
+# release document carries (`RepositoryContext::rusty_biscuit`).
+CANONICAL_REPOSITORY_ID = 1131837348
+# The evidence client a publication invokes when `--evidence-client` names none.
+DEFAULT_EVIDENCE_CLIENT = "evidence-client"
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
@@ -559,7 +566,7 @@ def package_release_config(config: ReleaseConfig, package: str, *, recovery: boo
 
 
 # ---------------------------------------------------------------------------
-# Selection: which events may prepare or publish a release
+# Selection: recognizing a historical, proposal-published release
 # ---------------------------------------------------------------------------
 
 
@@ -576,43 +583,17 @@ def _skip(reason: str) -> Selection:
     return Selection(False, reason)
 
 
-def select_preparation(event_name: str, repository: str, event: dict[str, Any]) -> Selection:
-    """Whether this event is a completed, successful push run on `main` of the
-    workflow titled `CI_WORKFLOW_TITLE` in the canonical repository. Every
-    other supported shape is a no-op."""
-    if event_name != "workflow_run":
-        return _skip(f"event {event_name!r} does not prepare releases")
-    if repository != CANONICAL_REPOSITORY:
-        return _skip(f"repository {repository!r} is not {CANONICAL_REPOSITORY}")
-    if req_str(event, "workflow_run.status") != "completed":
-        return _skip("the ci run has not completed")
-    conclusion = req_str(event, "workflow_run.conclusion")
-    if conclusion != "success":
-        return _skip(f"the ci run concluded {conclusion!r}")
-    name = req_str(event, "workflow_run.name")
-    if name != CI_WORKFLOW_TITLE:
-        return _skip(f"workflow {name!r} is not {CI_WORKFLOW_TITLE!r}")
-    trigger = req_str(event, "workflow_run.event")
-    if trigger != "push":
-        return _skip(f"the ci run was triggered by {trigger!r}, not push")
-    branch = req_str(event, "workflow_run.head_branch")
-    if branch != RELEASE_BRANCH:
-        return _skip(f"the ci run built {branch!r}, not {RELEASE_BRANCH}")
-    for path in ("workflow_run.repository.full_name", "workflow_run.head_repository.full_name"):
-        found = req_repository(event, path)
-        if found != CANONICAL_REPOSITORY:
-            raise ReleasePathError(path, f"must be {CANONICAL_REPOSITORY}, found {found!r}")
-    head_sha = req_sha(event, "workflow_run.head_sha")
-    return Selection(True, "successful ci push run on main", {"validated_sha": head_sha})
-
-
 def select_publication(
     event_name: str, repository: str, event: dict[str, Any], bot_login: str | None
 ) -> Selection:
     """Whether this event is the merge of a release proposal authored by the
     configured App. Unrelated pull requests are no-ops; a plausible proposal
     (merged into `main`, labeled `release`, on a `release-plz-` branch) that
-    fails any identity check is an error."""
+    fails any identity check is an error.
+
+    Legacy verification only: nothing publishes on this selection any more.
+    `distribution.py` uses it to recognize a release that a merged proposal
+    published before evidence-client authorization existed."""
     if event_name != "pull_request":
         return _skip(f"event {event_name!r} does not publish releases")
     if repository != CANONICAL_REPOSITORY:
@@ -658,23 +639,6 @@ def select_publication(
     )
 
 
-def require_app_configuration(env: dict[str, str], *, need_bot_login: bool) -> None:
-    """Refuse a selected release path whose App configuration is incomplete.
-    There is never a fallback to the workflow's default token."""
-    missing = []
-    if not env.get("RELEASE_APP_ID", "").strip():
-        missing.append("repository variable RELEASE_APP_ID")
-    if env.get("HAS_RELEASE_APP_PRIVATE_KEY") != "true":
-        missing.append("repository secret RELEASE_APP_PRIVATE_KEY")
-    login = env.get("RELEASE_APP_BOT_LOGIN", "").strip()
-    if need_bot_login and not login:
-        missing.append("repository variable RELEASE_APP_BOT_LOGIN")
-    if missing:
-        raise ReleasePathError("release App", f"not configured: {', '.join(missing)} (see docs/releases.md)")
-    if need_bot_login and not login.endswith("[bot]"):
-        raise ReleasePathError("RELEASE_APP_BOT_LOGIN", f"must be the App's bot login ending in [bot], found {login!r}")
-
-
 # ---------------------------------------------------------------------------
 # Git and the forge
 # ---------------------------------------------------------------------------
@@ -704,40 +668,6 @@ def _git_lines(runner: Runner, repo: Path, *args: str) -> list[str]:
     return [line for line in _git_stdout(runner, repo, *args).splitlines() if line]
 
 
-def verify_freshness(runner: Runner, repo: Path, validated_sha: str) -> Selection:
-    head = _git(runner, repo, "rev-parse", "HEAD")
-    if head != validated_sha:
-        return _skip(f"main advanced from {validated_sha} to {head}; that commit's own ci run owns its release calculation")
-    return Selection(True, "main is the commit ci validated", {"validated_sha": validated_sha})
-
-
-def verify_publication_topology(runner: Runner, repo: Path, merge_sha: str, head_sha: str) -> str:
-    """Prove the checkout is the merge commit, that it is a two-parent merge
-    whose second parent is the proposal's final commit, and return the
-    proposal's base: the merge base of the first parent and that commit.
-
-    A squash or rebase merge has one parent or a foreign second parent and is
-    refused; ancestry alone would accept a fast-forward rebase."""
-    head = _git(runner, repo, "rev-parse", "HEAD")
-    if head != merge_sha:
-        raise ReleasePathError("checkout", f"HEAD is {head}, expected merge commit {merge_sha}")
-    parents = _git(runner, repo, "rev-list", "--parents", "-n", "1", merge_sha).split()[1:]
-    if len(parents) != 2:
-        raise ReleasePathError(
-            "pull_request.merge_commit_sha",
-            f"{merge_sha} has {len(parents)} parent(s); release proposals must be merged with a merge commit",
-        )
-    if parents[1] != head_sha:
-        raise ReleasePathError(
-            "pull_request.merge_commit_sha",
-            f"second parent {parents[1]} is not the proposal's final commit {head_sha}",
-        )
-    ancestry = runner.run(["git", "merge-base", "--is-ancestor", head_sha, merge_sha], cwd=repo, env=_git_env())
-    if ancestry.returncode != 0:
-        raise ReleasePathError("pull_request.head.sha", f"{head_sha} is not an ancestor of {merge_sha}")
-    return _git(runner, repo, "merge-base", parents[0], head_sha)
-
-
 @dataclass(frozen=True)
 class ReleaseRecord:
     """The Release for one tag: `exists` false only on an explicit 404."""
@@ -754,6 +684,11 @@ class Forge:
         raise NotImplementedError
 
     def release(self, tag: str) -> ReleaseRecord:
+        raise NotImplementedError
+
+    def remote_tags(self, prefix: str) -> dict[str, str]:
+        """Every remote tag whose name starts with `prefix`, peeled to the
+        commit it names."""
         raise NotImplementedError
 
     def user_id(self, login: str) -> int:
@@ -787,6 +722,10 @@ class GitHubForge(Forge):
         ref = f"refs/tags/{tag}"
         listing = _git(self.runner, self.repo, "ls-remote", "--tags", "origin", ref, f"{ref}^{{}}", env=self.git_env)
         return peeled_tag_target(listing, tag)
+
+    def remote_tags(self, prefix: str) -> dict[str, str]:
+        listing = _git(self.runner, self.repo, "ls-remote", "--tags", "origin", f"refs/tags/{prefix}*", env=self.git_env)
+        return peeled_tags(listing, prefix)
 
     def release(self, tag: str) -> ReleaseRecord:
         quoted = urllib.parse.quote(tag, safe="")
@@ -844,6 +783,26 @@ def peeled_tag_target(listing: str, tag: str) -> str | None:
     return target
 
 
+def peeled_tags(listing: str, prefix: str) -> dict[str, str]:
+    """Every tag `git ls-remote` lists under `prefix`, peeled as
+    `peeled_tag_target` peels one."""
+    names: set[str] = set()
+    for line in listing.splitlines():
+        _, _, ref = line.partition("\t")
+        name = ref.removeprefix("refs/tags/").removesuffix("^{}")
+        if not ref.startswith(f"refs/tags/{prefix}") or not name:
+            raise ReleasePathError(f"ls-remote {prefix}*", f"unexpected ref {ref!r}")
+        names.add(name)
+    found: dict[str, str] = {}
+    for name in sorted(names):
+        lines = [line for line in listing.splitlines()
+                 if line.partition("\t")[2] in (f"refs/tags/{name}", f"refs/tags/{name}^{{}}")]
+        target = peeled_tag_target("\n".join(lines), name)
+        if target is not None:
+            found[name] = target
+    return found
+
+
 # ---------------------------------------------------------------------------
 # Candidates and their remote state
 # ---------------------------------------------------------------------------
@@ -859,6 +818,8 @@ class Candidate:
     version: str
     tag: str
     manifest: str
+    previous_tag: str | None = None
+    previous_target: str | None = None
     state: str | None = None
     remote_tag_target: str | None = None
     release_url: str | None = None
@@ -934,22 +895,101 @@ def version_changes(runner: Runner, repo: Path, base: str, head: str | None) -> 
     return changes
 
 
-def publication_candidates(runner: Runner, repo: Path, base: str, head: str) -> list[Candidate]:
-    """The packages the proposal releases, with tags derived from the versions
-    at its final commit. They must be exactly the approved set; any other
-    version bump is refused rather than released."""
-    changes = version_changes(runner, repo, base, head)
-    unexpected = sorted(set(changes) - APPROVED_RELEASE_SET)
-    missing = sorted(APPROVED_RELEASE_SET - set(changes))
-    if unexpected or missing:
-        raise ReleasePathError(
-            "proposal",
-            f"must bump exactly {sorted(APPROVED_RELEASE_SET)}; unexpected {unexpected}, missing {missing}",
-        )
-    return [
-        Candidate(package=name, version=change.version, tag=f"{name}-v{change.version}", manifest=change.manifest)
-        for name, change in sorted(changes.items())
-    ]
+def _semver_key(version: str) -> tuple[Any, ...]:
+    """SemVer 2.0.0 precedence: build metadata is ignored, a prerelease sorts
+    before its release, numeric identifiers sort numerically and before
+    alphanumeric ones, and a shorter identifier list sorts first."""
+    core, _, prerelease = version.split("+", 1)[0].partition("-")
+    major, minor, patch = (int(part) for part in core.split("."))
+    identifiers = tuple((0, int(part), "") if part.isdigit() else (1, 0, part)
+                        for part in prerelease.split(".")) if prerelease else ()
+    return (major, minor, patch, 0 if prerelease else 1, identifiers)
+
+
+def previous_release_tag(package: str, version: str, tags: dict[str, str]) -> str | None:
+    """The highest `{package}-v{semver}` tag in `tags` below `version`: the
+    release the candidate follows. Tags with any other suffix are not this
+    package's releases (`sniff-v1.0.0` is not a `sniff-detection-cli` tag)."""
+    prefix = f"{package}-v"
+    below = [(_semver_key(name[len(prefix):]), name) for name in tags
+             if name.startswith(prefix) and _SEMVER.match(name[len(prefix):])
+             and _semver_key(name[len(prefix):]) < _semver_key(version)]
+    return max(below)[1] if below else None
+
+
+def workspace_versions(runner: Runner, repo: Path, revision: str) -> dict[str, tuple[str, str]]:
+    """`{package: (version, manifest path)}` for every workspace member at
+    `revision`, read from Git so a later checkout cannot change the answer.
+    Only members are read: a fixture `Cargo.toml` elsewhere in the tree is
+    never parsed."""
+    root_text = _read_revision(runner, repo, revision, "Cargo.toml")
+    if root_text is None:
+        raise ReleasePathError(f"{revision}:Cargo.toml", "is absent")
+    root = _parse_manifest(root_text, f"{revision}:Cargo.toml")
+    members = _lookup(root, "workspace.members")
+    excluded = _lookup(root, "workspace.exclude")
+    if not isinstance(members, list) or not all(isinstance(member, str) for member in members):
+        raise ReleasePathError(f"{revision}:Cargo.toml:workspace.members", "must be a list of paths")
+    excluded = excluded if isinstance(excluded, list) else []
+    listing = _git_stdout(runner, repo, "ls-tree", "-r", "--name-only", "-z", revision)
+    directories = sorted(path.removesuffix("/Cargo.toml") for path in listing.split("\0")
+                         if path.endswith("/Cargo.toml"))
+    found: dict[str, tuple[str, str]] = {}
+    for directory in directories:
+        if not any(fnmatch.fnmatchcase(directory, member) for member in members):
+            continue
+        if any(fnmatch.fnmatchcase(directory, path) for path in excluded if isinstance(path, str)):
+            continue
+        path = f"{directory}/Cargo.toml"
+        declared = _package_version(runner, repo, revision, path)
+        if declared is None:
+            continue
+        name, version = declared
+        if name in found:
+            raise ReleasePathError(path, f"duplicate package {name!r}")
+        found[name] = (version, path)
+    return found
+
+
+def publication_candidates(runner: Runner, repo: Path, head: str, config: ReleaseConfig, forge: Forge) -> list[Candidate]:
+    """The packages a release at `head` publishes: every release-enabled
+    package whose manifest version at `head` has no tag, or whose tag already
+    names `head` (an unfinished publication, kept in the batch so recovery
+    sees the same candidates). A version tagged at another commit was released
+    there and is not a candidate. Each candidate carries the release it
+    follows, for the ancestry check before its tag."""
+    versions = workspace_versions(runner, repo, head)
+    candidates = []
+    for name in sorted(config.enabled):
+        if name not in versions:
+            raise ReleasePathError(f"{head}:{name}", "is release-enabled, but no workspace member declares it")
+        version, manifest = versions[name]
+        tag = f"{name}-v{version}"
+        tags = forge.remote_tags(f"{name}-v")
+        if tags.get(tag, head) != head:
+            continue
+        previous = previous_release_tag(name, version, tags)
+        candidates.append(Candidate(package=name, version=version, tag=tag, manifest=manifest, previous_tag=previous,
+                                    previous_target=tags[previous] if previous else None))
+    return candidates
+
+
+def release_request(head: str, candidates: Sequence[Candidate]) -> dict[str, Any]:
+    """The evidence client's `release_request` for `candidates` at `head`."""
+    entries = []
+    for candidate in sorted(candidates, key=lambda item: item.package):
+        entry = {"package": candidate.package, "version": candidate.version, "tag": candidate.tag}
+        if candidate.previous_tag is not None:
+            entry["previous_tag"] = candidate.previous_tag
+        entries.append(entry)
+    return {"kind": "release_request", "schema_version": 1, "repository_id": CANONICAL_REPOSITORY_ID,
+            "head": head, "candidates": entries}
+
+
+def release_packages(candidates: Sequence[Candidate]) -> dict[str, Any]:
+    """The planner's `--release-packages-file` document for `candidates`."""
+    return {"kind": "release_packages", "schema_version": 1,
+            "packages": sorted(candidate.package for candidate in candidates)}
 
 
 def classify(candidate: Candidate, forge: Forge, head_sha: str) -> Candidate:
@@ -961,7 +1001,7 @@ def classify(candidate: Candidate, forge: Forge, head_sha: str) -> Candidate:
     candidate.remote_tag_target = target
     candidate.release_url = record.url
     if target is not None and target != head_sha:
-        candidate.error = f"tag {candidate.tag} points at {target}, not the proposal's final commit {head_sha}; a published tag is never moved"
+        candidate.error = f"tag {candidate.tag} points at {target}, not the authorized head {head_sha}; a published tag is never moved"
     elif record.exists and record.draft:
         candidate.error = f"an unexpected draft Release exists for {candidate.tag}"
     elif record.exists and target is None:
@@ -988,7 +1028,393 @@ def inventory(candidates: list[Candidate], forge: Forge, head_sha: str) -> list[
 
 
 # ---------------------------------------------------------------------------
-# The calculation environment shared by `update` and `release-pr`
+# Release authorization: the evidence client's decision, never Python's
+#
+# Publication acts only on a `release_authorization` that
+# `evidence-client release authorize` printed in this process; Python never
+# reads evidence. The document is validated strictly (`kind` and
+# `schema_version` first, then every field: unknown fields, duplicate keys,
+# and null are refused), then cross-checked against Git and the forge.
+# Shapes: `evidence-client/docs/release.md`.
+# ---------------------------------------------------------------------------
+
+AUTHORIZATION_OUTCOMES = ("authorized", "nothing-to-release", "not-ready", "stale-prepared-release",
+                          "main-advanced", "refused")
+AUTHORIZATION_BASES = ("fresh", "rechecked", "reevaluated", "recovery")
+CANDIDATE_STATES = ("new", "recover", "complete", "prepared", "stale", "conflict")
+# The client's publishable candidate states, as `classify` names them.
+AUTHORIZED_STATES = {"new": NEW, "recover": RECOVERY, "complete": COMPLETE}
+RECORD_STATES = ("not-published", "tagged", "published", "conflict")
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+@dataclass(frozen=True)
+class ContentRef:
+    sha256: str
+    bytes: int
+
+
+@dataclass(frozen=True)
+class AuthorizedCandidate:
+    package: str
+    version: str
+    tag: str
+    previous_tag: str | None
+    previous_target: str | None
+    state: str
+
+
+@dataclass(frozen=True)
+class Authorization:
+    repository_id: int
+    outcome: str
+    basis: str | None
+    head: str
+    main_tip: str | None
+    manifest: ContentRef | None
+    candidates: tuple[AuthorizedCandidate, ...]
+    reasons: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class PublicationRecord:
+    """`release record-result`'s answer for one tag. `result` is the stored
+    `publication_result`'s head and manifest, absent when nothing is recorded."""
+
+    tag: str
+    state: str
+    appended: bool
+    reasons: tuple[str, ...]
+    head: str | None
+    manifest: ContentRef | None
+    last_state: str | None
+    release_id: int | None = None
+
+
+def _versioned(text: str, *, source: str, kind: str) -> dict[str, Any]:
+    """A parsed document whose `kind` and `schema_version` are checked before
+    any other field is read, so a document of another kind or version is
+    named as such rather than as a confusing field error."""
+    return _kind(load_json(text, source=source), source, kind)
+
+
+def _kind(document: Any, source: str, kind: str) -> dict[str, Any]:
+    if not isinstance(document, dict):
+        raise ReleasePathError(source, f"must be an object, found {type(document).__name__}")
+    found = document.get("kind", _ABSENT)
+    if found != kind:
+        raise ReleasePathError(f"{source}.kind", f"must be {kind!r}, found {'absent' if found is _ABSENT else repr(found)}")
+    version = document.get("schema_version", _ABSENT)
+    if isinstance(version, bool) or version != 1:
+        raise ReleasePathError(f"{source}.schema_version",
+                               f"must be 1, found {'absent' if version is _ABSENT else repr(version)}")
+    return document
+
+
+def _exact(value: Any, where: str, required: Sequence[str], optional: Sequence[str] = ()) -> dict[str, Any]:
+    """`value` as an object holding every `required` field, no field outside
+    `required` and `optional`, and no null: an optional field is omitted."""
+    if not isinstance(value, dict):
+        raise ReleasePathError(where, f"must be an object, found {type(value).__name__}")
+    for key, item in value.items():
+        if key not in required and key not in optional:
+            raise ReleasePathError(f"{where}.{key}", "is not a field of this document")
+        if item is None:
+            raise ReleasePathError(f"{where}.{key}", "is null; an optional field is omitted, never null")
+    for key in required:
+        if key not in value:
+            raise ReleasePathError(f"{where}.{key}", "is absent")
+    return value
+
+
+def _one_of(value: Any, where: str, allowed: Sequence[str]) -> str:
+    if value not in allowed:
+        raise ReleasePathError(where, f"must be one of {list(allowed)}, found {value!r}")
+    return value
+
+
+def _positive(root: dict[str, Any], where: str, key: str) -> int:
+    value = _within(where, req_int, root, key)
+    if value <= 0:
+        raise ReleasePathError(f"{where}.{key}", f"must be positive, found {value}")
+    return value
+
+
+def _content_ref(value: Any, where: str) -> ContentRef:
+    ref = _exact(value, where, ("sha256", "bytes"))
+    digest = _within(where, req_str, ref, "sha256")
+    if not _HEX64.match(digest):
+        raise ReleasePathError(f"{where}.sha256", f"must be 64 lowercase hex digits, found {digest!r}")
+    return ContentRef(digest, _positive(ref, where, "bytes"))
+
+
+def _strings(value: Any, where: str) -> tuple[str, ...]:
+    if not isinstance(value, list):
+        raise ReleasePathError(where, f"must be a list, found {type(value).__name__}")
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item:
+            raise ReleasePathError(f"{where}[{index}]", f"must be a non-empty string, found {item!r}")
+    return tuple(value)
+
+
+def _release_candidate(value: Any, where: str, extra: Sequence[str] = ()) -> dict[str, Any]:
+    """One `{package, version, tag, previous_tag?}` entry, plus `extra`
+    required fields; `previous_target` is optional wherever `extra` is given."""
+    entry = _exact(value, where, ("package", "version", "tag", *extra),
+                   ("previous_tag", "previous_target") if extra else ("previous_tag",))
+    package = _within(where, req_str, entry, "package")
+    version = _within(where, req_str, entry, "version")
+    if not _SEMVER.match(version):
+        raise ReleasePathError(f"{where}.version", f"must be a SemVer version, found {version!r}")
+    if _within(where, req_str, entry, "tag") != f"{package}-v{version}":
+        raise ReleasePathError(f"{where}.tag", f"must be {package}-v{version}")
+    if "previous_tag" in entry:
+        previous = _within(where, req_str, entry, "previous_tag")
+        if not previous.startswith(f"{package}-v") or previous == entry["tag"]:
+            raise ReleasePathError(f"{where}.previous_tag", f"must be an earlier {package}-v* tag, found {previous!r}")
+    if "previous_target" in entry:
+        _within(where, req_sha, entry, "previous_target")
+    if extra and ("previous_tag" in entry) != ("previous_target" in entry):
+        raise ReleasePathError(f"{where}.previous_target", "must be present exactly when previous_tag is")
+    return entry
+
+
+def _sorted_by_package(entries: list[dict[str, Any]], where: str) -> None:
+    packages = [entry["package"] for entry in entries]
+    if packages != sorted(set(packages)):
+        raise ReleasePathError(where, "must be sorted by package, one per package")
+
+
+def parse_release_request(text: str, *, source: str = "release_request") -> dict[str, Any]:
+    """A `release_request` document, as `release_request` writes one."""
+    document = _exact(_versioned(text, source=source, kind="release_request"), source,
+                      ("kind", "schema_version", "repository_id", "head", "candidates"))
+    _positive(document, source, "repository_id")
+    _within(source, req_sha, document, "head")
+    candidates = document["candidates"]
+    if not isinstance(candidates, list):
+        raise ReleasePathError(f"{source}.candidates", f"must be a list, found {type(candidates).__name__}")
+    entries = [_release_candidate(entry, f"{source}.candidates[{index}]") for index, entry in enumerate(candidates)]
+    _sorted_by_package(entries, f"{source}.candidates")
+    return document
+
+
+def parse_authorization(text: str, *, source: str = "release_authorization") -> Authorization:
+    """A `release_authorization` document, refused at a located path for any
+    shape the client never prints."""
+    document = _exact(_versioned(text, source=source, kind="release_authorization"), source,
+                      ("kind", "schema_version", "repository_id", "outcome", "head", "candidates", "reasons"),
+                      ("basis", "main_tip", "manifest"))
+    outcome = _one_of(document["outcome"], f"{source}.outcome", AUTHORIZATION_OUTCOMES)
+    basis = _one_of(document["basis"], f"{source}.basis", AUTHORIZATION_BASES) if "basis" in document else None
+    raw = document["candidates"]
+    if not isinstance(raw, list):
+        raise ReleasePathError(f"{source}.candidates", f"must be a list, found {type(raw).__name__}")
+    entries = [_release_candidate(entry, f"{source}.candidates[{index}]", extra=("state",))
+               for index, entry in enumerate(raw)]
+    _sorted_by_package(entries, f"{source}.candidates")
+    candidates = tuple(
+        AuthorizedCandidate(entry["package"], entry["version"], entry["tag"], entry.get("previous_tag"),
+                            entry.get("previous_target"),
+                            _one_of(entry["state"], f"{source}.candidates[{index}].state", CANDIDATE_STATES))
+        for index, entry in enumerate(entries)
+    )
+    authorization = Authorization(
+        repository_id=_positive(document, source, "repository_id"),
+        outcome=outcome,
+        basis=basis,
+        head=_within(source, req_sha, document, "head"),
+        main_tip=_within(source, req_sha, document, "main_tip") if "main_tip" in document else None,
+        manifest=_content_ref(document["manifest"], f"{source}.manifest") if "manifest" in document else None,
+        candidates=candidates,
+        reasons=_strings(document["reasons"], f"{source}.reasons"),
+    )
+    authorized = outcome == "authorized"
+    if authorized != (basis is not None):
+        raise ReleasePathError(f"{source}.basis", "must be present exactly when the outcome is authorized")
+    if authorized and authorization.manifest is None:
+        raise ReleasePathError(f"{source}.manifest", "is absent; an authorization cites its manifest")
+    if (authorized or outcome == "nothing-to-release") != (not authorization.reasons):
+        raise ReleasePathError(f"{source}.reasons", "must be empty exactly when the outcome is authorized or nothing-to-release")
+    return authorization
+
+
+def parse_publication_record(text: str, *, source: str = "publication_record") -> PublicationRecord:
+    """A `publication_record` document, with its `publication_result`."""
+    document = _exact(_versioned(text, source=source, kind="publication_record"), source,
+                      ("kind", "schema_version", "tag", "state", "appended", "reasons"), ("result",))
+    tag = _within(source, req_str, document, "tag")
+    state = _one_of(document["state"], f"{source}.state", RECORD_STATES)
+    head = manifest = last_state = release_id = None
+    if "result" in document:
+        where = f"{source}.result"
+        result = _exact(_kind(document["result"], where, "publication_result"), where,
+                        ("kind", "schema_version", "repository_id", "tag", "head", "manifest", "entries"))
+        if _positive(result, where, "repository_id") != CANONICAL_REPOSITORY_ID:
+            raise ReleasePathError(f"{where}.repository_id", f"must be {CANONICAL_REPOSITORY_ID}")
+        if _within(where, req_str, result, "tag") != tag:
+            raise ReleasePathError(f"{where}.tag", f"must be {tag!r}")
+        head = _within(where, req_sha, result, "head")
+        manifest = _content_ref(result["manifest"], f"{where}.manifest")
+        entries = result["entries"]
+        if not isinstance(entries, list) or not entries:
+            raise ReleasePathError(f"{where}.entries", "must be a non-empty list")
+        for index, raw in enumerate(entries):
+            at = f"{where}.entries[{index}]"
+            entry = _exact(raw, at, ("state", "tag_target", "time"), ("release_id",))
+            last_state = _one_of(entry["state"], f"{at}.state", ("tagged", "published"))
+            if _within(at, req_sha, entry, "tag_target") != head:
+                raise ReleasePathError(f"{at}.tag_target", "must be the result's head")
+            if _within(at, req_int, entry, "time") < 0:
+                raise ReleasePathError(f"{at}.time", "must not be negative")
+            if (last_state == "published") != ("release_id" in entry):
+                raise ReleasePathError(f"{at}.release_id", "must be present exactly when the state is published")
+            release_id = _positive(entry, at, "release_id") if "release_id" in entry else None
+    if state in ("tagged", "published") and head is None:
+        raise ReleasePathError(f"{source}.result", f"is absent, but the state is {state!r}")
+    return PublicationRecord(tag, state, _within(source, req_bool, document, "appended"),
+                             _strings(document["reasons"], f"{source}.reasons"), head, manifest, last_state,
+                             release_id)
+
+
+class EvidenceClientError(ReleasePathError):
+    """The client exited with no decision document; `exit_code` says why
+    (`evidence-client/docs/release.md`: 2 invalid input, 6 another version,
+    7 an outage)."""
+
+    def __init__(self, path: str, message: str, exit_code: int) -> None:
+        super().__init__(path, message)
+        self.exit_code = exit_code
+
+
+class EvidenceClientRunner:
+    """`evidence-client release …` through `runner`, so tests stub the binary.
+    Only exit 0 or 1 carries a decision document; any other exit (invalid
+    input, another version, an outage) is an error and nothing is published."""
+
+    def __init__(self, runner: Runner, executable: str, *, repo: Path, env: dict[str, str]) -> None:
+        self.runner, self.executable, self.repo, self.env = runner, executable, repo, env
+
+    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
+        argv = [self.executable, "release", *args, "--repo", str(self.repo), "--output", "json"]
+        where = f"evidence-client release {args[0]}"
+        try:
+            completed = self.runner.run(argv, cwd=self.repo, env=self.env)
+        except OSError as error:
+            raise ReleasePathError(where, f"cannot run {self.executable!r}: {error}") from None
+        if completed.returncode not in (0, 1):
+            raise EvidenceClientError(where, f"exited {completed.returncode}: {_client_error(completed)}",
+                                      completed.returncode)
+        return completed
+
+    def authorize(self, request: Path, plan: Path) -> Authorization:
+        completed = self._run("authorize", "--request", str(request), "--plan", str(plan))
+        authorization = parse_authorization(completed.stdout, source="evidence-client release authorize")
+        proceeds = authorization.outcome in ("authorized", "nothing-to-release")
+        if proceeds != (completed.returncode == 0):
+            raise ReleasePathError("evidence-client release authorize",
+                                   f"exited {completed.returncode} with outcome {authorization.outcome!r}")
+        return authorization
+
+    def record_result(self, tag: str) -> PublicationRecord:
+        completed = self._run("record-result", "--tag", tag)
+        record = parse_publication_record(completed.stdout, source="evidence-client release record-result")
+        if (record.state in ("tagged", "published")) != (completed.returncode == 0):
+            raise ReleasePathError("evidence-client release record-result",
+                                   f"exited {completed.returncode} with state {record.state!r}")
+        return record
+
+
+def _client_error(completed: subprocess.CompletedProcess[str]) -> str:
+    """The client's error envelope message, or its stderr."""
+    try:
+        envelope = json.loads(completed.stdout)
+        return str(envelope["error"]["message"])
+    except (ValueError, KeyError, TypeError):
+        return completed.stderr.strip() or "no message"
+
+
+def check_previous_release(runner: Runner, repo: Path, forge: Forge, candidate: Candidate, head: str) -> None:
+    """The candidate's previous release tag still names the commit the
+    authorization verified, and that commit is an ancestor of `head`. Called
+    immediately before each tag operation: a moved or rewritten previous tag
+    stops the batch."""
+    if candidate.previous_tag is None:
+        return
+    where = f"tag {candidate.previous_tag}"
+    target = forge.remote_tag_target(candidate.previous_tag)
+    if target != candidate.previous_target:
+        raise ReleasePathError(where, f"names {target}, but the release was authorized after {candidate.previous_target}")
+    ancestry = runner.run(["git", "merge-base", "--is-ancestor", target, head], cwd=repo, env=_git_env())
+    if ancestry.returncode == 1:
+        raise ReleasePathError(where, f"{target} is not an ancestor of {head}; {candidate.tag} cannot follow it")
+    if ancestry.returncode != 0:
+        raise ReleasePathError(f"git merge-base --is-ancestor {target} {head}",
+                               ancestry.stderr.strip() or f"exit {ancestry.returncode}")
+
+
+def check_authorization(authorization: Authorization, candidates: Sequence[Candidate], *, head: str,
+                        runner: Runner, repo: Path, forge: Forge) -> None:
+    """Refuse an authorization that does not match this repository, `head`,
+    the candidates computed from Git at `head`, or what the forge now shows.
+    A refusal comes before any release command runs."""
+    where = "release authorization"
+    if authorization.repository_id != CANONICAL_REPOSITORY_ID:
+        raise ReleasePathError(f"{where}.repository_id", f"is {authorization.repository_id}, not {CANONICAL_REPOSITORY_ID}")
+    if authorization.outcome != "authorized":
+        reasons = "; ".join(authorization.reasons) or "no reason given"
+        raise ReleasePathError(f"{where}.outcome", f"is {authorization.outcome!r}: {reasons}")
+    if authorization.head != head:
+        raise ReleasePathError(f"{where}.head", f"is {authorization.head}, but the request is for {head}")
+    present = runner.run(["git", "cat-file", "-e", f"{head}^{{commit}}"], cwd=repo, env=_git_env())
+    if present.returncode != 0:
+        raise ReleasePathError(f"{where}.head", f"{head} is not a commit in {repo}")
+    if authorization.basis == "recovery":
+        if authorization.main_tip is not None:
+            raise ReleasePathError(f"{where}.main_tip", "is present, but a recovery never reads main's tip")
+    elif authorization.main_tip != head:
+        raise ReleasePathError(f"{where}.main_tip", f"is {authorization.main_tip}, but a {authorization.basis} "
+                                                    f"authorization holds only at main's tip {head}")
+    wanted = [(c.package, c.version, c.tag, c.previous_tag) for c in candidates]
+    found = [(c.package, c.version, c.tag, c.previous_tag) for c in authorization.candidates]
+    if found != wanted:
+        raise ReleasePathError(f"{where}.candidates", f"authorize {found}, but the candidates at {head} are {wanted}")
+    tagged = False
+    for index, (entry, candidate) in enumerate(zip(authorization.candidates, candidates)):
+        at = f"{where}.candidates[{index}]"
+        if entry.previous_target != candidate.previous_target:
+            raise ReleasePathError(f"{at}.previous_target",
+                                   f"is {entry.previous_target}, but {candidate.previous_tag} names {candidate.previous_target}")
+        if entry.state not in AUTHORIZED_STATES:
+            raise ReleasePathError(f"{at}.state", f"is {entry.state!r}; only {sorted(AUTHORIZED_STATES)} are published")
+        classify(candidate, forge, head)
+        if candidate.error:
+            raise ReleasePathError(at, candidate.error)
+        if candidate.state != AUTHORIZED_STATES[entry.state]:
+            raise ReleasePathError(f"{at}.state", f"is {entry.state!r}, but the forge now shows {candidate.tag} as "
+                                                  f"{candidate.state}; authorize again")
+        tagged = tagged or entry.state != "new"
+        check_previous_release(runner, repo, forge, candidate, head)
+    if authorization.basis == "recovery" and not tagged:
+        raise ReleasePathError(f"{where}.basis", "is 'recovery', but no candidate's tag exists")
+
+
+def check_publication_record(record: PublicationRecord, authorization: Authorization, tag: str) -> None:
+    """A recorded result links this tag to the authorization's head and
+    prepared manifest; a conflict or a result for anything else is refused."""
+    where = f"publication result {tag}"
+    if record.tag != tag:
+        raise ReleasePathError(f"{where}.tag", f"is {record.tag!r}")
+    if record.state == "conflict":
+        raise ReleasePathError(where, f"conflict: {'; '.join(record.reasons) or 'no reason given'}")
+    if record.head is not None and record.head != authorization.head:
+        raise ReleasePathError(f"{where}.head", f"is {record.head}, but the release was authorized at {authorization.head}")
+    if record.manifest is not None and record.manifest != authorization.manifest:
+        raise ReleasePathError(f"{where}.manifest", "is not the authorization's prepared manifest")
+
+
+# ---------------------------------------------------------------------------
+# The calculation environment `update` runs release-plz in
 # ---------------------------------------------------------------------------
 
 # A version calculation checks out every package's last release commit in
@@ -1088,17 +1514,28 @@ def publish(
     config: ReleaseConfig,
     candidates: list[Candidate],
     head_sha: str,
+    authorization: Authorization,
+    record: Callable[[str], PublicationRecord],
     env: dict[str, str],
     repository: str = CANONICAL_REPOSITORY,
 ) -> PublicationResult:
-    """Publish or recover every candidate, one release-plz process each, from a
-    fresh clone detached at the proposal's final commit.
+    """Publish or recover every authorized candidate, one release-plz process
+    each, from a fresh clone detached at `head_sha`, the request's head.
 
-    Every candidate is classified before any is touched, and re-checked just
-    before its own invocation. Complete candidates are skipped, so a rerun of
-    the original event writes nothing. The first failing exit status is
-    preserved; a final inventory follows success or failure.
+    Nothing runs unless `check_authorization` accepts `authorization` for
+    `candidates` at `head_sha`. Every candidate is classified before any is touched, and
+    re-checked, with its previous tag's ancestry, just before its own
+    invocation. `record` (`release record-result`) runs after every
+    release-plz invocation, whatever its exit, and for each already complete
+    candidate, so a crash between a GitHub write and its record is reconciled
+    on rerun. Complete candidates are otherwise skipped, so a rerun writes no
+    tag or Release. The first failing exit status is preserved; a final
+    inventory follows success or failure.
     """
+    try:
+        check_authorization(authorization, candidates, head=head_sha, runner=runner, repo=repo, forge=forge)
+    except ReleasePathError as error:
+        return PublicationResult(1, candidates, [f"refused before any mutation: {error}"])
     failures: list[str] = []
     inventory(candidates, forge, head_sha)
     refused = [candidate.error for candidate in candidates if candidate.error]
@@ -1107,15 +1544,16 @@ def publish(
 
     status = 0
     for candidate in candidates:
+        code = 0
         try:
             classify(candidate, forge, head_sha)
             if candidate.error:
                 failures.append(candidate.error)
                 status = 1
                 break
-            if candidate.state == COMPLETE:
-                continue
-            code = _release_one(runner, repo, workdir, config, candidate, head_sha, env, repository)
+            if candidate.state != COMPLETE:
+                check_previous_release(runner, repo, forge, candidate, head_sha)
+                code = _release_one(runner, repo, workdir, config, candidate, head_sha, env, repository)
         except ReleasePathError as error:
             failures.append(f"{candidate.package}: {error}")
             status = 1
@@ -1123,6 +1561,16 @@ def publish(
         if code != 0:
             failures.append(f"release-plz release for {candidate.package} exited {code}")
             status = code
+        try:
+            recorded = record(candidate.tag)
+            check_publication_record(recorded, authorization, candidate.tag)
+            if code == 0 and recorded.state != "published":
+                raise ReleasePathError(f"publication result {candidate.tag}",
+                                       f"is {recorded.state!r} after release-plz succeeded")
+        except ReleasePathError as error:
+            failures.append(f"{candidate.package}: {error}")
+            status = status or 1
+        if status != 0:
             break
 
     inventory(candidates, forge, head_sha)
@@ -1214,28 +1662,6 @@ def calculation_report(runner: Runner, repo: Path) -> dict[str, Any]:
     }
 
 
-def validate_release_pr_output(text: str) -> list[str]:
-    """Packages a `release-plz release-pr --output json` proposal names. `{"prs":
-    []}` is a valid no-op; any package outside the approved set is an error."""
-    document = load_json(text, source="release-pr output")
-    prs = _present(document, "prs")
-    if not isinstance(prs, list):
-        raise ReleasePathError("prs", f"must be a list, found {type(prs).__name__}")
-    named: list[str] = []
-    for index, pr in enumerate(prs):
-        releases = _present(pr, "releases") if isinstance(pr, dict) else None
-        if not isinstance(releases, list):
-            raise ReleasePathError(f"prs[{index}].releases", "must be a list")
-        for position, release in enumerate(releases):
-            if not isinstance(release, dict):
-                raise ReleasePathError(f"prs[{index}].releases[{position}]", "must be an object")
-            named.append(req_str(release, "package_name"))
-    unexpected = sorted(set(named) - APPROVED_RELEASE_SET)
-    if unexpected:
-        raise ReleasePathError("prs", f"proposal names packages outside the approved set: {unexpected}")
-    return named
-
-
 # ---------------------------------------------------------------------------
 # Command entry points
 # ---------------------------------------------------------------------------
@@ -1251,53 +1677,12 @@ def annotate(kind: str, title: str, message: str) -> None:
     print(f"::{kind} title={_escape(title).replace(':', '%3A').replace(',', '%2C')}::{_escape(message)}")
 
 
-def _write_outputs(path: str | None, outputs: dict[str, str]) -> None:
-    for key, value in outputs.items():
-        if "\n" in value or "\r" in value:
-            raise ReleasePathError(f"output {key}", "must be a single line")
-    if path:
-        with open(path, "a", encoding="utf-8") as handle:
-            for key, value in outputs.items():
-                handle.write(f"{key}={value}\n")
-
-
 def _append_summary(text: str) -> None:
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(text)
     sys.stdout.write(text)
-
-
-def _command_select(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
-    event = load_event(Path(env.get("GITHUB_EVENT_PATH", "")))
-    event_name = env.get("GITHUB_EVENT_NAME", "")
-    repository = env.get("GITHUB_REPOSITORY", "")
-    repo = args.repo.resolve()
-    if args.path == "prepare":
-        selection = select_preparation(event_name, repository, event)
-        if selection.selected:
-            selection = verify_freshness(runner, repo, selection.outputs["validated_sha"])
-        if selection.selected:
-            text = _read_revision(runner, repo, None, "release-plz.toml")
-            if text is None:
-                raise ReleasePathError("release-plz.toml", "is absent from the checkout")
-            load_release_config(text)
-            require_app_configuration(env, need_bot_login=True)
-    else:
-        selection = select_publication(event_name, repository, event, env.get("RELEASE_APP_BOT_LOGIN", "").strip() or None)
-        if selection.selected:
-            outputs = dict(selection.outputs)
-            outputs["base_sha"] = verify_publication_topology(runner, repo, outputs["merge_sha"], outputs["head_sha"])
-            load_release_config(_git(runner, repo, "show", f"{outputs['head_sha']}:release-plz.toml"),
-                                source=f"{outputs['head_sha']}:release-plz.toml")
-            require_app_configuration(env, need_bot_login=True)
-            selection = Selection(True, selection.reason, outputs)
-    if not selection.selected:
-        annotate("notice", "release skipped", selection.reason)
-    _write_outputs(env.get("GITHUB_OUTPUT"), {"selected": str(selection.selected).lower(), **selection.outputs})
-    print(json.dumps({"selected": selection.selected, "reason": selection.reason, **selection.outputs}, sort_keys=True))
-    return 0
 
 
 def _forge(args: argparse.Namespace, env: dict[str, str], runner: Runner, token_var: str) -> GitHubForge:
@@ -1307,15 +1692,19 @@ def _forge(args: argparse.Namespace, env: dict[str, str], runner: Runner, token_
                        repo=args.repo.resolve(), runner=runner, git_env=git_env)
 
 
-def _publication_context(args: argparse.Namespace, env: dict[str, str]) -> dict[str, str]:
+def _publication_context(head_sha: str, env: dict[str, str]) -> dict[str, str]:
     server = env.get("GITHUB_SERVER_URL", "https://github.com")
     return {
         "workflow run": f"{server}/{env.get('GITHUB_REPOSITORY', '')}/actions/runs/{env.get('GITHUB_RUN_ID', '?')} "
                         f"(attempt {env.get('GITHUB_RUN_ATTEMPT', '?')})",
-        "merge commit": args.merge_sha,
-        "proposal final commit (every tag's target)": args.head_sha,
-        "recovery": "re-run this workflow run; it is bound to this merge commit",
+        "authorized head (every tag's target)": head_sha,
+        "recovery": "rerun publication with the same release request; the authorization keeps this head",
     }
+
+
+def _config_at(runner: Runner, repo: Path, head_sha: str) -> ReleaseConfig:
+    return load_release_config(_git(runner, repo, "show", f"{head_sha}:release-plz.toml"),
+                               source=f"{head_sha}:release-plz.toml")
 
 
 def _write_report(path: Path | None, payload: dict[str, Any]) -> None:
@@ -1324,11 +1713,26 @@ def _write_report(path: Path | None, payload: dict[str, Any]) -> None:
         path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def _command_request(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
+    repo = args.repo.resolve()
+    forge = _forge(args, env, runner, args.token_env)
+    candidates = publication_candidates(runner, repo, args.head_sha, _config_at(runner, repo, args.head_sha), forge)
+    _write_report(args.request_out, release_request(args.head_sha, candidates))
+    _write_report(args.packages_out, release_packages(candidates))
+    lines = ["### Release request", "", f"- head: `{args.head_sha}`"]
+    lines += [f"- `{c.tag}` (after `{c.previous_tag or 'no earlier release'}`)" for c in candidates]
+    if not candidates:
+        lines.append("- no release-enabled package has an untagged version: nothing to release")
+    _append_summary("\n".join(lines) + "\n")
+    return 0
+
+
 def _command_inventory(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
     repo = args.repo.resolve()
-    candidates = publication_candidates(runner, repo, args.base_sha, args.head_sha)
-    inventory(candidates, _forge(args, env, runner, args.token_env), args.head_sha)
-    context = _publication_context(args, env)
+    forge = _forge(args, env, runner, args.token_env)
+    candidates = publication_candidates(runner, repo, args.head_sha, _config_at(runner, repo, args.head_sha), forge)
+    inventory(candidates, forge, args.head_sha)
+    context = _publication_context(args.head_sha, env)
     _write_report(args.output, {"context": context, "candidates": [c.as_dict() for c in candidates]})
     _append_summary(render_inventory(args.title, candidates, context=context))
     errors = [candidate.error for candidate in candidates if candidate.error]
@@ -1356,50 +1760,38 @@ def _command_publish(args: argparse.Namespace, env: dict[str, str], runner: Runn
     if not token:
         raise ReleasePathError("GIT_TOKEN", "the App installation token is missing")
     login = _bot_login(env)
-    config = load_release_config(_git(runner, repo, "show", f"{args.head_sha}:release-plz.toml"),
-                                 source=f"{args.head_sha}:release-plz.toml")
-    candidates = publication_candidates(runner, repo, args.base_sha, args.head_sha)
+    try:
+        request_text = args.request.read_text(encoding="utf-8")
+    except OSError as error:
+        raise ReleasePathError(str(args.request), f"cannot read the release request: {error}") from None
+    request = parse_release_request(request_text, source=str(args.request))
+    head_sha = request["head"]
+    config = _config_at(runner, repo, head_sha)
     forge = _forge(args, env, runner, "GIT_TOKEN")
+    candidates = publication_candidates(runner, repo, head_sha, config, forge)
+    if release_request(head_sha, candidates) != request:
+        raise ReleasePathError(str(args.request), f"does not name the release candidates at {head_sha}; write it again")
+    context = _publication_context(head_sha, env)
+    if not candidates:
+        _append_summary(render_inventory("Release publication inventory", candidates, context=context))
+        return 0
+    # The App token lets the client see draft Releases, which a read token cannot.
+    client = EvidenceClientRunner(runner, args.evidence_client, repo=repo,
+                                  env={**env, "GITHUB_TOKEN": token, "GH_TOKEN": token})
+    authorization = client.authorize(args.request, args.plan)
     release_env = automation_env(dict(env), token=token, bot_login=login, bot_id=forge.user_id(login))
     args.workdir.mkdir(parents=True, exist_ok=True)
     result = publish(runner=runner, forge=forge, repo=repo, workdir=args.workdir, config=config,
-                     candidates=candidates, head_sha=args.head_sha, env=release_env,
-                     repository=env.get("GITHUB_REPOSITORY", CANONICAL_REPOSITORY))
-    context = _publication_context(args, env)
+                     candidates=candidates, head_sha=head_sha, authorization=authorization, record=client.record_result,
+                     env=release_env, repository=env.get("GITHUB_REPOSITORY", CANONICAL_REPOSITORY))
     _write_report(args.output, {"context": context, "exit_status": result.exit_status, "failures": result.failures,
+                                "authorization": {"outcome": authorization.outcome, "basis": authorization.basis,
+                                                  "reasons": list(authorization.reasons)},
                                 "candidates": [c.as_dict() for c in result.candidates]})
     _append_summary(render_inventory("Release publication inventory", result.candidates, context=context))
     for failure in result.failures:
         annotate("error", "release publication", failure)
     return result.exit_status
-
-
-def _command_release_pr(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
-    repo = args.repo.resolve()
-    token = env.get("GIT_TOKEN", "")
-    if not token:
-        raise ReleasePathError("GIT_TOKEN", "the App installation token is missing")
-    login = _bot_login(env)
-    repository = env.get("GITHUB_REPOSITORY", CANONICAL_REPOSITORY)
-    forge = _forge(args, env, runner, "GIT_TOKEN")
-    bot_id = forge.user_id(login)
-    with calculation_environment(dict(env)) as calculation:
-        release_env = automation_env(calculation, token=token, bot_login=login, bot_id=bot_id)
-        completed = runner.run(
-            ["release-plz", "release-pr", "--config", "release-plz.toml", "--forge", "github",
-             "--repo-url", f"https://github.com/{repository}", "--output", "json"],
-            cwd=repo, env=release_env,
-        )
-    sys.stderr.write(completed.stderr)
-    if args.output is not None:
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(completed.stdout, encoding="utf-8")
-    if completed.returncode != 0:
-        annotate("error", "release proposal", f"release-plz release-pr exited {completed.returncode}")
-        return completed.returncode
-    named = validate_release_pr_output(completed.stdout.strip() or '{"prs": []}')
-    _append_summary(f"### Release proposal\n\n- packages: {', '.join(sorted(named)) or 'none (nothing to release)'}\n")
-    return 0
 
 
 def _command_update(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
@@ -1422,7 +1814,7 @@ def _command_calculation_report(args: argparse.Namespace, env: dict[str, str], r
     for name, change in report["version_changes"].items():
         lines.append(f"- `{name}`: {change['from']} → {change['to']}")
     if not report["version_changes"]:
-        lines.append("- no package version changed; this run does not prove the initial two-package proposal")
+        lines.append("- no package version changed; this run does not prove the initial release of the approved packages")
     lines += [f"  - tracked: `{line}`" for line in report["tracked_changes"]]
     lines += [f"  - new: `{line}`" for line in report["untracked_not_ignored"]]
     _append_summary("\n".join(lines) + "\n")
@@ -1463,29 +1855,27 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     diagnose.add_argument("--probe-path", default=DEFAULT_PROBE_PATH)
     diagnose.add_argument("--historical-revision", default=DEFAULT_HISTORICAL_REVISION)
 
-    select = commands.add_parser("select", help="decide whether this event prepares or publishes a release")
-    select.add_argument("path", choices=["prepare", "publish"])
-    select.add_argument("--repo", type=Path, default=Path.cwd())
+    request = commands.add_parser("request", help="write the release request and planner package list at a head")
+    request.add_argument("--repo", type=Path, default=Path.cwd())
+    request.add_argument("--head-sha", required=True)
+    request.add_argument("--request-out", type=Path, required=True, help="the evidence client's release_request")
+    request.add_argument("--packages-out", type=Path, required=True, help="the planner's --release-packages-file")
+    request.add_argument("--token-env", default="GITHUB_TOKEN", help="environment variable holding the API token")
 
-    for name, help_text in (
-        ("inventory", "report every candidate's remote tag and Release state"),
-        ("publish", "publish or recover every candidate from the proposal's final commit"),
-    ):
-        command = commands.add_parser(name, help=help_text)
-        command.add_argument("--repo", type=Path, default=Path.cwd())
-        command.add_argument("--merge-sha", required=True)
-        command.add_argument("--head-sha", required=True)
-        command.add_argument("--base-sha", required=True)
-        command.add_argument("--output", type=Path)
-        if name == "inventory":
-            command.add_argument("--title", default="Release inventory")
-            command.add_argument("--token-env", default="GITHUB_TOKEN", help="environment variable holding the API token")
-        else:
-            command.add_argument("--workdir", type=Path, required=True, help="disposable clones and configuration")
+    inventory_command = commands.add_parser("inventory", help="report every candidate's remote tag and Release state")
+    inventory_command.add_argument("--repo", type=Path, default=Path.cwd())
+    inventory_command.add_argument("--head-sha", required=True)
+    inventory_command.add_argument("--output", type=Path)
+    inventory_command.add_argument("--title", default="Release inventory")
+    inventory_command.add_argument("--token-env", default="GITHUB_TOKEN", help="environment variable holding the API token")
 
-    release_pr = commands.add_parser("release-pr", help="open or update the release proposal with the App token")
-    release_pr.add_argument("--repo", type=Path, default=Path.cwd())
-    release_pr.add_argument("--output", type=Path)
+    publish_command = commands.add_parser("publish", help="publish or recover what the evidence client authorizes")
+    publish_command.add_argument("--repo", type=Path, default=Path.cwd())
+    publish_command.add_argument("--request", type=Path, required=True, help="the release_request `request` wrote")
+    publish_command.add_argument("--plan", type=Path, required=True, help="the canonical all-environment release plan")
+    publish_command.add_argument("--evidence-client", default=DEFAULT_EVIDENCE_CLIENT, help="the pinned client binary")
+    publish_command.add_argument("--workdir", type=Path, required=True, help="disposable clones and configuration")
+    publish_command.add_argument("--output", type=Path)
 
     update = commands.add_parser("update", help="run release-plz update in the release calculation environment")
     update.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1498,10 +1888,9 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 _COMMANDS = {
     "diagnose": _command_diagnose,
-    "select": _command_select,
+    "request": _command_request,
     "inventory": _command_inventory,
     "publish": _command_publish,
-    "release-pr": _command_release_pr,
     "update": _command_update,
     "calculation-report": _command_calculation_report,
 }
@@ -1509,7 +1898,7 @@ _COMMANDS = {
 
 def main(argv: Sequence[str] | None = None, *, env: dict[str, str] | None = None, runner: Runner | None = None) -> int:
     args = _parse_args(sys.argv[1:] if argv is None else argv)
-    for name in ("merge_sha", "head_sha", "base_sha"):
+    for name in ("head_sha",):
         value = getattr(args, name, None)
         if value is not None and not _SHA.match(value):
             print(f"release path: --{name.replace('_', '-')} must be a full 40-digit commit SHA", file=sys.stderr)

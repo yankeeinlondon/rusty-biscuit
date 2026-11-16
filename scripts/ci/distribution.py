@@ -8,7 +8,10 @@ distributed, and with what, before anything is built or uploaded:
 - `preflight` selects the single approved CLI whose `{package}-v{version}` tag
   was released, after checking approval in both the current and the tagged
   `docs/deployment.yaml`, the tag's commit, the manifest version, the Release,
-  and the reviewed release proposal that produced the tag. Its JSON record is
+  and its `publication_proof`: the evidence client's recorded authorization
+  (`r2-authorization`), a historical merged release proposal in recovery only
+  (`legacy-proposal`), or the client's own bootstrap certificate for
+  `evidence-client-cli-v0.1.0` alone (`client-bootstrap`). Its JSON record is
   the only input the later commands accept.
 - `verify-select` selects the current checkout for a nonpublishing
   verification build, approved by command-line fixture channels instead of the
@@ -30,7 +33,7 @@ distributed, and with what, before anything is built or uploaded:
   assets, provenance) as a workflow artifact; `check-bundle` proves a bundle
   matches a fresh preflight, and that a bundle from an earlier run came from
   the distribution workflow's successful `Package` job.
-- `publish` rechecks approval, the Release, the tag, and the proposal, then
+- `publish` rechecks approval, the Release, the tag, and the proof, then
   attaches only the missing assets of a checked bundle to the published
   Release, provenance last. It never edits or deletes anything.
 - `tap-update` decides whether a Homebrew formula is created, updated, or left
@@ -38,7 +41,7 @@ distributed, and with what, before anything is built or uploaded:
 - `preflight` also reads the rollout ledger (`.github/distribution/rollout.json`):
   no package but `biscuit-hash-cli` is distributed until the ledger holds a
   verified `biscuit-hash-cli` entry with every channel `pass` whose run GitHub
-  reports successful. `rollout-candidate` writes the entry a successful
+  reports successful. The GitHub-assets-only evidence client is exempt. `rollout-candidate` writes the entry a successful
   publishing run proposes; a channel is `pass` only when its installation job
   succeeded on every target.
 
@@ -53,6 +56,7 @@ from __future__ import annotations
 import abc
 import argparse
 import difflib
+import hashlib
 import json
 import os
 import re
@@ -71,7 +75,14 @@ import semver
 import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from release_path import ReleasePathError, peeled_tag_target, select_publication  # noqa: E402
+from release_path import (  # noqa: E402
+    CANONICAL_REPOSITORY_ID,
+    EvidenceClientRunner,
+    ReleasePathError,
+    Runner,
+    peeled_tag_target,
+    select_publication,
+)
 
 CANONICAL_REPOSITORY = "yankeeinlondon/rusty-biscuit"
 CANONICAL_URL = f"https://github.com/{CANONICAL_REPOSITORY}"
@@ -80,12 +91,19 @@ HOMEBREW_TAP = "yankeeinlondon/homebrew-tap"
 DIST_VERSION = "0.34.0"
 BINSTALL_VERSION = "1.26.2"
 
+# The targets every package ships unless `PACKAGE_TARGETS` names its own.
 TARGETS = (
     "aarch64-apple-darwin",
     "x86_64-apple-darwin",
     "aarch64-unknown-linux-gnu",
     "x86_64-unknown-linux-gnu",
 )
+MSVC_TARGET = "x86_64-pc-windows-msvc"
+# A package's own target list. Only the evidence client adds a Windows
+# archive (a ZIP); no other package gains a Windows target.
+PACKAGE_TARGETS: Mapping[str, tuple[str, ...]] = {
+    "evidence-client-cli": (*TARGETS, MSVC_TARGET),
+}
 
 # Packages able to ship a binary, and the one command each ships. This is a
 # capability list, not an approval: `docs/deployment.yaml` approves.
@@ -98,7 +116,25 @@ ROSTER: Mapping[str, str] = {
     "darkmatter-cli": "md",
     "darkmatter-lsp": "dmls",
     "claudine-cli": "claudine",
+    "evidence-client-cli": "evidence-client",
 }
+# Packages whose only route is assets on their GitHub Release: no package
+# manager channel may be enabled, the manifest carries no binstall block, and
+# the `bh` first-chain rollout prerequisite does not apply, because such a
+# package can never record brew or binstall installation success.
+ASSETS_ONLY = frozenset({"evidence-client-cli"})
+
+# The one release a protected bootstrap run may publish before evidence-client
+# authorization exists: the client's own first release. Its proof is a
+# certificate the bootstrap run stores as an artifact before it writes the tag.
+BOOTSTRAP_TAG = "evidence-client-cli-v0.1.0"
+BOOTSTRAP_WORKFLOW = ".github/workflows/evidence-client-bootstrap.yml"
+BOOTSTRAP_REQUIRED_JOBS = ("Verify bootstrap evidence", "Publish bootstrap release")
+BOOTSTRAP_CERTIFICATE_ARTIFACT = "client-bootstrap-certificate"
+
+
+def package_targets(package: str) -> tuple[str, ...]:
+    return PACKAGE_TARGETS.get(package, TARGETS)
 
 # The channel vocabulary of `docs/deployment.yaml`. Only `binstall` and `brew`
 # are published by this workflow; any other enabled channel on a selected
@@ -737,15 +773,152 @@ class ReleaseState:
     draft: bool
     prerelease: bool
     url: str
+    # `author.login`, when the API or event reports it; only the bootstrap
+    # proof reads it.
+    author: str | None = None
+
+
+# `publication_proof` variants: what proves a Release was published through a
+# reviewed path. Each is gathered from GitHub or the evidence client, never
+# from a Release body, and rechecked immediately before any asset upload.
+
+@dataclass(frozen=True)
+class R2Authorization:
+    """`r2-authorization`: the evidence client's recorded publication of the
+    tag, binding its immutable prepared manifest to the actual tag and
+    Release at the authorized head (`release distribution-proof`)."""
+
+    tag: str
+    head: str
+    manifest_sha256: str
+    manifest_bytes: int
+    release_id: int
+
+    def as_json(self) -> dict[str, Any]:
+        return {"kind": "r2-authorization", "tag": self.tag, "head": self.head,
+                "manifest": {"sha256": self.manifest_sha256, "bytes": self.manifest_bytes},
+                "release_id": self.release_id}
+
+
+DISTRIBUTION_PROOF_STATES = ("proven", "absent", "unpublished", "conflict")
+DISTRIBUTION_PROOF_FIELDS = frozenset({"kind", "schema_version", "repository_id", "tag", "state", "proof", "reasons"})
+R2_PROOF_FIELDS = frozenset({"kind", "tag", "head", "manifest", "release_id"})
+
+
+def parse_distribution_proof(text: str, *, source: str, tag: str) -> tuple[str, R2Authorization | None, list[str]]:
+    """`(state, proof, reasons)` from `evidence-client release
+    distribution-proof --output json` (version 1). Every member is required
+    and checked; `proof` is present exactly when `state` is `proven`."""
+
+    def fail(path: str, message: str) -> DistributionError:
+        return DistributionError(f"{source}{path}", message)
+
+    def integer(value: Any, path: str) -> int:
+        if type(value) is not int or value < 1:
+            raise fail(path, f"must be a positive integer, found {value!r}")
+        return value
+
+    try:
+        document = json.loads(text)
+    except ValueError as error:
+        raise fail("", f"is not JSON: {error}") from None
+    if not isinstance(document, dict) or set(document) != DISTRIBUTION_PROOF_FIELDS:
+        raise fail("", f"must be an object with exactly {sorted(DISTRIBUTION_PROOF_FIELDS)}")
+    if document["kind"] != "distribution_proof" or document["schema_version"] != 1 or type(document["schema_version"]) is not int:
+        raise fail("", f"is {document['kind']!r} version {document['schema_version']!r}, not distribution_proof version 1")
+    if integer(document["repository_id"], ".repository_id") != CANONICAL_REPOSITORY_ID:
+        raise fail(".repository_id", f"must be {CANONICAL_REPOSITORY_ID}")
+    if document["tag"] != tag:
+        raise fail(".tag", f"must be {tag!r}, found {document['tag']!r}")
+    state = document["state"]
+    if state not in DISTRIBUTION_PROOF_STATES:
+        raise fail(".state", f"must be one of {', '.join(DISTRIBUTION_PROOF_STATES)}, found {state!r}")
+    reasons = document["reasons"]
+    if not isinstance(reasons, list) or not all(isinstance(reason, str) for reason in reasons):
+        raise fail(".reasons", "must be a list of strings")
+    raw = document["proof"]
+    if state != "proven":
+        if raw is not None:
+            raise fail(".proof", f"must be null when the state is {state!r}")
+        return state, None, reasons
+    if not isinstance(raw, dict) or set(raw) != R2_PROOF_FIELDS or raw["kind"] != "r2-authorization":
+        raise fail(".proof", f"must be an r2-authorization with exactly {sorted(R2_PROOF_FIELDS)}")
+    if raw["tag"] != tag:
+        raise fail(".proof.tag", f"must be {tag!r}, found {raw['tag']!r}")
+    if not isinstance(raw["head"], str) or not _SHA.match(raw["head"]):
+        raise fail(".proof.head", f"must be a full commit ID, found {raw['head']!r}")
+    manifest = raw["manifest"]
+    if not isinstance(manifest, dict) or set(manifest) != {"sha256", "bytes"}:
+        raise fail(".proof.manifest", "must be exactly {sha256, bytes}")
+    if not isinstance(manifest["sha256"], str) or not _HEX64.match(manifest["sha256"]):
+        raise fail(".proof.manifest.sha256", f"must be 64 lowercase hex digits, found {manifest['sha256']!r}")
+    proof = R2Authorization(tag, raw["head"], manifest["sha256"], integer(manifest["bytes"], ".proof.manifest.bytes"),
+                            integer(raw["release_id"], ".proof.release_id"))
+    return state, proof, reasons
+
+
+def run_distribution_proof(client: EvidenceClientRunner, tag: str) -> tuple[str, R2Authorization | None, list[str]]:
+    """Runs the pinned client's read-only `release distribution-proof`. Exit
+    0 is a proven tag and 1 any other decision; every other exit (2 invalid
+    input or no storage configured, 6 another version, 7 an outage) is an
+    error, never absence."""
+    where = f"evidence-client release distribution-proof {tag}"
+    argv = [client.executable, "release", "distribution-proof", "--tag", tag, "--repo", str(client.repo), "--output", "json"]
+    try:
+        completed = client.runner.run(argv, cwd=client.repo, env=client.env)
+    except OSError as error:
+        raise DistributionError(where, f"cannot run {client.executable!r}: {error}") from None
+    if completed.returncode not in (0, 1):
+        try:
+            message = str(json.loads(completed.stdout)["error"]["message"])
+        except (ValueError, KeyError, TypeError):
+            message = (completed.stderr or "").strip() or "no message"
+        raise DistributionError(where, f"exited {completed.returncode}: {message}")
+    state, proof, reasons = parse_distribution_proof(completed.stdout, source=where, tag=tag)
+    if (state == "proven") != (completed.returncode == 0):
+        raise DistributionError(where, f"exited {completed.returncode} with state {state!r}")
+    return state, proof, reasons
 
 
 @dataclass(frozen=True)
 class ProposalProof:
-    """The merged release proposal whose final commit the tag names."""
+    """`legacy-proposal`: the merged release proposal whose final commit the
+    tag names. It recovers only a historical Release (mode `recovery`); a
+    newly published Release needs an `r2-authorization`."""
 
     number: int
     head_sha: str
     merge_sha: str
+
+    def as_json(self) -> dict[str, Any]:
+        return {"kind": "legacy-proposal", "number": self.number, "head_sha": self.head_sha, "merge_sha": self.merge_sha}
+
+
+@dataclass(frozen=True)
+class ClientBootstrap:
+    """`client-bootstrap`: the protected bootstrap run that published
+    `BOOTSTRAP_TAG` alone, validated from that run's GitHub record and its
+    stored certificate."""
+
+    tag: str
+    run_id: int
+    run_attempt: int
+    source_commit: str
+    certificate_sha256: str
+    plan_sha256: str
+    selected_ids: tuple[str, ...]
+    note_refs: tuple[str, ...]
+    artifacts: tuple[tuple[str, str], ...]  # (asset name, sha256)
+
+    def as_json(self) -> dict[str, Any]:
+        return {"kind": "client-bootstrap", "tag": self.tag, "run_id": self.run_id, "run_attempt": self.run_attempt,
+                "source_commit": self.source_commit, "certificate_sha256": self.certificate_sha256,
+                "old_verifier": {"plan_sha256": self.plan_sha256, "selected_ids": list(self.selected_ids),
+                                 "note_refs": list(self.note_refs)},
+                "artifacts": [{"name": name, "sha256": digest} for name, digest in self.artifacts]}
+
+
+PublicationProof = R2Authorization | ProposalProof | ClientBootstrap
 
 
 @dataclass(frozen=True)
@@ -760,7 +933,7 @@ class ReleaseFacts:
     release: ReleaseState | None
     tag_commit: str | None
     checkout_commit: str | None
-    proposal: ProposalProof | PendingSetup | None
+    publication_proof: PublicationProof | PendingSetup | None
 
 
 @dataclass(frozen=True)
@@ -846,6 +1019,11 @@ def select_release(event: ReleaseFacts, policy: Policies, packages: Workspace) -
             f"{policy.tagged.source}: packages.{package.name}.{unsupported[0]}",
             "is enabled, but this workflow publishes only binstall and brew; disable it",
         )
+    if package.name in ASSETS_ONLY and channels:
+        raise DistributionError(
+            f"{policy.tagged.source}: packages.{package.name}.{sorted(channels)[0]}",
+            "is enabled, but this package ships GitHub Release assets only; disable it",
+        )
     if "binstall" in channels and channels["binstall"] != package.name:
         raise DistributionError(
             f"{policy.tagged.source}: packages.{package.name}.binstall",
@@ -870,16 +1048,10 @@ def select_release(event: ReleaseFacts, policy: Policies, packages: Workspace) -
         raise DistributionError(f"tag {tag}", "does not exist")
     if event.checkout_commit != event.tag_commit:
         raise DistributionError(f"tag {tag}", f"names {event.tag_commit}, but the checkout is {event.checkout_commit}")
-    proof = event.proposal
+    proof = event.publication_proof
     if isinstance(proof, PendingSetup):
         return Preflight(PENDING_SETUP, str(proof), tag)
-    if proof is None:
-        raise DistributionError(f"tag {tag}", f"no merged release proposal has final commit {event.tag_commit}")
-    if proof.head_sha != event.tag_commit:
-        raise DistributionError(
-            f"tag {tag}",
-            f"names {event.tag_commit}, but release proposal #{proof.number} ended at {proof.head_sha}; a published tag is never moved",
-        )
+    check_publication_proof(proof, event.mode, tag, event.tag_commit, release)
 
     prerelease = version.prerelease is not None or release.prerelease
     record = {
@@ -892,15 +1064,50 @@ def select_release(event: ReleaseFacts, policy: Policies, packages: Workspace) -
         "publishable": True,
         "prerelease": prerelease,
         "release": {"id": release.release_id, "url": release.url},
-        "proposal": {"number": proof.number, "head_sha": proof.head_sha, "merge_sha": proof.merge_sha},
+        "publication_proof": proof.as_json(),
         "channels": channels,
         "revoked_channels": revoked,
         # A prerelease never replaces the stable formula.
         "formula_update": "brew" in channels and not prerelease,
-        "targets": list(TARGETS),
+        "targets": list(package_targets(package.name)),
         "tools": {"dist": DIST_VERSION, "binstall": BINSTALL_VERSION},
     }
     return Preflight(SELECTED, f"{tag} is approved for distribution", tag, record)
+
+
+def check_publication_proof(proof: PublicationProof | None, mode: str, tag: str, commit: str, release: ReleaseState) -> None:
+    """The proof names this tag, its commit, and (for an evidence-client
+    authorization) this Release. A legacy proposal proves only a historical
+    Release in recovery; a bootstrap certificate proves only `BOOTSTRAP_TAG`."""
+    if proof is None:
+        raise DistributionError(
+            f"tag {tag}",
+            f"no evidence-client authorization records a published Release at {commit}"
+            + (", and no merged release proposal ended there" if mode == "recovery" else ""),
+        )
+    if isinstance(proof, R2Authorization):
+        if (proof.tag, proof.head) != (tag, commit):
+            raise DistributionError(f"tag {tag}", f"names {commit}, but the evidence client authorized {proof.tag} at {proof.head}; a published tag is never moved")
+        if proof.release_id != release.release_id:
+            raise DistributionError(f"release {tag}", f"is Release {release.release_id}, but the evidence client recorded Release {proof.release_id}")
+    elif isinstance(proof, ProposalProof):
+        if mode != "recovery":
+            raise DistributionError(
+                f"tag {tag}",
+                "a newly published Release needs an evidence-client authorization; a legacy release proposal proves only a historical Release during recovery",
+            )
+        if proof.head_sha != commit:
+            raise DistributionError(
+                f"tag {tag}",
+                f"names {commit}, but release proposal #{proof.number} ended at {proof.head_sha}; a published tag is never moved",
+            )
+    elif isinstance(proof, ClientBootstrap):
+        if tag != BOOTSTRAP_TAG or proof.tag != tag:
+            raise DistributionError(f"tag {tag}", f"a bootstrap certificate proves only {BOOTSTRAP_TAG}")
+        if proof.source_commit != commit:
+            raise DistributionError(f"tag {tag}", f"names {commit}, but the bootstrap run built {proof.source_commit}")
+    else:
+        raise TypeError(f"unknown publication proof {proof!r}")
 
 
 def _check_package(package: Package, command: str, binstall: bool, packages: Workspace) -> None:
@@ -927,6 +1134,11 @@ def _check_package(package: Package, command: str, binstall: bool, packages: Wor
                 f"{where}: [[bin]] {binary.name}",
                 "is built by default; cargo-binstall would require it in the archive. Gate it with required-features",
             )
+    if package.name in ASSETS_ONLY:
+        if package.metadata and "binstall" in package.metadata:
+            raise DistributionError(f"{where}: package.metadata.binstall",
+                                    "must be absent; this package ships GitHub Release assets only")
+        return
     _check_binstall_metadata(package, binstall)
 
 
@@ -968,6 +1180,8 @@ def select_verification(package_name: str, packages: Workspace, checkout_commit:
             raise DistributionError(f"--{channel}", f"name {name!r} must match {_CHANNEL_NAME.pattern}")
         if channel == "binstall" and name != package.name:
             raise DistributionError("--binstall", f"cargo-binstall installs by package name; it resolves to {package.name!r}, not {name!r}")
+        if package.name in ASSETS_ONLY:
+            raise DistributionError(f"--{channel}", f"{package.name} ships GitHub Release assets only")
         resolved[channel] = name
     command = ROSTER[package.name]
     _check_package(package, command, "binstall" in resolved, packages)
@@ -983,11 +1197,11 @@ def select_verification(package_name: str, packages: Workspace, checkout_commit:
         "publishable": False,
         "prerelease": version.prerelease is not None,
         "release": None,
-        "proposal": None,
+        "publication_proof": None,
         "channels": resolved,
         "revoked_channels": [],
         "formula_update": False,
-        "targets": list(TARGETS),
+        "targets": list(package_targets(package.name)),
         "tools": {"dist": DIST_VERSION, "binstall": BINSTALL_VERSION},
     }
     return Preflight(SELECTED, f"verification build of {tag} at {checkout_commit}; never published", tag, record)
@@ -1010,8 +1224,21 @@ class Forge:
     def proposal(self, commit: str) -> ProposalProof | PendingSetup | None:
         raise NotImplementedError
 
+    def r2_publication(self, tag: str) -> R2Authorization | PendingSetup | None:
+        """The evidence client's recorded publication of `tag`, or None when
+        the client records no published Release for it."""
+        raise NotImplementedError
+
     def workflow_run(self, run_id: int) -> Any | None:
         """The run's API record, or None when no such run exists."""
+        raise NotImplementedError
+
+    def workflow_jobs(self, run_id: int, attempt: int) -> Any:
+        """`GET /actions/runs/{id}/attempts/{attempt}/jobs`."""
+        raise NotImplementedError
+
+    def run_artifacts(self, run_id: int) -> Any:
+        """`GET /actions/runs/{id}/artifacts`."""
         raise NotImplementedError
 
 
@@ -1030,18 +1257,140 @@ def event_tag(event_name: str, payload: Any, *, source: str) -> tuple[str, str] 
 
 def release_from_payload(payload: Any, *, source: str) -> ReleaseState:
     fields = _json_fields(payload, source)
+    author = fields.string(["release", "author", "login"]) if _get(payload, ["release", "author"]) is not _ABSENT else None
     return ReleaseState(
         tag=fields.string(["release", "tag_name"]),
         release_id=fields.integer(["release", "id"]),
         draft=fields.boolean(["release", "draft"]),
         prerelease=fields.boolean(["release", "prerelease"]),
         url=fields.string(["release", "html_url"]),
+        author=author,
     )
+
+
+# The certificate a protected bootstrap run stores as its
+# `BOOTSTRAP_CERTIFICATE_ARTIFACT` before it writes `BOOTSTRAP_TAG`.
+BOOTSTRAP_CERTIFICATE_KIND = "client_bootstrap_certificate"
+BOOTSTRAP_CERTIFICATE_FIELDS = frozenset({"kind", "schema_version", "repository", "tag", "source_commit", "run",
+                                          "release_app", "old_verifier", "artifacts"})
+_HEX64 = re.compile(r"^[0-9a-f]{64}$")
+
+
+def _digest(fields: Fields, path: list[Any]) -> str:
+    value = fields.string(path)
+    if not _HEX64.match(value):
+        raise fields.error(path, f"must be 64 lowercase hex digits, found {value!r}")
+    return value
+
+
+def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str | None, release: ReleaseState | None,
+                     forge: Forge) -> ClientBootstrap | PendingSetup:
+    """The `client-bootstrap` proof, from the certificate's bytes and GitHub's
+    own record of the run it names: the default-branch bootstrap workflow in
+    this repository at the certificate's source commit, that exact attempt,
+    every required job successful, the certificate stored as that run's
+    artifact, the Release authored by the release App, and the tag at the
+    source commit. Nothing is read from the Release body."""
+    fields = _json_fields(load_json(certificate, source=source), source)
+    kind = fields.string(["kind"])
+    if kind != BOOTSTRAP_CERTIFICATE_KIND:
+        raise fields.error(["kind"], f"must be {BOOTSTRAP_CERTIFICATE_KIND!r}, found {kind!r}")
+    if fields.integer(["schema_version"]) != 1:
+        raise fields.error(["schema_version"], "must be 1")
+    _exact_keys(fields, [], BOOTSTRAP_CERTIFICATE_FIELDS)
+    if fields.string(["repository"]) != CANONICAL_REPOSITORY:
+        raise fields.error(["repository"], f"must be {CANONICAL_REPOSITORY}")
+    if fields.string(["tag"]) != BOOTSTRAP_TAG or tag != BOOTSTRAP_TAG:
+        raise fields.error(["tag"], f"a bootstrap certificate proves only {BOOTSTRAP_TAG}, and this run distributes {tag}")
+    source_commit = fields.sha(["source_commit"])
+    _exact_keys(fields, ["run"], frozenset({"id", "attempt"}))
+    run_id, attempt = fields.integer(["run", "id"]), fields.integer(["run", "attempt"])
+    if run_id <= 0 or attempt <= 0:
+        raise fields.error(["run"], "must name a positive run id and attempt")
+    release_app = fields.string(["release_app"])
+    _exact_keys(fields, ["old_verifier"], frozenset({"plan_sha256", "selected_ids", "note_refs"}))
+    plan = _digest(fields, ["old_verifier", "plan_sha256"])
+    selected = fields.strings(["old_verifier", "selected_ids"], allow_empty=False)
+    notes = fields.strings(["old_verifier", "note_refs"], allow_empty=False)
+    for index, ref in enumerate(notes):
+        if not ref.startswith("refs/notes/"):
+            raise fields.error(["old_verifier", "note_refs", index], f"must be a refs/notes/ ref, found {ref!r}")
+    artifacts: list[tuple[str, str]] = []
+    for index in range(len(fields.records(["artifacts"], allow_empty=False))):
+        base = ["artifacts", index]
+        _exact_keys(fields, base, frozenset({"name", "sha256"}))
+        name = fields.asset_name([*base, "name"])
+        if any(name == seen for seen, _ in artifacts):
+            raise fields.error([*base, "name"], f"duplicate artifact {name!r}")
+        artifacts.append((name, _digest(fields, [*base, "sha256"])))
+
+    bot_login = getattr(forge, "bot_login", None)
+    if not bot_login:
+        return PendingSetup("RELEASE_APP_BOT_LOGIN", "the release App's identity is needed to verify the bootstrap Release (see docs/releases.md)")
+    if release_app != bot_login:
+        raise fields.error(["release_app"], f"is {release_app!r}, not the release App {bot_login!r}")
+    if release is None or release.author != bot_login:
+        raise DistributionError(f"release {tag}", f"was not published by the release App {bot_login!r}")
+    if commit != source_commit:
+        raise DistributionError(f"tag {tag}", f"names {commit}, but the bootstrap run built {source_commit}")
+    run = forge.workflow_run(run_id)
+    if run is None:
+        raise fields.error(["run", "id"], f"run {run_id} does not exist")
+    where = f"run {run_id}"
+    run_fields = _json_fields(run, where)
+    for path, expected in ((["id"], run_id), (["run_attempt"], attempt)):
+        if run_fields.integer(path) != expected:
+            raise run_fields.error(path, f"must be {expected}")
+    for path, expected in ((["repository", "full_name"], CANONICAL_REPOSITORY), (["head_branch"], "main"),
+                           (["event"], "workflow_dispatch"), (["head_sha"], source_commit)):
+        if run_fields.string(path) != expected:
+            raise run_fields.error(path, f"must be {expected!r}; only a default-branch bootstrap dispatch at the source commit proves {BOOTSTRAP_TAG}")
+    path = run_fields.string(["path"])
+    if path != BOOTSTRAP_WORKFLOW and not path.startswith(f"{BOOTSTRAP_WORKFLOW}@"):
+        raise run_fields.error(["path"], f"is {path!r}; only {BOOTSTRAP_WORKFLOW} bootstraps the client")
+    jobs_where = f"run {run_id} attempt {attempt} jobs"
+    jobs = forge.workflow_jobs(run_id, attempt)
+    job_fields = _json_fields(jobs, jobs_where)
+    records = job_fields.records(["jobs"], allow_empty=False)
+    for required in BOOTSTRAP_REQUIRED_JOBS:
+        matches = [index for index in range(len(records)) if job_fields.string(["jobs", index, "name"]) == required]
+        if len(matches) != 1:
+            raise job_fields.error(["jobs"], f"must hold exactly one {required!r} job, found {len(matches)}")
+        conclusion = _get(jobs, ["jobs", matches[0], "conclusion"])
+        if conclusion != "success":
+            raise job_fields.error(["jobs", matches[0], "conclusion"], f"is {conclusion!r}; the bootstrap's {required!r} job must succeed")
+    artifact_where = f"run {run_id} artifacts"
+    artifact_fields = _json_fields(forge.run_artifacts(run_id), artifact_where)
+    stored = [index for index in range(len(artifact_fields.records(["artifacts"], allow_empty=True)))
+              if artifact_fields.string(["artifacts", index, "name"]) == BOOTSTRAP_CERTIFICATE_ARTIFACT]
+    if len(stored) != 1 or artifact_fields.boolean(["artifacts", stored[0], "expired"]):
+        raise artifact_fields.error(["artifacts"], f"must hold one unexpired {BOOTSTRAP_CERTIFICATE_ARTIFACT!r} artifact")
+    return ClientBootstrap(BOOTSTRAP_TAG, run_id, attempt, source_commit, hashlib.sha256(certificate).hexdigest(), plan,
+                           tuple(selected), tuple(notes), tuple(artifacts))
+
+
+def gather_proof(mode: str, tag: str, commit: str | None, release: ReleaseState | None, forge: Forge, *,
+                 certificate: bytes | None = None, certificate_source: str = "bootstrap certificate",
+                 ) -> PublicationProof | PendingSetup | None:
+    """The proof preflight decides on: a bootstrap certificate when one is
+    given, else the evidence client's recorded publication, else (recovery
+    only) the historical merged proposal ending at the tag's commit."""
+    if commit is None:
+        return None
+    if certificate is not None:
+        return verify_bootstrap(certificate, source=certificate_source, tag=tag, commit=commit, release=release, forge=forge)
+    r2 = forge.r2_publication(tag)
+    if isinstance(r2, R2Authorization) or mode != "recovery":
+        return r2
+    legacy = forge.proposal(commit)
+    if isinstance(legacy, ProposalProof) or r2 is None:
+        return legacy
+    return r2
 
 
 def gather_facts(
     event_name: str, payload: Any, *, source: str, repository: str, forge: Forge, checkout_commit: str | None,
-    tagged: Workspace,
+    tagged: Workspace, certificate: bytes | None = None, certificate_source: str = "bootstrap certificate",
 ) -> ReleaseFacts | Preflight:
     found = event_tag(event_name, payload, source=source)
     if isinstance(found, Preflight):
@@ -1063,14 +1412,18 @@ def gather_facts(
     else:
         release = forge.release(tag)
     tag_commit = forge.tag_commit(tag)
-    proposal = forge.proposal(tag_commit) if tag_commit else None
-    return ReleaseFacts(mode, repository, tag, release, tag_commit, checkout_commit, proposal)
+    proof = gather_proof(mode, tag, tag_commit, release, forge, certificate=certificate,
+                         certificate_source=certificate_source)
+    return ReleaseFacts(mode, repository, tag, release, tag_commit, checkout_commit, proof)
 
 
 class FixtureForge(Forge):
     """Forge state from a JSON document, for fixtures and nonpublishing runs:
-    `{"releases": {tag: {...}}, "tags": {tag: sha}, "proposals": {sha: {...} | "pending"}}`,
-    plus `"runs": {id: {...}}`, required only when a run is looked up."""
+    `{"releases": {tag: {...}}, "tags": {tag: sha}, "proposals": {sha: {...} | "pending"}}`
+    (a release's optional `author` is its author's login),
+    plus `"publications": {tag: {"head", "manifest", "release_id"} | "pending"}`,
+    `"runs": {id: {...}}`, `"jobs": {"id/attempt": {...}}`, and
+    `"artifacts": {id: {...}}`, each required only when it is looked up."""
 
     def __init__(self, data: Any, *, source: str) -> None:
         self.fields = _json_fields(data, source)
@@ -1087,6 +1440,7 @@ class FixtureForge(Forge):
             draft=self.fields.boolean([*base, "draft"]),
             prerelease=self.fields.boolean([*base, "prerelease"]),
             url=self.fields.string([*base, "html_url"]),
+            author=self.fields.string([*base, "author"]) if "author" in self.fields.document.value["releases"][tag] else None,
         )
 
     def tag_commit(self, tag: str) -> str | None:
@@ -1100,20 +1454,40 @@ class FixtureForge(Forge):
             return PendingSetup("RELEASE_APP_BOT_LOGIN", "the release App is not configured (see docs/releases.md)")
         return ProposalProof(self.fields.integer([*base, "number"]), self.fields.sha([*base, "head_sha"]), self.fields.sha([*base, "merge_sha"]))
 
+    def r2_publication(self, tag: str) -> R2Authorization | PendingSetup | None:
+        publications = self.fields.mapping(["publications"]) if "publications" in self.fields.document.value else {}
+        if tag not in publications:
+            return None
+        if publications[tag] == "pending":
+            return PendingSetup("--evidence-client", "the evidence client is not configured")
+        base = ["publications", tag]
+        return R2Authorization(tag, self.fields.sha([*base, "head"]), _digest(self.fields, [*base, "manifest", "sha256"]),
+                               self.fields.integer([*base, "manifest", "bytes"]), self.fields.integer([*base, "release_id"]))
+
     def workflow_run(self, run_id: int) -> Any | None:
         return self.fields.mapping(["runs"]).get(str(run_id))
 
+    def workflow_jobs(self, run_id: int, attempt: int) -> Any:
+        return self.fields.mapping(["jobs", f"{run_id}/{attempt}"])
+
+    def run_artifacts(self, run_id: int) -> Any:
+        return self.fields.mapping(["artifacts", str(run_id)])
+
 
 class GitHubForge(Forge):
-    """The GitHub API and `git ls-remote`, read-only. The proposal proof is
-    the merged pull request whose head is the tag's commit, accepted only when
-    `release_path.select_publication` accepts it as a release proposal."""
+    """The GitHub API, `git ls-remote`, and the evidence client, read-only.
+    The legacy proposal proof is the merged pull request whose head is the
+    tag's commit, accepted only when `release_path.select_publication`
+    accepts it as a release proposal. The R2 proof is the client's read-only
+    `release distribution-proof` for the tag; `client` None leaves it pending."""
 
-    def __init__(self, *, repository: str, token: str | None, bot_login: str | None, repo: Path) -> None:
+    def __init__(self, *, repository: str, token: str | None, bot_login: str | None, repo: Path,
+                 client: EvidenceClientRunner | None = None) -> None:
         self.repository = repository
         self.token = token
         self.bot_login = bot_login
         self.repo = repo
+        self.client = client
         self.api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 
     def _get(self, path: str) -> tuple[int, Any]:
@@ -1178,11 +1552,33 @@ class GitHubForge(Forge):
                 return ProposalProof(number, selection.outputs["head_sha"], selection.outputs["merge_sha"])
         return None
 
+    def r2_publication(self, tag: str) -> R2Authorization | PendingSetup | None:
+        if self.client is None:
+            return PendingSetup("--evidence-client", "distribution needs the pinned evidence client to prove a release was authorized (see docs/distribution.md)")
+        state, proof, reasons = run_distribution_proof(self.client, tag)
+        if state == "conflict":
+            raise DistributionError(f"evidence-client release distribution-proof {tag}", f"conflict: {'; '.join(reasons)}")
+        return proof
+
     def workflow_run(self, run_id: int) -> Any | None:
         path = f"/repos/{self.repository}/actions/runs/{run_id}"
         status, body = self._get(path)
         if status == 404:
             return None
+        if status != 200:
+            raise DistributionError(f"GET {path}", f"unexpected HTTP {status}")
+        return body
+
+    def workflow_jobs(self, run_id: int, attempt: int) -> Any:
+        path = f"/repos/{self.repository}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
+        status, body = self._get(path)
+        if status != 200:
+            raise DistributionError(f"GET {path}", f"unexpected HTTP {status}")
+        return body
+
+    def run_artifacts(self, run_id: int) -> Any:
+        path = f"/repos/{self.repository}/actions/runs/{run_id}/artifacts?per_page=100"
+        status, body = self._get(path)
         if status != 200:
             raise DistributionError(f"GET {path}", f"unexpected HTTP {status}")
         return body
@@ -1212,8 +1608,8 @@ class Selection:
         fields.version(["version"])
         fields.string(["tag"])
         fields.sha(["commit"])
-        if fields.strings(["targets"], allow_empty=False) != list(TARGETS):
-            raise fields.error(["targets"], f"must be {list(TARGETS)}")
+        if fields.strings(["targets"], allow_empty=False) != list(package_targets(package)):
+            raise fields.error(["targets"], f"must be {list(package_targets(package))}")
         channels = fields.mapping(["channels"])
         for channel in channels:
             if channel not in SUPPORTED_CHANNELS:
@@ -1421,18 +1817,24 @@ def expected_release_assets(selection: Selection) -> set[str]:
     names = {f"{selection.package}-installer.sh", "sha256.sum"}
     if "brew" in selection.channels:
         names.add(f"{selection.channels['brew']}.rb")
-    for target in TARGETS:
+    for target in selection.targets:
         names |= {archive_name(selection.package, target), archive_name(selection.package, target) + ".sha256"}
     return names
 
 
 def archive_name(package: str, target: str) -> str:
-    return f"{package}-{target}.tar.xz"
+    """dist's archive for `target`: a ZIP on Windows, `.tar.xz` elsewhere."""
+    return f"{package}-{target}{'.zip' if target.endswith('-windows-msvc') else '.tar.xz'}"
+
+
+def installer_targets(selection: Selection) -> list[str]:
+    """The targets the shell installer covers: every selected target but Windows."""
+    return [target for target in selection.targets if not target.endswith("-windows-msvc")]
 
 
 def validate_plan(selection: Selection, plan: Any) -> None:
     """A `dist plan --output-format=json` manifest releases exactly the
-    selected package and version, for exactly the four targets, shipping only
+    selected package and version, for exactly the selection's targets, shipping only
     the selected command plus the license, readme, and generated notices, from
     the tag's own download path, with no installer or publisher beyond the
     effective channels. Field names follow dist 0.34.0's real output
@@ -1473,7 +1875,7 @@ def validate_plan(selection: Selection, plan: Any) -> None:
     for name in names:
         if name not in artifacts:
             raise fields.error(["releases", 0, "artifacts"], f"names {name!r}, which artifacts does not define")
-    for target in TARGETS:
+    for target in selection.targets:
         name = archive_name(selection.package, target)
         base = ["artifacts", name]
         if fields.string([*base, "kind"]) != "executable-zip":
@@ -1507,8 +1909,8 @@ def validate_plan(selection: Selection, plan: Any) -> None:
     installers = ["artifacts", f"{selection.package}-installer.sh"]
     if fields.string([*installers, "kind"]) != "installer":
         raise fields.error([*installers, "kind"], "must be 'installer'")
-    if sorted(fields.strings([*installers, "target_triples"], allow_empty=False)) != sorted(TARGETS):
-        raise fields.error([*installers, "target_triples"], f"must cover exactly {sorted(TARGETS)}")
+    if sorted(fields.strings([*installers, "target_triples"], allow_empty=False)) != sorted(installer_targets(selection)):
+        raise fields.error([*installers, "target_triples"], f"must cover exactly {sorted(installer_targets(selection))}")
 
 
 # ---------------------------------------------------------------------------
@@ -1560,23 +1962,23 @@ def build_provenance(selection: Selection, plan: Any, assets: Path, environments
     if present != expected:
         raise DistributionError(assets.as_posix(), f"must hold exactly the planned assets; unexpected {sorted(present - expected)}, missing {sorted(expected - present)}")
     sums = read_checksums(assets)
-    for target in TARGETS:
+    for target in selection.targets:
         if archive_name(selection.package, target) not in sums:
             raise DistributionError((assets / "sha256.sum").as_posix(), f"has no checksum for {archive_name(selection.package, target)}")
     builds: dict[str, dict[str, Any]] = {}
     for index, environment in enumerate(environments):
         fields = _json_fields(environment, f"build environment {index}")
         target = fields.string(["target"])
-        if target not in TARGETS or target in builds:
-            raise fields.error(["target"], f"must be one of {list(TARGETS)}, once each")
+        if target not in selection.targets or target in builds:
+            raise fields.error(["target"], f"must be one of {list(selection.targets)}, once each")
         image = fields.mapping(["image"])
         if not image:
             raise fields.error(["image"], "must not be empty; provenance names the build image")
         for key in image:
             fields.string(["image", key])
         builds[target] = {"rustc": fields.string(["rustc"]), "image": dict(sorted(image.items()))}
-    if set(builds) != set(TARGETS):
-        raise DistributionError("build environments", f"must cover {sorted(TARGETS)}, found {sorted(builds)}")
+    if set(builds) != set(selection.targets):
+        raise DistributionError("build environments", f"must cover {sorted(selection.targets)}, found {sorted(builds)}")
     toolchains = {build["rustc"] for build in builds.values()}
     if len(toolchains) != 1:
         raise DistributionError("build environments", f"must share one Rust toolchain, found {sorted(toolchains)}")
@@ -1589,7 +1991,8 @@ def build_provenance(selection: Selection, plan: Any, assets: Path, environments
         "commit": selection.commit,
         "source": f"{CANONICAL_URL}/tree/{selection.tag}",
         "tools": {"dist": DIST_VERSION, "rustc": toolchains.pop()},
-        "targets": [{"target": target, "archive": archive_name(selection.package, target), **builds[target]} for target in TARGETS],
+        "targets": [{"target": target, "archive": archive_name(selection.package, target), **builds[target]}
+                    for target in selection.targets],
         "assets": [{"name": name, "size": (assets / name).stat().st_size, "sha256": sums.get(name)} for name in sorted(expected)],
     }
 
@@ -1732,8 +2135,9 @@ def select_tap_update(candidate: FormulaVersion, installed: FormulaVersion | Non
 
 
 def build_matrix(selection: Selection, images: Any, *, source: str) -> list[dict[str, str]]:
-    """One build job per selected target, in `TARGETS` order, on the runner
-    `.github/distribution/build-images.json` pins for that target."""
+    """One build job per selected target, in the selection's order, on the
+    runner `.github/distribution/build-images.json` pins for that target. A
+    target with no pinned runner is an error, never skipped."""
     fields = _json_fields(images, source)
     fields.mapping(["targets"])
     entries = []
@@ -1742,7 +2146,7 @@ def build_matrix(selection: Selection, images: Any, *, source: str) -> list[dict
         fields.mapping(base)
         runner = fields.string([*base, "runner"])
         family = fields.string([*base, "os"])
-        expected = "macos" if target.endswith("-apple-darwin") else "linux"
+        expected = "macos" if target.endswith("-apple-darwin") else "windows" if target.endswith("-windows-msvc") else "linux"
         if family != expected:
             raise fields.error([*base, "os"], f"must be {expected!r} for {target}, found {family!r}")
         entries.append({"target": target, "runner": runner, "os": family})
@@ -2017,8 +2421,8 @@ def _rollout_entry(fields: Fields, path: list[Any]) -> RolloutEntry:
                           ("release_url", f"{CANONICAL_URL}/releases/tag/{tag}")):
         if fields.string([*path, key]) != expected:
             raise fields.error([*path, key], f"must be {expected}")
-    _exact_keys(fields, [*path, "targets"], frozenset(TARGETS))
-    for target in TARGETS:
+    _exact_keys(fields, [*path, "targets"], frozenset(package_targets(package)))
+    for target in package_targets(package):
         if fields.string([*path, "targets", target]) != "pass":
             raise fields.error([*path, "targets", target], "must be 'pass'; a verified entry records only a target whose install passed")
     _exact_keys(fields, [*path, "channels"], frozenset(ROLLOUT_CHANNELS))
@@ -2069,9 +2473,10 @@ def load_rollout(path: Path, *, source: str | None = None) -> RolloutLedger:
 def check_rollout(package: str, ledger: RolloutLedger) -> RolloutEntry | None:
     """The newest verified first-package entry whose every channel is `pass`
     (the first complete chain), which permits distributing `package`; None for
-    the first package itself, which needs none. An entry with a `disabled` or
-    `unchanged` channel is a valid record but never permits widening."""
-    if package == ledger.first_package:
+    the first package itself and for an `ASSETS_ONLY` package, which need
+    none. An entry with a `disabled` or `unchanged` channel is a valid record
+    but never permits widening."""
+    if package == ledger.first_package or package in ASSETS_ONLY:
         return None
     entries = [entry for entry in ledger.verified if entry.package == ledger.first_package]
     if not entries:
@@ -2249,6 +2654,9 @@ class PublishForge(Forge, abc.ABC):
     def proposal(self, commit: str) -> ProposalProof | PendingSetup | None: ...
 
     @abc.abstractmethod
+    def r2_publication(self, tag: str) -> R2Authorization | PendingSetup | None: ...
+
+    @abc.abstractmethod
     def list_assets(self, release_id: int) -> list[RemoteAsset]: ...
 
     @abc.abstractmethod
@@ -2266,8 +2674,9 @@ _ASSET_PAGES = 10
 class GitHubPublishForge(GitHubForge, PublishForge):
     """`GitHubForge` plus asset listing, public download, and upload."""
 
-    def __init__(self, *, repository: str, token: str | None, bot_login: str | None, repo: Path) -> None:
-        super().__init__(repository=repository, token=token, bot_login=bot_login, repo=repo)
+    def __init__(self, *, repository: str, token: str | None, bot_login: str | None, repo: Path,
+                 client: EvidenceClientRunner | None = None) -> None:
+        super().__init__(repository=repository, token=token, bot_login=bot_login, repo=repo, client=client)
         self.uploads = os.environ.get("GITHUB_UPLOAD_URL", "https://uploads.github.com").rstrip("/")
 
     def list_assets(self, release_id: int) -> list[RemoteAsset]:
@@ -2344,7 +2753,7 @@ def upload_order(selection: Selection) -> list[str]:
     """Archives and their sidecars, the unified checksums, the installer, the
     formula, then the provenance record: its presence marks a complete set."""
     names = bundle_assets(selection)
-    order = sorted(name for name in names if name.endswith(".tar.xz") or name.endswith(".tar.xz.sha256"))
+    order = sorted(name for name in names if name.endswith((".tar.xz", ".tar.xz.sha256", ".zip", ".zip.sha256")))
     order += ["sha256.sum", f"{selection.package}-installer.sh"]
     if "brew" in selection.channels:
         order.append(f"{selection.channels['brew']}.rb")
@@ -2355,12 +2764,16 @@ def upload_order(selection: Selection) -> list[str]:
 
 
 def publish_release_assets(selection: Selection, assets: Mapping[str, Path], forge: PublishForge, current_policy: Policy, *,
-                           fresh_rebuild: bool) -> PublishResult:
+                           fresh_rebuild: bool, certificate: bytes | None = None,
+                           certificate_source: str = "bootstrap certificate") -> PublishResult:
     """Attach the bundle's missing assets to the selected, already published
-    Release. Approval, the Release, the tag, and the proposal are rechecked
-    first; the complete expected set is then compared byte for byte, and any
-    conflict uploads nothing. Existing identical assets are reused, unrelated
-    ones are left alone, and nothing is ever edited or deleted."""
+    Release. Approval, the Release, the tag, and the publication proof are
+    rechecked first, the proof gathered afresh exactly as preflight gathered
+    it and required to be the same; a bootstrap proof's artifact digests must
+    be the bundle's bytes. The complete expected set is then compared byte for
+    byte, and any conflict uploads nothing. Existing identical assets are
+    reused, unrelated ones are left alone, and nothing is ever edited or
+    deleted."""
     if not isinstance(selection, Selection):
         raise TypeError("publish_release_assets requires a Selection from a successful preflight")
     fields = _json_fields(selection.record, "selection")
@@ -2368,8 +2781,7 @@ def publish_release_assets(selection: Selection, assets: Mapping[str, Path], for
     if mode not in ("release", "recovery") or fields.boolean(["publishable"]) is not True:
         raise DistributionError("selection.mode", f"is {mode!r}; only a publishable release or recovery selection uploads assets")
     release_id = fields.integer(["release", "id"])
-    proof_number = fields.integer(["proposal", "number"])
-    proof_head = fields.sha(["proposal", "head_sha"])
+    proved = fields.mapping(["publication_proof"])
     expected = bundle_assets(selection)
     if set(assets) != expected:
         raise DistributionError("assets", f"must be exactly the bundle's; unexpected {sorted(set(assets) - expected)}, missing {sorted(expected - set(assets))}")
@@ -2391,12 +2803,16 @@ def publish_release_assets(selection: Selection, assets: Mapping[str, Path], for
         raise DistributionError(f"tag {tag}", "does not exist")
     if commit != selection.commit:
         raise DistributionError(f"tag {tag}", f"names {commit}, but preflight selected {selection.commit}; a published tag is never moved")
-    proof = forge.proposal(commit)
+    proof = gather_proof(mode, tag, commit, state, forge, certificate=certificate, certificate_source=certificate_source)
     if isinstance(proof, PendingSetup):
         raise proof
-    if proof is None or (proof.number, proof.head_sha) != (proof_number, proof_head):
-        found = "none" if proof is None else f"#{proof.number} at {proof.head_sha}"
-        raise DistributionError(f"tag {tag}", f"release proposal is {found}, but preflight proved #{proof_number} at {proof_head}")
+    check_publication_proof(proof, mode, tag, commit, state)
+    if proof.as_json() != proved:
+        raise DistributionError(f"tag {tag}", f"is now proved by {proof.as_json()}, but preflight proved {proved}; nothing was uploaded")
+    if isinstance(proof, ClientBootstrap):
+        for name, digest in proof.artifacts:
+            if name not in assets or hashlib.sha256(_read_file(assets[name])).hexdigest() != digest:
+                raise DistributionError(f"asset {name}", f"is not the bootstrap certificate's artifact {digest}; nothing was uploaded")
 
     existing = forge.list_assets(release_id)
     present = sorted(expected & {asset.name for asset in existing})
@@ -2481,6 +2897,14 @@ def _checkout_commit(root: Path) -> str:
     return result.stdout.strip()
 
 
+def _evidence_client(args: argparse.Namespace, env: Mapping[str, str], repo: Path) -> EvidenceClientRunner | None:
+    """The pinned client that reads R2 publication results, or None (the R2
+    proof is then pending setup)."""
+    if not args.evidence_client:
+        return None
+    return EvidenceClientRunner(Runner(), args.evidence_client, repo=repo, env=dict(env))
+
+
 def _command_preflight(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[int, Any]:
     tagged_ws = _workspace(args.tagged_root, args.tagged_metadata)
     current_ws = _workspace(args.current_root, args.current_metadata)
@@ -2502,10 +2926,13 @@ def _command_preflight(args: argparse.Namespace, env: Mapping[str, str]) -> tupl
         forge: Forge = FixtureForge(_read_json_file(args.forge_fixture), source=args.forge_fixture.as_posix())
         checkout = args.checkout_commit
     else:
-        forge = GitHubForge(repository=repository, token=env.get("GITHUB_TOKEN"), bot_login=env.get("RELEASE_APP_BOT_LOGIN") or None, repo=args.tagged_root)
+        forge = GitHubForge(repository=repository, token=env.get("GITHUB_TOKEN"), bot_login=env.get("RELEASE_APP_BOT_LOGIN") or None,
+                            repo=args.tagged_root, client=_evidence_client(args, env, args.tagged_root))
         checkout = args.checkout_commit or _checkout_commit(args.tagged_root)
+    certificate = _read_file(args.bootstrap_certificate) if args.bootstrap_certificate else None
     facts = gather_facts(args.event_name, payload, source=args.event_path.as_posix(), repository=repository,
-                         forge=forge, checkout_commit=checkout, tagged=tagged_ws)
+                         forge=forge, checkout_commit=checkout, tagged=tagged_ws, certificate=certificate,
+                         certificate_source=args.bootstrap_certificate.as_posix() if args.bootstrap_certificate else "bootstrap certificate")
     result = facts if isinstance(facts, Preflight) else select_release(facts, policies, tagged_ws)
     if result.status == SELECTED:
         rollout = args.rollout or args.current_root / ROLLOUT_LEDGER
@@ -2635,8 +3062,12 @@ def _command_publish(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[
     workspace = _workspace(args.current_root, args.current_metadata)
     policy_path = args.current_root / "docs/deployment.yaml"
     current = load_policy(policy_path, workspace, source=f"current {policy_path.as_posix()}")
-    forge = GitHubPublishForge(repository=repository, token=token, bot_login=env.get("RELEASE_APP_BOT_LOGIN") or None, repo=args.current_root)
-    return 0, publish_release_assets(selection, bundle.assets, forge, current, fresh_rebuild=args.fresh_rebuild).as_json()
+    forge = GitHubPublishForge(repository=repository, token=token, bot_login=env.get("RELEASE_APP_BOT_LOGIN") or None,
+                               repo=args.current_root, client=_evidence_client(args, env, args.current_root))
+    certificate = _read_file(args.bootstrap_certificate) if args.bootstrap_certificate else None
+    return 0, publish_release_assets(selection, bundle.assets, forge, current, fresh_rebuild=args.fresh_rebuild,
+                                     certificate=certificate,
+                                     certificate_source=args.bootstrap_certificate.as_posix() if args.bootstrap_certificate else "bootstrap certificate").as_json()
 
 
 def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
@@ -2656,6 +3087,9 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     preflight.add_argument("--checkout-commit")
     preflight.add_argument("--snapshot-dir", type=Path, help="write byte-identical policy snapshots here")
     preflight.add_argument("--rollout", type=Path, help=f"the rollout ledger (default: --current-root's {ROLLOUT_LEDGER})")
+    preflight.add_argument("--evidence-client", help="the pinned evidence client, which proves an authorized release")
+    preflight.add_argument("--bootstrap-certificate", type=Path,
+                           help=f"the {BOOTSTRAP_CERTIFICATE_ARTIFACT} artifact; proves {BOOTSTRAP_TAG} only")
 
     config = commands.add_parser("config", help="render the dist opt-in for a selected release")
     config.add_argument("--selection", type=Path, required=True)
@@ -2722,6 +3156,9 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     publish.add_argument("--current-root", type=Path, required=True, help="checkout of the default branch")
     publish.add_argument("--current-metadata", type=Path)
     publish.add_argument("--fresh-rebuild", action="store_true", help="the bundle was rebuilt, not reused; refuse a partial Release")
+    publish.add_argument("--evidence-client", help="the pinned evidence client, which proves an authorized release")
+    publish.add_argument("--bootstrap-certificate", type=Path,
+                         help=f"the {BOOTSTRAP_CERTIFICATE_ARTIFACT} artifact; proves {BOOTSTRAP_TAG} only")
 
     candidate = commands.add_parser("rollout-candidate", help="the rollout ledger entry a successful publishing run proposes")
     candidate.add_argument("--selection", type=Path, required=True)

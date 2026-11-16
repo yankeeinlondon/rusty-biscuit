@@ -35,19 +35,21 @@ git_only = true
 semver_check = false
 changelog_update = true
 # Proposal branch prefix and release trigger, stated rather than inherited:
-# publication refuses any merged pull request whose branch lacks this prefix,
-# and releases happen only when a merged release proposal bumps a version.
+# `release-pr` still prepares proposals on this prefix, and release-plz never
+# releases on its own; publication releases only the untagged versions the
+# evidence client authorizes (`scripts/ci/release_path.py publish`).
 pr_branch_prefix = "release-plz-"
 release_always = false
 
 # TEMPORARY first-release allowlist. Workspace-wide eligibility is off and only
-# `sniff-detection-cli` and `git-wt-cli` opt back in below, so the first run of
-# a publication path that has never succeeded can create at most two permanent
-# tags. A calculation that proposes any other package is an error, not a
-# reason to widen this list. Restore workspace-wide eligibility (delete this
-# line and the two `release = true` entries) in a separate change once the
-# first release's tags, GitHub Releases, and published-release event are
-# verified.
+# `sniff-detection-cli`, `git-wt-cli`, and `evidence-client-cli` (the evidence
+# client, whose own release bootstraps evidence-authorized publication) opt
+# back in below, so the first run of a publication path that has never
+# succeeded can create at most three permanent tags. A calculation that
+# proposes any other package is an error, not a reason to widen this list.
+# Restore workspace-wide eligibility (delete this line and the three
+# `release = true` entries) in a separate change once the first release's
+# tags, GitHub Releases, and published-release event are verified.
 release = false
 
 [changelog]
@@ -110,6 +112,10 @@ release = true # temporary first-release allowlist; see [workspace].release
 [[package]]
 name = "git-wt-cli"
 changelog_path = "worktree/cli/CHANGELOG.md"
+release = true # temporary first-release allowlist; see [workspace].release
+
+[[package]]
+name = "evidence-client-cli"
 release = true # temporary first-release allowlist; see [workspace].release
 
 [[package]]

@@ -135,6 +135,22 @@ fn a_reused_cell_shows_its_evidence_and_measurements() {
 }
 
 #[test]
+fn a_reused_cell_from_the_evidence_store_shows_its_locator_and_revision() {
+    let locator = "r2:rb/main/alpha/macos-latest/L1/0123abcd.json#obs-1";
+    let text = plan_json(false).replace(
+        r#""ref":"refs/notes/ci-local/macos-latest""#,
+        &format!(r#""ref":"{locator}","revision":"rev-7""#),
+    );
+    let plan: Plan = serde_json::from_str(&text).expect("fixture plan parses");
+    let detail = details(&plan)
+        .into_iter()
+        .find(|line| line.starts_with("`alpha/macos-latest/L1`"))
+        .expect("a detail line for the reused cell");
+    assert!(detail.contains(&format!("{locator} (revision rev-7)")), "{detail}");
+    assert!(detail.contains("7 test(s), 0 failed, 3s"), "{detail}");
+}
+
+#[test]
 fn an_ordinary_executing_cell_needs_no_detail_line() {
     // "it will run" is the whole story; a reason per executing cell would bury
     // the two kinds a reviewer must actually reconcile.

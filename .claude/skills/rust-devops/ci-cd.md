@@ -7,12 +7,33 @@ repository's CI, pre-push hook, or release automation. The live authorities are
 
 ## The jobs of `ci.yml`
 
-`ci.yml` defines exactly 11 top-level jobs and a contract test pins the set:
-`validation`, `scope`, `preflight`, `build`, `area-ci`, `area-drift`,
-`permission-scope`, `ci-gate`, `certify-nightly`,
-`publish-observations`, and `ci-reporting`. The first eight block merges; certification and observation publication are outside the gate
-but can fail the scheduled run. `ci-reporting` is advisory and carries
-`continue-on-error: true`.
+`ci.yml` defines exactly 12 top-level jobs and a contract test pins the set:
+`validation`, `promote`, `scope`, `preflight`, `build`, `area-ci`,
+`area-drift`, `permission-scope`, `ci-gate`, `certify-nightly`,
+`publish-observations`, and `ci-reporting`. `ci-gate` folds `validation`,
+`scope`, `preflight`, `build`, `area-ci`, `area-drift`, and
+`permission-scope`. Promotion (R2 path), certification and observation
+publication (Git-note path) are outside the gate but can fail the run.
+`ci-reporting` is advisory and carries `continue-on-error: true`.
+
+**The post-merge queue.** Pushes to `main` and the nightly share the
+concurrency group `ci-post-merge` with `cancel-in-progress: false` (pull
+requests still cancel superseded runs on `ci-<ref>`). `validation` admits one
+head, re-reading `main`'s tip when a queued run starts, and `promote` and
+`scope` check out what it admitted. The evidence authority
+(`scripts/ci/evidence_client.py authority`: `notes`, `paused`, `r2`) is read
+once in `validation`. Under `r2` the order is promote (`evidence-client
+promote`; the nightly first runs `hosted ingest --recent 20`), anchors read
+(`evidence-client anchors read --event`), plan, fan-out; certification and
+release run afterwards in `evidence-ingest.yml`, because a certification needs
+the run's own evidence in the bucket: its `ingest` writes a pull-request run to
+`prs/<n>/` and a `main` push, schedule, or dispatch run to `main/` (head
+verified as `main`'s history; the checkout has `fetch-depth: 0`). Under `notes` the frozen path is
+unchanged (`--proven-event pull_request`, `nightly-anchors`,
+`certify-nightly`, `publish-observations`). Under `paused` nothing is reused
+or published and the nightly plans in full. The writer credential is reached
+only through the `evidence-writer` GitHub Environment (default branch only);
+`docs/cicd/evidence-ingestion.md` is the record.
 
 **No job owns a test suite on CI's behalf.** `preflight` is bootstrap
 prerequisites only — checkout, `rustup show`, `just`, nextest, the
@@ -37,15 +58,27 @@ expression text. `preflight` carries the literal `Verify build prerequisites`;
 `scripts/ci/affected_scope.py` is the canonical deterministic calculator for
 local and hosted runs. Its package policy is deliberately narrow:
 
+- **Release mode plans what a release needs.** `--release-packages-file`
+  takes `{"kind": "release_packages", "schema_version": 1, "packages": [...]}`,
+  validated before any workspace read; it selects each candidate
+  `release-plz.toml` enables (through `release_path.load_release_config`) as if
+  its source changed, plans all four environments regardless of `events`,
+  never mutates capabilities, and prints the resolved plan with
+  `release_scope` (`packages`, `ineligible_packages`,
+  `environments_without_cells`). Gaps stay in `policy_gaps`; unchanged
+  consumers stay in `reverse_dependencies` and the owning check cell's
+  `dependents`, never synthetic cells. It refuses every diff, event,
+  evidence, constraint, and anchor input. `docs/cicd/release-planning.md`;
+  fixture `evidence-client/tests/fixtures/release-plan/`.
 - **Environments are scheduled by event.** Each
   record in `environments.json` names the GitHub events that schedule it; the
   planner takes `--event`, plans nothing (no cell, build, or preflight runner)
   for an environment the event does not schedule, and records it in the
-  plan's `deferred_environments`. A pull request and a push to `main` prove
-  `ubuntu-latest` and `macos-latest` (the latter normally from the hook's
-  local evidence); the nightly `schedule` (`0 8 * * *`, its own concurrency
-  group) plans native Windows and WSL2, each over changes since the newest
-  successful ancestor nightly that proved *that* environment
+  plan's `deferred_environments`. A pull request proves `ubuntu-latest` and
+  `macos-latest` (the latter normally from the hook's local evidence); a push
+  to `main` proves all four; the nightly `schedule` (`0 8 * * *`, sharing the
+  post-merge queue) is recovery for native Windows and WSL2, each over changes
+  since the newest successful ancestor run that proved *that* environment
   (`reuse_validation.py nightly-anchors`; the plan's `coverage_anchors` records
   the anchor and a coded reason per environment, and `affected_scope.py
   --anchors` unions the per-anchor selections), with Linux joining only as
@@ -391,6 +424,15 @@ changing it:
   helper or recipe must never relaunch `python3` itself; the gates get it as
   `BISCUIT_CI_PYTHON` plus a NUL-separated `BISCUIT_CI_PYTHON_ARGS_FILE`, which
   `just ci-local` honors.
+- **The evidence authority is read once per push** (`scripts/ci-push/bucket.rs`,
+  the one blocking facade around the async `evidence-client` library) and
+  picks the path: `notes` keeps the Python verify/publish helpers byte for
+  byte, `paused` reuses nothing and stages a pending bundle it does not
+  upload, `r2` verifies and publishes in-process to the pushed branch's
+  scope (never `main`). Scope receipts stay on their notes ref in every
+  state. The store and checkout objects come through
+  `PushSession::{evidence_store, evidence_git}`; the in-memory bucket in
+  `scripts/ci-push/tests/bucket.rs` drives all three states.
 - **Review blocks in every mode.** Only an ordinary gate failure passes in
   `warn`; an interruption, a constraint refusal (exit 1), and a review failure
   (exit 2) never do.
@@ -489,8 +531,13 @@ deprecated alias of `scope-only`. A receipt's
 `$BISCUIT_CI_EVIDENCE_DIR/<head sha>/<environment>/`, root default
 `~/.rusty-biscuit/ci-evidence` — copied there before the receipt exists;
 `record-cells` refuses an empty or non-retaining directory rather than
-inventing one. `just ci-evidence` (`scripts/ci/evidence_index.py`) lists the
-store by branch and subject without changing its SHA-keyed layout.
+inventing one. `just ci-evidence` (`evidence-client inspect`, through
+`scripts/ci/evidence_client.py exec`) lists the store by branch and subject,
+pending bundles included, without changing its SHA-keyed layout. Every
+non-Rust launcher (`cross-check.sh`, `seed.py`, `ci-local --plan`, the
+planner's inherited blockers) asks `evidence_client.py authority` first:
+`notes` keeps the Python path, `r2` calls `evidence-client`, `paused` reuses
+nothing and only records locally.
 
 Same-head retries must update that evidence cumulatively. The planner skips
 the already-passing cells, so replacing the note or clearing the retained
@@ -616,7 +663,7 @@ Two rules the presentation depends on, both cheap to break:
   `AUDIT_JOB` finds each area's audit as `coverage-audit` or
   `Check required results`, so nightly reuse still reads older runs.
   `ci.yml`'s title (`Continuous integration`) is a third coupling: the
-  `workflow_run` triggers in `release-plz.yml` and `ci-infra-retry.yml` match
+  `workflow_run` triggers in `evidence-ingest.yml` and `ci-infra-retry.yml` match
   it by title, and a contract test pins them together. Phase 6's renaming broke all six
   producer labels at once and nothing turned red, because every fixture spelled
   the names by hand. `test_runner_loss.py` now derives them from the shipped
@@ -1210,9 +1257,9 @@ and `.claudine/scripts/ci-watchdog.ts` waits for `ci-gate`.
 The run conclusion is a faithful conjunction: exactly one job
 (`ci.yml:ci-reporting`) carries `continue-on-error: true`, asserted as an exact
 set over all four reader-facing workflows. `reuse_validation.py` and
-`release-plz.yml` key on a completed, successful `ci` run, which the scratch
-fixture showed can read `cancelled` with a green gate (s6) — the safe
-direction, so neither needs rewiring.
+`evidence-ingest.yml`'s certification read a completed `ci` run's `ci-gate`
+result, which the scratch fixture showed can read `cancelled` at run level
+with a green gate (s6); certification reads the gate job's own conclusion.
 
 ## `ci-reporting`
 
@@ -1522,49 +1569,64 @@ contract it defines. Every event decision is made by
 `scripts/ci/release_path.py` reading `GITHUB_EVENT_PATH`; the job `if:` guards
 are a coarse filter, not the authority.
 
-1. **Preparation** (`release-plz-pr`, `workflow_run`, concurrency
-   `release-plz-pr`, non-canceling): only a completed, successful `ci` *push*
-   run on `main` in the canonical repository. It checks out the `main` branch
-   (not the SHA: release-plz needs `@{upstream}`) and stands down with a notice
-   if HEAD is no longer `workflow_run.head_sha`. It opens or updates the draft
-   proposal (labels `release`, `automated`; branch `release-plz-*`).
-2. **Writes use only a release App installation token**, minted per job just
-   before use, scoped to this repository with contents and pull-requests write.
-   Configuration is `RELEASE_APP_ID` (variable), `RELEASE_APP_PRIVATE_KEY`
-   (secret), and `RELEASE_APP_BOT_LOGIN` (variable, exact login with `[bot]`).
-   Missing configuration is a named error before any token; there is never a
-   `GITHUB_TOKEN` fallback (its events would not trigger `ci` on the proposal
-   or `release: published` downstream). Workflow default is `contents: read`;
-   checkouts set `persist-credentials: false`; release-plz gets the token as
+1. **One release job.** `release-publication.yml` `publish` (concurrency
+   `r2-release-publication`, non-canceling) is the only route to a tag or
+   Release. `evidence-ingest.yml` calls it after a `main` post-merge or
+   nightly run is ingested and certified, and a manual dispatch on the
+   default branch reaches it too. It runs on the R2 path only. It checks out
+   the default branch (not a SHA: release-plz needs `@{upstream}`), runs
+   `release_path.py request` at that tip, the planner's
+   `--release-packages-file` plan, `evidence-client release reconcile
+   --request --plan` over those two (exit 1, something still to publish, is
+   expected), and `release_path.py publish`. Nothing opens a release proposal any more:
+   `release-plz-pr`, `release_path.py release-pr`, and `select prepare` are
+   gone; versions and changelogs arrive through ordinary pull requests.
+2. **Writes use only a release App installation token**, minted just before
+   publication and only when the request names a candidate, scoped to this
+   repository with contents and pull-requests write. Configuration is
+   `RELEASE_APP_ID` (variable), `RELEASE_APP_PRIVATE_KEY` (secret), and
+   `RELEASE_APP_BOT_LOGIN` (variable, exact login with `[bot]`). There is never
+   a `GITHUB_TOKEN` fallback (its events would not trigger `release:
+   published` downstream). Workflow default is `contents: read`; checkouts
+   set `persist-credentials: false`; release-plz gets the token as
    `GIT_TOKEN` plus a credential helper injected through `GIT_CONFIG_COUNT`
    in its own environment, so nothing is written to disk or Git config.
-3. **Review**: CI runs on the draft unchanged (no `ready_for_review` trigger);
-   a human marks it ready; `ci-gate` is required; it must be merged with a
-   merge commit.
-4. **Publication** (`release-plz-release`, PR `closed`, concurrency
-   `release-plz-release`): checks out `merge_commit_sha`, never current `main`.
-   Before any token it requires merged into `main`, `release` label,
-   `release-plz-` branch, canonical base/head repositories, author type `Bot`
-   with login `RELEASE_APP_BOT_LOGIN`, and a two-parent merge whose second
-   parent is `pull_request.head.sha`. Squash and rebase merges are refused.
-   Candidates are the packages whose version changed from the merge base of
-   (first parent, proposal head) to the proposal head; tags
-   `{package}-v{version}` target the proposal head, never the merge SHA.
+3. **Distribution** (`distribute-binaries.yml`) passes `--evidence-client` to
+   `distribution.py` when the authority is `r2`, with the bucket's read-only
+   credential.
+4. **Publication acts only on an evidence-client authorization.**
+   `release_path.py request --head-sha H` computes the candidates
+   (each `release-plz.toml`-enabled package whose `{package}-v{version}` tag
+   at H is absent or already names H; a tag at another commit is skipped)
+   and writes the `release_request` plus the planner's `release_packages`
+   document. `release_path.py publish --request R --plan P
+   --evidence-client EXE` recomputes the candidates at the request's head
+   (a mismatch is refused), runs `evidence-client release authorize`
+   (`EvidenceClientRunner`, injectable), and parses the
+   `release_authorization` strictly: `kind`/`schema_version` first, unknown,
+   duplicate, absent, or null fields refused, repository id 1131837348. It
+   is then cross-checked against Git and the forge before any write: outcome
+   `authorized`, head equal and present, `main_tip` equal to head (absent
+   only for basis `recovery`), the exact candidate tuple and previous tags,
+   each state (`new`/`recover`/`complete`) matching the inventory, and each
+   previous tag (SemVer precedence) still at its authorized commit and an
+   ancestor of head. That ancestry is rechecked immediately before each tag
+   operation, and `evidence-client release record-result --tag` is run and
+   validated after each package. Exit codes other than 0/1 are errors.
 5. **Inventory and recovery**: every candidate's remote tag (peeled) and
    Release is classified before any write: `new`, `recovery` (correct tag,
    no Release), `complete`; a tag at another commit, a Release without its
    tag, a draft Release, or any non-404 API error refuses publication
    outright. One release-plz process per package in a fresh clone detached at
-   the proposal head; recovery deletes the tag only from that clone and sets
+   the authorized head; recovery deletes the tag only from that clone and sets
    `git_tag_enable = false`, so release-plz creates the Release and the remote
    tag is never moved. The first failing exit status is kept and the
-   inventory is uploaded as `release-publication-{run_id}-{attempt}`. The
-   supported recovery is re-running the original run; never
-   `gh release create`.
+   inventory is written after the batch. The supported recovery is
+   re-running publication on the same head; never `gh release create`.
 6. **Dry run** (`release-dry-run`, `workflow_dispatch` from any branch) is the
    only branch-runnable calculation: read-only, no App credentials, and its
    failure stays red while `release-dry-run-{run_id}-{attempt}` keeps the
-   diagnostics. All three jobs get release-plz and the `rust-toolchain.toml`
+   diagnostics. Both jobs get release-plz and the `rust-toolchain.toml`
    toolchain through `.github/actions/setup-release-plz`, which builds 0.4.3
    from the upstream tag archive (SHA-256 pinned in the action) with the
    in-repo `release-plz-0.4.3-historical-manifest-path.patch`, runs the
@@ -1572,11 +1634,11 @@ are a coarse filter, not the authority.
    and only then saves the binary with `actions/cache/save` (key: version,
    archive SHA, `hashFiles` of the patch, toolchain, runner OS/arch). No
    binstall, prebuilt, or unpatched fallback exists.
-   The dry run (`release_path.py update`) and `release-pr` calculate in one
+   The dry run (`release_path.py update`) calculates in one
    environment, `calculation_env`: a temporary `core.attributesFile` with the
    `.gitattributes` `*.ps1 text eol=crlf` rule, so release-plz's history walk
    back past the commit that added `.gitattributes` keeps `scripts/init.ps1`
-   clean. Never call `release-plz update`/`release-pr` directly from a job.
+   clean. Never call `release-plz update` directly from a job.
    Why the patch: git-only reconstruction looks every workspace package
    (eligible or not) up by its current name at its newest tag, and the
    `-v0.1.0` tags of the three packages renamed on 2026-10-03
@@ -1595,9 +1657,10 @@ are a coarse filter, not the authority.
    `tag_only_recovery_relies_on_the_release_plz_version_it_was_verified_against`
    fails on a pin change until those are re-read upstream.
 7. **Temporary allowlist**: `[workspace].release = false` with only
-   `sniff-detection-cli` and `git-wt-cli` enabled, mirrored by
-   `APPROVED_RELEASE_SET`; a proposal must bump exactly that set. Widening it
-   is a separate change after the first release is verified, editing both.
+   `sniff-detection-cli`, `git-wt-cli`, and `evidence-client-cli` enabled,
+   mirrored by `APPROVED_RELEASE_SET`; the configuration must enable exactly
+   that set and a proposal may name only those packages. Widening it is a
+   separate change after the first release is verified, editing both.
 8. `publish = false` means no crate is published to crates.io. Git tags and
    GitHub Releases are the current package release channel.
    `build-integrations.yml` builds and attaches an archive only for the one

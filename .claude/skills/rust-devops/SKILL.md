@@ -58,11 +58,23 @@ below. No package is approved and no channel is live yet.
   `biscuit-hash-cli` is distributed until it holds a verified `bh` entry with
   every channel `pass` (so `bh` ships both `brew` and `binstall`), tied to a
   successful run; `disabled`/`unchanged` entries are records, not the first
-  chain. Entries are evidence, never approvals.
+  chain. Entries are evidence, never approvals. `evidence-client-cli` is the
+  one exemption (`ASSETS_ONLY`): it ships GitHub Release assets only, so it
+  may enable no channel, carries no binstall metadata, and needs no `bh`
+  entry.
+- **Publication proof.** Preflight records a tagged `publication_proof`,
+  gathered afresh and compared again before any upload:
+  `r2-authorization` (the client's read-only `release distribution-proof`;
+  every new release), `legacy-proposal` (a merged App proposal; `recover` mode only),
+  or `client-bootstrap` (only `evidence-client-cli-v0.1.0`, from the
+  bootstrap certificate plus GitHub's run, job, artifact, and Release-author
+  facts). A Release body is never read as proof.
 - **Pins.** `dist-workspace.toml` (dist 0.34.0, glibc 2.35 floor, opts no
   package in), `.github/distribution/build-images.json` (digest-pinned Ubuntu
   22.04, macOS 15.0, runners), `about.toml` (third-party notices).
-- **Invariants.** Four targets (macOS and Linux GNU, arm64 and x86_64); one
+- **Invariants.** Four targets (macOS and Linux GNU, arm64 and x86_64),
+  plus an x86_64 MSVC ZIP for `evidence-client-cli` alone
+  (`PACKAGE_TARGETS`); one
   command per archive; uploads never replace bytes (fix with a new version);
   the Homebrew formula never downgrades or takes a prerelease; only `upload`
   writes, only `homebrew-tap` sees `HOMEBREW_TAP_TOKEN`. A channel result is

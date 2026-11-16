@@ -130,6 +130,32 @@ jobs:
       - name: Set up distribution tools
         uses: ./.github/actions/setup-dist
 
+      # A release authorized from R2 evidence is proved by the pinned client's
+      # read-only `release distribution-proof`; on the Git-note path no
+      # client exists yet and only a historical, proposal-published release
+      # can be proved. The read-only bucket credential is the only one
+      # offered.
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 current/scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+
+      - name: Set up the evidence client
+        if: steps.authority.outputs.authority == 'r2'
+        uses: ./current/.github/actions/setup-evidence-client
+
       # Exit 3 is pending setup (for example the release App's identity is not
       # configured): a selected production release fails here with the
       # instruction, never falling back to another release path.
@@ -139,6 +165,11 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_AUTHORITY: ${{ steps.authority.outputs.authority }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
           MODE: ${{ inputs.mode }}
           PACKAGE: ${{ inputs.package }}
           BREW: ${{ inputs.brew }}
@@ -156,6 +187,7 @@ jobs:
           else
             args=(preflight --event-name "${GITHUB_EVENT_NAME}" --event-path "${GITHUB_EVENT_PATH}"
                   --tagged-root tagged --current-root current --snapshot-dir "${out}/policy")
+            [ "${EVIDENCE_AUTHORITY}" != r2 ] || args+=(--evidence-client "$(command -v evidence-client)")
           fi
           if ! [[ "${BUNDLE_RUN_ID}" =~ ^[0-9]*$ ]]; then
             echo "::error title=distribution::bundle-run-id must be a run number"
@@ -625,11 +657,43 @@ jobs:
       - name: Set up distribution tools
         uses: ./.github/actions/setup-dist
 
+      # A release authorized from R2 evidence is proved by the pinned client's
+      # read-only `release distribution-proof`; on the Git-note path no
+      # client exists yet and only a historical, proposal-published release
+      # can be proved. The read-only bucket credential is the only one
+      # offered.
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 current/scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+
+      - name: Set up the evidence client
+        if: steps.authority.outputs.authority == 'r2'
+        uses: ./current/.github/actions/setup-evidence-client
+
+      # The upload rechecks the release's proof with the same client.
       - name: Upload missing assets to the existing Release
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_AUTHORITY: ${{ steps.authority.outputs.authority }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
           selection="${RUNNER_TEMP}/distribution/selection.json"
@@ -639,6 +703,7 @@ jobs:
           args=(publish --selection "${selection}" --bundle "${RUNNER_TEMP}/bundle" --current-root current
                 --output "${RUNNER_TEMP}/publication.json")
           [ "${FRESH_REBUILD}" != true ] || args+=(--fresh-rebuild)
+          [ "${EVIDENCE_AUTHORITY}" != r2 ] || args+=(--evidence-client "$(command -v evidence-client)")
           "${PYTHON}" scripts/ci/distribution.py "${args[@]}"
           {
             echo "### Distributed ${TAG}"
