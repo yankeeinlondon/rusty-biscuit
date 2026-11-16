@@ -692,21 +692,11 @@ skills_files_updated_during_phase_6:
   - .claude/skills/os/windows.md
   - .claude/skills/rust-devops/ci-cd.md
 message_to_agent: |-
-  Phase 7 FAILED: Wave 12 is built and tested, but Wave 13 (activation) was not started, for the same reason Phase 6 failed. This host still has no CLOUDFLARE_API_TOKEN and its gh token is invalid, so no bucket, pin (.github/ci/evidence-client-pin.json), retention certificate, or capacity inventory exists. The authority is still `notes`, and nothing has written rb/control/cutover.json.
-  - Built and tested:
-    - `evidence-client import-notes` (plus `--dry-run` for the inventory) and `export-notes`, in lib/src/migration/ and cli/src/migration.rs;
-    - the `migration_journal` document at rb/control/migration.json;
-    - the differential comparison, tests/fixtures/differential/ (report.json: 0 unexplained mismatches), checked by `just differential-check` from evidence-client/.
-  - Do NOT start Phase 8 consolidation (removing the old-path selector) until activation has happened. Under the plan, that removal is valid only after R2 is the sole authority.
-  - Before activation, in order:
-    - finish Phase 6's operator steps (listed in the Phase 6 log section);
-    - run `evidence-client import-notes --dry-run`, then a real import against the production bucket;
-    - recapture the differential fixture (`just differential-report`) if main's notes have moved;
-    - then do Wave 13. The operator pause/activate commands that write cutover.json are still unbuilt ("planned" in docs/cutover.md and docs/cli.md); building them is the first code task of Wave 13.
-  - The Windows rig refused `just cross-check` on a storage preflight (41.6 GiB free, 50 GiB required). Free space there, or rely on post-merge CI, for Windows evidence.
-  - Gotchas:
-    - a test that stages pending bundles for a reason other than durability should use `PendingStore::open_unflushed` (`test-fixtures` feature), or macOS full flushes push it past 5 s;
-    - do not edit scripts/ci/*.py without regenerating both the qualification and the differential corpora.
+  Phases 8 AND 9 both FAILED without starting, for the same reason: Phase 7's Wave 13 (activation to `r2`) has not happened. Re-checked on 2026-11-15 at the start of Phase 9: `scripts/ci/evidence_client.py authority` prints `notes`; CLOUDFLARE_API_TOKEN is unset; `gh auth status` reports an invalid token; .github/ci/evidence-client-pin.json does not exist.
+  - Phase 9's `operator retire-worker-store` command does not exist yet (evidence-client/lib/src/operator.rs still says cutover and retirement are not there). It must assert the `r2` cutover, so it cannot be built usefully or run before Wave 13.
+  - tools/evidence-store/ is still referenced by the root justfile, pnpm-workspace.yaml and .github/workflows/evidence-store-demo.yml, and its config is the source of the exact resource inventory retirement needs. Do not delete it before the Cloudflare resources are retired.
+  - Unblock in this order: a Cloudflare API token and a valid gh login; Phase 6's operator steps; Phase 7 Wave 13 (pause/activate commands, final import, CAS to `r2`); rerun Phase 8 from the start; then rerun Phase 9 from the start. Every Phase 8 and Phase 9 task is still unchecked.
+  - The Phase 7 gotchas still apply (PendingStore::open_unflushed for non-durability tests; regenerate the qualification and differential corpora after editing scripts/ci/*.py).
 source_files_during_phase_7:
   - Cargo.toml
   - .gitattributes
@@ -748,6 +738,14 @@ docs_created_during_phase_7:
   - evidence-client/docs/differential.md
 skills_files_updated_during_phase_7:
   - .claude/skills/os/macos.md
+source_files_during_phase_8: []
+docs_updated_during_phase_8: []
+docs_created_during_phase_8: []
+skills_files_updated_during_phase_8: []
+source_files_during_phase_9: []
+docs_updated_during_phase_9: []
+docs_created_during_phase_9: []
+skills_files_updated_during_phase_9: []
 ---
 
 # Implementation Log for 2026-11-13-r2-evidence (9 phases)
@@ -2401,3 +2399,112 @@ nonexistent pin. The authority stays `notes`.
   against a 50 GiB minimum and the automatic sweep freed nothing. The guard was
   not overridden. No Windows test failed; no Windows evidence exists for this
   phase. Post-merge CI runs Windows.
+
+## Phase 8
+
+### Result: FAILED, blocked before any work (2026-11-15)
+
+Phase 8 consolidates callers onto R2 and deletes the old Python verifier. The
+plan allows that only after Phase 7's Wave 13 has made R2 the sole authority,
+and Wave 13 has not run. Preconditions checked at the start of this phase:
+
+- `python3 scripts/ci/evidence_client.py authority` prints `notes`.
+- `CLOUDFLARE_API_TOKEN` is unset.
+- `gh auth status`: "The token in default is invalid."
+- `.github/ci/evidence-client-pin.json` does not exist.
+
+The five modules Wave 14 deletes are still the live notes-authority path:
+
+| Module | Live callers outside its own tests |
+| --- | --- |
+| `local_evidence.py` | `.github/workflows/ci.yml`, `evidence-client-bootstrap.yml`, `just/ci-local.just`, `scripts/ci-push/*`, `affected_scope.py`, `seed.py`, `evidence_client.py` |
+| `observation_notes.py` | `scripts/cross-check.sh`, `scripts/ci-push/evidence.rs`, `local_evidence.py`, `hosted_observations.py` |
+| `hosted_observations.py` | `.github/workflows/{ci,_package-ci,_wsl-ci}.yml`, `affected_scope.py` |
+| `reuse_validation.py` | `.github/workflows/{ci,_area-ci}.yml`, `affected_scope.py`, `schema.py` |
+| `evidence_index.py` | `just/ci-local.just` |
+
+Deleting them now would break hosted CI and the pre-push hook. Rewriting the
+current docs (`docs/cicd/evidence*.md`, the skills, `CLAUDE.md`) to describe
+R2 as the authority would make them describe behavior that does not exist.
+Wave 15 validates Wave 14's result, so it has nothing to validate. No file
+outside this log and the plan's frontmatter was changed, and no Phase 8 task
+was checked off.
+
+### What unblocks Phase 8
+
+1. A Cloudflare API token and a valid `gh` login on the operator host.
+2. Phase 6's operator steps (listed in the Phase 6 section).
+3. Phase 7 Wave 13: build the operator pause/activate commands, then run the
+   final import (re-recording the differential fixture if `main`'s notes have
+   moved) and the activation CAS to `r2`.
+4. A rerun of Phase 8 from the start.
+
+### Gates
+
+Scope calculator over the working tree, after every edit in this phase:
+
+```sh
+git status --porcelain --untracked-files=all | awk '{print $NF}' \
+  | xargs python3 scripts/ci/affected_scope.py
+```
+
+Output: `"packages": []`, `change_class: documentation`. The only changed
+files are this log and the plan. So `just test` and `just lint` were skipped,
+as the phase rules allow, and no cross-OS check was needed.
+
+## Phase 9
+
+### Result: FAILED, blocked before any work (2026-11-15)
+
+Phase 9 retires the old Cloudflare Worker service and deletes its package. The
+plan allows that only after Phase 8's checkpoint (live callers no longer use the
+Worker or the old Python) and with R2 as the sole authority. Phase 8 failed
+without starting, and Phase 7's Wave 13 has still not run. Preconditions checked
+at the start of this phase:
+
+- `python3 scripts/ci/evidence_client.py authority` prints `notes`.
+- `CLOUDFLARE_API_TOKEN` is unset, so no Cloudflare resource can be listed or deleted.
+- `gh auth status`: "The token in default is invalid."
+- `.github/ci/evidence-client-pin.json` does not exist.
+- `operator retire-worker-store` is not implemented;
+  `evidence-client/lib/src/operator.rs` says cutover and retirement are not
+  there yet.
+
+Why neither wave could be done offline:
+
+- **Wave 16 (retire the Cloudflare service).** The command must assert the
+  `r2` cutover, reconciled migration and pending state, and zero live references
+  before it deletes anything. None of these holds. Deleting the resources needs
+  the Cloudflare API. Building the command alone, with nothing true for its
+  preconditions to check, would be speculative. A run that "succeeds" in this
+  state is exactly what the plan forbids.
+- **Wave 17 (delete the Worker package).** `tools/evidence-store/` is still
+  referenced by the root `justfile`, `pnpm-workspace.yaml`, and
+  `.github/workflows/evidence-store-demo.yml`. Its configuration is also where
+  the exact resource inventory for retirement comes from. The plan says never
+  to claim retirement from code deletion alone. Deleting the package first would
+  also lose the record of what has to be retired.
+
+No file outside this log and the plan's frontmatter was changed, and no Phase 9
+task was checked off. The plan, log, and spec are not marked `implemented`.
+
+### What unblocks Phase 9
+
+1. A Cloudflare API token and a valid `gh` login on the operator host.
+2. Phase 6's operator steps (listed in the Phase 6 section).
+3. Phase 7 Wave 13: activation to `r2`.
+4. A rerun of Phase 8 from the start.
+5. A rerun of Phase 9 from the start.
+
+### Gates
+
+Scope calculator over the working tree, after every edit in this phase:
+
+```sh
+git status --porcelain --untracked-files=all | awk '{print $NF}' \
+  | xargs python3 scripts/ci/affected_scope.py
+```
+
+Output: `"packages": []`, `change_class: documentation`. The only changed
+files are this log and the plan. So `just test` and `just lint` were skipped,
+as the phase rules allow, and no cross-OS check was needed.
