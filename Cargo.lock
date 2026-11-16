@@ -4204,6 +4204,7 @@ dependencies = [
  "biscuit-hash",
  "biscuit-test-harness",
  "bytes",
+ "evidence-client",
  "flate2",
  "futures-core",
  "gix",

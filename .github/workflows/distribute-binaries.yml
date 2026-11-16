@@ -7,18 +7,23 @@ name: Distribute binaries
 # and never marks a Release latest: it builds the tagged commit of ONE
 # approved package and adds assets to the Release that already exists.
 #
-#   preflight -> prepare -> build (4 targets) -> package -> smoke (4 targets)
-#             -> upload -> install (4 targets) -> homebrew-tap
-#                          -> brew-install (4 targets, when the tap now
+#   [bootstrap-certificate] -> preflight -> prepare -> build (each target)
+#             -> package -> smoke (each target)
+#             -> upload -> install (each target) -> homebrew-tap
+#                          -> brew-install (each target, when the tap now
 #                             holds this version)
-#                       -> binstall (4 targets, when that channel is on)
+#                       -> binstall (each target, when that channel is on)
 #             -> rollout-candidate (the ledger entry this run proves)
+#
+# Every package builds the four macOS and GNU Linux targets; the evidence
+# client alone adds the native Windows MSVC `.zip`, which the shell installer
+# does not cover and is install-checked from its archive instead.
 #
 # Every decision is made by `scripts/ci/distribution.py`, which reads the
 # event from `GITHUB_EVENT_PATH`; the `if:` guards below are a coarse filter,
 # not the authority. Event values reach `run:` scripts only through `env:`.
 #
-# Three ways in:
+# Four ways in:
 # - `release: published` (production): the Release's tag must name an approved
 #   package in both the tagged and the current `docs/deployment.yaml`. Any
 #   package but biscuit-hash-cli also needs a verified biscuit-hash-cli entry
@@ -34,10 +39,21 @@ name: Distribute binaries
 #   event (or a job that does), the selection says
 #   `publishable: false`, and `distribution.py publish` refuses a verification
 #   selection and rechecks everything against GitHub before writing.
+# - `workflow_dispatch` mode `bootstrap`, on `main` only: build
+#   evidence-client-cli at the dispatched commit BEFORE its first tag exists,
+#   as a publishable bundle the bootstrap workflow
+#   (`evidence-client-bootstrap.yml`) checks and certifies. Like `verify`, it
+#   never reaches `upload` or any later job.
+#
+# The client's first release, evidence-client-cli-v0.1.0, is proved by the
+# bootstrap run's certificate instead of the evidence client (which cannot
+# authorize its own first release). `bootstrap-certificate` runs for that one
+# tag only; every other tag skips it.
 #
 # Credentials: every job reads with the workflow token except `upload`, the
 # only job with `contents: write`, and `homebrew-tap`, the only job that sees
-# `HOMEBREW_TAP_TOKEN`. Build and installation jobs see no secret; the
+# `HOMEBREW_TAP_TOKEN`. `actions: read` is held only by the jobs that read
+# another run's record or artifacts. Build and installation jobs see no secret; the
 # Homebrew installation check uses the public tap anonymously. The
 # operational guide is `docs/distribution.md`.
 on:
@@ -47,11 +63,12 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "verify: build the dispatched revision, publish nothing. recover: finish an existing tag's distribution."
+        description: "verify: build the dispatched revision, publish nothing. recover: finish an existing tag's distribution. bootstrap: build evidence-client-cli on main before its first tag."
         type: choice
         options:
           - verify
           - recover
+          - bootstrap
         default: verify
       tag:
         description: "recover: an existing package tag, e.g. biscuit-hash-cli-v0.3.1"
@@ -80,17 +97,121 @@ env:
   RUSTC_WRAPPER: ""
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
   PYTHONDONTWRITEBYTECODE: "1"
+  # Windows Python otherwise opens text in the console code page.
+  PYTHONUTF8: "1"
   GIT_TERMINAL_PROMPT: "0"
 
 permissions:
   contents: read
 
 jobs:
-  preflight:
-    name: Preflight
+  # RETIRED AT CUTOVER: this job and every use of its outputs exist only for
+  # evidence-client-cli-v0.1.0, the release that bootstraps the evidence
+  # client. Once that release is distributed, every later release is proved by
+  # the client, and this path is removed.
+  #
+  # The certificate comes from GitHub's own record of the default-branch
+  # bootstrap dispatch at the tag's commit (never from the Release body). The
+  # Release is published while that run's last job is still running, so this
+  # job waits for it to finish and requires it to succeed.
+  bootstrap-certificate:
+    name: Bootstrap certificate
+    if: >-
+      (github.event_name == 'release' && github.event.release.tag_name == 'evidence-client-cli-v0.1.0') ||
+      (github.event_name == 'workflow_dispatch' && inputs.mode == 'recover' && inputs.tag == 'evidence-client-cli-v0.1.0')
     runs-on: ubuntu-latest
+    timeout-minutes: 120
     permissions:
       contents: read
+      actions: read
+    outputs:
+      run_id: ${{ steps.find.outputs.run_id }}
+      bundle_run_id: ${{ steps.bundle.outputs.bundle_run_id }}
+    env:
+      TAG: evidence-client-cli-v0.1.0
+    steps:
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+
+      - name: Find the bootstrap run
+        id: find
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/bootstrap-run"
+          mkdir -p "${work}"
+          commit="$(gh api "repos/${GITHUB_REPOSITORY}/commits/${TAG}" --jq .sha)"
+          for _ in $(seq 1 100); do
+            gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/evidence-client-bootstrap.yml/runs?branch=main&event=workflow_dispatch&head_sha=${commit}&per_page=100" \
+              > "${work}/runs.json"
+            "${PYTHON}" scripts/ci/distribution.py bootstrap-run --runs "${work}/runs.json" --commit "${commit}" \
+              --output "${work}/run.json" > /dev/null
+            if [ "$(jq -r .completed "${work}/run.json")" = true ]; then
+              echo "run_id=$(jq -r .run_id "${work}/run.json")" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "::error title=distribution::bootstrap run $(jq -r .run_id "${work}/run.json") at ${commit} did not finish in time"
+          exit 1
+
+      - name: Download the bootstrap certificate
+        uses: actions/download-artifact@v6
+        with:
+          name: client-bootstrap-certificate
+          run-id: ${{ steps.find.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/certificate
+
+      # The bundle the bootstrap run certified; its record names the
+      # distribution run that built it, which `reuse-bundle` checks.
+      - name: Download the certified bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          run-id: ${{ steps.find.outputs.run_id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bundle
+
+      - name: Name the bundle's build run
+        id: bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          run_id="$(jq -r .run_id "${RUNNER_TEMP}/bundle/bundle.json")"
+          if ! [[ "${run_id}" =~ ^[0-9]+$ ]]; then
+            echo "::error title=distribution::the certified bundle names no build run"
+            exit 1
+          fi
+          echo "bundle_run_id=${run_id}" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the certificate as this run's
+        uses: actions/upload-artifact@v6
+        with:
+          name: client-bootstrap-certificate
+          path: ${{ runner.temp }}/certificate
+          if-no-files-found: error
+
+  preflight:
+    name: Preflight
+    needs: bootstrap-certificate
+    # Every tag but the bootstrap one skips `bootstrap-certificate`.
+    if: >-
+      !cancelled() &&
+      (needs.bootstrap-certificate.result == 'success' || needs.bootstrap-certificate.result == 'skipped')
+    runs-on: ubuntu-latest
+    # `actions: read` lets the bootstrap proof read the bootstrap run's jobs
+    # and artifacts; no other proof reads the Actions API.
+    permissions:
+      contents: read
+      actions: read
     outputs:
       selected: ${{ steps.select.outputs.selected }}
       publishable: ${{ steps.select.outputs.publishable }}
@@ -104,6 +225,7 @@ jobs:
       formula_update: ${{ steps.select.outputs.formula_update }}
       build_matrix: ${{ steps.select.outputs.build_matrix }}
       bundle_run_id: ${{ steps.select.outputs.bundle_run_id }}
+      bootstrap: ${{ steps.select.outputs.bootstrap }}
     steps:
       # This run's own revision supplies the scripts. For a release event it
       # is the tagged commit; for a manual run, the dispatched branch.
@@ -130,6 +252,13 @@ jobs:
       - name: Set up distribution tools
         uses: ./.github/actions/setup-dist
 
+      - name: Download the bootstrap certificate
+        if: needs.bootstrap-certificate.result == 'success'
+        uses: actions/download-artifact@v6
+        with:
+          name: client-bootstrap-certificate
+          path: ${{ runner.temp }}/certificate
+
       # A release authorized from R2 evidence is proved by the pinned client's
       # read-only `release distribution-proof`; on the Git-note path no
       # client exists yet and only a historical, proposal-published release
@@ -153,7 +282,7 @@ jobs:
           echo "authority=$authority" >>"$GITHUB_OUTPUT"
 
       - name: Set up the evidence client
-        if: steps.authority.outputs.authority == 'r2'
+        if: steps.authority.outputs.authority == 'r2' && needs.bootstrap-certificate.result != 'success'
         uses: ./current/.github/actions/setup-evidence-client
 
       # Exit 3 is pending setup (for example the release App's identity is not
@@ -175,6 +304,8 @@ jobs:
           BREW: ${{ inputs.brew }}
           BINSTALL: ${{ inputs.binstall }}
           BUNDLE_RUN_ID: ${{ inputs.bundle-run-id }}
+          BOOTSTRAP_CERTIFICATE: ${{ needs.bootstrap-certificate.result == 'success' }}
+          BOOTSTRAP_BUNDLE_RUN_ID: ${{ needs.bootstrap-certificate.outputs.bundle_run_id }}
         run: |
           set -euo pipefail
           out="${RUNNER_TEMP}/distribution"
@@ -184,10 +315,28 @@ jobs:
             [ -z "${BREW}" ] || args+=(--brew "${BREW}")
             [ "${BINSTALL}" != true ] || args+=(--binstall)
             BUNDLE_RUN_ID=""
+          elif [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${MODE}" = bootstrap ]; then
+            if [ "${GITHUB_REF}" != refs/heads/main ]; then
+              echo "::error title=distribution preflight::bootstrap builds run on main only, not ${GITHUB_REF}"
+              exit 1
+            fi
+            args=(bootstrap-select --root .)
+            BUNDLE_RUN_ID=""
           else
             args=(preflight --event-name "${GITHUB_EVENT_NAME}" --event-path "${GITHUB_EVENT_PATH}"
                   --tagged-root tagged --current-root current --snapshot-dir "${out}/policy")
-            [ "${EVIDENCE_AUTHORITY}" != r2 ] || args+=(--evidence-client "$(command -v evidence-client)")
+            if [ "${BOOTSTRAP_CERTIFICATE}" = true ]; then
+              # The certified bundle is the only one the bootstrap release
+              # may carry: its digests are in the certificate.
+              args+=(--bootstrap-certificate "${RUNNER_TEMP}/certificate/certificate.json")
+              if [ -n "${BUNDLE_RUN_ID}" ] && [ "${BUNDLE_RUN_ID}" != "${BOOTSTRAP_BUNDLE_RUN_ID}" ]; then
+                echo "::error title=distribution::bundle-run-id must be the certified bundle's run ${BOOTSTRAP_BUNDLE_RUN_ID}"
+                exit 1
+              fi
+              BUNDLE_RUN_ID="${BOOTSTRAP_BUNDLE_RUN_ID}"
+            elif [ "${EVIDENCE_AUTHORITY}" = r2 ]; then
+              args+=(--evidence-client "$(command -v evidence-client)")
+            fi
           fi
           if ! [[ "${BUNDLE_RUN_ID}" =~ ^[0-9]*$ ]]; then
             echo "::error title=distribution::bundle-run-id must be a run number"
@@ -221,6 +370,7 @@ jobs:
             echo "formula_update=$(jq -r .formula_update "${out}/selection.json")"
             echo "build_matrix=$(jq -c .build_matrix "${out}/build-matrix.json")"
             echo "bundle_run_id=${BUNDLE_RUN_ID}"
+            echo "bootstrap=${BOOTSTRAP_CERTIFICATE}"
           } >> "$GITHUB_OUTPUT"
           echo "::notice title=distribution::${reason}"
 
@@ -306,9 +456,9 @@ jobs:
           path: ${{ runner.temp }}/inputs
           if-no-files-found: error
 
-  # One native job per target: macOS on its own runner, Linux inside the
-  # pinned Ubuntu 22.04 image (build.sh container), which defines the glibc
-  # floor. No job here holds a credential beyond reading the repository.
+  # One native job per target: macOS and Windows on their own runners, Linux
+  # inside the pinned Ubuntu 22.04 image (build.sh container), which defines
+  # the glibc floor. No job here holds a credential beyond reading the repository.
   build:
     name: Build ${{ matrix.target }}
     needs: [preflight, prepare]
@@ -357,11 +507,12 @@ jobs:
           name: distribution-inputs
           path: ${{ runner.temp }}/inputs
 
-      # Linux builds download dist inside the container; macOS needs it here.
+      # Linux builds download dist inside the container; macOS and Windows
+      # need it here.
       - name: Set up distribution tools
         uses: ./.github/actions/setup-dist
         with:
-          dist: ${{ matrix.os == 'macos' }}
+          dist: ${{ matrix.os != 'linux' }}
 
       - name: Stage the selected commit
         shell: bash
@@ -458,9 +609,11 @@ jobs:
           mkdir -p "${staging}/target/distrib" "${assets}" "${RUNNER_TEMP}/build-env"
           for dir in "${RUNNER_TEMP}"/targets/distribution-target-*; do
             target="${dir##*/distribution-target-}"
+            archive="${PACKAGE}-${target}.tar.xz"
+            case "${target}" in *-windows-msvc) archive="${PACKAGE}-${target}.zip" ;; esac
             cp "${dir}/dist-manifest-${target}.json" "${staging}/target/distrib/${target}-dist-manifest.json"
-            cp "${dir}/${PACKAGE}-${target}.tar.xz" "${dir}/${PACKAGE}-${target}.tar.xz.sha256" "${staging}/target/distrib/"
-            cp "${dir}/${PACKAGE}-${target}.tar.xz" "${dir}/${PACKAGE}-${target}.tar.xz.sha256" "${assets}/"
+            cp "${dir}/${archive}" "${dir}/${archive}.sha256" "${staging}/target/distrib/"
+            cp "${dir}/${archive}" "${dir}/${archive}.sha256" "${assets}/"
             cp "${dir}/build-env-${target}.json" "${RUNNER_TEMP}/build-env/"
           done
           (cd "${staging}" && dist build --tag="${TAG}" --artifacts=global --output-format=json) > "${inputs}/global.json"
@@ -555,6 +708,14 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
+      # `upload` rechecks the bundle without the Actions API, from these.
+      - name: Keep the original run's records
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-bundle-run
+          path: ${{ runner.temp }}/bundle-run
+          if-no-files-found: error
+
   # Each archive from the bundle runs on its own platform before anything is
   # uploaded; Linux in the pinned runtime image without build tools.
   smoke:
@@ -593,6 +754,7 @@ jobs:
         run: |
           set -euo pipefail
           archive="${RUNNER_TEMP}/bundle/assets/${PACKAGE}-${TARGET}.tar.xz"
+          [ "${TARGET_OS}" != windows ] || archive="${RUNNER_TEMP}/bundle/assets/${PACKAGE}-${TARGET}.zip"
           if [ "${TARGET_OS}" = linux ]; then
             bash scripts/distribution/build.sh smoke-container "${archive}" "${PACKAGE}" "${TARGET}" "${COMMAND}" "${RUNNER_TEMP}/smoke"
           else
@@ -621,14 +783,18 @@ jobs:
       (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'recover'))
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    # `actions: read` only for the bootstrap proof's recheck of its run.
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: distribute-binaries-${{ needs.preflight.outputs.package }}
       cancel-in-progress: false
     env:
       TAG: ${{ needs.preflight.outputs.tag }}
       FRESH_REBUILD: ${{ github.event_name == 'workflow_dispatch' && needs.preflight.outputs.bundle_run_id == '' }}
+      REUSED_BUNDLE: ${{ needs.preflight.outputs.bundle_run_id != '' }}
+      BOOTSTRAP_CERTIFICATE: ${{ needs.preflight.outputs.bootstrap == 'true' }}
     steps:
       - name: Checkout the workflow revision
         uses: actions/checkout@v5
@@ -653,6 +819,20 @@ jobs:
         with:
           name: distribution-bundle
           path: ${{ runner.temp }}/bundle
+
+      - name: Download the original run's records
+        if: needs.preflight.outputs.bundle_run_id != ''
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle-run
+          path: ${{ runner.temp }}/bundle-run
+
+      - name: Download the bootstrap certificate
+        if: needs.preflight.outputs.bootstrap == 'true'
+        uses: actions/download-artifact@v6
+        with:
+          name: client-bootstrap-certificate
+          path: ${{ runner.temp }}/certificate
 
       - name: Set up distribution tools
         uses: ./.github/actions/setup-dist
@@ -680,7 +860,7 @@ jobs:
           echo "authority=$authority" >>"$GITHUB_OUTPUT"
 
       - name: Set up the evidence client
-        if: steps.authority.outputs.authority == 'r2'
+        if: steps.authority.outputs.authority == 'r2' && needs.preflight.outputs.bootstrap != 'true'
         uses: ./current/.github/actions/setup-evidence-client
 
       # The upload rechecks the release's proof with the same client.
@@ -697,13 +877,18 @@ jobs:
         run: |
           set -euo pipefail
           selection="${RUNNER_TEMP}/distribution/selection.json"
-          "${PYTHON}" scripts/ci/distribution.py check-bundle --bundle "${RUNNER_TEMP}/bundle" \
-            --selection "${selection}" --current-run-id "${GITHUB_RUN_ID}" > /dev/null
+          check=(check-bundle --bundle "${RUNNER_TEMP}/bundle" --selection "${selection}" --current-run-id "${GITHUB_RUN_ID}")
+          [ "${REUSED_BUNDLE}" != true ] || check+=(--run "${RUNNER_TEMP}/bundle-run/run.json" --jobs "${RUNNER_TEMP}/bundle-run/jobs.json")
+          "${PYTHON}" scripts/ci/distribution.py "${check[@]}" > /dev/null
           "${PYTHON}" scripts/distribution/installers.py check-sums "${RUNNER_TEMP}/bundle/assets"
           args=(publish --selection "${selection}" --bundle "${RUNNER_TEMP}/bundle" --current-root current
                 --output "${RUNNER_TEMP}/publication.json")
           [ "${FRESH_REBUILD}" != true ] || args+=(--fresh-rebuild)
-          [ "${EVIDENCE_AUTHORITY}" != r2 ] || args+=(--evidence-client "$(command -v evidence-client)")
+          if [ "${BOOTSTRAP_CERTIFICATE}" = true ]; then
+            args+=(--bootstrap-certificate "${RUNNER_TEMP}/certificate/certificate.json")
+          elif [ "${EVIDENCE_AUTHORITY}" = r2 ]; then
+            args+=(--evidence-client "$(command -v evidence-client)")
+          fi
           "${PYTHON}" scripts/ci/distribution.py "${args[@]}"
           {
             echo "### Distributed ${TAG}"
@@ -725,7 +910,8 @@ jobs:
           if-no-files-found: warn
 
   # The published installer, downloaded from the Release, installs into an
-  # isolated directory on every target. The formula is published only after
+  # isolated directory on every target; a Windows target, which the shell
+  # installer does not cover, checks its published archive instead. The formula is published only after
   # every target passes.
   install:
     name: Install ${{ matrix.target }}
@@ -761,11 +947,16 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/${PACKAGE}-installer.sh"
+          asset="${PACKAGE}-installer.sh"
           mode=native
           [ "${TARGET_OS}" != linux ] || mode=container
+          if [ "${TARGET_OS}" = windows ]; then
+            asset="${PACKAGE}-${TARGET}.zip"
+            mode=archive
+          fi
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/download/${TAG}/${asset}"
           bash scripts/distribution/install_check.sh "${mode}" "${url}" \
-            "${RUNNER_TEMP}/bundle/assets/${PACKAGE}-installer.sh" "${PACKAGE}" "${TARGET}" "${COMMAND}" "${RUNNER_TEMP}/install"
+            "${RUNNER_TEMP}/bundle/assets/${asset}" "${PACKAGE}" "${TARGET}" "${COMMAND}" "${RUNNER_TEMP}/install"
 
       - name: Keep the install evidence
         if: always()

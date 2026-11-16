@@ -221,10 +221,11 @@ class PolicyTests(unittest.TestCase):
         self.assertRegex(str(caught.exception), r"^deployment\.yaml:\d+:\d+: ")
         return caught.exception
 
-    def test_the_real_policy_is_a_valid_all_disabled_control(self) -> None:
+    def test_the_real_policy_approves_only_the_assets_only_client(self) -> None:
         loaded = d.load_policy(POLICY_PATH, WORKSPACE)
         self.assertGreater(len(loaded.entries), 60)
-        self.assertEqual([name for name, entry in loaded.entries.items() if entry.approved or entry.channels], [])
+        self.assertEqual([name for name, entry in loaded.entries.items() if entry.approved], ["evidence-client-cli"])
+        self.assertEqual([name for name, entry in loaded.entries.items() if entry.channels], [])
         for package in d.ROSTER:
             self.assertIn(package, loaded.entries)
         self.assertEqual(loaded.raw, POLICY_PATH.read_bytes())
@@ -1839,6 +1840,7 @@ BOT = "release-app[bot]"
 BOOT_SHA = "7" * 40
 BOOT_RUN = 5150
 ZIP_NAME = f"{CLIENT}-{d.MSVC_TARGET}.zip"
+NOTE_REF = f"refs/notes/ci-local/macos-latest@{'e' * 40}"
 
 
 class GitHubR2ProofTests(unittest.TestCase):
@@ -1953,7 +1955,7 @@ def bootstrap_certificate(**changes) -> dict:
         "tag": d.BOOTSTRAP_TAG, "source_commit": BOOT_SHA, "run": {"id": BOOT_RUN, "attempt": 2},
         "release_app": BOT,
         "old_verifier": {"plan_sha256": "c" * 64, "selected_ids": ["evidence-client-cli/macos-latest/L1"],
-                         "note_refs": ["refs/notes/ci-evidence"]},
+                         "note_refs": [NOTE_REF]},
         "artifacts": [{"name": ZIP_NAME, "sha256": "d" * 64}],
     }
     certificate.update(changes)
@@ -2013,7 +2015,7 @@ class BootstrapProofTests(unittest.TestCase):
         proof = self.verify(body)
         self.assertEqual(proof, d.ClientBootstrap(d.BOOTSTRAP_TAG, BOOT_RUN, 2, BOOT_SHA, d.hashlib.sha256(body).hexdigest(),
                                                   "c" * 64, ("evidence-client-cli/macos-latest/L1",),
-                                                  ("refs/notes/ci-evidence",), ((ZIP_NAME, "d" * 64),)))
+                                                  (NOTE_REF,), ((ZIP_NAME, "d" * 64),)))
         self.assertEqual(proof.as_json()["kind"], "client-bootstrap")
         d.check_publication_proof(proof, "release", d.BOOTSTRAP_TAG, BOOT_SHA, boot_release())
 
@@ -2029,9 +2031,10 @@ class BootstrapProofTests(unittest.TestCase):
             (dict(run={"id": BOOT_RUN}), "run.attempt: is required"),
             (dict(release_app="someone[bot]"), "not the release App"),
             (dict(release_app=None), "release_app: must not be null"),
-            (dict(old_verifier={"plan_sha256": "C" * 64, "selected_ids": ["x"], "note_refs": ["refs/notes/x"]}), "64 lowercase hex"),
-            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": [], "note_refs": ["refs/notes/x"]}), "selected_ids"),
-            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": ["x"], "note_refs": ["refs/heads/x"]}), "must be a refs/notes/ ref"),
+            (dict(old_verifier={"plan_sha256": "C" * 64, "selected_ids": ["x"], "note_refs": [NOTE_REF]}), "64 lowercase hex"),
+            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": [], "note_refs": [NOTE_REF]}), "selected_ids"),
+            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": ["x"], "note_refs": [f"refs/heads/x@{'e' * 40}"]}), "must be a refs/notes/ ref"),
+            (dict(old_verifier={"plan_sha256": "c" * 64, "selected_ids": ["x"], "note_refs": ["refs/notes/ci-local/macos-latest"]}), "`<ref>@<sha>`"),
             (dict(artifacts=[]), "artifacts"),
             (dict(artifacts=[{"name": ZIP_NAME, "sha256": "d" * 64}] * 2), "duplicate artifact"),
             (dict(artifacts=[{"name": ZIP_NAME, "sha256": "short"}]), "64 lowercase hex"),
@@ -2136,8 +2139,9 @@ class AssetsOnlyClientTests(unittest.TestCase):
     def test_the_msvc_build_needs_a_pinned_windows_runner(self) -> None:
         images = d.load_json(BUILD_IMAGES.read_bytes(), source="images")
         selection = selection_for(CLIENT)
+        unpinned = edited(images, lambda i: i["targets"].pop(d.MSVC_TARGET))
         with self.assertRaisesRegex(d.DistributionError, f"targets.{d.MSVC_TARGET}: is required"):
-            d.build_matrix(selection, images, source="images")
+            d.build_matrix(selection, unpinned, source="images")
         pinned = edited(images, lambda i: i["targets"].update({d.MSVC_TARGET: {"runner": "windows-2025", "os": "windows"}}))
         self.assertEqual(d.build_matrix(selection, pinned, source="images")[-1],
                          {"target": d.MSVC_TARGET, "runner": "windows-2025", "os": "windows"})
@@ -2244,6 +2248,399 @@ class BootstrapUploadTests(unittest.TestCase):
         d.publish_release_assets(selection, assets, forge, policy(approve(POLICY_TEXT, CLIENT), "current"),
                                  fresh_rebuild=True, certificate=self.certificate)
         self.assertEqual(sorted(forge.uploads), sorted(assets))
+
+
+def client_plan() -> dict:
+    """The real bh plan rewritten for the evidence client's five targets: the
+    four tarballs plus the MSVC ZIP, whose executable dist names by its
+    command and stores with `.exe`."""
+    plan = json.loads(PLAN_BH.read_text(encoding="utf-8").replace("biscuit-hash-cli", CLIENT))
+    for artifact in plan["artifacts"].values():
+        for asset in artifact.get("assets", []):
+            if asset["kind"] == "executable":
+                asset.update(name="evidence-client", path="evidence-client")
+    linux = f"{CLIENT}-x86_64-unknown-linux-gnu.tar.xz"
+    windows = json.loads(json.dumps(plan["artifacts"][linux]))
+    windows.update(name=ZIP_NAME, target_triples=[d.MSVC_TARGET], checksum=f"{ZIP_NAME}.sha256")
+    for asset in windows["assets"]:
+        if asset["kind"] == "executable":
+            asset["path"] = "evidence-client.exe"
+    plan["artifacts"][ZIP_NAME] = windows
+    plan["artifacts"][f"{ZIP_NAME}.sha256"] = dict(plan["artifacts"][f"{linux}.sha256"], name=f"{ZIP_NAME}.sha256",
+                                                    target_triples=[d.MSVC_TARGET])
+    plan["releases"][0]["artifacts"] += [ZIP_NAME, f"{ZIP_NAME}.sha256"]
+    return plan
+
+
+def write_assets(selection: d.Selection, directory: Path) -> list[dict]:
+    """Faked dist outputs for every asset `selection` publishes, with dist's
+    checksum files, plus the provenance record; returns the build
+    environments."""
+    lines = []
+    names = sorted(n for n in d.expected_release_assets(selection) if n != "sha256.sum" and not n.endswith(".sha256"))
+    for index, name in enumerate(names):
+        (directory / name).write_bytes(name.encode() * (index + 1))
+        if name.endswith((".tar.xz", ".zip")):
+            digit = "0123456789"[index % 10]
+            lines.append(sum_line(name, digit))
+            (directory / f"{name}.sha256").write_text(sum_line(name, digit))
+    lines.append(sum_line(f"{selection.package}-installer.sh", "a"))
+    (directory / "sha256.sum").write_text("".join(lines))
+    environments = [build_env(target) for target in selection.targets]
+    record = d.build_provenance(selection, client_plan(), directory, environments)
+    (directory / d.PROVENANCE_NAME).write_bytes(d.render_json(record))
+    return environments
+
+
+def boot_selection(text: str = POLICY_TEXT, workspace: d.Workspace = WORKSPACE, commit: str = BOOT_SHA) -> d.Selection:
+    result = d.select_bootstrap(policy(text, "current", workspace), workspace, commit)
+    return d.Selection.from_json(result.as_json(), source="bootstrap selection")
+
+
+class ClientApprovalTests(unittest.TestCase):
+    """The committed policy approves the evidence client with every channel
+    disabled; no other package is approved, widened, or exempted."""
+
+    def test_the_real_policy_selects_the_client_with_no_channel(self) -> None:
+        result = d.select_release(facts(d.BOOTSTRAP_TAG), policies(POLICY_TEXT), WORKSPACE)
+        self.assertEqual(result.status, d.SELECTED)
+        self.assertEqual((result.record["channels"], result.record["revoked_channels"], result.record["formula_update"]),
+                         ({}, [], False))
+        self.assertEqual(result.record["targets"], [*d.TARGETS, d.MSVC_TARGET])
+        d.check_policy_rollout(policy(POLICY_TEXT), d.load_rollout(REPO / d.ROLLOUT_LEDGER))
+        entry = d.rollout_candidate(d.Selection.from_json(result.as_json(), source="s"), run_id=LEDGER_RUN_ID, **NO_CHANNELS)
+        self.assertEqual((entry["channels"]["brew"], entry["channels"]["binstall"]), ("disabled", "disabled"))
+
+    def test_the_real_policy_still_ignores_every_other_release(self) -> None:
+        for package in d.ROSTER:
+            if package != CLIENT:
+                with self.subTest(package=package):
+                    tag = f"{package}-v{WORKSPACE.packages[package].version}"
+                    result = d.select_release(facts(tag), policies(POLICY_TEXT), WORKSPACE)
+                    self.assertEqual(result.status, d.IGNORED)
+
+    def test_no_other_package_gains_a_windows_target(self) -> None:
+        for package in d.ROSTER:
+            if package == CLIENT:
+                continue
+            with self.subTest(package=package):
+                selection = selection_for(package)
+                self.assertEqual(selection.targets, list(d.TARGETS))
+                self.assertNotIn("targets =", d.render_dist_config(selection).overlay)
+                self.assertFalse(any(name.endswith(".zip") for name in d.expected_release_assets(selection)))
+                with self.assertRaisesRegex(d.DistributionError, "targets: must be"):
+                    d.Selection.from_json({**selection.record, "targets": [*d.TARGETS, d.MSVC_TARGET]}, source="s")
+        overlay = d.render_dist_config(selection_for(CLIENT)).overlay
+        self.assertIn(f'targets = {json.dumps([*d.TARGETS, d.MSVC_TARGET])}', overlay)
+
+    def test_the_real_build_images_pin_the_windows_runner(self) -> None:
+        images = d.load_json(BUILD_IMAGES.read_bytes(), source="images")
+        matrix = d.build_matrix(selection_for(CLIENT), images, source="images")
+        self.assertEqual(matrix[-1], {"target": d.MSVC_TARGET, "runner": "windows-2022", "os": "windows"})
+        self.assertEqual([entry["target"] for entry in d.build_matrix(selection_for("biscuit-hash-cli"), images, source="images")],
+                         list(d.TARGETS))
+
+
+class ClientPlanTests(unittest.TestCase):
+    """The client's plan carries the MSVC ZIP; each edit is refused."""
+
+    def setUp(self) -> None:
+        self.plan = client_plan()
+        self.selection = selection_for(CLIENT)
+
+    def test_the_five_target_plan_is_valid(self) -> None:
+        d.validate_plan(self.selection, self.plan)
+        d.validate_plan(boot_selection(), self.plan)
+
+    def test_each_windows_edit_is_refused(self) -> None:
+        exe = lambda p: [a for a in p["artifacts"][ZIP_NAME]["assets"] if a["kind"] == "executable"][0]  # noqa: E731
+        cases = (
+            (lambda p: exe(p).update(path="evidence-client"), "must be 'evidence-client.exe'"),
+            (lambda p: exe(p).update(path="bin/evidence-client.exe"), "must be a single file name"),
+            (lambda p: exe(p).update(path="..\\evidence-client.exe"), "must be a single file name"),
+            (lambda p: p["artifacts"][ZIP_NAME].update(target_triples=["x86_64-pc-windows-gnu"]), "target_triples: must be"),
+            (lambda p: p["releases"][0]["artifacts"].remove(ZIP_NAME), f"missing ['{ZIP_NAME}']"),
+            (lambda p: p["artifacts"][ZIP_NAME].update(checksum="sha256.sum"), "checksum: must be"),
+            (lambda p: p["artifacts"][f"{CLIENT}-installer.sh"]["target_triples"].append(d.MSVC_TARGET), "must cover exactly"),
+        )
+        for edit, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                d.validate_plan(self.selection, edited(self.plan, edit))
+        # A Unix tarball keeps its executable's bare name.
+        tar = f"{CLIENT}-x86_64-unknown-linux-gnu.tar.xz"
+        bare = edited(self.plan, lambda p: [a for a in p["artifacts"][tar]["assets"] if a["kind"] == "executable"][0]
+                      .update(path="evidence-client.exe"))
+        with self.assertRaisesRegex(d.DistributionError, "must be 'evidence-client'"):
+            d.validate_plan(self.selection, bare)
+
+    def test_a_missing_zip_is_a_visible_provenance_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            write_assets(self.selection, Path(tmp))
+            (Path(tmp) / ZIP_NAME).unlink()
+            with self.assertRaisesRegex(d.DistributionError, re.escape(f"missing ['{ZIP_NAME}']")):
+                d.build_provenance(self.selection, self.plan, Path(tmp), [build_env(t) for t in self.selection.targets])
+
+
+class BootstrapSelectionTests(unittest.TestCase):
+    """`bootstrap-select`: the pre-tag build of the bootstrap tag, whose
+    bundle a later release preflight of that tag accepts."""
+
+    def test_the_selection_matches_the_release_preflights_bundle_identity(self) -> None:
+        selection = boot_selection()
+        self.assertEqual((selection.mode, selection.publishable, selection.tag, selection.commit, selection.release),
+                         ("bootstrap", True, d.BOOTSTRAP_TAG, BOOT_SHA, None))
+        release_record = d.select_release(facts(d.BOOTSTRAP_TAG, tag_commit=BOOT_SHA, checkout_commit=BOOT_SHA,
+                                                publication_proof=r2(d.BOOTSTRAP_TAG, head=BOOT_SHA)),
+                                          policies(POLICY_TEXT), WORKSPACE).as_json()
+        for key in d.BUNDLE_IDENTITY:
+            self.assertEqual(selection.record[key], release_record[key], key)
+
+    def test_a_bootstrap_bundle_is_reused_by_the_tags_release_selection(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            assets, bundle = Path(tmp) / "assets", Path(tmp) / "bundle"
+            assets.mkdir()
+            environments = write_assets(boot_selection(), assets)
+            d.write_bundle(boot_selection(), client_plan(), assets, environments, RUN_ID, bundle)
+            fresh = d.Selection.from_json(d.select_release(
+                facts(d.BOOTSTRAP_TAG, tag_commit=BOOT_SHA, checkout_commit=BOOT_SHA,
+                      publication_proof=r2(d.BOOTSTRAP_TAG, head=BOOT_SHA)),
+                policies(POLICY_TEXT), WORKSPACE).as_json(), source="s")
+            found = d.check_bundle(bundle, fresh, current_run_id=RUN_ID + 1, run=run_document(), jobs=jobs_document())
+            self.assertEqual(found.run_id, RUN_ID)
+
+    def test_refusals(self) -> None:
+        unapproved = edit_entry(POLICY_TEXT, CLIENT, "approved", "false")
+        cases = (
+            (lambda: boot_selection(unapproved), "approved: must be true to bootstrap the client"),
+            (lambda: boot_selection(edit_entry(POLICY_TEXT, CLIENT, "brew", "true")), "ships GitHub Release assets only"),
+            (lambda: boot_selection(workspace=with_package(CLIENT, version="0.2.0")), "only evidence-client-cli-v0.1.0 is bootstrapped"),
+            (lambda: boot_selection(workspace=with_package(CLIENT, metadata=ENABLED_BINSTALL)), "package.metadata.binstall: must be absent"),
+            (lambda: boot_selection(commit="main"), "--checkout-commit: must be a full 40-digit commit SHA"),
+        )
+        for build, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                build()
+
+    def test_a_bootstrap_selection_is_never_published_or_rolled_out(self) -> None:
+        selection = boot_selection()
+        with self.assertRaisesRegex(d.DistributionError, "is 'bootstrap'; only a publishable release or recovery selection"):
+            d.publish_release_assets(selection, {}, BootstrapPublishForge(), policy(POLICY_TEXT), fresh_rebuild=False)
+
+
+def plan_document(head: str = BOOT_SHA, cells: list | None = None) -> bytes:
+    if cells is None:
+        cells = [{"package": CLIENT, "environment": "ubuntu-latest", "gate": "lint"}]
+        cells += [{"package": CLIENT, "environment": env, "gate": "L1"} for env in d.BOOTSTRAP_ENVIRONMENTS]
+    return d.render_json({"schema_version": 3, "head": head, "base": "0" * 40, "cells": cells})
+
+
+def accepted_cells(*environments: str) -> list:
+    chosen = environments or d.BOOTSTRAP_ENVIRONMENTS
+    return [{"package": CLIENT, "environment": env, "gate": "L1", "outcome": "pass",
+             "evidence": {"ref": f"refs/notes/ci-local/{env}", "observation": f"obs-{env}"}}
+            for env in chosen]
+
+
+def ci_run(**changes) -> dict:
+    run = {"id": 4242, "path": ".github/workflows/ci.yml@refs/heads/main", "repository": {"full_name": d.CANONICAL_REPOSITORY},
+           "head_branch": "main", "event": "push", "head_sha": BOOT_SHA, "status": "completed", "conclusion": "success"}
+    run.update(changes)
+    return run
+
+
+class BootstrapCertificateTests(unittest.TestCase):
+    """The certificate the bootstrap verify job writes from the old verifier's
+    accepted cells and the bootstrap bundle, before the tag exists."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        assets = self.dir / "assets"
+        assets.mkdir()
+        self.selection = boot_selection()
+        environments = write_assets(self.selection, assets)
+        self.bundle = self.dir / "bundle"
+        d.write_bundle(self.selection, client_plan(), assets, environments, RUN_ID, self.bundle)
+
+    def certify(self, **changes):
+        values = dict(plan=plan_document(), plan_source="plan.json", accepted=accepted_cells(), accepted_source="accepted.json",
+                      note_refs=[NOTE_REF], bundle=self.bundle, run_id=BOOT_RUN, run_attempt=2, release_app=BOT, ci_run=ci_run())
+        values.update(changes)
+        selection = values.pop("selection", self.selection)
+        return d.bootstrap_certificate(selection, **values)
+
+    def test_the_control_certificate_binds_plan_cells_notes_and_every_bundle_asset(self) -> None:
+        certificate = self.certify()
+        self.assertEqual(set(certificate), d.BOOTSTRAP_CERTIFICATE_FIELDS)
+        self.assertEqual(certificate["old_verifier"]["plan_sha256"], d.hashlib.sha256(plan_document()).hexdigest())
+        self.assertEqual(certificate["old_verifier"]["selected_ids"], sorted(
+            [f"{CLIENT}/ubuntu-latest/lint=ci-run:4242"]
+            + [f"{CLIENT}/{env}/L1=obs-{env}" for env in d.BOOTSTRAP_ENVIRONMENTS]))
+        self.assertEqual(certificate["old_verifier"]["note_refs"], [NOTE_REF])
+        names = [artifact["name"] for artifact in certificate["artifacts"]]
+        self.assertEqual(names, sorted(d.bundle_assets(self.selection)))
+        self.assertIn(ZIP_NAME, names)
+        zip_digest = d.hashlib.sha256((self.bundle / "assets" / ZIP_NAME).read_bytes()).hexdigest()
+        self.assertIn({"name": ZIP_NAME, "sha256": zip_digest}, certificate["artifacts"])
+        self.assertEqual((certificate["run"], certificate["source_commit"], certificate["release_app"]),
+                         ({"id": BOOT_RUN, "attempt": 2}, BOOT_SHA, BOT))
+
+    def test_the_certificate_proves_the_release_and_its_bundle_uploads(self) -> None:
+        body = d.render_json(self.certify())
+        forge = BootstrapPublishForge()
+        forge.releases = {d.BOOTSTRAP_TAG: boot_release()}
+        forge.tags = {d.BOOTSTRAP_TAG: BOOT_SHA}
+        gathered = d.gather_facts("release", {"action": "published", "repository": {"full_name": d.CANONICAL_REPOSITORY},
+                                              "release": {"tag_name": d.BOOTSTRAP_TAG, "id": 77, "draft": False, "prerelease": False,
+                                                          "html_url": "u", "author": {"login": BOT}}},
+                                  source="event.json", repository=d.CANONICAL_REPOSITORY, forge=forge,
+                                  checkout_commit=BOOT_SHA, tagged=WORKSPACE, certificate=body)
+        result = d.select_release(gathered, policies(POLICY_TEXT), WORKSPACE)
+        fresh = d.Selection.from_json(result.as_json(), source="s")
+        bundle = d.check_bundle(self.bundle, fresh, current_run_id=BOOT_RUN, run=run_document(), jobs=jobs_document())
+        d.publish_release_assets(fresh, bundle.assets, forge, policy(POLICY_TEXT), fresh_rebuild=False, certificate=body)
+        self.assertEqual(sorted(forge.uploads), sorted(d.bundle_assets(fresh)))
+        self.assertEqual(forge.uploads[-1], d.PROVENANCE_NAME)
+
+    def test_unproven_cells_are_refused_and_named(self) -> None:
+        cases = (
+            (dict(accepted=accepted_cells("ubuntu-latest", "macos-latest")), f"['{CLIENT}/windows-latest/L1', '{CLIENT}/wsl2-ubuntu/L1']"),
+            (dict(ci_run=None), f"['{CLIENT}/ubuntu-latest/lint']"),
+            (dict(accepted=[dict(accepted_cells()[0], outcome="fail")]), "an accepted cell passed"),
+            (dict(accepted={"cells": []}), "must be the old verifier's accepted-cell list"),
+        )
+        for change, message in cases:
+            with self.subTest(change=change), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.certify(**change)
+
+    def test_the_ci_run_must_be_mains_successful_push_at_the_commit(self) -> None:
+        for change, message in ((dict(event="pull_request"), "event: must be 'push'"),
+                                (dict(head_sha="8" * 40), "head_sha: must be"),
+                                (dict(conclusion="failure"), "conclusion: must be 'success'"),
+                                (dict(head_branch="feature"), "head_branch: must be 'main'"),
+                                (dict(path=".github/workflows/release-plz.yml"), "is '.github/workflows/release-plz.yml', not")):
+            with self.subTest(change=change), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.certify(ci_run=ci_run(**change))
+
+    def test_the_plan_must_cover_four_environments_at_the_commit(self) -> None:
+        three = [{"package": CLIENT, "environment": env, "gate": "L1"} for env in d.BOOTSTRAP_ENVIRONMENTS[:3]]
+        cases = (
+            (dict(plan=plan_document(cells=three)), "plans no evidence-client-cli cell on ['wsl2-ubuntu']"),
+            (dict(plan=plan_document(head="8" * 40)), "head: must be the bootstrap commit"),
+            (dict(plan=plan_document(cells=[{"package": CLIENT, "environment": "ubuntu-latest", "gate": "fuzz"}])), "no bootstrap verifier proves"),
+            (dict(plan=b"{"), "plan.json"),
+        )
+        for change, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.certify(**change)
+
+    def test_other_inputs_are_refused(self) -> None:
+        cases = (
+            (dict(note_refs=[]), "at least one final note ref"),
+            (dict(note_refs=["refs/notes/ci-local/macos-latest"]), "must be `<refs/notes/...>@<sha>`"),
+            (dict(selection=selection_for(CLIENT)), "only the evidence-client-cli-v0.1.0 bootstrap build is certified"),
+        )
+        for change, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.certify(**change)
+        with self.assertRaises(d.PendingSetup):
+            self.certify(release_app=" ")
+        # A bundle missing an asset is a visible failure, never a shorter certificate.
+        (self.bundle / "assets" / ZIP_NAME).unlink()
+        with self.assertRaisesRegex(d.DistributionError, re.escape(f"missing ['{ZIP_NAME}']")):
+            self.certify()
+
+
+def run_listing(*runs: dict) -> dict:
+    return {"total_count": len(runs), "workflow_runs": list(runs)}
+
+
+def listed_run(**changes) -> dict:
+    run = {"id": BOOT_RUN, "head_sha": BOOT_SHA, "event": "workflow_dispatch", "head_branch": "main", "status": "completed",
+           "conclusion": "success", "repository": {"full_name": d.CANONICAL_REPOSITORY},
+           "path": f"{d.BOOTSTRAP_WORKFLOW}"}
+    run.update(changes)
+    return run
+
+
+class BootstrapRunTests(unittest.TestCase):
+    """`bootstrap-run` finds the bootstrap dispatch from GitHub's run listing."""
+
+    def test_the_one_successful_or_running_dispatch_at_the_commit(self) -> None:
+        listing = run_listing(listed_run(), listed_run(id=1, conclusion="failure"), listed_run(id=2, head_sha="8" * 40))
+        self.assertEqual(d.bootstrap_run(listing, BOOT_SHA, source="runs"), (BOOT_RUN, True))
+        running = run_listing(listed_run(status="in_progress", conclusion=None))
+        self.assertEqual(d.bootstrap_run(running, BOOT_SHA, source="runs"), (BOOT_RUN, False))
+
+    def test_none_two_or_a_foreign_run_is_refused(self) -> None:
+        cases = (
+            (run_listing(), "found 0"),
+            (run_listing(listed_run(conclusion="failure")), "found 0"),
+            (run_listing(listed_run(), listed_run(id=BOOT_RUN + 1)), "found 2"),
+            (run_listing(listed_run(head_branch="feature")), "head_branch: must be 'main'"),
+            (run_listing(listed_run(event="push")), "event: must be 'workflow_dispatch'"),
+            (run_listing(listed_run(path=".github/workflows/ci.yml")), "not .github/workflows/evidence-client-bootstrap.yml"),
+            (run_listing(listed_run(repository={"full_name": "someone/fork"})), "repository.full_name: must be"),
+            ({"runs": []}, "workflow_runs: is required"),
+        )
+        for listing, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                d.bootstrap_run(listing, BOOT_SHA, source="runs")
+
+
+class BootstrapCommandTests(unittest.TestCase):
+    """CLI wiring for bootstrap-select, bootstrap-run, and bootstrap-certificate."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "metadata.json").write_text(METADATA, encoding="utf-8")
+
+    def run_main(self, *argv: str, env: dict | None = None) -> tuple[int, dict, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = d.main(list(argv), env=env or {})
+        return code, json.loads(out.getvalue()), err.getvalue()
+
+    def write(self, name: str, value) -> Path:
+        path = self.dir / name
+        path.write_bytes(value if isinstance(value, bytes) else d.render_json(value))
+        return path
+
+    def test_select_run_and_certificate_commands(self) -> None:
+        code, record, _ = self.run_main("bootstrap-select", "--root", str(REPO), "--metadata", str(self.dir / "metadata.json"),
+                                        "--checkout-commit", BOOT_SHA, "--output", str(self.dir / "selection.json"))
+        self.assertEqual((code, record["mode"], record["tag"], len(record["build_matrix"])), (0, "bootstrap", d.BOOTSTRAP_TAG, 5))
+        code, _, err = self.run_main("bootstrap-select", "--root", str(REPO), "--metadata", str(self.dir / "metadata.json"),
+                                     "--checkout-commit", BOOT_SHA, "--policy",
+                                     str(self.write("p.yaml", edit_entry(POLICY_TEXT, CLIENT, "approved", "false").encode())))
+        self.assertEqual(code, 2)
+        self.assertIn("must be true to bootstrap the client", err)
+
+        code, found, _ = self.run_main("bootstrap-run", "--runs", str(self.write("runs.json", run_listing(listed_run()))),
+                                       "--commit", BOOT_SHA)
+        self.assertEqual((code, found), (0, {"run_id": BOOT_RUN, "completed": True}))
+        code, _, err = self.run_main("bootstrap-run", "--runs", str(self.dir / "runs.json"), "--commit", "8" * 40)
+        self.assertEqual(code, 2)
+        self.assertIn("found 0", err)
+
+        selection = d.Selection.from_json(record, source="s")
+        assets = self.dir / "assets"
+        assets.mkdir()
+        environments = write_assets(selection, assets)
+        d.write_bundle(selection, client_plan(), assets, environments, RUN_ID, self.dir / "bundle")
+        args = ("bootstrap-certificate", "--selection", str(self.dir / "selection.json"),
+                "--plan", str(self.write("plan.json", plan_document())), "--accepted", str(self.write("accepted.json", accepted_cells())),
+                "--ci-run", str(self.write("ci-run.json", ci_run())), "--note-ref", NOTE_REF, "--bundle", str(self.dir / "bundle"),
+                "--run-id", str(BOOT_RUN), "--run-attempt", "2", "--output", str(self.dir / "certificate.json"))
+        code, certificate, _ = self.run_main(*args, env={"RELEASE_APP_BOT_LOGIN": BOT})
+        self.assertEqual((code, certificate["kind"]), (0, d.BOOTSTRAP_CERTIFICATE_KIND))
+        self.assertEqual((self.dir / "certificate.json").read_bytes(), d.render_json(certificate))
+        code, out, err = self.run_main(*args)
+        self.assertEqual((code, out["status"]), (3, d.PENDING_SETUP))
+        self.assertIn("RELEASE_APP_BOT_LOGIN", err)
 
 
 class NewCommandTests(unittest.TestCase):

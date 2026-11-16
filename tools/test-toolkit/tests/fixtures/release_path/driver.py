@@ -1633,6 +1633,106 @@ def update_calculates_in_the_shared_environment_without_credentials():
     assert code == 1 and "release-plz update exited 1" in text and "cannot find package" in text, (code, text)
 
 
+
+# --- the one-time evidence client bootstrap ---------------------------------
+
+def run_bootstrap(name: str, prepare=None, exit_for=None):
+    """`bootstrap_publish` at H against a forge holding no client tag, after
+    `prepare(forge, graph)`."""
+    graph = release_repository(name)
+    forge = FakeForge()
+    if prepare:
+        prepare(forge, graph)
+    runner = FakeReleasePlz(forge, graph["H"], exit_for)
+    env = rp.automation_env({"PATH": os.environ["PATH"], "GITHUB_TOKEN": "default"}, token="app-token", bot_login=BOT, bot_id=4242)
+    with redirect_stdout(io.StringIO()):
+        result = rp.bootstrap_publish(runner=runner, forge=forge, repo=graph["repo"], workdir=SCRATCH / f"{name}-work",
+                                      config=rp.load_release_config(SHIPPED_CONFIG), head_sha=graph["H"], env=env)
+    return result, runner, forge, graph
+
+
+@case
+def the_bootstrap_publishes_the_client_alone_without_the_evidence_client():
+    result, runner, forge, graph = run_bootstrap("bootstrap-new")
+    assert result.exit_status == 0 and not result.failures, result
+    assert [call["package"] for call in runner.calls] == ["evidence-client-cli"], runner.calls
+    call = runner.calls[0]
+    assert call["head"] == graph["H"] and [p["name"] for p in call["config"]["package"]] == ["evidence-client-cli"]
+    assert call["config"]["workspace"].get("git_tag_enable", True) is True
+    assert "GITHUB_TOKEN" not in call["env"] and call["env"]["GIT_TOKEN"] == "app-token"
+    assert runner.client_calls == [], "the bootstrap never runs the evidence client"
+    assert forge.tags == {rp.BOOTSTRAP_TAG: graph["H"]}, forge.tags
+    assert [c.state for c in result.candidates] == [rp.COMPLETE]
+
+    # A release-plz failure keeps its status and reports what GitHub shows.
+    result, runner, _, _ = run_bootstrap("bootstrap-fails", exit_for={"evidence-client-cli": 4})
+    assert result.exit_status == 4 and len(runner.calls) == 1, result
+    assert any("exited 4" in failure for failure in result.failures), result.failures
+
+
+@case
+def the_bootstrap_refuses_any_existing_client_tag_before_any_release_command():
+    def first_tagged(forge, graph):
+        forge.tags[rp.BOOTSTRAP_TAG] = graph["H"]
+    def earlier_tag(forge, graph):
+        forge.tags["evidence-client-cli-v0.0.1"] = graph["A"]
+    def release_only(forge, graph):
+        forge.releases[rp.BOOTSTRAP_TAG] = rp.ReleaseRecord(exists=True, url="u")
+    for name, prepare, fragment in (
+        ("bootstrap-tagged", first_tagged, "already has release tags"),
+        ("bootstrap-earlier", earlier_tag, "already has release tags"),
+        ("bootstrap-release-only", release_only, f"release {rp.BOOTSTRAP_TAG}"),
+    ):
+        result, runner, _, _ = run_bootstrap(name, prepare)
+        assert result.exit_status == 1 and runner.calls == [], (name, result)
+        assert len(result.failures) == 1 and result.failures[0].startswith("refused before any mutation: "), result.failures
+        assert fragment in result.failures[0], (name, result.failures)
+
+    # Only the shipped client version is bootstrapped.
+    graph = release_repository("bootstrap-version")
+    write(graph["repo"], "evidence-client/cli/Cargo.toml", manifest("evidence-client-cli", '"0.2.0"'))
+    git(graph["repo"], "commit", "--quiet", "-am", "client 0.2.0")
+    head = git(graph["repo"], "rev-parse", "HEAD")
+    runner = FakeReleasePlz(FakeForge(), head)
+    expect_error("evidence-client/cli/Cargo.toml", rp.bootstrap_candidate, runner, graph["repo"], head,
+                 rp.load_release_config(SHIPPED_CONFIG), runner.forge)
+
+
+@case
+def the_bootstrap_commands_check_then_publish_the_client_once():
+    graph = release_repository("bootstrap-cli")
+    repo = graph["repo"]
+    forge = FakeForge()
+    packages = SCRATCH / "bootstrap-cli-packages.json"
+    check = ["bootstrap-check", "--repo", str(repo), "--head-sha", graph["H"], "--packages-out", str(packages)]
+    publish = ["bootstrap-publish", "--repo", str(repo), "--head-sha", graph["H"],
+               "--workdir", str(SCRATCH / "bootstrap-cli-work"), "--output", str(SCRATCH / "bootstrap-cli.json")]
+    app = {"GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_TOKEN": "default"}
+    user = f"/users/{BOT.replace('[', '%5B').replace(']', '%5D')}"
+    with serving() as api:
+        api.reset(ForgeRoutes(forge, user))
+        runner = CliForgeRunner(forge, graph["H"])
+        code, text, _ = run_main(rp.main, check, {}, "workflow_dispatch", runner=runner)
+        assert code == 0, text
+        assert json.loads(packages.read_text(encoding="utf-8")) == {
+            "kind": "release_packages", "schema_version": 1, "packages": ["evidence-client-cli"]}
+
+        # Without the App token nothing runs.
+        code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", {**app, "GIT_TOKEN": ""}, runner=runner)
+        assert code == 1 and "GIT_TOKEN" in text and runner.calls == [], (code, text)
+
+        code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
+        assert code == 0, text
+        assert [call["package"] for call in runner.calls] == ["evidence-client-cli"] and runner.client_calls == []
+        assert forge.tags == {rp.BOOTSTRAP_TAG: graph["H"]}, forge.tags
+
+        # Once tagged, both commands refuse; a rerun writes nothing.
+        runner = CliForgeRunner(forge, graph["H"])
+        code, text, _ = run_main(rp.main, check, {}, "workflow_dispatch", runner=runner)
+        assert code == 1 and "already has release tags" in text, (code, text)
+        code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
+        assert code == 1 and "refused before any mutation" in text and runner.calls == [], (code, text)
+
 if sys.argv[2:] == ["--list"]:
     print("\n".join(function.__name__ for function in CASES))
     sys.exit(0)

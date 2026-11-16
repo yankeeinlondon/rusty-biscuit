@@ -26,6 +26,7 @@ import tarfile  # noqa: E402
 import tempfile  # noqa: E402
 import unittest  # noqa: E402
 import uuid  # noqa: E402
+import zipfile  # noqa: E402
 from contextlib import redirect_stderr, redirect_stdout  # noqa: E402
 from pathlib import Path  # noqa: E402
 
@@ -51,6 +52,48 @@ def macho(cputype: int = 0x0100000C, magic: bytes = inspect_mod.MACHO_64_LE) -> 
 def elf(machine: int = 183, elf_class: int = 2) -> bytes:
     ident = b"\x7fELF" + bytes([elf_class, 1, 1, 0]) + b"\0" * 8
     return ident + struct.pack("<HHI", 3, machine, 1) + b"\0" * 64
+
+
+def pe(machine: int = 0x8664, magic: int = 0x20B, characteristics: int = 0x0022, subsystem: int = 3) -> bytes:
+    """A minimal PE image header: DOS stub, COFF header, and the optional
+    header up to its subsystem field."""
+    offset = 0x80
+    dos = b"MZ" + b"\0" * (0x3C - 2) + struct.pack("<I", offset) + b"\0" * (offset - 0x40)
+    coff = b"PE\0\0" + struct.pack("<HHIIIHH", machine, 1, 0, 0, 0, 240, characteristics)
+    optional = struct.pack("<H", magic) + b"\0" * 66 + struct.pack("<H", subsystem) + b"\0" * 170
+    return dos + coff + optional
+
+
+CLIENT = "evidence-client-cli"
+CLIENT_TAG = "evidence-client-cli-v0.1.0"
+WINDOWS = "x86_64-pc-windows-msvc"
+CLIENT_SOURCE = (f"{CLIENT} 0.1.0 (evidence-client)\nSource: {inspect_mod.CANONICAL_URL}/tree/{CLIENT_TAG}/evidence-client/cli\n"
+                 f"Commit: {inspect_mod.CANONICAL_URL}/commit/{COMMIT}\n")
+
+
+class ZipArchive:
+    """A Windows ZIP in dist's flat layout; `default` gives a valid archive."""
+
+    def __init__(self, binary: bytes | None = None, source: str = CLIENT_SOURCE) -> None:
+        self.members: list[tuple[str, bytes, int]] = [("evidence-client.exe", binary if binary is not None else pe(), 0o100755)]
+        for name, text in (("LICENSE", "AGPL-3.0-only\n"), ("README.md", "# evidence-client\n"), ("SOURCE.txt", source),
+                           ("THIRD-PARTY-NOTICES.md", "# Notices\n")):
+            self.add(name, text.encode())
+
+    def add(self, name: str, data: bytes, mode: int = 0o100644) -> None:
+        self.members.append((name, data, mode))
+
+    def drop(self, name: str) -> None:
+        self.members = [member for member in self.members if member[0] != name]
+
+    def write(self, directory: Path, compression: int = zipfile.ZIP_DEFLATED) -> Path:
+        path = directory / f"{CLIENT}-{WINDOWS}.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            for name, data, mode in self.members:
+                info = zipfile.ZipInfo(name)
+                info.external_attr, info.compress_type = mode << 16, compression
+                archive.writestr(info, data)
+        return path
 
 
 def fixture(name: str) -> str:
@@ -247,6 +290,89 @@ class ArchiveStructureTests(InspectCase):
 
     def test_elf_in_a_macos_archive_is_rejected(self) -> None:
         self.assertFails(self.structure(Archive(binary=elf())), "is elf, expected macho")
+
+
+class WindowsArchiveTests(InspectCase):
+    """The evidence client's MSVC ZIP: a member allowlist at the top level,
+    refused traversal, and a 64-bit console PE for the target's CPU."""
+
+    def zip_structure(self, archive: ZipArchive, **write) -> inspect_mod.Report:
+        report = inspect_mod.Report("archive")
+        binary = inspect_mod.check_archive(archive.write(self.dir, **write), CLIENT, "evidence-client", WINDOWS, CLIENT_TAG, report)
+        if binary is not None:
+            inspect_mod.check_binary_header(binary, inspect_mod.target_settings(CONFIG, WINDOWS), report, "evidence-client.exe")
+        return report
+
+    def test_control_archive_passes_without_running_a_tool(self) -> None:
+        archive = ZipArchive()
+        archive.add("CHANGELOG.md", b"## 0.1.0\n")
+        report = inspect_mod.inspect_archive(archive.write(self.dir), CLIENT, "evidence-client", WINDOWS, CLIENT_TAG, CONFIG,
+                                             runner=lambda argv: self.fail(f"no tool runs for Windows: {argv}"))
+        self.assertEqual(report.failures, [])
+        self.assertEqual(report.data["binary"], {"format": "pe", "arch": "x86_64"})
+        self.assertEqual(report.data["executables"], ["evidence-client.exe"])
+
+    def test_members_outside_the_allowlist_are_refused(self) -> None:
+        cases = (
+            ("../evidence-client.exe", "contains a '..'"),
+            ("/evidence-client.exe", "absolute or non-POSIX"),
+            ("C:/evidence-client.exe", "absolute or non-POSIX"),
+            ("bin\\evidence-client.exe", "absolute or non-POSIX"),
+            ("bin/evidence-client.exe", "is not at the archive's top level"),
+            ("payload.dll", "is not one of the expected entries"),
+            ("evidence-client", "is not one of the expected entries"),
+        )
+        for name, message in cases:
+            with self.subTest(name=name):
+                archive = ZipArchive()
+                archive.add(name, b"x")
+                self.assertFails(self.zip_structure(archive), message)
+
+    def test_links_directories_and_duplicates_are_refused(self) -> None:
+        for name, mode, message in (("LICENSE.lnk", 0o120777, "is a symlink"), ("docs/", 0o040755, "is a dir"),
+                                    ("LICENSE", 0o100644, "appears more than once")):
+            with self.subTest(name=name):
+                archive = ZipArchive()
+                archive.add(name, b"x", mode)
+                self.assertFails(self.zip_structure(archive), message)
+
+    def test_missing_notice_or_command_and_extra_executable_are_refused(self) -> None:
+        archive = ZipArchive()
+        archive.drop("THIRD-PARTY-NOTICES.md")
+        self.assertFails(self.zip_structure(archive), "'THIRD-PARTY-NOTICES.md': is missing")
+        archive = ZipArchive()
+        archive.drop("evidence-client.exe")
+        self.assertFails(self.zip_structure(archive), "'evidence-client.exe': is missing")
+        archive = ZipArchive()
+        archive.drop("README.md")
+        archive.add("README.md", pe())
+        self.assertFails(self.zip_structure(archive), "is executable; evidence-client.exe is the only executable")
+
+    def test_wrong_target_kind_or_version_is_refused(self) -> None:
+        cases = (
+            (ZipArchive(binary=pe(machine=0xAA64)), "is built for aarch64, expected x86_64"),
+            (ZipArchive(binary=pe(magic=0x10B)), "is not PE32+"),
+            (ZipArchive(binary=pe(characteristics=0x2022)), "is not an executable image"),
+            (ZipArchive(binary=pe(subsystem=2)), "is not the console subsystem"),
+            (ZipArchive(binary=elf(machine=62)), "is elf, expected pe"),
+            (ZipArchive(binary=b"MZ"), "truncated DOS header"),
+            (ZipArchive(source=CLIENT_SOURCE.replace(CLIENT_TAG, "evidence-client-cli-v0.2.0")), "exact tagged source URL"),
+        )
+        for archive, message in cases:
+            with self.subTest(message=message):
+                self.assertFails(self.zip_structure(archive), message)
+
+    def test_an_unreadable_or_unusual_zip_is_refused(self) -> None:
+        bad = self.dir / f"{CLIENT}-{WINDOWS}.zip"
+        report = inspect_mod.Report("archive")
+        bad.write_bytes(b"not a zip")
+        self.assertIsNone(inspect_mod.check_archive(bad, CLIENT, "evidence-client", WINDOWS, CLIENT_TAG, report))
+        self.assertFails(report, "is not a readable zip archive")
+        self.assertFails(self.zip_structure(ZipArchive(), compression=zipfile.ZIP_BZIP2), "compression method 12")
+        # A tarball for the Windows target is not a ZIP either.
+        report = inspect_mod.Report("archive")
+        inspect_mod.check_archive(Archive().write(self.dir), CLIENT, "evidence-client", WINDOWS, CLIENT_TAG, report)
+        self.assertFails(report, "is not a readable zip archive")
 
 
 class ElfLinkageTests(InspectCase):
@@ -491,7 +617,7 @@ class ConfigLoaderTests(InspectCase):
             ("forbidden_path_fragments",): (..., "forbidden_path_fragments: is required"),
             ("targets",): ({}, "targets: must not be empty"),
             ("targets", "aarch64-apple-darwin"): ([], "targets.aarch64-apple-darwin: must be a mapping"),
-            ("targets", "aarch64-apple-darwin", "os"): ("darwin", "targets.aarch64-apple-darwin.os: must be linux or macos"),
+            ("targets", "aarch64-apple-darwin", "os"): ("darwin", "targets.aarch64-apple-darwin.os: must be linux, macos, or windows"),
             ("targets", "aarch64-apple-darwin", "arch"): (..., "targets.aarch64-apple-darwin.arch: is required"),
             ("package_extras",): (..., "package_extras: is required"),
             ("package_extras", "claudine-cli"): ([], "package_extras.claudine-cli: must be a mapping"),
@@ -544,12 +670,15 @@ class BuildImagesContractTests(unittest.TestCase):
     """`build-images.json` agrees with `distribution.py` and plan rules 11-13."""
 
     def test_targets_and_glibc_floor_match_distribution(self) -> None:
-        self.assertEqual(list(CONFIG["targets"]), list(distribution.TARGETS))
+        self.assertEqual(list(CONFIG["targets"]), [*distribution.TARGETS, distribution.MSVC_TARGET])
+        self.assertEqual(sorted(t for t, s in CONFIG["targets"].items() if s["os"] == "windows"), [distribution.MSVC_TARGET])
         self.assertEqual(CONFIG["max_glibc"], distribution.MIN_GLIBC)
         self.assertEqual(sorted(t for t, s in CONFIG["targets"].items() if s["os"] == "linux"),
                          sorted(distribution.GNU_TARGETS))
         self.assertEqual(CONFIG["dist"]["version"], distribution.DIST_VERSION)
-        self.assertEqual(list(CONFIG["dist"]["sha256"]), list(distribution.TARGETS))
+        # dist's Windows archive digest is recorded once it is known; until
+        # then the Windows build refuses in setup-dist, never unpinned.
+        self.assertIn(list(CONFIG["dist"]["sha256"]), (list(distribution.TARGETS), [*distribution.TARGETS, distribution.MSVC_TARGET]))
         self.assertEqual(inspect_mod.CANONICAL_URL, distribution.CANONICAL_URL)
         self.assertEqual(set(CONFIG["package_extras"]) - set(distribution.ROSTER), set())
 
@@ -572,6 +701,7 @@ class BuildImagesContractTests(unittest.TestCase):
         self.assertEqual({t: s["runner"] for t, s in CONFIG["targets"].items()}, {
             "aarch64-apple-darwin": "macos-15", "x86_64-apple-darwin": "macos-15-intel",
             "aarch64-unknown-linux-gnu": "ubuntu-22.04-arm", "x86_64-unknown-linux-gnu": "ubuntu-22.04",
+            "x86_64-pc-windows-msvc": "windows-2022",
         })
         self.assertEqual(CONFIG["macos"]["deployment_target"], "15.0")
         self.assertEqual(CONFIG["required_env"], {"PCRE2_SYS_STATIC": "1"})

@@ -108,14 +108,9 @@
       "reason": "docs/deployment.yaml does not approve claudine-cli"
     },
     {
-      "name": "approval",
-      "package": "evidence-client-cli",
-      "reason": "docs/deployment.yaml does not approve evidence-client-cli; it ships GitHub Release assets only and needs no bh first chain"
-    },
-    {
       "name": "bootstrap",
       "package": "evidence-client-cli",
-      "reason": "the protected bootstrap workflow that publishes evidence-client-cli-v0.1.0 and stores its client-bootstrap-certificate artifact does not exist yet"
+      "reason": "evidence-client-cli-v0.1.0 has not been published: the bootstrap dispatch (docs/distribution.md) has not run"
     },
     {
       "name": "brew-description",

@@ -1,0 +1,76 @@
+name: Evidence monitoring
+
+# Account-wide R2 usage against the Cloudflare Free allowances: storage,
+# Class A, and Class B operations of every bucket in the account, month to
+# date (`evidence-client operator usage`). At 70% of any allowance, or when
+# the metrics cannot be read, this workflow fails visibly; nothing upgrades
+# the plan or evicts evidence. The rules are in
+# `evidence-client/docs/operations.md`.
+#
+# PROTECTED. It runs on a schedule and by dispatch on the default branch
+# only, never on a pull request event, and checks out the default branch.
+# The metrics token (Account Analytics Read, no object access) comes from
+# the `evidence-monitoring` environment, whose deployment branch policy
+# admits the default branch alone. A failure fails this workflow, never
+# `ci-gate`. Until the evidence client's pin exists, it reports that and
+# does nothing.
+on:
+  schedule:
+    - cron: "45 12 * * *" # daily, after evidence maintenance
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: evidence-monitoring
+  cancel-in-progress: false
+
+jobs:
+  usage:
+    name: Check R2 usage against the Free allowances
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.repository == 'yankeeinlondon/rusty-biscuit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: evidence-monitoring
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+      - name: Look for the evidence client pin
+        id: pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -f .github/ci/evidence-client-pin.json ]; then
+            echo "present=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "present=false" >>"$GITHUB_OUTPUT"
+            echo "::notice title=evidence monitoring::.github/ci/evidence-client-pin.json is absent; the evidence client is not published yet, so usage is not checked"
+          fi
+      - name: Set up the evidence client
+        if: steps.pin.outputs.present == 'true'
+        uses: ./.github/actions/setup-evidence-client
+      # Exit 0 ok, 1 alert (70% or more of an allowance), 7 unavailable.
+      - name: Check usage
+        if: steps.pin.outputs.present == 'true'
+        shell: bash
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_METRICS_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -uo pipefail
+          evidence-client operator usage --output markdown | tee -a "$GITHUB_STEP_SUMMARY"
+          status="${PIPESTATUS[0]}"
+          case "$status" in
+            0) ;;
+            1) echo "::error title=evidence monitoring::R2 usage is at or above 70% of a Free allowance; see the job summary"; exit 1 ;;
+            7) echo "::error title=evidence monitoring::R2 usage metrics are unavailable; see the job summary"; exit 1 ;;
+            *) echo "::error title=evidence monitoring::evidence-client operator usage exited ${status}"; exit 1 ;;
+          esac

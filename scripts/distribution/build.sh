@@ -6,14 +6,16 @@
 # `distribution.py provenance`.
 #
 #   build.sh build <staging-root> <tag> <target> <command> <out-dir>
-#       Runs where the target's ABI is defined: on the macOS runner itself, or
-#       INSIDE the pinned Ubuntu 22.04 container for Linux (the caller starts
-#       the container and sets DIST_CONTAINER_IMAGE to the pinned reference).
-#       macOS targets are smoke-tested here too; Linux targets are smoke-tested
-#       by `smoke` in a clean runtime container.
+#       Runs where the target's ABI is defined: on the macOS or Windows runner
+#       itself (Windows under Git Bash; only the evidence client has a Windows
+#       target, a .zip), or INSIDE the pinned Ubuntu 22.04 container for Linux
+#       (the caller starts the container and sets DIST_CONTAINER_IMAGE to the
+#       pinned reference). macOS and Windows targets are smoke-tested here too;
+#       Linux targets are smoke-tested by `smoke` in a clean runtime container.
 #   build.sh smoke <archive-or-extracted-dir> <package> <target> <command> <out-dir>
 #       Runs `<command> --version` and `--help` from the archive (and `ldd` on
-#       Linux). Needs only bash and coreutils, so it runs in the runtime image.
+#       Linux). A .tar.xz needs only bash and coreutils, so it runs in the
+#       runtime image; a Windows .zip is unpacked by $PYTHON, top-level files only.
 #   build.sh container <staging-root> <tag> <target> <command> <out-dir>
 #   build.sh smoke-container <archive> <package> <target> <command> <out-dir>
 #       Local-evidence wrappers (host with Docker): start the pinned image for
@@ -94,6 +96,21 @@ os_release() { sed -n "s/^$1=\"\{0,1\}\([^\"]*\)\"\{0,1\}\$/\1/p" /etc/os-releas
 
 absolute_dir() { (cd "$1" && pwd -P); }
 
+is_windows_host() {
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# dist's archive for a target: a ZIP on Windows, .tar.xz elsewhere.
+archive_name() {
+    case "$2" in
+        *-windows-msvc) echo "$1-$2.zip" ;;
+        *) echo "$1-$2.tar.xz" ;;
+    esac
+}
+
 host_arch() {
     case "$(uname -m)" in
         arm64 | aarch64) echo aarch64 ;;
@@ -172,6 +189,10 @@ cmd_build() {
             glibc=$(ldd --version | awk 'NR == 1 {print $NF}')
             [ "$glibc" = "$(cfg max_glibc)" ] || die "container glibc is $glibc, not $(cfg max_glibc)"
             ;;
+        windows)
+            is_windows_host || die "$target builds on Windows only"
+            [ "$host" = "$arch" ] || die "$target is built natively on $runner; this host is $host"
+            ;;
         *) die "target $target has unknown os $os" ;;
     esac
 
@@ -198,7 +219,8 @@ cmd_build() {
     (cd "$staging" && bounded "$STEP_TIMEOUT" cargo metadata --locked --format-version 1 >/dev/null) >"$lock_log" 2>&1 || { tail -n 40 "$lock_log" >&2; die "Cargo.lock does not satisfy the staged manifests (--locked)"; }
 
     # --- dist build ----------------------------------------------------------
-    local distrib="$staging/target/distrib" archive="$package-$target.tar.xz"
+    local distrib="$staging/target/distrib" archive
+    archive=$(archive_name "$package" "$target")
     local manifest="$out/dist-manifest-$target.json" log="$out/dist-build-$target.log"
     rm -f "$distrib/$archive" "$distrib/$archive.sha256" "$distrib/$target-dist-manifest.json"
     note "dist build $tag for $target (log: $log)"
@@ -252,6 +274,11 @@ PY
             "os_release=$version_id"
             "glibc=$glibc"
         )
+    elif [ "$os" = windows ]; then
+        local windows_version
+        windows_version=$(bounded 60 powershell.exe -NoProfile -NonInteractive -Command \
+            '[System.Environment]::OSVersion.Version.ToString()' </dev/null 2>/dev/null | tr -d '\r' || true)
+        image_fields=("windows_version=${windows_version:-unknown}")
     else
         local xcode sdk macos_version
         xcode=$(bounded 60 xcodebuild -version 2>/dev/null | sed -n 's/^Build version //p' || true)
@@ -290,7 +317,7 @@ PY
         --evidence-dir "$out" --report "$out/inspect-$package-$target.json" >/dev/null; then
         die "archive inspection failed; see $out/inspect-$package-$target.json"
     fi
-    if [ "$os" = macos ] && [ "$cross" = false ]; then
+    if { [ "$os" = macos ] || [ "$os" = windows ]; } && [ "$cross" = false ]; then
         cmd_smoke "$out/$archive" "$package" "$target" "$command" "$out"
     else
         note "smoke for $target runs separately (Linux: clean runtime container; cross builds: native runner)"
@@ -307,10 +334,30 @@ cmd_smoke() {
         dir=$source
     else
         scratch=$(mktemp -d "${TMPDIR:-/tmp}/dist-smoke.XXXXXX")
-        tar -xf "$source" -C "$scratch"
+        case "$source" in
+            *.zip)
+                # The build inspected every member; this unpacks only
+                # top-level regular files, so no name can leave the scratch
+                # directory.
+                "$PYTHON" - "$source" "$scratch" <<'PY' || die "$source cannot be unpacked safely"
+import os, sys, zipfile
+with zipfile.ZipFile(sys.argv[1]) as archive:
+    for info in archive.infolist():
+        name = info.filename
+        if info.is_dir() or not name or name in (".", "..") or any(c in name for c in "/\\:"):
+            sys.exit(f"build.sh: error: archive member {name!r} is not a top-level file")
+        with open(os.path.join(sys.argv[2], name), "xb") as handle:
+            handle.write(archive.read(info))
+PY
+                ;;
+            *) tar -xf "$source" -C "$scratch" ;;
+        esac
         dir=$scratch
     fi
-    binary="$dir/$package-$target/$command"
+    case "$target" in
+        *-windows-msvc) binary="$dir/$command.exe" ;;
+        *) binary="$dir/$package-$target/$command" ;;
+    esac
     [ -f "$binary" ] && [ -x "$binary" ] || die "$binary is not an executable file"
     local report="$out/smoke-$package-$target.txt" output
     : >"$report"

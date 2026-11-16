@@ -265,6 +265,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_runner_loss.py",
             "test_schema.py",
             "test_seed.py",
+            "test_setup_evidence_client.py",
             "test_storage_sample.py",
         )
     },

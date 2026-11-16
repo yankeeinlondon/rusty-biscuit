@@ -13,6 +13,12 @@
   immediately before that package's tag operation, and hands every GitHub
   write back through `evidence-client release record-result`.
 - `inventory` reports each candidate package's remote tag and Release.
+- `bootstrap-check` and `bootstrap-publish` are the evidence client's one-time
+  bootstrap (`.github/workflows/evidence-client-bootstrap.yml`): its first
+  release, `evidence-client-cli-v0.1.0`, published alone through the same
+  per-package release-plz invocation, with no evidence-client authorization,
+  because the client being published is what would authorize it. The workflow
+  proves the old Git-note evidence first. Both are retired at cutover.
 - `select_publication` is no command: it is the read-only check distribution
   uses to recognize a historical, proposal-published release. Nothing opens
   or publishes a release proposal any more.
@@ -268,6 +274,12 @@ APPROVED_RELEASE_SET = frozenset({"git-wt-cli", "sniff-detection-cli", "evidence
 CANONICAL_REPOSITORY_ID = 1131837348
 # The evidence client a publication invokes when `--evidence-client` names none.
 DEFAULT_EVIDENCE_CLIENT = "evidence-client"
+# The one release published without an evidence-client authorization: the
+# client's own first release, by the protected bootstrap workflow while Git
+# notes are authoritative. `distribution.py` accepts its bootstrap certificate
+# for this tag alone. Retired at cutover.
+BOOTSTRAP_PACKAGE = "evidence-client-cli"
+BOOTSTRAP_TAG = f"{BOOTSTRAP_PACKAGE}-v0.1.0"
 
 _SHA = re.compile(r"^[0-9a-f]{40}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$")
@@ -1629,6 +1641,56 @@ def _release_one(
     return completed.returncode
 
 
+def bootstrap_candidate(runner: Runner, repo: Path, head_sha: str, config: ReleaseConfig, forge: Forge) -> Candidate:
+    """The bootstrap's one candidate at `head_sha`, classified `new`.
+
+    The client must be release-enabled at the head, at exactly
+    `BOOTSTRAP_TAG`'s version, with no release tag of its own anywhere and no
+    Release: the bootstrap publishes the first release once, and a tag that
+    already exists (at this head or any other) is refused rather than
+    recovered."""
+    if BOOTSTRAP_PACKAGE not in config.enabled:
+        raise ReleasePathError(f"{head_sha}:release-plz.toml", f"does not release-enable {BOOTSTRAP_PACKAGE}")
+    versions = workspace_versions(runner, repo, head_sha)
+    if BOOTSTRAP_PACKAGE not in versions:
+        raise ReleasePathError(f"{head_sha}:{BOOTSTRAP_PACKAGE}", "is release-enabled, but no workspace member declares it")
+    version, manifest = versions[BOOTSTRAP_PACKAGE]
+    tag = f"{BOOTSTRAP_PACKAGE}-v{version}"
+    if tag != BOOTSTRAP_TAG:
+        raise ReleasePathError(f"{head_sha}:{manifest}", f"declares version {version}; only {BOOTSTRAP_TAG} is bootstrapped")
+    existing = forge.remote_tags(f"{BOOTSTRAP_PACKAGE}-v")
+    if existing:
+        raise ReleasePathError(f"tag {tag}", f"the client already has release tags {sorted(existing)}; "
+                                             "the bootstrap publishes its first release once and never recovers or moves a tag")
+    candidate = Candidate(package=BOOTSTRAP_PACKAGE, version=version, tag=tag, manifest=manifest)
+    classify(candidate, forge, head_sha)
+    if candidate.error:
+        raise ReleasePathError(f"release {tag}", candidate.error)
+    if candidate.state != NEW:
+        raise ReleasePathError(f"release {tag}", f"is {candidate.state}; the bootstrap publishes only a new release")
+    return candidate
+
+
+def bootstrap_publish(*, runner: Runner, forge: Forge, repo: Path, workdir: Path, config: ReleaseConfig, head_sha: str,
+                      env: dict[str, str], repository: str = CANONICAL_REPOSITORY) -> PublicationResult:
+    """Publish `BOOTSTRAP_TAG` alone at `head_sha` with one release-plz
+    process from a fresh clone, as `publish` releases each package, but with
+    no evidence-client authorization or result record. Refused before any
+    mutation unless `bootstrap_candidate` accepts the head."""
+    try:
+        candidate = bootstrap_candidate(runner, repo, head_sha, config, forge)
+    except ReleasePathError as error:
+        return PublicationResult(1, [], [f"refused before any mutation: {error}"])
+    code = _release_one(runner, repo, workdir, config, candidate, head_sha, env, repository)
+    failures = [f"release-plz release for {candidate.package} exited {code}"] if code != 0 else []
+    inventory([candidate], forge, head_sha)
+    if candidate.error:
+        failures.append(candidate.error)
+    elif candidate.state != COMPLETE:
+        failures.append(f"{candidate.tag} is {candidate.state} after publication")
+    return PublicationResult(code or (1 if failures else 0), [candidate], failures)
+
+
 def render_inventory(title: str, candidates: list[Candidate], *, context: dict[str, str]) -> str:
     lines = [f"### {title}", ""]
     lines += [f"- {key}: `{value}`" for key, value in context.items()]
@@ -1794,6 +1856,37 @@ def _command_publish(args: argparse.Namespace, env: dict[str, str], runner: Runn
     return result.exit_status
 
 
+def _command_bootstrap_check(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
+    repo = args.repo.resolve()
+    forge = _forge(args, env, runner, args.token_env)
+    candidate = bootstrap_candidate(runner, repo, args.head_sha, _config_at(runner, repo, args.head_sha), forge)
+    _write_report(args.packages_out, release_packages([candidate]))
+    _append_summary(f"### Bootstrap candidate\n\n- head: `{args.head_sha}`\n- `{candidate.tag}`: new, no earlier release\n")
+    return 0
+
+
+def _command_bootstrap_publish(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
+    repo = args.repo.resolve()
+    token = env.get("GIT_TOKEN", "")
+    if not token:
+        raise ReleasePathError("GIT_TOKEN", "the App installation token is missing")
+    login = _bot_login(env)
+    config = _config_at(runner, repo, args.head_sha)
+    forge = _forge(args, env, runner, "GIT_TOKEN")
+    release_env = automation_env(dict(env), token=token, bot_login=login, bot_id=forge.user_id(login))
+    args.workdir.mkdir(parents=True, exist_ok=True)
+    result = bootstrap_publish(runner=runner, forge=forge, repo=repo, workdir=args.workdir, config=config,
+                               head_sha=args.head_sha, env=release_env,
+                               repository=env.get("GITHUB_REPOSITORY", CANONICAL_REPOSITORY))
+    context = _publication_context(args.head_sha, env)
+    _write_report(args.output, {"context": context, "exit_status": result.exit_status, "failures": result.failures,
+                                "candidates": [c.as_dict() for c in result.candidates]})
+    _append_summary(render_inventory("Bootstrap publication inventory", result.candidates, context=context))
+    for failure in result.failures:
+        annotate("error", "bootstrap publication", failure)
+    return result.exit_status
+
+
 def _command_update(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
     """The dry run's calculation: `release-plz update`, edits left in place.
     No credential is added; its exit status is the command's."""
@@ -1877,6 +1970,18 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     publish_command.add_argument("--workdir", type=Path, required=True, help="disposable clones and configuration")
     publish_command.add_argument("--output", type=Path)
 
+    boot_check = commands.add_parser("bootstrap-check", help=f"refuse unless {BOOTSTRAP_TAG} can be bootstrapped at a head")
+    boot_check.add_argument("--repo", type=Path, default=Path.cwd())
+    boot_check.add_argument("--head-sha", required=True)
+    boot_check.add_argument("--packages-out", type=Path, required=True, help="the planner's --release-packages-file")
+    boot_check.add_argument("--token-env", default="GITHUB_TOKEN", help="environment variable holding the API token")
+
+    boot_publish = commands.add_parser("bootstrap-publish", help=f"publish {BOOTSTRAP_TAG} alone with the release App")
+    boot_publish.add_argument("--repo", type=Path, default=Path.cwd())
+    boot_publish.add_argument("--head-sha", required=True)
+    boot_publish.add_argument("--workdir", type=Path, required=True, help="disposable clones and configuration")
+    boot_publish.add_argument("--output", type=Path)
+
     update = commands.add_parser("update", help="run release-plz update in the release calculation environment")
     update.add_argument("--repo", type=Path, default=Path.cwd())
 
@@ -1891,6 +1996,8 @@ _COMMANDS = {
     "request": _command_request,
     "inventory": _command_inventory,
     "publish": _command_publish,
+    "bootstrap-check": _command_bootstrap_check,
+    "bootstrap-publish": _command_bootstrap_publish,
     "update": _command_update,
     "calculation-report": _command_calculation_report,
 }

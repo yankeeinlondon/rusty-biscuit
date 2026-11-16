@@ -2577,6 +2577,11 @@ const RELEASE_DRY_RUN_COMMAND_CASES: &[&str] = &[
     "update_calculates_in_the_shared_environment_without_credentials",
     "calculation_report_lists_the_approved_bumps_and_every_change",
 ];
+const RELEASE_BOOTSTRAP_CASES: &[&str] = &[
+    "the_bootstrap_publishes_the_client_alone_without_the_evidence_client",
+    "the_bootstrap_refuses_any_existing_client_tag_before_any_release_command",
+    "the_bootstrap_commands_check_then_publish_the_client_once",
+];
 
 /// Unrelated or forged proposals, malformed event and configuration shapes,
 /// and integration tags that only resemble a release, all decided before any
@@ -2709,6 +2714,18 @@ fn release_path_dry_run_commands_calculate_without_credentials() {
     );
 }
 
+/// The one-time client bootstrap publishes `evidence-client-cli-v0.1.0`
+/// alone with the per-package release machinery, never runs the evidence
+/// client, and refuses before any release command once any client tag exists.
+#[test]
+fn release_path_bootstraps_the_client_once_without_the_evidence_client() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        RELEASE_BOOTSTRAP_CASES,
+    );
+}
+
 #[test]
 fn release_path_case_groups_cover_every_driver_case() {
     let Some(python) = python_interpreter() else {
@@ -2736,6 +2753,7 @@ fn release_path_case_groups_cover_every_driver_case() {
         RELEASE_FORGE_CASES,
         RELEASE_REMOTE_TAG_CASES,
         RELEASE_DRY_RUN_COMMAND_CASES,
+        RELEASE_BOOTSTRAP_CASES,
     ]
     .concat()
     .into_iter()
@@ -2749,11 +2767,12 @@ fn release_path_case_groups_cover_every_driver_case() {
 
 #[test]
 fn scheduled_workflows_are_operationally_distinct() {
-    const SCHEDULED: [&str; 4] = [
+    const SCHEDULED: [&str; 5] = [
         "fuzz-nightly.yml",
         "sniff-performance.yml",
         "maintenance-audit.yml",
         "evidence-maintenance.yml",
+        "evidence-monitoring.yml",
     ];
 
     let mut names: Vec<String> = Vec::new();
@@ -10461,7 +10480,9 @@ fn job_condition(block: &str) -> String {
 }
 
 /// The workflow token reads everywhere except `upload`, the only writer;
-/// `reuse-bundle` alone may read another run's artifacts. The tap token
+/// only `reuse-bundle`, `bootstrap-certificate`, and the two jobs that verify
+/// the bootstrap proof (`preflight`, `upload`) may read the Actions API. The
+/// tap token
 /// reaches the tap publisher only; the evidence bucket's read-only
 /// credential reaches the two jobs that ask the evidence client for release
 /// authorization; and no job holds any other secret, least of all the
@@ -10479,8 +10500,11 @@ fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
     for block in jobs(&source) {
         let id = job_id(&block);
         let expected: Vec<(String, String)> = match id.as_str() {
-            "upload" => vec![("contents".to_owned(), "write".to_owned())],
-            "reuse-bundle" => vec![
+            "upload" => vec![
+                ("contents".to_owned(), "write".to_owned()),
+                ("actions".to_owned(), "read".to_owned()),
+            ],
+            "reuse-bundle" | "bootstrap-certificate" | "preflight" => vec![
                 ("contents".to_owned(), "read".to_owned()),
                 ("actions".to_owned(), "read".to_owned()),
             ],
@@ -10520,6 +10544,7 @@ fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
         seen.push(id);
     }
     for id in [
+        "bootstrap-certificate",
         "preflight",
         "prepare",
         "build",
@@ -10805,6 +10830,14 @@ fn distribution_recovery_reuses_only_a_verified_original_bundle() {
             && upload.contains(r#"[ "${FRESH_REBUILD}" != true ] || args+=(--fresh-rebuild)"#),
         "a recovery run without a bundle is a fresh rebuild:\n{upload}"
     );
+    // A reused bundle names its original run, so the upload's recheck needs
+    // that run's records, which `reuse-bundle` keeps for it.
+    assert!(
+        reuse.contains("\n          name: distribution-bundle-run\n")
+            && upload.contains("\n          name: distribution-bundle-run\n")
+            && upload.contains(r#"[ "${REUSED_BUNDLE}" != true ] || check+=(--run "${RUNNER_TEMP}/bundle-run/run.json" --jobs "${RUNNER_TEMP}/bundle-run/jobs.json")"#),
+        "`upload` rechecks a reused bundle against its original run's records:\n{upload}"
+    );
 }
 
 /// The subcommands a distribution script dispatches: argparse's
@@ -10867,17 +10900,24 @@ fn distribution_workflow_calls_only_declared_script_entry_points() {
             rest = &tail[end..];
         }
     }
-    // The three subcommands passed through a Bash array, and `install_check.sh`'s
+    // The subcommands passed through a Bash array, and `install_check.sh`'s
     // mode variable, spelled where they are assigned.
     for (assignment, script) in [
         ("args=(verify-select ", "scripts/ci/distribution.py"),
         ("args=(preflight ", "scripts/ci/distribution.py"),
         ("args=(publish ", "scripts/ci/distribution.py"),
+        ("args=(bootstrap-select ", "scripts/ci/distribution.py"),
+        ("check=(check-bundle ", "scripts/ci/distribution.py"),
         ("mode=native", "scripts/distribution/install_check.sh"),
         ("mode=container", "scripts/distribution/install_check.sh"),
+        ("mode=archive", "scripts/distribution/install_check.sh"),
     ] {
         assert!(source.contains(assignment), "{DISTRIBUTION} no longer assigns `{assignment}`; update this contract");
-        let name = assignment.trim_start_matches("args=(").trim_start_matches("mode=").trim();
+        let name = assignment
+            .trim_start_matches("args=(")
+            .trim_start_matches("check=(")
+            .trim_start_matches("mode=")
+            .trim();
         calls.push((script.to_owned(), name.to_owned()));
     }
 
@@ -10927,9 +10967,14 @@ fn distribution_tools_are_pinned_by_version_and_digest() {
     let digests = dist["sha256"].as_object().expect("dist.sha256");
     let mut pinned: Vec<&str> = digests.keys().map(String::as_str).collect();
     pinned.sort_unstable();
+    // The Windows host's digest is optional: until it is recorded,
+    // setup-dist refuses that host visibly instead of downloading.
     let mut expected = targets.to_vec();
+    if pinned.contains(&"x86_64-pc-windows-msvc") {
+        expected.push("x86_64-pc-windows-msvc");
+    }
     expected.sort_unstable();
-    assert_eq!(pinned, expected, "dist must be pinned for exactly the four build hosts");
+    assert_eq!(pinned, expected, "dist must be pinned for the four Unix build hosts and, at most, the Windows one");
     assert!(digests.values().all(|digest| digest.as_str().is_some_and(is_digest)), "every dist pin is a SHA-256");
     let linux = &images["linux"];
     for digest in [&linux["index_digest"], &linux["platform_digests"]["amd64"], &linux["platform_digests"]["arm64"]] {
@@ -10941,6 +10986,12 @@ fn distribution_tools_are_pinned_by_version_and_digest() {
 
     let action = read(".github/actions/setup-dist/action.yml");
     assert!(action.contains("-r scripts/ci/requirements-distribution.txt"), "the venv installs exactly the pinned requirements");
+    assert!(
+        action.contains("if host not in dist[\"sha256\"]:")
+            && action.contains("sys.exit(3)")
+            && action.contains("::error title=distribution tools setup pending::"),
+        "a build host without a recorded dist digest fails visibly as pending setup"
+    );
     assert!(action.contains("CARGO_ABOUT_VERSION: 0.8.4\n") && action.contains("BINSTALL_VERSION: 1.26.2\n"), "cargo-about and cargo-binstall are pinned");
     let mut digests_in_action = 0;
     for line in action.lines().map(str::trim) {
@@ -11005,6 +11056,237 @@ fn distribution_suites_run_through_the_registered_companion_recipe() {
         assert!(entry.contains(field), "the `distribution` registry entry must declare {field}:\n{entry}");
     }
     assert!(read("scripts/Cargo.toml").contains("\n    \"distribution\",\n"), "repo-deps declares the `distribution` companion suite");
+}
+
+// ---------------------------------------------------------------------------
+// The one-time evidence client bootstrap
+// ---------------------------------------------------------------------------
+
+const BOOTSTRAP: &str = "evidence-client-bootstrap.yml";
+const BOOTSTRAP_TAG: &str = "evidence-client-cli-v0.1.0";
+
+/// The bootstrap runs only by hand, on the default branch of the canonical
+/// repository, and queues behind (never cancels) every other publication on
+/// the shared group. Its job names are the ones `distribution.py`'s
+/// `verify_bootstrap` requires to have succeeded.
+#[test]
+fn the_client_bootstrap_is_a_default_branch_dispatch_on_the_shared_publication_group() {
+    let source = workflow(BOOTSTRAP);
+    let (preamble, _) = source.split_once("\njobs:\n").expect("the bootstrap declares jobs");
+    let triggers = preamble
+        .split_once("\non:\n")
+        .expect("the bootstrap declares its triggers")
+        .1
+        .split("\n\n")
+        .next()
+        .unwrap_or_default();
+    let events: Vec<&str> = triggers
+        .lines()
+        .filter(|line| line.starts_with("  ") && !line.starts_with("   ") && line.ends_with(':'))
+        .map(|line| line.trim().trim_end_matches(':'))
+        .collect();
+    assert_eq!(events, ["workflow_dispatch"], "{BOOTSTRAP} runs only by manual dispatch:\n{triggers}");
+    for forbidden in ["pull_request", "pull_request_target", "push:", "schedule:", "workflow_call", "workflow_run"] {
+        assert!(!executable_lines(preamble).contains(forbidden), "{BOOTSTRAP} must not trigger on `{forbidden}`");
+    }
+    assert!(
+        preamble.contains("\nconcurrency:\n  group: r2-release-publication\n  cancel-in-progress: false\n"),
+        "{BOOTSTRAP} queues on `r2-release-publication` without canceling"
+    );
+    assert!(
+        preamble.contains("\npermissions:\n  contents: read\n"),
+        "{BOOTSTRAP}'s default permissions must be `contents: read`"
+    );
+
+    let verify = named_job(BOOTSTRAP, "verify");
+    let publish = named_job(BOOTSTRAP, "publish");
+    assert_eq!(job_name(&verify).as_deref(), Some("Verify bootstrap evidence"));
+    assert_eq!(job_name(&publish).as_deref(), Some("Publish bootstrap release"));
+    let distribution = read("scripts/ci/distribution.py");
+    assert!(
+        distribution.contains(
+            "BOOTSTRAP_REQUIRED_JOBS = (\"Verify bootstrap evidence\", \"Publish bootstrap release\")"
+        ) && distribution.contains(&format!("BOOTSTRAP_WORKFLOW = \".github/workflows/{BOOTSTRAP}\"")),
+        "distribution.py must require exactly these job names from {BOOTSTRAP}"
+    );
+    assert_eq!(jobs(&source).len(), 2, "{BOOTSTRAP} has exactly the two required jobs");
+    assert!(
+        job_condition(&verify).contains("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)")
+            && job_condition(&verify).contains("github.repository == 'yankeeinlondon/rusty-biscuit'"),
+        "the bootstrap verifies only on the canonical default branch: {}",
+        job_condition(&verify)
+    );
+    assert!(
+        publish.contains("\n    needs: verify\n") && !publish.contains("\n    if:"),
+        "publication depends on verification and cannot run without it"
+    );
+    assert_eq!(
+        job_permissions(&verify),
+        [("contents".to_owned(), "read".to_owned()), ("actions".to_owned(), "read".to_owned())],
+        "verification only reads"
+    );
+    assert_eq!(
+        job_permissions(&publish),
+        [("contents".to_owned(), "read".to_owned())],
+        "the publisher's own token only reads; it writes with the App token"
+    );
+    assert!(
+        publish.contains("\n    environment: client-bootstrap\n"),
+        "the release App token is minted only in the protected bootstrap environment"
+    );
+    let writes: Vec<&str> = source
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#') && line.ends_with(": write"))
+        .collect();
+    assert_eq!(
+        writes,
+        ["permission-contents: write", "permission-pull-requests: write"],
+        "only the one App token request may ask for write access"
+    );
+    for step in steps(&verify).iter().chain(steps(&publish).iter()) {
+        if step.contains("uses: actions/checkout@") {
+            assert!(step.contains("\n          persist-credentials: false\n"), "every checkout drops its credentials:\n{step}");
+        }
+    }
+}
+
+/// The bootstrap proves the client from Git notes with the Python verifier
+/// against the canonical planner's frozen plan, stores its certificate before
+/// the job that writes the tag can start, and never runs the evidence client
+/// it is bootstrapping.
+#[test]
+fn the_client_bootstrap_certifies_from_notes_before_any_tag_is_written() {
+    let source = executable_lines(&workflow(BOOTSTRAP));
+    for forbidden in ["evidence-client ", "evidence-client\"", "setup-evidence-client", "release authorize", "secrets.EVIDENCE_R2_ENDPOINT"] {
+        assert!(!source.contains(forbidden), "{BOOTSTRAP} must not use `{forbidden}`");
+    }
+
+    let verify = steps(&named_job(BOOTSTRAP, "verify"));
+    let position = |needle: &str| {
+        verify
+            .iter()
+            .position(|step| step.contains(needle))
+            .unwrap_or_else(|| panic!("`Verify bootstrap evidence` must run `{needle}`"))
+    };
+    let check = position("release_path.py bootstrap-check");
+    let plan = position("affected_scope.py");
+    let notes = position("local_evidence.py verify --cells");
+    let certificate = position("distribution.py bootstrap-certificate");
+    let stored = position("name: client-bootstrap-certificate\n");
+    assert!(
+        check < plan && plan < notes && notes < certificate && certificate < stored,
+        "the candidate, frozen plan, note verification, certificate, and its upload run in that order"
+    );
+    assert!(
+        verify[plan].contains("--release-packages-file ") && verify[plan].contains("--base 0000000000000000000000000000000000000000"),
+        "the frozen plan is the canonical release-readiness plan:\n{}",
+        verify[plan]
+    );
+    assert!(
+        verify[notes].contains("refs/notes/ci-local/*") && verify[notes].contains("--plan \"${work}/plan.json\""),
+        "the note verifier reads the fetched notes against the frozen plan:\n{}",
+        verify[notes]
+    );
+    assert!(verify[stored].contains("uses: actions/upload-artifact@"), "the certificate is stored as an artifact");
+
+    let publish = steps(&named_job(BOOTSTRAP, "publish"));
+    let tag = publish
+        .iter()
+        .position(|step| step.contains("release_path.py bootstrap-publish"))
+        .expect("`Publish bootstrap release` runs release_path.py bootstrap-publish");
+    let token = publish
+        .iter()
+        .position(|step| step.contains("uses: actions/create-github-app-token@"))
+        .expect("the publisher mints the release App token");
+    assert!(token < tag, "the App token is minted immediately before the tag write");
+    assert!(
+        !executable_lines(&named_job(BOOTSTRAP, "verify")).contains("RELEASE_APP_PRIVATE_KEY")
+            && !executable_lines(&named_job(BOOTSTRAP, "verify")).contains("git push"),
+        "verification can write nothing"
+    );
+    assert!(
+        read("scripts/ci/release_path.py").contains(&format!("BOOTSTRAP_TAG = f\"{{BOOTSTRAP_PACKAGE}}-v0.1.0\""))
+            && read("scripts/ci/release_path.py").contains("BOOTSTRAP_PACKAGE = \"evidence-client-cli\""),
+        "release_path.py bootstraps {BOOTSTRAP_TAG} alone"
+    );
+}
+
+/// Distribution reads the bootstrap certificate for the bootstrap tag only,
+/// from GitHub's record of the default-branch bootstrap run (never from a
+/// Release body), and passes it to both proof checks. Every other tag skips
+/// the job, and preflight runs either way.
+#[test]
+fn distribution_reads_the_bootstrap_certificate_for_the_bootstrap_tag_only() {
+    let job = named_job(DISTRIBUTION, "bootstrap-certificate");
+    let condition = job_condition(&job);
+    assert_eq!(
+        condition.trim(),
+        format!(
+            "(github.event_name == 'release' && github.event.release.tag_name == '{BOOTSTRAP_TAG}') || \
+             (github.event_name == 'workflow_dispatch' && inputs.mode == 'recover' && inputs.tag == '{BOOTSTRAP_TAG}')"
+        ),
+        "`bootstrap-certificate` runs for {BOOTSTRAP_TAG} alone"
+    );
+    assert!(
+        workflow(DISTRIBUTION).contains("  # RETIRED AT CUTOVER: this job and every use of its outputs exist only for\n"),
+        "the bootstrap path says it is retired at cutover"
+    );
+    let body = executable_lines(&job);
+    assert!(
+        body.contains("actions/workflows/evidence-client-bootstrap.yml/runs?branch=main&event=workflow_dispatch&head_sha=")
+            && body.contains("distribution.py bootstrap-run --runs "),
+        "the bootstrap run is found through the Actions API:\n{body}"
+    );
+    assert!(
+        !body.contains("releases/tags") && !body.contains(".body") && !body.contains("release.body"),
+        "nothing is read from the Release body"
+    );
+    let download = steps(&job)
+        .into_iter()
+        .find(|step| step.contains("name: client-bootstrap-certificate\n") && step.contains("download-artifact@"))
+        .expect("the certificate is downloaded from the bootstrap run");
+    assert!(download.contains("run-id: ${{ steps.find.outputs.run_id }}"), "from the run the API named:\n{download}");
+
+    let preflight = named_job(DISTRIBUTION, "preflight");
+    assert!(
+        preflight.contains("\n    needs: bootstrap-certificate\n")
+            && job_condition(&preflight).contains("needs.bootstrap-certificate.result == 'skipped'"),
+        "preflight runs whether or not the bootstrap job did"
+    );
+    for (id, flag) in [
+        ("preflight", r#"args+=(--bootstrap-certificate "${RUNNER_TEMP}/certificate/certificate.json")"#),
+        ("upload", r#"args+=(--bootstrap-certificate "${RUNNER_TEMP}/certificate/certificate.json")"#),
+    ] {
+        let block = named_job(DISTRIBUTION, id);
+        assert!(block.contains(flag), "`{id}` passes the certificate to its proof check");
+        let guard = steps(&block)
+            .into_iter()
+            .find(|step| step.contains("name: client-bootstrap-certificate\n"))
+            .unwrap_or_else(|| panic!("`{id}` downloads the certificate"));
+        let guarded = guard.contains("if: needs.bootstrap-certificate.result == 'success'\n")
+            || guard.contains("if: needs.preflight.outputs.bootstrap == 'true'\n");
+        assert!(guarded, "`{id}` reads the certificate only on the bootstrap path:\n{guard}");
+    }
+    assert!(
+        preflight.contains(r#"BOOTSTRAP_CERTIFICATE: ${{ needs.bootstrap-certificate.result == 'success' }}"#),
+        "preflight's bootstrap path follows the job's success, not an input"
+    );
+
+    // Bootstrap mode builds before the tag exists and, like verify mode, never
+    // reaches an upload.
+    let select = steps(&preflight);
+    let select = step_with_id(&select, "select").expect("preflight has a `select` step");
+    assert!(
+        select.contains(r#"[ "${MODE}" = bootstrap ]"#)
+            && select.contains(r#"if [ "${GITHUB_REF}" != refs/heads/main ]; then"#)
+            && select.contains("args=(bootstrap-select --root .)"),
+        "bootstrap mode selects on main only:\n{select}"
+    );
+    assert!(
+        !job_condition(&named_job(DISTRIBUTION, "upload")).contains("bootstrap"),
+        "no bootstrap-mode dispatch reaches `upload`"
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -11264,6 +11546,42 @@ fn ci_gate_folds_no_evidence_publication() {
     for forbidden in ["promote", "publish-observations", "certify", "evidence-client", "release"] {
         assert!(!gate.contains(forbidden), "ci-gate must not reference `{forbidden}`");
     }
+}
+
+/// Usage monitoring runs on its own schedule and by dispatch, on the default
+/// branch only, with the metrics token and no object credential, and a red
+/// result never reaches `ci-gate`.
+#[test]
+fn evidence_monitoring_is_protected_and_holds_no_object_credential() {
+    const FILE: &str = "evidence-monitoring.yml";
+    let source = workflow(FILE);
+    let on = source
+        .split_once("\non:\n")
+        .and_then(|(_, rest)| rest.split_once("\npermissions:\n"))
+        .expect("evidence-monitoring.yml declares `on:` before `permissions:`")
+        .0;
+    let triggers: Vec<&str> = on
+        .lines()
+        .map(|line| line.split('#').next().unwrap_or(line).trim_end())
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    assert_eq!(triggers, ["  schedule:", r#"    - cron: "45 12 * * *""#, "  workflow_dispatch:"]);
+    let usage = named_job(FILE, "usage");
+    assert!(
+        job_condition(&usage)
+            .contains("github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"),
+        "monitoring runs on the default branch only"
+    );
+    assert_eq!(job_permissions(&usage), [("contents".to_owned(), "read".to_owned())]);
+    assert!(usage.contains("environment: evidence-monitoring"), "the metrics token lives in its own environment");
+    assert!(!source.contains("EVIDENCE_R2_"), "monitoring holds no object credential");
+    let body = executable_lines(&usage);
+    assert!(
+        body.find("evidence-client-pin.json").expect("the pin check")
+            < body.find("evidence-client operator usage").expect("the usage check"),
+        "an absent pin is reported before the client is needed"
+    );
+    assert!(!executable_lines(&named_job("ci.yml", "ci-gate")).contains("monitoring"));
 }
 
 /// Retention runs on its own schedule and by dispatch, on the default branch

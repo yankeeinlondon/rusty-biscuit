@@ -17,6 +17,13 @@ distributed, and with what, before anything is built or uploaded:
   verification build, approved by command-line fixture channels instead of the
   policy. Its record says `publishable: false`, which every later command
   checks and `publish` refuses.
+- `bootstrap-select`, `bootstrap-certificate`, and `bootstrap-run` serve the
+  one-time bootstrap of `evidence-client-cli-v0.1.0` and are retired at
+  cutover: the first selects the client's publishable pre-tag build on `main`;
+  the second writes the certificate the bootstrap run stores before the tag
+  exists, from the Git-note verifier's accepted cells for the frozen plan,
+  main's post-merge CI run, and that build's bundle; the third finds that run
+  in GitHub's run listing.
 - `build-matrix` names the pinned runner for each selected target.
 - `config` renders the `dist` opt-in for that one package; `stage` copies the
   tagged checkout into a temporary tree, appends that opt-in, adds
@@ -76,6 +83,7 @@ import yaml
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from release_path import (  # noqa: E402
+    BOOTSTRAP_TAG,
     CANONICAL_REPOSITORY_ID,
     EvidenceClientRunner,
     ReleasePathError,
@@ -125,9 +133,10 @@ ROSTER: Mapping[str, str] = {
 ASSETS_ONLY = frozenset({"evidence-client-cli"})
 
 # The one release a protected bootstrap run may publish before evidence-client
-# authorization exists: the client's own first release. Its proof is a
-# certificate the bootstrap run stores as an artifact before it writes the tag.
-BOOTSTRAP_TAG = "evidence-client-cli-v0.1.0"
+# authorization exists: the client's own first release (`BOOTSTRAP_TAG`, shared
+# with `release_path.py`, which publishes it). Its proof is a certificate the
+# bootstrap run stores as an artifact before it writes the tag. The whole path
+# is retired at cutover.
 BOOTSTRAP_WORKFLOW = ".github/workflows/evidence-client-bootstrap.yml"
 BOOTSTRAP_REQUIRED_JOBS = ("Verify bootstrap evidence", "Publish bootstrap release")
 BOOTSTRAP_CERTIFICATE_ARTIFACT = "client-bootstrap-certificate"
@@ -189,7 +198,11 @@ GENERATED_FILES = (SOURCE_NAME, NOTICES_NAME)
 PROVENANCE_NAME = "distribution-provenance.json"
 CHANGELOG_NAME = "CHANGELOG.md"
 
-SELECTION_MODES = ("release", "recovery", "verify")
+# `bootstrap` builds `BOOTSTRAP_TAG`'s assets before its tag exists, so the
+# bootstrap certificate can name their digests; it is publishable (its bundle
+# is the one the bootstrap Release receives), but `publish` accepts only a
+# `release` or `recovery` selection.
+SELECTION_MODES = ("release", "recovery", "verify", "bootstrap")
 
 # The distribution workflow, which alone may produce a reusable build bundle,
 # and the job in it that builds and bundles.
@@ -1207,6 +1220,53 @@ def select_verification(package_name: str, packages: Workspace, checkout_commit:
     return Preflight(SELECTED, f"verification build of {tag} at {checkout_commit}; never published", tag, record)
 
 
+def select_bootstrap(current: Policy, packages: Workspace, checkout_commit: str) -> Preflight:
+    """The pre-tag build of `BOOTSTRAP_TAG` at the dispatched `main` commit.
+
+    The bootstrap certificate must name its assets' digests before the tag is
+    written, so this selection builds them first. It is decided from the
+    checkout's own policy and manifest, which the tag will name: the client
+    approved with every channel disabled, at exactly the bootstrap version.
+    The record is the one a later release preflight of the tag produces, except
+    for `mode`, `release`, and `publication_proof`, so its bundle passes
+    `check_bundle` there; `publish` still refuses this mode."""
+    recognized = recognize_tag(BOOTSTRAP_TAG, packages)
+    if isinstance(recognized, Preflight):
+        raise DistributionError("bootstrap", recognized.reason)
+    package, version = recognized
+    if not _SHA.match(checkout_commit):
+        raise DistributionError("--checkout-commit", f"must be a full 40-digit commit SHA, found {checkout_commit!r}")
+    entry = current.entries.get(package.name)
+    if entry is None or not entry.approved:
+        raise DistributionError(f"{current.source}: packages.{package.name}.approved", "must be true to bootstrap the client")
+    if entry.channels:
+        raise DistributionError(f"{current.source}: packages.{package.name}.{sorted(entry.channels)[0]}",
+                                "is enabled, but this package ships GitHub Release assets only; disable it")
+    command = ROSTER[package.name]
+    _check_package(package, command, False, packages)
+    if package.version != str(version):
+        raise DistributionError(f"{package.manifest_path}: package.version",
+                                f"is {package.version!r}, but only {BOOTSTRAP_TAG} is bootstrapped")
+    record = {
+        "package": package.name,
+        "command": command,
+        "manifest_path": package.manifest_path,
+        "version": str(version),
+        "commit": checkout_commit,
+        "mode": "bootstrap",
+        "publishable": True,
+        "prerelease": False,
+        "release": None,
+        "publication_proof": None,
+        "channels": {},
+        "revoked_channels": [],
+        "formula_update": False,
+        "targets": list(package_targets(package.name)),
+        "tools": {"dist": DIST_VERSION, "binstall": BINSTALL_VERSION},
+    }
+    return Preflight(SELECTED, f"bootstrap build of {BOOTSTRAP_TAG} at {checkout_commit}; published only by its Release", BOOTSTRAP_TAG, record)
+
+
 # ---------------------------------------------------------------------------
 # Gathering facts from an event and the forge
 # ---------------------------------------------------------------------------
@@ -1283,14 +1343,26 @@ def _digest(fields: Fields, path: list[Any]) -> str:
     return value
 
 
-def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str | None, release: ReleaseState | None,
-                     forge: Forge) -> ClientBootstrap | PendingSetup:
-    """The `client-bootstrap` proof, from the certificate's bytes and GitHub's
-    own record of the run it names: the default-branch bootstrap workflow in
-    this repository at the certificate's source commit, that exact attempt,
-    every required job successful, the certificate stored as that run's
-    artifact, the Release authored by the release App, and the tag at the
-    source commit. Nothing is read from the Release body."""
+# Each `old_verifier.note_refs` entry: the note ref the old verifier read and
+# the commit it pointed at, so the certificate pins the exact evidence.
+_NOTE_REF = re.compile(r"^refs/notes/[A-Za-z0-9._/-]+@[0-9a-f]{40}$")
+
+
+@dataclass(frozen=True)
+class BootstrapCertificate:
+    source_commit: str
+    run_id: int
+    run_attempt: int
+    release_app: str
+    plan_sha256: str
+    selected_ids: tuple[str, ...]
+    note_refs: tuple[str, ...]
+    artifacts: tuple[tuple[str, str], ...]
+
+
+def parse_bootstrap_certificate(certificate: bytes, *, source: str, tag: str) -> BootstrapCertificate:
+    """The certificate's own fields, strictly: exactly
+    `BOOTSTRAP_CERTIFICATE_FIELDS`, for `BOOTSTRAP_TAG` only."""
     fields = _json_fields(load_json(certificate, source=source), source)
     kind = fields.string(["kind"])
     if kind != BOOTSTRAP_CERTIFICATE_KIND:
@@ -1313,8 +1385,8 @@ def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str |
     selected = fields.strings(["old_verifier", "selected_ids"], allow_empty=False)
     notes = fields.strings(["old_verifier", "note_refs"], allow_empty=False)
     for index, ref in enumerate(notes):
-        if not ref.startswith("refs/notes/"):
-            raise fields.error(["old_verifier", "note_refs", index], f"must be a refs/notes/ ref, found {ref!r}")
+        if not _NOTE_REF.match(ref):
+            raise fields.error(["old_verifier", "note_refs", index], f"must be a refs/notes/ ref and its commit, `<ref>@<sha>`, found {ref!r}")
     artifacts: list[tuple[str, str]] = []
     for index in range(len(fields.records(["artifacts"], allow_empty=False))):
         base = ["artifacts", index]
@@ -1323,6 +1395,21 @@ def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str |
         if any(name == seen for seen, _ in artifacts):
             raise fields.error([*base, "name"], f"duplicate artifact {name!r}")
         artifacts.append((name, _digest(fields, [*base, "sha256"])))
+    return BootstrapCertificate(source_commit, run_id, attempt, release_app, plan, tuple(selected), tuple(notes),
+                                tuple(artifacts))
+
+
+def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str | None, release: ReleaseState | None,
+                     forge: Forge) -> ClientBootstrap | PendingSetup:
+    """The `client-bootstrap` proof, from the certificate's bytes and GitHub's
+    own record of the run it names: the default-branch bootstrap workflow in
+    this repository at the certificate's source commit, that exact attempt,
+    every required job successful, the certificate stored as that run's
+    artifact, the Release authored by the release App, and the tag at the
+    source commit. Nothing is read from the Release body."""
+    parsed = parse_bootstrap_certificate(certificate, source=source, tag=tag)
+    fields = _json_fields(load_json(certificate, source=source), source)
+    source_commit, run_id, attempt, release_app = parsed.source_commit, parsed.run_id, parsed.run_attempt, parsed.release_app
 
     bot_login = getattr(forge, "bot_login", None)
     if not bot_login:
@@ -1365,8 +1452,152 @@ def verify_bootstrap(certificate: bytes, *, source: str, tag: str, commit: str |
               if artifact_fields.string(["artifacts", index, "name"]) == BOOTSTRAP_CERTIFICATE_ARTIFACT]
     if len(stored) != 1 or artifact_fields.boolean(["artifacts", stored[0], "expired"]):
         raise artifact_fields.error(["artifacts"], f"must hold one unexpired {BOOTSTRAP_CERTIFICATE_ARTIFACT!r} artifact")
-    return ClientBootstrap(BOOTSTRAP_TAG, run_id, attempt, source_commit, hashlib.sha256(certificate).hexdigest(), plan,
-                           tuple(selected), tuple(notes), tuple(artifacts))
+    return ClientBootstrap(BOOTSTRAP_TAG, run_id, attempt, source_commit, hashlib.sha256(certificate).hexdigest(),
+                           parsed.plan_sha256, parsed.selected_ids, parsed.note_refs, parsed.artifacts)
+
+
+# The gates the old Git-note verifier (`local_evidence.py verify --cells`)
+# decides, and the Linux-only command gates it cannot: those are proved by the
+# successful post-merge `ci.yml` run at the source commit, whose `ci-gate`
+# folds them.
+BOOTSTRAP_NOTE_GATES = ("L1", "L2", "browser")
+BOOTSTRAP_CI_GATES = ("lint", "check")
+BOOTSTRAP_ENVIRONMENTS = ("ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu")
+CI_WORKFLOW = ".github/workflows/ci.yml"
+
+
+def _check_ci_run(run: Any, commit: str, *, source: str) -> int:
+    fields = _json_fields(run, source)
+    for path, expected in ((["repository", "full_name"], CANONICAL_REPOSITORY), (["head_branch"], "main"),
+                           (["event"], "push"), (["head_sha"], commit), (["status"], "completed"),
+                           (["conclusion"], "success")):
+        if fields.string(path) != expected:
+            raise fields.error(path, f"must be {expected!r}; only main's successful post-merge CI run at {commit} proves its lint and check cells")
+    path = fields.string(["path"])
+    if path != CI_WORKFLOW and not path.startswith(f"{CI_WORKFLOW}@"):
+        raise fields.error(["path"], f"is {path!r}, not {CI_WORKFLOW}")
+    return fields.integer(["id"])
+
+
+def bootstrap_certificate(selection: Selection, *, plan: bytes, plan_source: str, accepted: Any, accepted_source: str,
+                          note_refs: Sequence[str], bundle: Path, run_id: int, run_attempt: int, release_app: str,
+                          ci_run: Any = None, ci_run_source: str = "ci run") -> dict[str, Any]:
+    """The `client_bootstrap_certificate` the bootstrap run stores before it
+    writes `BOOTSTRAP_TAG`.
+
+    Every cell of the frozen release plan must be proven: the note-recorded
+    gates by the old verifier's `accepted` cells, the command gates by
+    `ci_run`. The client must have a cell on each of the four environments.
+    The artifacts are every asset of the checked bootstrap bundle, which is
+    what the Release later receives byte for byte. Nothing here asks the
+    evidence client: the client being published is what would answer."""
+    if selection.mode != "bootstrap" or selection.tag != BOOTSTRAP_TAG:
+        raise DistributionError("selection", f"is a {selection.mode!r} selection of {selection.tag}; only the {BOOTSTRAP_TAG} bootstrap build is certified")
+    commit = selection.commit
+    plan_fields = _json_fields(load_json(plan, source=plan_source), plan_source)
+    if plan_fields.sha(["head"]) != commit:
+        raise plan_fields.error(["head"], f"must be the bootstrap commit {commit}")
+    cells = plan_fields.records(["cells"], allow_empty=False)
+    accepted_fields = _json_fields(accepted, accepted_source)
+    if not isinstance(accepted, list):
+        raise DistributionError(accepted_source, "must be the old verifier's accepted-cell list")
+    credited: dict[tuple[str, str, str], str] = {}
+    for index in range(len(accepted)):
+        key = tuple(accepted_fields.string([index, name]) for name in ("package", "environment", "gate"))
+        outcome = _get(accepted, [index, "outcome"])
+        if outcome is not _ABSENT and outcome != "pass":
+            raise accepted_fields.error([index, "outcome"], f"is {outcome!r}; an accepted cell passed")
+        evidence = accepted_fields.mapping([index, "evidence"])
+        if "observation" in evidence:
+            identity = accepted_fields.string([index, "evidence", "observation"])
+        elif "commit" in evidence:
+            identity = f"note:{accepted_fields.sha([index, 'evidence', 'commit'])}"
+        else:
+            identity = accepted_fields.string([index, "evidence", "ref"])
+        credited[key] = identity  # type: ignore[index]
+    ci_id: int | None = None
+    selected: list[str] = []
+    unproven: list[str] = []
+    environments: set[str] = set()
+    for index in range(len(cells)):
+        package, environment, gate = (plan_fields.string(["cells", index, name]) for name in ("package", "environment", "gate"))
+        label = f"{package}/{environment}/{gate}"
+        if package == selection.package:
+            environments.add(environment)
+        if gate in BOOTSTRAP_NOTE_GATES:
+            identity = credited.get((package, environment, gate))
+            if identity is None:
+                unproven.append(label)
+                continue
+            selected.append(f"{label}={identity}")
+        elif gate in BOOTSTRAP_CI_GATES:
+            if ci_run is None:
+                unproven.append(label)
+                continue
+            if ci_id is None:
+                ci_id = _check_ci_run(ci_run, commit, source=ci_run_source)
+            selected.append(f"{label}=ci-run:{ci_id}")
+        else:
+            raise plan_fields.error(["cells", index, "gate"], f"is {gate!r}, which no bootstrap verifier proves")
+    if unproven:
+        raise DistributionError(plan_source, f"has cells with no qualifying old-note evidence at {commit}: {sorted(unproven)}")
+    missing = sorted(set(BOOTSTRAP_ENVIRONMENTS) - environments)
+    if missing:
+        raise DistributionError(plan_source, f"plans no {selection.package} cell on {missing}; the bootstrap proves all four environments")
+    refs = sorted(set(note_refs))
+    if not refs:
+        raise DistributionError("--note-ref", "at least one final note ref is required")
+    for ref in refs:
+        if not _NOTE_REF.match(ref):
+            raise DistributionError("--note-ref", f"must be `<refs/notes/...>@<sha>`, found {ref!r}")
+    if not release_app.strip():
+        raise PendingSetup("RELEASE_APP_BOT_LOGIN", "the release App's identity is recorded in the bootstrap certificate (see docs/releases.md)")
+    found = _check_bundle_contents(bundle, selection)
+    certificate = {
+        "kind": BOOTSTRAP_CERTIFICATE_KIND,
+        "schema_version": 1,
+        "repository": CANONICAL_REPOSITORY,
+        "tag": BOOTSTRAP_TAG,
+        "source_commit": commit,
+        "run": {"id": run_id, "attempt": run_attempt},
+        "release_app": release_app,
+        "old_verifier": {"plan_sha256": hashlib.sha256(plan).hexdigest(), "selected_ids": sorted(selected),
+                         "note_refs": refs},
+        "artifacts": [{"name": name, "sha256": hashlib.sha256(_read_file(found.assets[name])).hexdigest()}
+                      for name in sorted(found.assets)],
+    }
+    # What is stored must be what distribution accepts.
+    parse_bootstrap_certificate(render_json(certificate), source="bootstrap certificate", tag=BOOTSTRAP_TAG)
+    return certificate
+
+
+def bootstrap_run(listing: Any, commit: str, *, source: str) -> tuple[int, bool]:
+    """`(run id, completed)` of the one bootstrap dispatch at `commit` in
+    `GET /actions/workflows/evidence-client-bootstrap.yml/runs`: GitHub's
+    record, never a Release body. A completed run that did not succeed is
+    discarded; a running one is returned so the caller waits for it, because
+    the Release is published while the bootstrap's last job still runs."""
+    fields = _json_fields(listing, source)
+    found: list[tuple[int, bool]] = []
+    for index in range(len(fields.records(["workflow_runs"], allow_empty=True))):
+        base = ["workflow_runs", index]
+        if fields.string([*base, "head_sha"]) != commit:
+            continue
+        for key, expected in (("event", "workflow_dispatch"), ("head_branch", "main")):
+            if fields.string([*base, key]) != expected:
+                raise fields.error([*base, key], f"must be {expected!r}; only a default-branch dispatch bootstraps the client")
+        if fields.string([*base, "repository", "full_name"]) != CANONICAL_REPOSITORY:
+            raise fields.error([*base, "repository", "full_name"], f"must be {CANONICAL_REPOSITORY}")
+        path = fields.string([*base, "path"])
+        if path != BOOTSTRAP_WORKFLOW and not path.startswith(f"{BOOTSTRAP_WORKFLOW}@"):
+            raise fields.error([*base, "path"], f"is {path!r}, not {BOOTSTRAP_WORKFLOW}")
+        completed = fields.string([*base, "status"]) == "completed"
+        if completed and _get(listing, [*base, "conclusion"]) != "success":
+            continue
+        found.append((fields.integer([*base, "id"]), completed))
+    if len(found) != 1:
+        raise DistributionError(source, f"must hold exactly one successful or running bootstrap dispatch at {commit}, found {len(found)}")
+    return found[0]
 
 
 def gather_proof(mode: str, tag: str, commit: str | None, release: ReleaseState | None, forge: Forge, *,
@@ -1668,6 +1899,10 @@ def render_dist_config(selection: Selection) -> DistConfig:
         installers.append("homebrew")
         lines += [f"formula = {json.dumps(selection.channels['brew'])}", f"tap = {json.dumps(HOMEBREW_TAP)}"]
     lines.append(f"installers = {json.dumps(installers)}")
+    # A package with its own target list (only the evidence client's MSVC ZIP)
+    # names it; every other package keeps the workspace's four targets.
+    if tuple(selection.targets) != TARGETS:
+        lines.append(f"targets = {json.dumps(list(selection.targets))}")
     # Relative to the package directory; `stage` writes both files there.
     lines.append(f"include = {json.dumps([f'{GENERATED_DIR}/{name}' for name in GENERATED_FILES])}")
     # `binaries` replaces the package's packageables (`DistGraphBuilder::add_variant`),
@@ -1885,11 +2120,15 @@ def validate_plan(selection: Selection, plan: Any) -> None:
         if fields.string([*base, "checksum"]) != name + ".sha256":
             raise fields.error([*base, "checksum"], f"must be {name + '.sha256'!r}")
         contents = []
+        windows = target.endswith("-windows-msvc")
         for index in range(len(fields.records([*base, "assets"], allow_empty=False))):
             name_in_archive = fields.asset_name([*base, "assets", index, "name"])
-            if fields.asset_name([*base, "assets", index, "path"]) != name_in_archive:
-                raise fields.error([*base, "assets", index, "path"], f"must be {name_in_archive!r}, at the archive's top level")
-            contents.append((fields.string([*base, "assets", index, "kind"]), name_in_archive))
+            kind = fields.string([*base, "assets", index, "kind"])
+            # dist names a Windows executable by its command; the file carries `.exe`.
+            path = f"{name_in_archive}.exe" if windows and kind == "executable" else name_in_archive
+            if fields.asset_name([*base, "assets", index, "path"]) != path:
+                raise fields.error([*base, "assets", index, "path"], f"must be {path!r}, at the archive's top level")
+            contents.append((kind, name_in_archive))
         contents.sort()
         executables = [asset for kind, asset in contents if kind == "executable"]
         if executables != [selection.command]:
@@ -3012,6 +3251,33 @@ def _command_verify_select(args: argparse.Namespace, env: Mapping[str, str]) -> 
     return 0, select_verification(args.package, workspace, checkout, channels).as_json()
 
 
+def _command_bootstrap_select(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[int, Any]:
+    workspace = _workspace(args.root, args.metadata)
+    policy_path = args.policy or args.root / "docs/deployment.yaml"
+    current = load_policy(policy_path, workspace, source=policy_path.as_posix())
+    checkout = args.checkout_commit or _checkout_commit(args.root)
+    return 0, select_bootstrap(current, workspace, checkout).as_json()
+
+
+def _command_bootstrap_run(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[int, Any]:
+    if not _SHA.match(args.commit):
+        raise DistributionError("--commit", f"must be a full 40-digit commit SHA, found {args.commit!r}")
+    run_id, completed = bootstrap_run(_read_json_file(args.runs), args.commit, source=args.runs.as_posix())
+    return 0, {"run_id": run_id, "completed": completed}
+
+
+def _command_bootstrap_certificate(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[int, Any]:
+    selection = Selection.from_json(_read_json_file(args.selection), source=args.selection.as_posix())
+    certificate = bootstrap_certificate(
+        selection, plan=_read_file(args.plan), plan_source=args.plan.as_posix(),
+        accepted=_read_json_file(args.accepted), accepted_source=args.accepted.as_posix(), note_refs=args.note_ref,
+        bundle=args.bundle, run_id=_run_id(args.run_id, "--run-id"), run_attempt=_run_id(args.run_attempt, "--run-attempt"),
+        release_app=env.get("RELEASE_APP_BOT_LOGIN", ""),
+        ci_run=_read_json_file(args.ci_run) if args.ci_run else None,
+        ci_run_source=args.ci_run.as_posix() if args.ci_run else "ci run")
+    return 0, certificate
+
+
 def _command_rollout_candidate(args: argparse.Namespace, env: Mapping[str, str]) -> tuple[int, Any]:
     selection = Selection.from_json(_read_json_file(args.selection), source=args.selection.as_posix())
     if args.formula_current not in FORMULA_CURRENT:
@@ -3131,6 +3397,27 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     verify.add_argument("--brew", help="fixture approval of the brew channel under this formula name")
     verify.add_argument("--binstall", action="store_true", help="fixture approval of the binstall channel")
 
+    boot = commands.add_parser("bootstrap-select", help=f"select the pre-tag build of {BOOTSTRAP_TAG} at the checkout")
+    boot.add_argument("--root", type=Path, required=True, help="the main checkout the tag will name")
+    boot.add_argument("--metadata", type=Path, help="cargo metadata JSON instead of running cargo")
+    boot.add_argument("--policy", type=Path, help="instead of --root's docs/deployment.yaml")
+    boot.add_argument("--checkout-commit", help="instead of the checkout's HEAD")
+
+    boot_run = commands.add_parser("bootstrap-run", help="the one bootstrap dispatch at a commit, from GitHub's run listing")
+    boot_run.add_argument("--runs", type=Path, required=True,
+                          help=f"GET /repos/{{repo}}/actions/workflows/{PurePath(BOOTSTRAP_WORKFLOW).name}/runs")
+    boot_run.add_argument("--commit", required=True, help="the commit the bootstrap tag names")
+
+    cert = commands.add_parser("bootstrap-certificate", help=f"write the {BOOTSTRAP_CERTIFICATE_ARTIFACT} before {BOOTSTRAP_TAG} is tagged")
+    cert.add_argument("--selection", type=Path, required=True, help="the bootstrap-select record")
+    cert.add_argument("--plan", type=Path, required=True, help="the frozen release-readiness plan")
+    cert.add_argument("--accepted", type=Path, required=True, help="local_evidence.py verify --cells output for that plan")
+    cert.add_argument("--note-ref", action="append", default=[], help="`<refs/notes/...>@<sha>` the verifier read (repeat)")
+    cert.add_argument("--ci-run", type=Path, help="GET /repos/{repo}/actions/runs/{id}: main's ci.yml push run at the commit")
+    cert.add_argument("--bundle", type=Path, required=True, help="the checked bootstrap build bundle")
+    cert.add_argument("--run-id", required=True, help="this bootstrap run's id")
+    cert.add_argument("--run-attempt", required=True, help="this bootstrap run's attempt")
+
     runners = commands.add_parser("build-matrix", help="the runner for each selected target")
     runners.add_argument("--selection", type=Path, required=True)
     runners.add_argument("--images", type=Path, required=True, help=".github/distribution/build-images.json")
@@ -3170,7 +3457,8 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     candidate.add_argument("--formula-current", required=True,
                            help="needs.homebrew-tap.outputs.formula_current: 'true', 'false', or '' when the tap job did not run")
 
-    for command in (preflight, config, stage, plan, provenance, reconcile, tap, verify, runners, bundle, check, publish, candidate):
+    for command in (preflight, config, stage, plan, provenance, reconcile, tap, verify, boot, boot_run, cert, runners, bundle, check,
+                    publish, candidate):
         command.add_argument("--output", type=Path, help="also write the JSON result here")
     return parser.parse_args(argv)
 
@@ -3184,6 +3472,9 @@ _COMMANDS = {
     "reconcile-assets": _command_reconcile,
     "tap-update": _command_tap_update,
     "verify-select": _command_verify_select,
+    "bootstrap-select": _command_bootstrap_select,
+    "bootstrap-run": _command_bootstrap_run,
+    "bootstrap-certificate": _command_bootstrap_certificate,
     "build-matrix": _command_build_matrix,
     "bundle": _command_bundle,
     "check-bundle": _command_check_bundle,

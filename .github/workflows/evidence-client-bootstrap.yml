@@ -1,0 +1,312 @@
+name: Evidence client bootstrap
+
+# RETIRED AT CUTOVER. The one-time publication of evidence-client-cli-v0.1.0,
+# the release that bootstraps the evidence client. Every later release is
+# authorized by that client through `release-publication.yml`; the client
+# cannot authorize its own first release, so this workflow proves it from the
+# Git-note evidence that is authoritative until cutover, and is removed then.
+#
+#   distribute-binaries.yml (mode bootstrap, on main)  builds the five assets
+#     -> Verify bootstrap evidence   checks the notes, CI, and that bundle,
+#                                    then stores the certificate
+#     -> Publish bootstrap release   tags and releases the client alone
+#   distribute-binaries.yml (release: published)       attaches the
+#                                    certified assets to that Release
+#
+# The certificate (`client-bootstrap-certificate`) is stored as this run's
+# artifact before anything is tagged: `distribute-binaries.yml` finds this run
+# through the GitHub API, requires both jobs below to have succeeded, and
+# uploads only assets whose digests the certificate names. Nothing here runs
+# the evidence client. The operational guide is `docs/distribution.md`.
+#
+# It shares `release-publication.yml`'s `r2-release-publication` group with
+# cancellation disabled, so it never interleaves with another publication.
+# The workflow token only reads; the tag and Release are written with the
+# release App's short-lived installation token, minted in the protected
+# `client-bootstrap` environment immediately before release-plz runs.
+on:
+  workflow_dispatch:
+    inputs:
+      bundle-run-id:
+        description: "the distribute-binaries.yml run (mode bootstrap, on main, at this commit) whose bundle to certify"
+        type: string
+        required: true
+
+concurrency:
+  group: r2-release-publication
+  cancel-in-progress: false
+
+env:
+  # release-plz shells out to Cargo, which compiles. The repository tracks no
+  # rustc wrapper; cleared so a stray environment value cannot intercept it.
+  RUSTC_WRAPPER: ""
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  PYTHONDONTWRITEBYTECODE: "1"
+  GIT_TERMINAL_PROMPT: "0"
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    name: Verify bootstrap evidence
+    if: >-
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      github.repository == 'yankeeinlondon/rusty-biscuit'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # `actions: read` fetches the build run's record and bundle and the hosted
+    # report artifacts the note verifier vouches for.
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      commit: ${{ steps.head.outputs.commit }}
+    env:
+      BUNDLE_RUN_ID: ${{ inputs.bundle-run-id }}
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Prove the checkout is the dispatched commit
+        id: head
+        shell: bash
+        run: |
+          set -euo pipefail
+          head="$(git rev-parse HEAD)"
+          if [ "${head}" != "${GITHUB_SHA}" ]; then
+            echo "::error title=client bootstrap::checked out ${head}, dispatched ${GITHUB_SHA}"
+            exit 1
+          fi
+          if ! [[ "${BUNDLE_RUN_ID}" =~ ^[0-9]+$ ]]; then
+            echo "::error title=client bootstrap::bundle-run-id must be a run number"
+            exit 1
+          fi
+          echo "commit=${head}" >> "$GITHUB_OUTPUT"
+
+      # The bootstrap is proved by Git notes, so it runs only while they are
+      # authoritative.
+      - name: Require the Git-note authority
+        shell: bash
+        env:
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=unreadable
+          if [ "${authority}" != notes ]; then
+            echo "::error title=client bootstrap::the evidence authority is ${authority}; the bootstrap runs only while notes are authoritative"
+            exit 1
+          fi
+
+      # Refuses when any evidence-client-cli tag exists: the bootstrap
+      # publishes the first release or nothing.
+      - name: Check the bootstrap candidate
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/bootstrap"
+          python3 scripts/ci/release_path.py bootstrap-check --head-sha "${GITHUB_SHA}" \
+            --packages-out "${RUNNER_TEMP}/bootstrap/packages.json"
+
+      # The frozen release-readiness plan: the canonical planner's cells for
+      # the client on all four environments at this commit.
+      - name: Resolve the frozen plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup show > /dev/null
+          python3 scripts/ci/affected_scope.py \
+            --release-packages-file "${RUNNER_TEMP}/bootstrap/packages.json" \
+            --base 0000000000000000000000000000000000000000 --head "${GITHUB_SHA}" \
+            --plan-out "${RUNNER_TEMP}/bootstrap/plan.json" > /dev/null
+
+      - name: Verify the Git-note evidence
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/bootstrap"
+          git fetch --no-tags origin '+refs/notes/ci-local/*:refs/notes/ci-local/*'
+          git for-each-ref --format='%(refname)@%(objectname)' refs/notes/ci-local/ > "${work}/note-refs.txt"
+          if [ ! -s "${work}/note-refs.txt" ]; then
+            echo "::error title=client bootstrap::no refs/notes/ci-local/* ref exists"
+            exit 1
+          fi
+          python3 scripts/ci/local_evidence.py verify --cells \
+            --plan "${work}/plan.json" \
+            --base 0000000000000000000000000000000000000000 --head "${GITHUB_SHA}" \
+            --artifact-repo "${GITHUB_REPOSITORY}" \
+            --rejections "${work}/rejections.json" > "${work}/accepted.json"
+
+      # Lint and check cells are not note-recorded; main's successful
+      # post-merge CI run at this commit proves them.
+      - name: Read the post-merge CI run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/bootstrap"
+          run_id="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&head_sha=${GITHUB_SHA}&per_page=1" \
+            --jq '.workflow_runs[0].id // ""')"
+          if [ -z "${run_id}" ]; then
+            echo "::error title=client bootstrap::main has no successful post-merge ci.yml run at ${GITHUB_SHA}"
+            exit 1
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}" > "${work}/ci-run.json"
+
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+
+      - name: Download the bootstrap build bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          run-id: ${{ inputs.bundle-run-id }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/bundle
+
+      # The bundle must match a fresh bootstrap selection at this commit and
+      # come from the distribution workflow's successful Package job.
+      - name: Check the bootstrap build bundle
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/bootstrap"
+          "${PYTHON}" scripts/ci/distribution.py bootstrap-select --root . --output "${work}/selection.json" > /dev/null
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BUNDLE_RUN_ID}" > "${work}/bundle-run.json"
+          gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${BUNDLE_RUN_ID}/jobs?per_page=100" > "${work}/bundle-jobs.json"
+          "${PYTHON}" scripts/ci/distribution.py check-bundle --bundle "${RUNNER_TEMP}/bundle" \
+            --selection "${work}/selection.json" --run "${work}/bundle-run.json" --jobs "${work}/bundle-jobs.json" > /dev/null
+          "${PYTHON}" scripts/distribution/installers.py check-sums "${RUNNER_TEMP}/bundle/assets"
+
+      # Exit 3 is pending setup (the release App's identity is not configured).
+      - name: Write the bootstrap certificate
+        shell: bash
+        env:
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/bootstrap"
+          mkdir -p "${RUNNER_TEMP}/certificate"
+          refs=()
+          while IFS= read -r ref; do refs+=(--note-ref "${ref}"); done < "${work}/note-refs.txt"
+          "${PYTHON}" scripts/ci/distribution.py bootstrap-certificate --selection "${work}/selection.json" \
+            --plan "${work}/plan.json" --accepted "${work}/accepted.json" "${refs[@]}" \
+            --ci-run "${work}/ci-run.json" --bundle "${RUNNER_TEMP}/bundle" \
+            --run-id "${GITHUB_RUN_ID}" --run-attempt "${GITHUB_RUN_ATTEMPT}" \
+            --output "${RUNNER_TEMP}/certificate/certificate.json"
+          {
+            echo "### Client bootstrap certificate"
+            echo
+            echo '```json'
+            cat "${RUNNER_TEMP}/certificate/certificate.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      # Stored before the tag exists; the distribution run that attaches the
+      # assets reads it from here.
+      - name: Keep the bootstrap certificate
+        uses: actions/upload-artifact@v6
+        with:
+          name: client-bootstrap-certificate
+          path: ${{ runner.temp }}/certificate/certificate.json
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Keep the certified bundle
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+          if-no-files-found: error
+          retention-days: 90
+
+      - name: Keep the verified evidence
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: client-bootstrap-evidence
+          path: ${{ runner.temp }}/bootstrap
+          if-no-files-found: warn
+
+  publish:
+    name: Publish bootstrap release
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    environment: client-bootstrap
+    permissions:
+      contents: read
+    env:
+      COMMIT: ${{ needs.verify.outputs.commit }}
+    steps:
+      - name: Checkout the verified commit
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.verify.outputs.commit }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up release-plz
+        uses: ./.github/actions/setup-release-plz
+
+      - name: Assert clean tracked worktree before publication
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "$(git status --porcelain --untracked-files=no)" ]; then
+            echo "::error title=client bootstrap::tracked files were modified before publication began"
+            git status --porcelain --untracked-files=no
+            exit 1
+          fi
+
+      - name: Mint the release App token
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Rechecks that no evidence-client-cli tag exists, then releases the
+      # client alone from a fresh clone detached at the verified commit with
+      # the same per-package release-plz machinery as every release.
+      - name: Publish the bootstrap tag and Release
+        shell: bash
+        env:
+          GIT_TOKEN: ${{ steps.app-token.outputs.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/release-path"
+          python3 scripts/ci/release_path.py bootstrap-publish --head-sha "${COMMIT}" \
+            --workdir "${RUNNER_TEMP}/release-path/packages" \
+            --output "${RUNNER_TEMP}/release-path/publication.json"
+
+      - name: Keep the publication inventory
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: client-bootstrap-publication
+          path: ${{ runner.temp }}/release-path/*.json
+          if-no-files-found: warn
+
+      - name: Remove disposable clones
+        if: always()
+        shell: bash
+        run: rm -rf "${RUNNER_TEMP}/release-path"

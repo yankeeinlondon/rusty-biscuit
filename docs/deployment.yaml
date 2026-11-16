@@ -621,7 +621,7 @@ packages:
     evidence-client-cli:
         {
             crate: evidence-client-cli,
-            approved: false,
+            approved: true,
             brew: false,
             uv: false,
             apt: false,
