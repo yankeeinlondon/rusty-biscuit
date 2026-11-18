@@ -6839,24 +6839,23 @@ fn every_downstream_consumer_reads_the_same_ci_run_conclusion() {
         !workflow("release-plz.yml").contains("workflow_run:"),
         "release-plz.yml publishes nothing, so it must not follow a `ci` run"
     );
-    for file in ["ci-infra-retry.yml"] {
-        let source = workflow(file);
-        assert!(
-            source.contains("workflow_run:"),
-            "{file}: must key on a `ci` run, not race it"
-        );
-        // `workflow_run` matches a workflow by its TITLE, so renaming
-        // `ci.yml`'s `name:` without these triggers silently stops them.
-        let title = workflow_title(&workflow("ci.yml"));
-        assert!(
-            source.contains(&format!(r#"workflows: ["{title}"]"#)),
-            "{file}: must watch the `ci.yml` workflow by its title {title:?}"
-        );
-        assert!(
-            source.contains("github.event.workflow_run.conclusion"),
-            "{file}: must read the run conclusion, not a named check"
-        );
-    }
+    let file = "ci-infra-retry.yml";
+    let source = workflow(file);
+    assert!(
+        source.contains("workflow_run:"),
+        "{file}: must key on a `ci` run, not race it"
+    );
+    // `workflow_run` matches a workflow by its TITLE, so renaming
+    // `ci.yml`'s `name:` without these triggers silently stops them.
+    let title = workflow_title(&workflow("ci.yml"));
+    assert!(
+        source.contains(&format!(r#"workflows: ["{title}"]"#)),
+        "{file}: must watch the `ci.yml` workflow by its title {title:?}"
+    );
+    assert!(
+        source.contains("github.event.workflow_run.conclusion"),
+        "{file}: must read the run conclusion, not a named check"
+    );
     let reuse = read("scripts/ci/reuse_validation.py");
     assert!(
         reuse.contains(r#"run.get("status") != "completed""#)
@@ -11206,7 +11205,7 @@ fn the_client_bootstrap_certifies_from_notes_before_any_tag_is_written() {
         "verification can write nothing"
     );
     assert!(
-        read("scripts/ci/release_path.py").contains(&format!("BOOTSTRAP_TAG = f\"{{BOOTSTRAP_PACKAGE}}-v0.1.0\""))
+        read("scripts/ci/release_path.py").contains("BOOTSTRAP_TAG = f\"{BOOTSTRAP_PACKAGE}-v0.1.0\"")
             && read("scripts/ci/release_path.py").contains("BOOTSTRAP_PACKAGE = \"evidence-client-cli\""),
         "release_path.py bootstraps {BOOTSTRAP_TAG} alone"
     );
