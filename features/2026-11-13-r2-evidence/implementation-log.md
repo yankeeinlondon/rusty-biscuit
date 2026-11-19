@@ -692,8 +692,8 @@ skills_files_updated_during_phase_6:
   - .claude/skills/os/windows.md
   - .claude/skills/rust-devops/ci-cd.md
 message_to_agent: |-
-  The Phase 7 rerun on 2026-11-18 FAILED. Wave 12 is complete and committed; Wave 13 (both tasks) is still blocked on the same credentials as Phase 6's live half, so Phases 8 and 9 are blocked too. Checked at the start of the run: CLOUDFLARE_API_TOKEN is unset (the exported EVIDENCE_STORE_ENDPOINT and EVIDENCE_STORE_ACCEPTANCE_REPO belong to the old Worker service and are not R2 credentials); the only Wrangler token expired on 2022-05-15; `gh auth status` reports an invalid token; `scripts/ci/evidence_client.py authority` prints `notes`; .github/ci/evidence-client-pin.json does not exist.
-  - Unblock in this order: export a Cloudflare API token and restore a valid gh login; make build-win reachable with at least 50 GiB free; run Phase 6's operator steps (evidence-client/docs/operations.md, docs/distribution.md); then Phase 7 Wave 13, Phase 8, and Phase 9.
+  The Phase 8 rerun on 2026-11-18 FAILED before any work, the same way as the 2026-11-15 run. Phase 7 Wave 13 (activation to r2) has still not run, so the Python notes path that Phase 8 deletes is still authoritative, and Phase 9 is blocked too. Checked at the start: CLOUDFLARE_API_TOKEN is unset; `gh auth status` reports an invalid token; `scripts/ci/evidence_client.py authority` prints `notes`; .github/ci/evidence-client-pin.json does not exist.
+  - Unblock in this order: export a Cloudflare API token and restore a valid gh login; make build-win reachable with at least 50 GiB free; run Phase 6's operator steps (evidence-client/docs/operations.md, docs/distribution.md); then Phase 7 Wave 13, Phase 8 from the start, and Phase 9.
   - Do not hand-write rb/control/cutover.json or the pin to get around the block: every hosted job would install a client release that does not exist.
   - Gotchas still apply: use PendingStore::open_unflushed in tests that do not test durability; regenerate the qualification and differential corpora after editing scripts/ci/*.py.
 source_files_during_phase_7:
@@ -2565,6 +2565,36 @@ git status --porcelain --untracked-files=all | awk '{print $NF}' \
 Output: `"packages": []`, `change_class: documentation`. The only changed
 files are this log and the plan. So `just test` and `just lint` were skipped,
 as the phase rules allow, and no cross-OS check was needed.
+
+### Rerun (2026-11-18): FAILED, still blocked
+
+This rerun came right after the Phase 7 rerun, which also failed: Wave 13 did
+not run. I checked the preconditions again at the start, and none has changed:
+
+- `CLOUDFLARE_API_TOKEN` is unset.
+- `gh auth status`: "The token in default is invalid."
+- `python3 scripts/ci/evidence_client.py authority` prints `notes`.
+- `.github/ci/evidence-client-pin.json` does not exist.
+
+The modules that Wave 14 deletes are still the live notes path. A recount of
+files that reference each module (outside the module itself and `test_*`
+files, under `scripts/`, `.github/`, `just/`, and the root `justfile`) gives:
+`local_evidence` 23, `observation_notes` 10, `hosted_observations` 7,
+`reuse_validation` 6, `evidence_index` 1. `.github/workflows/ci.yml` and
+`evidence-client-bootstrap.yml` still import them. The table and reasoning in
+the first run above still apply. I did not delete code, rewrite current docs,
+or check off any task. Deleting code would break hosted CI and the pre-push
+hook while the authority is `notes`. Rewritten docs would describe R2 behavior
+that is not live. Wave 15 would have nothing to validate. No decision was
+made for review.
+
+To unblock, follow the same order as before: the credentials, then Phase 6's
+operator steps, then Phase 7 Wave 13, then Phase 8 from the start.
+
+Gates: I ran the scope calculator over the working tree after this edit. It
+reported `"packages": []` and `change_class: documentation`, because the only
+changed file is this log. So `just test`, `just lint`, and the cross-OS check
+were skipped.
 
 ## Phase 9
 

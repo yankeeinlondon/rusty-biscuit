@@ -2,8 +2,9 @@
 kind: feature
 name: python-retirement
 date: 2026-11-06
-status: finalized-spec
+status: draft-spec
 depends-on:
+  - 2026-11-13-r2-evidence
   - 2026-11-06-rust-ci-planner
   - 2026-11-06-os-failure-reports
   - 2026-10-27-release-process
@@ -28,12 +29,33 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: true
+reviewed: false
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: false
+needs_rulings: true
+required_rulings:
+  - id: evidence-client-feature-level
+    question: >-
+      Which `repo-deps` feature level may link `evidence-client`? It has no
+      feature gating (only `test-fixtures`), and `2026-11-13-r2-evidence`
+      placed it under `local-tools` only, keeping `build-tools` light.
+    recommendation: >-
+      Keep it out of `build-tools`. Hosted-cell tools built at `build-tools`
+      that need evidence decisions call the pinned evidence-client CLI that
+      r2 already provisions; only `local-tools` binaries link the library.
+  - id: audit-job-discovery-owner
+    question: >-
+      Ruling `lost-runner-identity` keeps two name readers in Rust, one of them
+      coverage-audit discovery in `reuse_validation.py::AUDIT_JOB`. Its
+      intended porter (`2026-11-06-rust-evidence-client`) is abandoned and r2
+      deletes `reuse_validation.py` without naming that reader. Who owns it?
+    recommendation: >-
+      `2026-11-13-r2-evidence` owns it as part of retiring
+      `reuse_validation.py`. This spec only verifies at inventory time that a
+      Rust reader exists with the ruling's semantics, and records a missing
+      one as a blocker rather than porting it from deleted Python.
 rulings:
   - id: lost-runner-identity
     decided_by: Ken Snyder
@@ -43,6 +65,31 @@ rulings:
 ---
 
 # Retire Python from repository automation
+
+## Revision of 2026-11-19
+
+`2026-11-18-evidence-pipeline-readiness` audited this spec against the branch
+and against `2026-11-13-r2-evidence`, whose revision and rulings of
+2026-11-19 change what is left to retire. This refresh does not change the
+outcome; it changes the inventory and the conditions for starting:
+
+- **r2 deletes part of the old list.** r2's Phase 8 deletes
+  `local_evidence.py`, `observation_notes.py`, `hosted_observations.py`,
+  `reuse_validation.py`, and `evidence_index.py`; its Phase 9 deletes
+  `tools/evidence-store/` entirely, including `cli/capture-parity.ts`. None
+  of these is ported or deleted here. r2 is now a `depends-on` prerequisite.
+- **`2026-11-06-rust-evidence-client` is abandoned**, absorbed by r2.
+  Statements below that relied on it now rely on r2.
+- **`2026-10-27-release-process` is shrinking** to pinned-test fixes,
+  `release-guard`, and a `release prepare` command that opens a pull request;
+  its proposal flow is dropped. There is no `release/` crate on the branch.
+- **Already landed:** `biscuit-hash` has its optional `sha256` feature
+  (commit `9cb57087f`); nothing here adds it again.
+- **Start conditions are now requirements** (see *Start conditions*): r2's
+  Phase 8 complete and the Python planner gone. This spec never ports the
+  planner.
+- **Feature level of `evidence-client`** in `repo-deps` and the owner of
+  coverage-audit job discovery are open (`required_rulings`).
 
 ## Why
 
@@ -58,7 +105,7 @@ use Python. They must be included to deliver the stated outcome. This is a
 language migration; it does not authorize new release channels, different
 test scope, or changes to evidence and merge policy.
 
-The prerequisites `2026-11-06-rust-ci-planner`,
+The prerequisites `2026-11-13-r2-evidence`, `2026-11-06-rust-ci-planner`,
 `2026-11-06-os-failure-reports`, and `2026-10-27-release-process` define the
 behavior this migration inherits. Several are still drafts or unimplemented
 at review time. Inventory their landed replacements before implementation;
@@ -66,6 +113,26 @@ do not port obsolete policy from today's Python or settle their outstanding
 release decisions here. Work inherited through their dependency chains uses
 the shared Rust evidence client and canonical planner, never a second store
 reader or another scope calculation.
+
+### Start conditions
+
+These are requirements, checked and recorded before any port begins. If one
+is not met, implementation stops and records which; it does not work around
+the gap.
+
+- `2026-11-13-r2-evidence` has completed its Phase 8: the five evidence
+  modules it retires are gone from `scripts/ci/`, and `evidence-client/` is
+  in the workspace.
+- `scripts/ci/affected_scope.py` no longer exists, because
+  `2026-11-06-rust-ci-planner` has ported the planner and the canonical Rust
+  planner is the only scope calculation. The presence of a `ci-planner`
+  directory alone is not enough.
+- This spec never ports, re-implements, or wraps the planner, under any
+  fallback. A remaining caller of the Python planner is a defect of the
+  planner prerequisite, reported to it rather than fixed by a second port.
+
+Validation: a file-existence check over the paths above, recorded in the
+implementation log with the commit that removed each.
 
 ## Outcome
 
@@ -95,10 +162,17 @@ The following is a starting list, not an exclusion of other active callers:
 | Surface | Programs and behavior to account for |
 |---|---|
 | CI contracts and execution | `scripts/ci/{consolidation,completion,schema,cell_contract,companion_suites,runner_loss,publish_gaps,constraints,diff_scope,seed,test_inputs,workflow_reading}.py`; preserve producer completeness, governed gaps, execution constraints, and test-input selection. |
-| Evidence and planning leftovers | Remaining callers of `affected_scope.py`, the `evidence_client.py` adapter, evidence/build-status helpers, fixture generators, and suite runners after prerequisites land. Remove duplicate implementations instead of retaining Python fallbacks. |
-| Release and distribution | `scripts/ci/{release_path,distribution,integration_release}.py`, `scripts/distribution/*.py`, and the interpreter provisioning in distribution shell scripts. Keep supported recovery and verification modes. |
+| Evidence and planning leftovers | Whatever r2 leaves: the `evidence_client.py` launcher if it survives r2's Phase 8, build-status helpers, fixture generators, and suite runners. Not `affected_scope.py` (see *Start conditions*) and not the five modules r2 deletes. Remove duplicate implementations instead of retaining Python fallbacks. |
+| Release and distribution | `scripts/ci/{release_path,distribution,integration_release}.py`, `scripts/distribution/*.py`, and the interpreter provisioning in distribution shell scripts. `release_path.py` on the branch has the subcommands `diagnose`, `request`, `inventory`, `publish` (with `--request`), `bootstrap-check`, `bootstrap-publish`, `update`, and `calculation-report`; inventory the set that exists after the shrunk `2026-10-27-release-process` lands, including any callers its `release-guard` and `release prepare` add. Keep supported recovery and verification modes. |
 | Development helpers | `scripts/kache-config-merge.py`, `scripts/shipped_schemas.py`, `scripts/dependency-report/collect.py`, and their recipes and tests. Preserve configuration edits, schema-generation refusal behavior, and report formats. |
 | Embedded programs and tests | Python recipe bodies, workflow heredocs, hook fixture stubs, and test drivers such as `tools/test-toolkit/tests/fixtures/release_path/driver.py`. Retire Python-specific test guards and launcher fixtures with their callers. |
+
+Out of this inventory because `2026-11-13-r2-evidence` deletes them:
+`local_evidence.py`, `observation_notes.py`, `hosted_observations.py`,
+`reuse_validation.py`, `evidence_index.py`, their Python tests, and all of
+`tools/evidence-store/` (including `cli/capture-parity.ts`, which runs
+Python). If any of them still exists when this work starts, the start
+conditions are not met.
 
 Paths in this table identify review-time implementations, not promised future
 entry points. For example, the repo-deps package's
@@ -124,6 +198,12 @@ levels in the repo-deps package's [`scripts/Cargo.toml`](../../scripts/Cargo.tom
 `ci-rollup` links no monorepo crate and `build-tools` stays lighter than
 `local-tools`; record the result in the implementation log.
 
+`evidence-client` has no feature gating beyond `test-fixtures`, so it cannot
+be linked "lightly". `2026-11-13-r2-evidence` added it to `local-tools` only
+and kept `build-tools` free of it. Whether a `build-tools` binary may link it
+is an open author ruling (`evidence-client-feature-level`); until it is
+decided, do not assume it.
+
 For each new executable, state how a fresh developer checkout and each hosted
 runner obtain it before first use. Extend existing Rust tool provisioning;
 do not require the planner to run in order to build the planner's own helper.
@@ -132,7 +212,8 @@ completion checks against its own reports. A Windows executable or a host-side
 check cannot replace that behavior. A tool failure must stop the operation
 with a useful error, never fall back to Python or skip proof.
 
-Use `sniff` for discovery, `biscuit-hash` for hashing, and in-process Git APIs
+Use `sniff` for discovery, `biscuit-hash` for hashing (its `sha256`
+feature already exists), and in-process Git APIs
 for programmatic repository reads. Use `biscuit-terminal` components for human
 terminal output; preserve machine-readable stdout separately from diagnostics.
 
@@ -197,7 +278,8 @@ packages merely because repository automation stops using them.
 
 ### Phase 1: Account for every execution path
 
-Complete the post-prerequisite inventory and ownership map, and resolve the
+Check and record the start conditions first; stop if any is unmet. Then
+complete the post-prerequisite inventory and ownership map, and resolve the
 lost-runner identity question. Identify the current authoritative contracts
 and document any behavior intentionally removed by the prerequisites. No live
 release, all-workspace CI run, or timing experiment is needed to inventory code.
@@ -288,3 +370,8 @@ attribution can hide missing proof or retry a real defect as infrastructure.
    trust, but loses targeted retry and is a behavior change, not a port.
 
 Record the author ruling here before implementation.
+
+**Note (2026-11-19):** `2026-11-06-rust-evidence-client` is abandoned, and
+`2026-11-13-r2-evidence` deletes `reuse_validation.py` without naming the
+coverage-audit discovery reader. The ruling above stands; who carries the
+second reader is the open ruling `audit-job-discovery-owner`.

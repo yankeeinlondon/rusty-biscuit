@@ -2,12 +2,14 @@
 kind: feature
 name: r2-evidence
 date: 2026-11-13
-status: finalized-spec
-next_spec: 2026-11-06-rust-evidence-client
+status: draft-spec
+next_spec: 2026-11-06-any-host-evidence
 related:
   - 2026-10-26-next-gen-pipeline
   - 2026-11-06-merge-triggered-os-runs
   - 2026-10-27-release-process
+  - 2026-11-18-evidence-pipeline-readiness
+  - 2026-11-18-frontmatter-env-include
 $schema:
   status: |-
     enum(
@@ -28,7 +30,7 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: true
+reviewed: false
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-15
 review_iterations: 0
@@ -94,6 +96,85 @@ rulings:
       exists the authorized publication is finished or recovered even if main
       has advanced. Before each package's tag, its previous release tag must be
       an ancestor of the head. Merges are never blocked for publication.
+  - id: actions-central-writer
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      GitHub Actions is the only writer of evidence to R2, because it holds
+      the secrets in one place. Developer hosts and test rigs hold no bucket
+      write credential: the pre-push hook, ci-seed, and cross-check record
+      their cells as a submission pushed to the repository, and a protected
+      ingestion job running default-branch code verifies and writes it. Git is
+      the queue: an unsubmitted or uningested submission waits in the
+      repository, so local pending-upload replay is not needed for writes.
+      Supersedes the last sentence of pr-protected-ingestion ("Developer hosts
+      and test rigs keep individually revocable per-host read-write tokens as
+      trusted writers"); the rest of that ruling stands.
+  - id: submission-trust-by-merge-rights
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      A submission is a short-lived branch evidence/inbox/{id}. Its submitter
+      is the GitHub-authenticated actor GitHub's repository activity records
+      for that push. Ingestion accepts it only if that actor may merge into
+      the default branch, resolved from GitHub at ingest time (repository
+      permission combined with the active rulesets on the default branch and
+      their bypass actors), never from a static list and never from a commit
+      signature. Granting or removing merge rights changes who is trusted
+      with no change to this repository. Ingestion is never push-triggered,
+      and every push-triggered workflow ignores evidence/inbox/**.
+  - id: planning-reads-inbox
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      PR planning, post-merge planning, and local reuse read open inbox
+      submissions as well as R2, applying ingestion's checks read-only, so a
+      cell a host just proved is reused before it is ingested. A submission
+      that fails those checks is not reused.
+  - id: availability-not-host-roles
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      No tool, recipe, or plan step branches on which host it runs on: there
+      is no operator host, host list, or rig/developer distinction. Each step
+      checks what is available (a credential is present and holds the
+      permissions the step needs) and acts on that, or fails naming what is
+      missing. A host may read R2 when a read-only credential is available;
+      without one it reuses only inbox submissions and runs the rest.
+  - id: operator-work-in-actions
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Recurring operator work (usage monitoring, the live conditional-write
+      check, notes import, retention, and retirement) runs as manually
+      dispatched workflows in protected environments that hold the needed
+      Cloudflare token; a host with that capability may run the same command
+      locally. Creating the bucket tokens and setting them as GitHub secrets
+      is a one-time author task; no GitHub App is used to write secrets. The
+      Cloudflare management token is account-owned and holds Workers R2
+      Storage Edit, Account API Tokens Read and Write, and Account Analytics
+      Read, so a capability check can read its own policies.
+  - id: secrets-before-merge
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The plan orders work so the bucket exists and its GitHub secrets are set
+      before the implementation branch merges to main, the bootstrap release
+      runs after that merge, and the client pin lands in a second merge. An
+      empty storage variable (GitHub's value for a secret a run cannot see) is
+      treated as unconfigured rather than as invalid configuration; a job that
+      requires a secret fails loudly when it is absent.
+  - id: retirement-token
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Retirement uses its own short-lived, account-owned Cloudflare token in
+      CLOUDFLARE_RETIREMENT_API_TOKEN, created by the author immediately
+      before and revoked immediately after, and read only by the retirement
+      command; the management token never carries delete rights. Every
+      deletion is pinned to an exact name and identifier from a recorded
+      inventory, with an explicit must-survive list. Tokens the API cannot see
+      (user-owned) are revoked by the author.
 ---
 
 # Evidence in R2, computed by hosts and CI
@@ -130,12 +211,53 @@ needed to validate a record and to compute its identity. The developer's host is
   development buckets are deleted.
 - The account stays on Cloudflare's Free plan.
 
+## Revision of 2026-11-19
+
+Phase 6 of this spec's plan stalled on preconditions nobody had named
+(credentials stripped from the agent's environment, a Cloudflare token without
+the permissions provisioning needs, no GitHub environments or secrets, and
+workflows that only run from `main`). Reviewing that, the author changed how
+evidence reaches R2. The rulings dated 2026-11-19 record the decisions; this
+section says what they change in the body below. Where the body still
+describes hosts writing to R2, these rulings win.
+
+- **One writer.** GitHub Actions writes all evidence (ruling
+  `actions-central-writer`). Hosts and rigs submit; they hold no bucket write
+  credential. Every write rule below still applies, now to the ingestion job.
+- **Submissions.** The pre-push hook, `ci-seed`, and `cross-check` push a
+  short-lived branch `evidence/inbox/{id}` with the cells they proved.
+  Ingestion verifies it (submitter may merge into the default branch, head
+  and tree exist, digests match, cell keys consistent) and writes it, then
+  deletes the branch (ruling `submission-trust-by-merge-rights`). The
+  client-side prefix rules for `main/`, `anchors/`, and `releases/` become
+  checks the ingestion job enforces.
+- **Reuse before ingestion.** Planning reads open inbox submissions with the
+  same checks, so nothing waits for ingestion (ruling `planning-reads-inbox`).
+- **Credentials by availability.** No step branches on host identity; each
+  checks what credentials are present and sufficient (ruling
+  `availability-not-host-roles`). A host needs at most a read-only bucket
+  credential; the per-host token issuance and host files of *Tokens and
+  trust* shrink to that.
+- **Operator work in Actions.** Usage monitoring, the live conditional-write
+  check, notes import, retention, and retirement run as dispatched workflows;
+  creating bucket tokens and setting GitHub secrets is a one-time author task
+  (ruling `operator-work-in-actions`).
+- **Order.** Secrets before the branch merges; bootstrap after; the pin in a
+  second merge; an empty secret reads as unconfigured (ruling
+  `secrets-before-merge`).
+- **Retirement** uses its own short-lived token and inventory-pinned
+  deletions (ruling `retirement-token`; see *Retiring the evidence store*).
+- **Downstream.** `2026-11-06-rust-evidence-client` is absorbed by this spec
+  and abandoned; this spec's `next_spec` is now
+  `2026-11-06-any-host-evidence`.
+
 ## The flow
 
 ```mermaid
 flowchart TD
-    H[Developer host pushes a PR branch] -->|runs its own OS| HW[Write host evidence<br/>prs/N or branches/B]
+    H[Developer host pushes a PR branch] -->|runs its own OS| HW[Push submission<br/>evidence/inbox/id]
     HW --> PR[PR CI: Linux + macOS<br/>minus cells the host proved]
+    HW -->|submission| I
     PR -->|artifacts| I[Protected ingestion job<br/>default-branch code]
     I -->|writes| PW[prs/N records]
     PW --> G{ci-gate green<br/>and approved?}
@@ -152,14 +274,16 @@ flowchart TD
     S[Test rig: just ci-seed] -.->|Windows/WSL2 ahead of merge| HW
 ```
 
-1. **Host.** The pre-push hook runs the host's own OS cells and writes them
-   to the change's prefix. The host does as much as it can; it is the fastest
-   machine involved.
+1. **Host.** The pre-push hook runs the host's own OS cells and submits them
+   (an `evidence/inbox/{id}` branch pushed with the change); ingestion writes
+   them to the change's prefix. The host does as much as it can; it is the
+   fastest machine involved.
 2. **Pull request.** CI runs Linux and macOS. A cell the host already proved
    at the same inputs is reused, so a macOS host leaves CI only Linux to run.
-3. **All evidence is written to R2.** Hosts and rigs write their own as each
-   cell finishes. PR CI jobs hold no write credential: they upload artifacts,
-   and a protected ingestion job writes them (ruling `pr-protected-ingestion`).
+3. **All evidence is written to R2, by Actions.** Hosts and rigs submit
+   through the repository; PR CI jobs upload artifacts; a protected ingestion
+   job verifies both and writes them (rulings `pr-protected-ingestion`,
+   `actions-central-writer`).
 4. **Redundant records expire** after the retention verifier establishes
    supersession and the 14-day grace period completes. A closed PR's prefix
    becomes eligible for cleanup subject to promotion and failure retention.
@@ -167,8 +291,8 @@ flowchart TD
    affected packages and admitted through the post-merge queue.
 6. **Windows and WSL2** write main records; protected maintenance handles
    eligible superseded records.
-   A test rig (`just ci-seed`) may already have written them, leaving nothing
-   to run.
+   A test rig (`just ci-seed`) may already have submitted them, leaving
+   nothing to run.
 7. **Publish check.** If the run's head is still main's tip and every cell in
    the release scope passes on all four environments, the workflow releases.
 
@@ -580,9 +704,11 @@ only CI job that can write Git-note evidence runs default-branch code.
 |---|---|---|
 | GitHub Actions protected writers (ingestion, post-merge, publish, maintenance; default-branch code only) | Object Read & Write, this bucket | repository secret `EVIDENCE_R2_*`, exposed only to those jobs |
 | Same-repository PR planning jobs | Object Read only | repository secret `EVIDENCE_R2_READ_*`; a leak exposes only this repository's test reports |
-| Each developer host and test rig | Object Read & Write, this bucket, one token per host | OS credential store or owner-restricted file under `~/.rusty-biscuit/`; never the repository or shell history |
+| Any host, by availability (revised 2026-11-19; hosts no longer write) | Object Read only, optional | owner-restricted file under `~/.rusty-biscuit/evidence-client/`; never the repository or shell history. Without it a host reuses only inbox submissions |
+| Submitters (any host pushing `evidence/inbox/*`) | none: GitHub push credentials | trusted if the GitHub actor may merge into the default branch (ruling `submission-trust-by-merge-rights`) |
 | Read-only consumers (failure reports, readiness inspection) | Object Read only | repository secret |
-| Operator (bucket, lifecycle rules, token rotation) | Cloudflare dashboard / API | the author |
+| Operator (bucket, lifecycle rules, token rotation) | account-owned management token (R2 Storage Edit, Account API Tokens Read/Write, Account Analytics Read) | the author; any host by availability, or a protected environment for dispatched operator workflows |
+| Retirement (once) | short-lived account-owned token in `CLOUDFLARE_RETIREMENT_API_TOKEN` | the author, created and revoked around the retirement run (ruling `retirement-token`) |
 
 - Each host token is individually revocable; revoking one does not rewrite
   past evidence.
@@ -602,10 +728,10 @@ only CI job that can write Git-note evidence runs default-branch code.
 - Hosts protect credential files using native access controls (owner-only file
   mode on Unix and an owner-restricted ACL on Windows), or the OS credential
   store. Never pass credentials through CLI arguments or print them in logs.
-- The client writes `main/`, `anchors/`, and `releases/` only from the
-  protected workflow; a rig may write `main/` observations only when pinned
-  to a verified commit reachable from `origin/main`. This is a client rule,
-  not an R2 permission; read validation checks consistency, not honesty. Destructive maintenance
+- Only protected workflows write `main/`, `anchors/`, and `releases/`; a rig
+  submission may become `main/` observations only when pinned to a verified
+  commit reachable from `origin/main`. Since 2026-11-19 ingestion enforces
+  this, not the client; read validation checks consistency, not honesty. Destructive maintenance
   and release publication are restricted to the designated protected workflow;
   rigs upload observations only and do not advance anchors or release pins.
 
@@ -704,6 +830,19 @@ only with the author's go-ahead at that time.
 - Delete Cloudflare resources: the `evidence-store-development` and
   `evidence-store-restore-test` Workers and D1 databases, their rate-limit
   namespaces, their R2 buckets, and the scoped tokens used only by them.
+  Revised 2026-11-19 (ruling `retirement-token`), from a read-only inventory
+  that day:
+    - `evidence-store-restore-test` was never provisioned; record it as not
+      found.
+    - Rate-limit namespaces are Worker configuration with no delete API; they
+      go with the Worker.
+    - The bucket is emptied before it is deleted.
+    - D1 database `rusty-biscuit`, named by no configuration here, must
+      survive, as must the production bucket; a prefix match would catch it,
+      so deletions match exact names and identifiers only.
+    - The repository variable `EVIDENCE_STORE_ENDPOINT` is removed; the
+      private repository `evidence-store-acceptance` needs the author's
+      decision (deleting it needs a scope the agent's token lacks).
 - Replace `docs/cicd/evidence-store.md` with an R2 evidence page; update
   `docs/cicd/evidence.md`, `docs/dependencies.md`,
   `.claude/skills/rust-devops/ci-cd.md`, and `scripts/ci/test_evidence_index.py`.
@@ -725,6 +864,12 @@ Frontmatter already points at this spec; bodies change after it is approved.
 
 `2026-10-26-change-detection` and `2026-11-06-python-retirement` need no
 change: neither depends on the HTTP API or the nightly.
+
+Revised 2026-11-19: the audit recorded in
+`2026-11-18-evidence-pipeline-readiness` supersedes this table.
+`2026-11-06-rust-evidence-client` is abandoned (this spec absorbed it); the
+others are revised against this spec, including small refreshes of
+`2026-11-06-python-retirement` and `2026-10-26-change-detection`.
 
 ## Delivery outline
 

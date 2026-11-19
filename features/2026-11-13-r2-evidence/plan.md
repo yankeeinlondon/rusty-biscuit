@@ -3,7 +3,7 @@ kind: plan
 total_phases: 9
 created: 2026-11-15
 status: planned
-phase: 8
+phase: 9
 agent: codex/gpt-6.1-sol
 yolo: true
 source_files_during_phase_1:

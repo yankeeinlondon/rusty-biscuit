@@ -2,12 +2,14 @@
 kind: feature
 name: change-detection
 date: 2026-10-26
-status: finalized-spec
+status: draft-spec
 depends-on:
+  # Gates planner integration (Phase 4) only; Phases 1-3 do not wait for it.
   - 2026-11-06-rust-ci-planner
 related:
   - 2026-10-26-next-gen-pipeline
-reviewed: true
+  - 2026-11-13-r2-evidence
+reviewed: false
 implemented: false
 $schema:
   status: |-
@@ -33,6 +35,14 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 needs_rulings: false
+rulings:
+  - id: worth-it-insufficient-data
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      When the worth-it spike ends with `insufficient-data`, Phase 4 is
+      closed for this feature: record the verdict with its counts and stop at
+      the advisory CLI. A later rerun with more data is a new spec.
 ---
 
 # Change detection and blast radius
@@ -46,6 +56,24 @@ exploration. This spec supplies the delivery contract and takes precedence over
 its incomplete bullets and draft commands. The evidence store belongs to
 `2026-10-26-next-gen-pipeline`; this feature neither stores test results nor
 decides whether a previous passing run is reusable.
+
+## Revision of 2026-11-19
+
+A light refresh after `2026-11-13-r2-evidence` was revised. That revision
+needs no design change here: this feature does not use the evidence Worker
+API, and evidence (now in R2) is written only by GitHub Actions. What changes:
+
+- **Cross-OS proof.** Windows and WSL2 are proven by the post-merge run (a
+  push to `main`), which needs a merge; the nightly schedule is only
+  recovery. See *Delivery and acceptance*.
+- **Worth-it spike data.** Besides local JUnit reports, the spike may read R2
+  report blobs when a read-only credential is available (ruling
+  `availability-not-host-roles`); availability is not a precondition.
+  `insufficient-data` is an accepted, recorded outcome, not a spike failure.
+  It closes Phase 4 for this feature (ruling `worth-it-insufficient-data`):
+  the verdict is recorded with its counts and work stops at the advisory CLI.
+- **Ordering.** `2026-11-06-rust-ci-planner` gates only planner integration;
+  the advisory CLI does not wait for it. *Why this is last* now says so.
 
 ## Why
 
@@ -302,7 +330,12 @@ locally; they do not justify new CI jobs or a multi-host benchmark campaign.
   current plans and passing reports. Separate compilation cost
   from execution cost: filtering tests still compiles their archive. Summarize
   removable execution time, analysis overhead, and missing data. Use existing
-  figures if they already settle whether savings are meaningful.
+  figures if they already settle whether savings are meaningful. Data
+  sources are local JUnit reports and, when a read-only R2 credential is
+  available, the evidence store's report blobs; the spike checks what is
+  present and does not require either. Too little data yields the verdict
+  `insufficient-data`, which is an accepted outcome recorded with its
+  counts, not a failure of the spike or of delivery.
 - **`tree-hugger` readiness:** inventory old/new extraction, cross-file
   references, macros, traits, generated inputs, and test identity. Identify useful existing
   APIs and necessary owner changes rather than presuming a workspace-wide graph.
@@ -336,6 +369,11 @@ configuration values are omitted by default.
 
 Verify advisory reports leave planner selection and evidence decisions unchanged.
 
+Local L1 and lint pass on macOS and Linux, which the pull request also proves.
+Windows and WSL2 are proven by the post-merge run (a push to `main`), so that
+proof follows the merge; the nightly schedule only recovers coverage the
+post-merge run did not complete.
+
 ## Automatic test selection
 
 The author's goal is that the planner requires less evidence wherever doing so
@@ -351,6 +389,8 @@ Compiler- or runtime-assisted dependency tracking is out of scope.
 
 ## Why this is last
 
-It is an optimization of a working system and nothing else depends on it. Value
+It is an optimization of a working system and nothing else depends on it.
+"Last" applies to planner integration, which waits for
+`2026-11-06-rust-ci-planner`; the advisory CLI does not. Value
 exists without CI too, in the CLI's descriptions of a change. If the "is it
 worth it" spike comes back low, this stops at that CLI.

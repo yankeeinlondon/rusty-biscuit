@@ -2,13 +2,13 @@
 kind: feature
 name: rust-ci-planner
 date: 2026-11-06
-status: finalized-spec
+status: draft-spec
 depends-on:
-  - 2026-11-06-rust-evidence-client
+  - 2026-11-13-r2-evidence
 next_spec: 2026-11-06-python-retirement
 related:
   - 2026-11-06-any-host-evidence
-  - 2026-11-13-r2-evidence
+  - 2026-11-18-evidence-pipeline-readiness
 $schema:
   status: |-
     enum(
@@ -29,12 +29,37 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: true
+reviewed: false
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: false
+needs_rulings: true
+required_rulings:
+  - id: plan-context-lookup
+    question: >-
+      How does a reader find the plan for a complete planning context now that
+      plan bytes live at `plans/sha256/{digest}`: an immutable R2 context index
+      object (`plans/context/sha256/{context-digest}.json`, naming the plan
+      digest, written only by Actions with create-if-absent), or keep context
+      lookup in workflow artifacts and use R2 only for plans that anchors and
+      release manifests cite?
+    recommendation: >-
+      The R2 context index object. It keeps lookup a point read for the hook,
+      local tools, and every workflow (artifacts are per-run and unreadable to
+      hosts without a GitHub token), reuses the client's write and retention
+      machinery, and makes "different bytes for the same context" a detectable
+      conditional-write conflict instead of a silent second artifact.
+  - id: planner-windows-target
+    question: >-
+      Does `ci-planner-cli` publish a native Windows (x86_64 MSVC) release
+      asset? r2 plan rule 22 says no package other than `evidence-client-cli`
+      gains Windows release targets.
+    recommendation: >-
+      No Windows release target, consistent with r2 rule 22. Every CI planning
+      job runs on Linux; WSL2 uses the x86_64 GNU Linux asset; a native Windows
+      developer host's hook compiles the in-process library. Portability is
+      still proven by L1 on all four environments.
 rulings:
   - id: planner-package
     decided_by: Ken Snyder
@@ -45,13 +70,49 @@ rulings:
 
 # Port the planner to Rust
 
+## Revision of 2026-11-19
+
+`2026-11-06-rust-evidence-client` is abandoned; `2026-11-13-r2-evidence`
+absorbed it and is now this spec's prerequisite. r2 retires the Cloudflare
+Worker evidence store in its last phase and, by its 2026-11-19 rulings, makes
+GitHub Actions the only writer to R2 (`actions-central-writer`): hosts and test
+rigs submit `evidence/inbox/{id}` branches that a protected ingestion job
+verifies and writes (`submission-trust-by-merge-rights`), and planning reads
+open inbox submissions as well as R2 (`planning-reads-inbox`). The
+`2026-11-18-evidence-pipeline-readiness` audit rated this spec "re-plan
+storage and gating". This revision changes the body as follows; the
+`planner-package` ruling is unchanged.
+
+- **Plan storage moves to R2.** The Worker plan-record API, its D1 migrations,
+  the `/retention/certificates` plans block, and probes of the Worker's
+  retention README cannot exist. Plan bytes are stored as content-addressed
+  objects at `plans/sha256/{digest}` (the key and `put_plan` already exist in
+  `evidence-client`), written only by Actions. How a reader finds a plan by
+  its context is open (required ruling `plan-context-lookup`). See *Plan
+  storage and scope-note cutover*.
+- **Hosts publish through submissions.** The hook's scope publication, which
+  today writes `refs/notes/ci-local/scope`, travels in the host's inbox
+  submission; it never writes R2.
+- **Planning reads inbox submissions.** Evidence verification consults open
+  submissions as well as R2, through the shared client.
+- **Contract re-baselined.** Decision application is specified against the
+  real `VerificationResult`, which carries no plan, base, head, or tree
+  identity. See *Discovery and library boundaries*.
+- **Caller inventory extended** with r2's new planner callers.
+- **"Nightly" selection is now "post-merge" selection** throughout: the push
+  to `main` and the recovery schedule share the post-merge queue.
+- **Windows release target** is open (required ruling
+  `planner-windows-target`).
+- **Cutover is all-or-nothing,** and the non-code preconditions for bootstrap
+  are stated (see *Cutover* and *Non-code preconditions*).
+
 ## Why
 
 [`scripts/ci/affected_scope.py`](../../scripts/ci/affected_scope.py) decides
 which packages need validation and what each job must do. It is about 6,000
 lines with an 11,000-line test file, and it is the hardest part of the system to
-read or change. The evidence
-client prerequisite moves verification and observation storage to Rust; this
+read or change. The r2-evidence
+prerequisite moves verification and observation storage to Rust; this
 feature moves the remaining planning and scope-receipt transport.
 
 A **cell** is one Cargo package, execution environment, and required activity
@@ -66,10 +127,12 @@ CI consume that plan rather than independently deciding what to run.
   a thin adapter; callers in Rust use the library in-process.
 - A valid published plan supplies selection without recalculating it. A missing
   or incompatible plan is calculated once for the requested context.
-- Evidence is freshly verified through the prerequisite's shared library before
-  deciding which selected cells can reuse results.
+- Evidence is freshly verified through the prerequisite's shared library,
+  over R2 and open inbox submissions (r2 ruling `planning-reads-inbox`),
+  before deciding which selected cells can reuse results.
 - Scope publication moves off `refs/notes/ci-local/scope`, the last remaining
-  production Git-note path, into the shared store through its authenticated API.
+  production Git-note path, into R2. Only GitHub Actions writes R2; a host's
+  plan reaches it through the host's inbox submission.
 - The replaced planner and its obsolete Python tests are deleted only after all
   production callers and required coverage have moved.
 - Rules and command behavior are documented in `docs/` for developers new to
@@ -82,9 +145,9 @@ record the evidence for removal in the implementation log. Policy changes need
 an explicit separate decision and their own expected outputs, so they cannot
 be disguised as parity fixes.
 
-The prerequisite, `2026-11-06-rust-evidence-client`, owns qualification,
-whole-run validation reuse, nightly anchor verification, authentication, and
-report storage. This feature consumes those interfaces. The related
+The prerequisite, `2026-11-13-r2-evidence`, owns qualification,
+whole-run validation reuse, post-merge anchor verification, credentials, inbox
+submission and ingestion, the evidence authority switch, and report storage. This feature consumes those interfaces. The related
 `2026-11-06-any-host-evidence` can broaden qualification independently; compare
 planners against the same pinned verifier behavior, not against different
 stages of that feature. New event scheduling is outside this port. Preserve the
@@ -110,7 +173,7 @@ to omit other live branches discovered in the code.
 | Changed inputs | Preserve source ownership, embedded inputs, narrowed tests that read changed files, explicitly declared cross-package source inputs, CI suite ownership, and prompt exclusions. A manifest, lockfile, documentation file, or Just recipe does not become a blanket full-workspace trigger. |
 | Dependencies | Report unchanged direct reverse dependencies by package name, without selecting their areas or cells. Compile their required targets inside the changed package's scheduled Linux check cell. Such a check cannot reuse package-only evidence. Do not select ordinary dependencies or transitive reverse dependencies. |
 | Compile and test coverage | Preserve target kinds, features, filters, backends, companions, native prerequisites, build identities, archive producers/consumers, and the restricted L1-to-check substitution. A reused cell remains in the plan with its proof. |
-| Nightly coverage | Preserve per-environment anchors, missing-anchor full coverage, coverage-contract changes, and reopening inherited cells when the verifier finds a qualifying failure or conflict. Evidence changes can therefore require a different nightly selection. |
+| Post-merge coverage | Preserve per-environment anchors, missing-anchor full coverage, coverage-contract changes, and reopening inherited cells when the verifier finds a qualifying failure or conflict. Evidence changes can therefore require a different post-merge selection. This covers both the push to `main` and the recovery schedule, which share one post-merge queue. |
 | Gaps and skips | Preserve governed capability gaps as distinct from passes, the plan's skip-policy snapshot, and producer completion requirements. No report is still missing proof even if a skip approval names the test. |
 | Constraints | Explicit execution bans remain local and are enforced after evidence resolution. Never publish a host's bans as shared scheduling policy or let an outage override them. |
 | Dispatch | Derive rows, build owners, preflight runners, summaries, and legacy workflow outputs from the same plan. Preserve row-count and serialized-output limits and refuse an invalid plan before emitting runnable output. |
@@ -144,10 +207,46 @@ work. Reject decisions for unknown cells or the wrong plan/context. Derive
 rows and outputs again after applying evidence. The shared verifier remains
 the only authority on whether evidence qualifies.
 
+**Decision contract, as built.** The verifier's result is
+`evidence_client::qualification::VerificationResult`: per-cell `decisions`
+(one per requested cell, in request order), `accepted_evidence`,
+`rejections`, `blocked` (cell to reason), `policy_digest` (the gate-input
+policy used), `consulted` (every index and legacy key read with the version
+seen), and `rounds`. It carries **no** plan identity, base, head, or tree.
+Binding decisions to "the right plan/context" is therefore the planner's job:
+the planner records the plan digest and context it passed to the verifier and
+pairs that record with the result it got back; it never trusts a result
+detached from the call that produced it. It also checks that the result's
+`policy_digest` matches the plan's gate-input policy and that the decided
+cells are exactly the requested cells. Adding identity fields to
+`VerificationResult` is a change to `evidence-client`, not an assumption this
+spec may make; if the implementation needs one, it is made in that package with
+its own tests and recorded in the implementation log.
+
+**Evidence authority.** The current planner reads the evidence authority
+(`notes`, `paused`, or `r2`) through `scripts/ci/evidence_client.py authority`
+and calls `evidence_client.verify`. The Rust planner reads the same authority
+in-process through `evidence-client` and behaves identically for each value:
+`paused` and an unreadable authority add work and never remove it.
+
 Inventory every command, import, and caller before replacement: the hook,
 `just ci-local`, plan display, CI scope job, seed tools, contract tests, and
-remaining Python helpers. Record each replacement or justified retirement in
-the implementation log. Preserve existing argument and output behavior at
+remaining Python helpers. r2 added further callers that the inventory must
+include:
+
+- `.github/workflows/release-publication.yml` (calls `affected_scope.py
+  --release-packages-file` to resolve a release-readiness plan);
+- `.github/workflows/evidence-client-bootstrap.yml` (same mode, for the
+  one-time client bootstrap);
+- `scripts/ci/evidence_client.py authority`, read by the planner and by
+  `ci.yml`, `evidence-ingest.yml`, `release-publication.yml`,
+  `distribute-binaries.yml`, and `evidence-maintenance.yml`;
+- `scripts/ci/gate-input-policy.json`, read by both `affected_scope.py` and
+  `evidence-client`'s `git_inputs` policy; it stays one shared file with one
+  digest, never two copies;
+- the r2 ingestion job, which validates submitted plans and writes them.
+
+Record each replacement or justified retirement in the implementation log. Preserve existing argument and output behavior at
 adapters until all readers migrate, including deletion/rename information and
 NUL-delimited argument files that preserve paths containing spaces or newlines.
 Machine JSON and diagnostics use separate streams; human terminal output uses
@@ -157,8 +256,8 @@ successful plan. Write plan files atomically after validation.
 ## Reusing a published plan safely
 
 **Reader's note:** a commit alone does not identify a plan. The same commit can
-be planned for a pull request, a proven push, a manual run, or different nightly
-anchors. Reusing a plan without its context can silently omit required work.
+be planned for a pull request, a proven push, a manual run, or different
+post-merge anchors. Reusing a plan without its context can silently omit required work.
 Likewise, an earlier reuse decision is not permanent proof: a later qualifying
 failure can require execution.
 
@@ -181,8 +280,10 @@ A plan lookup binds at least:
 - An explicit policy evaluation date and revalidation of time-dependent gap
   and skip approvals. A plan published before an approval expires cannot
   preserve that allowance after its expiry.
-- For nightly selection, the verified anchors and the evidence snapshot used
-  to decide inherited and reopened cells. Reject stale nightly selection when
+- For post-merge selection, the verified anchors and the evidence versions
+  (the verifier's `consulted` keys and versions, including any inbox
+  submissions read) used to decide inherited and reopened cells. Reject stale
+  post-merge selection when
   relevant evidence or anchor validity changes; recalculate through the one
   planner rather than patching cells in a reporter.
 
@@ -206,7 +307,7 @@ flowchart TD
 On a valid ordinary plan hit, no Cargo metadata call, compilation, or toolchain
 installation is needed to apply evidence and project outputs. Current evidence
 can remove an earlier reuse decision and restore execution without rerunning
-package selection. Keep this safe path separate from nightly selection, whose
+package selection. Keep this safe path separate from post-merge selection, whose
 inherited coverage itself depends on verified evidence.
 
 If evidence verification or application fails, reuse no affected cells and
@@ -218,37 +319,75 @@ still prevent execution. These errors do not add a new merge gate or change
 
 ## Plan storage and scope-note cutover
 
-Extend the prerequisite Worker's authenticated API with immutable plan records;
-the proposed model in `2026-10-26-next-gen-pipeline` has no plan table yet.
-Consume the extension through the shared Rust client, without database access,
-SQL from clients, or a second service. Keep plans separate from observations
-and completed evidence evaluations: none has the same meaning or lifetime.
-Package areas must not become storage keys.
+**Decided by r2 (follows from its rulings, not a new decision here):**
 
-A record contains its context key, canonical selection bytes and digest,
-producer provenance, and supported schema/policy versions. The API derives
-repository and write authority from authentication. A client-supplied digest
-or authenticated publisher alone does not establish a valid selection: readers
-also validate structure and context. Preserve the existing trust boundary;
-untrusted pull-request code receives no publication credential and cannot
-choose authoritative policy or overwrite a trusted plan.
+- There is no Worker API, D1 table, or service to extend. Plans are stored in
+  the R2 evidence bucket as content-addressed objects at
+  `plans/sha256/{digest}` (under the bucket's `rb/` prefix), through
+  `evidence-client`'s existing `storage::plans::put_plan` / plan key. Anchors
+  and release manifests already cite plans this way. Writing identical bytes
+  is the same write; different bytes under one digest is an integrity error.
+- **Only GitHub Actions writes plans** (ruling `actions-central-writer`). A
+  CI planning job running trusted default-branch code writes the plan it
+  calculated, through the writer credential r2 assigns to that job. A host's
+  hook places its plan in its `evidence/inbox/{id}` submission; the r2
+  ingestion job validates it as it validates the submission's cells
+  (ruling `submission-trust-by-merge-rights`) and writes it. No host holds a
+  bucket write credential, and pull-request code holds none either
+  (ruling `pr-protected-ingestion`).
+- **Reading.** A reader with an R2 read credential reads plans from R2; per
+  `planning-reads-inbox`, it also reads plans carried by open inbox
+  submissions, applying ingestion's checks read-only. A host without a read
+  credential uses only inbox submissions and calculates the rest
+  (`availability-not-host-roles`).
 
-Identical publication is idempotent. Different canonical bytes for the same
-complete context are a visible conflict, never last-writer-wins. Refuse reuse
-of a conflicting record and calculate from trusted inputs, retaining the
-conflict diagnostic for repair. Plan publication must not advance the
-observation/report revision used to invalidate evidence evaluations; otherwise
-publishing a plan could invalidate the evaluation used to prepare it.
+**Context lookup — open (required ruling `plan-context-lookup`).** A digest
+names bytes; it does not say which plan answers a planning context. Readers
+need a lookup from the complete context key (see *Reusing a published plan
+safely*) to a plan digest, and retention needs it to decide supersession. The
+two candidates are an immutable R2 context index object written only by
+Actions (recommended) or keeping context lookup in GitHub workflow artifacts
+and using R2 only for plans that anchors and releases cite. Whichever is
+ruled, these rules hold:
 
-Specify API versioning, request/response examples, payload bounds, access
-checks, and the retention below before cutover.
-Use bounded network timeouts and retries. Lookup failure calculates locally;
-publication failure remains advisory after a successful review and does not
-erase the plan or validation results. A store outage does not revive note
-reads or an unvalidated local cache.
+- Keep plans separate from observations and completed evidence evaluations:
+  none has the same meaning or lifetime. Package areas must not become storage
+  keys.
+- A stored plan's envelope carries its context key, canonical selection bytes
+  and digest, producer provenance (the run or ingested submission that wrote
+  it), and supported schema/policy versions. A digest or a trusted writer alone
+  does not establish a valid selection: readers also validate structure and
+  context.
+- Identical publication is idempotent. Different canonical bytes for the same
+  complete context are a visible conflict, never last-writer-wins. Refuse reuse
+  of a conflicting plan and calculate from trusted inputs, retaining the
+  conflict diagnostic for repair.
+- Plan publication must not change any evidence index or legacy key the
+  verifier reads (its `consulted` set); otherwise publishing a plan could
+  invalidate the evaluation used to prepare it.
 
-Switch all scope publishers and readers together after contract and parity
-checks pass. Stop fetching, writing, and reading the scope note, and remove its
+Before cutover, specify the envelope version, the lookup object or artifact
+shape with an example, payload bounds (the client's `PLAN_SIZE_LIMIT`), and the
+retention below. Use bounded network timeouts and retries. Lookup failure
+calculates locally; publication failure remains advisory after a successful
+review and does not erase the plan or validation results. A store outage does
+not revive note reads or an unvalidated local cache.
+
+### Cutover
+
+Cutover is **all-or-nothing**. There is no state, at any commit on `main`, in
+which the hook or local tools use the Rust planner while CI uses
+`affected_scope.py`, or the reverse; and no state in which one reader reads the
+scope note while another reads R2. One change switches every planner caller in
+the inventory above (hook, `just ci-local`, plan display, `ci.yml` scope job,
+seed tools, `release-publication.yml`, and `evidence-client-bootstrap.yml`
+unless r2 has already retired it) and
+every scope publisher and reader together, after contract and parity checks
+pass. Validation: on the cutover commit, a search of workflows, recipes, and
+Rust sources finds no invocation of `affected_scope.py` and no reference to
+`refs/notes/ci-local/scope` outside history and frozen fixtures; one real
+adapter path each for the hook, local planning, and CI produces the same plan
+for the same inputs. Stop fetching, writing, and reading the scope note, and remove its
 transport glue. Existing refs may remain as historical data; do not delete
 refs in this migration. There is no lasting dual-write or automatic fallback
 reader. A coordinated rollback explicitly changes adapters; it must not
@@ -257,7 +396,8 @@ restore stale evidence qualification from notes.
 ## Bootstrap and compatibility
 
 CI installs a version-specific, checksummed planner asset and verifies its
-supported plan, API, and policy versions before use. Settle package ownership
+supported plan, plan-envelope, `evidence-client` compatibility, and policy
+versions before use. Settle package ownership
 and distribution authorization below, and produce the required assets before
 switching consumers. Do not infer approval from the evidence client's release
 assets: its approval covers that command only. A failed installation cannot
@@ -284,6 +424,40 @@ because a pinned prebuilt reader may differ from the checkout; the previous
 assumption that only same-head code reads a plan is no longer sufficient.
 Do not bump unrelated receipts or completion formats.
 
+**Release targets.** Whether `ci-planner-cli` ships a native Windows (x86_64
+MSVC) asset is open (required ruling `planner-windows-target`). r2's plan
+rule 22 extends Windows release handling to `evidence-client-cli` alone and
+says other packages gain no Windows targets; the `planner-package` ruling
+mirrors the evidence client's distribution approval but does not say whether
+that includes its Windows asset. Until ruled, plan for macOS (aarch64,
+x86_64) and GNU Linux (aarch64, x86_64) assets only, with WSL2 executing the
+x86_64 GNU asset.
+
+### Non-code preconditions
+
+These are author or operator steps an agent cannot perform; each plan phase
+that needs one opens with a capability check that names what is missing
+(readiness plan rules 2, 3, and 5):
+
+- **r2 complete through its retirement phase**, or at least through the phase
+  that makes `r2` the evidence authority and puts plan writes in Actions; this
+  spec does not run before r2's Phase 8 (readiness *Order of work*).
+- **A merge to `main` before the bootstrap release.** Release workflows run
+  only from `main`, so the `ci-planner` and `ci-planner-cli` packages must be
+  merged before their first release, and the planner pin lands in a second
+  merge (mirroring r2 ruling `secrets-before-merge`).
+- **Four-OS post-merge evidence** for both packages at the released commit
+  (macOS, Linux, native Windows, WSL2), proven by the post-merge run or
+  `just ci-seed`, before r2's publish check will release them.
+- **Release App credentials** present in the release environment
+  (`RELEASE_APP_ID`, `RELEASE_APP_BOT_LOGIN`, `RELEASE_APP_PRIVATE_KEY`).
+- **Release-set edits:** add `ci-planner-cli` to `APPROVED_RELEASE_SET` and to
+  `release-plz.toml` with every package-manager channel disabled, per
+  `planner-package`; the author approves these as part of the merge.
+- **Windows and WSL2 hosts reachable** (see the `os` skill) for portability
+  L1 and seeding, and the Linux runner floor (glibc 2.35) and macOS 15 floor
+  that r2 rule 22 uses.
+
 ## Verification and acceptance
 
 Use the rust-testing skill, repository test toolkit, nextest, and canonical Just
@@ -307,14 +481,17 @@ Acceptance requires:
   canonical contract fields; normalize only documented nonsemantic provenance.
 - Focused decisions for every preserved rule above, including the proven-push
   regression, narrowed file readers, nested areas, deletion/rename handling,
-  unchanged dependent checks, archive-only producers, nightly policy changes,
+  unchanged dependent checks, archive-only producers, post-merge policy changes,
   and unimplemented packages with and without discovered tests.
 - Validation refusing malformed plans, unsupported versions, unplanned cell
   environments, duplicate identities, and oversized dispatch output before
   runnable output is committed.
 - Plan hits and misses covering changed base/event/override/policy, stale proof,
-  nightly evidence changes, missing objects, corrupted bytes, conflicts,
-  unauthorized writes, expiry, outages, and interrupted/idempotent publication.
+  post-merge evidence changes, missing objects, corrupted bytes, conflicts,
+  writes attempted without a writer credential, expiry, outages,
+  interrupted/idempotent publication, and plans read from open inbox
+  submissions (accepted when ingestion's checks pass read-only, refused when
+  they fail).
   A valid hit avoids selection; current failures still defeat old reuse.
 - One real adapter path each for the hook, local planning, and CI projection,
   proving carried-plan application does not rediscover selection and failures
@@ -343,24 +520,28 @@ Acceptance requires:
 
 ## Plan retention
 
-Resolved by the settled store retention decision (ruling
-`storage-budget-and-retention` in `2026-10-26-next-gen-pipeline`, enforced by
-ruling `evidence-store-retention-before-producers` in
-`2026-11-06-rust-evidence-client`); plans get no separate lifetime or
-allowance.
+The settled store retention decision (ruling `storage-budget-and-retention`
+in `2026-10-26-next-gen-pipeline`) still applies, now enforced by r2's R2
+retention (ruling `cleanup-coordination` in `2026-11-13-r2-evidence`, run as a
+dispatched Actions workflow per `operator-work-in-actions`); plans get no
+separate lifetime or allowance. The Worker's `/retention/certificates` plans
+block no longer exists.
 
-- Plan records share the store's allowance. A plan record is superseded once a
-  plan for the same event and integration base exists on a strict descendant
-  head, decided with the retention verifier's ancestry logic. Unsuperseded
-  plans and plans whose head carries release-cited evidence are kept.
-- Superseded plans are pruned 14 days after supersession by the same
-  verifier-certified prune job: extend the evidence client's
-  `retention certify` to cover plan records rather than adding a second pruner.
-- At 80% of the allowance the store refuses new writes and never evicts. A
-  refused plan publication is advisory like any publication failure; the
-  planner calculates locally and never drops required work.
-- No automatic plan publisher switches on until a certificate covering plan
-  records has been accepted and its prune job completed on the deployed store.
+- Plans share the bucket's allowance. A plan is superseded once a plan for the
+  same event and integration base exists on a strict descendant head, decided
+  with the retention verifier's ancestry logic; this depends on the context
+  lookup that `plan-context-lookup` rules on. Unsuperseded plans, and every
+  plan cited by an anchor, promotion boundary, or release manifest, are kept.
+- Superseded plans are pruned 14 days after supersession by r2's existing
+  retention pass in `evidence-client`, extended to `plans/`, rather than by a
+  second pruner. As of this revision `evidence-client`'s retention module does
+  not classify `plans/` objects at all, so this extension is work this spec
+  owns.
+- When r2's capacity rule refuses new writes, a refused plan publication is
+  advisory like any publication failure; the planner calculates locally and
+  never drops required work.
+- No automatic plan publisher switches on until a retention run that covers
+  `plans/` has completed on the production bucket.
 
 A missing or pruned plan only costs a recalculation; it never removes work.
 
@@ -391,3 +572,32 @@ Choose ownership and authorize the required assets before consumer cutover.
   compatible extension of `ci-plan`, and explicit approval/distribution of its
   assets. Choose this if avoiding a package area outweighs the dependency and
   release coupling; do not broaden default feature costs for `ci-rollup`.
+
+### How does a reader find the plan for a context? (`plan-context-lookup`)
+
+Open. Plan bytes live at `plans/sha256/{digest}`, written only by Actions.
+Lookup by complete context, conflict detection, and supersession need a
+mapping from context to digest. This decides what the hook, local tools, and
+CI read on a plan hit, and what retention can supersede.
+
+- **Immutable R2 context index object (recommended).** For example
+  `plans/context/sha256/{context-digest}.json` naming the plan digest and
+  envelope version, written by the CI planning job or the ingestion job with
+  create-if-absent; a second write with a different plan digest is a
+  conflict. Pros: a point read from any host with a read credential and from
+  inbox submissions; one retention pass; conflicts are detected by the store.
+  Cons: one more key family for r2's retention and capacity accounting.
+- **Workflow artifacts for lookup; R2 only for cited plans.** Pros: no new key
+  family; artifacts expire on their own. Cons: hosts need a GitHub token and a
+  run search to find a plan; no cross-run conflict detection; lookup differs
+  between hosts and CI.
+
+### Does `ci-planner-cli` ship a Windows asset? (`planner-windows-target`)
+
+Open. r2 plan rule 22 says no package other than `evidence-client-cli` gains
+Windows release targets. **Recommendation: no Windows release target.** CI
+planning jobs run on Linux, WSL2 runs the x86_64 GNU asset, and a native
+Windows developer host's hook compiles the in-process library; four-OS
+portability is still proven by L1. Choose a Windows asset only if a native
+Windows job must run the prebuilt planner, which would also require amending
+r2 rule 22.

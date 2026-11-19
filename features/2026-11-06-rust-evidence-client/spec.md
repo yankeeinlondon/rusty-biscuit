@@ -2,7 +2,7 @@
 kind: feature
 name: rust-evidence-client
 date: 2026-11-06
-status: planned
+status: abandoned
 depends-on:
   - 2026-11-13-r2-evidence
   - 2026-11-01-rust-pre-push
@@ -28,7 +28,7 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: true
+reviewed: false
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-08
 review_iterations: 0
@@ -57,6 +57,13 @@ rulings:
 ---
 
 # Move evidence to the store, in Rust
+
+> **Abandoned 2026-11-19.** `2026-11-13-r2-evidence` absorbed this spec: its
+> plan rule 1 replaces this plan's storage tasks and implements the client's
+> verifier, adapter, and bootstrap once, and the code exists under
+> `evidence-client/`. The rest of this spec targets the Worker evidence store,
+> which r2-evidence retires. Nothing here remains to build. Specs that named
+> this one in `depends-on` now name `2026-11-13-r2-evidence`.
 
 ## Why
 
