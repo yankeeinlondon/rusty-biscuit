@@ -889,6 +889,10 @@ fn export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository()
 
     let target = fixture.root.join("target");
     git_in(&fixture.root, &["clone", "-q", "--no-checkout", fixture.repo.to_str().expect("utf-8 path"), "target"], None);
+    // A clone does not copy `[user]`, and a note is a commit: without an
+    // identity, Linux hosts whose account has an empty full name refuse it.
+    git_in(&target, &["config", "user.name", "Fixture"], None);
+    git_in(&target, &["config", "user.email", "fixture@example.invalid"], None);
     let notes = GitNotes::open(&target).expect("a Git repository");
     let exported = ready(export_notes(&RepositoryContext::rusty_biscuit(), &*store, &notes)).expect("exports");
 

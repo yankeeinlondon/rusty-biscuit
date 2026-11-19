@@ -815,6 +815,37 @@ fn usage_below_seventy_percent_is_ok_and_aggregates_every_bucket() {
     assert_eq!(storage.per_mille(), 300);
 }
 
+/// Live Cloudflare answers carry account-level operations (`ListBuckets`)
+/// with `"bucketName": ""`; the first live run read them as malformed.
+#[test]
+fn account_level_operations_with_an_empty_bucket_name_count_toward_the_meters() {
+    let live_row = json!({"dimensions": {"actionType": "ListBuckets", "bucketName": ""}, "sum": {"requests": 17}});
+    let mut answer: Value = serde_json::from_str(&analytics(&[(BUCKET, 1_000)], &[(BUCKET, "PutObject", 3)])).expect("json");
+    answer["data"]["viewer"]["accounts"][0]["r2OperationsAdaptiveGroups"].as_array_mut().expect("list").push(live_row);
+    let report = usage_with(200, answer.to_string());
+    assert_eq!(report.state, UsageState::Ok, "{}", report.reason);
+    let [storage, class_a, _] = report.meters.expect("meters");
+    assert_eq!((storage.used, class_a.used), (1_000, 20));
+    assert_eq!(report.account_operations.class_a, 17);
+    assert_eq!(report.buckets.keys().collect::<Vec<_>>(), [BUCKET], "no bucket is invented for the account");
+    assert_eq!(report.buckets[BUCKET].class_a, 3);
+    let document = evidence_client::canonical::canonical(&report.to_json());
+    assert!(document.contains("\"account_operations\":{\"class_a\":17,\"class_b\":0,\"free\":0}"), "{document}");
+
+    let empty_storage = analytics(&[("", 1)], &[]);
+    let null_operation = analytics(&[], &[(BUCKET, "ListBuckets", 1)]).replace("\"bucketName\":\"rusty-biscuit-evidence\"", "\"bucketName\":null");
+    let absent_operation = analytics(&[], &[(BUCKET, "ListBuckets", 1)]).replace(",\"bucketName\":\"rusty-biscuit-evidence\"", "");
+    for (body, expected) in [
+        (empty_storage, "r2StorageAdaptiveGroups/0/dimensions/bucketName is empty"),
+        (null_operation, "r2OperationsAdaptiveGroups/0/dimensions/bucketName is null"),
+        (absent_operation, "r2OperationsAdaptiveGroups/0/dimensions/bucketName is absent"),
+    ] {
+        let report = usage_with(200, body.clone());
+        assert_eq!(report.state, UsageState::Unavailable, "{body}");
+        assert!(report.reason.contains(expected), "{expected}: {}", report.reason);
+    }
+}
+
 #[test]
 fn usage_alerts_at_exactly_seventy_percent_of_any_allowance_and_not_at_69_9() {
     let cases: [UsageCase; 5] = [

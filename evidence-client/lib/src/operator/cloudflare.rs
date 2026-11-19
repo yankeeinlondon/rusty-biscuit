@@ -460,7 +460,8 @@ impl<'a> At<'a> {
         }
     }
 
-    /// A string that may be empty (a lifecycle prefix).
+    /// A string that may be empty (a lifecycle prefix, an account-level
+    /// operation's bucket name).
     pub(crate) fn string(&self, object: &Object, pointer: &str, name: &str) -> Result<String, EvidenceError> {
         self.field(object, pointer, name)?
             .as_str()

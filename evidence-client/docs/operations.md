@@ -243,7 +243,10 @@ shared, and compares the totals with the free allowances:
 | (free) | — | `DeleteObject`, `DeleteBucket`, `AbortMultipartUpload` |
 
 An operation type the client does not recognize is counted as Class A, to
-be safe, and listed under `unclassified`.
+be safe, and listed under `unclassified`. Some operations belong to the
+account rather than to a bucket: Cloudflare reports `ListBuckets` with an
+empty bucket name. Those count toward the meters like any other and are
+totaled under `account_operations`, never as a bucket.
 
 | State | When | Exit |
 | --- | --- | --- |
@@ -254,7 +257,8 @@ be safe, and listed under `unclassified`.
 `unavailable` is never reported as `ok`. Nothing upgrades the plan or
 deletes evidence at any threshold: an alert is for you to decide on. The
 `operator_usage` document carries the period, each meter (`used`,
-`allowance`, `per_mille`, `alert`), per-bucket totals, and a `reason`.
+`allowance`, `per_mille`, `alert`), per-bucket totals, the
+`account_operations` totals, and a `reason`.
 
 ### The monitoring workflow
 

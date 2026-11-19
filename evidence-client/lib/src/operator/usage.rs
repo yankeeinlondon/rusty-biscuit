@@ -116,6 +116,9 @@ pub struct UsageReport {
     /// Absent when unavailable.
     pub meters: Option<[Meter; 3]>,
     pub buckets: BTreeMap<String, BucketUsage>,
+    /// Operations Cloudflare attributes to no bucket (`ListBuckets`
+    /// arrives with an empty `bucketName`); billed like any other.
+    pub account_operations: BucketUsage,
     /// Action types of unknown class, counted as Class A.
     pub unclassified: BTreeMap<String, u64>,
     /// Why the state is what it is.
@@ -159,6 +162,12 @@ impl UsageReport {
                 (name.clone(), Json::Object(bucket))
             })
             .collect::<Object>();
+        let mut account = Object::new();
+        account
+            .insert("class_a", Json::uint(self.account_operations.class_a))
+            .insert("class_b", Json::uint(self.account_operations.class_b))
+            .insert("free", Json::uint(self.account_operations.free));
+        object.insert("account_operations", Json::Object(account));
         let unclassified = self.unclassified.iter().map(|(action, count)| (action.clone(), Json::uint(*count))).collect::<Object>();
         object.insert("buckets", Json::Object(buckets)).insert("unclassified", Json::Object(unclassified));
         Json::Object(object)
@@ -171,13 +180,11 @@ pub async fn usage(api: &Cloudflare, now: u64) -> UsageReport {
     let period_start = format!("{}-01T00:00:00Z", &date[..7]);
     let period_end = super::journal::timestamp(now);
     match read(api, &period_start, &period_end).await {
-        Ok((buckets, unclassified)) => {
+        Ok((buckets, account_operations, unclassified)) => {
             let storage = Meter { used: buckets.values().map(|bucket| bucket.peak_bytes).sum(), allowance: FREE_STORAGE_BYTES };
-            let class_a = Meter {
-                used: buckets.values().map(|bucket| bucket.class_a).sum(),
-                allowance: FREE_CLASS_A,
-            };
-            let class_b = Meter { used: buckets.values().map(|bucket| bucket.class_b).sum(), allowance: FREE_CLASS_B };
+            let every = || buckets.values().chain(std::iter::once(&account_operations));
+            let class_a = Meter { used: every().map(|bucket| bucket.class_a).sum(), allowance: FREE_CLASS_A };
+            let class_b = Meter { used: every().map(|bucket| bucket.class_b).sum(), allowance: FREE_CLASS_B };
             let meters = [storage, class_a, class_b];
             let names = ["storage", "Class A operations", "Class B operations"];
             let alerting: Vec<String> = meters
@@ -197,7 +204,7 @@ pub async fn usage(api: &Cloudflare, now: u64) -> UsageReport {
                     ),
                 )
             };
-            UsageReport { state, period_start, period_end, meters: Some(meters), buckets, unclassified, reason }
+            UsageReport { state, period_start, period_end, meters: Some(meters), buckets, account_operations, unclassified, reason }
         }
         Err(error) => UsageReport {
             state: UsageState::Unavailable,
@@ -205,13 +212,14 @@ pub async fn usage(api: &Cloudflare, now: u64) -> UsageReport {
             period_end,
             meters: None,
             buckets: BTreeMap::new(),
+            account_operations: BucketUsage::default(),
             unclassified: BTreeMap::new(),
             reason: api.redact(&error.to_string()),
         },
     }
 }
 
-type Read = (BTreeMap<String, BucketUsage>, BTreeMap<String, u64>);
+type Read = (BTreeMap<String, BucketUsage>, BucketUsage, BTreeMap<String, u64>);
 
 async fn read(api: &Cloudflare, start: &str, end: &str) -> Result<Read, EvidenceError> {
     let mut variables = Object::new();
@@ -248,14 +256,15 @@ async fn read(api: &Cloudflare, start: &str, end: &str) -> Result<Read, Evidence
         let entry = buckets.entry(bucket).or_default();
         entry.peak_bytes = entry.peak_bytes.max(bytes);
     }
+    let mut account_operations = BucketUsage::default();
     let mut unclassified: BTreeMap<String, u64> = BTreeMap::new();
     for (pointer, group) in at.elements(operations, &format!("{pointer}/r2OperationsAdaptiveGroups"))? {
         let dimensions = at.object(group, &pointer, "dimensions")?;
-        let bucket = at.text(dimensions, &format!("{pointer}/dimensions"), "bucketName")?;
+        let bucket = at.string(dimensions, &format!("{pointer}/dimensions"), "bucketName")?;
         let action = at.text(dimensions, &format!("{pointer}/dimensions"), "actionType")?;
         let sum = at.object(group, &pointer, "sum")?;
         let requests = at.count(sum, &format!("{pointer}/sum"), "requests")?;
-        let entry = buckets.entry(bucket).or_default();
+        let entry = if bucket.is_empty() { &mut account_operations } else { buckets.entry(bucket).or_default() };
         match classify(&action) {
             Some(OperationClass::A) => entry.class_a = entry.class_a.saturating_add(requests),
             Some(OperationClass::B) => entry.class_b = entry.class_b.saturating_add(requests),
@@ -266,5 +275,5 @@ async fn read(api: &Cloudflare, start: &str, end: &str) -> Result<Read, Evidence
             }
         }
     }
-    Ok((buckets, unclassified))
+    Ok((buckets, account_operations, unclassified))
 }
