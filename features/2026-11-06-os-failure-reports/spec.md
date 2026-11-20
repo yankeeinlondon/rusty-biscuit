@@ -37,7 +37,6 @@ implemented: false
 needs_rulings: true
 required_rulings:
   - Choose how reconciliation discovers run records after a missed notification.
-  - Choose where report updates go after a developer takes ownership.
   - Choose where per-environment delivery state is persisted.
 rulings:
   - id: run-record-home
@@ -64,6 +63,16 @@ rulings:
       run as incomplete. There is no scheduled recovery (ruling no-
       nightly of 2026-11-06-merge-triggered-os-runs); a manually
       dispatched re-check is the recovery path.
+
+  - id: post-handoff-update-surface
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      After a developer takes ownership, refreshed findings go to one
+      dedicated comment that this feature owns and edits in place; the
+      pull request body is never rewritten, so a developer's edit cannot
+      be overwritten. The comment is written with the workflow's own
+      identity; no GitHub App is introduced for it.
 ---
 
 # Turn OS failures into a fix pull request

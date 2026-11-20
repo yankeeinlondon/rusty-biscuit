@@ -172,6 +172,28 @@ rulings:
       available only to the job that opens the draft Release PR; a
       missing key, a rejected model ID, or any provider error falls back
       to release-plz's deterministic notes (ruling ci-ai-release-notes).
+
+  - id: notes-location
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      Release notes live in each package's changelog section, which
+      becomes the GitHub Release body; the pull request description only
+      mirrors them, so an edit made only to the description is not
+      published. release-guard already permits changelog edits.
+  - id: release-branch-prefix
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      The draft Release PR keeps the release-plz- branch prefix;
+      release-guard decides by parsed content, not by branch name.
+  - id: format-only-manifest-edit
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      A manifest edit that changes only formatting and bumps no version
+      is an ordinary change, not a release edit, and is scheduled
+      normally.
 ---
 
 # The Release Process

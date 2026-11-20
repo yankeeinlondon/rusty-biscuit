@@ -96,6 +96,14 @@ rulings:
       main's commit, including failures that have no test record (for
       example a build failure). 2026-11-06-os-failure-reports owns the
       R2 record format (its ruling run-record-home).
+  - id: nightly-removal-order
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      Already decided by ruling no-nightly: the scheduled trigger is
+      removed with this spec's change, not kept until R2 is active; a
+      manually dispatched re-check of main's tip is the recovery for a
+      lost run.
 implemented: false
 ---
 

@@ -30,7 +30,6 @@ required_rulings:
   - Where host test reports and proof bytes can wait for ingestion
   - How callers without bucket access discover that Git notes have been retired
   - Whether to keep or delete the legacy acceptance repository
-  - Which protected GitHub environment holds the short-lived retirement token
 created: 2026-11-18
 related:
   - 2026-11-13-r2-evidence
@@ -44,6 +43,16 @@ related:
   - 2026-11-06-python-retirement
   - 2026-10-26-change-detection
   - 2026-11-18-frontmatter-env-include
+
+rulings:
+  - id: retirement-environment
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      CLOUDFLARE_RETIREMENT_API_TOKEN is held in the evidence-operator
+      environment, as ruling single-operator-environment of
+      2026-11-13-r2-evidence puts every protected evidence credential
+      there.
 ---
 
 # Evidence pipeline readiness

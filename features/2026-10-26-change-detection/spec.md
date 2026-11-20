@@ -45,6 +45,15 @@ rulings:
       When the worth-it spike ends with `insufficient-data`, Phase 4 is
       closed for this feature: record the verdict with its counts and stop at
       the advisory CLI. A later rerun with more data is a new spec.
+
+  - id: advisory-manifest-source
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      The advisory command reads package manifests from the captured
+      trees on each side of the comparison, not from cargo metadata,
+      because cargo metadata reads only the working tree and cannot
+      describe a historical or staged side.
 ---
 
 # Change detection and blast radius

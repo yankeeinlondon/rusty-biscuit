@@ -62,6 +62,16 @@ rulings:
       compiles the in-process library; L1 on all four environments still
       proves portability. Add a Windows asset only if a native Windows
       CI job ever needs the prebuilt planner.
+
+  - id: plan-publication-path
+    decided_by: Claude (delegated by Ken Snyder)
+    decided_on: 2026-11-19
+    decision: >-
+      The scope job stays read-only and hands its plan to the protected
+      ingestion path, which alone writes plans and context index objects
+      to R2; conflict markers live under rb/plans/conflicts/. This
+      follows actions-central-writer and keeps writer credentials out of
+      ci-gate jobs.
 ---
 
 # Port the planner to Rust
