@@ -17,7 +17,7 @@ name: Release publication
 # Every caller shares the `r2-release-publication` group with cancellation
 # disabled, so a second request waits for an active publication instead of
 # interrupting it. The workflow's own token only reads: the bucket's writer
-# credential comes from the `evidence-writer` environment (default branch
+# credential comes from the `evidence-operator` environment (default branch
 # only), and every GitHub write uses the release App's short-lived
 # installation token, minted immediately before release-plz runs. It runs on
 # the R2 path only; on the Git-note path there is nothing to authorize with,
@@ -80,7 +80,7 @@ jobs:
     if: needs.authority.outputs.authority == 'r2'
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    environment: evidence-writer
+    environment: evidence-operator
     permissions:
       contents: read
     concurrency:

@@ -49,7 +49,7 @@
   artifact; `r2` selects the evidence bucket, where `evidence-ingest.yml`
   ingests every completed run, certifies post-merge coverage anchors, and
   calls the one release job (`release-publication.yml`). Only jobs in the
-  `evidence-writer` environment hold the bucket's writer credential, and none
+  `evidence-operator` environment hold the bucket's writer credential, and none
   of them is in `ci-gate`. See `docs/cicd/evidence-ingestion.md`.
 - **Compile coverage is per target kind.** L1 covers `lib`, `bin`, and `test`; a
   `check` cell exists where `example` or `bench` targets are declared, and on

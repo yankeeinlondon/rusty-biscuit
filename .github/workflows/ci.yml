@@ -185,7 +185,7 @@ jobs:
   # `evidence-ingest.yml` uses.
   #
   # PROTECTED. This is the only `ci.yml` job holding the bucket's writer
-  # credential, and it receives it through the `evidence-writer` environment,
+  # credential, and it receives it through the `evidence-operator` environment,
   # whose deployment branch policy admits `main` alone: a pull request that
   # edited this job could not obtain it. It runs default-branch code on the
   # post-merge queue's events only, checks out the admitted head without
@@ -200,7 +200,7 @@ jobs:
       (github.event_name == 'push' || github.event_name == 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: evidence-writer
+    environment: evidence-operator
     permissions:
       contents: read
       actions: read

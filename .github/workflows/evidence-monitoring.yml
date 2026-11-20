@@ -10,7 +10,7 @@ name: Evidence monitoring
 # PROTECTED. It runs on a schedule and by dispatch on the default branch
 # only, never on a pull request event, and checks out the default branch.
 # The metrics token (Account Analytics Read, no object access) comes from
-# the `evidence-monitoring` environment, whose deployment branch policy
+# the `evidence-operator` environment, whose deployment branch policy
 # admits the default branch alone. A failure fails this workflow, never
 # `ci-gate`. Until the evidence client's pin exists, it reports that and
 # does nothing.
@@ -34,7 +34,7 @@ jobs:
       github.repository == 'yankeeinlondon/rusty-biscuit'
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    environment: evidence-monitoring
+    environment: evidence-operator
     permissions:
       contents: read
     steps:

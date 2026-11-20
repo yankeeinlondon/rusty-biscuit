@@ -23,7 +23,7 @@ name: Evidence ingestion
 # ingested: its artifacts stay in the run, and its cells are executed again
 # after the merge, by the post-merge run.
 #
-# CREDENTIALS. The bucket's writer credential lives in the `evidence-writer`
+# CREDENTIALS. The bucket's writer credential lives in the `evidence-operator`
 # environment, whose deployment branch policy admits the default branch
 # alone, and only the jobs that write declare it. Ingestion runs only on the
 # R2 path (`evidence-client/docs/cutover.md`); on the Git-note path the
@@ -100,7 +100,7 @@ jobs:
     if: needs.authority.outputs.authority == 'r2'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: evidence-writer
+    environment: evidence-operator
     permissions:
       actions: read
       contents: read
@@ -162,7 +162,7 @@ jobs:
       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: evidence-writer
+    environment: evidence-operator
     permissions:
       actions: read
       contents: read

@@ -32,7 +32,7 @@ verified as `main`'s history; the checkout has `fetch-depth: 0`). Under `notes` 
 unchanged (`--proven-event pull_request`, `nightly-anchors`,
 `certify-nightly`, `publish-observations`). Under `paused` nothing is reused
 or published and the nightly plans in full. The writer credential is reached
-only through the `evidence-writer` GitHub Environment (default branch only);
+only through the `evidence-operator` GitHub Environment (default branch only);
 `docs/cicd/evidence-ingestion.md` is the record.
 
 **No job owns a test suite on CI's behalf.** `preflight` is bootstrap

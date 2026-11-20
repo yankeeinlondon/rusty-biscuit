@@ -11311,7 +11311,7 @@ fn holds_the_writer_credential(text: &str) -> bool {
 }
 
 /// The writer credential reaches exactly the protected jobs that write, each
-/// through the `evidence-writer` environment (whose deployment branch policy
+/// through the `evidence-operator` environment (whose deployment branch policy
 /// admits the default branch alone). No producer, no pull-request job, and no
 /// reusable CI workflow can name it.
 #[test]
@@ -11322,8 +11322,8 @@ fn the_evidence_writer_credential_is_held_only_by_protected_jobs() {
             if holds_the_writer_credential(&executable_lines(&block)) {
                 let id = job_id(&block);
                 assert!(
-                    block.contains("\n    environment: evidence-writer\n"),
-                    "{file} `{id}` holds the writer credential outside the `evidence-writer` environment"
+                    block.contains("\n    environment: evidence-operator\n"),
+                    "{file} `{id}` holds the writer credential outside the `evidence-operator` environment"
                 );
                 holders.push(format!("{file}:{id}"));
             }
@@ -11572,7 +11572,7 @@ fn evidence_monitoring_is_protected_and_holds_no_object_credential() {
         "monitoring runs on the default branch only"
     );
     assert_eq!(job_permissions(&usage), [("contents".to_owned(), "read".to_owned())]);
-    assert!(usage.contains("environment: evidence-monitoring"), "the metrics token lives in its own environment");
+    assert!(usage.contains("environment: evidence-operator"), "the metrics token lives in the protected operator environment");
     assert!(!source.contains("EVIDENCE_R2_"), "monitoring holds no object credential");
     let body = executable_lines(&usage);
     assert!(

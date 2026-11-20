@@ -8,7 +8,7 @@ name: Evidence maintenance
 #
 # PROTECTED. It runs on a schedule and by dispatch on the default branch
 # only, never on a pull request event, and checks out the default branch.
-# The writer credential comes from the `evidence-writer` environment, whose
+# The writer credential comes from the `evidence-operator` environment, whose
 # deployment branch policy admits the default branch alone. On the Git-note
 # path, and while the authority is paused, there is nothing to maintain and
 # nothing runs. A failure fails this workflow, never `ci-gate`.
@@ -70,7 +70,7 @@ jobs:
     if: needs.authority.outputs.authority == 'r2'
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    environment: evidence-writer
+    environment: evidence-operator
     permissions:
       contents: read
       pull-requests: read

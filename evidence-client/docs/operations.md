@@ -197,31 +197,30 @@ only if you name that host again.
 ## Set the GitHub environments and secrets
 
 The client never calls GitHub for this; run these `gh` commands yourself
-from the repository checkout. First create the two protected environments,
-each admitting only the `main` branch:
+from the repository checkout. First create the one protected environment,
+admitting only the `main` branch:
 
 ```sh
-for environment in evidence-writer evidence-monitoring; do
-  gh api -X PUT "repos/{owner}/{repo}/environments/${environment}" \
-    -F 'deployment_branch_policy[protected_branches]=false' \
-    -F 'deployment_branch_policy[custom_branch_policies]=true'
-  gh api -X POST "repos/{owner}/{repo}/environments/${environment}/deployment-branch-policies" \
-    -f name=main -f type=branch
-done
+gh api -X PUT "repos/{owner}/{repo}/environments/evidence-operator" \
+  -F 'deployment_branch_policy[protected_branches]=false' \
+  -F 'deployment_branch_policy[custom_branch_policies]=true'
+gh api -X POST "repos/{owner}/{repo}/environments/evidence-operator/deployment-branch-policies" \
+  -f name=main -f type=branch
 ```
 
 Then load the secret files (`gh secret set -f` reads `NAME=value` lines):
 
 ```sh
 cd ~/.rusty-biscuit/evidence-client/operations/secrets
-gh secret set -f writer.env --env evidence-writer     # EVIDENCE_R2_*, protected writers only
+gh secret set -f writer.env --env evidence-operator   # EVIDENCE_R2_*, protected jobs only
+gh secret set -f metrics.env --env evidence-operator  # CLOUDFLARE_METRICS_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 gh secret set -f reader.env                           # EVIDENCE_R2_READ_*, repository secrets
-gh secret set -f metrics.env --env evidence-monitoring # CLOUDFLARE_METRICS_API_TOKEN, CLOUDFLARE_ACCOUNT_ID
 ```
 
-The writer credential lives only in the `evidence-writer` environment, so
-only the protected jobs that name it (ingestion, promotion, retention, and
-the release job) can read it. The read-only credential is a repository
+The writer credential lives only in the `evidence-operator` environment, so
+only the protected jobs that name it (ingestion, promotion, retention,
+monitoring, operator workflows, and the release job) can read it, and only
+when running from `main`. The read-only credential is a repository
 secret, readable by same-repository pull-request jobs; a leak exposes only
 test reports. Delete the `.env` files once they are loaded.
 
@@ -263,7 +262,7 @@ deletes evidence at any threshold: an alert is for you to decide on. The
 ### The monitoring workflow
 
 `.github/workflows/evidence-monitoring.yml` runs this command daily and on
-manual dispatch, on the default branch only, in the `evidence-monitoring`
+manual dispatch, on the default branch only, in the `evidence-operator`
 environment (it maps `CLOUDFLARE_METRICS_API_TOKEN` to
 `CLOUDFLARE_API_TOKEN`). The metrics token reads analytics only and holds
 no object access. An alert or an unavailable result fails the job with an

@@ -102,7 +102,7 @@ nowhere else.
 | `area-drift` | yes | checks that the planner's areas match `sniff`; skipped when nothing can move area derivation |
 | `permission-scope` | yes | reports whether the change may widen the repository's committed permissions, using only the base commit's trusted code, as one pull-request comment when it may; compiles the checker only when a permission input changed, and fails only when the checker errors |
 | `ci-gate` | yes — **the required check** | a policy-free fold of the seven above |
-| `promote` | no | R2 path only: copies merged pull requests' evidence into `main` before a post-merge or nightly run plans; holds the writer credential through the `evidence-writer` environment |
+| `promote` | no | R2 path only: copies merged pull requests' evidence into `main` before a post-merge or nightly run plans; holds the writer credential through the `evidence-operator` environment |
 | `certify-nightly` | no | Git-note path only: publishes successful nightly coverage certifications; failure still fails the scheduled run |
 | `publish-observations` | no | Git-note path only: publishes finished post-merge and nightly cells' observations; failure still fails the run |
 | `ci-reporting` | no (`continue-on-error: true`) | renders one reader-facing report of the run |

@@ -175,9 +175,9 @@ retention sweep`. The rules are in [the retention guide](../../evidence-client/d
 | Credential | Where it is stored | Who holds it |
 |---|---|---|
 | `EVIDENCE_R2_READ_*` (read-only) | repository secrets | the authority steps, `scope`'s verification, and `distribute-binaries.yml`'s `preflight` and `upload` |
-| `EVIDENCE_R2_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` (writer) | the `evidence-writer` environment | `ci.yml` `promote`, `evidence-ingest.yml` `ingest` and `certify`, `release-publication.yml` `publish`, `evidence-maintenance.yml` `retention` |
+| `EVIDENCE_R2_ENDPOINT`, `_BUCKET`, `_ACCESS_KEY_ID`, `_SECRET_ACCESS_KEY` (writer) | the `evidence-operator` environment | `ci.yml` `promote`, `evidence-ingest.yml` `ingest` and `certify`, `release-publication.yml` `publish`, `evidence-maintenance.yml` `retention` |
 
-A GitHub **environment** is a named set of secrets with its own rules. The `evidence-writer`
+A GitHub **environment** is a named set of secrets with its own rules. The `evidence-operator`
 environment's deployment branch policy admits the default branch only, so a job running for a
 pull request branch cannot obtain the writer credential even if the pull request edits a workflow.
 Every writer job also checks out default-branch code without persisting Git credentials, and
@@ -195,7 +195,7 @@ These pieces must exist before the authority is set to `r2`:
   `PATH`. The action exists; the pin is generated from the client's first published release (see
   [installing the client in CI](../../evidence-client/docs/installation.md)), so until that
   release exists every step that uses the action fails visibly;
-- the `evidence-writer` environment, with its branch policy and the four writer secrets, and the
+- the `evidence-operator` environment, with its branch policy and the four writer secrets, and the
   four `EVIDENCE_R2_READ_*` repository secrets, issued as
   [the operations guide](../../evidence-client/docs/operations.md) describes.
 
