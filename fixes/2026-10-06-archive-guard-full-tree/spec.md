@@ -2,7 +2,7 @@
 kind: fix
 name: archive-guard-full-tree
 date: 2026-10-06
-status: draft-spec
+status: finalized-spec
 depends-on:
   - 2026-11-06-any-host-evidence
 next_spec: 2026-11-06-merge-triggered-os-runs
@@ -14,8 +14,9 @@ related:
   - 2026-11-17-too-much-work
 reviewed: true
 reviewed_by: codex/gpt-6.1-sol
-reviewed_on: "2026-10-06"
+reviewed_on: "2026-11-19"
 review_iterations: 0
+needs_rulings: false
 clarified: false
 implemented: false
 human_review: true
@@ -50,7 +51,7 @@ always scans the full eligible corpus: the Rust files admitted by the existing
 scanner's exclusions. The planner keeps deciding **whether**
 the guard runs (this fix does not change its selection rules) but no longer tells it
 **what** to scan, so the plan's `archive_guard` section, its Python emitter and
-validator, its Rust reader, and the two cross-language contract tests that run
+validator, its Rust reader, and the four cross-language contract tests that run
 the whole planner to exercise that handoff are removed. The resolved plan's
 schema version moves from 8 to 9.
 
@@ -61,16 +62,21 @@ reliable **selection** of the guard, is kept as it is.
 *Pipeline placement (2026-11-19).* This fix runs in the evidence pipeline
 immediately after `2026-11-06-any-host-evidence` and before
 `2026-11-06-merge-triggered-os-runs`. That feature takes resolved plan
-version 8 (ruling `resolved-plan-version`), so this fix moves the plan from
-8 to 9. By then `2026-11-13-r2-evidence` Phase 8 has deleted
-`local_evidence.py`, `hosted_observations.py`, and their tests, so they need
-no update here; update any other plan consumer that still exists. Landing it
+version 8, as required by that prerequisite's frontmatter decision about
+mandatory reporting and guard selections, so this fix moves the plan from
+8 to 9. The prerequisite stages retirement of legacy evidence readers until
+its activation receipt permits cleanup; do not assume a numbered phase has
+already deleted `local_evidence.py`, `hosted_observations.py`, or their tests.
+Update every surviving plan consumer, including any retained notes-mode path
+and any staged cleanup patch affected by this change. Do not delete legacy
+readers or activate evidence storage as part of this fix. Landing it
 before `2026-11-06-rust-ci-planner` means the behavior-preserving Rust port
 never carries the `archive_guard` scope handoff.
 
-*Refreshed 2026-11-19* against the current tree: the nightly environment
-policy, the landed key helper, the scanner's tokenization prefilter, the plan
-renderer's new file, and two further plan-fixture consumers. See
+*Reviewed 2026-11-19* against the current tree and prerequisite contracts:
+event scheduling, the landed key helper, the scanner's tokenization
+prefilter, the plan display, dependency users, schema mirrors, and the staged
+retirement of evidence readers. See
 [Coordination with `2026-11-17-too-much-work`](#coordination-with-2026-11-17-too-much-work)
 for how this fix relates to that selection change.
 
@@ -95,6 +101,11 @@ fallbacks; this fix does not change which expressions are accepted. Its
 | `every_allowlist_entry_still_names_a_live_site` | **always the full tree** |
 
 ### Where it runs
+
+A **cell** is one planned check for a package on an operating-system
+environment, such as `test-toolkit` lint on `ubuntu-latest`. A **companion
+suite** is an additional required check attached to that cell; the archive
+path guard is one such suite.
 
 - **CI (authoritative):** as the `archive-path-guard` companion suite of
   `test-toolkit`'s `lint` cell on `ubuntu-latest` (`_package-ci.yml`, step
@@ -156,22 +167,25 @@ the figure above. It has not been re-measured; acceptance 5 records it.
 
 ### The handoff's contract tests are expensive in archive mode
 
-Two tests in `tools/test-toolkit/tests/ci_workflow_contracts.rs` exist only to
+Four tests in `tools/test-toolkit/tests/ci_workflow_contracts.rs` exist only to
 prove that the Python emitter and the Rust reader agree:
 
 - three `the_shipped_planner_emits_a_{documentation,full_scope,changed_file}_plan_the_guards_reader_accepts`
   tests run the shipped planner against the real workspace, once per shape
-  (`-- README.md` → not selected, `--all` → full, `-- tools/test-toolkit/src/archive_guard.rs`
+  (`-- prompts/_docs.md` → not selected, `--all` → full, `-- tools/test-toolkit/src/archive_guard.rs`
   → changed), and parse each result with `GuardPlan::from_plan_json`.
 - `the_shipped_planner_omits_deletions_and_the_reader_refuses_an_unexpected_absence`
   checks that deleted paths are omitted from `changed` and that the reader
   refuses a listed path that does not exist.
 
-On hosted CI, each test took 64–82 s on `ubuntu-latest`, and both timed out
-at 90 s on `windows-latest` (runs 37529082394, 37537695506). At the time those
-timeouts kept `test-toolkit` L1 red on `windows-latest`. `windows-latest` is now
-scheduled only by the nightly, `workflow_dispatch`, and `ci:all-os` pull
-requests, so that is where such a timeout would show.
+Historical hosted runs reported 64–82 s on `ubuntu-latest` and 90 s
+timeouts on `windows-latest` (runs 37529082394, 37537695506). Those
+measurements describe the earlier two-test arrangement, not four individually
+measured tests in today's split suite. At the time the timeouts kept
+`test-toolkit` L1 red on `windows-latest`. The current environment table
+schedules Windows on pushes to `main`, the nightly, `workflow_dispatch`,
+and `ci:all-os` pull requests; any required Windows cell without reusable
+evidence can expose a timeout.
 
 Archive-mode runs on the build hosts (`BUILD_WSL` and `BUILD_WIN` through
 `just cross-check`) located the cause. Their durations do not predict hosted CI
@@ -180,18 +194,18 @@ was the planner's first build-key call. An archive checkout has no `target/`,
 so `scripts/ci/build_key.py` falls back to `cargo run` and compiles `ci-build`.
 Every plan computes at least one key, including a plan for a `README.md`-only
 change. In the same runs, the test-input scan was a small share of the time.
-Giving test 1 an input that skips the scan left both tests above nextest's
-30 s slow mark on `BUILD_WIN`.
+Giving the documentation case an input that skips the scan left both historical
+tests above nextest's 30 s slow mark on `BUILD_WIN`.
 
 `2026-10-06-archive-key-helper` has since been implemented: an archive
 consumer binds the artifact's verified `ci-build` as the key helper, and
 `build_key.py` no longer falls back to `cargo run`. That removes the compile
 these tests paid for. No hosted `windows-latest` duration for them has been
 recorded since. The timeouts are therefore not, on their own, a
-reason for this spec. Deleting the two tests removes their cost along with the
-handoff they prove, but the case for removing the handoff rests on the
-subsections before and after this one: the scan cost and the detection goal. Whether the `windows-latest`
-timeout clears is judged from `windows-latest` runs.
+reason for this spec. Deleting the four current tests removes their cost
+along with the handoff they prove, but the case for removing the handoff rests
+on the scan cost and the detection goal. Whether the `windows-latest` timeout
+clears is judged from `windows-latest` runs.
 
 ### Why the original reason no longer holds
 
@@ -242,8 +256,10 @@ scan policy and a plan reader solely for it.
 - Change [scan](../../tools/test-toolkit/src/archive_guard.rs), the
   `test-toolkit` function that discovers and checks source, to
   `scan(root: &Path) -> Result<ScanReport, GuardError>`. It always uses the
-  existing full-tree discovery. Keep the eligibility policy, directory and
-  own-source exclusions, exemption list, matcher, traversal behavior, and
+  existing full-tree discovery. “Full tree” means eligible files on disk in
+  the runtime checkout, including files outside Cargo workspace members; it
+  does not mean a Git-tracked-file list or a package-only scan. Keep the
+  eligibility policy, directory and own-source exclusions, exemption list, matcher, traversal behavior, and
   filesystem error handling unchanged.
 - Remove [GuardPlan and ScanMode](../../tools/test-toolkit/src/archive_guard.rs),
   the `test-toolkit` types that parse the plan and represent selectable scan
@@ -254,7 +270,9 @@ scan policy and a plan reader solely for it.
 - Simplify [ScanReport](../../tools/test-toolkit/src/archive_guard.rs), the
   `test-toolkit` scan result: retain the checked-file count and violations;
   remove stored mode and changed-list-only `ineligible` state. Its summary
-  still identifies `mode=full-tree` and the actual checked-file count.
+  still identifies `mode=full-tree` and the actual checked-file count. Files
+  read and rejected by the tokenization prefilter still count as checked;
+  this count measures coverage, not the number of tokenized files.
 - Keep both tests in the [real-checkout driver](../../tools/test-toolkit/tests/archive_path_guard.rs).
   The violation test prints the summary and explicitly fails if it checked
   zero files. Printing a zero count alone does not prevent a false pass.
@@ -270,10 +288,18 @@ scan policy and a plan reader solely for it.
   stale claims about a plan, changed-file scans, or selectable modes. Update
   any affected public exports; `src/lib.rs` currently exposes the module
   rather than re-exporting the removed types.
-- Move `serde_json` back to `[dev-dependencies]` in
-  [the package manifest](../../tools/test-toolkit/Cargo.toml): the plan reader
-  is its only current library user, while contract tests still need JSON.
-  Update the dependency comment and dependency documentation together.
+- Keep `serde_json` in `[dependencies]` in
+  [the package manifest](../../tools/test-toolkit/Cargo.toml). The
+  [fake-editor support](../../tools/test-toolkit/src/fake_editor.rs) in
+  `test-toolkit` uses it to write and read standard-input/output reports
+  from library code, independently of the guard. Update the manifest comment
+  that currently attributes this dependency only to the retired plan reader,
+  and correct any dependency documentation making that claim.
+
+> **Review note — retain the shared JSON dependency.** Removing one library
+> consumer does not make JSON test-only: moving this dependency would break
+> the fake-editor library and its consumers. The guard loses its JSON reader
+> without changing the package's dependency classification.
 
 ### Planner selection (`repo-deps`)
 
@@ -314,10 +340,9 @@ The Python planner in the `repo-deps` package owns scheduling.
   `archive_guard_scope` docstring says a `schedule` run schedules WSL2 alone;
   that is stale (the nightly schedules `windows-latest` and `wsl2-ubuntu`), and
   its replacement states the rule in terms of the scheduled environments.
-- Selection tests pin the selection policy in force when this fix is
-  implemented. If `2026-11-17-too-much-work` lands first and narrows when an
-  ordinary `test-toolkit` lint cell exists, these tests follow that result
-  rather than restoring the broader selection.
+- Selection tests pin the policy inherited from this fix's prerequisites.
+  The later `2026-11-17-too-much-work` changes those expectations alongside
+  its intended selection changes, without restoring scope-dependent scanning.
 
 ### Resolved plan schema (version 8 → 9)
 
@@ -336,7 +361,13 @@ implementation change:
   `repo-deps` [rollup reader](../../scripts/ci-rollup.rs), the pre-push hook's
   `plan-*.json` fixtures and `affected_scope_stub.py`, and
   `scripts/ci/plan_fixtures.py`. Remove the guard's mirror altogether.
-  Search other plan fixtures and assertions for hard-coded version 8.
+  Include the `resolved-plan` entry in
+  [the generation table](../../evidence-client/lib/src/contracts.rs) in the
+  `evidence-client` package; its
+  [generation agreement tests](../../evidence-client/lib/tests/l1/generations.rs)
+  compare it directly with the schema owner. Search other plan fixtures and
+  assertions for hard-coded version 8. Retain unrelated document generations
+  and historical compatibility fixtures.
 - **Keep `change_inventory.deleted` and the `--deleted` argument.** They are
   part of the existing declared change inventory, validated independently
   of scan scope. Keep the shared `diff_scope.py` parser and the deletion and
@@ -392,10 +423,14 @@ implementation change:
 ### Tests
 
 - In the `test-toolkit` [workflow contract suite](../../tools/test-toolkit/tests/ci_workflow_contracts.rs),
-  delete the two expensive tests named in the Problem section, plus the
+  delete all four planner-invoking tests named in the Problem section, plus the
   passive field-set, shared scope-corpus, and guard-specific schema-version
   tests whose reader no longer exists. Do not replace them with other
-  invocations of the shipped planner over the real workspace.
+  invocations of the shipped planner over the real workspace. Remove the
+  retired cases' `shipped_plan_cases!` macro, case-name registry, and
+  `every_shipped_plan_case_has_a_test` completeness test, plus helpers with
+  no surviving callers. Keep `python_interpreter`, which other workflow
+  contracts also use.
 - Adapt shared contracts rather than deleting them just because they mention
   the removed variable. Keep coverage of guard-only execution, required plan
   download and cell resolution, canonical recipe agreement, absence of
@@ -412,8 +447,10 @@ implementation change:
 - Update `test_schema.py`, `test_resolved_plan.py`, `test_ci_local.py`,
   `test_evidence_reuse.py`, `test_cross_check.py`, and shared plan fixtures
   (`plan_fixtures.archive_guard` is removed)
-  for the retired field and version. Retain version-first refusal, the
-  `scope-schema` miss, and unchanged validation receipt behavior. Guard lint
+  for the retired field and version where those suites survive the
+  prerequisite. Where a suite was retired, update its replacement and shared
+  fixtures instead of recreating the old suite. Retain version-first refusal,
+  the `scope-schema` miss, and unchanged validation receipt behavior. Guard lint
   cells remain non-reusable.
 - Adapt existing temporary-tree scanner tests to the mode-free API and retain
   full-tree traversal, matcher, filesystem failure, and exemption checks.
@@ -456,8 +493,9 @@ snapshots.
    agree with the lint-cell companions without reading a scope block.
 3. Implementation validation passes: `python3 -m unittest discover` in
    `scripts/ci`; `just archive-path-guard`, `just test`, and `just lint` in
-   `tools/test-toolkit`; `just test repo-deps` from the root, with its default
-   `local-tools` feature so the plan renderer is tested; and
+   `tools/test-toolkit`; `just test repo-deps evidence-client` from the root,
+   keeping `repo-deps`' default `local-tools` feature so the plan renderer and
+   the evidence client's generation agreement are tested; and
    `just test-githooks` from the root. These are implementation checks, not
    prerequisites for this document-only review.
 4. `just cross-check test-toolkit --os windows` passes. Reuse qualifying
@@ -469,16 +507,19 @@ snapshots.
    file count; a failing or unreported required companion cannot pass its
    cell. Record durations from the normal validation run for context,
    including the violation test's full-tree time with the tokenization
-   prefilter. The
-   existing measurements justify removing the handoff without a performance
+   prefilter. The existing measurements justify removing the handoff without a performance
    spike or a new timing threshold: 3.9 s measured one raw-form pass, not the
    total duration of two tests, compilation, or CI setup.
 
 ## Coordination with `2026-11-17-too-much-work`
 
 The two specs overlap in the planner and its test contracts but answer
-different questions. Neither supersedes the other, and neither depends on the
-other being implemented first.
+different questions. Neither supersedes the other. The delivery chain puts
+this scan simplification before the behavior-preserving Rust planner port;
+`2026-11-17-too-much-work` follows that port and changes selection in Rust.
+This fix therefore updates the Python planner once, and the port preserves
+its result. Do not add a second implementation or advance the later
+selection-policy changes into this fix.
 
 | | This fix | `2026-11-17-too-much-work` |
 | --- | --- | --- |
@@ -495,7 +536,7 @@ Where they meet:
   newer spec may reduce how often an ordinary owner lint cell exists (for
   example, after a comment-only `justfile` change or a maintenance-script
   change under `tools/test-toolkit`). That incidentally reduces guard runs and
-  is acceptable. What must survive either change: an eligible-source change or
+  is acceptable. What must survive the chain: an eligible-source change or
   a change to one of `ARCHIVE_GUARD_OWN_INPUTS` (deletions included) still
   selects the guard whenever the event schedules `ubuntu-latest`.
 - **Contract-test selection.** Both specs agree on the rule: a test is deleted
@@ -520,19 +561,26 @@ newer spec's question.
 scheduled WSL2 alone while the repository instructions described Linux,
 Windows, and WSL2. The environment table and the repository instructions now
 agree: `schedule` runs `windows-latest` and `wsl2-ubuntu`, and pull requests
-and pushes to `main` prove `ubuntu-latest` and `macos-latest`. The nightly
-therefore schedules no `ubuntu-latest` cell and never executes the guard;
-Linux coverage of the guard comes from pull requests and pushes. This fix does
-not change `.github/ci/environments.json`.
+prove `ubuntu-latest` and `macos-latest`, while pushes to `main` schedule
+all four environments and reuse qualifying proof. The nightly schedules no
+Linux execution cell for the guard; Linux may still produce an archive for
+WSL2, which does not select the guard. Linux coverage of the guard comes
+from pull requests and pushes. This fix does not change
+`.github/ci/environments.json`.
 
 The guard rule is unchanged: it runs only when the resolved plan contains a
 lint cell carrying its companion on `ubuntu-latest`.
 
+## Open Questions
+
+None. The review resolves the gaps within the existing scheduling, schema,
+and evidence contracts; no author ruling is required for this simplification.
+
 ## Not in scope
 
-- **Planner in Rust.** `scripts/ci/test_inputs.py` is a Rust lexer written in
-  Python and the expensive part of planning; moving it into Rust, sharing the
-  guard's lexer, is the proposed first step of an incremental migration. It
-  needs its own spec.
+- **Planner in Rust.** `2026-11-06-rust-ci-planner` owns the later
+  behavior-preserving port. This fix neither ports the Python planner nor
+  merges the guard's lexer with test-input discovery; those are separate
+  implementation concerns.
 - **Selection by affected behavior.** Narrowing which changes select ordinary
   `test-toolkit` lint cells belongs to `2026-11-17-too-much-work`.
