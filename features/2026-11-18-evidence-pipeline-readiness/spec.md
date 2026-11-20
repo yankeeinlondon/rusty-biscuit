@@ -35,7 +35,9 @@ related:
   - 2026-11-06-os-failure-reports
   - 2026-10-27-release-process
   - 2026-11-06-publish-more-channels
+  - 2026-10-06-archive-guard-full-tree
   - 2026-11-06-rust-ci-planner
+  - 2026-11-17-too-much-work
   - 2026-11-06-python-retirement
   - 2026-10-26-change-detection
   - 2026-11-18-frontmatter-env-include

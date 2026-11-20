@@ -3,13 +3,32 @@ kind: fix
 name: too-much-work
 date: 2026-11-17
 status: draft-spec
+depends-on:
+  - 2026-11-06-rust-ci-planner
+next_spec: 2026-11-06-python-retirement
 related:
   - 2026-10-06-archive-guard-full-tree
+  - 2026-10-26-change-detection
 reviewed: false
 implemented: false
 ---
 
 # Select CI work by the behavior a change can affect
+
+## Pipeline placement (2026-11-19)
+
+This fix changes selection policy, so it runs in the evidence pipeline
+immediately after `2026-11-06-rust-ci-planner` and before
+`2026-11-06-python-retirement`. The Rust port is behavior-preserving and
+explicitly refuses policy changes, so this work cannot ride along with it;
+changing the Python planner first would be ported and then discarded.
+Implement the selection changes in the Rust planner. By then
+`2026-10-06-archive-guard-full-tree` has landed, so the guard's selection
+rules are the ones its Coordination section describes. This fix is
+ownership-level selection (which gates a changed file justifies) and is
+separate from the symbol-level automatic test selection that
+`2026-10-26-change-detection` defers to its own spec. The spec still needs
+its open decisions settled and a review before it is planned.
 
 ## Problem
 

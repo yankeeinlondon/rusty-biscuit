@@ -5,7 +5,7 @@ date: 2026-11-06
 status: human-in-the-loop
 depends-on:
   - 2026-11-13-r2-evidence
-next_spec: 2026-11-06-python-retirement
+next_spec: 2026-11-17-too-much-work
 related:
   - 2026-11-06-any-host-evidence
   - 2026-11-18-evidence-pipeline-readiness

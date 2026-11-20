@@ -3,6 +3,9 @@ kind: fix
 name: archive-guard-full-tree
 date: 2026-10-06
 status: draft-spec
+depends-on:
+  - 2026-11-06-any-host-evidence
+next_spec: 2026-11-06-merge-triggered-os-runs
 related:
   - 2026-09-19-less-brittle
   - 2026-10-05-worker-git-processes
@@ -49,11 +52,21 @@ the guard runs (this fix does not change its selection rules) but no longer tell
 **what** to scan, so the plan's `archive_guard` section, its Python emitter and
 validator, its Rust reader, and the two cross-language contract tests that run
 the whole planner to exercise that handoff are removed. The resolved plan's
-schema version moves from 7 to 8.
+schema version moves from 8 to 9.
 
 This reverses one part of `2026-09-19-less-brittle`: the table that scoped a
 pull request's guard scan to the changed eligible files. That spec's real goal,
 reliable **selection** of the guard, is kept as it is.
+
+*Pipeline placement (2026-11-19).* This fix runs in the evidence pipeline
+immediately after `2026-11-06-any-host-evidence` and before
+`2026-11-06-merge-triggered-os-runs`. That feature takes resolved plan
+version 8 (ruling `resolved-plan-version`), so this fix moves the plan from
+8 to 9. By then `2026-11-13-r2-evidence` Phase 8 has deleted
+`local_evidence.py`, `hosted_observations.py`, and their tests, so they need
+no update here; update any other plan consumer that still exists. Landing it
+before `2026-11-06-rust-ci-planner` means the behavior-preserving Rust port
+never carries the `archive_guard` scope handoff.
 
 *Refreshed 2026-11-19* against the current tree: the nightly environment
 policy, the landed key helper, the scanner's tokenization prefilter, the plan
@@ -208,7 +221,7 @@ scan policy and a plan reader solely for it.
 3. The resolved plan no longer carries the guard's scope. Its lint cells'
    `archive-path-guard` companions describe scheduled execution, and a
    guard-only cell keeps its human-readable selection reason.
-4. The resolved plan's schema version moves from 7 to 8 under the
+4. The resolved plan's schema version moves from 8 to 9 under the
    [schema version rules](../../docs/cicd/schema-versions.md). Validation
    receipt and scope receipt versions do not change.
 5. Guard lint cells remain non-reusable. Removing the mode distinction does
@@ -306,7 +319,7 @@ The Python planner in the `repo-deps` package owns scheduling.
   ordinary `test-toolkit` lint cell exists, these tests follow that result
   rather than restoring the broader selection.
 
-### Resolved plan schema (version 7 → 8)
+### Resolved plan schema (version 8 → 9)
 
 Follow the [schema version rules](../../docs/cicd/schema-versions.md) in one
 implementation change:
@@ -314,7 +327,7 @@ implementation change:
 - In [the Python schema owner](../../scripts/ci/schema.py), remove the
   top-level `archive_guard` field, its validation call, `_archive_guard`,
   `ARCHIVE_GUARD_FIELDS`, `ARCHIVE_GUARD_MODES`, and its exported contract
-  metadata. Set `RESOLVED_PLAN_SCHEMA_VERSION` to 8 and regenerate
+  metadata. Set `RESOLVED_PLAN_SCHEMA_VERSION` to 9 and regenerate
   `.github/ci/schemas/contract.json` with `python3 scripts/ci/schema.py`.
 - Delete `.github/ci/schemas/archive_guard_cases.json` and tests whose only
   purpose is validating that retired scope shape. Keep tests of the rest of
@@ -323,19 +336,19 @@ implementation change:
   `repo-deps` [rollup reader](../../scripts/ci-rollup.rs), the pre-push hook's
   `plan-*.json` fixtures and `affected_scope_stub.py`, and
   `scripts/ci/plan_fixtures.py`. Remove the guard's mirror altogether.
-  Search other plan fixtures and assertions for hard-coded version 7.
+  Search other plan fixtures and assertions for hard-coded version 8.
 - **Keep `change_inventory.deleted` and the `--deleted` argument.** They are
   part of the existing declared change inventory, validated independently
   of scan scope. Keep the shared `diff_scope.py` parser and the deletion and
   rename declarations in CI, the local runner, and the pre-push hook. Removing
   them is a separate contract change with no benefit to this simplification.
 - Update the changelog's current-version table and mirror list, and add a
-  version 8 history row naming `2026-10-06-archive-guard-full-tree`. Record
+  version 9 history row naming `2026-10-06-archive-guard-full-tree`. Record
   removal of the guard scope and its Rust version mirror, and retention of
   deletion inventory. This history entry is the exception to the rule that
   current behavior docs do not name a fix.
 - Readers that enforce the plan version still reject older generations
-  before validating the remaining fields. A version-7 scope receipt misses
+  before validating the remaining fields. A version-8 scope receipt misses
   once as `scope-schema`; CI calculates a fresh plan. Do not upgrade stored
   receipts in place or change validation receipt versions. Existing passing
   cell evidence remains eligible under its usual input-equivalence rules;
@@ -397,8 +410,7 @@ implementation change:
   ordinary owner lint cell, and the guard-only cell. Include an ordinary
   owner selection with no separate guard trigger to pin existing attachment.
 - Update `test_schema.py`, `test_resolved_plan.py`, `test_ci_local.py`,
-  `test_evidence_reuse.py`, `test_local_evidence.py`, `test_cross_check.py`,
-  `test_hosted_observations.py`, and shared plan fixtures
+  `test_evidence_reuse.py`, `test_cross_check.py`, and shared plan fixtures
   (`plan_fixtures.archive_guard` is removed)
   for the retired field and version. Retain version-first refusal, the
   `scope-schema` miss, and unchanged validation receipt behavior. Guard lint
@@ -436,7 +448,7 @@ snapshots.
    the plan's removed `archive_guard` field. Historical specs, this spec,
    and schema history rows are excluded; the `archive_guard` module name
    remains valid. All current plan writers and required-version readers
-   agree on version 8, and the generated contract matches the schema owner.
+   agree on version 9, and the generated contract matches the schema owner.
 2. Selection and companion tests prove unchanged scheduling, including
    guard-only and ordinary owner cells. The scanner detects violations across
    the full eligible fixture tree, preserves exemption maintenance, and the

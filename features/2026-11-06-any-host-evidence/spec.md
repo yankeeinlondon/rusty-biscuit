@@ -7,7 +7,7 @@ depends-on:
   - 2026-11-13-r2-evidence
 related:
   - 2026-11-18-evidence-pipeline-readiness
-next_spec: 2026-11-06-merge-triggered-os-runs
+next_spec: 2026-10-06-archive-guard-full-tree
 $schema:
   status: |-
     enum(
