@@ -33,10 +33,7 @@ reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Decide whether Windows and WSL2 jobs explicitly requested by the ci:all-os label can block that pull request.
-  - Decide whether the resolved plan needs a new version to carry pre-reuse reporting requirements and selected fresh-output guards (resolved-plan-version).
+needs_rulings: false
 rulings:
   - id: merge-evidence-policy
     decided_by: Ken Snyder
@@ -82,6 +79,28 @@ rulings:
       separately versioned section of r2's cell_record wrapper, tied to the
       original observation ID. Observation version 3 records, their bytes,
       and their IDs are unchanged; there is no observation version 4.
+
+  - id: ci-all-os-blocking
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Keep today's behavior: when a pull request carries the ci:all-os
+      label, its Windows and WSL2 jobs feed ci-gate and a failure blocks
+      that pull request. This is the one documented exception to merge-
+      evidence-policy; unlabeled pull requests merge on Linux and macOS
+      alone.
+
+  - id: resolved-plan-version
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The resolved plan moves from version 7 to version 8. A version 8
+      plan always carries the pre-reuse reporting requirements and the
+      selected fresh-output guards, including empty selections; a reader
+      that receives version 7 treats those facts as unknown and runs the
+      guards. Readers and mirrors change together under the CI schema-
+      version rules. This is separate from new-proof-format-home, which
+      concerns the cell record, not the plan.
 ---
 
 # Evidence counts wherever it was produced
@@ -420,9 +439,8 @@ questions. The proof belongs to the recorded attempt, so observation
 collection 3 stays intact. The plan tells CI what must run. The planner
 must supply the pre-reuse reporting requirements and the selected
 fresh-output guards, including empty selections. An older plan omits those
-facts and could hide required guard execution. Whether that warrants a new
-resolved-plan version (plan 7 today) needs a ruling (`resolved-plan-version`,
-see [Open Questions](#open-questions)); if it does, update its readers and
+facts and could hide required guard execution. The resolved plan therefore moves
+from version 7 to 8 (ruling `resolved-plan-version`); update its readers and
 mirrors together, following the
 [CI schema rules](../../docs/cicd/schema-versions.md#rules-for-changing-a-version).
 Keep environment table version 3 by deriving native or archive requirements

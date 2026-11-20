@@ -34,10 +34,7 @@ reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Choose how reconciliation discovers run records after a missed notification.
-  - Choose where per-environment delivery state is persisted.
+needs_rulings: false
 rulings:
   - id: run-record-home
     decided_by: Ken Snyder
@@ -73,6 +70,32 @@ rulings:
       pull request body is never rewritten, so a developer's edit cannot
       be overwritten. The comment is written with the workflow's own
       identity; no GitHub App is introduced for it.
+
+  - id: run-record-discovery
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Index attempts by admitted commit in R2. After writing an
+      attempt's immutable run records, protected ingestion writes a
+      small create-only reference under the admitted commit, last and
+      idempotently. The reporter lists references for the commits within
+      the evaluated coverage boundaries and keeps reading older records
+      cited by unresolved findings. An interrupted ingestion or
+      incomplete enumeration is marked explicitly; a manual replay of a
+      source run repairs a missing reference through ingestion.
+
+  - id: delivery-state-location
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Delivery state lives on a dedicated branch, ci/report-state, one
+      versioned JSON document per environment (e.g. windows-
+      latest.json). Each update is a signed commit pushed only if the
+      branch is still at the commit the reporter read (expected-head
+      compare-and-swap, as the Homebrew tap publisher does). A ruleset
+      restricts the branch to the reporter's automation. It holds only
+      identifiers and bounded summaries; the reporter keeps its read-
+      only R2 credential and never gains evidence-operator.
 ---
 
 # Turn OS failures into a fix pull request
@@ -386,8 +409,9 @@ expected-head commits in its [Homebrew tap publisher](../../scripts/distribution
 
 Persist delivery state for each environment where it stays writable after a
 developer takes over the fix branch and durable after workflow artifacts
-expire; where it lives is an open ruling (`required_rulings`). Its versioned
-document holds
+expire: one JSON document per environment on the dedicated
+`ci/report-state` branch, updated by signed expected-head commits (ruling
+`delivery-state-location`). Its versioned document holds
 the episode, reserved path and branch, pull request number when known,
 last published finding history, and any pending delivery. Store evidence
 references and bounded summaries there. Keep diagnostic bytes in their
@@ -507,8 +531,8 @@ and resolved findings are kept and marked rather than replaced (see
 "Resolution and history"), so the pull request shows what the fixes on its
 branch achieved.
 
-The 2026-11-19 revision raises two that need the author's ruling (listed in
-`required_rulings`):
+The 2026-11-19 revision raised two that needed the author's ruling, both
+now decided:
 
 ### Where do run records live? (resolved by ruling `run-record-home`)
 
@@ -526,7 +550,7 @@ owned by this spec.
 Completion of the evidence ingestion workflow, whatever its conclusion; a
 manual re-check is the recovery path.
 
-### How should the reporter find run records after a missed notification?
+### How should the reporter find run records after a missed notification? (resolved by ruling `run-record-discovery`: option 1)
 
 The author's ruling sets where each attempt is stored. A later notification
 names only its own attempt. A compile failure may have no cell record, and

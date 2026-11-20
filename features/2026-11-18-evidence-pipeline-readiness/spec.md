@@ -24,12 +24,7 @@ reviewed: true
 reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-19"
 review_iterations: 0
-needs_rulings: true
-required_rulings:
-  - How GitHub establishes a submitter's eligibility to provide reusable evidence
-  - Where host test reports and proof bytes can wait for ingestion
-  - How callers without bucket access discover that Git notes have been retired
-  - Whether to keep or delete the legacy acceptance repository
+needs_rulings: false
 created: 2026-11-18
 related:
   - 2026-11-13-r2-evidence
@@ -53,6 +48,52 @@ rulings:
       environment, as ruling single-operator-environment of
       2026-11-13-r2-evidence puts every protected evidence credential
       there.
+
+  - id: inbox-report-transport
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Host submissions wait for ingestion on public evidence/inbox/{id}
+      branches, and planners may reuse them from there. The repository
+      is public, so a submission may contain only test reports and proof
+      files, under a size limit, and never environment dumps or anything
+      a credential could leak into; the submission tool enforces this
+      before pushing. No private staging area is built.
+
+  - id: submitter-eligibility
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      A repository ruleset on refs/heads/evidence/inbox/** restricts
+      creating, updating, and deleting those branches to the Repository
+      admin role, the same role that bypasses main's merge rules (today
+      only yankeeinlondon). GitHub enforces it at push time, so an inbox
+      branch's existence proves an eligible pusher; readers additionally
+      confirm through the repository activity API that the pusher still
+      holds that role. Adding a merge-eligible person means granting the
+      role; the inbox follows. Refines submission-trust-by-merge-rights.
+
+  - id: authority-signal
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The evidence authority (notes, paused, or r2) is a small file
+      committed on main, for example .github/ci/evidence-authority.json,
+      changed only by an ordinary merged pull request. Every caller
+      reads it from main's latest commit, never from the tree under
+      test, so a pull request cannot switch it for itself. An unreadable
+      or invalid value means paused; an offline host uses its last-known
+      value from main, or paused if it has none. The control document no
+      longer lives in the bucket.
+
+  - id: acceptance-repo
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      After r2 Phase 9 confirms nothing uses it, the author archives the
+      private repository evidence-store-acceptance (read-only,
+      reversible). It is not deleted, so retirement needs no delete_repo
+      scope.
 ---
 
 # Evidence pipeline readiness
@@ -403,6 +444,10 @@ its scope and checkpoints before changing lifecycle status.
 
 ### How does GitHub establish who may submit reusable evidence?
 
+**Decided (ruling `submitter-eligibility`): option 1,** a ruleset limiting
+`evidence/inbox/**` to the Repository admin role. The analysis below is kept
+as the record.
+
 The author decided that trust follows current eligibility to merge into
 `main`. Repository activity can identify who pushed a particular branch
 object. Permission data and bypass rules do not by themselves establish
@@ -437,6 +482,10 @@ to the author before relying on pre-ingestion results.
 
 ### Where can host reports and proof wait for ingestion?
 
+**Decided (ruling `inbox-report-transport`): option 1.** Public inbox
+branches carry only test reports and proof files, under a size limit, checked
+before push. The analysis below is kept as the record.
+
 The public branch proposal gives planners early access to bytes. It also
 allows public copying of any reports committed there. Deleting a branch
 later cannot reverse that disclosure. Hosted artifacts follow repository
@@ -470,6 +519,10 @@ committing to early reuse for PR planners or hosts without a reader.
 
 ### How do callers without bucket access know when to stop using Git notes?
 
+**Decided (ruling `authority-signal`):** a file committed on `main`, read
+from `main`'s latest commit by every caller. The analysis below is kept as
+the record.
+
 Today, the launcher can select Git notes when it finds no bucket
 configuration. Once R2 accepts writes, that fallback can overlook failures
 recorded only in R2. The same problem affects a host with no reader
@@ -497,6 +550,9 @@ cutover and later outages. Keep the requirement enabled until any
 authorized rollback has exported and reconciled R2-only evidence.
 
 ### Should the legacy acceptance repository be deleted?
+
+**Decided (ruling `acceptance-repo`): archive it** after Phase 9 confirms nothing
+uses it. The analysis below is kept as the record.
 
 The Cloudflare cleanup can finish without deleting
 `evidence-store-acceptance`. Repository deletion is a separate author

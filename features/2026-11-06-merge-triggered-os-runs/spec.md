@@ -34,9 +34,7 @@ reviewed: true
 reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-19"
 review_iterations: 0
-needs_rulings: true
-required_rulings:
-  - Decide what R2 should retain when a CI attempt cannot upload its artifacts.
+needs_rulings: false
 rulings:
   - id: post-merge-queue
     decided_by: Ken Snyder
@@ -104,6 +102,45 @@ rulings:
       removed with this spec's change, not kept until R2 is active; a
       manually dispatched re-check of main's tip is the recovery for a
       lost run.
+  - id: missing-artifact-record
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      When a CI attempt uploads no artifacts (superseded in the queue,
+      runner lost, cancelled, outage), protected ingestion writes a
+      minimal no-artifacts record under rb/runs/{run_id}/{attempt}/ from
+      GitHub's run facts: run and attempt, conclusion, which jobs
+      started, and a reason (superseded, runner-lost, cancelled,
+      unknown). It never counts as passing evidence; the next post-merge
+      run still retests every OS without a pass. os-failure-reports
+      defines the record's format alongside the other run records.
+  - id: recheck-dispatch-mode
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      ci.yml's manual dispatch gains a mode input: recheck (the default)
+      admits main's tip through the post-merge planner and reuses
+      qualifying evidence, running only what is missing or failed; full
+      keeps today's full-workspace, all-environment run with no reuse.
+      No separate re-check workflow.
+  - id: start-latency-target
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      No start-latency target. Each post-merge run measures and records
+      the time from the triggering push to its first Windows/WSL2 job
+      start in its run record; nothing checks it. A target may be set
+      later from measured data.
+  - id: stale-retry-recovery
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Amends infra-retry-on-queue: on the post-merge queue a lost-runner
+      retry runs only when its admitted head is still main's tip. A
+      stale retry is not run and dispatches nothing; the next admission
+      (a later push or a manual re-check) carries the unproved coverage
+      forward. Confirm from GitHub's documentation whether a rerun
+      attempt joins the concurrency group before the plan relies on it.
 implemented: false
 ---
 
@@ -258,7 +295,9 @@ The verifier's definitions of passing,
 failing, and conflicting evidence stay in force. A same-input failure
 remains actionable until changed inputs or an explicitly linked retry
 resolve it under the existing evidence rules. Full-workspace manual
-dispatch retains its ordinary execution behavior.
+dispatch (`mode: full`) retains its ordinary execution behavior; the
+default `mode: recheck` is the manual re-check below (ruling
+`recheck-dispatch-mode`).
 
 | Evidence at the admitted inputs | Scoped post-merge action |
 | --- | --- |
@@ -352,7 +391,8 @@ proof, and native WSL2 work does not satisfy an archive-only cell.
 
 ## Results and recovery
 
-A manual re-check of `main` replaces the nightly for recovering a lost
+A manual re-check of `main` (manual dispatch with `mode: recheck`, the
+default) replaces the nightly for recovering a lost
 trigger, interrupted run, or missed publication. It admits the current tip,
 uses the same planner and anchors as a push, and reaches the existing
 release check. A plan with only qualifying coverage, known failures, or
@@ -531,7 +571,7 @@ schedule (ruling `no-nightly`); after that the `notes` path certifies no
 run. Changing it extends code that r2's cutover retires. Recommended: r2
 path only.
 
-### Should a lost-runner rerun displace a newer pending request? (resolved)
+### Should a lost-runner rerun displace a newer pending request? (resolved by ruling `stale-retry-recovery`)
 
 A rerun retests an old head and, by joining the queue, can replace the newer
 pending request, delaying the newer head until the next merge or a manual
@@ -547,11 +587,11 @@ As `ci.yml` workflow artifacts (recommended), with any R2 copy left to
 `2026-11-06-os-failure-reports` through ingestion, or written to R2 by this
 spec. The second would need an ingestion change and a new key layout in r2.
 
-### Not yet asked
+### Is there a start-latency target? (resolved: measured only)
 
-- Success metric for start latency: is there a target (for example, the first
-  Windows/WSL2 job starts within N minutes of a push when the queue is idle),
-  or is it only measured and reported?
+Ruling `start-latency-target`: no target. Each post-merge run records the
+time from its triggering push to its first Windows/WSL2 job start in its
+run record, and nothing checks it.
 
 ### What should R2 retain when CI cannot upload its artifacts?
 
@@ -573,3 +613,6 @@ cause, and affected cells unknown unless a verified source supplies them.
 This keeps runner loss or cancellation visible after GitHub artifacts
 expire and preserves the distinction between observed run state and test
 proof.
+
+**Decided** (ruling `missing-artifact-record`): the separate record,
+marked as carrying no artifacts and never counted as passing evidence.

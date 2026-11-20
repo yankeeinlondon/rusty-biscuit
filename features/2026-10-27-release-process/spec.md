@@ -33,9 +33,7 @@ reviewed_by: codex/gpt-6.2-sol
 reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Where CI records the exact proven commit behind a draft Release PR
+needs_rulings: false
 rulings:
   - id: release-gaps
     decided_by: Ken Snyder
@@ -194,6 +192,19 @@ rulings:
       A manifest edit that changes only formatting and bumps no version
       is an ordinary change, not a release edit, and is scheduled
       normally.
+
+  - id: proven-commit-record
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Store one immutable record per draft Release PR in the evidence
+      store: the release job (evidence-operator) writes the repository,
+      PR number, proven commit H, and release-plz package set with a
+      conditional create-only write, so a retry cannot change them. The
+      guard and publication read it with the read-only credential. A
+      missing record plans normally and refuses publication; recovery is
+      a rerun from the original trusted inputs, or closing the draft and
+      recalculating from current main.
 ---
 
 # The Release Process
@@ -598,7 +609,7 @@ release manifest. Later changes follow ordinary planning and qualification.
 
 ## Open Questions
 
-### Where should CI record the exact proven commit behind the draft?
+### Where should CI record the exact proven commit behind the draft? (resolved by ruling `proven-commit-record`: evidence-store record)
 
 The guard and publication job must recover H and the selected package set
 after author edits, force-pushes, workflow retries, or a later merge. GitHub

@@ -34,9 +34,7 @@ $schema:
 reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-19"
 review_iterations: 0
-needs_rulings: true
-required_rulings:
-  - Decide whether promising automatic test selection stays in this feature or moves to a separate spec.
+needs_rulings: false
 rulings:
   - id: worth-it-insufficient-data
     decided_by: Ken Snyder
@@ -54,6 +52,16 @@ rulings:
       trees on each side of the comparison, not from cargo metadata,
       because cargo metadata reads only the working tree and cannot
       describe a historical or staged side.
+
+  - id: test-selection-delivery
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      This feature finishes with advisory reporting only. If the savings
+      study finds a promising case, automatic test selection is
+      specified in a separate, later spec, reviewed against an exact
+      eligibility rule, measured savings, its effect on what passing
+      evidence proves, and rollback.
 ---
 
 # Change detection and blast radius
@@ -496,7 +504,7 @@ feature's scope.
 
 ## Open Questions
 
-### Where should automatic test selection be delivered if the study finds a promising case?
+### Where should automatic test selection be delivered if the study finds a promising case? (resolved by ruling `test-selection-delivery`: separate spec)
 
 The draft gives planner integration a conditional phase, but the current
 analysis cannot establish which Rust source changes are safe to use for

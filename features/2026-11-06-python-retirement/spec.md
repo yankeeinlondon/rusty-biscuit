@@ -34,9 +34,7 @@ reviewed_by: codex/gpt-6.2-sol
 reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - How should runners verify and install pinned CI tools without Python or a Rust toolchain?
+needs_rulings: false
 rulings:
   - id: lost-runner-identity
     decided_by: Ken Snyder
@@ -65,6 +63,28 @@ rulings:
       Rust reader with the lost-runner-identity semantics exists (or
       that its removal is recorded), and treats a missing one as a
       blocker.
+
+  - id: installer-bootstrap
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      No separate installer. A shared shell step downloads the pinned
+      tool archive (evidence-client, later the planner), verifies its
+      SHA-256 against a digest committed in the repository with
+      utilities already on every runner (sha256sum, or shasum -a 256 on
+      macOS; Git Bash on native Windows; WSL2), unpacks it, and runs the
+      tool's own self-check for version and compatibility. A mismatch
+      stops the job. One trust step, on the binary actually used.
+
+  - id: start-before-r2-phase-9
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The port may start once r2-evidence's Phase 8 and the other start
+      conditions hold; it does not wait for r2's Phase 9. Completion
+      (removing the last Python and enabling the guard that keeps it
+      out) waits until Phase 9 has deleted tools/evidence-store, whose
+      parity fixtures still name and run scripts/ci Python modules.
 ---
 
 # Retire Python from repository automation
@@ -80,8 +100,8 @@ identified which Python callers they will retire before this port.
   `tools/evidence-store/` entirely, including `cli/capture-parity.ts`. The
   migration also absorbs the earlier `2026-11-06-rust-evidence-client` work.
 - **`2026-10-27-release-process` is shrinking** to pinned-test fixes,
-  `release-guard`, and a `release prepare` command that opens a pull request;
-  its proposal flow is dropped. There is no `release/` crate on the branch.
+  `release-guard`, and the draft Release PR opened by CI; `release prepare`
+  and `just release` are removed (ruling `remove-release-prepare`). There is no `release/` crate on the branch.
 - **Already landed:** `biscuit-hash` has its optional `sha256` feature
   (commit `9cb57087f`); nothing here adds it again.
 - **Planner.** `2026-11-06-rust-ci-planner` owns the port and removes the
@@ -134,6 +154,10 @@ the gap.
   prerequisites have landed the behavior this port will preserve. Inventory
   any Python launchers those features still use against their Rust commands
   and published contracts.
+- The port does not wait for r2's Phase 9, but completion does: the last
+  Python is removed only after Phase 9 deletes `tools/evidence-store/`,
+  whose parity fixtures still run `scripts/ci` modules (ruling
+  `start-before-r2-phase-9`).
 - This spec never ports, re-implements, or wraps the planner, under any
   fallback. A remaining caller of the Python planner is a defect of the
   planner prerequisite, reported to it rather than fixed by a second port.
@@ -172,7 +196,7 @@ The following is a starting list, not an exclusion of other active callers:
 | Trusted permission report | `scripts/ci/permission_scope.py` and the `permission-scope` job in `.github/workflows/ci.yml`. Preserve the base revision as the source of the checker, input rules, and report template. |
 | Tool installation and launchers | The `setup-evidence-client`, `setup-release-plz`, and `setup-dist` composite actions, the WSL2 handoff, and native Windows helpers. Follow pinned binaries as well as source. The [rig completion check](../../evidence-client/cli/src/producers.rs) in `evidence-client-cli` currently invokes Python to decide whether a test run can be recorded as proof. |
 | Evidence and planning leftovers | Whatever r2 leaves: the `evidence_client.py` launcher if it survives r2's Phase 8, build-status helpers, fixture generators, and suite runners. Not `affected_scope.py` (see *Start conditions*) and not the five modules r2 deletes. Remove duplicate implementations instead of retaining Python fallbacks. |
-| Release and distribution | `scripts/ci/{release_path,distribution,integration_release}.py`, `scripts/distribution/*.py`, and the interpreter provisioning in distribution shell scripts. `release_path.py` on the branch has the subcommands `diagnose`, `request`, `inventory`, `publish` (with `--request`), `bootstrap-check`, `bootstrap-publish`, `update`, and `calculation-report`; inventory the set that exists after the shrunk `2026-10-27-release-process` lands, including any callers its `release-guard` and `release prepare` add. Keep supported recovery and verification modes. |
+| Release and distribution | `scripts/ci/{release_path,distribution,integration_release}.py`, `scripts/distribution/*.py`, and the interpreter provisioning in distribution shell scripts. `release_path.py` on the branch has the subcommands `diagnose`, `request`, `inventory`, `publish` (with `--request`), `bootstrap-check`, `bootstrap-publish`, `update`, and `calculation-report`; inventory the set that exists after the shrunk `2026-10-27-release-process` lands, including any callers its `release-guard` adds. Keep supported recovery and verification modes. |
 | Development helpers | `scripts/kache-config-merge.py`, `scripts/shipped_schemas.py`, `scripts/dependency-report/collect.py`, and their recipes and tests. Include package recipes such as the Sniff profiling helper that reads Cargo's target directory. Preserve configuration edits, schema-generation refusal behavior, and report formats. |
 | Embedded programs and tests | Python recipe bodies, workflow heredocs, hook fixture stubs, evidence-client fixture capture recipes, and test drivers such as `tools/test-toolkit/tests/fixtures/release_path/driver.py`. Freeze outputs used solely for comparison and replace maintained fixture-generation commands that still need to run. Retire Python-specific test guards and launcher fixtures with their callers. |
 
@@ -466,7 +490,7 @@ coverage-audit discovery reader. The ruling above stands; who carries the
 second reader is `2026-11-13-r2-evidence` (ruling `audit-job-discovery-owner`);
 this spec only verifies it at inventory time.
 
-### How should runners verify and install pinned CI tools without Python or a Rust toolchain?
+### How should runners verify and install pinned CI tools without Python or a Rust toolchain? (resolved by ruling `installer-bootstrap`: shell step with committed digest)
 
 The current evidence-client installer runs in jobs that have no Rust
 toolchain and verifies the client before putting it on the executable

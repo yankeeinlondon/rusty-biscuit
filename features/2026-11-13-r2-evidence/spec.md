@@ -35,11 +35,7 @@ reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Define which GitHub merge permissions qualify a submitter to provide evidence.
-  - Choose how callers without bucket credentials discover the active evidence authority.
-  - Decide whether each publication attempt gets a unique revision key and revision sweep deletes only revisions proven retired, amending cleanup-coordination (revision-key-and-sweep).
+needs_rulings: false
 rulings:
   - id: publish-means-release
     decided_by: Ken Snyder
@@ -262,6 +258,55 @@ rulings:
       GitHub. The read-only EVIDENCE_R2_READ_* keys stay repository secrets
       because pull-request jobs, which cannot enter a main-only environment,
       read them.
+
+  - id: inbox-report-transport
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Host submissions wait for ingestion on public evidence/inbox/{id}
+      branches, and planners may reuse them from there. The repository
+      is public, so a submission may contain only test reports and proof
+      files, under a size limit, and never environment dumps or anything
+      a credential could leak into; the submission tool enforces this
+      before pushing. No private staging area is built.
+
+  - id: submitter-eligibility
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      A repository ruleset on refs/heads/evidence/inbox/** restricts
+      creating, updating, and deleting those branches to the Repository
+      admin role, the same role that bypasses main's merge rules (today
+      only yankeeinlondon). GitHub enforces it at push time, so an inbox
+      branch's existence proves an eligible pusher; readers additionally
+      confirm through the repository activity API that the pusher still
+      holds that role. Adding a merge-eligible person means granting the
+      role; the inbox follows. Refines submission-trust-by-merge-rights.
+
+  - id: authority-signal
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The evidence authority (notes, paused, or r2) is a small file
+      committed on main, for example .github/ci/evidence-authority.json,
+      changed only by an ordinary merged pull request. Every caller
+      reads it from main's latest commit, never from the tree under
+      test, so a pull request cannot switch it for itself. An unreadable
+      or invalid value means paused; an offline host uses its last-known
+      value from main, or paused if it has none. The control document no
+      longer lives in the bucket.
+
+  - id: revision-key-and-sweep
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Amends cleanup-coordination. Each record revision is stored under
+      a unique per-attempt key (a one-time identifier, not a digest of
+      its content), so identical content never shares a key. Revision
+      sweep deletes a revision only after no index has named it for at
+      least 24 hours across two sweeps, the same grace rule as blobs.
+      Everything else in cleanup-coordination stands. The bucket holds
+      no evidence yet, so no migration is needed.
 ---
 
 # Evidence in R2, computed by hosts and CI
@@ -1202,6 +1247,10 @@ see those facts, those readers must wait for protected ingestion or run the
 cells.
 
 ### How does a caller without a bucket credential discover the active evidence authority?
+
+**Decided (ruling `authority-signal`):** a file committed on `main`, read
+from `main`'s latest commit by every caller. The analysis below is kept as
+the record.
 
 The current [cutover guide](../../evidence-client/docs/cutover.md) puts the
 control document in the private bucket. Unconfigured callers currently
