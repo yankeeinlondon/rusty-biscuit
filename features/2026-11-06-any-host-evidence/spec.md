@@ -2,7 +2,7 @@
 kind: feature
 name: any-host-evidence
 date: 2026-11-06
-status: draft-spec
+status: human-in-the-loop
 depends-on:
   - 2026-11-13-r2-evidence
 related:
@@ -28,12 +28,15 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: false
-reviewed_by: codex/gpt-6.1-sol
-reviewed_on: 2026-11-08
+reviewed: true
+reviewed_by: "codex/gpt-6.2-sol"
+reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: false
+needs_rulings: true
+required_rulings:
+  - Decide whether Windows and WSL2 jobs explicitly requested by the ci:all-os label can block that pull request.
+  - Decide whether the resolved plan needs a new version to carry pre-reuse reporting requirements and selected fresh-output guards (resolved-plan-version).
 rulings:
   - id: merge-evidence-policy
     decided_by: Ken Snyder
@@ -78,59 +81,32 @@ rulings:
       The new checkout, execution, activity, and coverage proof is stored as a
       separately versioned section of r2's cell_record wrapper, tied to the
       original observation ID. Observation version 3 records, their bytes,
-      and their IDs are unchanged; there is no observation version 4.---
+      and their IDs are unchanged; there is no observation version 4.
+---
 
 # Evidence counts wherever it was produced
 
 ## Revision of 2026-11-19
 
-This spec was written against `2026-11-06-rust-evidence-client` and a
-Worker-backed store. That spec is abandoned: `2026-11-13-r2-evidence`
-absorbed it, replaced the Worker with direct R2 access, and on 2026-11-19
-changed how evidence reaches R2 (its rulings `actions-central-writer`,
-`submission-trust-by-merge-rights`, `planning-reads-inbox`,
-`availability-not-host-roles`, `operator-work-in-actions`,
-`secrets-before-merge`, `retirement-token`). The audit in
-`2026-11-18-evidence-pipeline-readiness` found that r2 also delivered part of
-this spec's scope. This revision re-bases the spec on r2; the existing plan
-was written before it and must be replanned.
+This draft now builds on `2026-11-13-r2-evidence`, which absorbed the
+earlier Rust-client specification and replaced its Worker service with
+direct R2 storage. Hosts submit evidence through Git, and protected GitHub
+Actions jobs verify submissions and write them to R2. The readiness audit
+in `2026-11-18-evidence-pipeline-readiness` identified work already owned by
+that prerequisite and prerequisites still needed for cutover. The existing
+implementation plan predates this revision and must be replanned.
 
-What changed, and where:
+The author settled where new proof belongs on November 19. The versioned
+proof goes inside the stored cell record and points to the original
+observation ID. Observation collection version 3 stays intact. Whether the
+resolved plan also needs a new version is not yet ruled (see
+[Open Questions](#open-questions)).
 
-- **Prerequisite.** `depends-on` is now `2026-11-13-r2-evidence`. *Scope and
-  prerequisite boundary* lists what r2 already delivers and what remains here.
-- **No host writes.** GitHub Actions is the only writer of evidence. Hosts,
-  test rigs, `ci-seed`, and `cross-check` push an `evidence/inbox/{id}`
-  submission branch; protected ingestion verifies and writes it. Restated in
-  *Outcome* (diagram), *Qualification contract* item 4 and the publication
-  paragraph after it, and *Existing commands and rollout*.
-- **Producer authorization.** "Authenticated store roles" is replaced by r2's
-  model: ingestion verifies each submission (the pushing actor may merge into
-  the default branch, resolved live from GitHub), and every reader validates
-  on read. *Qualification contract* item 4.
-- **Freshness.** The "fresh store snapshot" and "evidence revision" rules are
-  replaced by r2's final version check (index ETags rechecked before a
-  decision is applied). *Failures, retries, and concurrent runs* and
-  *Pull-request reporting and merge policy*.
-- **Formats.** The earlier plan's observation collection 4 and resolved plan
-  8 are superseded by r2's `cell_record` envelope (collection 3 and resolved
-  plan 7 unchanged). Where the new proof lives needs a ruling
-  (`new-proof-format-home`). *Existing commands and rollout*.
-- **Rig eligibility.** Reconciled with r2: no producer kind earns or loses
-  eligibility; `main/` placement is decided by ingestion from the verified
-  commit, not by producer kind. *Scope and prerequisite boundary*.
-- **Release.** When every OS is proven at main's current commit, the
-  post-merge workflow opens a draft Release PR, and publication starts only
-  when the author accepts it (r2's `release-pr-approval`, which supersedes
-  `publish-means-release`). Ruling `merge-evidence-policy-release-pr`
-  restates `merge-evidence-policy` with that ending; an earlier draft of this
-  revision described direct release and requested a restatement
-  (`merge-evidence-policy-direct-release`), which that ruling settles. The
-  diagram and prose in *Which activities can reuse host evidence?*,
-  *Preconditions that are not code*, and *Open Questions* follow it.
-- **Preconditions.** A new section, *Preconditions that are not code*, names
-  what this work needs beyond code so the plan can sequence it as operator
-  and merge steps.
+The author also confirmed the release approval step. Once every required
+release cell has passing proof for the current main commit, the post-merge
+workflow opens a draft Release PR. Publication follows the author's acceptance.
+A newer merge closes the old draft. The release rules require a real pass
+for each required cell, including any cell with an accepted capability gap.
 
 ## Why
 
@@ -143,18 +119,19 @@ consistent rather than assuming all host evidence is currently rejected.
 
 ## Outcome
 
-A complete, passing run from a clean committed tree can satisfy a matching
-**cell**: one Cargo package, environment, and gate. A gate is a required activity
+Under R2 authority, a complete, passing run from clean committed inputs can
+satisfy a matching **cell**, identified by its Cargo package, environment,
+and gate. A gate is a required activity
 such as lint, compilation checking, or a test tier. Reuse lasts while the cell's
 inputs and coverage requirements match and no unresolved qualifying failure
-blocks it. The host's name and the command used to start the run are provenance,
-not eligibility rules.
+blocks it. Host names and entry commands identify where the result came from.
+Qualification compares the work performed and the environment that performed it.
 
 ```mermaid
 flowchart TD
     Run[Any host runs planned work] --> Submit[Submit immutable attempt and proof<br/>evidence/inbox/id, or CI artifacts]
     Submit --> Ingest[Protected ingestion verifies<br/>and writes to R2]
-    Submit -.->|read before ingestion| Verify
+    Submit -.->|open host submissions only| Verify
     Ingest --> Verify{Inputs, environment, coverage<br/>and proof match?}
     Verify -->|no| Missing[Required work remains unproved]
     Verify -->|yes| Resolve{Resolve passes and failures}
@@ -162,11 +139,12 @@ flowchart TD
     Resolve -->|failure or conflict survives| Required[Required cell still needs a passing retry]
 ```
 
-A commit identifies where an attempt ran; it is not the sole reuse key. Git
-history still matters for reachability, coverage boundaries, and ordering
-failures. A merge or documentation change avoids reruns only when verified
-inputs remain equivalent. Version, manifest, or lockfile changes are not
-blanket exemptions: the verifier must account for any build effects.
+A commit identifies where an attempt ran. Git history establishes
+reachability, coverage boundaries, and the order of failures. A merge or
+documentation change avoids reruns only when verified
+inputs remain equivalent. Version, manifest, and lockfile changes go through the normal input checks.
+The release workflow's approved handling of generated Release PR edits
+remains a separate release rule.
 
 ## Scope and prerequisite boundary
 
@@ -177,36 +155,35 @@ producer eligibility. Use its submission and ingestion path, validation on
 read, final version check, blob-backed reports, retry, and outage contracts
 rather than adding another acceptance path.
 
-**Already delivered by the prerequisite** (not work of this spec; described
-here so the rest of the spec can rely on it):
+**Owned by the prerequisite and required here once cutover is complete**
 
 - The pull-request flow in which the developer's host proves its own OS and
   PR CI runs the remaining Linux/macOS cells, with PR evidence under
   `prs/{number}/` and pre-PR evidence under `branches/{branch-digest}/`,
   promoted into `main/` after merge.
 - Narrowed test-input lookup that probes the same filter/tree key under all
-  four environments and never credits a full-tier cell (r2 plan rule 10).
+  four environments and never credits a full-tier cell (the prerequisite's evidence lookup and freshness contract).
 - Durably retrievable reports: report, listing, and completion bytes are
   content-addressed blobs in R2, verified against the original digests.
 - Lint/check proof recorded as a typed `command_observation` member of the
-  cell record (r2 plan rule 27). Release readiness may consume it; ordinary
+  cell record. Release readiness may consume it. Ordinary
   scheduling does not yet reuse it (see *Which activities can reuse host
   evidence?*).
 - Submissions: hosts push `evidence/inbox/{id}` branches, planning reads open
   submissions before they are ingested, and only protected Actions jobs write
   R2.
 
-**Rig eligibility, reconciled with the prerequisite.** This spec removes
-eligibility based on the `rig` producer kind. The prerequisite's ruling
-`availability-not-host-roles` already removes any rig/developer distinction,
-and its *Tokens and trust* rule that a submission becomes `main/` observations
-only when pinned to a verified commit reachable from `origin/main` is enforced
-by ingestion. Read together: the condition attaches to the destination
-prefix, not the producer. Any accepted submission whose verified commit is
-reachable from `origin/main` (for example a `ci-seed` run pinned to
-`origin/main`) may become `main/` observations; any other submission lands
-under its PR or branch prefix. `rig` remains provenance only. Neither path
-advances anchors or release pins; only protected code does.
+**Host eligibility and storage scope.** The prerequisite assigns a submission
+to its storage scope using the verified commit and repository context.
+Any eligible submission tied to a verified commit reachable from
+`origin/main` may be stored under `main/`. Other submissions use their
+verified PR or branch scope. The producer label, including `rig`, is provenance.
+PR readers combine eligible main, PR, and source-branch candidates. Main
+readers use main-scope candidates, including eligible inbox submissions,
+and evidence the prerequisite promotes from merged PRs. Promotion must
+verify that the PR merged and that inputs still match, including for squash
+and rebase merges. Only protected workflows advance coverage anchors and
+release pins.
 
 - Keep stored identity keyed by `{package, environment, gate}`. Package areas
   group the display only.
@@ -214,49 +191,57 @@ advances anchors or release pins; only protected code does.
   worktree location, or invocation through `cross-check`.
 - Retain clean committed inputs, complete execution, verifiable reports,
   required backends, feature selection, and environment compatibility.
-- Keep event scheduling in the canonical resolved plan. Reading Windows or
-  WSL2 evidence on a pull request does not schedule either environment there.
-  New merge-triggered runs belong to `2026-11-06-merge-triggered-os-runs`.
-- Merge policy is unchanged (ruled below). Release readiness remains
-  owned by `2026-10-27-release-process`; this feature supplies evidence, not
-  release authorization.
+- Keep event scheduling in the canonical resolved plan. Looking up deferred
+  Windows or WSL2 evidence creates no execution work. Changes to what runs
+  after merge belong to `2026-11-06-merge-triggered-os-runs`.
+- Keep the ordinary pull-request merge policy. See [Open Questions](#open-questions)
+  for explicitly requested all-OS runs. The release process decides whether
+  the evidence this feature supplies is enough to authorize publication.
 
 ## Qualification contract
 
-The verifier recomputes input equivalence from repository objects and the
-canonical plan. Identity includes the package's declared build closure,
-gate-specific global inputs and recipe closure, plus the coverage contract:
-features, target kinds, toolchain/build compatibility, selected tests, required
-companions, and backends. A stored digest alone proves none of these. Unknown
-inputs or missing Git objects mean no reuse, with a reason.
+The verifier compares the recorded and requested commits using Git objects
+and the canonical plan. It checks the package and its build dependencies,
+the configuration and recipes the gate uses, and the required coverage.
+Coverage includes features, target kinds, compatible tools and build
+settings, selected tests, required companion checks, and test backends.
+When the package's input set cannot be established, keep the prerequisite's
+exact-tree fallback. Missing Git objects or unverifiable requirements
+leave the cell unproved and produce a reason.
 
 An eligible producer must establish:
 
 1. The tested checkout matches the recorded committed tree before execution
    and remains unchanged through completion. Reject relevant untracked or
    ignored input contamination; generated build outputs are not source changes.
-   Keep before/after checks and report validation, not just a caller's `clean`
-   flag. A changing checkout yields a retained diagnostic attempt, not reuse.
+   Reuse the runner's isolated checkout where available. When recording from
+   a shared checkout, protect committed inputs for the duration or run from
+   a separate snapshot of them. Before/after checks alone can miss a file
+   that changes and is restored mid-run. Record both checks and validate
+   the reports. If the runner detects a change or cannot establish input
+   isolation, retain the attempt for inspection.
 2. The actual execution environment matches the plan's environment contract.
    Use `sniff` for discovery. Native Windows, WSL2, Linux, and macOS remain
    distinct. Cross-compilation is compile proof only; an x86_64 requirement is
    not automatically satisfied by an arm64 run on the same OS.
-3. The expected-test listing and reports prove the entire selected activity,
-   with existing ignored-test and approved-skip rules. Missing tests, interrupted
-   runs, and capability gaps never become passes. Terminal and browser tests
-   must keep windows from gaining focus.
+3. For tests, the expected listing, completion record, and reports prove the
+   full selection under existing ignored-test and approved-skip rules. For a
+   command such as lint, use the planned invocation and verified command
+   completion. Missing work, interruptions, and capability gaps leave the
+   cell unproved. Terminal and browser tests must keep windows from gaining
+   focus.
 4. Reports and completion proof are digest-checked and durably retrievable by
    other readers as R2 blobs (or, before ingestion, as the bytes carried in
    an open inbox submission). A path present only on the producing machine
-   cannot qualify elsewhere. Producer authorization comes from the
-   prerequisite's ingestion checks, never from an environment label in
-   submitted JSON: a host submission is accepted only when the GitHub actor
-   that pushed it may merge into the default branch, resolved live from
-   GitHub, and a CI submission only from its verified originating run. Every
+   cannot qualify elsewhere. Ingestion checks the GitHub actor who pushed
+   the host submission against the prerequisite's live merge-rights policy.
+   CI evidence must come from its verified originating run. Every
    reader then validates what it reads (shape, identity, retry graph, digests)
-   and applies the same checks read-only to uningested submissions. Validation
-   proves consistency, not that tests ran; that trust rests on the merge-rights
-   check.
+   and applies ingestion's authorization and proof checks read-only to open
+   submissions. Validation checks the submitted records for consistency.
+   Trust that work actually ran comes from the authorized GitHub submitter
+   or the verified originating CI run. Keep the prerequisite's restrictions
+   on fork artifacts and secrets.
 
 Before starting, the shared runner prints the planned cells, execution mode,
 and any known reason the run cannot earn reuse. It revalidates after running;
@@ -267,10 +252,13 @@ attempt and proof locally for an explicit retry and does not report success;
 a pushed but uningested submission waits in the repository (Git is the
 queue) and is reported as submitted, not as stored.
 
-A manually filtered run cannot satisfy a whole-tier cell. Preserve the existing
-exception for a plan's narrowed test-input cell: matching filter, exact tree,
-and the current cross-host allowance. Do not broaden that exception into
-cross-OS credit for ordinary tests.
+A manually filtered run cannot satisfy a whole-tier cell. The planner can
+require only the tests that read a changed input file. For that case, preserve
+the existing allowance for a matching filter on the exact tree from any
+supported environment. Ordinary test tiers require proof in their planned
+environment. Preserve the existing local execution constraints after applying
+evidence. When proof is missing for a cell with an explicit execution ban,
+surface the constraint through the existing hook policy.
 
 ## Execution mode is part of what was proved
 
@@ -301,21 +289,33 @@ Same-commit attempts without retry links and attempts on divergent histories
 remain unordered. A surviving failure or mixed pass/fail conflict prevents
 reuse; a later upload of an old pass cannot clear it.
 
-A deliberate retry names the failure it retries and must prove the same cell
-under matching inputs and coverage. Existing retry validation and cycle checks
-remain in force. If a conflict has several independent surviving failures, do
-not silently discard any when one retry link clears only one predecessor.
-Before applying a reuse decision, recheck the version of everything it
-consulted, as the prerequisite requires (r2 plan rule 10): the ETag, or
-absence, of every cell index read across all eligible prefixes (`main/`,
-`prs/{number}/`, `branches/{branch-digest}/`), and, as inferred from ruling
-`planning-reads-inbox`, the open inbox submissions read. A change triggers a
-bounded reevaluation. This is a final version check, not a transactional
-bucket snapshot or a lock: a write that lands after the recheck is not seen by
-that decision. The boundary is safe because records are append-only and
-failures are retained, so the next evaluation sees the later write; a decision
-never deletes or hides it. Preserve diagnostics for failures even when a
-valid retry supersedes them.
+A deliberate retry records its predecessor before starting. The retry must
+prove the same cell with matching inputs and coverage, under the
+prerequisite's original-context and cycle checks. For test observations,
+matching cell keys alone cannot link separate original collections. When
+several independent failures survive, a retry clears only the predecessors
+the existing rules allow it to supersede. A failure that meets the existing
+relevance checks stays visible even when its report bytes or the new
+passing-proof section are unavailable.
+
+Before applying reuse, recheck every consulted R2 index version (ETag) or
+recorded absence across the eligible storage scopes. Recheck the complete
+set of eligible open inbox refs at their commit IDs, including additions,
+removals, and moves. A submission can disappear after ingestion makes its
+record visible in R2. Read the inbox set before reading indexes and check
+the inbox set before the final index check so that handoff cannot silently
+hide a visible failure. Collect candidates from both sources, deduplicate
+the same observation while preserving its verified context, and resolve
+the combined set. This also applies when lookup probes other environments
+for a narrowed test-input cell.
+
+If a source changes, retry evaluation within the prerequisite's bound.
+If a required source remains unreadable or versions keep changing, report
+the affected coverage as unavailable and leave required work scheduled.
+Apply the same version check to advisory reporting and label it with the
+head it evaluated. A write after the last check can affect the next
+evaluation. Readers never delete or supersede an attempt as a side effect of
+reuse.
 
 **Reader's note:** the earlier suggestion to drop retry links is removed.
 Concurrent hosts have no trustworthy universal run order. Keeping explicit
@@ -324,75 +324,120 @@ without a new spike or a new failure-resolution algorithm.
 
 ## Which activities can reuse host evidence?
 
-Eligibility depends on equivalent work, not the gate's name. Extend producer
-proof where needed before marking a currently non-reusable activity reusable.
+A host can substitute for scheduled work when its proof covers the same
+requirements. Extend producer proof before enabling reuse for an activity.
 
 | Activity | Decision and required proof |
 |---|---|
 | L1 and L2 tests | Reuse complete matching test coverage, including required terminal backends and existing skip rules. |
 | Browser tests | Reuse only with the planned browser/runtime and complete reports; a host without the required browser cannot claim coverage. |
 | Lint | Allow reuse on the planned environment. The prerequisite already records lint proof as a `command_observation` (invocation, result, status and completion references; no synthetic test counts) and keeps scheduled lint executing. This spec lets scheduling reuse that proof, adding to it only what it does not already bind among the exact command, tools, and relevant configuration. |
-| Compile checking | Allow reuse only for the target kinds and build settings actually checked. Preserve the restricted existing L1-to-check substitution; never assume every L1 compiles examples or benches. |
+| Compile checking | Allow reuse only for the target kinds and build settings actually checked. Preserve the existing substitution for a passing whole-tier, own-environment native L1 where the planner already allows it. Direct command proof must cover the requested targets. Neither archive execution nor a narrowed L1 qualifies for substitution. |
 | Checks that compile unchanged reverse dependencies | Keep non-reusable in this change. Their full consumer input closure is not yet the package cell's reuse identity; crediting package-only proof would miss consumer changes. |
 | Companion suites | They are required work attached to a cell, not a separate passing badge. Reuse only when all planned companions have completion proof and matching inputs, tools, and environment. |
 
-A cell with any required activity that lacks adequate proof still executes.
-Inspect work outside cells, including Schematic's generated-output build guard:
-reuse must not silently remove a required guard. Either bind its verified proof
-and input closure to the reused work or retain its existing execution path.
-Do not add a second scheduler or an unconditional full-workspace run to cover it.
+A cell with any required activity that lacks proof still executes. Keep
+`archive-path-guard` companion cells executable, including lint cells that
+only exist to run that companion. Ordinary test reports cannot prove that
+the archive-path scan covered the plan's selected files.
 
-These decisions intentionally broaden lint/check reuse; they do not promise
-that every release can skip all execution. The prerequisite's publish check
-opens a draft Release PR when every OS is proven at main's current commit,
-and the author's acceptance starts publication with no further testing (its
-ruling `release-pr-approval`); the publish check and release workflow must
-still distinguish reusable test work from validation and publication steps
-that still need to run.
+Keep Schematic's fresh-output check whenever the original plan would build
+`schematic-gen` on an archive producer. The check builds generated clients
+with Cargo and is excluded from the archive test listing. The planner records
+this work before pruning reused builds, once per selected producer. Preserve
+the current fetch, recipe, report upload, and failure propagation, even when
+all associated tests reuse. If that producer also builds an archive, run the
+check only once and preserve its existing order before the build. An empty
+guard selection schedules no guard work.
+
+Lint and direct compile-check reuse intentionally change which scheduled
+cells run. The event still determines where each gate is required.
+Release readiness can continue to use the prerequisite's exact-head
+command proof for dependent compilation with the exact dependent list.
+Publication and release approval remain governed by the prerequisite and
+`2026-10-27-release-process`.
 
 ## Pull-request reporting and merge policy
 
-Report available evidence for all four environments without expanding the
-event's execution plan. Evaluate deferred environments against canonical
-coverage requirements produced by the planner, not a reporter's independent
-package selection. Show passed, failed, conflicting, unproved, and accepted
-capability gap separately. Unavailable store data is unavailable, never a pass
-or proof that no failure exists. Report the evaluated head, the record
-versions (index ETags) and inbox submissions consulted, and covered scope so a partial package result cannot read as a fully proven OS.
+The planner resolves coverage requirements for the selected change before it
+removes reusable work. The report reads those requirements from the same plan,
+including Windows and WSL2 requirements deferred on an ordinary pull request.
+The advisory portion produces no execution jobs, builds, anchor updates, or
+changes to local execution constraints. The event and existing overrides,
+including `ci:all-os` and manual dispatch, still select execution. The
+post-merge planner still reopens a cell when a matching unresolved failure
+invalidates coverage it would otherwise inherit.
 
-Merge policy is unchanged (see the ruling under Open Questions): `ci-gate`
-remains the policy-free fold of blocking job results, required Linux/macOS
-cells still execute when unproved, and Windows/WSL2 evidence on a pull request
-is advisory whether it is passing, failing, conflicting, or absent. Display a
-known deferred failure prominently; it does not block the merge. This feature
-adds no blocking readiness check.
+Use the existing advisory CI reporting path. For each environment show how
+many required cells were evaluated and distinguish passed, failed,
+conflicting, unproved, unavailable, and accepted capability gap. An environment
+with no required work reads **No cells required**. Report the evaluated head,
+consulted index versions and inbox commit IDs, and the coverage scope. Report
+evidence availability separately from outcomes so that an outage remains
+visible alongside known failures. A changed PR head invalidates the old report
+for the new head.
+
+On an ordinary pull request, the existing Linux/macOS jobs determine the merge
+gate and execute required work when reusable proof is unavailable. Deferred
+Windows and WSL2 results are advisory, including known failures. Keep the
+advisory report outside `ci-gate`, which continues to fold blocking job
+results without reading evidence. The label that explicitly runs all four
+environments raises a separate merge-policy question below.
 
 ## Existing commands and rollout
 
-Keep `just cross-check` as the convenience command for executing a package on
-a configured remote OS. It submits an inbox submission checked by the same
-ingestion and verifier as a local run; its name earns no special trust. Continue accepting useful smoke runs while
+Keep `just cross-check` as the convenience command for remote execution.
+Preserve existing defaults and provide an explicit native or archive choice
+where supported so a Windows native run can earn credit without using an
+unrelated build flag. The shared recorder handles reusable runs from
+`ci-local`, the pre-push hook, `cross-check`, `ci-seed`, and hosted CI.
+Ordinary package test recipes retain their existing behavior. A command's
+name earns no special trust. Continue accepting useful smoke runs while
 explaining why they cannot earn reuse.
 
-Keep `just ci-seed` as a resumable way to prepare post-merge Windows/WSL2
-evidence from a clean, pinned `origin/main` checkout. It reads R2 when a
-read-only credential is available, and open inbox submissions in any case
-(the prerequisite's ruling `availability-not-host-roles`), runs only missing
-supported cells, and submits what it proves. Preserve its current L1 execution limit and report other
-required gates as unsupported with a nonzero exit; do not label them covered.
-It remains useful until the scheduling successor explicitly changes it.
+Keep `just ci-seed` resumable and pinned to a clean `origin/main` checkout.
+It reads R2 when it has a read-only credential and reads open submissions
+under the prerequisite's checks. Without the credential, report that the
+result covers only the inbox and run the rest of the supported work. Keep
+the L1 execution limit. List required gates it cannot execute and return
+a nonzero status when they remain unproved.
 
-Inventory all producers and consumers, then change qualification in one shared
-library. Older observations gain credit only if their existing fields and
-retained proof establish every new requirement; never synthesize missing proof
-or silently reinterpret legacy receipts. Add versioned execution/proof fields
-where required and document compatibility and all reader updates in
-`docs/cicd/schema-versions.md`. The prerequisite's `cell_record` envelope
-supersedes the earlier plan's observation collection 4 and resolved plan 8:
-collection 3 and resolved plan 7 stay as they are, and original observation
-bytes and IDs never change. Where the new proof lives is open (required
-ruling `new-proof-format-home`). Do not bump unrelated formats. Mixed-version
-readers must refuse unsupported proof rather than guess.
+Use one qualification implementation. Store new checkout, execution,
+activity, and coverage proof as a separately versioned section of the R2
+cell record, keyed to original observation IDs, including the IDs of any
+command observations it supplements. Preserve original collections and
+command observations. Bind the section to the original cell, head, tree,
+and producing context. Attach reports by original reference and verified
+digest. The same observation and proof can arrive through both Git and R2.
+Conflicting proof for one ID is an integrity error and earns no credit.
+Promotion and compaction carry proof with its retained observation and
+keep retry predecessors and their required evidence. Retain the
+prerequisite's size limits and failure-preserving behavior when a write
+exceeds a limit.
+
+**Reader's note.** The stored proof and the resolved plan answer different
+questions. The proof belongs to the recorded attempt, so observation
+collection 3 stays intact. The plan tells CI what must run. The planner
+must supply the pre-reuse reporting requirements and the selected
+fresh-output guards, including empty selections. An older plan omits those
+facts and could hide required guard execution. Whether that warrants a new
+resolved-plan version (plan 7 today) needs a ruling (`resolved-plan-version`,
+see [Open Questions](#open-questions)); if it does, update its readers and
+mirrors together, following the
+[CI schema rules](../../docs/cicd/schema-versions.md#rules-for-changing-a-version).
+Keep environment table version 3 by deriving native or archive requirements
+from its existing capabilities and build contracts.
+
+Stage readers before writing the new proof section. Where strict readers
+reject the changed wrapper, version the cell record and have the updated
+reader support both generations. Do not let an older writer strip proof
+from a newer revision. Until protected writers and pinned readers can
+handle the new format, keep existing recording and scheduling behavior.
+An older record may earn credit only when its existing fields and retained
+proof establish the same requirements. Unsupported or unavailable proof
+leaves the work scheduled and does not authorize release. During
+`notes`, keep the existing notes path. During `paused`, retain evidence
+and execute the needed work under the prerequisite's pause contract.
 
 Update `docs/cicd/evidence.md`, relevant CI topic pages, command help, the
 rust-devops and os skills, and applicable repository instruction files
@@ -400,7 +445,7 @@ rust-devops and os skills, and applicable repository instruction files
 Record departures from this snapshot in the implementation log. This review
 changes only the specification; current policy documentation changes with code.
 
-## Preconditions that are not code
+## Preconditions outside the code
 
 This work needs the following before, or alongside, its code. Each is an
 operator or merge step, not an agent code task, and the plan sequences it as
@@ -408,12 +453,12 @@ such (plan rules of `2026-11-18-evidence-pipeline-readiness`: separate code,
 operator and merge phases; preconditions are capability checks, never host
 checks; a step that needs `main` names the merge it waits for).
 
-| Precondition | Why it is needed | Kind of step |
-|---|---|---|
-| Evidence authority is `r2` (`python3 scripts/ci/evidence_client.py authority` prints `r2`), with ingestion of inbox submissions running on `main` | Every behavior here reads and is written through the prerequisite's R2 store and ingestion; under `notes` or `paused` nothing qualifies | Prerequisite cutover, owned by `2026-11-13-r2-evidence`; this plan checks it |
-| A read-only bucket credential for PR planning (`EVIDENCE_R2_READ_*`) and, optionally, on hosts | PR planning reads deferred-environment evidence for reporting; a host without one reuses only inbox submissions | One-time author task (prerequisite ruling `operator-work-in-actions`); this plan checks availability |
-| A new `evidence-client` release and an updated client pin | Hooks, `ci-seed`, `cross-check`, and CI run the pinned client, so changed qualification reaches them only through a release. The code must merge to `main` first; under `release-pr-approval` the post-merge run that proves every OS at main's tip opens a draft Release PR, and the release happens when the author accepts it; the pin then lands in a second merge (pattern of prerequisite ruling `secrets-before-merge`) | Merge, then release path, then a second merge |
-| Reachable native Windows and WSL2 hosts | Portability acceptance requires evidence from both; the earlier planning found no declared Windows/WSL2 host. Missing hosts are reported as incomplete validation, never as a pass | Operator: capability check naming the missing host |
+| Precondition | Why and when |
+|---|---|
+| R2 cutover | Before enabling the behavior, verify that `python3 scripts/ci/evidence_client.py authority` prints `r2` and that protected ingestion on `main` handles inbox submissions. The R2 prerequisite owns both. |
+| Read access where supported | Same-repository PR planning uses the prerequisite's read-only bucket credential. Hosts without it use verified inbox evidence under the prerequisite's limited-read contract. A fork PR with no usable evidence still executes its required work. |
+| Client release and pin | Merge backward-compatible reader support before requiring the new formats. Release the client through the existing draft Release PR and author approval path. Update its verified pin and compatible callers before enabling new proof writes or requiring the new plan. Keep the old contract usable through that release so the new binary can ship without depending on itself. |
+| Windows and WSL2 execution | Verify that the existing validation paths can supply native Windows and relocated WSL2 archive proof. Reuse qualifying coverage and run only missing work. Report a missing capability or result as incomplete validation. |
 
 ## Verification and acceptance
 
@@ -433,19 +478,26 @@ Acceptance requires:
 - Input changes, features, required companions/backends, target kinds, narrowed
   exact-tree filters, legacy data, and unavailable reports are covered by
   decision tests. A docs-only or merge commit reuses only equivalent inputs.
-- Newer failures, valid retries, same-commit unordered attempts, divergent
-  histories, concurrent ingestion, and delayed or uningested submissions
-  preserve failure
-  visibility and deterministic decisions independent of clock order.
-- Lint/check reuse requires real completion proof. Dependent compilation and
-  work outside cells cannot disappear because another activity was reused.
+- Newer failures, valid retries, same-commit unordered attempts, and
+  divergent histories resolve independently of clock order. Cover an inbox
+  failure published during a read, removed after ingestion, and present in
+  both sources. Test a legacy failure with missing proof, duplicate or
+  conflicting proof for one observation, and freshness retries exhausting.
+- Lint/check reuse requires verified command completion. A test run that
+  reuses every eligible cell still preserves dependent compilation,
+  archive-path scans, and required Schematic guards. Check an empty guard
+  selection and a run with an archive build to prove the guard runs once
+  when selected. Verify old and new readers and the staged rollout.
 - Pull requests show deferred evidence without scheduling deferred work.
   Reporting has focused tests for missing, failing, conflicting, and
-  unavailable deferred evidence, none of which changes the merge outcome.
-  Accepted gaps are never labeled as passes.
+  unavailable deferred evidence, and a source change with no required
+  work in one environment. Advisory reporting has no effect on merge
+  outcomes. Verify that approved gaps stay distinct from passes.
 - Shared producer/verifier behavior works on macOS, Linux, native Windows,
   and WSL2, reusing qualifying evidence. This is portability verification,
-  not a new all-OS CI workflow or benchmark program.
+  not a new all-OS CI workflow or benchmark program. The documented
+  archive relocation requirement and the existing storage bounds settle
+  the scope here. No performance spike is required.
 
 ## Open Questions
 
@@ -499,14 +551,40 @@ Windows-only flake would hold up unrelated merges that the post-merge cycle
 already handles) and requiring one fully proven OS (weakens the Linux/macOS
 requirement).
 
-### Where does the new proof live? (needs ruling)
+### Should an explicit all-OS pull request block on Windows or WSL2?
 
-The earlier plan added observation collection 4 and resolved plan 8 for the
-required execution, checkout, activity, and coverage proof. The prerequisite
-keeps collection 3 and resolved plan 7 and carries extra proof, such as
-`command_observation`, as typed members of its `cell_record` envelope.
-Required ruling `new-proof-format-home` asks which home this spec uses; the
-recommendation is a versioned `cell_record` member bound to the original
-observation ID, with a resolved-plan bump only if the execution contract or
-standalone guard rows cannot be expressed in plan 7. This decision shapes the
-contracts phase of the replan.
+The author confirmed Linux and macOS as the merge requirement and said
+Windows and WSL2 evidence shown on a pull request is advisory. That settles
+ordinary pull requests, where those OSes are deferred. A pull request
+labeled `ci:all-os` explicitly runs both additional environments. The current
+workflow sends the resulting package jobs and their coverage audits through
+the same required merge check. This review needs a ruling on those executed
+results. Advisory reporting has no effect on the merge either way.
+
+| Option | Pros | Cons |
+|---|---|---|
+| Keep the current behavior for `ci:all-os`. An execution failure on either explicitly requested OS can block that pull request. | Preserves what the label does today and lets an author require all four environments when reviewing a change. The ordinary merge path and post-merge recovery stay the same. | A Windows or WSL2 failure can block merges while the label is active. The Linux/macOS-only rule needs to state this exception. |
+| Make Windows and WSL2 advisory even when the label runs them. | Applies a Linux/macOS-only merge rule to every pull request, while still collecting early Windows and WSL2 results. | Changes the label's effect and requires workflow changes so failures in those jobs and audits stay visible while remaining outside the required merge check. |
+
+**Recommendation.** Keep the current behavior for `ci:all-os` and document
+the exception. Applying the label is an explicit choice to run additional
+checks, and preserving their existing effect keeps this evidence feature
+from changing merge enforcement. Ordinary pull requests continue to merge
+based on Linux and macOS.
+
+### Does the resolved plan need a new version? (needs ruling)
+
+Ruling `new-proof-format-home` settled where the new proof is stored; it did
+not settle the resolved plan. The plan must now carry the pre-reuse reporting
+requirements and the selected fresh-output guards (including empty
+selections), and a reader of plan 7 would not see them. For example, a plan
+that prunes every reused Schematic test but omits the guard row could let the
+fresh-output check silently stop running.
+
+| Option | Pros | Cons |
+|---|---|---|
+| Bump the resolved plan to version 8 and update its readers and mirrors together. | Old readers refuse a plan they cannot fully honor; guard execution cannot vanish silently. | One more coordinated schema change in the rollout. |
+| Keep plan 7 and express the new facts in fields existing readers ignore. | No schema bump. | An older reader can drop guard rows without noticing. |
+
+**Recommendation.** Bump to version 8, as the earlier recommendation
+anticipated when guard rows cannot be expressed in plan 7.

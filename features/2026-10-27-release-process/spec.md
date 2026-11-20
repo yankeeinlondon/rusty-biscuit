@@ -2,7 +2,7 @@
 kind: feature
 name: release-process
 date: 2026-10-27
-status: draft-spec
+status: human-in-the-loop
 depends-on:
   - 2026-11-06-release-path-repair
   - 2026-10-28-publish
@@ -28,12 +28,14 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: false
-reviewed_by: codex/gpt-6.1-sol
-reviewed_on: 2026-11-12
+reviewed: true
+reviewed_by: codex/gpt-6.2-sol
+reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: false
+needs_rulings: true
+required_rulings:
+  - Where CI records the exact proven commit behind a draft Release PR
 rulings:
   - id: release-gaps
     decided_by: Ken Snyder
@@ -190,7 +192,7 @@ ruling `release-pr-approval` supersedes it. When every OS passes at main's
 current commit, the post-merge workflow opens a **draft Release PR**; the
 author accepts it to publish, with no retest; a newer merge closes it. The
 proposal markers, ownership, `verify-proposal`, and pin-upload machinery of
-the earlier design stay dropped; see [The draft Release PR](#the-draft-release-pr).
+the earlier design stay dropped; see [What the author reviews](#what-the-author-reviews).
 
 - **Single release mechanism (ruling `single-release-mechanism`, 2026-11-19).**
   The draft Release PR is the only way package versions change for a
@@ -210,8 +212,9 @@ the earlier design stay dropped; see [The draft Release PR](#the-draft-release-p
   editor, use of `prompts/release.md`, commit listing, and channel
   confirmation were removed, together with the authored "Release Prep" steps
   and "Ideas" they implemented. Rulings `notes-editor` and
-  `notes-agent-selection` are moot. Whether CI drafts AI release notes when
-  it opens the Release PR is not decided (see [Not yet asked](#not-yet-asked)).
+  `notes-agent-selection` are moot. CI drafts AI release notes when it opens
+  the Release PR (rulings `ci-ai-release-notes`, `ci-notes-provider`; see
+  [Draft release notes in CI](#draft-release-notes-in-ci)).
 
 What remains here:
 
@@ -235,80 +238,51 @@ names where each piece went. The status returns to `draft-spec` and
 `restore-draft-release-pr`). The existing `plan.md` describes the old scope and must
 be replaced, not amended.
 
-## Goal and existing behavior
+## Goal
 
-Once every OS passes at main's current commit, the post-merge workflow opens
-a draft Release PR carrying release-plz's deterministic changelog and
-recommended versions; it is the only way package versions change for a
-release (ruling `single-release-mechanism`). The author should be able to
-edit that Release PR's versions, changelog, and release notes directly, on
-GitHub or by pushing to its branch, without triggering a retest when
-`release-guard` shows the edits are release-only (ruling
-`remove-release-prepare`). Accepting the Release PR should publish without a
-retest when the guard shows it changed only release values.
+When the current commit on `main` has qualifying results for the release on
+Linux, macOS, native Windows, and WSL2, CI opens a draft release pull request
+(Release PR). The author reviews and can edit the proposed versions and
+changelogs directly in GitHub or by pushing to the branch. The author marks
+the PR ready, then merges it through the usual branch protection. Marking it
+ready alone authorizes nothing. The merged commit supplies the versions and
+notes for publication and uses the test evidence of the commit it was built
+from, after a check confirms that only release content changed.
+[GitHub's draft pull request behavior](https://docs.github.com/en/pull-requests/reference/pull-requests#draft-pull-requests)
 
-Today ([Releasing a version](../../docs/releases.md)):
+Today the maintainer calculates versions and changelogs locally, opens an
+ordinary pull request, and waits for the resulting commit to qualify before
+publication. This feature makes the CI-generated Release PR the sole path
+for version changes made for a release. It also removes the redundant test
+cycle for the generated release edit. Ordinary changes to code,
+configuration, and external dependencies still follow the regular CI rules.
+[Current release guide](../../docs/releases.md)
 
-- A release is an ordinary, reviewed pull request that changes versions and
-  changelogs. The maintainer calculates them by hand with release-plz
-  (`just release-update`, or `release_path.py update` in the calculation
-  environment) and edits the result.
-- After merge, the post-merge workflow's publish check (owned by r2) releases
-  every eligible package whose version on `main` has no tag, once every
-  environment proves `main`'s tip. Ruling `release-pr-approval` replaces this
-  direct release: the publish check opens a draft Release PR, and nothing is
-  published until the author accepts it.
-- Only three packages are eligible: `sniff-detection-cli`, `git-wt-cli`, and
-  `evidence-client-cli` (`release-plz.toml` and `APPROVED_RELEASE_SET` in
-  `scripts/ci/release_path.py`). The earlier text of this spec said two; that
-  was drift.
-- The docs state there is no `just release` command. That stays true: this
-  feature adds no `just release` recipe and no `release` CLI (ruling
-  `remove-release-prepare`).
-- Today a pull request that changes versions is tested like any other change. The
-  version-dependence investigation
-  ([S13a](spikes/S13a-version-dependence.md)) found four test groups that fail
-  on a bare version bump, so ordinary testing is currently also *necessary*.
+### Scope
 
-This feature keeps release-plz for version calculation and deterministic
-changelogs. It introduces no crates.io publication.
+This spec owns the four test fixes that make version-only reuse possible,
+the Release PR's versions and changelogs (including CI-drafted release
+notes), and the Rust `release-guard` library and binary in the new
+`release/` package area. It also owns the planner's use of the guard and
+the check shown on the Release PR.
 
-## Scope
+The evidence-store feature (`2026-11-13-r2-evidence`) owns readiness, creating
+and closing the Release PR, verifying acceptance, pinning evidence, tagging,
+publishing, and recovery. A release requires real qualifying passes for
+the selected packages and the consumers the canonical planner requires them
+to cover. An approved capability gap can satisfy merge readiness only.
+The planner compiles unchanged direct consumers in the owning Linux check
+cell. It does not add a test cell for each consumer or require results for
+the whole workspace. [Release evidence planning](../../docs/cicd/release-planning.md)
 
-**In scope**
-
-- The four version-pinned test groups and a check that keeps them
-  version-agnostic.
-- `release-guard`: its decision procedure, its verdict document, and its one
-  consumer in CI planning (a call from `scripts/ci/affected_scope.py`, ruling
-  `guard-planner-placement`).
-- The reuse rule a conforming head needs at publication, specified here
-  (ruling `release-edit-reuse`). Ruling `restore-draft-release-pr` resolves
-  `guard-reuse-at-publish`: an accepted Release PR reuses the evidence of the
-  commit it was built from when `release-guard` shows it changes only
-  generated release content.
-- The draft Release PR's content (versions, changelog, release notes) and the
-  `release-guard` check on it, including on edits the author makes to the
-  Release PR directly; see [The draft Release PR](#the-draft-release-pr).
-- The `release/` package area, holding only a lean library and the
-  `release-guard` binary (rulings `release-package-placement`,
-  `remove-release-prepare`).
-
-**Out of scope**
-
-- A local release-preparation command, a `just release` recipe, a `release`
-  CLI, a local notes agent, and an editor flow (ruling
-  `remove-release-prepare`).
-- AI-drafted release notes in CI (not decided; see
-  [Not yet asked](#not-yet-asked)).
-- Release readiness, opening and closing the draft Release PR, evidence
-  pinning, authorization, tagging, GitHub Releases, and publication recovery
-  (r2's publish check).
-- Binary distribution and channel publication (`docs/distribution.md`,
-  `2026-11-06-publish-more-channels`).
-- Lifting the three-package restriction or approving packages.
-- Scheduling Windows and WSL2 work (`2026-11-06-merge-triggered-os-runs`).
-- Any change to `ci-gate`.
+The workflow keeps the existing merge gate, the patched release-plz setup
+and its calculation safeguards, and the temporary eligibility list of
+`sniff-detection-cli`, `git-wt-cli`, and `evidence-client-cli`. Crates.io
+publication stays disabled. The release path uses the [existing distribution
+rules](../../docs/distribution.md). The author's decision to edit the PR
+directly removes `release prepare`, the `release` CLI, and `just release`
+from scope. The earlier [implementation plan](plan.md) predates these
+decisions and requires replacement before implementation.
 
 ### Superseded by `2026-11-13-r2-evidence`
 
@@ -318,7 +292,7 @@ are not specified here:
 - `release propose`, proposal markers, and proposal ownership and
   serialization. The evidence-triggered draft Release PR itself is **not**
   superseded: ruling `restore-draft-release-pr` brought it back into scope
-  (see [The draft Release PR](#the-draft-release-pr)). r2 opens and closes it;
+  (see [What the author reviews](#what-the-author-reviews)). r2 opens and closes it;
   this spec owns its content.
 - The change-feed trigger (r2's publish check runs at the end of the
   post-merge workflow and on `workflow_dispatch`).
@@ -341,248 +315,296 @@ are not specified here:
   again: r2 ruling `release-pr-approval` superseded `publish-means-release`,
   which had replaced it.
 
-## The draft Release PR
+## What the author reviews
 
-Ruling `restore-draft-release-pr` (with r2's `release-pr-approval`) brings the
-evidence-triggered release proposal back. Ruling `single-release-mechanism`
-makes it the only way package versions change for a release. Ruling
-`remove-release-prepare` makes direct editing the only way the author changes
-it: on GitHub, or by pushing to its branch. The edit loop is: the author
-edits the Release PR → `release-guard`'s verdict is reported as a check →
-the author accepts.
+Call the proven commit from which the draft was generated **H**. Release-plz
+calculates the package set and recommended versions at H. Use its existing
+selection rules for enabled packages with changes since their last package
+tag and enabled dependents that it requires to bump. If the calculation
+returns no packages, there is no draft to open. If it returns an ineligible
+package, stop and report the calculation error. Verify the calculated
+changes with the guard before opening the draft. Retain the established
+`release-plz-` branch prefix, using the same configuration as the creation
+step so both sides agree. The prefix serves as a branch naming convention.
+[Release configuration](../../release-plz.toml)
+
+For each selected package, the draft has the version bump, associated
+workspace lockfile and internal dependency requirement updates, and the new
+release section in its configured changelog. Use the package-directory
+`CHANGELOG.md` when release-plz has no path override. The new section holds
+the release notes and is the source for the published GitHub Release body.
+The PR description summarizes the packages, proposed versions, and notes
+source. Editing the description alone does not change published notes.
+[Editing the changelog](../../docs/releases.md#4-edit-the-changelog)
+
+The author can revise the new changelog section or change a proposed version.
+A version change must update that section's heading, any affected internal
+requirements, and the workspace lockfile together. Publication checks that
+the resulting package set matches the release-plz selection used to establish
+readiness at H and that the selected versions remain eligible for new tags
+under the existing publication rules. Changed package selection requires a
+fresh calculation and readiness decision. Publication tags the accepted
+commit **A**. The evidence manifest records both H and A, the guard verdict,
+and the original proof at H.
+
+### Draft release notes in CI
+
+In the job that opens the draft, ask Z.ai's `glm-5.3-flash` to draft notes using
+`ZAI_API_KEY`. Pass the committed changes and relevant commit messages for
+each selected package from the same last-release boundary release-plz used
+through H. Use the same history release-plz selected for a first release.
+Do not send working-tree files, credentials, or unrelated history. Read
+the prompt from the trusted checkout. Add `prompts/release.md` as part of
+implementation because the file named in the author's decision is currently
+missing. Ask for new functionality, public interface changes with migration
+guidance, fixes, and a suggested patch, minor, or major bump.
+[Z.ai model documentation](https://docs.z.ai/guides/vlm/glm-5.3-flash)
+
+The workflow inserts the draft prose into the new changelog section while
+preserving its version heading and the older entries. It shows the model's
+suggested bump in the PR description for the author to consider. Only
+release-plz and explicit author edits determine the actual version numbers.
+Treat commit text and model output as data. The notes step gets only its
+provider key, uses a bounded request to the configured API without tool
+calls, and passes validated prose to the step that assembles the PR. Keep
+the provider key and raw requests out of logs and artifacts. Keep the release
+App and evidence-store write credentials out of the notes step.
+
+If the key, input history, or prompt is unavailable, or the request times out,
+fails, or yields unusable output, use release-plz's deterministic notes for the
+affected package. Identify that fallback in the PR description. An unavailable
+notes service never prevents the draft from opening. If `main` advances while
+notes are being generated, the creation workflow checks again before opening
+the draft and discards the stale proposal.
 
 ```mermaid
 flowchart TD
-    M[Merge into main] --> P[Post-merge run proves Windows and WSL2]
-    P --> C{Every release-scope cell passes<br/>on all four OSes at main's current commit?}
-    C -->|no| F[Fix forward; no Release PR]
-    C -->|yes| D[r2 opens a draft Release PR:<br/>versions, changelog, release notes]
-    D -->|newer merge into main| X[Release PR closed;<br/>a new one opens when the newer commit passes]
-    D -->|author edits versions, changelog, or notes<br/>on GitHub or by pushing to the branch| G{release-guard check}
-    G -->|conforming: nothing retested| D
-    G -->|nonconforming: other source or configuration| T[Normal test cycle]
-    D -->|author accepts| Pub[Publication starts with no further testing]
+    H["Current main commit H"] --> C{"Required release results qualify on all four environments?"}
+    C -->|"Yes, and release-plz selects packages"| D["Open draft with versions and changelog notes"]
+    C -->|"Missing results or no packages"| W["Wait for the next readiness check"]
+    D --> G{"Guard passes on the latest PR commit?"}
+    D -->|"Author edits release content"| E["Update draft versions or changelog"]
+    E --> G
+    G -->|"Code, configuration, or external dependency changed"| T["Put those changes in an ordinary PR"]
+    G -->|"Yes"| M["Author marks ready and merges"]
+    D -->|"Another PR merges first"| X["Close the stale Release PR"]
+    T -->|"Ordinary PR merges"| X
+    M --> V{"Accepted commit still matches the reviewed release from H?"}
+    V -->|"Yes"| P["Verify and pin evidence from H, then publish at A"]
+    V -->|"No"| S["Stop publication"]
 ```
 
-- **Content (owned here).** For each package that changed: its version bump
-  (with internal requirements and workspace lockfile versions), its changelog
-  entry, and release notes. CI opens the Release PR with release-plz's
-  deterministic changelog and recommended versions only; the author may
-  redraft notes and change versions by editing the Release PR directly.
-  Whether CI should also draft notes with an AI agent is not decided, and
-  this spec adds no AI step to CI.
-- **Close on newer merge (owned by r2).** When another commit merges into
-  main, any open draft Release PR is closed. A new one opens only when the
-  newer commit passes on all four environments.
-- **Accept to publish (owned by r2).** Nothing is published until the author
-  accepts the Release PR. Accepting starts publication with no further
-  testing: the commit it creates reuses the evidence of the commit the
-  Release PR was built from.
-- **Edits.** The author may edit the generated release content (versions,
-  changelog, release notes) without a retest, directly on GitHub or by
-  pushing to the Release PR's branch (ruling `remove-release-prepare`). An
-  edit to any other source code or configuration file requires the normal
-  test cycle.
-- **The check (owned here).** `release-guard` (Part 2) compares the commit
-  the Release PR was built from with the Release PR's head, after every
-  edit, and decides whether it changes only generated release content. Its
-  verdict is reported on the Release PR as a check. A conforming verdict is
-  what lets acceptance reuse evidence; a nonconforming one sends the change
-  through the normal test cycle.
+## Make version assertions independent of the current version
 
-Validation: guard fixtures for a generated Release PR, the same Release PR
-with an edited changelog or notes (conforming), and with an edited source or
-configuration file (nonconforming); r2's tests cover opening, closing on a
-newer merge, and publishing on acceptance.
+A [version-dependence investigation](spikes/S13a-version-dependence.md)
+reproduced the queue failures and identified three more groups from the code
+and fixtures. Fix all four before enabling the planner exception.
 
-## The process (as authored, kept parts)
+| Package | Test and change |
+|---|---|
+| `queue-cli` | The [long and short version flag tests](../../queue/cli/tests/cli_integration.rs) should compare the reported version with the package's current version. |
+| `unchained-ai-cli` | The [version flag test](../../unchained-ai/cli/tests/cli.rs) should compare the reported version with the package's current version. |
+| `sniff-detection-cli` | The [help snapshot test](../../sniff/cli/tests/l1/snapshots.rs) should verify the help banner's version against the package's current version and normalize just that field for the snapshot. |
+| `tree-hugger-cli` | The [structured-output golden tests](../../tree-hugger/cli/tests/symbols/golden.rs) should normalize only the package-version portion of the extractor version reported by the `tree-hugger` library. Keep the expected extractor revision so an extractor change still breaks the golden comparison. |
 
-The author's original description is kept below for the parts this spec still
-owns. The authored prelude, readiness check, "Release on GitHub", and
-"Publish" steps described direct pushes to `main` and publication; r2
-replaced them and they were removed on 2026-11-19. The authored "Release
-Prep" steps and "Ideas" (a local command that listed commits, drafted notes
-with a local agent, opened them in an editor, agreed versions, and confirmed
-channels) were removed the same day by ruling `remove-release-prepare`.
+The normal tests should still catch an incorrect displayed version or an
+unexpected extractor revision. Keep tests for intentional version-dependent
+behavior, such as protocol identification, generated-file headers, and
+tree-hugger's cache invalidation. The release guide should describe those
+effects along with version display and the HTTP user agent that includes the
+package version.
 
-- Changelog
-    - the CHANGELOG.md in each package being released is updated with the release information agreed to
+Verify the existing tests through the package recipes. Provide an opt-in
+local recipe that makes a temporary copy, bumps the relevant manifests
+(including the `tree-hugger` library), refreshes the associated internal
+requirements and lockfile without updating external packages, and runs the
+four groups through the existing nextest filters. The copy leaves the
+author's checkout intact and the check adds no routine CI work. This is a
+correctness check. The existing investigation already answers whether a
+version bump can break the tests, so no further spike is required.
 
-## Preconditions
+## What the release guard proves
 
-Code preconditions are listed per part below. These are the non-code
-preconditions: things an agent cannot produce by writing code.
+The guard compares two committed Git trees. A manifest path alone cannot
+prove a safe release edit because a manifest can change build features and
+dependencies, and a lockfile can resolve different third-party code. Read
+Git objects through the repository's standard Rust Git library, `gix`. Use
+the trusted base tree's workspace and release configuration to identify
+eligible manifests, workspace members, internal dependencies, and
+changelogs. Work from Git tree paths, with identical results across platforms
+and regardless of checkout line endings or uncommitted changes.
 
-| Needed for | Precondition | Who provides it |
-|---|---|---|
-| Part 1 (pinned tests) | None beyond a build host. Four-environment proof arrives through ordinary CI after merge. | — |
-| Part 2 (guard), CI effect | The guard affects scheduling of other pull requests only once the planner hook is merged to `main`. Part 1 must be merged first: ruling `release-edit-reuse` makes the test fixes its prerequisite. | Author merges |
-| Part 2 (guard), reuse at publication | r2's publish check must be live (evidence authority `r2`, the release App configured as in `docs/releases.md` §2) and must carry the reuse rule (ruling `restore-draft-release-pr`, which resolves `guard-reuse-at-publish`), including opening, closing, and accepting the draft Release PR. Until then no accepted Release PR can reuse evidence. | r2 cutover; author |
-| End-to-end use | A real release needs the author to accept a draft Release PR and a live publication by r2. This spec authorizes no live release, tag, or channel write; the first use is an author action. | Author |
+A conforming edit has at least one bumped eligible package. The guard
+permits the following changes when their parsed values match the release.
 
-## Part 1: version-pinned tests
+- **Package versions.** An existing member manifest's literal
+  `package.version` increases in SemVer precedence. The package retains the
+  same name and identity apart from its version. A build-metadata-only edit
+  does not increase precedence. Workspace version inheritance and the root
+  manifest stay outside this release edit contract.
+- **Internal requirements.** An existing requirement on a bumped workspace
+  package may change if the dependency still resolves to the same local
+  member and the requirement admits the new version. Check renamed, target,
+  build, and dev dependencies where present. Path, package name, features,
+  and other fields must remain equal. A requirement excluded by the new
+  version must be updated. If the change would require a root manifest edit,
+  the current guard contract cannot accept the proposal. Report that case so
+  the author can address the prerequisite in an ordinary change.
+- **Lockfile.** Each bumped workspace member has a matching version update.
+  Compare the package identities and dependency edges after applying only
+  those local version substitutions, including any version-qualified
+  dependency references. All third-party versions, sources, checksums,
+  dependency edges, and the lockfile format version must remain equal.
+  Ambiguous identities or unresolved references cannot establish equivalence.
+- **Changelogs.** Allow the configured changelog of each bumped package,
+  including first creation as a regular file. Require a new release section
+  matching its new version. Allow changes within that section and any
+  version references the changelog format requires for that section.
+  Preserve historical sections. If the planner knows the file is also
+  embedded in shipped code or read by a test, keep the ordinary scheduling
+  for that input under the [test inputs contract](../../docs/cicd/test-inputs.md).
+  Such a release cannot use the no-retest path while that dependency exists.
 
-S13a found these tests fail after a version bump with no other change:
+Compare TOML values so whitespace and comments in an allowed member
+manifest do not interfere with a valid bump. A format-only diff on its own
+is an ordinary change. Refuse additions other than a first changelog,
+deletions, renames, mode changes, symlinks, and paths outside the permitted
+set. The guard reports violations by path and stable code. It returns a
+versioned document with the base and head commit and tree IDs, the outcome,
+and the package version changes it recognized. Exit status is `0` for
+conforming, `1` for a rejected edit, and `2` for an error. An unreadable
+object, unknown verdict format, or missing input provides no basis to skip
+work or publish.
 
-| Package | Test | What pins the version |
-|---|---|---|
-| `queue-cli` | `queue/cli/tests/cli_integration.rs` `cli_shows_version`, `cli_short_version_works` | literal `queue 0.1.0` / `0.1.0` |
-| `unchained-ai-cli` | `unchained-ai/cli/tests/cli.rs` `test_version` | literal `0.1.0` |
-| `sniff-detection-cli` | `sniff/cli/tests/l1/snapshots.rs` `help_output_snapshot` | snapshot holds `sniff 0.1.0` |
-| `tree-hugger-cli` (bump of the `tree-hugger` library) | `tree-hugger/cli/tests/symbols/golden.rs` golden tests | goldens hold `extractor_version` `0.1.0+rev.55` |
+## How CI and publication use the verdict
 
-**Requirement.** Each group passes unchanged after any SemVer-valid version
-change of the package whose version it reports. Version-dependent behavior
-that is *intended* to change (tree-hugger cache identity, generated-file
-headers, protocol identification) keeps its tests; only literal pins of the
-current version are removed. The `+rev.N` suffix in tree-hugger goldens stays
-pinned so a revision change remains visible.
+1. **Identify the Release PR and its comparison.** Verify against GitHub's
+   repository and PR records that the configured release App opened the
+   same-repository PR targeting `main`. Use the workflow's trusted record
+   to recover the original base H and selected packages. The storage
+   decision is in [Open Questions](#open-questions). Pass H and the exact
+   current PR head to the guard and require H to still be the base of the
+   proposed merge. Branch
+   names, labels, descriptions, and user-supplied verdicts cannot establish
+   this association. On a push after acceptance, verify the merged PR
+   association, use the exact accepted commit A, and verify that H was the
+   integration base and A's tree equals the accepted PR head's tree. Apply
+   the same comparison in CI and publication. A queued run may target a
+   later tip, so that run must retain the ordinary plan for intervening
+   changes.
+2. **Plan CI once.** Put one conservative guard call in
+   [the canonical planner](../../scripts/ci/affected_scope.py), for both
+   pull-request and post-merge planning. Build the small Rust binary from
+   trusted source and treat the candidate commits as Git objects. A
+   conforming verdict for a verified Release PR or accepted release
+   suppresses work caused solely by that release edit. Compare the
+   planner's actual range or per-environment coverage anchor with H.
+   An older anchor can still owe work for preceding changes. Preserve
+   that work, any checks reopened by contradictory or missing coverage,
+   and explicit full-workspace validation. Never use a local scope receipt
+   to bypass this decision or accept a verdict it cannot bind to the same
+   comparison and policy. Missing proof or guard errors leave ordinary
+   scheduling in effect. Record the applied comparison in the one resolved
+   plan so its consumers use the same outcome. Follow the
+   [CI schema versioning rules](../../docs/cicd/schema-versions.md)
+   if the plan contract changes. The Rust planner replacement inherits this
+   contract.
+3. **Report the PR check.** Show the guard verdict for the latest PR head
+   and name the paths and reasons for failures. Reuse the canonical
+   planner's decision for that exact comparison. When the Release PR
+   contains code, configuration, or an external dependency change, the
+   check fails. Move that change into an ordinary PR and restore the
+   Release PR to generated content. A newer merge into `main` closes
+   the old Release PR and a fresh one opens when the new commit qualifies.
+   The Release PR gets no separate route to publication through testing.
+   Ordinary planner fallback on an invalid or unrecognized comparison
+   does not make it publishable. `ci-gate` remains a fold of existing
+   blocking job results.
+4. **Verify the accepted commit before publishing.** The trusted
+   publication job verifies the PR association, compares H directly with
+   A using the guard and the same input restrictions, and revalidates
+   the qualifying evidence at H. It refuses to publish if the accepted
+   commit fails these checks, even if it was merged. It pins the verdict
+   and qualifying evidence before creating any tag or GitHub Release,
+   following the evidence-store feature's authorization and recovery rules.
 
-**Keeping it that way.** Add a check that bumps the versions of these
-packages (and `tree-hugger`) in a scratch copy and runs the four groups. It
-must not run on every change (CI test-scope discipline); an L2 test or a
-local recipe is enough. The tier is a planning choice.
+> **Reader's note.** The governing evidence-store decision on code changes
+> in a Release PR appears in the frontmatter of `2026-11-13-r2-evidence`
+> under `release-pr-edited-beyond-release-content`. The earlier draft
+> implied that running tests on a Release PR could clear a failed guard.
+> An ordinary PR gives the changed code its own review and evidence before
+> CI proposes a release from it. Keeping any work owed from older coverage
+> anchors also prevents an otherwise valid release diff from concealing an
+> earlier change that still needs testing.
 
-**Acceptance (testable).**
+The exception applies to the specific H-to-A release. It does not change
+the identity of manifests or the lockfile in ordinary evidence matching,
+relabel evidence from H as a test run on A, or treat the draft's check as
+a release authorization. Keep H's records as the original proof in the
+release manifest. Later changes follow ordinary planning and qualification.
 
-- `cargo nextest run -p queue-cli -p unchained-ai-cli -p sniff-detection-cli -p tree-hugger-cli`
-  passes at the current versions.
-- The bump check passes with each of those packages and `tree-hugger` set to
-  a higher version.
-- A search of the four files for a literal version string finds none outside
-  the intended `+rev.N` pin.
+## Acceptance and rollout
 
-S13a names about a dozen further packages whose *shipped output* changes with
-a version (not test failures). Those do not block ruling `release-edit-reuse`
-but must be listed in the docs as permitted version-dependent behavior.
+- Verify the four version assertions at their normal and bumped versions
+  on the local host. Land the test fixes before activating the scheduling
+  exception. Ordinary CI supplies the repository's existing platform
+  coverage.
+- Use Git object fixtures for release-plz-shaped changes, first changelog
+  creation, a valid version override, a version-qualified lockfile edge,
+  and formatting within a valid bump. Cover each rejection with a focused
+  fixture, including a mismatched heading, an older changelog rewrite, an
+  external lockfile change, and an attempt to pass off a mode change or
+  a branch name as evidence. Cover a known source or test input using the
+  planner's existing input rules.
+- Exercise the canonical planner and publication handoff with fixtures.
+  An accepted release on a fully proven base schedules zero new
+  cells. A mixed range or lagging anchor retains work owed from before
+  the release. A stale base, changed accepted tree, non-release source
+  edit, or missing guard verdict cannot obtain release evidence reuse.
+  Verify that the PR check updates on new commits and ordinary PRs retain
+  their existing scheduling and merge behavior.
+- Use a fake notes provider to test the successful draft, a rejected or
+  unusable response, and a missing key. Verify that each draft uses the
+  expected changelog text and that a review edit reaches the published
+  release body in a dry-run fixture. Verify stale proposal handling without
+  sending an external request.
+- Update the [release guide](../../docs/releases.md), the CI planning and
+  publication docs, and the rust-devops skill with the change. The
+  evidence-store implementation and configured release App are prerequisites
+  for end-to-end use. Validate with fixtures and the existing dry-run path.
+  A live release, tag, or distribution write requires a separate author action.
 
-## Part 2: `release-guard`
+## Open Questions
 
-### What it decides
+### Where should CI record the exact proven commit behind the draft?
 
-The final release edit is a new tree. Evidence for its parent cannot prove it
-merely because only manifest and changelog paths changed: manifests can
-change dependencies, features, build scripts, and targets, and `Cargo.lock`
-can change resolved third-party code.
+The guard and publication job must recover H and the selected package set
+after author edits, force-pushes, workflow retries, or a later merge. GitHub
+can identify the App-created PR, but its branch and base ref can move. The
+evidence-store spec records H in the release manifest after acceptance.
+The PR check needs the original association before that manifest exists.
+This decision affects both specs and is required before planning the
+workflow handoff.
 
-`release-guard` compares two committed revisions (a base and a head) on
-**parsed values**, never a filename allowlist alone, and returns
-*conforming* only when the head differs from the base solely by:
+- **Store one immutable record per draft in the existing evidence store.**
+  The release operator records the repository, PR number, H, and the
+  release-plz package set. The planner reads it with its existing read-only
+  access. This survives branch edits and separate workflow runs, and gives
+  publication the same inputs the PR check used. It adds a record type and
+  requires recovery if creating the PR succeeds but recording it fails.
+- **Keep the association in a trusted workflow artifact.** Bind the artifact
+  to the run that created the PR, and look it up through that run's GitHub
+  identity. This avoids an evidence-store record. It makes the check depend
+  on GitHub run discovery and artifact retention. An expired or unavailable
+  artifact would require recreating the draft before it could publish.
 
-- a release-eligible package's `package.version`, as a literal that is
-  strictly greater under SemVer;
-- the `version` requirement of internal (path) dependencies on those
-  packages, where the new requirement matches the new version;
-- the matching workspace-member versions in `Cargo.lock`;
-- edits to, or the first creation of, the configured changelog of a bumped
-  package.
-
-Anything else is *nonconforming*: registry version, checksum, or source
-changes; altered dependency resolution; features, targets, build settings;
-`version.workspace` changes; the root manifest; renames, mode changes,
-deletions; and unrelated paths. Format-only manifest edits (whitespace,
-comments) are conforming because parsed values are equal. Every rejection
-names the path and a stable violation code.
-
-The guard reads Git objects only and mutates no checkout. It prints a
-versioned verdict document and exits `0` conforming, `1` nonconforming, `2`
-error. The violation code list, document fields, and placement are planning
-details; the code lives in a new `release/` package area that holds only a
-lean library and the `release-guard` binary (rulings
-`release-package-placement`, `remove-release-prepare`).
-
-### Who consumes it
-
-1. **CI planning** (ruling `guard-planner-placement`: a call from
-   `scripts/ci/affected_scope.py`, for pull-request and post-merge planning
-   alike). When a change's base
-   and head are real commits and it touches a manifest, the lockfile, or a
-   changelog, the planner asks the guard. A conforming verdict schedules no
-   cells and emits a notice carrying the verdict; nonconforming, an
-   unavailable guard, or any error leaves scheduling unchanged. The planner
-   records the reason. `ci-gate` is not changed: it remains a policy-free fold
-   of blocking job results, and the guard is never a workflow-only assertion.
-2. **Publication** (ruling `restore-draft-release-pr`, which resolves
-   `guard-reuse-at-publish`). r2's publish check lets a conforming head reuse
-   its parent's qualifying records with the reuse recorded: an accepted
-   draft Release PR whose changes the guard shows are only generated release
-   content publishes with no further testing, reusing the evidence of the
-   commit it was built from. A nonconforming Release PR goes through the
-   normal test cycle. Without this rule, item 1 would leave an accepted
-   Release PR permanently unproven at its own inputs.
-3. **An edited Release PR** (ruling `remove-release-prepare`). When the
-   author edits the open Release PR directly, on GitHub or by pushing to its
-   branch, the guard's base is the commit the Release PR was built from and
-   its head is the Release PR's new head. The verdict is reported on the
-   Release PR as a check; a conforming verdict means nothing is retested.
-
-A nonconforming edit is not refused anywhere: it returns to ordinary
-validation and human review. Manifests and the lockfile are never excluded
-from evidence identity. A released package is proven again on its next
-change; the guard creates no lasting equivalence.
-
-### Acceptance (testable)
-
-- One fixture per violation code, each with exactly one edit, returns that
-  code and exit `1`.
-- A real-shaped bump of `sniff-detection-cli` (version, changelog, lockfile
-  entry) is conforming; so are a format-only manifest edit, an internal
-  requirement update, and a first changelog; a `version.workspace` bump, an
-  unchanged version with another edit, and a version decrease are not.
-- A planner smoke run (`just ci-local --plan`) over a commit that only bumps
-  an eligible package's version and changelog shows zero executing cells; the
-  same commit with one dependency added schedules normally.
-- A workflow contract test asserts `ci-gate` has no release-specific
-  condition.
-- Fixtures are portable: no path-separator or CRLF assumptions (normalize
-  `\r\n` before parsing TOML).
-
-## Definition of done
-
-- Parts 1 and 2 meet their acceptance lists on the local host, and ordinary
-  CI passes for the pull requests that land them.
-- `docs/releases.md` describes editing the draft Release PR directly (it
-  still states there is no `just release`), the guard and its check on the
-  Release PR, and permitted version-dependent behavior;
-  the area's `docs/` pages, the CI topic pages that describe planning, and the
-  `rust-devops` skill are updated in the same changes.
-- Every required ruling is settled before the part it affects is planned.
-- No live release, tag, GitHub Release, or channel write occurs as part of
-  this feature.
-
-## Open questions
-
-### Can an approved capability gap satisfy release readiness?
-
-**Ruled 2026-11-12 (`release-gaps`):** No. A release needs a real qualifying pass for every required unit; an approved capability gap satisfies merge readiness only.
-
-Enforced by r2's publish check; nothing here implements it.
-
-### How much evidence does a per-package release require?
-
-**Ruled 2026-11-12 (`release-evidence-scope`):** The selected packages plus the consumers the planner reports as affected by them; not the whole workspace.
-
-Enforced by r2's publish check. It matters here because S13a found a
-`tree-hugger` bump breaking `tree-hugger-cli` goldens: the guard's reuse rule
-must cover consumers the planner reports, not only the bumped package.
-
-### How should version-changing release edits reuse evidence?
-
-**Ruled 2026-11-12 (`release-edit-reuse`):** The narrow equivalence rule: a release edit that the parsed diff guard proves changes only release files reuses its parent's evidence and is not tested again. Fixing the four version-pinned test groups is a prerequisite of that rule.
-
-Parts 1 and 2 implement it. How the reuse reaches publication is resolved by
-ruling `restore-draft-release-pr` (see [The draft Release PR](#the-draft-release-pr)).
-The planning hook lives in `scripts/ci/affected_scope.py` now (ruling
-`guard-planner-placement`).
-
-### Still open (see `required_rulings`)
-
-`guard-reuse-at-publish` is no longer open: ruling `restore-draft-release-pr`
-resolves it. `prepare-readiness-stop`, `notes-editor`, and
-`notes-agent-selection` are moot: there is no `release prepare` (ruling
-`remove-release-prepare`). CI drafts the notes (ruling `ci-ai-release-notes`) with Z.ai's
-`glm-5.3-flash`, keyed by the secret `ZAI_API_KEY` (ruling
-`ci-notes-provider`). No required ruling is open.
+**Recommendation.** Use the evidence-store record. The existing release
+operator can write it, and the planner can check it without extra write
+permissions. Use a conditional write so a retry cannot change H or the
+package set. When the record is missing, plan normally and refuse
+publication. The operator can repair a partial creation from its original
+trusted inputs or close the incomplete draft and recalculate from current
+`main`.
 
 ### Not yet asked
 
@@ -598,16 +620,9 @@ resolves it. `prepare-readiness-stop`, `notes-editor`, and
   the planner notice, is any record of guard decisions wanted (for example in
   the evidence store)? Assumption: no.
 
-## Spikes
+## Implementation guidelines
 
-- **Release-only diff.** Answered by
-  [S13a](spikes/S13a-version-dependence.md): the version value matters.
-
-## Guidelines
-
-- no code can be written in Python!
-    - decided 2026-11-07: repairing *existing* Python is allowed until the
-      Rust replacement lands (`2026-11-06-rust-ci-planner`,
-      `2026-11-06-python-retirement`); new Python modules are not
-- if there is a need to write faster turn-around code then it must be in Typescript (but Rust is always considered acceptable too)
-- any just recipes should provide "glue" but not business logic
+The existing Python planner may gain the guard call while the Rust planner
+replacement is pending. Keep the decision logic in Rust and add no new
+Python modules. Use Rust or TypeScript for new code and keep any Just recipes
+as wrappers around the implementation.

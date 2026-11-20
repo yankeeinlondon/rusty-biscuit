@@ -2,7 +2,7 @@
 kind: feature
 name: os-failure-reports
 date: 2026-11-06
-status: draft-spec
+status: human-in-the-loop
 depends-on:
   - 2026-11-06-merge-triggered-os-runs
   - 2026-11-13-r2-evidence
@@ -29,12 +29,16 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: false
-reviewed_by: codex/gpt-6.1-sol
-reviewed_on: 2026-11-12
+reviewed: true
+reviewed_by: "codex/gpt-6.2-sol"
+reviewed_on: "2026-11-19"
 review_iterations: 0
 implemented: false
-needs_rulings: false
+needs_rulings: true
+required_rulings:
+  - Choose how reconciliation discovers run records after a missed notification.
+  - Choose where report updates go after a developer takes ownership.
+  - Choose where per-environment delivery state is persisted.
 rulings:
   - id: run-record-home
     decided_by: Ken Snyder
@@ -59,7 +63,8 @@ rulings:
       failed, the reporter still runs and reports the evidence for that
       run as incomplete. There is no scheduled recovery (ruling no-
       nightly of 2026-11-06-merge-triggered-os-runs); a manually
-      dispatched re-check is the recovery path.---
+      dispatched re-check is the recovery path.
+---
 
 # Turn OS failures into a fix pull request
 
@@ -69,14 +74,11 @@ Windows and WSL2 failures found after merge need to be fixed forward. Today
 someone has to read the logs and assemble the work. A recorded failure should
 instead produce a to-do list with a branch on which to fix it.
 
-**Reader's note:** today Windows and WSL2 run nightly. The prerequisite
-`2026-11-06-merge-triggered-os-runs` intentionally moves their work to after
-each merge and includes compilation failures in the record. This feature
-consumes those results; it does not change scheduling. Evidence lives in the
-R2 bucket specified by `2026-11-13-r2-evidence` and is read through its
-`evidence-client`. This feature must not be enabled until that bucket is CI's
-evidence authority (`python3 scripts/ci/evidence_client.py authority` prints
-`r2`).
+The post-merge prerequisite, `2026-11-06-merge-triggered-os-runs`, moves
+Windows and WSL2 recovery from a nightly schedule to a manual CI re-check.
+This feature consumes those results on the existing CI workflow. It can be
+enabled once R2 is the evidence authority and ingestion stores the admission
+and post-merge records. See [how evidence ingestion works](../../docs/cicd/evidence-ingestion.md).
 
 ## Revision of 2026-11-19
 
@@ -116,12 +118,14 @@ duplicate protection) is unchanged.
 ## Outcome and boundaries
 
 For each of `windows-latest` (native Windows) and `wsl2-ubuntu` (WSL2), keep
-at most one open draft fix pull request against `main`. Create it when a
-verified report contains an unresolved failure or a slow test. The branch
+at most one open fix pull request against `main`. Open it as a draft when
+verified evidence establishes an unresolved failure, a pass/fail conflict,
+or a slow test. Show coverage interruptions in run summaries and in any
+existing report for that environment. The branch
 holds a generated root-level `fixes/{date}-{os}-failures/spec.md`, where
 `{date}` is the UTC date the report is first created and `{os}` is `windows`
-or `wsl2`. Keep that path throughout the pull request's lifetime. If the path
-already belongs to other work, choose a numeric suffix rather than overwrite it.
+or `wsl2`. Keep that path throughout the pull request's lifetime and choose a numeric
+suffix if it already belongs to other work.
 
 Fixes land on that same branch. Later results refresh the existing pull
 request, including when a person has begun working on it. Resolved findings
@@ -143,58 +147,75 @@ packages. A **cell** is one `{package, environment, gate}`; a gate is a
 required activity such as compilation or a test tier. Package areas group the
 display only.
 
-- Refresh after results for a `main` commit have been durably written to R2,
-  including successful runs with slow tests, failing runs, and partial runs
-  with some completed cells. "Durably written" means ingested: the protected
-  ingestion job (`evidence-ingest.yml`) has written the run's records, and
-  run records where ruling `run-record-home` places them. Host submissions
-  (`just ci-seed`, the pre-push hook) count once ingested, through the same
-  verifier; an open, uningested `evidence/inbox/{id}` branch does not
-  establish a finding or a resolution. *(Assumption: reports read only
-  ingested R2 evidence, unlike planning, which also reads the inbox under
-  ruling `planning-reads-inbox`.)*
-- **Trigger** (ruling `reconcile-trigger`). A trusted default-branch
-  workflow runs on `workflow_run` completion of the evidence ingestion
-  workflow (`evidence-ingest.yml`), whatever its conclusion, when the
-  ingested run was a post-merge or re-check run on `main`; pull request runs
-  are ignored. Evidence and run records are already in R2 when it starts, so
-  it never waits on a timer. If ingestion failed, it still runs and reports
-  that run's evidence as incomplete. The completion is a wake-up hint, not
-  the input: the job evaluates main's current tip, not the head of the run
-  that woke it. There is no scheduled recovery (ruling `no-nightly` of
-  `2026-11-06-merge-triggered-os-runs`); a manually dispatched re-check of
-  main's tip catches a lost trigger, and an explicit unattended replay
-  command runs the same reconciliation for a pinned `main` head.
-- **No feed, no checkpoint, no snapshot.** Evaluate a pinned `main` head by
-  point lookups: for each required cell on the target environment, compute
-  its inputs at the head and read its `main/` record (the same read path as
-  r2's publish check), plus the run records that apply (see "Findings and
-  report contents"). Record the head, the version of every record and run
-  record used, the verifier policy, and the coverage boundary in the report.
-  Before publication, re-read main's tip and those versions; a changed head or
-  version requires bounded reevaluation. The delivery state keeps the last
-  evaluated head and a digest of the record versions it used; when both are
-  unchanged and no update is `incomplete`, the environment is skipped.
-- Only attempts reachable from the evaluated `main` head and applicable under
-  the shared verifier's rules establish current findings. A failure on an
-  unmerged fix branch can be shown as work-in-progress context, but cannot
-  establish that `main` recovered or regressed.
-- Reconcile cells across runs. An unselected package, skipped job, superseded
-  queued run, missing report, or accepted capability gap does not mean pass.
-  A scoped successful run cannot clear findings for work it did not prove.
-- Bucket outages, incomplete reads, and unavailable reports leave prior
-  findings intact and mark the update incomplete. Preserve failure metadata
-  even if diagnostic bytes are unavailable. Never turn an empty or failed
-  query into “nothing left to fix.” Retry with bounded network timeouts and
-  record an actionable reporting error independently of the test verdict.
+- A trusted workflow on the default branch listens for completion of
+  **Evidence ingestion**, including failure and cancellation. The outer
+  event identifies the ingestion workflow run. Its branch and commit describe
+  that workflow, so they cannot identify which CI run supplied the evidence.
+  Ingestion publishes a small source receipt for both success and failure
+  when it can. The reporter reads it from that exact ingestion attempt and
+  cross-checks the original CI run ID, attempt, repository, workflow, and
+  event using GitHub's Actions API. Reconcile verified post-merge and manual
+  CI re-check runs on `main`. If the receipt is missing or unverified, report
+  that the ingestion attempt could not be attributed and leave existing
+  findings intact. See [GitHub's workflow completion event](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_run).
+- An automatic notification wakes reconciliation for the current tip of
+  `main`. An operator can dispatch a reporting replay of that tip without
+  running tests, or preview a pinned ancestor without publishing. When
+  ingestion itself is incomplete, retry it first if its source artifacts
+  remain available. The prerequisite's manual CI re-check is the recovery
+  when required proof is missing and the source run cannot supply it. Host
+  submissions count once ingested into applicable evidence on `main`.
+- Pin the evaluated head. Use the stored, verified canonical plan for that
+  admitted head and the coverage boundary it records. A notification from an
+  older run may reveal evidence about an ancestor but cannot supply a plan
+  for the newer tip. If the tip has no trustworthy plan, record incomplete
+  coverage and defer conclusions about the tip. Include previously open
+  findings and verified build failures that apply within the coverage
+  boundary even if a newer scoped plan selects no work for their package.
+  If multiple runs admitted the tip, inspect the verified plans cited by
+  applicable attempts. Combine their findings and evidence through the
+  shared verifier without treating any run's omissions as proof.
+  Where the plan relies on inherited coverage, use the recorded
+  certification and shared verifier to check it. An empty plan alone
+  establishes no pass.
+- For required cells and retained findings, read the input-specific
+  `main/` records through the evidence client, including qualifying
+  exact-tree evidence and inherited proof where the canonical plan allows
+  them. Use the shared resolver for ordering and conflicts. A failed test
+  needs a verified failing observation with the affected test identity.
+  If the verifier can confirm a cell failed but its evidence does not
+  identify the test, show the cell failure and its source run. Keep the
+  test identity unknown. Mark any decision that depends on missing or
+  invalid bytes unverified. If the
+  shared API exposes only pass credit or a blocker reason, extend it to expose
+  the verified observations behind the decision. See
+  [evidence qualification](../../evidence-client/docs/qualification.md)
+  and [the release check's point reads](../../evidence-client/docs/release.md).
+- Only attempts reachable from the evaluated head and applicable to its
+  coverage can establish current findings. A result from an unmerged fix
+  branch provides context until it belongs to `main`'s verified evidence.
+  Unselected work, canceled runs, superseded requests, missing reports, and
+  accepted capability gaps leave coverage unproven.
+- Record the evaluated head, coverage boundary, verifier policy, and read set
+  in delivery state. Before writing, recheck the current tip, authorization
+  to publish, and versions of every mutable input consulted, including
+  expected records that were absent. Recheck the run-record discovery result
+  as well. A changed input triggers bounded reevaluation. R2 provides no
+  transaction across these reads, so later changes are handled by the next
+  reconciliation. Skip an unchanged publication only when its previous
+  delivery completed.
+- Bucket outages, incomplete reads, and missing reports leave prior findings
+  intact and mark the update incomplete. Retain validated failure metadata
+  when diagnostic bytes are unavailable. Continue reporting independently
+  verified findings and show which conclusions still lack evidence.
+  Bound retries and timeouts and report errors separately from the CI verdict.
 
-The last-evaluated head and finding history are delivery state, not another
-evidence store or reuse authority. Losing them requires reconstruction from
-R2 and the existing pull request, never a test rerun just for reporting.
+Finding history and the record of what was published are delivery state.
+They grant no evidence reuse or coverage credit.
 
 ## Findings and report contents
 
-The generated spec explains the affected environment, summarizes active work,
+The generated `kind: fix` spec explains the affected environment, summarizes active work,
 and separates active, resolved, no-longer-applicable, and unverified findings.
 It includes a section for human implementation notes outside generated content.
 Every finding carries enough context to locate its actual evidence:
@@ -204,7 +225,7 @@ Every finding carries enough context to locate its actual evidence:
 | Identity | Package, environment, gate, and finding kind; for tests, binary identifier and exact test name; for compilation, the failed build/target identity. |
 | Status | Failing, conflicting evidence, slow, resolved, no longer applicable, or unverified, with the reason. |
 | Diagnostic | Bounded failure summary from stored structured results or the verified report they cite; link to the source attempt and retained report. |
-| First observed | Earliest retained failing attempt in this finding's history, with commit and observation ID; explicitly unknown if history is incomplete. |
+| First observed | Earliest known matching attempt, with commit and observation ID or run reference. Flag gaps in the available history. |
 | Latest evidence | Attempt, tested commit, coverage, and verifier decision that supports the displayed status. |
 | Duration | For slow tests, measured seconds, threshold seconds, outcome, and threshold configuration revision. |
 
@@ -227,36 +248,47 @@ is needed.
 Compilation failures must be reportable without inventing a test name or test
 count. Infrastructure interruptions and missing coverage appear separately as
 unverified work, with a stored reason and a run/job link where available; they
-must not be labeled test defects. Neither has a cell record, and GitHub
-artifacts expire after 90 days, so they need a durable **run record**.
+must not be labeled test defects. These failures can occur before any cell record is written. Use a durable
+**run record** so they can still be reported after GitHub artifacts expire.
 
-Decided by ruling `run-record-home`, and assumed by the rest of
-this spec until ruled:
+The author decided that the protected ingestion job stores the
+`ci-admission` and `ci-post-merge-record` artifacts under
+`rb/runs/{run_id}/{attempt}/` (see `run-record-home` in frontmatter).
+Use fixed filenames for the two documents. The ingestion client validates
+their schema versions and matches the run, attempt, event, and admitted head
+against GitHub's run facts and the canonical plan where available. The admitted
+head can differ from the triggering commit because a queued run admits the
+current tip when it starts. Missing or invalid documents leave the attempt
+incomplete. When both documents are necessary for a conclusion, require both
+and check that they agree. A canceled request with no admitted head remains a
+request-level event.
 
-- The source is the `ci-post-merge-record` document that
-  `2026-11-06-merge-triggered-os-runs` still owes for post-merge and recovery
-  runs in `ci.yml`. This spec extends it only as compile findings need: each
-  compilation or archive-production failure names its build identity
-  (package, producer, target, profile, stage), and every planned build is
-  listed with its result so a later success can resolve a compile finding.
-  Version the change through `docs/cicd/schema-versions.md`.
-- The protected ingestion job (`evidence-ingest.yml`, default-branch code)
-  validates that document with the run's other artifacts and writes it once
-  per environment as an immutable object under `rb/runs/{run_id}/{attempt}/`
-  (`If-None-Match: *`; an equal duplicate succeeds, a different one fails
-  visibly). No other job and no host writes this prefix (ruling
-  `actions-central-writer`). Run records are small and are never pruned;
-  their storage and operation cost belongs in r2's budget inventory.
-- This spec owns the run-record schema and the ingestion extension. A run
-  record is read by point lookup when the triggering run names it; the
-  manual re-check may list `rb/runs/` past the last run it read, the only
-  listing this feature performs.
+The prerequisite owns the admission and initial producer contracts. This spec
+owns the run-record storage contract and the version 2 extension to
+`ci-post-merge-record`. When a run produced a resolved plan, ingestion
+stores the validated plan through the evidence client's existing
+content-addressed plan store and the run record references it by digest.
+Do this even for failed runs that cannot advance a coverage certification.
+A run that failed before planning carries the reason and no plan reference.
+Record every planned build with its result and identify it by package, actual producer environment, target, profile,
+and stage. Record which planned cells depend on the build. A Linux archive
+failure appears in the WSL2 report only when it blocked a WSL2 cell; cite the
+actual Linux producer and list the affected cells under one build finding.
+Infrastructure and publication interruptions stay visible as unverified work.
+See [CI schema version rules](../../docs/cicd/schema-versions.md).
 
-If the post-merge record cannot represent a needed failure, extend that
-producer/result contract before enabling this consumer.
+The protected ingestion job writes each validated document with
+`If-None-Match: *`. An identical duplicate succeeds and different bytes at
+the same key fail visibly. Only ingestion writes this prefix. Retention
+preserves it, and the evidence budget includes the cost of storing and reading
+it. A supported older schema can establish only what its fields prove. An
+unknown schema version leaves the attempt unverified. Saving verified artifacts and finding
+them after a missed notification are separate requirements. The latter
+requires the ruling in [Open questions](#open-questions).
 
-Render diagnostics as inert text. Strip terminal control sequences, escape
-Markdown table delimiters and markup, and disable accidental mentions. Limit
+Render all evidence-supplied text as inert text, including test names and
+diagnostics. Strip terminal control sequences, escape Markdown table
+delimiters and markup, and disable accidental mentions. Limit
 each excerpt to 20 lines and 4 KiB, marking truncation and linking to the full
 report. Do not publish credentials or presigned bucket URLs; cite the bucket
 key and blob digest, and link the source run. Fetch reports only through the client's
@@ -284,9 +316,10 @@ A completed, non-skipped test with a valid finite duration can produce a slow
 finding, even when that test failed. Missing, negative, or invalid timing means
 unknown duration, not zero. Slow findings clear only when a later qualifying
 observation covers the same test and measures it below the current threshold.
-A threshold change can reclassify a retained measurement; explain that reason
-instead of claiming the code became faster. Without suitable timing evidence,
-keep the finding unverified. A removed test is no longer applicable once the
+If two qualifying measurements are unordered and only one meets the threshold,
+show both and keep the finding open. When the threshold changes, report the
+new threshold and the reason for any reclassification. Without suitable timing
+evidence, keep the finding unverified. A removed test is no longer applicable once the
 canonical coverage and test listing establish its removal.
 
 ## Resolution and history
@@ -300,8 +333,14 @@ Failure resolution follows the shared verifier: strict descendant commits
 and valid explicit retry links can supersede attempts; timestamps and upload
 order cannot. Unordered pass/fail attempts remain a visible conflict. A passing
 cell only resolves test findings when its coverage includes the affected test.
-Changed inputs without proving a fix leave the old finding awaiting verification;
-a demonstrated removal is recorded as no longer applicable, not passed.
+Changed inputs without a qualifying result leave the old finding awaiting
+verification. A build finding resolves when a qualifying later attempt
+succeeds at the corresponding producer, target, profile, and stage, or
+verified compatible archive reuse proves that build's output. A test pass
+or another target's build alone supplies no such proof. Record demonstrated
+removal as no longer applicable when the canonical coverage and test listing
+show that the test or build was removed. Absence from a scoped plan alone
+leaves the finding awaiting verification.
 
 Say “no active findings in the evaluated scope” only when that scope was read
 completely. Say the environment is green only when canonical required coverage
@@ -317,38 +356,52 @@ branch from `main`; the merged report remains historical.
 
 ## Protect human work and avoid duplicate pull requests
 
-Use one stable automation marker per repository/environment in the pull request
-body and a stable branch per report episode. Discover by marker and base,
-not title. Keep a single writer per environment across automatic and manual
-replays. Updates must be idempotent: identical evidence and report content
-produce no new commit or comment.
+Use the App's verified identity, the base branch, and a stable report branch
+and episode marker to find existing pull requests. Changing a title or
+description must not cause a duplicate. Use the report date and spec path
+reserved at the first publication attempt, including any suffix needed to
+avoid a collision.
 
-Before a person changes the branch, automation may update only its generated
-spec sections through signed, fast-forward commits. It must never force-push,
-rebase, reset, edit code, or remove human text. Before writing, verify the branch
-head still matches the one read; a race requires rereading and reconciling.
-Generated section markers are an ownership boundary: edits inside them also
-count as human work and must not be overwritten.
+Use one publication lane per environment across automatic and manual requests.
+The workflow may replace a pending notification only if the next evaluation
+can recover all intervening records. Send manual publication through the same
+workflow and lane. Local replay is read-only. Before writing a branch commit,
+use GitHub's signed commit operation with the expected branch head, which
+rejects the write if another commit arrived. Verify the signature and App
+identity. Automation
+commits may change only the generated spec, and a human commit or edit to
+generated content ends automatic branch updates. Treat a pull request
+marked ready for review the same way. The ongoing update surface requires
+the ruling in [Open questions](#open-questions). The repository uses signed
+expected-head commits in its [Homebrew tap publisher](../../scripts/distribution/tap.py).
 
-Once a human adds a commit or edits generated content, stop automatic branch
-commits. Continue refreshing one marked section of the pull request body,
-including active/resolved findings and a link to a downloadable regenerated
-spec. Preserve all other body text. This keeps evidence current without changing
-the branch a developer is editing. The developer can apply the regenerated
-sections explicitly; human implementation notes remain intact. A pull request
-marked ready for review receives the same body-only treatment and is never
-returned to draft automatically.
+Persist delivery state for each environment where it stays writable after a
+developer takes over the fix branch and durable after workflow artifacts
+expire; where it lives is an open ruling (`required_rulings`). Its versioned
+document holds
+the episode, reserved path and branch, pull request number when known,
+last published finding history, and any pending delivery. Store evidence
+references and bounded summaries there. Keep diagnostic bytes in their
+existing evidence locations.
 
-A manually closed, unmerged pull request suppresses automatic replacement for
-that report episode. Record that suppression in durable reporting state and
-show continuing failures in the run summary; an explicit resume command starts
-a new episode. This prevents automation from reopening work a person declined.
-A merged pull request does not suppress later findings.
+Save the publication intent before the first write and mark it complete
+only after verifying the requested result. On replay, look up the reserved
+branch and pull request before retrying a write whose outcome is unknown.
+If state is unavailable, recover from the signed report branch, associated
+pull request history, and R2 where those sources establish the existing
+episode. When discovery is ambiguous, report the problem and avoid creating
+a second episode. Identical evidence and a completed delivery produce no new
+commit or comment. A regenerated spec can be downloaded from the reporting
+run; label the link with its expiration and provide a read-only preview
+command to regenerate it later.
 
-If a branch push succeeds but pull request creation fails, recover the same
-branch by marker on replay. If authentication, signing, permissions, or branch
-protection refuses a write, report the blocked publication and preserve the
-rendered report for retry; never bypass repository policy or create a duplicate.
+A closed, unmerged pull request suppresses automatic replacement. Persist
+that decision, show continuing findings in run summaries, and require an
+explicit resume naming the closed pull request before starting a new episode.
+Check the live pull request state before resuming or publishing. A merge
+ends the episode and permits a new report for a later regression. If signing,
+permissions, or branch protection refuses a write, keep the pending intent
+and the rendered report available for retry, and report which step failed.
 
 ## Workflow permissions and implementation boundaries
 
@@ -358,11 +411,11 @@ runs and write the report branch and pull request. Do not give it the
 `evidence-operator` environment, the bucket writer credential, or any Cloudflare
 operator or retention token; it writes nothing to R2 (run records are written
 by ingestion). Never execute fix-branch or fork code with its write
-credentials. Keep commit authorship and signing consistent with repository
-policy, and verify signatures before reporting successful publication. Provision
-the authorized signing identity and unattended GitHub write credentials before
-enabling automatic writes; do not assume the default workflow token can perform
-every required operation. Treat emitted report text as data throughout.
+credentials. Use the dedicated GitHub App as the service author for automation commits, with GitHub-verified signatures.
+Developers sign their own work under the ordinary repository policy. Give
+the App token only to the publication job, after the read-only decision
+is built and checked. Keep emitted text out of shell commands, workflow
+expressions, and executable document features.
 
 Implement report decisions in Rust using the shared evidence client. Use
 in-process Git reads, `sniff` for discovery, `biscuit-hash` for any new hashing,
@@ -379,64 +432,60 @@ begins.
 
 ## Preconditions
 
-These are not code; the plan must check each one as a capability check at the
-start of the phase that needs it (plan rule 3 of
-`2026-11-18-evidence-pipeline-readiness`) and stop, naming what is missing,
-rather than discover it mid-phase.
+At the start of each phase, check that its required capabilities below
+are available. Report any missing prerequisite by name. Local fixture tests
+can run before live credentials or deployment are available.
 
 | Precondition | Provided by | Needed for |
 |---|---|---|
-| A dedicated GitHub App for this feature, installed on the repository with Contents and Pull requests write only; repository variable `OS_FAILURE_REPORTS_APP_ID`, secret `OS_FAILURE_REPORTS_APP_PRIVATE_KEY`, variable `OS_FAILURE_REPORTS_BOT_LOGIN` | the author creates the App and sets all three | any branch or pull-request write; App-signed commits (the default workflow token cannot sign or trigger downstream workflows) |
+| A dedicated GitHub App for this feature, installed on the repository with Contents and Pull requests write only; repository variable `OS_FAILURE_REPORTS_APP_ID`, secret `OS_FAILURE_REPORTS_APP_PRIVATE_KEY`, variable `OS_FAILURE_REPORTS_BOT_LOGIN` | the author creates the App and sets all three | automated branch and pull request publication with verified App commits |
 | Repository secrets `EVIDENCE_R2_READ_*` (read-only bucket credential) | `2026-11-13-r2-evidence` (author task under ruling `operator-work-in-actions`) | every evaluation, including preview |
-| R2 is the evidence authority: `python3 scripts/ci/evidence_client.py authority` prints `r2`, and `evidence-ingest.yml` is ingesting post-merge and recovery runs | `2026-11-13-r2-evidence` cutover | any meaningful evaluation; under `notes` or `paused` the workflow reports "authority not R2" and writes nothing |
+| R2 is the evidence authority: `python3 scripts/ci/evidence_client.py authority` prints `r2`, and `evidence-ingest.yml` is ingesting post-merge and recovery runs | `2026-11-13-r2-evidence` cutover | live evaluation and publication. Under `notes` or `paused`, report the authority and stop before using R2 or writing to GitHub. |
 | `ci-post-merge-record` produced by the post-merge lane in `ci.yml` | `2026-11-06-merge-triggered-os-runs` | compile and infrastructure findings |
-| Run records written to the bucket by ingestion | this spec (ruling `run-record-home`) | compile findings that survive artifact expiry |
-| The workflow file on `main` | an author merge | `workflow_run` fires only from the default branch's copy, and `workflow_dispatch` (including preview) can only run a workflow present on `main`; nothing can be exercised live from a feature branch |
-| Repository variable `OS_FAILURE_REPORTS_ENABLED` = `true` | the author, after one successful preview | any automatic write; the implementation never sets it |
+| Validated run records and source receipts written by ingestion | this spec, applying the author's run-record ruling | compile findings that survive artifact expiry and attribution of failed ingestion |
+| The author has chosen how to discover run records and where to deliver updates after handoff | [Open questions](#open-questions) | the corresponding discovery and publication phases |
+| The reporting workflow on `main` | an author merge | GitHub requires the workflow file on the default branch for both triggers. Run live preview and publication with trusted default-branch code. |
+| Repository variable `OS_FAILURE_REPORTS_ENABLED` = `true` | the author, after one successful preview | all publication and resume requests. Preview remains read-only. |
 
-The definition-of-done preview (Phase 3) needs live R2 authority, the read
-secrets, and the workflow merged to `main`; it cannot be met by an agent on a
-branch. An implementation phase verified only locally ends at "implementation
-complete, ready for review" with the live preview listed as an author step.
-
-**Probe hazard.** The current `plan.md`'s Wave 1 prerequisite probe checks for
-`.github/workflows/post-merge.yml` and `scripts/ci/post_merge_report.py`,
-which will never exist, and `tools/evidence-store/api/openapi.yaml`, which r2
-deletes. As written it stops Waves 2 and later on every run. The replan must
-replace it with checks for things that will exist: the `evidence-client`
-library items this feature calls, the post-merge lane in `ci.yml`, the
-`ci-post-merge-record` schema, and, for operator phases only, the
-preconditions above.
+Local implementation and fixture verification can be completed before merge.
+The author runs the live preview after the workflow reaches `main` and the
+read credential is available.
 
 ## Phases and acceptance
 
 ### Phase 1: Evidence-to-report decisions
 
 Implement deterministic reconciliation on frozen canonical plans, frozen R2
-cell records and run records, and report fixtures. Verify failures, compilation failures, slow successes,
+cell records, run records, and test reports. Verify test failures, build
+failures, slow successes,
 retry conflicts, late uploads, partial reads, removed tests, threshold changes,
-and evidence unavailable after retention. A scoped pass must not clear unrelated
-findings or claim the whole environment passed.
+and evidence unavailable after retention. Include a Linux archive failure
+that blocks WSL2, an older run admitted after a newer trigger, a lost
+notification followed by a later run, a failed ingestion with no source
+receipt, and a scoped pass that leaves unrelated findings open. Use fixtures for these
+checks. The live preview below covers the new read path without a separate
+performance spike.
 
 ### Phase 2: Publication and human ownership
 
 Exercise a fake GitHub service and temporary repository: duplicate notifications,
 concurrent writers, unchanged refreshes, interrupted push/create operations,
-human commits and edits, ready pull requests, closed suppression, merge followed
-by recurrence, and rejected signing/permissions. Verify that human code and
+human commits and edits during publication, ready pull requests, state loss
+and reconstruction, suppression after closure, merge followed by recurrence,
+and rejected signing or permissions. Verify that human code and
 notes survive, unrelated pull request text stays intact, and diagnostics cannot
 inject markup or commands. No live pull request or extra CI run is needed for
 these checks.
 
 ### Phase 3: Enable and document
 
-Enable only after every precondition above holds. Use an explicit preview
-against one pinned `main` head, reading live R2 with the read-only credential,
-to show the report without writing to GitHub; then the author sets
-`OS_FAILURE_REPORTS_ENABLED` to enable reconciliation and recovery. This feature requires no performance spike or additional
-benchmark matrix.
+After the read-side preconditions hold, preview one pinned `main` head
+against live R2. Display the report and the evidence used in the workflow
+summary without modifying any Git branch or pull request. Confirm the live
+read path and report output. Once the write-side preconditions hold, the
+author sets `OS_FAILURE_REPORTS_ENABLED` to allow publication.
 
-Acceptance requires one open report per target environment, all active findings
+Acceptance requires at most one open report per target environment, all active findings
 accounted for by cited evidence, retained resolution history, safe continuation
 after human work begins, recovery without duplicate writes, and no changes to
 test scheduling, merge policy, or release policy.
@@ -467,3 +516,64 @@ owned by this spec.
 
 Completion of the evidence ingestion workflow, whatever its conclusion; a
 manual re-check is the recovery path.
+
+### How should the reporter find run records after a missed notification?
+
+The author's ruling sets where each attempt is stored. A later notification
+names only its own attempt. A compile failure may have no cell record, and
+a retry of an older CI run can arrive after a newer one. A numeric run-ID
+checkpoint can skip that retry. Choose how a normal refresh or manual replay
+discovers all relevant attempts within the evaluated coverage boundary.
+
+1. **Index attempts by admitted commit in R2.** After writing the immutable
+   run records, ingestion writes a small create-only reference under that
+   admitted commit. The reporter uses the evaluated tip and canonical
+   per-environment coverage boundaries to find the relevant commit prefixes,
+   and keeps reading any older records cited by unresolved findings.
+   **Pros** — A later refresh can recover missed notifications and late
+   attempts. Records remain discoverable after GitHub artifacts expire.
+   **Cons** — Adds bucket writes and listings, and requires recovery if
+   ingestion stops between writing the record and its reference. A very old
+   coverage boundary can require more reads.
+2. **Discover attempts from GitHub's CI run history.** Page through CI runs and
+   attempts for the relevant range, then use their identities to read the
+   existing R2 keys. **Pros** — Keeps the bucket layout from the original
+   ruling and can identify a run whose ingestion never wrote anything.
+   **Cons** — GitHub's history is ordered by workflow runs and triggering
+   commits, while applicability depends on the admitted commit. Deleted runs
+   can leave durable records with no discovery path.
+
+**Recommendation** — Index by admitted commit. It gives the durable evidence
+a durable discovery path and keeps automatic reads within the applicable
+coverage history. Write the reference last, retry idempotently, and mark
+an interrupted ingestion or incomplete enumeration explicitly. A manual
+replay should be able to target a source run to repair a missing reference
+through ingestion. The standing rule that only protected ingestion writes
+these records still applies.
+
+### Where should refreshed findings go after a developer takes ownership?
+
+The earlier draft used a marked section in the pull request description.
+GitHub's documented description update replaces the body and has no expected
+body version. A developer's edit between the read and write can be lost even
+if the reporter rereads immediately before writing. See
+[GitHub's pull request update API](https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request).
+
+1. **Maintain one App-owned comment on the pull request.** The description
+   created with the pull request tells readers where to find live results.
+   The comment contains active and resolved findings and links to a
+   regenerated spec. **Pros** — The developer can edit the description
+   and branch freely. The reporter can refresh one visible place without
+   posting a new comment for every result. **Cons** — The latest findings
+   live in the conversation, which may be less prominent than the description.
+2. **Put refreshes in reporting workflow summaries.** The description links
+   to the reporting workflow when created. **Pros** — Refreshes require no
+   pull request write and create no discussion notifications. **Cons** —
+   Reviewers must find the right run and environment. Summaries and generated
+   report downloads expire with their runs.
+
+**Recommendation** — Use a single App-owned comment for updates as soon as
+the pull request opens. This also avoids racing a transition to ready for
+review, since later refreshes need no branch write. Keep the initial
+generated spec on the branch and make the live comment and regenerated spec
+the places to see and apply subsequent findings.

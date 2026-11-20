@@ -1,5 +1,36 @@
 ---
-status: draft-spec
+$schema:
+    status: |-
+        enum(
+            draft-spec,
+            finalized-spec,
+            planned,
+            implemented,
+            review-findings,
+            human-in-the-loop,
+            completed,
+            on-hold,
+            abandoned
+        ) -> an indicator of progress for this specification
+    reviewed: boolean -> indicates whether the specification file has been reviewed by another agent from the one which created the spec
+    reviewed_by: string -> the agent and model used in the spec review
+    reviewed_on: date -> the date the spec was reviewed
+    review_iterations: number -> the number of implementation reviews have taken place in the review/fix cycle
+    clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
+    implemented: boolean -> indicates whether this spec's plan has been implemented
+    implemented_by: string -> the agent who implemented the plan
+status: human-in-the-loop
+reviewed: true
+reviewed_by: "codex/gpt-6.2-sol"
+reviewed_on: "2026-11-19"
+review_iterations: 0
+needs_rulings: true
+required_rulings:
+  - How GitHub establishes a submitter's eligibility to provide reusable evidence
+  - Where host test reports and proof bytes can wait for ingestion
+  - How callers without bucket access discover that Git notes have been retired
+  - Whether to keep or delete the legacy acceptance repository
+  - Which protected GitHub environment holds the short-lived retirement token
 created: 2026-11-18
 related:
   - 2026-11-13-r2-evidence
@@ -19,339 +50,68 @@ related:
 
 ## Why this exists
 
-`2026-11-13-r2-evidence` stalled at Phase 6 three times, and the pipeline
-recorded Phases 7–9 as "closed" on top of the failure. The causes were not in
-the code. They were preconditions no plan named:
+The switch from Git notes to Cloudflare R2 stalled during provisioning and
+bootstrap. The implementation runner then advanced the plan through later
+phases even though their prerequisites had failed. The implementation log
+records missing credentials, missing GitHub setup, and workflows that had
+to run on `main` before the author had merged them.
 
-- credentials that were exported, but that Claudine stripped from the agent's
-  environment;
-- a Cloudflare token without the permissions provisioning needs;
-- GitHub environments, secrets and a GitHub App that nobody had created;
-- workflows that only run from `main`, in a plan that forbids the agent to push;
-- a loop that advances whenever the agent's process exits 0, which it always
-  does.
+This specification defines how to resume safely, what must be in place
+before activating R2, and how the change affects the queued work. The
+2026-11-19 revision of `2026-11-13-r2-evidence` makes GitHub Actions the sole
+writer of evidence. The checked-in workflows and
+[ingestion guide](../../docs/cicd/evidence-ingestion.md) describe the staged
+implementation. The steps below account for the changes still needed to
+reach the approved design.
 
-An audit of the nine queued specs found the same gaps in every plan, and found
-that r2-evidence has absorbed or contradicted large parts of five of them. This
-document records the findings (as of 2026-11-18), the order of work that gets
-r2-evidence finished, and what changes in each downstream spec and plan.
+## Stop the implementation runner at an incomplete phase
 
-## Findings
+The [implementation prompt](../../prompts/_implement/implement-plan.md)
+advances the plan from its success hook. A wrapped agent can finish its turn
+with exit status zero even when its work is blocked. The hook needs a
+positive completion record it can verify before it advances the plan.
 
-### The pipeline advances past failed phases
+- At phase start, the runner opens a new attempt for the current phase.
+  The implementation log records the phase number and attempt identifier.
+  Earlier attempts remain readable and cannot satisfy the current attempt.
+- After all required checks pass, the agent records completion for that
+  attempt and cites the checks. When blocked, it leaves the attempt
+  incomplete and records the reason, completed work, and the prerequisite
+  needed to resume. An interrupted agent may leave no result at all.
+- Before any success message, phase bump, staging, or commit, the success
+  hook checks the record on disk. A missing, stale, invalid, or incomplete
+  record stops the loop with the plan still pointing at the same phase.
+  The runner reports the recorded blocker when available.
+- For phases the caller has explicitly authorized the runner to commit,
+  the signed commit records both the completed work and the next-phase
+  pointer. If the commit fails, the runner restores its phase bump and
+  leaves the work available for review. On restart, an interrupted phase
+  advance must be reconciled against the committed phase and attempt before
+  another agent is launched.
+- Verify with a stand-in agent that exits zero in three cases: a current
+  completion record, a recorded blocker, and no current record. Exercise
+  retry with an old completion record and a failed commit. Only current,
+  verified completion may advance the plan.
 
-`prompts/_implement/implement-plan.md` tells a blocked agent to "exit with an
-error". An agent session cannot choose its process's exit status; Codex exits
-0 when its turn ends. The `success` hook then sets `phase: N+1`, commits, and
-the loop starts the next phase. A blocked phase must be signaled through a file
-the hook reads, not through an exit code.
+Write separate code and operator phases. A code phase implements and tests
+locally. An operator phase starts with a read-only check of its actual
+prerequisites, records the target commit and run or resource IDs, and
+journals each live change so it can resume. An author merge or one-time
+credential setup ends the current automated run. Start a new run after the
+author step and verify its result before using it.
 
-### Credentials and where they are read
-
-Claudine's sensitive-name filter (`claudine/lib/src/secrets/mod.rs`) removes
-names containing `TOKEN`, `SECRET`, `ACCESS_KEY` or `CREDENTIAL`, or ending in
-`_KEY`, `_AUTH`, `_PAT`, `_PWD` or `_PEM`.
-
-| Credential | Used locally by | Used in GitHub Actions by | Survives Claudine? |
-|---|---|---|---|
-| bucket writer (`EVIDENCE_R2_{ENDPOINT,BUCKET,ACCESS_KEY_ID,SECRET_ACCESS_KEY}`) | pre-push, `ci-local`, `ci-seed`, `cross-check` publication, `test-real`, `import-notes` | `promote`, ingest, certify, release `publish`, retention (`evidence-operator` environment) | **no**: the key ID and secret are stripped, the endpoint and bucket are not |
-| bucket reader (`EVIDENCE_R2_READ_*`) | — | every authority step, scope verification, distribution preflight and upload, bootstrap `verify` (repository secrets) | no, same split |
-| host config file `~/.rusty-biscuit/evidence-client/config.json` | every local bucket interaction above | — | yes: a file, not a variable |
-| Cloudflare management (`CLOUDFLARE_API_TOKEN`) | operator `provision`, `usage` | — | **no** |
-| Cloudflare metrics (`CLOUDFLARE_METRICS_API_TOKEN`) | — | `evidence-monitoring.yml` (passed to the client as `CLOUDFLARE_API_TOKEN`) | — |
-| `CLOUDFLARE_ACCOUNT_ID` | operator | monitoring | yes |
-| Cloudflare retirement (proposed `CLOUDFLARE_RETIREMENT_API_TOKEN`) | Phase 9 only | — | **no** |
-| GitHub (`GH_TOKEN`, `GITHUB_TOKEN`) | `gh` in agents, `import-notes` artifact fetch, `gh secret set` | the workflow token | **no** |
-| release App (`RELEASE_APP_ID` var, `RELEASE_APP_PRIVATE_KEY` secret, `RELEASE_APP_BOT_LOGIN` var) | — | bootstrap `publish`, `release-publication.yml` | — |
-| Z.ai release notes (`ZAI_API_KEY` secret) | — | the job that opens the draft Release PR (release-process rulings `ci-ai-release-notes`, `ci-notes-provider`); optional, absence falls back to deterministic notes | — |
-
-
-**Permissions of each Cloudflare token.**
-
-- **Management** (`CLOUDFLARE_API_TOKEN`): account-owned (created under the
-  account, not a user profile), with *Workers R2 Storage: Edit*, *Account API
-  Tokens: Read*, *Account API Tokens: Write*, and *Account Analytics: Read*,
-  scoped to this account only.
-- **Metrics** (`CLOUDFLARE_METRICS_API_TOKEN`): exactly one permission,
-  *Account Analytics: Read* on this account. `evidence-client operator usage`
-  makes a single call, `POST /graphql` with the account tag
-  (`r2StorageAdaptiveGroups`, `r2OperationsAdaptiveGroups`); it reads no
-  bucket, object, or token, so it needs no R2 or token permission. Account-
-  or user-owned both work, since it never reads its own policies. Its
-  absence leaves monitoring reporting "unavailable"; it never affects CI.
-- **Where the management token lives in GitHub:** the `evidence-operator`
-  environment (created 2026-11-19), with `CLOUDFLARE_ACCOUNT_ID`. Its
-  deployment branches are restricted to `main`, so only workflows running
-  from `main` (the manually dispatched operator workflows) can read it. The
-  secret must be named `CLOUDFLARE_API_TOKEN`, the name the client reads; as
-  of 2026-11-19 it is stored as `CLOUDFLARE_API_KEY` and is to be renamed.
-- **The bucket is created by hand** (done 2026-11-19, private, Standard).
-  `scripts/check-evidence-bucket.sh` validates it: storage class Standard,
-  r2.dev URL disabled, no custom domain, and only the grace and default
-  multipart-abort lifecycle rules; `--apply` adds the grace rule
-  (`rb/superseded/`, 14 days) when that is all that is missing, and never
-  changes anything else. Reading bucket settings needs an account-level
-  *Workers R2 Storage* permission (Read to check, Write to apply);
-  bucket-scoped object permissions do not cover them.
-
-**Local rule: bucket credentials come from the host file, never from
-variables.** A partly stripped `EVIDENCE_R2_*` family is invalid input, and the
-pre-push hook then treats the store as paused instead of falling back to the
-file, so evidence silently stops. With the host file, an agent session needs
-only `CLOUDFLARE_API_TOKEN` and `GH_TOKEN` admitted (plus the retirement token
-in Phase 9). That is the job of `2026-11-18-frontmatter-env-include`; until it
-lands, each run passes `--include` for those names.
-
-### GitHub Actions is the central actor (proposed, 2026-11-19)
-
-**Principle (author):** wherever possible, GitHub Actions is what talks to R2,
-because it holds the secrets in one place. A local host interacts with R2
-only where Actions cannot do the job.
-
-This reverses part of r2's ruling `pr-protected-ingestion`, which made
-"developer hosts and test rigs … individually revocable per-host read-write
-tokens as trusted writers". Under the principle:
-
-```mermaid
-flowchart LR
-  H[host: pre-push runs its OS cells] -->|git push: branch + evidence ref| GH[(GitHub repo)]
-  R[rig via cross-check / ci-seed] -->|results fetched by the pushing host| H
-  GH -->|PR CI / post-merge / dispatch| I[protected ingest job<br/>default-branch code]
-  I -->|verify: signed commit, head, tree, digests| W[(R2)]
-  H -.->|optional read-only token, by availability| W
-```
-
-- **Hosts submit; Actions writes.** The pre-push hook records its cells into
-  a Git ref pushed with the branch (the Git-note transport that exists today,
-  demoted from authority to inbox). The protected ingestion job, which
-  already verifies PR artifacts before writing `prs/{number}/`, verifies
-  host submissions the same way and writes them. A push needs only the Git
-  credentials the host already has; **no host holds a bucket writer token**,
-  and the "client rule" prefix restrictions become server-side checks.
-- **Git is the queue.** A submission that is not ingested yet stays in the
-  repository; ingestion catches up on the next run. Local `pending-upload/`
-  replay is no longer needed for writes.
-- **Local reads by availability.** Pre-push reuse and `ci-local --plan` read
-  R2 if a read-only credential is present; without one they reuse nothing and
-  run the cells. A read-only leak exposes only test reports.
-- **Operator work runs as workflows.** Provisioning, `usage`, `test-real`
-  (live conditional writes), `import-notes` (Phase 7) and retirement (Phase 9)
-  become `workflow_dispatch` jobs in protected environments holding the
-  management or retirement token. A host with the management token can still
-  run them locally (availability logic), but the plan's path is Actions.
-- **What stays local:** native Windows/WSL2 proof on the rigs (no R2
-  involved), and the one-time act of putting credentials into GitHub.
-
-Consequences to decide:
-
-1. **Decided: no App.** Creating the bucket tokens and setting them as GitHub
-   secrets is a one-time author task (dashboard or `provision apply` from any
-   host with the management token, then `gh secret set`). Only recurring
-   work moves to Actions.
-2. **Ordering: secrets before merge, and fix `is_configured` anyway.** The
-   plan sets the secrets before the branch merges. GitHub hands an *empty*
-   value for any secret a run cannot see, and today that reads as `paused`.
-   On a fork PR that is harmless: `paused` reuses and publishes nothing, so
-   the PR runs its cells (with a misleading warning), and the post-merge run
-   proves all four environments anyway because fork evidence is never
-   ingested. It matters on `main`: a deleted or renamed secret, or a new job
-   that forgets its environment, turns a post-merge run `paused`, so it
-   publishes nothing and the bootstrap refuses. It should read as
-   unconfigured and fail loudly where a secret is required.
-3. **Code already written for host writes** (`scripts/ci-push/bucket.rs`,
-   `ci-seed`, `cross-check`'s `publish-receipt`, pending replay) changes from
-   writing R2 to writing the submission ref; ingestion gains a
-   host-submission source. This is new r2 work, placed before Phase 7.
-4. **Submission trust: the submitter must be allowed to merge into `main`,
-   resolved live from GitHub** (author, 2026-11-19: not the author's
-   signature, and not a static list).
-   - A submission is a short-lived branch, `evidence/inbox/<id>`, pushed with
-     the change. Branch pushes are recorded in GitHub's repository activity
-     (`GET /repos/{o}/{r}/activity`), whose `actor` is the
-     GitHub-authenticated identity that pushed. That is the submitter.
-   - At ingest time, default-branch code asks GitHub whether that actor may
-     merge into the default branch: their repository permission
-     (`collaborators/{actor}/permission`, at least write) combined with the
-     active rulesets targeting the default branch and their bypass actors
-     (`rules/branches/main`, `rulesets/{id}`). Today that resolves to
-     `yankeeinlondon` alone (only collaborator, `admin`; ruleset
-     `protect-your-bacon` requires status checks, bypass for the admin role
-     via pull request). Granting or removing merge rights changes who is
-     trusted with no change here.
-   - It then checks what can be checked: the head commit the submission
-     claims exists here and its tree matches, every report digest matches
-     its bytes, each cell's key matches that head and environment. Then it
-     writes to R2 and deletes the inbox branch.
-   - Rejected submissions (unknown actor, actor not merge-capable, failed
-     check) are listed in the ingest summary, never written.
-   - Revoking one host is revoking that host's GitHub credential (its SSH key
-     or token); no evidence-specific keys exist.
-   - Like a token, this proves who submitted, not that the tests really
-     passed.
-   - Every workflow that triggers on branch pushes must ignore
-     `evidence/inbox/**`: today `pr-health.yml` (`branches-ignore: [main]`)
-     would run on each submission. Workflows that a push triggers run the
-     *pushed* branch's workflow file, so ingestion is never push-triggered.
-
-If adopted, the per-host writer credentials, self-enrollment, and host files
-below shrink to the *read-only* credential, obtained by availability.
-
-**Functionality compared with direct host writes:**
-
-| Capability | Direct host writes | Submissions + ingest | Kept by |
-|---|---|---|---|
-| PR CI reuses cells the host just proved | reads R2 at planning | evidence not in R2 until ingest | planning also reads open inbox branches, applying the same checks read-only |
-| Post-merge reuses `ci-seed` Windows/WSL2 proof | reads R2 | same latency | post-merge planning reads inbox branches too |
-| Host B reuses host A's not-yet-ingested proof | immediate | after ingest | reads inbox branches when present; otherwise runs the cells |
-| Revoke one host | revoke its token | revoke its GitHub SSH key/token | GitHub |
-| Writes when the bucket is down | queued locally | queued in Git | — |
-| Prefix rules (`main/`, `anchors/`, `releases/`) | client-side only | enforced by ingest | — (gain) |
-| Repository size | unaffected | report bytes pass through Git | inbox branches deleted after ingest; `git fetch` should exclude `evidence/inbox/*` (negative refspec) so clones do not download them |
-| A single component that must work | each host | the ingest job | an outage delays evidence, loses none |
-
-Net: no capability is lost if planning reads inbox branches. The cost is a
-second read path in planning and a short window between push and ingest.
-
-**Who gets a writer credential** (superseded if the proposal above is adopted). Bucket write access belongs to an
-identity, not to a kind of machine: **every host on which `yankeeinlondon`
-commits and pushes gets a host file**, each with its own separately revocable
-token, because the pre-push hook on that host writes evidence directly.
-Whether a host also serves as a test rig is irrelevant. A host used only as a
-`cross-check` target, never pushed from, needs none: its results are fetched
-over SSH and published by the host that ran `cross-check`. Contributors under
-any other identity get no writer credential; their evidence comes from CI.
-### Availability, not host roles
-
-No tool, recipe or plan step branches on *which* host it is on. There is no
-"operator host", no host list, and no rig/developer distinction. The set of
-hosts grows (bolt, shazam, build-linux, build-win, build-wsl, build-ubu, ubu,
-…), and the management token is expected on most of them. Every step asks
-what is **available here** and acts on that:
-
-```mermaid
-flowchart TD
-  S[step needs bucket write] --> H{host file present<br/>and valid?}
-  H -- yes --> W[write]
-  H -- no --> M{management token present<br/>with Account API Tokens Write<br/>and R2 Storage Edit?}
-  M -- yes --> E[self-enroll: issue this host's token,<br/>write the host file locally, owner-only] --> W
-  M -- no --> F[fail: name what is missing<br/>and which permission would fix it]
-```
-
-- **Probe, don't assume.** A capability check makes harmless reads: the
-  host file parses and a bucket `HEAD` succeeds; the management token
-  verifies, lists permission groups, and reads its own policies. Each check
-  reports present / missing / insufficient (with the missing permission
-  group), never a host name.
-- **Self-enrollment** (`evidence-client host enroll`, also run automatically
-  by the pre-push hook when the host file is absent and the management
-  token qualifies): issue a token for this host, write
-  `~/.rusty-biscuit/evidence-client/config.json` locally (0600; owner-only ACL
-  on Windows; refused on WSL drvfs), then prove it with a read. No SSH, no
-  copying secrets between machines. The host's name appears only as the
-  token's *label*, derived from the hostname, so one host can be revoked
-  alone; nothing reads it back as a role.
-- **Insufficient beats absent.** A token that is present but lacks a
-  permission is reported as such, with the group to add, before any write is
-  attempted. (This is exactly how Phase 6 failed: the token read R2 but got
-  403 on the token endpoints.)
-- **Make the management token account-owned.** A user-owned token cannot read
-  its own policies (`GET /user/tokens/{id}` returns 9109), so its permissions
-  can only be guessed from 403s. An account-owned token with Account API
-  Tokens Read can read its own policy list, so the check can state exactly
-  what is missing.
-- **Operator phases use the same rule.** Their preflight is a capability
-  check (management token sufficient, `gh` authenticated with the needed
-  scopes, the expected commit on `main`), runnable from whichever host the
-  agent happens to be on.
-- **No capability, clear failure.** Once the authority is `r2`, a push from a
-  host with neither a valid host file nor a qualifying management token
-  stops and says what to provide; it never quietly pauses evidence.
-  (Today's behavior with no configuration is unverified and must be
-  specified.)
-
-Phase 6A therefore enrolls whatever host it runs on, as a side effect of its
-own checks; every other host enrolls itself the first time it needs to
-write.
-
-### Phase 6 cannot pass as planned
-
-1. **The Cloudflare token lacks two of three permission groups.** It reads R2,
-   but `GET /accounts/{id}/tokens` and `…/tokens/permission_groups` return 403.
-   Provisioning reads those first, so even `provision inspect` fails. The
-   token needs **Workers R2 Storage Edit**, **Account API Tokens Read + Write**
-   (account-scoped; the code creates account-owned tokens) and **Account
-   Analytics Read**.
-2. **Nothing is provisioned in GitHub.** The repository has one secret
-   (`BENCHER_API_KEY`), one variable (`EVIDENCE_STORE_ENDPOINT`, old service)
-   and no environments. The release App does not exist.
-3. **`client-bootstrap` is never created by a documented step.** The
-   `operations.md` loop creates only `evidence-operator` and
-   `evidence-monitoring`. A job that names a missing environment gets an
-   unprotected one created on first use.
-4. **The bootstrap needs `main`.** `distribute-binaries.yml` bootstrap mode and
-   `evidence-client-bootstrap.yml` run only from `main`, and the bootstrap
-   certifies the client at `main`'s commit. None of the r2 work is on `main`
-   (`feat/fuzz-infra-release` is 36 commits ahead, no PR), so the whole branch
-   must merge before the bootstrap. It also needs a green push run of `ci.yml`
-   that publishes `ubuntu-latest` notes, which only the merged `ci.yml` does.
-5. **Merging before the bucket and reader secrets exist breaks CI.** GitHub
-   passes a missing secret as an empty variable, `is_configured`
-   (`scripts/ci/evidence_client.py:84`) only checks that the name exists, the
-   client rejects the empty value, and the authority reads `paused`. Bootstrap
-   and push-time note publication both refuse under `paused`. Fix the check
-   (empty means unset) and provision first.
-6. **The pin is a second merge.** `.github/ci/evidence-client-pin.json` is
-   generated from the real release, and every hosted `setup-evidence-client`
-   step and the monitoring workflow need it on `main`.
-7. Rigs are ready: `build-win`, `build-wsl` and `build-linux` answer
-   `ssh -o BatchMode=yes`, and `build-win` has 68 GiB free.
-
-### Phase 7 depends on commands that do not exist
-
-The cutover `pause` and `activate` commands that write `rb/control/cutover.json`
-are documented as planned (`evidence-client/docs/cutover.md`), and no document
-says where they run or which credential they use. Wave 13 cannot run until
-they are built, so they move into a code phase before activation.
-
-### Phase 9 needs its own token and its own code
-
-- `operator retire-worker-store` is not implemented, and the Cloudflare client
-  has no `DELETE` method.
-- Live inventory: Worker `evidence-store-development`, its D1 database
-  (`960d8e9e-…`) and its R2 bucket (46 objects) belong to the old service.
-  `evidence-store-restore-test` was never created. A second D1 database,
-  `rusty-biscuit`, is not named by any config and **must survive**; a prefix
-  match would delete it. Rate limits are Worker config and go with the Worker.
-- Permissions: Workers Scripts Edit, D1 Edit, Workers R2 Storage Edit (empty
-  the bucket over S3 first), Account API Tokens Read (and Write only if an
-  account-owned old-service token is found). User-owned old tokens and the
-  `evidence-store-acceptance` repository (needs `delete_repo`) are removed by
-  the author.
-- The current token cannot list KV or tokens, so nothing can yet prove which
-  Cloudflare tokens belong only to the old service.
-
-### Downstream specs
-
-| Spec | Verdict | Main reasons |
-|---|---|---|
-| `2026-11-06-rust-evidence-client` | **superseded** | r2 rule 1 absorbs it; the rest targets the Worker r2 deletes |
-| `2026-11-06-any-host-evidence` | **re-plan on r2** | r2 delivered the PR flow, lookups, report blobs and lint proof; its v4/plan-8 formats, snapshot freshness and "release pull request" wording are obsolete; its rig rule conflicts with r2 rule 13 |
-| `2026-11-06-merge-triggered-os-runs` | **shrink to the remainder** | r2 Phase 5 delivered the push events, shared queue and promotion in `ci.yml`; still open: per-environment certification, Windows/WSL2 not waiting behind PR CI, the `ci-admission`/`ci-post-merge-record` documents, `ci-infra-retry`, seed wording |
-| `2026-11-06-os-failure-reports` | **re-spec** | built on the Worker change feed, D1 run records and OIDC roles; its Wave 1 probe requires files r2 will never create and would halt the run; needs a decision on where durable run records live in R2; needs its own GitHub App |
-| `2026-10-27-release-process` | **rewrite, smaller** | r2's `publish-means-release` replaces proposals; most rules are obsolete or conflict (`release-ready` recipe, `ProposalProof`, a gate that always fails); keep the pinned-test fixes, `release-guard`, and `release prepare` opening an ordinary PR |
-| `2026-11-06-publish-more-channels` | **not audited in depth** | needs npm/PyPI prep (`NPM_FIRST_PUBLISH_TOKEN`, a `pypi` environment, trusted publisher) |
-| `2026-11-06-rust-ci-planner` | **re-plan storage and gating** | its plan records target the Worker; R2 already holds `rb/plans/sha256/…`; decision fields it checks do not exist; r2's new callers are missing from its ledger; its Windows target conflicts with r2 rule 22; Wave 12 can leave two planners live |
-| `2026-11-06-python-retirement` | **refresh inventory and gates** | r2 Phase 8 deletes modules it plans to port; both specs delete `capture-parity.ts`; release subcommands and the `release/` crate it names are gone; its stop condition is too narrow |
-| `2026-10-26-change-detection` | **nearly ready** | no credentials or merges; its spike will likely stop on `insufficient-data` without report blobs; Windows/WSL2 wording must say post-merge |
-
-Every reviewed spec that has a `plan.md` still says `status: finalized-spec`;
-each should say `planned`.
+Plans name the sensitive variables they need through Claudine's
+`env-allow` frontmatter property, as decided in
+`2026-11-18-frontmatter-env-include`. The launcher forwards the list.
+Presence and permission checks belong at the operation that needs each
+credential. A variable required by the whole run can be checked in
+`initialize`. Until support lands, pass `--include` for the required names.
+Report names and missing capabilities without printing values.
 
 ## Plan rules every remaining plan adopts
 
-1. **Declare credentials.** Plan frontmatter `env:` lists the variable names
-   its agent needs (`2026-11-18-frontmatter-env-include`); bucket access always
-   comes from the host file.
+1. **Declare credentials.** Plan frontmatter `env-allow` lists the sensitive
+   variable names its agent needs (`2026-11-18-frontmatter-env-include`).
 2. **Separate code, operator and merge phases.** A phase is one of: *code*
    (agent, local, no live writes), *operator* (agent with named credentials,
    live writes, journaled), or *merge* (author only). Live steps never share a
@@ -361,106 +121,386 @@ each should say `planned`.
    credentials present *and* holding the needed permissions, environments
    exist, required hosts reachable, the expected commit on `main`. A failing
    check fails the phase before any work and names what to provide.
-4. **A failed phase stops the run.** The agent records the failure in the
-   implementation log's frontmatter, and the loop does not advance (see Phase 1
-   below).
+4. **A failed phase stops the run.** The loop does not advance without a
+   current, verified completion record (see above).
 5. **`main` is explicit.** A step that needs a workflow or setting on `main`
    names the merge it waits for.
 
-## Order of work
+## Credentials and workflow boundaries
+
+Check current setup before applying anything. The November 19 notes report
+that the private Standard bucket and the `evidence-operator` environment
+were created and that the management secret was stored under
+`CLOUDFLARE_API_KEY`. These are observations from the earlier run. Verify
+settings and resource identities before reusing them, and use
+`CLOUDFLARE_API_TOKEN` where the client expects that name.
+
+| Capability | Credential and location |
+|---|---|
+| Create or verify the production bucket, lifecycle rule, and bucket tokens | The author uses an account-owned Cloudflare management token with Workers R2 Storage edit access, Account API Tokens read and write access, and the account identifier. Check its policy before applying. It also holds Account Analytics read access (r2 ruling `operator-work-in-actions`). |
+| Read evidence and the authority switch | `EVIDENCE_R2_READ_*` repository secrets for hosted readers. A host can opt into a bucket-scoped reader credential in an owner-restricted `~/.rusty-biscuit/evidence-client/config.json`. |
+| Write evidence | Bucket-scoped `EVIDENCE_R2_*` in the `evidence-operator` environment, restricted to `main`. Only designated workflows running default-branch code receive it. |
+| Check Cloudflare usage | `CLOUDFLARE_METRICS_API_TOKEN` with Account Analytics read access, plus `CLOUDFLARE_ACCOUNT_ID`. The [monitoring workflow](../../.github/workflows/evidence-monitoring.yml) reads these from `evidence-operator` and passes the token under the name the client expects. Status is reported as unavailable if metrics cannot be read. Monitoring stays outside the merge gate. |
+| Publish the bootstrap client and run the approved release path | Set the Release App ID and bot login as repository variables. Store `RELEASE_APP_PRIVATE_KEY` in the two protected environments that use it, `client-bootstrap` and `evidence-operator`. Update setup documentation to match. Follow the [Release App permissions guide](../../docs/releases.md#create-and-install-the-app). |
+| Run GitHub operations from a host | Use existing Git credentials for the code and submission pushes. Where a plan calls GitHub's API or dispatches workflows, verify the authenticated `gh` identity and the required repository access. |
+| Retire the old Cloudflare service | A short-lived, account-owned `CLOUDFLARE_RETIREMENT_API_TOKEN`, created by the author immediately before the approved retirement run and revoked immediately after, read only by the retirement command (r2 ruling `retirement-token`). Which protected environment holds it is not yet ruled. |
+
+The author creates the bucket tokens and installs the GitHub secrets once.
+This step needs no new GitHub App. Bootstrap and releases still need the
+Release App. Reuse the existing bucket after confirming Standard storage,
+private access, and the expected lifecycle configuration. The
+[bucket checker](../../scripts/check-evidence-bucket.sh) can add the
+14-day grace rule for superseded evidence when it is the only missing
+setting. A bucket-scoped object token covers object access. Inspecting or
+changing bucket settings requires account-level access. [Cloudflare R2 token permissions](https://developers.cloudflare.com/r2/api/tokens/)
+
+At initial setup, keep the management credential with the author. After
+bootstrap, the dispatched live check and migration use the protected bucket
+writer. The metrics credential stays separate. Reader access is optional
+for hosts and follows the host file contract. Test rigs return results to
+the caller that requested them and need no bucket credential. Remove
+automatic writer enrollment and direct host writes from the R2 recovery
+plan. Revoke any previously issued host writer tokens once their retained
+work is accounted for.
+
+### Missing configuration and authority
+
+Treat an all-empty credential family as absent in both the Python launcher
+and the Rust client. A partially populated or invalid family reports which
+configuration is incomplete, without falling back to another credential.
+Preflight verifies a read through the intended credential and reports
+whether it is missing, rejected, or working. Fork CI runs its scheduled
+checks without evidence reuse. Its results stay with its own run.
+
+The same empty environment can occur before setup or after somebody deletes
+a secret. Deployment must establish when a caller without a confirmed
+authority reading should stop using Git notes. The choice of signal is in
+[Open Questions](#open-questions) and must be settled before note publication
+is paused. The bucket's control document continues to select the authority
+for callers that can read it.
+
+During bootstrap, an unconfigured caller can use the legacy notes path
+when repository deployment explicitly permits it. After the transition is
+staged, a caller unable to read authority honors local execution constraints,
+retains newly produced results, and runs cells it cannot otherwise prove.
+It cannot read or publish legacy environment notes in this case. Required
+hosted readers surface the setup error, preserve artifacts, and withhold
+certification and release. A blocking planning job still produces the
+conservative execution plan and the merge gate continues to fold actual job
+conclusions. A credentialed caller follows the bucket's `notes`, `paused`,
+or `r2` state. Verify missing, empty, partial, unreadable, and valid
+configuration before and after requiring bucket access. [Current authority contract](../../evidence-client/docs/cutover.md)
+
+## Accept host evidence through GitHub
+
+This is an intentional change to the original R2 host-writer design.
+Pre-push, `ci-seed`, and `cross-check` submit evidence to GitHub using
+`evidence/inbox/<id>` branches. Protected default-branch code validates the
+submission and writes R2. Planning may reuse a pending submission only
+after applying the same eligibility and evidence checks. The two inbox
+decisions in [Open Questions](#open-questions) must be settled before the
+implementation promises that reuse.
+
+```mermaid
+flowchart LR
+    Rig[Test rig] -->|returns test results| Host
+    Host -->|submits an evidence bundle| Inbox[GitHub submission]
+    Inbox --> Verify[Verify identity, commit, and evidence]
+    Verify -->|verified data| Plan[Canonical CI plan]
+    Verify -->|protected ingestion| R2[(R2 evidence bucket)]
+    R2 -->|verified stored evidence| Plan
+```
+
+- Each submission binds immutable evidence to the repository, tested commit
+  and tree, package, environment, check, and test filter when applicable.
+  Bind the authenticated GitHub submitter to the exact accepted branch
+  object and check current eligibility on each use. The commit's author or
+  signature does not establish who submitted the bundle. Eligibility
+  identifies who is trusted to submit results. The evidence checks verify
+  their consistency and completeness.
+- Verify against the canonical plan and the existing qualification rules,
+  including the report and completion records and their digests. Preserve
+  same-environment reuse and the existing exact-tree exception for narrowed
+  test-input cells. Apply existing failure and retry ordering across pending
+  and stored results. A verified pending pass cannot hide a newer unresolved
+  failure. The planner records the selected source and identity for audit
+  without generating a second plan.
+- For PR reuse, bind the evidence to the appropriate same-repository PR
+  and verify the tested source or merge tree under the existing rules.
+  Once the tested commit is reachable from `main`, use main placement and
+  the existing promotion checks. Keep unmatched submissions pending while
+  they remain eligible. Inbox submissions can supply observations only.
+  Certification, release authorization, and promotion keep their existing
+  workflows and evidence requirements.
+- Fetch submission objects as data. Protected jobs check out only trusted
+  default-branch code. Set explicit input limits using the existing
+  observation and hosted report bounds, with a bounded listing and
+  download per plan. Reject malformed inputs with a reason. If a source is
+  unavailable or the reader cannot finish verification within the bounds,
+  execute the unproved cells. Keep the failure visible in the summary.
+- Keep the local bundle until GitHub acknowledges the submission. Define
+  the push and retry behavior for both an accepted code branch with no
+  submission and a submission whose code branch did not land. Reuse the
+  same submission ID on retry. Submit the create-only ref before the code
+  branch moves, but wait for GitHub to confirm the matching PR or main
+  context before reusing it. Record acknowledgments and rejections.
+  Scan for pending submissions on CI completion and on a protected manual
+  recovery run so a standalone seed can be ingested even when its push
+  starts no CI. Make publication retry-safe and remove a branch only after
+  its exact object has been acknowledged and its records are durably
+  discoverable. Read eligible inbox candidates before R2 so planners can
+  still find an ingested submission after its branch is removed. If a ref
+  disappears during a read, retry the lookup within the same bounds.
+  Set a bounded retention and cleanup policy for abandoned
+  submissions. Audit existing branch-push workflows and exclude
+  `evidence/inbox/**`, including [PR health](../../.github/workflows/pr-health.yml).
+  Ingestion never starts from a plain inbox branch push.
+- Test a submission available before planning, a missed ingestion trigger,
+  a transient write failure, a retry after acknowledgment, a moved or
+  rejected submission, and a reader without bucket access. Confirm that
+  newly ingested results, including failures, feed the same coverage audit
+  and certification as hosted results. Run workflow fixtures before any
+  necessary live exercise.
+
+> **Review note.** The earlier draft assumed the planner could infer who
+> may merge from repository roles and branch rules. GitHub documents those
+> as separate inputs and withholds ruleset bypass actors from callers
+> without ruleset write access. A general merger-eligibility calculation
+> from ordinary workflow read permissions is therefore unproven. The draft
+> also assumed deleting a submission branch would make its reports private
+> and recover storage. On a public repository, readers can copy data while
+> the branch exists. Choosing a transport now avoids embedding that
+> exposure in planning, retries, and cleanup. [GitHub repository activity API](https://docs.github.com/en/rest/repos/repos#list-repository-activities) · [GitHub ruleset API](https://docs.github.com/en/rest/repos/rules#get-a-repository-ruleset) · [Rusty Biscuit repository](https://github.com/yankeeinlondon/rusty-biscuit)
+
+## Resume and activate
+
+The existing R2 plan's phase pointer has advanced past missing checks. Reset
+it to the first incomplete checkpoint when the plan is revised. Keep the
+implementation log and retain qualifying evidence for checks that already
+passed.
 
 ```mermaid
 flowchart TD
-  P1[1. Pipeline and Claudine fixes] --> A0[2. Author prep]
-  A0 --> R6A[3. r2 Phase 6A: provision, secrets, native proof, live write test]
-  R6A --> M1[4. Merge 1: the branch]
-  M1 --> R6B[5. r2 Phase 6B: bootstrap release, pin]
-  R6B --> M2[6. Merge 2: the pin]
-  M2 --> R7[7. r2 cutover code, then Phase 7 activation]
-  R7 --> R8[8. r2 Phase 8]
-  R8 --> A9[9. Author: retirement token] --> R9[10. r2 Phase 9]
-  P1 --> DS[Downstream spec and plan revisions, in parallel]
+    A[Fix phase completion and stage code] --> B[Author provisions and merges bootstrap code]
+    B --> C[Prove the client at the merged commit using notes]
+    C --> D[Publish five client assets and generate the pin]
+    D --> E[Author merges the pin and any remaining activation code]
+    E --> F[Run protected live checks and rehearse migration]
+    F --> G[Pause notes, drain, import, and activate R2]
+    G --> H[Consolidate callers and verify recovery]
+    H --> I[Author authorizes retirement]
 ```
 
-1. **Pipeline and Claudine fixes (code).**
-   - `implement-plan.md`: the agent sets `phase_failed: <N>` (with a reason) on
-     the log when a phase cannot complete; `success` checks it, refuses to
-     advance or commit a phase bump, and errors. `start` clears a stale flag.
-   - Implement `2026-11-18-frontmatter-env-include`, and forward `env` from the
-     plan in `implement-plan.md`.
-   - `evidence_client.py` `is_configured`: an empty variable counts as unset,
-     with a test.
-   - Commit the stopped run's `ListBuckets` usage fix; restore r2's plan to
-     `phase: 6`.
-2. **Author prep (human).**
-   - Reissue the Cloudflare management token, **account-owned**, with the
-     three groups above, plus Account API Tokens Read so it can read its own
-     policies; install it on whichever hosts you choose.
-   - Create the release App; set `RELEASE_APP_ID`, `RELEASE_APP_BOT_LOGIN`,
-     `RELEASE_APP_PRIVATE_KEY`.
-   - Create `evidence-operator`, `evidence-monitoring` and `client-bootstrap`,
-     each limited to `main`.
-   - Restore the stored `gh` login.
-   - Checkpoint: `evidence-client operator provision inspect` exits 0 reporting
-     the bucket missing; `gh api user` succeeds.
-3. **r2 Phase 6A (operator, before merge).** `provision apply` for the bucket,
-   lifecycle rule and CI tokens; build the capability checks and
-   `host enroll`, and self-enroll the host it runs on; load writer,
-   reader and metrics secrets; install host files; `operator usage`; `just
-   test-real` against the production bucket; native Windows L1; seed Windows
-   and WSL2 notes. Checkpoint: converged journal, secrets present, live
-   conditional-write test green, Windows green.
-4. **Merge 1 (author).** The branch reaches `main`; a push run of `ci.yml`
-   goes green and publishes `ubuntu-latest` notes. Checkpoint: all four
-   `refs/notes/ci-local/*` cover the client at `main`'s commit, and CI's
-   authority step prints `notes`.
-5. **r2 Phase 6B (operator, after merge).** Dispatch the bootstrap build and
-   the bootstrap; verify the five assets; generate the pin; check `--version`
-   and `compatibility` on all four environments. The bootstrap build's run ID
-   is passed to the bootstrap dispatch by the agent, not by hand.
-6. **Merge 2 (author).** The pin reaches `main`; dispatch monitoring once.
-7. **r2 cutover code, then Phase 7.** Build `pause`/`activate` (and decide where
-   they run and with which credential) in a code phase; then Phase 7 Wave 13.
-8. **r2 Phase 8** unchanged, plus correcting the docs contradictions listed in
-   *Docs to correct*.
-9. **Phase 9 prep.** Code: `Method::Delete`, `retire-worker-store` reading only
-   `CLOUDFLARE_RETIREMENT_API_TOKEN`, deletions pinned to exact names and ids
-   with a must-survive list. Author: create the short-lived retirement token
-   (not named with the `rusty-biscuit-evidence-` prefix), revoke user-owned old
-   tokens, decide on `evidence-store-acceptance`.
-10. **r2 Phase 9**, then the author revokes the retirement token.
+1. **Prepare code and author setup.** Fix the phase completion contract
+   and stage the credential handling, bootstrap, monitoring, and operator
+   workflows. Implement and test cutover commands before scheduling their
+   operator run. The author verifies the bucket and lifecycle rule, creates
+   bucket credentials, installs the GitHub settings, and configures the
+   Release App. Verify the two environment branch policies and secret names
+   before dispatch. Check rig access with non-interactive authentication and
+   reuse qualifying per-environment proof.
+2. **Merge bootstrap code and prove that revision.** The author merges the
+   branch. Bootstrap uses notes and requires a successful post-merge CI run
+   at the exact source commit. Confirm the old verifier can prove all four
+   environments at that revision. Pre-merge proof counts only if the old
+   verifier accepts it for that commit or tree under its existing contract.
+   Seed only the missing environments and recheck if the merge changes the
+   tree. Keep the source commit stable across the bootstrap build, verify,
+   and publish jobs. [Bootstrap workflow](../../.github/workflows/evidence-client-bootstrap.yml)
+3. **Publish and pin the client.** Dispatch the bootstrap distribution build
+   from `main`, then pass its actual run ID to the bootstrap workflow.
+   Verify the five release assets, checksums, and provenance. Check
+   `--version` and compatibility in all four environments, including the
+   installed Linux binary under WSL2 without Cargo. Generate the pin from
+   those assets. The author merges the pin and any remaining activation
+   code. Approve inbox admission and report transport before enabling them.
+   Dispatch workflows from `main` once their definitions and inputs are
+   available there. [GitHub manual workflow dispatch](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+4. **Run protected operator checks.** Dispatch monitoring. Run the one
+   `just test-real` conditional-write acceptance check in a protected
+   main-only job. It verifies create-only writes, exact ETag replacement,
+   and stale ETag rejection under that run's disposable keys, then removes
+   only those keys. It reports runtime behavior independently of the
+   four-environment portability proof. Use the parent R2 spec's existing
+   estimates for cost and capacity. Inspect actual retained bytes, release
+   pins, and account usage before activation. A separate performance spike
+   is unnecessary.
+5. **Pause, reconcile, and activate.** Use a protected main-only operator
+   workflow with the bucket writer to update the cutover document by
+   conditional write. Require the merged pin, runtime proof, tested inbox
+   path, migration comparison, retention and capacity evidence, and an
+   explicit inventory of note publishers. Deploy the approved signal for
+   callers without bucket access, set `paused`, and drain in-flight note
+   writers. Fix the final note refs and tested plan at the admitted
+   `main` head. Import and reconcile with the durable journal. Stage
+   outstanding host bundles for submission and account for reports that
+   the hosted importer cannot recover. If the head or note refs move,
+   reconcile again against the new inventory before activation. Switch to
+   `r2` only after the checks pass. Resume using the recorded state if a
+   run stops before or after the switch. Replay submissions and hosted
+   artifacts, certify from validated evidence, and verify that an R2-only
+   failure stays visible. Preserve historical note refs and the scope note
+   until its owning planner change. Rehearse export with isolated data
+   before activation. A rollback to notes requires export and reconciliation
+   of post-activation R2 evidence before re-enabling note readers. [Migration and rollback contract](../../evidence-client/docs/cutover.md)
+6. **Consolidate after activation.** Remove the replaced Python callers
+   after checking that every live caller uses the new authority and can
+   recover after a missed ingestion run. Keep recovery and historical
+   fixtures. Update the CI, distribution, release, and evidence operations
+   documentation and relevant repository skills alongside the change.
+   Record any change from the earlier writer-secret and rig assumptions in
+   the R2 implementation log.
+7. **Retire the old service after author authorization.** Inventory the
+   exact Cloudflare resource IDs before deleting old code or configuration.
+   Build a dry-run inventory and a resumable deletion command in a code
+   phase and have the author merge the retirement workflow and code before
+   dispatch. The protected retirement run requires reconciled migration, live
+   recovery proof, current release pins and zero live references. Check
+   identity and ownership again, then delete only the approved legacy
+   resources. Record an already absent resource as such. Stop on a mismatch
+   with the journal intact, and recheck the production bucket and unrelated
+   resources afterward. The author revokes the retirement credential.
 
-Downstream revisions (the table above) can be written in parallel with steps
-2–10; none of those specs runs before r2's Phase 8.
+The retirement inventory observed the `evidence-store-development` Worker,
+its D1 database, and its R2 bucket. It reported no
+`evidence-store-restore-test` resources. Require exact names and IDs for
+deletions and keep the `rusty-biscuit` D1 database, production R2 bucket, and
+historical Git notes. Worker rate-limit configuration goes with the Worker.
+Empty the verified old bucket before deleting it. Preflight the permissions
+for the exact Worker, D1, and R2 operations, including object deletion. Revoke
+only proven legacy-exclusive credentials. The author handles user-owned
+tokens. An inventory that cannot establish ownership leaves that resource
+untouched and reports the unresolved cleanup.
 
-## Docs to correct
+## Downstream work
 
-- `evidence-client/docs/operations.md`: create `client-bootstrap` with the
-  others; state that local bucket access uses the host file; name which hosts
-  get one.
-- `docs/distribution.md`: bootstrap `verify` does run the client and reads
-  `EVIDENCE_R2_READ_*`; add the release App items to the credentials table.
-- `.claude/skills/rust-devops/`: host credentials, not only the writer
-  environment.
-- r2's spec says writers use a repository secret and rigs hold tokens; the
-  docs (environment secret, rigs hold none) are right. Record the departure in
-  the implementation log; leave the spec as decided.
+Use the later revisions in the owning specs when revising plans. A plan
+file alone does not establish that the current scope is planned. Reconcile
+its scope and checkpoints before changing lifecycle status.
 
-## Decisions needed
+| Spec | Remaining work |
+|---|---|
+| `2026-11-06-rust-evidence-client` | Superseded by the R2 client. The R2 feature points to any-host evidence as its successor. |
+| `2026-11-06-any-host-evidence` | Replan on the R2 contracts and protected inbox. Reuse the shared verifier and preserve environment matching. Resolve the ownership of the new proof format in that spec before planning it. |
+| `2026-11-06-merge-triggered-os-runs` | Finish independent environment certification, Windows and WSL2 admission, the admission and post-merge records, and infrastructure retry. That spec replaces the currently scheduled nightly with a manual re-check in the post-merge queue. Its plan owns changes to schedule and recovery wording. |
+| `2026-11-06-os-failure-reports` | Its schema owns immutable run records in `rb/runs/{run_id}/{attempt}/`. Protected ingestion copies the admission and post-merge records. Coordinate their producer and reader contracts, and provision that feature's dedicated GitHub App when it is ready. |
+| `2026-10-27-release-process` | Use the approved draft Release PR. This feature owns version-independent tests, the draft PR's content, and the guard that lets release-only edits reuse existing proof. The author accepts the PR before publication. The later ruling removes the manual release preparation CLI. Prove the approval path before enabling ordinary publication under R2. The separately authorized client bootstrap remains a one-time step. |
+| `2026-11-06-publish-more-channels` | Confirm npm and PyPI publishing prerequisites before its live phases. Channel setup is separate from R2 readiness. |
+| `2026-11-06-rust-ci-planner` | Replan around R2 plan storage and the context index. Keep the scope note until the new lookup is deployed. Switch the canonical planner's callers together and keep manual re-check behavior aligned with the merge-triggered work. |
+| `2026-11-06-python-retirement` | Refresh the inventory after R2 consolidation and planner migration. Avoid porting retired code or depending on the removed release CLI. |
+| `2026-10-26-change-detection` | The advisory CLI can proceed without the Rust planner. The existing worth-it check may use available local or R2 reports and records insufficient data as a valid outcome. Its cross-OS proof uses post-merge execution. |
 
-Decided 2026-11-19:
+## Open Questions
 
-- `2026-11-06-rust-evidence-client` is abandoned as superseded by r2; r2's
-  `next_spec` and any-host's `depends_on` skip it.
-- `2026-10-27-release-process` shrinks to the pinned-test fixes,
-  `release-guard`, and `release prepare` opening an ordinary PR.
-- Writer credentials go to every host on which `yankeeinlondon` commits and
-  pushes (see *Who gets a writer credential*), obtained by availability, not
-  by a host list (see *Availability, not host roles*).
+### How does GitHub establish who may submit reusable evidence?
 
-Still open:
+The author decided that trust follows current eligibility to merge into
+`main`. Repository activity can identify who pushed a particular branch
+object. Permission data and bypass rules do not by themselves establish
+whether anyone with write access meets the intended trust policy. Decide how
+GitHub represents and enforces eligibility before allowing an unmerged
+submission to count.
 
-1. **os-failure-reports run records:** written by `evidence-ingest` under a
-   new R2 prefix (and owned by which spec)?
-2. **`2026-11-18-frontmatter-env-include` open questions:** keep the name
-   `env`; and should a document be able to require a variable to be set?
+1. **Use a GitHub role to govern inbox branch creation.** Restrict who can
+   create and update the submission namespace, and use that same role as
+   the repository's definition of merge-eligible evidence submitters.
+   Verify the exact branch object and actor's current eligibility on read.
+   Check delegation and revocation with the credentials each reader will
+   actually use. **Pros.** GitHub enforces admission and the role stays in
+   repository settings. **Cons.** This requires the author to align the two
+   policies and decide how role changes affect pending submissions. [GitHub rules for branch creation and updates](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-rulesets/available-rules-for-rulesets)
+2. **Inspect live repository permissions and rules from a protected job.**
+   Define the exact supported policy and issue a verifiable acceptance
+   record bound to the submission. **Pros.** Eligibility can follow a
+   richer merge policy. **Cons.** Reading bypass details requires greater
+   access, and PR planning can only reuse a submission after the protected
+   job issues its record. Rules outside the supported policy would leave
+   evidence unproved.
+3. **Require author approval of the exact submission.** **Pros.** The
+   approval is unambiguous and needs no inference about GitHub rules.
+   **Cons.** It adds a manual step to ordinary seed and pre-push reuse.
+
+**Recommendation.** Use a GitHub-enforced inbox role if the author can
+define it as the same live role intended by the merge-rights decision.
+Verify the live policy with the planner and ingestion credentials before
+enabling reuse. If the two roles cannot be aligned, bring the choice back
+to the author before relying on pre-ingestion results.
+
+### Where can host reports and proof wait for ingestion?
+
+The public branch proposal gives planners early access to bytes. It also
+allows public copying of any reports committed there. Deleting a branch
+later cannot reverse that disclosure. Hosted artifacts follow repository
+read access, so moving the same bytes to Actions artifacts in the public
+repository does not establish a private staging area. [GitHub artifact access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+
+1. **Use public branches for material approved for public exposure.**
+   Specify the permitted data and enforce size limits before push. **Pros.**
+   Minimal infrastructure and immediate verification. **Cons.** Reports
+   that require private handling cannot use this route. Branch deletion
+   does not guarantee removal from clones or immediate storage recovery.
+2. **Keep a small submission manifest in Git and stage reports privately.**
+   Authorize staging separately from the production bucket writer. Bind
+   the manifest to the immutable staged bytes and require the same checks
+   for both readers. **Pros.** Keeps Git history small and preserves
+   private reports and Actions-only production writes. **Cons.** Requires
+   a separate staging and retention mechanism, plus a verified read path
+   for each planner that should reuse pending evidence. Hosts that lack
+   staging access need a clear fallback.
+3. **Wait for protected ingestion before using private submissions.**
+   Keep report bytes off public branches. Planners run affected cells until
+   protected ingestion verifies and publishes the reports. **Pros.** Simple
+   planner access and a single store for reusable evidence. **Cons.** Still
+   needs a private delivery path to ingestion, and an early CI run may
+   repeat passing host checks.
+
+**Recommendation.** Use a small manifest and private staging if early reuse
+is required for private reports. It preserves the author's reuse goal and
+the production bucket boundary. Settle the staging access model before
+committing to early reuse for PR planners or hosts without a reader.
+
+### How do callers without bucket access know when to stop using Git notes?
+
+Today, the launcher can select Git notes when it finds no bucket
+configuration. Once R2 accepts writes, that fallback can overlook failures
+recorded only in R2. The same problem affects a host with no reader
+credential and a workflow that unexpectedly receives empty secrets.
+
+1. **Publish a deployment requirement on the protected default branch.**
+   Stage it after bootstrap and before pausing notes. Hosted jobs and
+   updated host tools read it from trusted default-branch state. When
+   they cannot verify that state, they withhold legacy note reuse and
+   publication. **Pros.** One discoverable signal without distributing
+   reader secrets or duplicating the bucket's current authority.
+   **Cons.** Host tools need a trusted, fresh read and a clear offline
+   fallback. Previously installed hooks need to be upgraded or fenced
+   off before the pause.
+2. **Require explicit local permission to use notes during bootstrap.**
+   Remove automatic legacy fallback from upgraded callers and grant
+   temporary permission only where setup and bootstrap need it.
+   **Pros.** No new remote lookup. Unknown authority stays conservative.
+   **Cons.** Setup must track and retire every temporary permission.
+   Callers without credentials cannot discover cutover on their own.
+
+**Recommendation.** Publish the default-branch deployment requirement.
+It gives hosted jobs and hosts a shared way to stop falling back during
+cutover and later outages. Keep the requirement enabled until any
+authorized rollback has exported and reconciled R2-only evidence.
+
+### Should the legacy acceptance repository be deleted?
+
+The Cloudflare cleanup can finish without deleting
+`evidence-store-acceptance`. Repository deletion is a separate author
+action with a different permission and may remove historical acceptance
+records.
+
+1. **Keep or archive the repository after confirming that nothing uses it.**
+   **Pros.** Preserves historical records and avoids expanding the
+   retirement credential. **Cons.** Leaves a legacy repository to track.
+2. **Have the author delete it after an inventory and any needed export.**
+   **Pros.** Removes an unused repository. **Cons.** Requires explicit
+   authorization and risks losing records omitted from the export.
+
+**Recommendation.** Archive it if the ownership and live-reference checks
+pass. The R2 cutover gains nothing from deletion, and the author can still
+review the historical records.

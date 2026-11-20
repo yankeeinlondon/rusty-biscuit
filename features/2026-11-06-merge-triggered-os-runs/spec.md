@@ -2,7 +2,7 @@
 kind: feature
 name: merge-triggered-os-runs
 date: 2026-11-06
-status: draft-spec
+status: human-in-the-loop
 depends-on:
   - 2026-11-13-r2-evidence
   - 2026-11-06-windows-wsl-test-failures
@@ -30,11 +30,13 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: false
-reviewed_by: codex/gpt-6.1-sol
-reviewed_on: 2026-11-12
+reviewed: true
+reviewed_by: "codex/gpt-6.2-sol"
+reviewed_on: "2026-11-19"
 review_iterations: 0
-needs_rulings: false
+needs_rulings: true
+required_rulings:
+  - Decide what R2 should retain when a CI attempt cannot upload its artifacts.
 rulings:
   - id: post-merge-queue
     decided_by: Ken Snyder
@@ -185,26 +187,22 @@ listed as the repaired execution paths this feature relies on.
 
 ## Outcome and boundaries
 
-A push to `main`, including a direct push, immediately requests Windows and
-WSL2 validation (delivered). Work starts when the queue is available;
-"immediately" does not promise a hosted runner is available. Each run tests
-its admitted head and executes only required work that verified evidence
-does not already satisfy.
+Every push to `main`, including a direct push, requests validation on all
+four environments. Work starts when the shared queue releases its slot and
+runners are available. Each run pins the commit it will test and uses the
+canonical plan to decide what work is still needed.
 
-Merge gating is unchanged (`ci-gate` stays a policy-free fold); a failing
-post-merge job still fails its own run.
+`ci-gate` remains the required pull-request check and continues to fold the
+blocking jobs' results. Post-merge failures are fixed forward. The protected
+release job still checks its own all-environment evidence. Advancing an
+environment's coverage anchor, the last commit that environment proved, does
+not authorize a release.
 
-"Linux and macOS are not retested" means qualifying passing work is reused;
-required Linux/macOS work without proof still runs under the existing push
-policy. WSL2's Linux-built test archive is compilation work, not a Linux test
-run.
-
-This feature changes scheduling and run reporting, not evidence
-qualification, storage, or platform capabilities. Evidence storage,
-promotion, anchors' storage, ingestion, and release are owned by
-`2026-11-13-r2-evidence`. Automated fix pull requests belong to
-`2026-11-06-os-failure-reports`; release policy to
-`2026-10-27-release-process`.
+This feature owns post-merge scheduling, per-environment certification, and
+the workflow artifacts that describe the run. The R2 evidence feature owns
+evidence qualification, promotion, storage, and release authorization. The
+OS failure reports feature owns the durable run-record schema, its ingestion
+extension, and automated follow-up pull requests.
 
 ## Scheduling and queued work
 
@@ -230,20 +228,44 @@ and a `--lane post-merge` planner flag) is replaced by r2's lane inside
 `ci.yml` (group `ci-post-merge`). Nothing in this spec reintroduces a
 second workflow.
 
-### Remaining: the post-merge run plans from current evidence, with no wait
+### Plan from the evidence available when scope resolves
 
-Today the `validation` job waits up to 90 minutes for the merged pull
-request's run, so every environment, including Windows and WSL2, starts late.
-Ruling `plan-from-current-evidence` removes the wait: the run reads the
-evidence that exists for main's commit and tests every OS without passing
-evidence. A pull request merged before its CI finished (an administrator
-bypass) may therefore run Linux or macOS twice; that costs runner time only.
+Remove the pull-request validation wait and its event-wide scope shortcut
+from the post-merge path. Use promotion and recovery to collect qualifying
+completed evidence, then consult R2 and open host submissions with the
+existing verifier. A pull-request run or ingestion still in progress never
+holds the queue. Evidence arriving after scope resolves may lead to
+duplicate work on this run. Later runs can reuse it.
 
-Validation: a contract test on `ci.yml` showing Windows/WSL2 jobs do not
-depend on the wait's outcome, plus a synthetic-history test of the planner
-showing Linux/macOS cells are reused from a pull-request run that finishes
-during the wait. Measured start latency after rollout (time from push to the
-first Windows/WSL2 job start) confirms it in practice.
+Apply the decision per package, environment, and required activity (a
+**cell**). A conclusive, qualifying failure for the same inputs stays
+visible and suppresses repeat execution of that cell on the scoped
+post-merge path. Its environment cannot certify, and unrelated cells
+without evidence still run, including in that environment. This is an
+intentional change to scheduling. The plan represents a retained failure
+as an explicit nonpass with its evidence reference, never as a reused pass
+or governed gap. The area audit reports it as a failure even when there
+is no producer job for that cell. `ci-gate` still folds the job results.
+The verifier's definitions of passing,
+failing, and conflicting evidence stay in force. A same-input failure
+remains actionable until changed inputs or an explicitly linked retry
+resolve it under the existing evidence rules. Full-workspace manual
+dispatch retains its ordinary execution behavior.
+
+| Evidence at the admitted inputs | Scoped post-merge action |
+| --- | --- |
+| Qualifying pass or valid inherited coverage | Reuse it with its evidence or anchor reference. |
+| Conclusive qualifying failure | Report it with its reference and leave the cell uncertified. |
+| Conflict between results | Preserve the conflict and follow the existing execution and retry rules. A fresh pass clears the conflict only if the verifier accepts the resolution. |
+| Missing, stale, or unreadable evidence | Execute the required work. Report verifier errors and any fallback. |
+| Capability gap accepted by current policy | Preserve the accepted gap and its approval and expiry. |
+
+For example, if macOS and Linux have passing pull-request evidence,
+a Windows rig has submitted passing evidence, and WSL2 is unproved,
+only the missing WSL2 cells execute. If a Windows package has a verified
+failure and a different Windows package is unproved, report the first
+and run the second. Evidence for older inputs does not govern either
+package if its inputs changed before merge.
 
 ## Carry unfinished coverage forward
 
@@ -261,32 +283,42 @@ intermediate tree passed.
 
 The anchor protections stand: no usable anchor means a visible full eligible
 fallback, never an empty range or the latest push diff; coverage-policy
-changes select new work; failed, canceled, or incompletely published work
-cannot advance an anchor; completed cell proof from a partly failing run is
-kept; accepted capability gaps stay distinct from passes.
+changes select new work. Reopen a cell the anchor would otherwise cover
+when current evidence shows a failure or conflict, then follow the table
+above. Incomplete coverage cannot advance the affected anchor. Completed
+cell proof from a partly failing run remains eligible for reuse.
 
 **Superseded.** Anchors read from Actions runs and certification-v2
 artifacts (`ci-coverage-v2-…`), with the legacy anchor branch deleted, are
 replaced by r2's `anchors/{environment}.json` in R2, advanced with
 `If-Match` by `evidence-client anchors certify` in `evidence-ingest.yml`.
 
-### Remaining: per-environment certification
+### Certify each environment independently
 
-One environment's successful boundary must not depend on the other
-finishing successfully. Today certification takes the whole run's `ci-gate`
-conclusion, so a Windows failure (or any Linux/macOS failure in the same run)
-prevents advancing the WSL2 anchor. Certification instead decides each
-environment from that environment's own planned cells and the builds that
-produce for it (for `wsl2-ubuntu`, the `ubuntu-latest` archive producer).
-This is built on the R2 path only; the Git-note path is unchanged (ruling
-`certification-authority-scope`).
+Protected R2 ingestion decides from the admitted commit's resolved plan,
+validated result slices, required build results, and durably available
+evidence. Every required cell in an environment must be covered by verified
+inheritance, a qualifying pass, or a gap explicitly allowed by coverage
+policy. Keep accepted gaps distinct from passes and preserve the existing
+whole-cell coverage checks for narrowed tests. An empty execution list can
+certify only if the plan accounts for that environment's coverage.
 
-Validation: client tests of `anchors certify` with a fixture plan and result
-slices where one environment fails and the other passes, asserting only the
-passing one advances; a contract test that the `certify` job no longer reads
-`ci-gate`.
+Missing or invalid admission, plan, results, or evidence block the
+environments that depend on them. A failed shared archive blocks its
+consumers, including WSL2, even if Linux's own cells passed. A failure in
+Windows alone does not block independently proven WSL2 coverage.
+Certification retains the existing conditional write and ancestry checks
+and does not use the whole run's `ci-gate` conclusion as proof. A canceled
+attempt cannot advance an anchor. Ingestion can still retain completed
+cell proof for later use.
 
-## Reuse and start latency
+A passing inbox submission may suppress execution at planning time. Before
+it supports certification, it must be ingested into R2 and verified there.
+If it is still pending, report which evidence is unavailable and leave
+that environment's anchor in place. A later push or scoped re-check can
+certify once the evidence is durable.
+
+## Evidence and archive reuse
 
 A successful pull-request run proves only what it covered. Promotion (r2)
 copies a merged pull request's verified evidence into `main/` before
@@ -304,7 +336,7 @@ the Rust `evidence-client` calls r2 wired into `ci.yml`.
 `cross-check`) arrives as `evidence/inbox/{id}` submissions. Post-merge
 planning reads open submissions with ingestion's checks, read-only, so a rig
 that seeded a cell ahead of the merge leaves nothing to run (r2 ruling
-`planning-reads-inbox`; implemented by r2).
+`planning-reads-inbox`; supplied by the R2 evidence feature).
 
 WSL2 remains an archive consumer: reuse a compatible retained Linux archive,
 otherwise schedule its producer. A passing Linux run is not WSL2 execution
@@ -312,46 +344,59 @@ proof, and native WSL2 work does not satisfy an archive-only cell.
 
 ## Results and recovery
 
-Failure isolation is already in place: matrices do not fail fast and test
-gates pass `--no-fail-fast`. Compilation, archive-production, provisioning,
-timeout, cancellation, and publication failures stay distinct from test
-failures; a shared archive failure is attributed to its producer and affected
-WSL2 cells without fabricated test identities.
+A manual re-check of `main` replaces the nightly for recovering a lost
+trigger, interrupted run, or missed publication. It admits the current tip,
+uses the same planner and anchors as a push, and reaches the existing
+release check. A plan with only qualifying coverage, known failures, or
+accepted gaps executes no tests. Known
+failures remain visible and block the affected anchor. A later push carries
+unproved coverage forward even when nobody requests a manual re-check.
 
-There is no nightly (ruling `no-nightly`). A manually dispatched re-check of
-`main`'s current commit is the recovery request for a lost run (runner
-failure or GitHub outage), on the same queue, planner, and anchors; with no
-missing proof it executes no tests.
+### Admission and run records
 
-### Remaining: admission and post-merge records
+`ci.yml` produces two version 1 artifacts for admitted attempts. Upload
+`ci-admission` as soon as the commit is pinned, before promotion and scope
+can fail. Include the repository, workflow, run ID and attempt, event and
+mode, triggering commit, admitted commit, and admission time. The resolved
+plan and result record carry the environment anchors and selection reasons,
+which become available during planning.
 
-For each observed `main` update, report the admitted head and whether its
-request is pending, running, finished, or superseded, and report each cell's
-proof as passed, failed, conflicting, unproved, unavailable, or accepted gap,
-with references to reused proof. "Superseded" grants no pass to the earlier
-commit. A zero-work plan says which evidence or unchanged coverage it relied
-on. `2026-11-06-os-failure-reports` consumes these records.
+A final reporting job outside the merge gate attempts to upload
+`ci-post-merge-record` after successful and failed jobs. Record the
+admitted commit, plan identity when available, each scheduled environment's
+anchor and coverage outcome, individual cell outcomes and references, and
+planned builds and their affected consumers. For each planned build, keep
+its package, build key, actual producer, target, profile, stage, and
+result when available. Explain which anchor or
+reused evidence covers a zero-work plan. Bind both artifacts to the
+attempt, including when a rerun keeps outputs from earlier successful jobs.
+Keep failed, conflicting, unproved, unavailable, and accepted-gap
+results distinguishable. Use structured failure classes for test failure,
+build failure, shared producer failure, work that did not execute, and
+incomplete publication. Preserve job links where available. A compiler or runner failure has no test identity.
 
-Two documents carry this, produced by `ci.yml` on post-merge-queue runs only:
+Report observed request states using GitHub Actions facts, with the
+triggering commit, run ID and attempt, and admitted commit when known.
+Classify a request as superseded only when the available evidence
+establishes replacement. A canceled request with no jobs can also be a
+manual cancellation. Report it as canceled with the reason unknown when
+the cause cannot be established. An observed request is not a coverage
+claim for its triggering commit. A request that never starts cannot upload
+artifacts. The open question below addresses durable reporting when
+expected artifacts are missing.
 
-- `ci-admission` (version 1): the run, attempt, event, triggering commit,
-  admitted head, `main`'s tip at admission, each environment's anchor, mode,
-  and reason, and the `main` updates the run covers.
-- `ci-post-merge-record` (version 1): the run identity and admitted head, the
-  state of each observed request, each environment's anchor and certification
-  outcome, each cell's proof and source (executed or reused) with a
-  reference, and failures classed as `test-failed`, `build-failed`,
-  `producer-failed`, `not-executed`, or `publication-incomplete`.
-
-The field-level shapes in this spec's existing plan (rule 9) are a starting
-point; `2026-11-06-os-failure-reports` extends the record to version 2 and is
-the consumer the shapes must satisfy. Both formats are recorded in
-`docs/cicd/schema-versions.md`. They are `ci.yml` artifacts, copied into R2 under `rb/runs/{run_id}/{attempt}/` by
-ingestion (ruling `post-merge-record-home`).
-
-Validation: unit tests over synthetic Actions API fixtures for the request
-state classifier (including a replaced pending run that ends `cancelled` with
-no jobs), and a fixture run producing each failure class.
+Protected default-branch ingestion is the only writer under
+`rb/runs/{run_id}/{attempt}/`. Validate the source repository, workflow,
+mode, run, and attempt, and check the admitted commit against the plan
+when present and verified `main` history. A matching duplicate succeeds
+and different bytes at the same key fail visibly. The producer records
+what CI observed. Protected ingestion records the actual certification and
+publication outcomes once known, without rewriting the CI artifacts.
+Preserve durable records after GitHub artifacts expire. The OS failure
+reports feature defines the R2 format and implements the ingestion
+extension. Coordinate its version 2 build identities and planned-build
+results against these artifacts before enabling the consumer. Register
+each format and its readers in [`docs/cicd/schema-versions.md`](../../docs/cicd/schema-versions.md).
 
 ### Remaining: `ci-infra-retry`
 
@@ -364,12 +409,14 @@ pending request for a newer head, and it retests the old admitted head
 (resolved by ruling `infra-retry-on-queue`: rerun only when the run's commit is still `main`'s latest). Ingestion already serializes a run's
 attempts (`evidence-ingest-{run id}`).
 
-### Remaining: `ci-seed` wording
+### Keep seeding Windows and WSL2
 
-`just ci-seed` keeps its Level 1 limit and its `--all --event schedule`
-planning. Its descriptions in `scripts/ci/seed.py` and the `justfile` change
-from "the nightly" to post-merge runs and the manual re-check, and say its proof
-reaches CI as an inbox submission.
+`just ci-seed` stays Level 1 only, uses a pinned `main` checkout, and submits
+evidence through the host inbox. Give it an explicit Windows and WSL2
+selection through the canonical planner when removing `schedule` from the
+environment table. Preserve its existing cell selection and profile.
+Update the recipe and instructions so seeding no longer depends on the
+retired nightly event.
 
 ## Release and consumers
 
@@ -419,32 +466,40 @@ this revision.
 
 ## Verification and acceptance
 
-Implementation uses the rust-testing skill, canonical Just recipes, nextest
-where applicable, focused workflow and planner contract suites, and
-`actionlint`. Prefer synthetic histories and fake evidence over hosted
-full-workspace runs.
+Use the rust-testing skill, canonical Just recipes, nextest where applicable,
+focused workflow and planner contract suites, and `actionlint`. Use
+synthetic histories and fixture evidence for these cases.
 
-Acceptance (remaining scope only):
-
-- Missing Windows/WSL2 work is not delayed by the pull-request validation
-  wait; Linux/macOS work proven by the merged pull request is still reused,
-  not repeated. Ordinary pull-request scope is unchanged.
-- A run in which one environment fails still advances the other
-  environment's anchor; a failing producer blocks only the environments it
-  produces for.
-- Every post-merge-queue run produces `ci-admission` and
-  `ci-post-merge-record` that validate against their documented versions;
-  three rapid updates yield records showing one finished, one superseded,
-  and the admitted head; each failure class is distinguishable.
-- `ci-infra-retry` behavior on the post-merge queue matches the ruling
-  `infra-retry-on-queue`, with a test.
+- A completed pull request provides qualifying package evidence. A pending
+  one never delays planning. Changed inputs invalidate earlier results.
+  A conclusive failure suppresses execution of only that cell, and other
+  unproved cells run even within the same environment. An inherited cell
+  with current blocking evidence cannot count as passed.
+- Three rapid pushes leave active work running and a replaceable pending
+  request. The remaining request admits the current tip and accounts for
+  the skipped changes from verified anchors. A before-start cancellation
+  with an unknown cause stays distinct from proven replacement.
+- With mixed Windows and WSL2 results, only an environment with complete
+  durable coverage advances. Cover a shared archive failure, pending inbox
+  evidence, missing results or publication, a canceled attempt, and a fully
+  covered zero-work plan.
+- Artifacts match their documented versions and attempt identities.
+  Confirm attribution for test failure, compile failure, shared producer
+  failure, skipped execution, and incomplete publication. Include a retry
+  that reuses outputs from an earlier attempt.
 - `ci-seed` descriptions no longer name the nightly as its only consumer.
 - `ci.yml` has no schedule trigger; a manually dispatched re-check of
   `main`'s current commit joins the post-merge queue and, with no missing
   proof, executes no tests (ruling `no-nightly`; a workflow contract test).
-- After merge (operator step): one observed push shows Windows/WSL2 jobs
-  starting before the pull-request wait ends, and one observed run shows
-  anchors advanced per environment.
+- A lost-runner retry is requested once for a current admitted commit.
+  Exercise a mismatched trigger SHA, a stale admitted commit, and a push
+  between the retry request and queue entry.
+
+After merge, use the first ordinary scoped run with missing Windows or WSL2
+work to confirm that planning is independent of the pull-request run. Note
+the push, admission, and first eligible job start times so queue delay and
+runner availability are visible. Confirm independent anchor advancement when a run with
+mixed environment results occurs.
 
 ## Open Questions
 
@@ -489,3 +544,24 @@ spec. The second would need an ingestion change and a new key layout in r2.
 - Success metric for start latency: is there a target (for example, the first
   Windows/WSL2 job starts within N minutes of a push when the queue is idle),
   or is it only measured and reported?
+
+### What should R2 retain when CI cannot upload its artifacts?
+
+A replaced request never receives a runner. An attempt can also lose its
+runner before admission or final reporting. The approved storage contract
+copies CI artifacts into R2, so these cases cannot always produce the two
+expected documents. GitHub can report that a request was canceled or an
+attempt failed, but it may not know which commit was admitted or why an
+unstarted request was canceled.
+
+| Option | Benefits | Costs |
+| --- | --- | --- |
+| Store only artifact-backed attempts. Later runs may mention earlier cancellations they observed. | Preserves the existing copy contract and needs no additional record type. | Leaves a gap when no artifacts arrive and no later run observes the request. R2 readers cannot distinguish that gap from an ingestion problem. |
+| Let protected ingestion write a separate, immutable record of missing artifacts using verified GitHub run and job facts. | Gives operators a durable, attempt-specific explanation when CI could not report. It can link any artifact that arrived and preserve unknown fields. | Extends the approved storage contract. The OS failure reports feature must define and validate the additional record and keep it distinct from coverage evidence. |
+
+**Recommendation.** Use the separate missing-artifact record under the
+attempt's existing R2 prefix. Leave the admitted commit, cancellation
+cause, and affected cells unknown unless a verified source supplies them.
+This keeps runner loss or cancellation visible after GitHub artifacts
+expire and preserves the distinction between observed run state and test
+proof.
