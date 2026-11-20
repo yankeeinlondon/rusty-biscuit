@@ -26,6 +26,7 @@ reviewed_on: "2026-11-19"
 review_iterations: 0
 needs_rulings: false
 created: 2026-11-18
+next_spec: 2026-11-13-r2-evidence
 related:
   - 2026-11-13-r2-evidence
   - 2026-11-06-rust-evidence-client
