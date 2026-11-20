@@ -167,13 +167,15 @@ See [Steering Routing](topics/steering-routing.md).
 
 ## Content Hashing
 
-- `claudine-cli` depends on `biscuit-hash` (`xx_hash` feature only) for the
+- `claudine-cli` uses `biscuit-hash` with `xx_hash` for the
   resume session-compatibility key's content digests (system-prompt content and
   MCP config env). This is the repository's non-crypto hashing authority and the
   same hasher the `claudine` library uses for MCP catalog IDs
   (`biscuit_hash::xx_hash`), so digests are comparable across the two crates. It
   replaced an ad-hoc `std::collections::hash_map::DefaultHasher`, whose output is
   not a stable, cross-crate authority.
+- The CLI uses `biscuit-hash` with `blake3` to compare the Git index and dirty
+  file contents before retrying a signed implementation phase.
 - The `claudine` library enables `biscuit-hash`'s `json` feature beside
   `blake3` for the content identity of its published `darkmatter-host`
   revision (`composition::registration`, `blake3_hash_json` over the revision's

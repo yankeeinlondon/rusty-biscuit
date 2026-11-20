@@ -542,6 +542,12 @@ async fn dispatch(
         return commands::help::run().map(|()| 0);
     }
 
+    // This helper consumes raw documents and must also run in a clean worktree
+    // without a Claudine or Darkmatter configuration.
+    if let Some(Commands::ImplementationPhase(args)) = cli.command {
+        return Ok(commands::implementation_phase::run(args, launch_dir, request::snapshot().env()));
+    }
+
     // Darkmatter's configuration is read once, before any hook, agent,
     // provider, or composition is dispatched; one that does not load stops
     // the run. Completion stays passive and reads none.
@@ -638,6 +644,7 @@ async fn dispatch(
 
     let result = match command {
         Commands::Handle(args) => return commands::handle::run(args).await,
+        Commands::ImplementationPhase(_) => unreachable!("phase helper dispatched before configuration"),
         Commands::Completions(args) => commands::completions::run(args),
         Commands::Complete(args) => commands::completions::run_complete(args),
         Commands::Config(args) => commands::config_tui::run(args).await,

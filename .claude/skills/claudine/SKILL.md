@@ -1063,6 +1063,19 @@ refuses `run`, `run_values`, and `run_structured` alike, and its
 The `claudine` library's modules and what each owns are in
 [module-map.md](module-map.md).
 
+## Implementation phase helper
+
+The hidden `implementation-phase` command in `cli/src/commands/implementation_phase.rs`
+opens an attempt against the raw plan and log, then checks the current
+attempt's result before advancing. It keeps a private journal and lock in the
+active worktree's Git directory. The plan replacement is the worktree-mode
+commit point. The verified signed HEAD is the commit-mode point. Signed mode
+stages through a private Git index and synchronizes the worktree index after
+checking the commit's parent, tree, signature, and receipt. The command's
+`begin` output is one attempt UUID, `recompose`, or `complete`. `finish`
+exits unsuccessfully for a blocked result, invalid receipt, or repeated
+completion. Lifecycle code must test that exit before announcing success.
+
 ## CLI Commands
 
 The `claudine` binary provides interactive setup, hook inspection, event handling, shared-resource management, MCP management, log reporting, provider wrapping, and Markdown composition. Output flows through a structured logging system that separates pipeable data (stdout) from status messages (stderr), formatted with biscuit-terminal components. Provider names accept fuzzy matching (exact → prefix → contains), so `cl` resolves to `claude`. Full reference: [cli-reference.md](cli-reference.md).

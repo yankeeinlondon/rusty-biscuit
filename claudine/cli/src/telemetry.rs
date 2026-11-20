@@ -134,6 +134,7 @@ pub(crate) fn root_span(cli: &Cli) -> Span {
 fn command_name(command: &Commands) -> &'static str {
     match command {
         Commands::Handle(_) => "handle",
+        Commands::ImplementationPhase(_) => "implementation-phase",
         Commands::Completions(_) => "completions",
         Commands::Complete(_) => "__complete",
         Commands::Config(_) => "config",

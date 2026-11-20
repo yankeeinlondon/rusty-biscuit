@@ -106,6 +106,7 @@ mod host_registration_refresh;
 // binaries, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod implement_plan_commit_message;
+mod implementation_phase_cli;
 #[cfg(unix)]
 mod inline_completion_lifecycle;
 #[cfg(unix)]

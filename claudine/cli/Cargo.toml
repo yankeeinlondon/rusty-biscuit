@@ -87,10 +87,9 @@ test-fixtures = ["claudine/test-fixtures", "dep:test-toolkit"]
 
 [dependencies]
 biscuit-file = { path = "../../biscuit-file/lib" }
-# Non-crypto content hashing authority (xxHash) for the resume session-
-# compatibility key's content digests. Same hasher the `claudine` library uses
-# for MCP catalog IDs, so digests are comparable across the two crates.
-biscuit-hash = { path = "../../biscuit-hash/lib", features = ["xx_hash"] }
+# xxHash keeps resume compatibility digests comparable with the library.
+# BLAKE3 checks retained phase work before a signed retry.
+biscuit-hash = { path = "../../biscuit-hash/lib", features = ["xx_hash", "blake3"] }
 biscuit-speaks = { path = "../../biscuit-speaks/lib" }
 claudine = { path = "../lib" }
 # Only for the `claudine-argv-recorder` and `claudine-fake-editor` fixture
