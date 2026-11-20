@@ -33,37 +33,7 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-08
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - id: merge-evidence-policy-direct-release
-    question: >-
-      The merge-evidence-policy ruling ends "all-OS evidence on a main commit
-      opens the release pull request", which contradicts ruling
-      publish-means-release of 2026-11-13-r2-evidence (direct release, no
-      release pull request). Restate it for direct release?
-    recommendation: >-
-      Yes. Recommended wording: "Keep the current merge policy. Linux and
-      macOS decide whether a pull request may merge; Windows and WSL2
-      evidence visible on a pull request is reported, never blocking. Windows
-      and WSL2 are proven after merge and failures are fixed forward. When
-      every OS is proven at main's current commit, the post-merge workflow
-      releases directly (ruling publish-means-release of
-      2026-11-13-r2-evidence); there is no release pull request."
-  - id: new-proof-format-home
-    question: >-
-      This spec adds required execution, checkout (before/after), activity and
-      coverage proof to passing observations. The earlier plan put them in a
-      new observation collection version 4 and resolved plan 8; r2 keeps
-      collection 3 and resolved plan 7 and carries additional proof (for
-      example command_observation) as typed members of its cell_record
-      envelope. Where does the new proof live?
-    recommendation: >-
-      As a separately versioned typed member of the cell_record envelope
-      (bumping cell_record per docs/cicd/schema-versions.md), bound to the
-      original observation ID; no collection 4, original v3 bytes and IDs
-      unchanged. Resolved plan stays 7 unless the per-environment execution
-      contract or the standalone guard rows cannot be expressed in it, in
-      which case the plan names the bump and every mirror it touches.
+needs_rulings: false
 rulings:
   - id: merge-evidence-policy
     decided_by: Ken Snyder
@@ -88,7 +58,27 @@ rulings:
       No new blocking check is added, so a store outage cannot block a merge.
       Unavailable evidence is reported as unavailable and the required Linux
       and macOS work executes.
----
+
+  - id: merge-evidence-policy-release-pr
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Restates merge-evidence-policy. Keep the current merge policy. Linux and
+      macOS decide whether a pull request may merge; Windows and WSL2 evidence
+      visible on a pull request is reported, never blocking. Windows and WSL2
+      are proven after merge and failures are fixed forward. When every OS is
+      proven at main's current commit, the post-merge workflow opens a draft
+      Release PR, and publication starts only when the author accepts it
+      (ruling release-pr-approval of 2026-11-13-r2-evidence).
+
+  - id: new-proof-format-home
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The new checkout, execution, activity, and coverage proof is stored as a
+      separately versioned section of r2's cell_record wrapper, tied to the
+      original observation ID. Observation version 3 records, their bytes,
+      and their IDs are unchanged; there is no observation version 4.---
 
 # Evidence counts wherever it was produced
 
@@ -129,12 +119,15 @@ What changed, and where:
 - **Rig eligibility.** Reconciled with r2: no producer kind earns or loses
   eligibility; `main/` placement is decided by ingestion from the verified
   commit, not by producer kind. *Scope and prerequisite boundary*.
-- **Release.** Release is direct from the publish check (r2's
-  `publish-means-release`), not a release pull request. The diagram and prose
-  in *Which activities can reuse host evidence?* and *Open Questions* are
-  corrected; the `merge-evidence-policy` ruling text is left as the author
-  recorded it, and a restatement is requested
-  (`merge-evidence-policy-direct-release`).
+- **Release.** When every OS is proven at main's current commit, the
+  post-merge workflow opens a draft Release PR, and publication starts only
+  when the author accepts it (r2's `release-pr-approval`, which supersedes
+  `publish-means-release`). Ruling `merge-evidence-policy-release-pr`
+  restates `merge-evidence-policy` with that ending; an earlier draft of this
+  revision described direct release and requested a restatement
+  (`merge-evidence-policy-direct-release`), which that ruling settles. The
+  diagram and prose in *Which activities can reuse host evidence?*,
+  *Preconditions that are not code*, and *Open Questions* follow it.
 - **Preconditions.** A new section, *Preconditions that are not code*, names
   what this work needs beyond code so the plan can sequence it as operator
   and merge steps.
@@ -350,11 +343,12 @@ and input closure to the reused work or retain its existing execution path.
 Do not add a second scheduler or an unconditional full-workspace run to cover it.
 
 These decisions intentionally broaden lint/check reuse; they do not promise
-that every release can skip all execution. Release is direct from the
-prerequisite's publish check (its ruling `publish-means-release`), not a
-release pull request; the publish check and release workflow must still
-distinguish reusable test work from validation and publication steps that
-still need to run.
+that every release can skip all execution. The prerequisite's publish check
+opens a draft Release PR when every OS is proven at main's current commit,
+and the author's acceptance starts publication with no further testing (its
+ruling `release-pr-approval`); the publish check and release workflow must
+still distinguish reusable test work from validation and publication steps
+that still need to run.
 
 ## Pull-request reporting and merge policy
 
@@ -418,7 +412,7 @@ checks; a step that needs `main` names the merge it waits for).
 |---|---|---|
 | Evidence authority is `r2` (`python3 scripts/ci/evidence_client.py authority` prints `r2`), with ingestion of inbox submissions running on `main` | Every behavior here reads and is written through the prerequisite's R2 store and ingestion; under `notes` or `paused` nothing qualifies | Prerequisite cutover, owned by `2026-11-13-r2-evidence`; this plan checks it |
 | A read-only bucket credential for PR planning (`EVIDENCE_R2_READ_*`) and, optionally, on hosts | PR planning reads deferred-environment evidence for reporting; a host without one reuses only inbox submissions | One-time author task (prerequisite ruling `operator-work-in-actions`); this plan checks availability |
-| A new `evidence-client` release and an updated client pin | Hooks, `ci-seed`, `cross-check`, and CI run the pinned client, so changed qualification reaches them only through a release. The code must merge to `main` first; under `publish-means-release` the release happens when the post-merge run proves every OS at main's tip; the pin then lands in a second merge (pattern of prerequisite ruling `secrets-before-merge`) | Merge, then release path, then a second merge |
+| A new `evidence-client` release and an updated client pin | Hooks, `ci-seed`, `cross-check`, and CI run the pinned client, so changed qualification reaches them only through a release. The code must merge to `main` first; under `release-pr-approval` the post-merge run that proves every OS at main's tip opens a draft Release PR, and the release happens when the author accepts it; the pin then lands in a second merge (pattern of prerequisite ruling `secrets-before-merge`) | Merge, then release path, then a second merge |
 | Reachable native Windows and WSL2 hosts | Portability acceptance requires evidence from both; the earlier planning found no declared Windows/WSL2 host. Missing hosts are reported as incomplete validation, never as a pass | Operator: capability check naming the missing host |
 
 ## Verification and acceptance
@@ -468,7 +462,9 @@ flowchart TD
     LM -->|yes| Merge[Merge to main]
     Merge --> WW[Windows and WSL2 run for<br/>whatever has no evidence yet]
     WW --> All{All four OSes pass?}
-    All -->|yes| Rel[Publish check releases directly<br/>no further tests]
+    All -->|yes| RPR[Publish check opens<br/>a draft Release PR]
+    RPR -->|author accepts| Rel[Publication starts<br/>no further tests]
+    RPR -->|newer merge into main| Closed[Release PR closed]
     All -->|no| OSPR[Fix pull request for the failing OS]
     OSPR --> Host[Fix on that OS; its local run<br/>submits evidence]
     Host --> PR
@@ -487,14 +483,16 @@ flowchart TD
 
 The post-merge runs belong to `2026-11-06-merge-triggered-os-runs`, the
 per-OS fix pull request to `2026-11-06-os-failure-reports`, the publish check
-to `2026-11-13-r2-evidence`, and the release it triggers to
-`2026-10-27-release-process`.
+and the draft Release PR it opens to `2026-11-13-r2-evidence`, and the
+Release PR's content to `2026-10-27-release-process`.
 
-The diagram above shows direct release, per the prerequisite's ruling
-`publish-means-release`. The `merge-evidence-policy` ruling still ends "opens
-the release pull request"; its text is the author's record and is not edited
-here. Required ruling `merge-evidence-policy-direct-release` asks the author
-to restate it.
+The diagram above shows the draft Release PR the author accepts to publish,
+per the prerequisite's ruling `release-pr-approval` and this spec's ruling
+`merge-evidence-policy-release-pr`, which restates `merge-evidence-policy`
+with that ending (restated 2026-11-19). An earlier draft of this section
+showed direct release under `publish-means-release` and asked for a
+restatement (`merge-evidence-policy-direct-release`); the restated ruling
+resolves it.
 
 Rejected alternatives: blocking a merge on a known Windows/WSL2 failure (a
 Windows-only flake would hold up unrelated merges that the post-merge cycle

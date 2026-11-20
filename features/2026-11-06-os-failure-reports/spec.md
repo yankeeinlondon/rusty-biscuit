@@ -34,37 +34,32 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
+needs_rulings: false
+rulings:
   - id: run-record-home
-    question: >-
-      Compilation and infrastructure failures have no cell record, so they
-      need a durable home; the Worker run-record resource this spec planned
-      is retired by 2026-11-13-r2-evidence. Where do these run records live,
-      who writes them, and which spec owns their schema?
-    recommendation: >-
-      Objects in the evidence bucket under a new prefix
-      rb/runs/{run_id}/{attempt}/ (one record per environment), written only
-      by the protected ingestion job (evidence-ingest.yml) from the
-      post-merge or recovery run's ci-post-merge-record artifact, per ruling
-      actions-central-writer; created with If-None-Match, immutable, never
-      pruned. This spec owns the run-record schema and the ingestion
-      extension that writes it.
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Run records (including compilation and infrastructure failures
+      that have no cell record) are immutable objects under
+      rb/runs/{run_id}/{attempt}/ in R2, copied there by the protected
+      ingestion job (evidence-ingest.yml) from the ci-post-merge-record
+      and ci-admission artifacts that each post-merge ci.yml run
+      produces; only Actions writes them (ruling actions-central-writer
+      of 2026-11-13-r2-evidence), they are never pruned, and this spec
+      owns their schema.
   - id: reconcile-trigger
-    question: >-
-      Evidence for a ci.yml run becomes durable only when evidence-ingest.yml
-      finishes ingesting it, after ci.yml has completed. Should reconciliation
-      be triggered by workflow_run on ci.yml completion (and wait, bounded,
-      for that run's ingestion) or by workflow_run on the Evidence ingestion
-      workflow's completion?
-    recommendation: >-
-      Trigger on ci.yml completion for push, schedule, and workflow_dispatch
-      runs on main, as 2026-11-13-r2-evidence directs, and have the job wait
-      up to 30 minutes for that run's evidence-ingest run to conclude before
-      reading; if it does not, mark the update incomplete and leave it to
-      the scheduled recovery. Run records written by ingestion make the wait
-      necessary either way.
----
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Reconciliation is triggered by workflow_run on the evidence
+      ingestion workflow's completion (evidence-ingest.yml), whatever
+      its conclusion, so it reads R2 only after a run's evidence and run
+      records are written and never waits on a timer. If ingestion
+      failed, the reporter still runs and reports the evidence for that
+      run as incomplete. There is no scheduled recovery (ruling no-
+      nightly of 2026-11-06-merge-triggered-os-runs); a manually
+      dispatched re-check is the recovery path.---
 
 # Turn OS failures into a fix pull request
 
@@ -99,10 +94,10 @@ What each retired piece becomes:
 
 | Built on (retired) | Replaced by |
 |---|---|
-| Change feed `POST /v1/repos/{id}/changes/query`, coalesced refresh requests | `workflow_run` on `ci.yml` completion for post-merge (`push`), recovery (`schedule`), and `workflow_dispatch` runs on `main`, plus a scheduled recovery evaluation; ruling `reconcile-trigger` is pending |
+| Change feed `POST /v1/repos/{id}/changes/query`, coalesced refresh requests | `workflow_run` on the evidence ingestion workflow's completion for runs on `main`, plus a manually dispatched re-check (ruling `reconcile-trigger`) |
 | Feed checkpoints and `CursorExpired` recovery | None. Every evaluation reads main's tip in full by point lookups; delivery state records the last evaluated head and the record versions it used, so an unchanged input produces no write |
 | One complete store snapshot with watermarks; revision recheck before publication | No snapshot. Before publishing, re-read main's tip and the version (ETag) of every record and run record the decision used; a change triggers bounded reevaluation (the rule r2 sets for `2026-11-06-any-host-evidence`) |
-| Run records as a new `tools/evidence-store` D1 resource with change events | **Pending ruling `run-record-home`.** Recommended: immutable objects under `rb/runs/{run_id}/{attempt}/`, written by `evidence-ingest.yml`, schema owned here |
+| Run records as a new `tools/evidence-store` D1 resource with change events | Ruling `run-record-home`: immutable objects under `rb/runs/{run_id}/{attempt}/`, written by `evidence-ingest.yml`, schema owned here |
 | OIDC `reader` role and `SERVICE_CONFIG` `trusted_workflows` entries | The read-only bucket credential in the `EVIDENCE_R2_READ_*` repository secrets |
 | A `request-failure-report` job in `post-merge.yml` | Nothing in `ci.yml`. `2026-11-06-merge-triggered-os-runs` no longer creates `post-merge.yml`; the post-merge lane stays in `ci.yml`, and this feature's workflow listens to it |
 | `scripts/ci/post_merge_report.py` and its record version 2 | The `ci-post-merge-record` document that `2026-11-06-merge-triggered-os-runs` still owes, extended by this spec only as far as compile findings need (see "Findings and report contents") |
@@ -158,17 +153,18 @@ display only.
   establish a finding or a resolution. *(Assumption: reports read only
   ingested R2 evidence, unlike planning, which also reads the inbox under
   ruling `planning-reads-inbox`.)*
-- **Trigger** (pending ruling `reconcile-trigger`). A trusted default-branch
-  workflow runs on `workflow_run` completion of `ci.yml` (workflow name
-  "Continuous integration") when the completed run's event is `push`,
-  `schedule`, or `workflow_dispatch` and its head branch is `main`; pull
-  request runs are ignored. The completion is a wake-up hint, not the input:
-  the job waits, bounded, for that run's ingestion, then evaluates main's
-  current tip, not the head of the run that woke it. A scheduled recovery
-  invocation of the same workflow evaluates main's tip periodically, which
-  catches lost triggers, late ingestion, and ingested host submissions,
-  without scheduling tests. An explicit unattended replay command runs the
-  same reconciliation for a pinned `main` head.
+- **Trigger** (ruling `reconcile-trigger`). A trusted default-branch
+  workflow runs on `workflow_run` completion of the evidence ingestion
+  workflow (`evidence-ingest.yml`), whatever its conclusion, when the
+  ingested run was a post-merge or re-check run on `main`; pull request runs
+  are ignored. Evidence and run records are already in R2 when it starts, so
+  it never waits on a timer. If ingestion failed, it still runs and reports
+  that run's evidence as incomplete. The completion is a wake-up hint, not
+  the input: the job evaluates main's current tip, not the head of the run
+  that woke it. There is no scheduled recovery (ruling `no-nightly` of
+  `2026-11-06-merge-triggered-os-runs`); a manually dispatched re-check of
+  main's tip catches a lost trigger, and an explicit unattended replay
+  command runs the same reconciliation for a pinned `main` head.
 - **No feed, no checkpoint, no snapshot.** Evaluate a pinned `main` head by
   point lookups: for each required cell on the target environment, compute
   its inputs at the head and read its `main/` record (the same read path as
@@ -234,7 +230,7 @@ unverified work, with a stored reason and a run/job link where available; they
 must not be labeled test defects. Neither has a cell record, and GitHub
 artifacts expire after 90 days, so they need a durable **run record**.
 
-**Pending ruling `run-record-home`.** Recommended, and assumed by the rest of
+Decided by ruling `run-record-home`, and assumed by the rest of
 this spec until ruled:
 
 - The source is the `ci-post-merge-record` document that
@@ -253,7 +249,7 @@ this spec until ruled:
   their storage and operation cost belongs in r2's budget inventory.
 - This spec owns the run-record schema and the ingestion extension. A run
   record is read by point lookup when the triggering run names it; the
-  scheduled recovery may list `rb/runs/` past the last run it read, the only
+  manual re-check may list `rb/runs/` past the last run it read, the only
   listing this feature performs.
 
 If the post-merge record cannot represent a needed failure, extend that
@@ -359,7 +355,7 @@ rendered report for retry; never bypass repository policy or create a duplicate.
 Run the writer from trusted default-branch code with the read-only bucket
 credential (`EVIDENCE_R2_READ_*`) and only the GitHub permissions needed to read
 runs and write the report branch and pull request. Do not give it the
-`evidence-writer` environment, the bucket writer credential, or any Cloudflare
+`evidence-operator` environment, the bucket writer credential, or any Cloudflare
 operator or retention token; it writes nothing to R2 (run records are written
 by ingestion). Never execute fix-branch or fork code with its write
 credentials. Keep commit authorship and signing consistent with repository
@@ -394,8 +390,8 @@ rather than discover it mid-phase.
 | Repository secrets `EVIDENCE_R2_READ_*` (read-only bucket credential) | `2026-11-13-r2-evidence` (author task under ruling `operator-work-in-actions`) | every evaluation, including preview |
 | R2 is the evidence authority: `python3 scripts/ci/evidence_client.py authority` prints `r2`, and `evidence-ingest.yml` is ingesting post-merge and recovery runs | `2026-11-13-r2-evidence` cutover | any meaningful evaluation; under `notes` or `paused` the workflow reports "authority not R2" and writes nothing |
 | `ci-post-merge-record` produced by the post-merge lane in `ci.yml` | `2026-11-06-merge-triggered-os-runs` | compile and infrastructure findings |
-| Run records written to the bucket by ingestion | this spec, once ruling `run-record-home` is made | compile findings that survive artifact expiry |
-| The workflow file on `main` | an author merge | `workflow_run` and `schedule` fire only from the default branch's copy, and `workflow_dispatch` (including preview) can only run a workflow present on `main`; nothing can be exercised live from a feature branch |
+| Run records written to the bucket by ingestion | this spec (ruling `run-record-home`) | compile findings that survive artifact expiry |
+| The workflow file on `main` | an author merge | `workflow_run` fires only from the default branch's copy, and `workflow_dispatch` (including preview) can only run a workflow present on `main`; nothing can be exercised live from a feature branch |
 | Repository variable `OS_FAILURE_REPORTS_ENABLED` = `true` | the author, after one successful preview | any automatic write; the implementation never sets it |
 
 The definition-of-done preview (Phase 3) needs live R2 authority, the read
@@ -456,24 +452,18 @@ branch achieved.
 The 2026-11-19 revision raises two that need the author's ruling (listed in
 `required_rulings`):
 
-### Where do run records live? (`run-record-home`)
+### Where do run records live? (resolved by ruling `run-record-home`)
 
 Compilation and infrastructure failures have no cell record. The design
 planned an immutable run-record resource in the Worker store, which r2
 retires. The question decides who writes the record, which spec owns its
 schema, and whether `evidence-ingest.yml` (owned by r2) gains a step owned by
-this spec. **Recommendation:** immutable objects under
-`rb/runs/{run_id}/{attempt}/`, written only by the protected ingestion job
-from the `ci-post-merge-record` artifact, schema owned by this spec. The body
-above is written to that recommendation and marked pending.
+this spec. **Decided (2026-11-19):** immutable objects under
+`rb/runs/{run_id}/{attempt}/`, copied by the protected ingestion job from the
+`ci-post-merge-record` and `ci-admission` artifacts, never pruned, schema
+owned by this spec.
 
-### What wakes reconciliation? (`reconcile-trigger`)
+### What wakes reconciliation? (resolved by ruling `reconcile-trigger`)
 
-r2 says to trigger from post-merge and recovery run completion, but records
-become durable only after `evidence-ingest.yml` finishes, which itself starts
-on `ci.yml` completion. A trigger on `ci.yml` alone races ingestion.
-**Recommendation:** keep `workflow_run` on `ci.yml` (`push`, `schedule`,
-`workflow_dispatch` on `main`) and wait, bounded at 30 minutes, for that run's
-ingestion; otherwise mark the update incomplete for the scheduled recovery.
-The alternative, `workflow_run` on the ingestion workflow, avoids the wait
-but couples this feature to that workflow's name and chain depth.
+Completion of the evidence ingestion workflow, whatever its conclusion; a
+manual re-check is the recovery path.

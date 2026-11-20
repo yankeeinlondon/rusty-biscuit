@@ -34,35 +34,35 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - id: evidence-client-feature-level
-    question: >-
-      Which `repo-deps` feature level may link `evidence-client`? It has no
-      feature gating (only `test-fixtures`), and `2026-11-13-r2-evidence`
-      placed it under `local-tools` only, keeping `build-tools` light.
-    recommendation: >-
-      Keep it out of `build-tools`. Hosted-cell tools built at `build-tools`
-      that need evidence decisions call the pinned evidence-client CLI that
-      r2 already provisions; only `local-tools` binaries link the library.
-  - id: audit-job-discovery-owner
-    question: >-
-      Ruling `lost-runner-identity` keeps two name readers in Rust, one of them
-      coverage-audit discovery in `reuse_validation.py::AUDIT_JOB`. Its
-      intended porter (`2026-11-06-rust-evidence-client`) is abandoned and r2
-      deletes `reuse_validation.py` without naming that reader. Who owns it?
-    recommendation: >-
-      `2026-11-13-r2-evidence` owns it as part of retiring
-      `reuse_validation.py`. This spec only verifies at inventory time that a
-      Rust reader exists with the ruling's semantics, and records a missing
-      one as a blocker rather than porting it from deleted Python.
+needs_rulings: false
 rulings:
   - id: lost-runner-identity
     decided_by: Ken Snyder
     decided_on: 2026-11-12
     decision: >-
       Keep both name readers in Rust, parsing only stored matrix values and checking them against the plan. This explicitly continues the `display-name-reader-scope` exception for those two readers; it works even when a runner is lost before uploading anything.
----
+
+  - id: evidence-client-feature-level
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      evidence-client stays out of build-tools; only local-tools
+      binaries in repo-deps link the library. A tool built at build-
+      tools (or bare) that needs an evidence decision calls the pinned
+      evidence-client CLI that r2 already provisions.
+  - id: audit-job-discovery-owner
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      2026-11-13-r2-evidence owns coverage-audit job discovery as part
+      of deleting reuse_validation.py: before deletion it either ports
+      legacy_audits_passed to Rust beside the existing count_audits
+      (evidence-client anchors/certify.rs), or records that its anchor
+      setup no longer needs the legacy WSL2 fallback and removes it
+      deliberately. This spec only verifies at inventory time that a
+      Rust reader with the lost-runner-identity semantics exists (or
+      that its removal is recorded), and treats a missing one as a
+      blocker.---
 
 # Retire Python from repository automation
 
@@ -200,9 +200,9 @@ levels in the repo-deps package's [`scripts/Cargo.toml`](../../scripts/Cargo.tom
 
 `evidence-client` has no feature gating beyond `test-fixtures`, so it cannot
 be linked "lightly". `2026-11-13-r2-evidence` added it to `local-tools` only
-and kept `build-tools` free of it. Whether a `build-tools` binary may link it
-is an open author ruling (`evidence-client-feature-level`); until it is
-decided, do not assume it.
+and kept `build-tools` free of it. A `build-tools` binary never links it (ruling
+`evidence-client-feature-level`); one that needs an evidence decision calls
+the pinned evidence-client CLI.
 
 For each new executable, state how a fresh developer checkout and each hosted
 runner obtain it before first use. Extend existing Rust tool provisioning;
@@ -374,4 +374,5 @@ Record the author ruling here before implementation.
 **Note (2026-11-19):** `2026-11-06-rust-evidence-client` is abandoned, and
 `2026-11-13-r2-evidence` deletes `reuse_validation.py` without naming the
 coverage-audit discovery reader. The ruling above stands; who carries the
-second reader is the open ruling `audit-job-discovery-owner`.
+second reader is `2026-11-13-r2-evidence` (ruling `audit-job-discovery-owner`);
+this spec only verifies it at inventory time.

@@ -54,7 +54,7 @@ names containing `TOKEN`, `SECRET`, `ACCESS_KEY` or `CREDENTIAL`, or ending in
 
 | Credential | Used locally by | Used in GitHub Actions by | Survives Claudine? |
 |---|---|---|---|
-| bucket writer (`EVIDENCE_R2_{ENDPOINT,BUCKET,ACCESS_KEY_ID,SECRET_ACCESS_KEY}`) | pre-push, `ci-local`, `ci-seed`, `cross-check` publication, `test-real`, `import-notes` | `promote`, ingest, certify, release `publish`, retention (`evidence-writer` environment) | **no**: the key ID and secret are stripped, the endpoint and bucket are not |
+| bucket writer (`EVIDENCE_R2_{ENDPOINT,BUCKET,ACCESS_KEY_ID,SECRET_ACCESS_KEY}`) | pre-push, `ci-local`, `ci-seed`, `cross-check` publication, `test-real`, `import-notes` | `promote`, ingest, certify, release `publish`, retention (`evidence-operator` environment) | **no**: the key ID and secret are stripped, the endpoint and bucket are not |
 | bucket reader (`EVIDENCE_R2_READ_*`) | — | every authority step, scope verification, distribution preflight and upload, bootstrap `verify` (repository secrets) | no, same split |
 | host config file `~/.rusty-biscuit/evidence-client/config.json` | every local bucket interaction above | — | yes: a file, not a variable |
 | Cloudflare management (`CLOUDFLARE_API_TOKEN`) | operator `provision`, `usage` | — | **no** |
@@ -63,6 +63,36 @@ names containing `TOKEN`, `SECRET`, `ACCESS_KEY` or `CREDENTIAL`, or ending in
 | Cloudflare retirement (proposed `CLOUDFLARE_RETIREMENT_API_TOKEN`) | Phase 9 only | — | **no** |
 | GitHub (`GH_TOKEN`, `GITHUB_TOKEN`) | `gh` in agents, `import-notes` artifact fetch, `gh secret set` | the workflow token | **no** |
 | release App (`RELEASE_APP_ID` var, `RELEASE_APP_PRIVATE_KEY` secret, `RELEASE_APP_BOT_LOGIN` var) | — | bootstrap `publish`, `release-publication.yml` | — |
+| Z.ai release notes (`ZAI_API_KEY` secret) | — | the job that opens the draft Release PR (release-process rulings `ci-ai-release-notes`, `ci-notes-provider`); optional, absence falls back to deterministic notes | — |
+
+
+**Permissions of each Cloudflare token.**
+
+- **Management** (`CLOUDFLARE_API_TOKEN`): account-owned (created under the
+  account, not a user profile), with *Workers R2 Storage: Edit*, *Account API
+  Tokens: Read*, *Account API Tokens: Write*, and *Account Analytics: Read*,
+  scoped to this account only.
+- **Metrics** (`CLOUDFLARE_METRICS_API_TOKEN`): exactly one permission,
+  *Account Analytics: Read* on this account. `evidence-client operator usage`
+  makes a single call, `POST /graphql` with the account tag
+  (`r2StorageAdaptiveGroups`, `r2OperationsAdaptiveGroups`); it reads no
+  bucket, object, or token, so it needs no R2 or token permission. Account-
+  or user-owned both work, since it never reads its own policies. Its
+  absence leaves monitoring reporting "unavailable"; it never affects CI.
+- **Where the management token lives in GitHub:** the `evidence-operator`
+  environment (created 2026-11-19), with `CLOUDFLARE_ACCOUNT_ID`. Its
+  deployment branches are restricted to `main`, so only workflows running
+  from `main` (the manually dispatched operator workflows) can read it. The
+  secret must be named `CLOUDFLARE_API_TOKEN`, the name the client reads; as
+  of 2026-11-19 it is stored as `CLOUDFLARE_API_KEY` and is to be renamed.
+- **The bucket is created by hand** (done 2026-11-19, private, Standard).
+  `scripts/check-evidence-bucket.sh` validates it: storage class Standard,
+  r2.dev URL disabled, no custom domain, and only the grace and default
+  multipart-abort lifecycle rules; `--apply` adds the grace rule
+  (`rb/superseded/`, 14 days) when that is all that is missing, and never
+  changes anything else. Reading bucket settings needs an account-level
+  *Workers R2 Storage* permission (Read to check, Write to apply);
+  bucket-scoped object permissions do not cover them.
 
 **Local rule: bucket credentials come from the host file, never from
 variables.** A partly stripped `EVIDENCE_R2_*` family is invalid input, and the
@@ -255,7 +285,7 @@ write.
    (`BENCHER_API_KEY`), one variable (`EVIDENCE_STORE_ENDPOINT`, old service)
    and no environments. The release App does not exist.
 3. **`client-bootstrap` is never created by a documented step.** The
-   `operations.md` loop creates only `evidence-writer` and
+   `operations.md` loop creates only `evidence-operator` and
    `evidence-monitoring`. A job that names a missing environment gets an
    unprotected one created on first use.
 4. **The bootstrap needs `main`.** `distribute-binaries.yml` bootstrap mode and
@@ -368,7 +398,7 @@ flowchart TD
      policies; install it on whichever hosts you choose.
    - Create the release App; set `RELEASE_APP_ID`, `RELEASE_APP_BOT_LOGIN`,
      `RELEASE_APP_PRIVATE_KEY`.
-   - Create `evidence-writer`, `evidence-monitoring` and `client-bootstrap`,
+   - Create `evidence-operator`, `evidence-monitoring` and `client-bootstrap`,
      each limited to `main`.
    - Restore the stored `gh` login.
    - Checkpoint: `evidence-client operator provision inspect` exits 0 reporting

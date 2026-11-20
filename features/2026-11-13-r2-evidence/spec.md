@@ -175,7 +175,89 @@ rulings:
       deletion is pinned to an exact name and identifier from a recorded
       inventory, with an explicit must-survive list. Tokens the API cannot see
       (user-owned) are revoked by the author.
----
+
+  - id: release-pr-approval
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      When every release-scope cell passes on all four environments at main's
+      current commit, the post-merge workflow opens a draft Release PR (version
+      bumps, changelog, and release notes for the packages that changed).
+      Nothing is published until the author accepts it; accepting starts
+      publication with no further testing, because the commit it creates
+      reuses the evidence of the commit the Release PR was built from. Edits
+      to the Release PR's generated release content (versions, changelog,
+      release notes) need no retest; an edit to any other source code or
+      configuration file requires the normal test cycle. When another commit
+      merges into main, any open draft Release PR is closed, and a new one
+      opens only when the newer commit passes on all four environments.
+      Supersedes publish-means-release, which was recorded without the
+      author's decision; the author has always required this approval step.
+
+  - id: release-pr-edit-scope
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Clarifies release-pr-approval. Version changes of this repository's own
+      packages (the Release PR's version bumps) never trigger retesting. A
+      change to an external third-party dependency's version does require
+      retesting, like any other source or configuration change.
+  - id: legacy-audit-reader
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Before reuse_validation.py is deleted, this spec ports
+      legacy_audits_passed (coverage-audit job discovery for the legacy-
+      wsl2-ancestor anchor fallback) to Rust beside count_audits in
+      evidence-client anchors/certify.rs, or records that anchor setup
+      no longer needs that fallback and removes it deliberately (ruling
+      audit-job-discovery-owner of 2026-11-06-python-retirement).
+  - id: release-scope-definition
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      A draft Release PR includes every package enabled in release-
+      plz.toml whose files changed since its last {package}-v* tag, plus
+      any enabled package that depends on one of those when release-plz
+      requires it to be bumped too. This is release-plz's default
+      selection; no custom logic.
+  - id: tag-at-accepted-commit
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Tags and GitHub Releases point at the accepted commit A (the
+      commit created by accepting the draft Release PR), because only A
+      carries the released version numbers. A is credited with the
+      evidence proven at H, the commit the Release PR was built from,
+      once release-guard confirms A differs from H only in generated
+      release content; the release manifest records both.
+  - id: release-pr-edited-beyond-release-content
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      release-guard runs as a check on the draft Release PR; any edit
+      beyond generated release content (code, configuration, or a third-
+      party dependency version) fails that check, and publication
+      refuses the accepted commit even if it is merged. To change code,
+      the author merges an ordinary pull request, which closes the open
+      Release PR (ruling release-pr-approval); a fresh draft Release PR
+      opens when the new commit passes on all four environments. There
+      is no second testing path for Release PRs.
+
+  - id: single-operator-environment
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      One GitHub environment, evidence-operator (deployment branches: main
+      only), holds every protected evidence credential: the bucket writer
+      keys (EVIDENCE_R2_*), the operator Cloudflare token
+      (rusty-biscuit-operator, Workers R2 Storage Write only), the metrics
+      token, and CLOUDFLARE_ACCOUNT_ID. There is no separate evidence-writer
+      or evidence-monitoring environment. The admin token
+      (rusty-biscuit-admin, which can create tokens) is never stored in
+      GitHub. The read-only EVIDENCE_R2_READ_* keys stay repository secrets
+      because pull-request jobs, which cannot enter a main-only environment,
+      read them.---
 
 # Evidence in R2, computed by hosts and CI
 
@@ -206,7 +288,8 @@ needed to validate a record and to compute its identity. The developer's host is
   is proven at a commit is a point lookup.
 - Windows and WSL2 run after each merge to `main` (scheduled by
   `2026-11-06-merge-triggered-os-runs`). When every OS is proven at main's
-  current commit, the same workflow releases.
+  current commit, the same workflow opens a draft Release PR; nothing is
+  published until the author accepts it (ruling `release-pr-approval`).
 - `tools/evidence-store` and its Cloudflare Worker, D1 databases, and
   development buckets are deleted.
 - The account stays on Cloudflare's Free plan.
@@ -250,6 +333,29 @@ describes hosts writing to R2, these rulings win.
 - **Downstream.** `2026-11-06-rust-evidence-client` is absorbed by this spec
   and abandoned; this spec's `next_spec` is now
   `2026-11-06-any-host-evidence`.
+- **Release needs the author's approval.** Ruling `release-pr-approval`
+  supersedes `publish-means-release`, which was recorded without the author's
+  decision; the author has always required an approval step. When every
+  release-scope cell passes on all four environments at main's current
+  commit, the post-merge workflow opens a **draft Release PR** (version bumps,
+  changelog, and release notes for the packages that changed). Nothing is
+  published until the author accepts it; accepting starts publication with
+  no further testing, because the commit it creates reuses the evidence of
+  the commit the Release PR was built from. Edits to the Release PR's
+  generated release content need no retest; an edit to any other source code
+  or configuration file requires the normal test cycle. A newer merge into
+  main closes any open draft Release PR, and a new one opens when the newer
+  commit passes on all four. Restated in *Outcome*, *The flow* (diagram and
+  step 7), *Concurrency and merge races*, *The publish check*, the
+  dependent-spec table, *Delivery outline*, *Acceptance*, and *Decisions for
+  review* items 8 and 12. `2026-10-27-release-process` owns the Release PR's
+  content and the `release-guard` check that it changes only generated
+  release content (its ruling `restore-draft-release-pr`).
+- **No nightly.** `2026-11-06-merge-triggered-os-runs` removed the scheduled
+  nightly (its ruling `no-nightly`): every merge triggers the post-merge run,
+  and a manually dispatched re-check of main's current commit replaces the
+  nightly as recovery for a lost run. The publish check runs in that re-check
+  instead of a nightly recovery run.
 
 ## The flow
 
@@ -268,8 +374,11 @@ flowchart TD
     W --> WW[Write main/ records;<br/>classify retention separately]
     WW --> C{Head still main tip and every<br/>release-scope cell passes on 4 OSes?}
     C -->|no| X[Report what is missing or failing;<br/>fix forward]
+    C -->|yes| RP[Open draft Release PR:<br/>versions, changelog, release notes]
+    RP -->|newer merge to main| CL[Close the draft Release PR]
+    RP -->|author accepts| A[Accepted commit reuses<br/>the evidence RP was built from]
+    A -->|before publishing| RC[Pin verified record snapshots under releases/]
     R[release-plz release:<br/>tags, GitHub Releases, binaries]
-    C -->|yes, before publishing| RC[Pin verified record snapshots under releases/]
     RC --> R
     S[Test rig: just ci-seed] -.->|Windows/WSL2 ahead of merge| HW
 ```
@@ -294,10 +403,15 @@ flowchart TD
    A test rig (`just ci-seed`) may already have submitted them, leaving
    nothing to run.
 7. **Publish check.** If the run's head is still main's tip and every cell in
-   the release scope passes on all four environments, the workflow releases.
+   the release scope passes on all four environments, the workflow opens a
+   draft Release PR (ruling `release-pr-approval`). Nothing is published
+   until the author accepts it. Accepting starts publication with no further
+   testing: the commit it creates reuses the evidence of the commit the
+   Release PR was built from. A newer merge into main closes the draft
+   Release PR; a new one opens when the newer commit passes on all four.
 
 Windows and WSL2 failures still never gate a merge (`ci-gate` is unchanged).
-They block releasing and are fixed forward.
+They block the Release PR and are fixed forward.
 
 ## Identity: what a record proves
 
@@ -587,7 +701,8 @@ not pointer age, commit recency alone, or object modification time.
 | Host and PR CI write the same cell and inputs | First write creates; the second appends with `If-Match` |
 | Two open PRs touch the same package | Separate prefixes; no interaction until merge |
 | Two merges land close together | The post-merge queue keeps one active run and one pending run for the newest head (ruling `keep-post-merge-queue`). The pending run promotes from every PR merged since the last completed promotion boundary |
-| An older post-merge run finishes after a newer merge | Its records are written; pointer advancement refuses to move backward; it does not publish because its head is no longer main's tip |
+| An older post-merge run finishes after a newer merge | Its records are written; pointer advancement refuses to move backward; it opens no Release PR because its head is no longer main's tip |
+| A merge lands while a draft Release PR is open | The draft Release PR is closed; a new one opens only when the newer head passes on all four environments |
 | A rig and CI write the same Windows cell | Same as host and CI: create or append |
 | A writer loses its response | Retrying the same blobs and record is idempotent |
 | Two writers race on `latest.json` | `If-Match` lets one win; the loser re-reads and re-decides by ancestry |
@@ -610,11 +725,19 @@ inputs.
 
 Runs as the last job of the post-merge workflow, after Windows and WSL2
 finish, and on `workflow_dispatch` (for example after `just ci-seed` writes
-evidence the run did not see). The nightly recovery run in
-`2026-11-06-merge-triggered-os-runs` runs it as well.
+evidence the run did not see). The manually dispatched re-check of main's
+current commit, which replaces the nightly as recovery for a lost run
+(ruling `no-nightly` in `2026-11-06-merge-triggered-os-runs`), runs it as
+well; there is no scheduled nightly.
 
-1. **Release scope.** Packages whose manifest version at head *H* has no
-   `{package}-v{version}` tag, plus the consumers the planner reports as
+Steps 1 to 4 decide readiness at head *H*. Step 5 opens a draft Release PR
+and ends the job: nothing is published until the author accepts it (ruling
+`release-pr-approval`). Steps 6 to 10 run only after acceptance.
+
+1. **Release scope.** Packages that would be released from head *H*: those
+   enabled in `release-plz.toml` with changes since their last
+   `{package}-v{version}` tag, and enabled dependents release-plz requires to
+   bump (ruling `release-scope-definition`), plus the consumers the planner reports as
    affected by them (ruling `release-evidence-scope` in
    `2026-10-27-release-process`). An empty scope ends the job: there is
    nothing to release. Reconcile incomplete prepared publications and tags
@@ -636,54 +759,77 @@ evidence the run did not see). The nightly recovery run in
    counts. An accepted capability gap does not count for release (ruling
    `release-gaps`). An unreadable record or bucket outage means "not ready",
    never ready.
-5. **Pin before side effects.** Write immutable snapshots of the exact
+5. **Open the draft Release PR.** If *H* is still main's tip and every
+   required cell qualifies, open a draft Release PR built from *H*: version
+   bumps, changelog, and release notes for the packages that changed.
+   `2026-10-27-release-process` owns that content (its ruling
+   `restore-draft-release-pr`). When another commit merges into main, any open
+   draft Release PR is closed; a new one opens only when the newer commit
+   passes on all four environments. Opening the Release PR publishes nothing.
+6. **Accept.** The author accepts the Release PR, which creates the accepted
+   commit *A*. Acceptance starts publication with no further testing: *A*
+   reuses the evidence of *H*, the commit the Release PR was built from,
+   provided `release-guard` (owned by `2026-10-27-release-process`) shows
+   that *A* differs from *H* only in generated release content (versions,
+   changelog, release notes). Editing that content in the Release PR needs no
+   retest, and version changes of this repository's own packages never
+   trigger retesting. An edit to any other source code or configuration
+   file, including a third-party dependency's version, requires the normal
+   test cycle (ruling `release-pr-edit-scope`); such an edit fails
+   `release-guard`'s check on the Release PR and publication refuses it; the
+   change goes through an ordinary pull request instead (ruling
+   `release-pr-edited-beyond-release-content`). Tags point at *A* (ruling
+   `tag-at-accepted-commit`).
+7. **Pin before side effects.** Write immutable snapshots of the exact
    verified record bytes under `releases/{tag}/` and a manifest binding *H*,
-   the canonical plan and verifier policy, observation IDs, record/blob
+   the accepted commit *A* and the guard verdict that credits it, the
+   canonical plan and verifier policy, observation IDs, record/blob
    digests, and required cells. Never pin a later mutable record version by
    accident. Compare source ETags again before authorization; a changed record
    invalidates the decision and triggers bounded reevaluation. Failed pinning
    blocks release. A prepared manifest remains retained even if publishing
    crashes; it is not itself a claim that a release exists.
-6. **Authorize.** Immediately before the first external release write,
+8. **Authorize.** Immediately before the first external release write,
    re-read `main` and the versions of every record the decision used; stop
-   unless *H* is still the tip and nothing changed. Record this authorization
+   unless *A* is still the tip and nothing changed. Record this authorization
    in the prepared manifest. This is the release boundary (ruling
    `release-authorization-boundary`): main may advance afterwards without
-   invalidating the release, because the tags point at the proven *H*.
+   invalidating the release, because the tags point at *A*, which is credited
+   with the evidence proven at *H*.
    Before each package's tag, require its previous `{package}-v*` tag to be
-   an ancestor of *H*. Publication, dispatch and recovery share one release
+   an ancestor of *A*. Publication, dispatch and recovery share one release
    concurrency group; merges are never blocked.
-7. **Release and recover.** Use the existing pinned release-plz setup and
-   release App token to create tags and GitHub Releases at the proved *H*;
+9. **Release and recover.** Use the existing pinned release-plz setup and
+   release App token to create tags and GitHub Releases at the accepted *A*;
    crates.io publication remains disabled. The App token matters because
    releases created with the ordinary workflow token do not trigger the
    downstream distribution workflow. Preserve the existing per-package
    inventory and recovery rules: an existing tag at another commit or
-   conflicting release refuses publication; an existing tag at *H* with its
+   conflicting release refuses publication; an existing tag at *A* with its
    Release missing is recovered without moving the tag. Resume partial
    multi-package publication idempotently using its prepared manifests.
    `distribute-binaries.yml` handles published Releases subject to its existing
    package/channel approvals and rollout ledger; four-OS evidence does not
    grant distribution approval or add Windows distribution targets.
-8. **Record publication.** Append a separate publication result linking each
+10. **Record publication.** Append a separate publication result linking each
    immutable prepared manifest to the actual tag/Release. A crash after a
    GitHub write is reconciled from GitHub's inventory on rerun; do not overwrite
    the prepared evidence or treat a tag's presence as proof of completion.
 
 The job always writes a readiness summary (passed, failed, conflicting,
 missing, gap, unavailable per package and environment) to the run summary,
-whether or not it releases.
+whether or not it opens a Release PR.
 
-**Where versions come from.** With no release pull request, release-plz's
-proposal job no longer bumps versions or writes changelogs. Version and
-changelog edits arrive in an ordinary pull request (the local release
-preparation in `2026-10-27-release-process` produces it), which is reviewed
-and merged like any other change. The publish check then releases whatever
-untagged versions main carries once every OS proves them. That release-prep
-pull request needs no extra tests when the parsed-diff guard shows it only
-changed release files and its prerequisite version-pinned test repairs have
-landed (ruling `release-edit-reuse`). Until then ordinary evidence rules apply;
-this storage change does not create a manifest or lockfile exemption.
+**Where versions come from.** The draft Release PR carries the version
+bumps, changelog, and release notes, generated from *H* when every OS proves
+it (ruling `release-pr-approval`); `2026-10-27-release-process` specifies
+that content. It is the only way versions change for a release (ruling
+`single-release-mechanism` in `2026-10-27-release-process`); there is no
+local release command. The author's edits to the Release PR need no extra
+tests when the parsed-diff guard shows it only changed
+release content and its prerequisite version-pinned test repairs have landed
+(ruling `release-edit-reuse`). Until then ordinary evidence rules apply; this
+storage change does not create a manifest or lockfile exemption.
 
 ## Tokens and trust
 
@@ -855,8 +1001,8 @@ Frontmatter already points at this spec; bodies change after it is approved.
 |---|---|
 | `2026-11-06-rust-evidence-client` | Replace the Worker API transport with direct R2 (S3 API) access using the write rules here; drop service snapshots, watermarks, history cursors, the change feed, and the API's legacy-receipt endpoint in favor of point lookups and `legacy/` objects (retain pagination for maintenance listings); drop OIDC and service-side verifier roles for bucket tokens; move contract validation, canonicalization, and retention ("retention certify") into the client; candidate discovery becomes key lookup rather than a walk of up to 500 annotated ancestors, while resolution within a record keeps ancestry and retry links; the retention-before-producers prerequisite requires a tested, certified client cleanup protocol and inventory before cutover, not just pointer advancement. Its depends-on moves from `2026-10-26-next-gen-pipeline` to this spec. |
 | `2026-11-06-any-host-evidence` | Producer authorization becomes "holds a bucket token" plus validation on read, not authenticated store roles. "Durably retrievable reports" means blobs in R2. Its fresh-snapshot rule becomes checking the versions of every record used or checked, across all eligible prefixes, before publishing a decision; this is not a transactional bucket snapshot, so document its concurrency boundary. The PR flow (host proves its OS, CI runs the rest) is this spec's flow. |
-| `2026-11-06-merge-triggered-os-runs` | Keep the queue (ruling `keep-post-merge-queue`). Add promotion as the first post-merge step. Anchors move to `anchors/{environment}.json`. The nightly stays only as recovery and also runs the publish check. Pending-run replacement must promote from every PR since the last completed promotion boundary; admission is not acknowledgment. Cover missing Linux/macOS evidence after fork merges through the canonical plan without changing PR event scope. |
-| `2026-10-27-release-process` | Largest change. The evidence-triggered draft release pull request is replaced by direct release from the publish check (ruling `publish-means-release`); the `release-plz-pr` job is retired; version and changelog edits come from an ordinary release-prep pull request. The change-feed trigger and `retention certify --release-pins` become the publish check and `releases/{tag}` pins. Its "nightly remains authoritative" prerequisite is obsolete. `just release-ready` reuses the publish check's read path. |
+| `2026-11-06-merge-triggered-os-runs` | Keep the queue (ruling `keep-post-merge-queue`). Add promotion as the first post-merge step. Anchors move to `anchors/{environment}.json`. There is no scheduled nightly (its ruling `no-nightly`); a manually dispatched re-check of main's current commit is the recovery for a lost run and also runs the publish check. Pending-run replacement must promote from every PR since the last completed promotion boundary; admission is not acknowledgment. Cover missing Linux/macOS evidence after fork merges through the canonical plan without changing PR event scope. |
+| `2026-10-27-release-process` | Largest change. The evidence-triggered draft Release PR stays: the publish check opens it when every OS passes at main's current commit, and the author accepts it to publish without a retest (ruling `release-pr-approval`, which supersedes `publish-means-release`). That spec owns the Release PR's content and the `release-guard` check that it changes only generated release content; the Release PR is the only way versions change (there is no local release command). The change-feed trigger and `retention certify --release-pins` become the publish check and `releases/{tag}` pins. Its "nightly remains authoritative" prerequisite is obsolete. `just release-ready` reuses the publish check's read path. |
 | `2026-11-06-os-failure-reports` | The change feed and store snapshots no longer exist. Trigger reconciliation from post-merge and recovery run completion; evaluate main's tip by point lookups; use the read-only token. |
 | `2026-11-06-rust-ci-planner` | Its plan-record extension to the Worker API cannot exist. Store immutable plans as content-addressed objects (`plans/sha256/{digest}`) through the client, or keep them as workflow artifacts; decide in that spec. Nightly-selection wording becomes post-merge selection. |
 | `2026-10-22-spec-dependency-gate` | "Exercised on native Windows by the nightly" becomes "by the post-merge run". |
@@ -882,7 +1028,8 @@ The plan will order this work in phases; this is the expected shape.
    conditional writes, append, promotion, supersession, blob sweep, publish
    check read path, all tested against a local S3-compatible fake.
 3. **Workflows.** Promotion and PR-close cleanup jobs; publish check job;
-   release-plz-pr retirement (with `2026-10-27-release-process`).
+   the draft Release PR job, its close-on-newer-merge rule, and publication on
+   acceptance (with `2026-10-27-release-process`).
 4. **Cutover** from notes, as above.
 5. **Retirement** of `tools/evidence-store` and its Cloudflare resources.
 6. **Docs and repository rules**: `docs/cicd/`, `CLAUDE.md` CI sections,
@@ -899,10 +1046,15 @@ The plan will order this work in phases; this is the expected shape.
   and release-cited records do not; unreferenced blobs are swept, referenced
   ones are not.
 - The publish check requires qualifying passes on all four environments for
-  release scope, pins the exact verified snapshots before any GitHub write,
-  and authorizes only at main's tip at the final verified check
+  release scope before it opens a draft Release PR, pins the exact verified
+  snapshots before any release write (tag or GitHub Release), and authorizes
+  only at main's tip at the final verified check
   (`release-authorization-boundary`). A gap, failure,
   conflict, missing record, outage, or failed pin blocks it with a reason.
+- Nothing is published before the author accepts the draft Release PR; a
+  newer merge into main closes an open draft Release PR; an accepted Release
+  PR whose edits `release-guard` shows are only generated release content
+  publishes without executing any cell (ruling `release-pr-approval`).
 - No production code reads or writes per-environment notes; no Cloudflare
   Worker or D1 resource remains; the account is on the Free plan.
 - Focused client tests use the `rust-testing` skill, nextest, and a local
@@ -940,17 +1092,22 @@ a recommendation; the author may overturn any.
 7. **PR closure requests cleanup**, reconciled by protected maintenance after
    durable promotion and retention checks. No blanket age expiry applies to
    mutable PR or branch evidence.
-8. **Direct release needs versions from ordinary PRs**: `release-plz-pr` is
-   retired and the release-prep PR carries version and changelog edits.
-9. **Release scope** is untagged manifest versions at the head plus affected
-   consumers.
+8. **Versions come from the draft Release PR** (ruling `release-pr-approval`,
+   which supersedes the direct release of `publish-means-release`): it
+   carries version, changelog, and release-note edits, and a release the
+   author starts by hand still arrives as a release-prep PR.
+9. **Release scope** (ruling `release-scope-definition`) is
+   the release-enabled packages changed since their last tag, plus enabled
+   dependents release-plz requires to bump (release-plz's default).
 10. **Version-1 receipts survive as `legacy/{environment}/{tree}.json`**,
     preserving exact-tree reuse (matching the evidence client plan's choice).
 11. **A new bucket** (`rusty-biscuit-evidence`) rather than reusing
     `evidence-store-development`, which is deleted with the Worker.
-12. **Publish check also runs on dispatch and in the nightly recovery run**,
-    so a rig finishing after the post-merge run does not leave a release
-    waiting for the next merge.
+12. **Publish check also runs on dispatch, including the manual re-check of
+    main's current commit** that replaced the nightly recovery run (ruling
+    `no-nightly` in `2026-11-06-merge-triggered-os-runs`), so a rig finishing
+    after the post-merge run does not leave a Release PR waiting for the next
+    merge.
 13. **Alerting at 70%** of aggregate free allowances, read from account usage;
     per-run client counters remain diagnostic.
 14. **Release evidence is pinned before publishing**, with a separate recoverable
@@ -986,7 +1143,7 @@ the same provenance check).
 ### What does “still main's tip” guarantee during publication?
 
 **Ruled 2026-11-15 (`release-authorization-boundary`): main's tip at the final
-verified check.** See step 6 of the publish check. Rejected: blocking merges
+verified check.** See step 8 of the publish check. Rejected: blocking merges
 during publication (literal guarantee, but needs an enforced lock across every
 merge path and can strand merges if the job crashes) and stopping on every
 detected advance (never closes the window and leaves half-published batches).

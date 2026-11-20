@@ -34,58 +34,66 @@ reviewed: false
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
-needs_rulings: true
-required_rulings:
-  - id: pr-wait-split
-    question: >-
-      On a push to main, the validation job waits up to 90 minutes for the
-      merged pull request's CI before admission and planning, and Windows and
-      WSL2 work waits with it. How do Windows and WSL2 stop waiting while each
-      execution request keeps one canonical plan?
-    recommended: >-
-      Plan once at admission without waiting. Windows and WSL2 cells start
-      immediately; only Linux and macOS cells wait for the pull request's run,
-      then take its evidence through the existing reuse overlay applied to
-      that same plan (one plan document, a second overlay pass for Linux and
-      macOS). Do not split a push into two execution requests.
-  - id: certification-authority-scope
-    question: >-
-      Per-environment certification replaces the whole-run ci-gate check. Is
-      that change made on the r2 path only (evidence-client anchors certify in
-      evidence-ingest.yml), or also on the Git-note path (certify-nightly in
-      ci.yml, schedule-only)?
-    recommended: >-
-      r2 path only. The Git-note path stays as it is (schedule-only, whole-run
-      gate) until r2's cutover retires it; anchors are not advanced from a push
-      run under notes.
-  - id: infra-retry-on-queue
-    question: >-
-      ci-infra-retry already covers post-merge runs because they stay in
-      ci.yml. A rerun attempt of an older post-merge run re-enters the
-      ci-post-merge concurrency group and can replace a pending request for a
-      newer head, and it retests the old admitted head. Should the retry still
-      rerun such a run?
-    recommended: >-
-      On the post-merge queue, rerun only when the run's admitted head is still
-      main's tip; otherwise skip the rerun and leave the lost cells to the next
-      admission, which carries them forward through the coverage anchors.
-      Pull-request runs keep today's behavior.
-  - id: post-merge-record-home
-    question: >-
-      Where do the ci-admission and ci-post-merge-record documents live: as
-      workflow artifacts of the ci.yml run only, or also written to R2 by
-      evidence-ingest.yml?
-    recommended: >-
-      Workflow artifacts of the ci.yml run (90-day retention), produced by
-      ci.yml jobs. Writing run records to R2 is left to
-      2026-11-06-os-failure-reports, which already plans a run-record command
-      and must route it through ingestion (actions-central-writer).
+needs_rulings: false
 rulings:
   - id: post-merge-queue
     decided_by: Ken Snyder
     decided_on: 2026-11-12
     decision: >-
       One shared post-merge queue for Windows and WSL2: at most one active and one pending post-merge run, each OS's results still certified on their own. It keeps the area fan-out and the shared WSL2 archive build without a second scheduler.
+  - id: no-nightly
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      There is no scheduled nightly run. Every merge into main triggers the
+      post-merge run; a manually dispatched re-check of main's current commit
+      replaces the nightly as recovery for a lost run (runner failure or
+      GitHub outage).
+  - id: plan-from-current-evidence
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The post-merge run first reads the current evidence for main's commit
+      and plans only from it; it never waits for another run (the 90-minute
+      wait for a pull request's CI is removed). Any OS with no passing
+      evidence at the commit's inputs is tested. An OS whose evidence already
+      shows a failure is not retested, but the OSes with no evidence are
+      still tested so main has a complete picture of which OSes pass and
+      which fail. Example: a host submits Windows evidence with its branch,
+      the pull request's CI tests Linux and macOS, and after the merge only
+      WSL2 runs. Evidence is matched per package by its inputs, so a package
+      whose inputs changed on main before the merge is retested. Replaces
+      required ruling pr-wait-split.
+  - id: certification-authority-scope
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Per-environment certification (each OS's anchor advances on that
+      OS's own result) is built on the R2 path only. The Git-note path
+      is not changed; with the nightly removed (ruling no-nightly) it
+      certifies nothing until r2's cutover retires it.
+  - id: infra-retry-on-queue
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      On the post-merge queue, ci-infra-retry reruns a run lost to a
+      runner failure only when that run's commit is still main's latest;
+      otherwise the rerun is skipped, and the next post-merge run tests
+      whatever the lost run left without evidence (ruling plan-from-
+      current-evidence). Pull-request runs keep today's behavior: one
+      rerun after a lost runner.
+  - id: post-merge-record-home
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      Each post-merge run produces ci-admission and ci-post-merge-record
+      as workflow artifacts of its ci.yml run, and the protected
+      ingestion job copies them into R2 under
+      rb/runs/{run_id}/{attempt}/, where they are never pruned, so any
+      reader can learn from R2 which OSes passed and which failed for
+      main's commit, including failures that have no test record (for
+      example a build failure). 2026-11-06-os-failure-reports owns the
+      R2 record format (its ruling run-record-home).
 implemented: false
 ---
 
@@ -113,7 +121,9 @@ each element r2 replaced is marked **superseded** with its r2 equivalent.
   so a merge requests all four environments; pull-request scope is
   unchanged.
 - One shared, never-cancelled post-merge queue in `ci.yml`: pushes and the
-  nightly share the concurrency group `ci-post-merge` with
+  nightly share the concurrency group `ci-post-merge` (the nightly schedule
+  is removed by ruling `no-nightly`; the manual re-check that replaces it
+  joins the same group) with
   `cancel-in-progress: false` (one running, one replaceable pending); pull
   requests still cancel per branch. This implements the ruling
   `post-merge-queue`.
@@ -124,7 +134,8 @@ each element r2 replaced is marked **superseded** with its r2 equivalent.
   promotes merged pull-request evidence into `main/`, and recovers earlier
   runs; `scope` reads `evidence-client anchors read`.
 - The release route: `evidence-ingest.yml` ingests every completed run,
-  certifies anchors for post-merge and nightly runs, and calls
+  certifies anchors for post-merge and nightly runs (post-merge and manual
+  re-check runs once the schedule is removed), and calls
   `release-publication.yml`; `release-plz.yml` keeps only its dry run.
 - Observation publishing on push: under `notes`, `publish-observations`
   also runs on `push`; under `r2`, ingestion writes hosted evidence.
@@ -135,7 +146,8 @@ each element r2 replaced is marked **superseded** with its r2 equivalent.
    run's `ci-gate` (`evidence-ingest.yml` `certify` passes
    `--gate-result` from the `ci-gate` job; `certify-nightly` in `ci.yml`
    needs `ci-gate` success), so a Windows failure blocks the WSL2 anchor
-   and the reverse.
+   and the reverse. `certify-nightly` keeps its name for now but runs only
+   on the schedule, so it goes away with the schedule (ruling `no-nightly`).
 2. Windows and WSL2 not waiting behind the pull-request wait. The
    `validation` job's `reuse_validation.py check --wait-minutes 90` runs for
    every push, under every authority, before planning.
@@ -146,6 +158,17 @@ each element r2 replaced is marked **superseded** with its r2 equivalent.
    original "add the new workflow's name" task no longer exists).
 5. `ci-seed` wording: `scripts/ci/seed.py` and the `ci-seed` comment block in
    `justfile` still describe "the nightly".
+6. Removing the nightly (ruling `no-nightly`): the scheduled trigger of the
+   post-merge queue goes away, and a manually dispatched re-check of `main`'s
+   current commit becomes the recovery for a lost run (runner failure or
+   GitHub outage).
+
+**Changed by ruling `no-nightly` (2026-11-19).** There is no scheduled
+nightly run. Every merge into `main` triggers the post-merge run; a manually
+dispatched re-check of `main`'s current commit replaces the nightly as
+recovery for a lost run. Statements below that the nightly existed or was
+used are history; where this spec described the nightly as part of the
+design, it now describes the manual re-check.
 
 **Changed by r2's 2026-11-19 rulings.** GitHub Actions is the only writer of
 evidence to R2 (`actions-central-writer`). `just ci-seed` proof now arrives
@@ -207,13 +230,14 @@ and a `--lane post-merge` planner flag) is replaced by r2's lane inside
 `ci.yml` (group `ci-post-merge`). Nothing in this spec reintroduces a
 second workflow.
 
-### Remaining: Windows and WSL2 do not wait for pull-request validation
+### Remaining: the post-merge run plans from current evidence, with no wait
 
-The `validation` job waits up to 90 minutes for the merged pull request's run
-so its Linux/macOS proof can be reused rather than repeated. Missing
-Windows/WSL2 work must not sit behind that wait, while each execution request
-keeps one canonical plan and the wait still prevents duplicate Linux/macOS
-execution. How to split the wait is open (required ruling `pr-wait-split`).
+Today the `validation` job waits up to 90 minutes for the merged pull
+request's run, so every environment, including Windows and WSL2, starts late.
+Ruling `plan-from-current-evidence` removes the wait: the run reads the
+evidence that exists for main's commit and tests every OS without passing
+evidence. A pull request merged before its CI finished (an administrator
+bypass) may therefore run Linux or macOS twice; that costs runner time only.
 
 Validation: a contract test on `ci.yml` showing Windows/WSL2 jobs do not
 depend on the wait's outcome, plus a synthetic-history test of the planner
@@ -254,7 +278,7 @@ conclusion, so a Windows failure (or any Linux/macOS failure in the same run)
 prevents advancing the WSL2 anchor. Certification instead decides each
 environment from that environment's own planned cells and the builds that
 produce for it (for `wsl2-ubuntu`, the `ubuntu-latest` archive producer).
-Whether the Git-note path changes too is open (required ruling
+This is built on the R2 path only; the Git-note path is unchanged (ruling
 `certification-authority-scope`).
 
 Validation: client tests of `anchors certify` with a fixture plan and result
@@ -294,8 +318,10 @@ timeout, cancellation, and publication failures stay distinct from test
 failures; a shared archive failure is attributed to its producer and affected
 WSL2 cells without fabricated test identities.
 
-The nightly stays as a recovery request for `main`'s tip, on the same queue,
-planner, and anchors; with no missing proof it executes no tests.
+There is no nightly (ruling `no-nightly`). A manually dispatched re-check of
+`main`'s current commit is the recovery request for a lost run (runner
+failure or GitHub outage), on the same queue, planner, and anchors; with no
+missing proof it executes no tests.
 
 ### Remaining: admission and post-merge records
 
@@ -320,8 +346,8 @@ Two documents carry this, produced by `ci.yml` on post-merge-queue runs only:
 The field-level shapes in this spec's existing plan (rule 9) are a starting
 point; `2026-11-06-os-failure-reports` extends the record to version 2 and is
 the consumer the shapes must satisfy. Both formats are recorded in
-`docs/cicd/schema-versions.md`. Where they are stored is open (required
-ruling `post-merge-record-home`).
+`docs/cicd/schema-versions.md`. They are `ci.yml` artifacts, copied into R2 under `rb/runs/{run_id}/{attempt}/` by
+ingestion (ruling `post-merge-record-home`).
 
 Validation: unit tests over synthetic Actions API fixtures for the request
 state classifier (including a replaced pending run that ends `cancelled` with
@@ -335,14 +361,14 @@ covered; no new workflow name is needed (**superseded**: the plan's edit for
 `post-merge.yml`). What remains is its interaction with the queue: a rerun
 attempt of an older run re-enters the `ci-post-merge` group and may replace a
 pending request for a newer head, and it retests the old admitted head
-(required ruling `infra-retry-on-queue`). Ingestion already serializes a run's
+(resolved by ruling `infra-retry-on-queue`: rerun only when the run's commit is still `main`'s latest). Ingestion already serializes a run's
 attempts (`evidence-ingest-{run id}`).
 
 ### Remaining: `ci-seed` wording
 
 `just ci-seed` keeps its Level 1 limit and its `--all --event schedule`
 planning. Its descriptions in `scripts/ci/seed.py` and the `justfile` change
-from "the nightly" to post-merge and recovery runs, and say its proof
+from "the nightly" to post-merge runs and the manual re-check, and say its proof
 reaches CI as an inbox submission.
 
 ## Release and consumers
@@ -358,14 +384,14 @@ required context.
 These steps cannot be done or observed by an agent on a branch; a plan must
 sequence them as operator or merge steps (readiness plan rules 2, 3, and 5).
 
-- **Queue and admission behavior is observable only on `main`.** Push and
-  schedule triggers, the `ci-post-merge` group, and admission run only for
+- **Queue and admission behavior is observable only on `main`.** The push
+  trigger, the manual re-check, the `ci-post-merge` group, and admission run only for
   `main`; their live behavior (start latency, replaced pending runs) is
   checked after the branch merges.
 - **`workflow_run` workflows run from the default branch.** Changes to
   `evidence-ingest.yml` (certification) and `ci-infra-retry.yml` take effect
   only after merge.
-- **Anchor writes need the `evidence-writer` environment** and its writer
+- **Anchor writes need the `evidence-operator` environment** and its writer
   secrets, and run only when the evidence authority reads `r2`. Until r2's
   activation (its Phase 7), the r2 certification path does not run in CI and
   can be verified only by client and contract tests.
@@ -381,7 +407,8 @@ Python evidence-qualification logic.
 When implementation lands, update `docs/topics/ci-cd.md`, the relevant pages
 under `docs/cicd/` (including `evidence-ingestion.md` for certification),
 `.github/ci/README.md`, `CLAUDE.md` (its sentence that a push merged before
-its pull request's CI finished waits for that run), and the rust-devops and os
+its pull request's CI finished waits for that run, and its description of
+the nightly schedule as recovery, which becomes the manual re-check), and the rust-devops and os
 skills where cadence or recovery descriptions change. Do not reuse nightly
 duration figures as measurements of scoped post-merge runs.
 
@@ -412,6 +439,9 @@ Acceptance (remaining scope only):
 - `ci-infra-retry` behavior on the post-merge queue matches the ruling
   `infra-retry-on-queue`, with a test.
 - `ci-seed` descriptions no longer name the nightly as its only consumer.
+- `ci.yml` has no schedule trigger; a manually dispatched re-check of
+  `main`'s current commit joins the post-merge queue and, with no missing
+  proof, executes no tests (ruling `no-nightly`; a workflow contract test).
 - After merge (operator step): one observed push shows Windows/WSL2 jobs
   starting before the pull-request wait ends, and one observed run shows
   anchors advanced per environment.
@@ -425,31 +455,30 @@ Acceptance (remaining scope only):
 Implemented by r2 Phase 5 in `ci.yml` (`ci-post-merge`). "Certified on their
 own" is not yet true; see per-environment certification.
 
-### How does Windows/WSL2 work leave the pull-request wait? (`pr-wait-split`)
+### How does Windows/WSL2 work leave the pull-request wait? (resolved)
 
-Planning happens after the wait today, so every environment waits. Options:
-(1) plan once at admission, start Windows/WSL2 immediately, and apply the
-pull request's evidence to Linux/macOS cells after the wait as a second
-overlay pass on the same plan (recommended); (2) split a push into two
-execution requests with separate plans, which breaks "one canonical plan per
-request" and doubles queue entries; (3) drop the wait and accept duplicate
-Linux/macOS execution when a pull request merges before its CI finishes.
+Resolved by ruling `plan-from-current-evidence`: there is no wait. Planning
+reads current evidence and runs whatever is unproven.
 
-### Does per-environment certification change the Git-note path? (`certification-authority-scope`)
+### Does per-environment certification change the Git-note path? (resolved: R2 only)
 
-The `notes` path certifies only on schedule from the whole-run gate. Changing
-it extends code that r2's cutover retires. Recommended: r2 path only.
+The `notes` path certifies only on schedule from the whole-run gate
+(`certify-nightly`). That job keeps its name until it goes away with the
+schedule (ruling `no-nightly`); after that the `notes` path certifies no
+run. Changing it extends code that r2's cutover retires. Recommended: r2
+path only.
 
-### Should a lost-runner rerun displace a newer pending request? (`infra-retry-on-queue`)
+### Should a lost-runner rerun displace a newer pending request? (resolved)
 
 A rerun retests an old head and, by joining the queue, can replace the newer
-pending request, delaying the newer head until the next merge or nightly.
+pending request, delaying the newer head until the next merge or a manual
+re-check.
 Recommended: on the post-merge queue, rerun only when the admitted head is
 still `main`'s tip; otherwise rely on carry-forward at the next admission.
 Whether GitHub places a rerun attempt in the concurrency group should be
 confirmed from GitHub's documentation before the plan relies on it.
 
-### Where are the run records stored? (`post-merge-record-home`)
+### Where are the run records stored? (resolved: artifacts, copied into R2)
 
 As `ci.yml` workflow artifacts (recommended), with any R2 copy left to
 `2026-11-06-os-failure-reports` through ingestion, or written to R2 by this

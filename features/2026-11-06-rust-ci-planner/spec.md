@@ -34,39 +34,34 @@ reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - id: plan-context-lookup
-    question: >-
-      How does a reader find the plan for a complete planning context now that
-      plan bytes live at `plans/sha256/{digest}`: an immutable R2 context index
-      object (`plans/context/sha256/{context-digest}.json`, naming the plan
-      digest, written only by Actions with create-if-absent), or keep context
-      lookup in workflow artifacts and use R2 only for plans that anchors and
-      release manifests cite?
-    recommendation: >-
-      The R2 context index object. It keeps lookup a point read for the hook,
-      local tools, and every workflow (artifacts are per-run and unreadable to
-      hosts without a GitHub token), reuses the client's write and retention
-      machinery, and makes "different bytes for the same context" a detectable
-      conditional-write conflict instead of a silent second artifact.
-  - id: planner-windows-target
-    question: >-
-      Does `ci-planner-cli` publish a native Windows (x86_64 MSVC) release
-      asset? r2 plan rule 22 says no package other than `evidence-client-cli`
-      gains Windows release targets.
-    recommendation: >-
-      No Windows release target, consistent with r2 rule 22. Every CI planning
-      job runs on Linux; WSL2 uses the x86_64 GNU Linux asset; a native Windows
-      developer host's hook compiles the in-process library. Portability is
-      still proven by L1 on all four environments.
+needs_rulings: false
 rulings:
   - id: planner-package
     decided_by: Ken Snyder
     decided_on: 2026-11-12
     decision: >-
       A dedicated `ci-planner` library and `ci-planner-cli` package area, approved for versioned GitHub Release assets only (every package-manager channel disabled), mirroring rust-evidence-client's `evidence-cli-distribution-approval` ruling; CI's prebuilt planner carries none of repo-deps' other dependencies.
----
+
+  - id: plan-context-lookup
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      A reader finds the plan for a complete planning context through an
+      immutable R2 context index object, plans/context/sha256/{context-
+      digest}.json, naming the plan digest and envelope version. Only
+      GitHub Actions writes it, create-if-absent; a second write naming
+      a different plan digest for the same context is a detected
+      conflict. Workflow artifacts are not the lookup.
+  - id: planner-windows-target
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      ci-planner-cli publishes no native Windows release asset,
+      consistent with r2 rule 22. CI planning jobs run on Linux, WSL2
+      uses the x86_64 GNU Linux asset, and a native Windows host's hook
+      compiles the in-process library; L1 on all four environments still
+      proves portability. Add a Windows asset only if a native Windows
+      CI job ever needs the prebuilt planner.---
 
 # Port the planner to Rust
 
@@ -87,8 +82,9 @@ storage and gating". This revision changes the body as follows; the
   the `/retention/certificates` plans block, and probes of the Worker's
   retention README cannot exist. Plan bytes are stored as content-addressed
   objects at `plans/sha256/{digest}` (the key and `put_plan` already exist in
-  `evidence-client`), written only by Actions. How a reader finds a plan by
-  its context is open (required ruling `plan-context-lookup`). See *Plan
+  `evidence-client`), written only by Actions. A reader finds a plan by its
+  context through an immutable R2 context index object (ruling
+  `plan-context-lookup`). See *Plan
   storage and scope-note cutover*.
 - **Hosts publish through submissions.** The hook's scope publication, which
   today writes `refs/notes/ci-local/scope`, travels in the host's inbox
@@ -101,8 +97,7 @@ storage and gating". This revision changes the body as follows; the
 - **Caller inventory extended** with r2's new planner callers.
 - **"Nightly" selection is now "post-merge" selection** throughout: the push
   to `main` and the recovery schedule share the post-merge queue.
-- **Windows release target** is open (required ruling
-  `planner-windows-target`).
+- **No Windows release target** (ruling `planner-windows-target`).
 - **Cutover is all-or-nothing,** and the non-code preconditions for bootstrap
   are stated (see *Cutover* and *Non-code preconditions*).
 
@@ -341,14 +336,12 @@ still prevent execution. These errors do not add a new merge gate or change
   credential uses only inbox submissions and calculates the rest
   (`availability-not-host-roles`).
 
-**Context lookup — open (required ruling `plan-context-lookup`).** A digest
+**Context lookup (ruling `plan-context-lookup`: R2 context index).** A digest
 names bytes; it does not say which plan answers a planning context. Readers
 need a lookup from the complete context key (see *Reusing a published plan
 safely*) to a plan digest, and retention needs it to decide supersession. The
-two candidates are an immutable R2 context index object written only by
-Actions (recommended) or keeping context lookup in GitHub workflow artifacts
-and using R2 only for plans that anchors and releases cite. Whichever is
-ruled, these rules hold:
+lookup is an immutable R2 context index object written only by Actions;
+workflow artifacts are not the lookup. These rules hold:
 
 - Keep plans separate from observations and completed evidence evaluations:
   none has the same meaning or lifetime. Package areas must not become storage
@@ -424,13 +417,13 @@ because a pinned prebuilt reader may differ from the checkout; the previous
 assumption that only same-head code reads a plan is no longer sufficient.
 Do not bump unrelated receipts or completion formats.
 
-**Release targets.** Whether `ci-planner-cli` ships a native Windows (x86_64
-MSVC) asset is open (required ruling `planner-windows-target`). r2's plan
+**Release targets.** `ci-planner-cli` ships no native Windows (x86_64 MSVC)
+asset (ruling `planner-windows-target`). r2's plan
 rule 22 extends Windows release handling to `evidence-client-cli` alone and
 says other packages gain no Windows targets; the `planner-package` ruling
 mirrors the evidence client's distribution approval but does not say whether
-that includes its Windows asset. Until ruled, plan for macOS (aarch64,
-x86_64) and GNU Linux (aarch64, x86_64) assets only, with WSL2 executing the
+that includes its Windows asset. Assets: macOS (aarch64, x86_64) and GNU
+Linux (aarch64, x86_64) only, with WSL2 executing the
 x86_64 GNU asset.
 
 ### Non-code preconditions
@@ -573,9 +566,9 @@ Choose ownership and authorize the required assets before consumer cutover.
   assets. Choose this if avoiding a package area outweighs the dependency and
   release coupling; do not broaden default feature costs for `ci-rollup`.
 
-### How does a reader find the plan for a context? (`plan-context-lookup`)
+### How does a reader find the plan for a context? (resolved: R2 context index)
 
-Open. Plan bytes live at `plans/sha256/{digest}`, written only by Actions.
+Decided 2026-11-19: the immutable R2 context index object below. Plan bytes live at `plans/sha256/{digest}`, written only by Actions.
 Lookup by complete context, conflict detection, and supersession need a
 mapping from context to digest. This decides what the hook, local tools, and
 CI read on a plan hit, and what retention can supersede.
@@ -592,9 +585,9 @@ CI read on a plan hit, and what retention can supersede.
   run search to find a plan; no cross-run conflict detection; lookup differs
   between hosts and CI.
 
-### Does `ci-planner-cli` ship a Windows asset? (`planner-windows-target`)
+### Does `ci-planner-cli` ship a Windows asset? (resolved: no)
 
-Open. r2 plan rule 22 says no package other than `evidence-client-cli` gains
+Decided 2026-11-19: no. r2 plan rule 22 says no package other than `evidence-client-cli` gains
 Windows release targets. **Recommendation: no Windows release target.** CI
 planning jobs run on Linux, WSL2 runs the x86_64 GNU asset, and a native
 Windows developer host's hook compiles the in-process library; four-OS
