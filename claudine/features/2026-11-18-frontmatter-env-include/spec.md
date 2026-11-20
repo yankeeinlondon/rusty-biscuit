@@ -4,9 +4,24 @@ status: draft-spec
 created: 2026-11-18
 related:
   - 2026-11-13-r2-evidence
+rulings:
+  - id: property-name
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      The frontmatter property is env-allow (frontmatter properties are
+      dasherized; env alone would read as setting variables).
+  - id: no-env-require
+    decided_by: Ken Snyder
+    decided_on: 2026-11-19
+    decision: >-
+      No property for required variables. A document that needs a variable
+      checks {{ env.VARIABLE }} in its initialize lifecycle hook and returns
+      an error when it is missing; env-allow only admits names and reports
+      unset ones in preflight.
 ---
 
-# Frontmatter `env`: admit named variables past the sensitive-name filter
+# Frontmatter `env-allow`: admit named variables past the sensitive-name filter
 
 ## Problem
 
@@ -31,27 +46,27 @@ The document that needs the credentials should be the place that says so.
 
 ## Proposal
 
-A composition document may declare `env`, a list of environment-variable
+A composition document may declare `env-allow`, a list of environment-variable
 **names** that the sensitive-name filter must not remove for this run:
 
 ```yaml
 ---
-env:
+env-allow:
   - CLOUDFLARE_API_TOKEN
   - CLOUDFLARE_ACCOUNT_ID
   - GH_TOKEN
 ---
 ```
 
-Frontmatter `env` and `--include` do the same thing and are combined: a name in
+Frontmatter `env-allow` and `--include` do the same thing and are combined: a name in
 either one is admitted.
 
 ## Rules
 
-### What `env` does and does not do
+### What `env-allow` does and does not do
 
 - **Admit only.** A listed name bypasses the sensitive-name filter if the
-  variable is present in Claudine's own environment. `env` never sets,
+  variable is present in Claudine's own environment. `env-allow` never sets,
   overrides, or defines a value, and never removes a variable.
 - **Names only.** Each entry is an exact variable name that matches
   `^[A-Za-z_][A-Za-z0-9_]*$`. Globs, prefixes, and regexes are refused, so a
@@ -67,7 +82,7 @@ either one is admitted.
 | Value | Result |
 |---|---|
 | list of strings | each entry is a name |
-| single string | one name (`env: GH_TOKEN`) |
+| single string | one name (`env-allow: GH_TOKEN`) |
 | `[]`, `null`, absent | no names |
 | a name failing the grammar | `CompositionError` naming the entry and its position, before launch |
 | number, boolean, object, or a non-string list entry | `CompositionError` (wrong type), before launch |
@@ -76,15 +91,15 @@ A duplicate name is not an error. Order carries no meaning.
 
 ### Templated values
 
-`env` may be templated, so a driver prompt can forward a plan's list:
+`env-allow` may be templated, so a driver prompt can forward a plan's list:
 
 ```yaml
-env: "{{ frontmatter(plan, 'env') || [] }}"
+env-allow: "{{ frontmatter(plan, 'env-allow') || [] }}"
 ```
 
 The early, pre-compose hint parse
 (`composition::hints::parse_selection_hints_from_frontmatter`) recognizes only
-literal values. A templated `env` is resolved with the rest of the effective
+literal values. A templated `env-allow` is resolved with the rest of the effective
 frontmatter and must be resolved before the child environment is built. The
 resolved value must then have one of the accepted shapes above.
 
@@ -97,10 +112,10 @@ resolved value must then have one of the accepted shapes above.
   to admit a secret silently.
 - Applies to `compose`, `inline-compose`, and `sequence` documents, and to
   every launch they make (each loop iteration and each sequence step).
-- A sequence step does not declare its own `env`. Steps inherit the document's
+- A sequence step does not declare its own `env-allow`. Steps inherit the document's
   set.
 - A provider rebuild (failover to another provider during a run) admits the
-  same names. Frontmatter `env` joins `CredentialPolicyInputs::explicit_include`
+  same names. Frontmatter `env-allow` joins `CredentialPolicyInputs::explicit_include`
   (`cli/src/commands/wrap/launch_plan.rs`), so it survives a rebuild exactly as
   `--include` does.
 
@@ -122,12 +137,12 @@ decision with the person who launched the run.
 
 ```mermaid
 flowchart LR
-  A[ambient sensitive variable] --> B{name in --include<br/>or frontmatter env<br/>or provider allowed_env_keys?}
+  A[ambient sensitive variable] --> B{name in --include<br/>or frontmatter env-allow<br/>or provider allowed_env_keys?}
   B -- yes --> C[passed to the agent]
   B -- no --> D[removed]
 ```
 
-- `--include`, frontmatter `env`, and the provider's `allowed_env_keys` are all
+- `--include`, frontmatter `env-allow`, and the provider's `allowed_env_keys` are all
   additive; none of them can remove a name another one admits.
 - There is no way, from frontmatter or the CLI, to turn the filter off
   wholesale. That stays out of scope.
@@ -152,11 +167,11 @@ admitted  GH_TOKEN               frontmatter   not set
 
 ### Phase 1: Claudine library and CLI
 
-- Parse `env` alongside `agent`, `model`, `interactive`, and `yolo`: a new
-  `EffectiveSelectionHints.env` (`lib/src/composition/types.rs`) and parser
+- Parse `env-allow` alongside `agent`, `model`, `interactive`, and `yolo`: a new
+  `EffectiveSelectionHints.env_allow` (`lib/src/composition/types.rs`) and parser
   (`lib/src/composition/hints.rs`), with `CompositionError` variants for wrong
   type and invalid name.
-- Add `env` to Claudine's trigger schemas so documents get it typed without a
+- Add `env-allow` to Claudine's trigger schemas so documents get it typed without a
   `$schema`.
 - Merge the resolved names into `explicit_include` when the compose/sequence
   launch plan is built (`cli/src/commands/compose/prep.rs`, which already
@@ -168,22 +183,22 @@ admitted  GH_TOKEN               frontmatter   not set
 ### Phase 2: Callers
 
 - `prompts/_implement/implement-plan.md` forwards the plan's list:
-  `env: "{{ frontmatter(plan, 'env') || [] }}"`. Do the same for the sibling
+  `env: "{{ frontmatter(plan, 'env-allow') || [] }}"`. Do the same for the sibling
   drivers in `prompts/_implement/` that launch agents against a plan.
-- Add `env:` to the frontmatter of `features/2026-11-13-r2-evidence/plan.md`
+- Add `env-allow:` to the frontmatter of `features/2026-11-13-r2-evidence/plan.md`
   with the names its remaining phases need: `CLOUDFLARE_API_TOKEN`,
   `CLOUDFLARE_ACCOUNT_ID`, `CLOUDFLARE_METRICS_API_TOKEN`, `GH_TOKEN`, and
   `GITHUB_TOKEN`.
 
 ### Docs and skills
 
-- `claudine/docs/topics/frontmatter-properties.md`: an `env` row under
+- `claudine/docs/topics/frontmatter-properties.md`: an `env-allow` row under
   Composition Core.
 - `claudine/docs/topics/composition.md`: a section with the rules above,
   including the fixed-at-start rule and why.
 - `claudine/docs/topics/execution-flow.md`: the "Affected by" table gains
-  frontmatter `env` next to `--include`.
-- `claudine/docs/use-skills/use-claudine/composition.md`: add `env` to the
+  frontmatter `env-allow` next to `--include`.
+- `claudine/docs/use-skills/use-claudine/composition.md`: add `env-allow` to the
   frontmatter key table, then `just publish-skills`.
 - `.claude/skills/claudine/`: note where the merge into `explicit_include`
   happens.
@@ -192,12 +207,12 @@ admitted  GH_TOKEN               frontmatter   not set
 
 - Parsing: list, single string, empty, null, absent; each wrong type; invalid
   names (`FOO*`, `1FOO`, `FOO-BAR`, empty string); duplicates are accepted.
-- Admission: a sensitive variable listed in `env` reaches the child; one that
-  isn't listed is still removed; `env` together with `--include` admits the
+- Admission: a sensitive variable listed in `env-allow` reaches the child; one that
+  isn't listed is still removed; `env-allow` together with `--include` admits the
   union; a listed but unset name admits nothing and shows as `not set`.
-- Scope: `env` in a transcluded file admits nothing; a templated `env` that
-  forwards `frontmatter(plan, 'env')` admits the plan's names.
-- Fixed set: a loop whose second iteration re-resolves `env` to a larger list
+- Scope: `env-allow` in a transcluded file admits nothing; a templated `env-allow` that
+  forwards `frontmatter(plan, 'env-allow')` admits the plan's names.
+- Fixed set: a loop whose second iteration re-resolves `env-allow` to a larger list
   still passes only the original names, and emits one warning that names the
   added variable and does not contain its value.
 - Rebuild: after a provider failover, the frontmatter names are still
@@ -207,7 +222,7 @@ admitted  GH_TOKEN               frontmatter   not set
 
 ## Out of scope
 
-- Setting values from frontmatter (`env: { FOO: bar }`). Values never belong in
+- Setting values from frontmatter (`env-allow: { FOO: bar }`). Values never belong in
   a document.
 - Pattern-based admission.
 - Any change to `allowed_env_keys` or the sensitive-name recognizer
@@ -218,11 +233,10 @@ admitted  GH_TOKEN               frontmatter   not set
 
 ## Open questions
 
-1. **Name.** `env` matches the request, and Darkmatter allows it (the property
-   is read as `fm.env`, and `{{ env.X }}` keeps meaning the environment). But
-   readers may expect `env:` to *set* variables, as it does in GitHub Actions,
-   Docker Compose, and MCP server definitions. `env_include:` or
-   `include_env:` would say what it does. Keep `env`?
-2. **Unset names.** This draft reports them in preflight only. Should a
-   document be able to require them instead, failing before launch when one is
-   absent? That would have stopped the failed Phase 6 runs immediately.
+1. **Name** (resolved: ruling `property-name`). The property is `env-allow`.
+   Frontmatter properties are dasherized, and `env` alone would read as
+   *setting* variables, as it does in GitHub Actions, Docker Compose, and MCP
+   server definitions.
+2. **Unset names** (resolved: ruling `no-env-require`). No required form: a
+   document that needs a variable checks `{{ env.VARIABLE }}` in its
+   `initialize` hook and returns an error when it is missing.
