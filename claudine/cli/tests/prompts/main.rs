@@ -13,12 +13,12 @@ mod common;
 // `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
 mod pr_flow_rehearsal;
+mod implementation_phase;
 mod prompt_guide_defects;
 // The recipe under test is a bash script.
 #[cfg(unix)]
 mod review_fix_rehearsal;
 #[cfg(feature = "test-fixtures")]
-mod implementation_phase;
 mod shipped_implement_router;
 mod shipped_prompt_contract;
 mod shipped_prompt_route_drift;

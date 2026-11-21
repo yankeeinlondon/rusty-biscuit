@@ -227,18 +227,9 @@ loop:
 
 ## Verify a phase before advancing
 
-When a provider produces work that needs verification, capture the check
-command using a whole-value shell result in `success`. Check its `ok` field
-and issue an explicit `error` before announcing success or advancing a loop.
-
-In the rusty-biscuit checkout, restart the phase driver by passing the plan
-explicitly. The driver reconciles the on-disk phase and checks the current
-attempt's receipt before it advances.
-
-```sh
-claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md"
-```
-
-The driver saves progress in the worktree by default. Pass `commit_phase=true`
-to authorize signed commits. See
-[the phase driver example](https://github.com/yankeeinlondon/rusty-biscuit/blob/main/claudine/docs/topics/flow-control/lifecycle.md#verify-a-phase-on-disk-before-advancing).
+A provider can exit 0 without finishing. To advance a loop only on finished
+work, have the agent write a result into a file, read it in `success` with
+`frontmatter(...)`, and issue an explicit `error` when it is missing, for
+another pass, or not complete. Clear the previous result in `start` so it
+cannot count for the next pass. See
+[Verify a phase on disk before advancing](https://github.com/yankeeinlondon/rusty-biscuit/blob/main/claudine/docs/topics/flow-control/lifecycle.md#verify-a-phase-on-disk-before-advancing).

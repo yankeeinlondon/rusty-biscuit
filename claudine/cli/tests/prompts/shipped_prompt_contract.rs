@@ -231,7 +231,7 @@ fn shipped_prompt_schemas_project_at_both_phases() {
 ///
 /// `--dry-run` stops after provider resolution, so the shipped document's
 /// `say:`/`effect:`/`shell:` lifecycle effects never run. The completion half
-/// of the same document is covered by the implementation-phase process tests.
+/// of the same document is covered by `implementation_phase`.
 #[cfg(unix)]
 #[test]
 fn shipped_implement_plan_launches_without_a_sibling_spec() {

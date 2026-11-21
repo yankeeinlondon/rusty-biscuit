@@ -1979,65 +1979,85 @@ See [Flow Control Reference — Passing values with `with:`](flow-control-refere
 
 ### Verify a phase on disk before advancing
 
-In the rusty-biscuit checkout, run or restart the implementation driver with
-the plan file. Use a Claudine build that includes the phase helper and is
-available on `PATH`. For Goose, Claudine sends large headless prompts through
-Goose's standard input to keep the launch within Windows' command-line limit.
-[Goose task guide](https://goose-docs.ai/docs/guides/running-tasks/#with-stdin)
+A provider can exit with status 0 without finishing its work. When a loop
+should advance only on finished work, have the agent write a result into a
+file, and check that result in `success` before you advance anything.
+`success` runs after the provider exits, so an `error` there sends the pass to
+`failure` instead, and the loop stops.
+
+```yaml
+---
+log: notes/log.md
+start:
+  # A result left by an earlier pass must not count for this one.
+  - when: "frontmatter(log, 'phase_result')"
+    then:
+      - delete_frontmatter: ["{{log}}", "phase_result"]
+success:
+  - set: { recorded: "{{ frontmatter(log, 'phase_result') || null }}" }
+  - when: "!recorded || recorded.phase != phase"
+    then:
+      - error: "phase {{phase}} ended without recording its result in {{log}}"
+  - when: "recorded.status != 'complete'"
+    then:
+      - error: "phase {{phase}} is {{recorded.status}}: {{recorded.reason}}"
+  - set_frontmatter: ["{{plan}}", "phase", "{{phase + 1}}"]
+loop:
+  until: "phase >= total_phases"
+  action: "increment(phase)"
+---
+```
+
+The repository's phase driver, `prompts/_implement/implement-plan.md`, works
+this way. Run or restart it with the plan file:
 
 ```sh
 claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md"
 ```
 
-The driver reconciles the worktree's transaction journal against the plan
-before launching a provider. When recovery changes the phase, the driver
-recomposes once using the reconciled phase. A completed plan exits successfully
-without launching a provider. Reuse the original mode and any custom spec or
-log paths when resuming after an interruption. The implementation router accepts an explicit
-`plan`, including for a completed spec. When called with only a spec, an
-unimplemented review takes precedence.
+The driver starts at the plan's `phase` and works like this:
 
-Before launch, the driver records the active phase and UUID as `phase_attempt`
-in the implementation log. The provider reads that identity from the live log,
-does the work, and writes `phase_result` with matching identity and verification
-evidence. An attempt that passed its tests could write the following receipt.
+- **Before each phase**, it removes any `phase_result` from the implementation
+  log. If the plan is already past its last phase, it exits successfully
+  without launching a provider.
+- **The agent** finishes the phase and writes the result as its last edit, for
+  example:
 
-```yaml
-phase_result:
-  phase: 1
-  id: "045e637e-0ad0-4202-a49b-85cdd4f6ed77"
-  status: complete
-  checks:
-    - command: just test
-      outcome: passed
-      evidence: "84 tests passed, zero slow tests"
-```
+  ```yaml
+  phase_result:
+    phase: 1
+    status: complete
+    checks:
+      - command: just test
+        outcome: passed
+        evidence: "84 tests passed, zero slow tests"
+  ```
 
-A provider exit of zero starts verification. The success event captures the
-helper's structured shell result and raises `error` if verification fails.
-Success announcements and the next phase follow only after the helper verifies
-the current receipt and persists the advance. When a prerequisite is missing,
-the provider can write `status: blocked` with `reason`, `prerequisite`, and
-`completed_work`. The failure event then reports the helper's sanitized
-diagnostic. Each new attempt archives the previous identity and receipt in the
-log. Lifecycle shell commands still require approval by their typed command
-shape before the provider starts.
+  If a prerequisite is missing, the agent writes `status: blocked` with
+  `reason`, `prerequisite`, and `completed_work`. The run then fails with that
+  reason and prerequisite.
+- **After the agent exits**, the driver advances only when `phase_result`
+  names this phase as a number, is `complete`, and lists its `checks`. It then
+  sets the plan's `phase` to the next phase and `completed_phase` in the log.
+  After the last phase it also sets `implemented: true` on the plan, log, and
+  spec, and `implemented_by` on the spec.
 
-Worktree mode saves progress to disk and leaves the Git index and HEAD alone.
-Pass `commit_phase=true` to authorize one signed Git commit per verified phase
-using the worktree's configured Git identity and signing key. Start a fresh
-signed attempt from a clean worktree and index on a named branch. A supplied
-`commit_message` customizes the message when committing.
+A failed phase leaves the plan on that phase, so rerunning the same command
+starts it again. Nothing outside the plan, log, and spec records progress.
+
+By default the driver never touches Git. Pass `commit_phase=true` to make one
+signed commit per verified phase, which includes the next-phase pointer. A
+`commit_message` replaces the default message. If the commit fails, the plan
+goes back to the current phase and the work stays in the worktree.
 
 ```sh
 claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md" \
   commit_phase=true "commit_message=Implement the verified phase"
 ```
 
-A denied signature leaves authored work and the receipt available for a retry.
-Re-run the command with signed intent after correcting the signing issue and
-keeping the retained worktree exactly as it was, or use worktree mode to resume
-with disk-only advancement.
+For Goose, Claudine sends large headless prompts through Goose's standard
+input to keep the launch within Windows' command-line limit.
+[Goose task guide](https://goose-docs.ai/docs/guides/running-tasks/#with-stdin)
 
 ### Resume after a timeout
 

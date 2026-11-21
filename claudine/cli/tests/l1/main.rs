@@ -102,7 +102,6 @@ mod handoff_owners;
 mod home_lookup_round_trip;
 mod hooks_cli;
 mod host_registration_refresh;
-mod implementation_phase_cli;
 #[cfg(unix)]
 mod inline_completion_lifecycle;
 #[cfg(unix)]

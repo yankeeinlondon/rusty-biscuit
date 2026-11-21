@@ -58,9 +58,6 @@ pub(crate) struct Cli {
 
 #[derive(Subcommand)]
 pub(crate) enum Commands {
-    /// Manage implementation phase attempts for lifecycle drivers.
-    #[command(hide = true)]
-    ImplementationPhase(commands::implementation_phase::ImplementationPhaseArgs),
     /// Handle an incoming event from a provider hook.
     #[command(hide = true)]
     Handle(commands::handle::HandleArgs),

@@ -15,7 +15,6 @@ $schema:
 yolo: true
 commit_phase: false
 commit_message: ""
-phase_recomposed: false
 plan: "{{ spec ? dirname(absolute(spec)) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || frontmatter(plan, 'start_phase') || 1 : null }}"
 area: "{{ ctx.area ? ctx.area : ctx.is_monorepo ? 'monorepo-root' : 'repo-root' }}"
@@ -34,8 +33,6 @@ spec: |-
                 :  null
             : null
     }}
-# Helper paths are absolute because lifecycle commands run beside this prompt.
-phase_spec_path: "{{ spec ? absolute(spec) : null }}"
 # The implementation's log file
 log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
 env-allow: "{{ frontmatter(plan, 'env-allow') || [] }}"
@@ -49,7 +46,6 @@ dependency_1: "{{ length(dependencies) > 1 ? (file_exists(dependency_dir + '/' +
 dependency_2: "{{ length(dependencies) > 2 ? (file_exists(dependency_dir + '/' + dependencies[2] + '/spec.md') ? dependency_dir + '/' + dependencies[2] + '/spec.md' : file_exists(dependency_dir + '/_completed/' + dependencies[2] + '/spec.md') ? dependency_dir + '/_completed/' + dependencies[2] + '/spec.md' : null) : null }}"
 unimplemented_dependencies: "{{ (dependency_0 && frontmatter(dependency_0, 'implemented') != true ? '- `' + dependencies[0] + '`\n' : '') + (dependency_1 && frontmatter(dependency_1, 'implemented') != true ? '- `' + dependencies[1] + '`\n' : '') + (dependency_2 && frontmatter(dependency_2, 'implemented') != true ? '- `' + dependencies[2] + '`\n' : '') }}"
 initialize:
-    - ensure_file: "{{log}}"
     # A spec built on unimplemented work would stop at its own prerequisite
     # gate only after a full Phase 1; refuse before launching an agent.
     - when: "unimplemented_dependencies"
@@ -82,16 +78,17 @@ initialize:
 
                 {{ as_ordered_list(frontmatter(plan, 'open_questions')) }}
           - error: "the plan `{{parent_dir(plan)}}` has unresolved `open_questions`; implementation will not start until they are resolved"
+    - ensure_file: "{{log}}"
 start:
     - message: "🎬  implementing phase **#{{phase}}** of `{{parent_dir(plan)}}` (**area:** {{ ctx.area || ctx.repo }}, **agent:** {{ctx.agent}}/{{ctx.model}})"
     # `start` (not `initialize`) because a loop re-enters each phase here; the
     # body renders the same message for the agent itself.
-    - when: "file_exists(log) && frontmatter(log, 'message_to_agent')"
+    - when: "frontmatter(log, 'message_to_agent')"
       then:
           - message: |-
                 The previous phase's agent has passed a message to this agent:
 
-                {{file_exists(log) ? frontmatter(log, 'message_to_agent') : null}}
+                {{frontmatter(log, 'message_to_agent')}}
 success:
     - success: "Completed the implementation of <b>phase <yellow>{{phase}}</yellow></b> of the {{link(plan)}} plan"
     - message: "{{pass_icon}}  phase **{{phase}}** (_of {{total_phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
@@ -100,7 +97,7 @@ blocked:
 failure:
     message: "❌️  phase **{{phase}}** (_of {{total_phases}}_) failed in the plan `{{parent_dir(plan)}}` ({{area}}, {{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
 loop:
-    until: "phase >= total_phases || (frontmatter(plan, 'phase') || 0) > total_phases"
+    until: "phase >= total_phases"
     action: "increment(phase)"
 ---
 ::block when="total_phases"
@@ -134,7 +131,6 @@ You will log your implementation progress to: {{log}}
 
 ::block when="!file_exists(log) || (markdown_body_empty(log) && is_empty(frontmatter(log)))"
 - the log file for this implementation has not been started yet
-- the runner opens an attempt in the log before launching you. Keep that record and append your work and verification
 - add the following sections:
     - `# Implementation Log for {{parent_dir(spec)}} ({{total_phases}} phases)` for the logs title
     - `## Phase {{phase}}` for the log entries of this phase
@@ -308,10 +304,11 @@ across all phases.
 
 ### Record the Phase Result
 
-Read the live `phase_attempt` mapping from {{log}}. Use its phase and UUID in
-`phase_result` in the same file. Keep the runner's `phase_attempt` mapping and
-attempt history intact. The runner owns the phase pointer, `completed_phase`,
-`last_completed_attempt`, and the final implementation flags.
+The runner advances the plan only when the log ({{log}}) holds a
+`phase_result` whose `phase` is the number {{phase}} (unquoted; the examples
+below use 2). It removes any earlier result before you
+start and owns the phase pointer, `completed_phase`, and the final
+`implemented` flags; do not set those yourself.
 
 After checking off the phase tasks and recording every required check, write
 the result as your final file edit. Use a nonempty `checks` list with one
@@ -321,7 +318,6 @@ evidence such as the test count or a report path.
 ```yaml
 phase_result:
   phase: 2
-  id: "<copy the live phase_attempt.id>"
   status: complete
   checks:
     - command: just test
@@ -337,7 +333,6 @@ work that finished, using an empty list when applicable.
 ```yaml
 phase_result:
   phase: 2
-  id: "<copy the live phase_attempt.id>"
   status: blocked
   reason: "The required verification command could not reach the test host."
   prerequisite: "Restore access to the test host."

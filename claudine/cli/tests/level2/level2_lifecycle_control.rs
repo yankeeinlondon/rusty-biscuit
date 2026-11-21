@@ -4885,8 +4885,8 @@ fn level2_lifecycle_loop_router_initialize_proxy_is_honored() {
 // (`features/2026-07-13-proxy-with/spec.md:1068-1072`).
 //
 // The router runs verbatim. The target fixture exercises proxy and loop
-// behavior with the helper and audio effects removed. The opt-in process
-// tests in `tests/prompts/implementation_phase.rs` exercise the real helper.
+// behavior with the phase-result check, plan writes, and audio removed. The
+// opt-in tests in `tests/prompts/implementation_phase.rs` run the real driver.
 //
 // These rows read the live `prompts/`, so they compile only with the opt-in
 // `prompt-tests` feature (`just test-prompts`); CI never runs them.

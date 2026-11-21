@@ -11,8 +11,9 @@
 //! - `fail` exits 7;
 //! - `sleep:<ms>` sleeps, then exits 0;
 //! - `hang` sleeps for ten minutes.
-//! - phase result modes record the disk attempt and exit 0, with a current,
-//!   blocked, missing, stale, or malformed receipt.
+//! - `complete`, `blocked`, `missing`, `stale`, and `malformed` write that
+//!   kind of `phase_result` for the plan's current phase into
+//!   `FAKE_PHASE_LOG`, then exit 0.
 //!
 //! Marker mode can append a body update to `FAKE_INLINE_DOCUMENT` for inline
 //! composition tests that require the provider to edit its target, or, with
@@ -102,38 +103,32 @@ fn record_phase_result(dir: &std::path::Path, launch: usize, step: &str) {
     let log_source = fs::read_to_string(&log).unwrap();
     let log_doc = Markdown::try_from_content(&log_source).unwrap();
     let plan_doc = Markdown::try_from_content(&fs::read_to_string(plan).unwrap()).unwrap();
-    let log_fields = log_doc.frontmatter().as_map();
-    let plan_fields = plan_doc.frontmatter().as_map();
-    let attempt = &log_fields["phase_attempt"];
-    assert!(!log_fields.contains_key("phase_result"), "begin must archive the previous result");
+    let phase = plan_doc.frontmatter().as_map()["phase"].clone();
+    let stale_result = log_doc.frontmatter().as_map().get("phase_result").cloned();
     fs::write(
         dir.join(format!("phase-{launch}.json")),
-        json!({
-            "attempt": attempt,
-            "plan_phase": plan_fields["phase"],
-            "last_completed_attempt": plan_fields.get("last_completed_attempt"),
-        }).to_string(),
+        json!({ "plan_phase": phase, "result_at_launch": stale_result }).to_string(),
     ).unwrap();
 
-    let mut result = attempt.clone();
-    result["status"] = json!("complete");
-    result["checks"] = json!([{"command": "fixture check", "outcome": "passed", "evidence": "fixture evidence"}]);
-    match step {
+    let checks = json!([{"command": "fixture check", "outcome": "passed", "evidence": "fixture evidence"}]);
+    let result = match step {
         "missing" => return,
-        "blocked" => result = json!({
-            "phase": attempt["phase"],
-            "id": attempt["id"],
+        "complete" => json!({ "phase": phase, "status": "complete", "checks": checks }),
+        "blocked" => json!({
+            "phase": phase,
             "status": "blocked",
-            "reason": "Fixture verification could not run",
-            "prerequisite": "Restore the fixture test host",
+            "reason": "Fixture verification could not run.",
+            "prerequisite": "Restore the fixture test host.",
             "completed_work": [],
         }),
-        "stale" => result["id"] = json!("00000000-0000-4000-8000-000000000000"),
-        "malformed" => result["phase"] = Value::String(attempt["phase"].to_string()),
-        "complete" => {}
+        "stale" => json!({ "phase": phase.as_i64().unwrap() - 1, "status": "complete", "checks": checks }),
+        "malformed" => json!({ "phase": Value::String(phase.to_string()), "status": "complete", "checks": checks }),
         _ => unreachable!(),
-    }
-    let updated = log_source.replacen("\n---\n", &format!("\nphase_result: {result}\n---\n"), 1);
-    assert_ne!(updated, log_source, "runner opened log frontmatter");
+    };
+    let entry = format!("phase_result: {result}\n");
+    let updated = match log_source.strip_prefix("---\n") {
+        Some(rest) => format!("---\n{entry}{rest}"),
+        None => format!("---\n{entry}---\n{log_source}"),
+    };
     fs::write(log, updated).unwrap();
 }

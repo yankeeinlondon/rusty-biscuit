@@ -1,5 +1,6 @@
-//! The shipped phase driver and its proxies, through approval, provider launch
-//! and the real helper in a disposable Git worktree.
+//! The shipped phase driver and its routers, through approval and provider
+//! launch in a disposable Git repository. The driver advances a phase only
+//! when the log holds a `complete` `phase_result` for that phase.
 
 use std::{fs, path::{Path, PathBuf}};
 
@@ -15,19 +16,12 @@ const FEATURE: &str = "prompts/_implement/implement-feature.md";
 const PLAN: &str = "feature with spaces/plan.md";
 const SPEC: &str = "feature with spaces/spec.md";
 const LOG: &str = "feature with spaces/implementation-log.md";
-const JOURNAL: &str = ".git/rusty-biscuit/implementation-phases/feature with spaces/plan.md.json";
 const MESSAGE: &str = "msg with spaces; and $chars";
-const RULES: &str = concat!(
-    "template claudine implementation-phase begin --plan {{ string }} --log {{ string }} --spec {{ string }} --expected-phase {{ string }} --mode {{ string }}\n",
-    "template claudine implementation-phase begin --plan {{ string }} --log {{ string }} --expected-phase {{ string }} --mode {{ string }}\n",
-    "template claudine implementation-phase finish --plan {{ string }} --log {{ string }} --spec {{ string }} --phase {{ string }} --attempt {{ string }} --mode {{ string }} --implemented-by {{ string }} --commit-message {{ string }}\n",
-    "template claudine implementation-phase finish --plan {{ string }} --log {{ string }} --phase {{ string }} --attempt {{ string }} --mode {{ string }} --implemented-by {{ string }} --commit-message {{ string }}\n",
-);
+const RULES: &str = "exact git add -A\ntemplate git commit -S -m {{ string }}\n";
 
 struct PhaseFixture {
     cli: CliProcessFixture,
     launches: PathBuf,
-    git_trace: PathBuf,
 }
 
 impl PhaseFixture {
@@ -46,14 +40,13 @@ impl PhaseFixture {
         write(&cli.cwd().join(SPEC), "---\nimplemented: false\n---\n# Spec\n");
         write_shell_permissions(cli.home(), RULES);
         let launches = cli.workspace_path().join("launches");
-        let git_trace = cli.workspace_path().join("git-trace.jsonl");
-        let fixture = Self { cli, launches, git_trace };
+        let fixture = Self { cli, launches };
         fixture.git(&["init", "-q", "--initial-branch=phase-fixture"]);
         let config = fixture.cli.cwd().join(".git/config");
         let initial = fs::read_to_string(&config).unwrap();
         write(&config, &format!("{initial}\n[core]\n\tautocrlf = false\n[user]\n\tname = Phase Fixture\n\temail = fixture@example.invalid\n"));
         fixture.git(&["add", "--", "."]);
-        fixture.git(&["commit", "-q", "-m", "Fixture baseline"]);
+        fixture.git(&["commit", "-q", "--no-gpg-sign", "-m", "Fixture baseline"]);
         fixture
     }
 
@@ -68,69 +61,21 @@ impl PhaseFixture {
         String::from_utf8(output.stdout).unwrap()
     }
 
-    fn command(&self) -> assert_cmd::Command {
-        let builder = self.cli.command_builder().compiled_claudine_on_path();
-        // Commit mode needs the host's Git for Windows installation.
-        #[cfg(windows)]
-        let builder = builder.host_path();
-        builder.build()
-    }
-
-    fn git_state(&self) -> (Vec<u8>, Vec<u8>) {
-        let git_dir = self.cli.cwd().join(".git");
-        (
-            fs::read(git_dir.join("refs/heads/phase-fixture")).unwrap(),
-            fs::read(git_dir.join("index")).unwrap(),
-        )
-    }
-
-    fn deny_signatures(&self) {
-        self.git(&["config", "user.signingkey", "fixture-signing-key"]);
-        self.git(&["config", "gpg.format", "openpgp"]);
-        self.git(&["config", "gpg.program",
-            biscuit_test_harness::bin_exe!("claudine-argv-recorder").to_str().unwrap()]);
-    }
-
-    fn signed_helper(&self, action: &str) -> assert_cmd::Command {
-        let mut command = self.command();
-        command.args(["implementation-phase", action, "--plan", PLAN, "--log", LOG, "--mode", "commit"]);
-        command
-    }
-
-    fn record_phase_one(&self) -> Value {
-        let begin = self.signed_helper("begin").args(["--expected-phase", "1"]).output().unwrap();
-        assert!(begin.status.success(), "{begin:?}");
-        let id = String::from_utf8(begin.stdout).unwrap();
-        let attempt = self.log()["phase_attempt"].clone();
-        assert_eq!(attempt["id"], id.trim());
-        let path = self.cli.cwd().join(LOG);
-        let original = fs::read_to_string(&path).unwrap();
-        let result = serde_json::json!({
-            "phase": 1, "id": id.trim(), "status": "complete",
-            "checks": [{"command": "fixture check", "outcome": "passed", "evidence": "fixture evidence"}],
-        });
-        write(&path, &original.replacen("\n---\n", &format!("\nphase_result: {result}\n---\n"), 1));
-        attempt
-    }
-
-    fn finish_phase_one(&self, attempt: &Value) -> assert_cmd::Command {
-        let mut command = self.signed_helper("finish");
-        command.args(["--phase", "1", "--attempt", attempt["id"].as_str().unwrap(),
-            "--implemented-by", "goose/phase-fixture-model"]);
-        command
-    }
-
     fn run(&self, entry: &str, behavior: &str, inputs: &[&str]) -> (bool, String) {
         self.run_with_log(entry, behavior, LOG, inputs)
     }
 
     fn run_with_log(&self, entry: &str, behavior: &str, log: &str, inputs: &[&str]) -> (bool, String) {
-        let output = self.command()
+        let builder = self.cli.command_builder().compiled_claudine_on_path();
+        // Commit mode needs the host's Git for Windows installation.
+        #[cfg(windows)]
+        let builder = builder.host_path();
+        let output = builder.build()
             .env("FAKE_DIR", &self.launches)
             .env("FAKE_PLAN", behavior)
             .env("FAKE_PHASE_PLAN", self.cli.cwd().join(PLAN))
             .env("FAKE_PHASE_LOG", self.cli.cwd().join(log))
-            .env("GIT_TRACE2_EVENT", &self.git_trace)
+            .env("GIT_CONFIG_GLOBAL", if cfg!(windows) { "NUL" } else { "/dev/null" })
             .args(["compose", "--goose", "--model", "phase-fixture-model", entry])
             .args(inputs)
             .output().unwrap();
@@ -164,13 +109,16 @@ impl PhaseFixture {
         assert!(!self.launches.join(format!("launch-{}.txt", count + 1)).exists());
     }
 
-    fn git_invocations(&self, verb: &str) -> Vec<Vec<String>> {
-        fs::read_to_string(&self.git_trace).unwrap_or_default().lines()
-            .map(|line| serde_json::from_str::<Value>(line).unwrap())
-            .filter(|event| event["event"] == "start")
-            .filter_map(|event| serde_json::from_value::<Vec<String>>(event["argv"].clone()).ok())
-            .filter(|argv| argv.iter().any(|arg| arg == verb))
-            .collect()
+    fn head(&self) -> String {
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn use_ssh_signing(&self) {
+        let key = self.cli.cwd().join(".git/fixture_signing_key");
+        assert!(helper_command("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key).output().unwrap().status.success());
+        self.git(&["config", "gpg.format", "ssh"]);
+        self.git(&["config", "user.signingkey", key.to_str().unwrap()]);
     }
 }
 
@@ -181,31 +129,28 @@ fn fields(path: &Path) -> Value {
 }
 
 #[test]
-fn implementation_phase_advances_only_after_each_provider_records_current_proof() {
+fn implementation_phase_advances_only_after_each_provider_records_its_result() {
     let fixture = PhaseFixture::new("phase-two-passes", 2);
-    let git_state = fixture.git_state();
-    let message = format!("commit_message={MESSAGE}");
-    let (ok, text) = fixture.run(DRIVER, "complete,complete", &[&format!("plan={PLAN}"), &message]);
+    let head = fixture.head();
+    // A result an earlier run left behind must not reach the next provider.
+    write(&fixture.cli.cwd().join(LOG), "---\nphase_result: { phase: 1, status: complete, checks: [x] }\n---\n");
+    let (ok, text) = fixture.run(DRIVER, "complete,complete", &[&format!("plan={PLAN}")]);
     assert!(ok, "{text}");
     fixture.assert_launch_count(2);
     assert!(fixture.prompt(1).contains("Implement Phase 1 of 2"));
     assert!(fixture.prompt(2).contains("Implement Phase 2 of 2"));
-    let first = fixture.launch(1);
-    let second = fixture.launch(2);
-    assert_eq!(first["plan_phase"], 1);
-    assert_eq!(second["plan_phase"], 2);
-    assert_eq!(second["last_completed_attempt"], first["attempt"]);
-    assert_ne!(first["attempt"]["id"], second["attempt"]["id"]);
+    assert_eq!(fixture.launch(1), serde_json::json!({ "plan_phase": 1, "result_at_launch": null }));
+    assert_eq!(fixture.launch(2), serde_json::json!({ "plan_phase": 2, "result_at_launch": null }));
     assert_eq!(fixture.plan()["phase"], 3);
-    assert_eq!(fixture.plan()["last_completed_attempt"], second["attempt"]);
-    assert_eq!(fixture.log()["phase_attempt"], second["attempt"]);
-    assert_eq!(fixture.log()["phase_result"]["id"], second["attempt"]["id"]);
-    assert_eq!(fixture.log()["completed_phase"], 2);
     assert_eq!(fixture.plan()["implemented"], true);
+    assert_eq!(fixture.plan()["completed_phase"], 2);
+    assert_eq!(fixture.log()["completed_phase"], 2);
+    assert_eq!(fixture.log()["implemented"], true);
+    assert_eq!(fixture.log()["phase_result"]["phase"], 2);
+    assert_eq!(fields(&fixture.cli.cwd().join(SPEC))["implemented"], true);
     assert_eq!(fields(&fixture.cli.cwd().join(SPEC))["implemented_by"], "goose/phase-fixture-model");
-    assert!(fs::read_to_string(fixture.cli.cwd().join(LOG)).unwrap().contains(first["attempt"]["id"].as_str().unwrap()));
-    assert!(fixture.git_invocations("add").is_empty() && fixture.git_invocations("commit").is_empty());
-    assert_eq!(fixture.git_state(), git_state);
+    // Worktree mode never touches Git.
+    assert_eq!(fixture.head(), head);
 }
 
 #[test]
@@ -225,88 +170,37 @@ fn implementation_phase_explicit_plan_reaches_the_completed_driver_before_review
 
 fn assert_refuses_result(step: &str, diagnostic: &str) {
     let fixture = PhaseFixture::new(step, 2);
-    let head = fixture.git(&["rev-parse", "HEAD"]);
     let (ok, text) = fixture.run(DRIVER, step, &[&format!("plan={PLAN}")]);
     assert!(!ok, "{text}");
     assert!(text.contains(diagnostic) && text.contains("implementation-log.md"), "{text}");
     assert!(!text.contains("Completed the implementation") && !text.contains("successfully completed"), "{text}");
     fixture.assert_launch_count(1);
     assert_eq!(fixture.plan()["phase"], 1);
-    assert!(fixture.plan().get("last_completed_attempt").is_none());
-    assert_eq!(fixture.log()["phase_attempt"], fixture.launch(1)["attempt"]);
-    assert!(fixture.git_invocations("commit").is_empty());
-    assert_eq!(fixture.git(&["rev-parse", "HEAD"]), head);
+    assert!(fixture.log().get("completed_phase").is_none());
 }
 
 #[test]
 fn implementation_phase_rejects_missing_result_after_zero_exit() {
-    assert_refuses_result("missing", "phase_result");
+    assert_refuses_result("missing", "phase 1 ended without recording its `phase_result`");
 }
 
 #[test]
 fn implementation_phase_reports_the_blockers_prerequisite() {
-    assert_refuses_result("blocked", "Restore the fixture test host");
+    assert_refuses_result("blocked", "Prerequisite: Restore the fixture test host.");
 }
 
 #[test]
-fn implementation_phase_rejects_a_stale_result() {
-    assert_refuses_result("stale", "stale");
+fn implementation_phase_rejects_a_result_for_another_phase() {
+    assert_refuses_result("stale", "phase 1 ended without recording its `phase_result`");
 }
 
 #[test]
 fn implementation_phase_rejects_a_quoted_phase_in_the_result() {
-    assert_refuses_result("malformed", "phase_result");
+    assert_refuses_result("malformed", "phase 1 ended without recording its `phase_result`");
 }
 
 #[test]
-fn implementation_phase_denied_preflight_starts_neither_helper_nor_provider() {
-    let fixture = PhaseFixture::new("phase-denied-preflight", 2);
-    write_shell_permissions(fixture.cli.home(), "exact claudine implementation-phase begin");
-    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}")]);
-    assert!(!ok, "{text}");
-    assert!(text.contains("requires approval"), "{text}");
-    fixture.assert_launch_count(0);
-    assert!(!fixture.cli.cwd().join(LOG).exists());
-    assert!(!fixture.cli.cwd().join(".git/rusty-biscuit/implementation-phases").exists());
-}
-
-#[test]
-fn implementation_phase_malformed_log_fails_before_launch() {
-    let fixture = PhaseFixture::new("phase-malformed-log", 2);
-    let original_log = "---\nmessage_to_agent: first\nmessage_to_agent: second\n---\n";
-    write(&fixture.cli.cwd().join(LOG), original_log);
-    let git_state = fixture.git_state();
-    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}")]);
-    assert!(!ok, "{text}");
-    // Terminal wrapping can split the temporary path at any character.
-    let joined = text.replace(' ', "");
-    assert!(joined.contains(r#"implementation-log.md":Failedtoparsefrontmatter"#), "{text}");
-    assert!(text.contains(r#"duplicate entry with key "message_to_agent""#), "{text}");
-    fixture.assert_launch_count(0);
-    assert!(!fixture.cli.cwd().join(JOURNAL).exists());
-    assert_eq!(fs::read_to_string(fixture.cli.cwd().join(LOG)).unwrap(), original_log);
-    assert_eq!(fixture.plan()["phase"], 1);
-    assert_eq!(fixture.git_state(), git_state);
-}
-
-#[test]
-fn implementation_phase_quoted_plan_phase_fails_before_launch() {
-    let fixture = PhaseFixture::new("phase-quoted-plan-phase", 2);
-    let original_plan = "---\nkind: plan\nphase: '1'\ntotal_phases: 2\n---\n# Plan\n";
-    write(&fixture.cli.cwd().join(PLAN), original_plan);
-    let git_state = fixture.git_state();
-    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}")]);
-    assert!(!ok, "{text}");
-    assert!(text.replace(' ', "").contains("plan.md:phasemustbeapositiveinteger"), "{text}");
-    fixture.assert_launch_count(0);
-    assert!(!fixture.cli.cwd().join(JOURNAL).exists());
-    assert_eq!(fs::read_to_string(fixture.cli.cwd().join(PLAN)).unwrap(), original_plan);
-    assert!(!fixture.cli.cwd().join(LOG).exists());
-    assert_eq!(fixture.git_state(), git_state);
-}
-
-#[test]
-fn implementation_phase_feature_proxy_uses_verified_driver_for_legacy_orchestrator() {
+fn implementation_phase_feature_proxy_uses_the_driver_for_legacy_orchestrator() {
     let fixture = PhaseFixture::new("phase-feature-proxy", 1);
     let custom_log = "feature with spaces/custom log.md";
     write(&fixture.cli.cwd().join(LOG), "---\nmessage_to_agent: unrelated log\n---\n");
@@ -320,9 +214,9 @@ fn implementation_phase_feature_proxy_uses_verified_driver_for_legacy_orchestrat
     assert!(delivered.contains("Implement Phase 1 of 1"), "{delivered}");
     assert!(delivered.contains("PRIOR-HANDOFF"), "{delivered}");
     assert!(delivered.contains("Final Phase Metadata") && delivered.contains("Record the Phase Result"), "{delivered}");
-    assert!(fields(&fixture.cli.cwd().join(LOG)).get("phase_attempt").is_none());
-    assert_eq!(fixture.plan()["last_completed_attempt"], fixture.launch(1)["attempt"]);
+    assert!(fixture.log().get("phase_result").is_none());
     assert_eq!(fields(&fixture.cli.cwd().join(custom_log))["phase_result"]["status"], "complete");
+    assert_eq!(fixture.plan()["phase"], 2);
 }
 
 #[test]
@@ -332,7 +226,7 @@ fn implementation_phase_spec_router_opens_the_default_log() {
     assert!(ok, "{text}");
     fixture.assert_launch_count(1);
     assert_eq!(fixture.plan()["phase"], 2);
-    assert_eq!(fixture.log()["phase_attempt"], fixture.plan()["last_completed_attempt"]);
+    assert_eq!(fixture.log()["completed_phase"], 1);
 }
 
 #[test]
@@ -347,105 +241,39 @@ fn implementation_phase_explicit_plan_supports_no_spec() {
     assert!(!fixture.cli.cwd().join(SPEC).exists());
 }
 
+#[cfg(unix)]
 #[test]
-fn implementation_phase_denied_signature_preserves_argv_and_index() {
-    let fixture = PhaseFixture::new("phase-denied-signature", 2);
-    // The recorder cannot produce a signature or open a pinentry.
-    fixture.deny_signatures();
-    let git_state = fixture.git_state();
-    let (ok, text) = fixture.run(DRIVER, "complete", &[
+fn implementation_phase_signed_commit_records_the_work_and_the_next_phase() {
+    let fixture = PhaseFixture::new("phase-signed-commit", 2);
+    fixture.use_ssh_signing();
+    let base = fixture.head();
+    let (ok, text) = fixture.run(DRIVER, "complete,complete", &[
         &format!("plan={PLAN}"), "commit_phase=true", &format!("commit_message={MESSAGE}"),
     ]);
-    assert!(!ok && text.contains("signed commit failed"), "{text}");
+    assert!(ok, "{text}");
+    fixture.assert_launch_count(2);
+    assert_eq!(fixture.git(&["rev-list", "--count", &format!("{}..HEAD", base.trim())]).trim(), "2");
+    assert_eq!(fixture.git(&["log", "-1", "--format=%s"]).trim(), MESSAGE);
+    // Each commit carries the plan pointer its phase advanced to.
+    assert!(fixture.git(&["show", "HEAD~1:feature with spaces/plan.md"]).contains("phase: 2"));
+    assert!(fixture.git(&["show", "HEAD:feature with spaces/plan.md"]).contains("phase: 3"));
+    assert!(fixture.git(&["status", "--porcelain"]).trim().is_empty());
+}
+
+#[test]
+fn implementation_phase_refused_commit_keeps_the_work_and_the_phase() {
+    let fixture = PhaseFixture::new("phase-denied-signature", 2);
+    // The recorder cannot produce a signature or open a pinentry.
+    fixture.git(&["config", "user.signingkey", "fixture-signing-key"]);
+    fixture.git(&["config", "gpg.format", "openpgp"]);
+    fixture.git(&["config", "gpg.program",
+        biscuit_test_harness::bin_exe!("claudine-argv-recorder").to_str().unwrap()]);
+    let head = fixture.head();
+    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}"), "commit_phase=true"]);
+    assert!(!ok && text.contains("signed commit for phase 1 failed"), "{text}");
     assert!(!text.contains("Completed the implementation"), "{text}");
     fixture.assert_launch_count(1);
     assert_eq!(fixture.plan()["phase"], 1);
     assert_eq!(fixture.log()["phase_result"]["status"], "complete");
-    let commits = fixture.git_invocations("commit");
-    assert_eq!(commits.len(), 1, "{commits:?}");
-    assert!(commits[0].ends_with(&["commit".into(), "-S".into(), "-m".into(), MESSAGE.into()]), "{commits:?}");
-    assert_eq!(fixture.git_state(), git_state);
-}
-
-#[test]
-fn implementation_phase_retries_a_denied_signed_commit_in_worktree_mode() {
-    let fixture = PhaseFixture::new("phase-worktree-retry", 1);
-    fixture.deny_signatures();
-    let git_state = fixture.git_state();
-    let rejected = fixture.record_phase_one();
-    fixture.finish_phase_one(&rejected).assert().failure();
-
-    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}")]);
-    assert!(ok, "{text}");
-    fixture.assert_launch_count(1);
-    assert_eq!(fixture.launch(1)["plan_phase"], 1);
-    assert_ne!(fixture.launch(1)["attempt"], rejected);
-    assert_eq!(fixture.plan()["last_completed_attempt"], fixture.launch(1)["attempt"]);
-    assert_eq!(fixture.plan()["phase"], 2);
-    assert!(fixture.git_invocations("commit").is_empty());
-    assert_eq!(fixture.git_state(), git_state);
-}
-
-#[cfg(unix)]
-#[test]
-fn implementation_phase_recomposes_after_interrupted_signed_advance() {
-    use crate::common::write_executable;
-
-    let fixture = PhaseFixture::new("phase-signed-restart", 2);
-    let journal = ".git/rusty-biscuit/implementation-phases/feature with spaces/plan.md.json";
-    let prepared = ".git/prepared-journal.json";
-    let key = fixture.cli.cwd().join(".git/fixture_signing_key");
-    assert!(helper_command("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "", "-f"])
-        .arg(&key).output().unwrap().status.success());
-    let allowed = fixture.cli.cwd().join(".git/allowed-signers");
-    let public_key = fs::read_to_string(key.with_extension("pub")).unwrap();
-    write(&allowed, &format!("fixture@example.invalid {public_key}"));
-    fixture.git(&["config", "gpg.format", "ssh"]);
-    fixture.git(&["config", "user.signingkey", key.to_str().unwrap()]);
-    fixture.git(&["config", "gpg.ssh.allowedSignersFile", allowed.to_str().unwrap()]);
-    write_executable(&fixture.cli.cwd().join(".git/hooks/pre-commit"),
-        &format!("#!/bin/sh\ncp '{journal}' '{prepared}'\n"));
-
-    let initial_plan = fs::read(fixture.cli.cwd().join(PLAN)).unwrap();
-    let attempt = fixture.record_phase_one();
-    fixture.finish_phase_one(&attempt).assert().success();
-    let committed = fixture.git(&["rev-parse", "HEAD"]);
-
-    // Recreate the boundary after Git updated HEAD and before the helper
-    // finalized local state. The saved journal was written by the real helper.
-    fs::write(fixture.cli.cwd().join(PLAN), initial_plan).unwrap();
-    fs::copy(fixture.cli.cwd().join(prepared), fixture.cli.cwd().join(journal)).unwrap();
-
-    let (ok, text) = fixture.run(ROUTER, "complete", &[&format!("plan={PLAN}"), "commit_phase=true"]);
-    assert!(ok, "{text}");
-    // The recomposed final phase ends the loop; no further pass begins.
-    assert!(!text.contains("already implemented"), "{text}");
-    fixture.assert_launch_count(1);
-    assert!(fixture.prompt(1).contains("Implement Phase 2 of 2"));
-    assert_eq!(fixture.launch(1)["last_completed_attempt"], attempt);
-    assert_eq!(fixture.plan()["phase"], 3);
-    assert_eq!(fixture.plan()["last_completed_attempt"], fixture.launch(1)["attempt"]);
-    assert_eq!(fixture.git(&["rev-parse", "HEAD^"]), committed);
-    assert_eq!(fixture.git_invocations("commit").len(), 1);
-}
-
-
-#[cfg(unix)]
-#[test]
-fn implementation_phase_second_recompose_fails_before_launch() {
-    use crate::common::write_executable;
-
-    let fixture = PhaseFixture::new("phase-recompose-bound", 2);
-    let helper = fixture.cli.bin_dir().join("claudine");
-    write_executable(&helper, r#"#!/bin/sh
-[ "$2" = begin ] || exit 7
-printf 'begin\n' >> "$FAKE_PHASE_LOG.calls"
-printf 'recompose\n'
-"#);
-    let (ok, text) = fixture.run(DRIVER, "complete", &[&format!("plan={PLAN}")]);
-    assert!(!ok && text.contains("the plan phase changed again during reconciliation"), "{text}");
-    fixture.assert_launch_count(0);
-    assert_eq!(fs::read_to_string(fixture.cli.cwd().join(format!("{LOG}.calls"))).unwrap(), "begin\nbegin\n");
-    assert!(!fixture.cli.cwd().join(LOG).exists());
-    assert_eq!(fixture.plan()["phase"], 1);
+    assert_eq!(fixture.head(), head);
 }

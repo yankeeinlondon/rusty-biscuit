@@ -15,7 +15,6 @@ $schema:
 yolo: true
 commit_phase: false
 commit_message: ""
-phase_recomposed: false
 plan: "{{ spec ? dirname(absolute(spec)) + '/plan.md'  : null }}"
 phase: "{{ file_exists(plan) ? frontmatter(plan, 'phase') || frontmatter(plan, 'start_phase') || 1 : null }}"
 area: "{{ ctx.area ? ctx.area : ctx.is_monorepo ? 'monorepo-root' : 'repo-root' }}"
@@ -34,8 +33,6 @@ spec: |-
                 :  null
             : null
     }}
-# Helper paths are absolute because lifecycle commands run beside this prompt.
-phase_spec_path: "{{ spec ? absolute(spec) : null }}"
 # The implementation's log file
 log: "{{ dirname(absolute(spec || plan)) + '/implementation-log.md' }}"
 env-allow: "{{ frontmatter(plan, 'env-allow') || [] }}"
@@ -81,71 +78,63 @@ initialize:
 
                 {{ as_ordered_list(frontmatter(plan, 'open_questions')) }}
           - error: "the plan `{{parent_dir(plan)}}` has unresolved `open_questions`; implementation will not start until they are resolved"
+    - ensure_file: "{{log}}"
 start:
-    # A guarded runtime argument keeps both calls in typed argv mode.
-    - set:
-        phase_expected: "{{ '' + phase }}"
-        phase_mode: "{{ commit_phase == true ? 'commit' : 'worktree' }}"
-    - when: "phase_expected && phase_mode"
-      then:
-        - when: "phase_spec_path"
-          then:
-            - set: { phase_begin: "$(claudine implementation-phase begin --plan {{ absolute(plan) }} --log {{ absolute(log) }} --spec {{ phase_spec_path }} --expected-phase {{ phase_expected }} --mode {{ phase_mode }})::result::no-cache" }
-          else:
-            - set: { phase_begin: "$(claudine implementation-phase begin --plan {{ absolute(plan) }} --log {{ absolute(log) }} --expected-phase {{ phase_expected }} --mode {{ phase_mode }})::result::no-cache" }
-      else:
-        - error: "the implementation phase is missing"
-    - when: "!phase_begin.ok"
-      then:
-        - error: "could not open the implementation attempt. {{ trim(phase_begin.stderr) || 'The phase helper returned no diagnostic.' }}"
-    - set: { phase_attempt_id: "{{ trim(phase_begin.stdout) }}" }
-    - when: "phase_attempt_id == 'complete'"
+    - when: "total_phases && phase > total_phases"
       then:
         - info: "every phase of `{{parent_dir(plan)}}` is already implemented"
         - break: { code: 0 }
-    - when: "phase_attempt_id == 'recompose'"
+    # A result left by an earlier attempt must never satisfy this one.
+    - when: "frontmatter(log, 'phase_result')"
       then:
-        - when: "phase_recomposed"
-          then:
-            - error: "the plan phase changed again during reconciliation"
-        # The one-attempt overlay recomposes this pass at the disk phase. The
-        # loop's counter keeps the pass's starting value, so `loop.until` also
-        # reads the plan's phase pointer.
-        - set: { phase: "{{ frontmatter(plan, 'phase') || frontmatter(plan, 'start_phase') || 1 }}" }
-        - retry:
-            max_attempts: 1
-            with:
-                phase: "{{ phase }}"
-                phase_recomposed: true
-    - when: "length(phase_attempt_id) != 36"
-      then:
-        - error: "the phase helper returned an invalid attempt identifier"
+        - delete_frontmatter: ["{{log}}", "phase_result"]
     - message: "🎬  implementing phase **#{{phase}}** of `{{parent_dir(plan)}}` (**area:** {{ ctx.area || ctx.repo }}, **agent:** {{ctx.agent}}/{{ctx.model}})"
     # `start` (not `initialize`) because a loop re-enters each phase here; the
     # body renders the same message for the agent itself.
-    - when: "file_exists(log) && frontmatter(log, 'message_to_agent')"
+    - when: "frontmatter(log, 'message_to_agent')"
       then:
           - message: |-
                 The previous phase's agent has passed a message to this agent:
 
-                {{file_exists(log) ? frontmatter(log, 'message_to_agent') : null}}
+                {{frontmatter(log, 'message_to_agent')}}
 success:
-    - set:
-        phase_author: "{{ ctx.agent + '/' + (ctx.model || 'default') }}"
-        phase_commit_message: "{{ commit_message || 'Implement ' + basename(dirname(plan)) + ' phase ' + phase }}"
-    - when: "phase_attempt_id && phase_author && phase_commit_message && phase_mode"
+    # A provider can exit 0 without finishing; only the agent's own result for
+    # this phase, read from disk, may advance the plan.
+    - set: { recorded: "{{ frontmatter(log, 'phase_result') || null }}" }
+    - when: "!recorded || recorded.phase != phase"
       then:
-        - when: "phase_spec_path"
+        - error: "phase {{phase}} ended without recording its `phase_result` in {{log}}"
+    - when: "recorded.status == 'blocked'"
+      then:
+        - error: "phase {{phase}} is blocked: {{ recorded.reason || 'no reason recorded' }} Prerequisite: {{ recorded.prerequisite || 'none recorded' }} (see `phase_result` in {{log}})"
+    - when: "recorded.status != 'complete' || is_empty(recorded.checks)"
+      then:
+        - error: "phase {{phase}} recorded a `phase_result` in {{log}} that is not `status: complete` with its `checks`"
+    - set_frontmatter: ["{{plan}}", "phase", "{{phase + 1}}"]
+    - set_frontmatter: ["{{log}}", "completed_phase", "{{phase}}"]
+    - when: "phase >= total_phases"
+      then:
+        - set_frontmatter: ["{{plan}}", "implemented", true]
+        - set_frontmatter: ["{{plan}}", "completed_phase", "{{phase}}"]
+        - set_frontmatter: ["{{log}}", "implemented", true]
+        - when: "spec"
           then:
-            - set: { phase_finish: "$(claudine implementation-phase finish --plan {{ absolute(plan) }} --log {{ absolute(log) }} --spec {{ phase_spec_path }} --phase {{ '' + phase }} --attempt {{ phase_attempt_id }} --mode {{ phase_mode }} --implemented-by {{ phase_author }} --commit-message {{ phase_commit_message }})::result::no-cache" }
-          else:
-            - set: { phase_finish: "$(claudine implementation-phase finish --plan {{ absolute(plan) }} --log {{ absolute(log) }} --phase {{ '' + phase }} --attempt {{ phase_attempt_id }} --mode {{ phase_mode }} --implemented-by {{ phase_author }} --commit-message {{ phase_commit_message }})::result::no-cache" }
-    - when: "!phase_finish"
+            - set_frontmatter: ["{{spec}}", "implemented", true]
+            - set_frontmatter: ["{{spec}}", "implemented_by", "{{ctx.agent}}/{{ctx.model || 'default'}}"]
+    - when: "commit_phase == true"
       then:
-        - error: "the implementation attempt is missing its verification inputs"
-    - when: "!phase_finish.ok"
-      then:
-        - error: "could not verify and advance the implementation attempt. {{ trim(phase_finish.stderr) || 'The phase helper returned no diagnostic.' }}"
+        - set:
+            phase_commit_message: "{{ commit_message || 'Implement ' + basename(dirname(plan)) + ' phase ' + phase }}"
+            phase_staged: "$(git add -A)::result::no-cache"
+        - when: "phase_staged.ok && phase_commit_message"
+          then:
+            - set: { phase_commit: "$(git commit -S -m {{ phase_commit_message }})::result::no-cache" }
+        # The commit records the work and the next-phase pointer together; a
+        # refused commit leaves the work in place and the plan on this phase.
+        - when: "!phase_staged.ok || !phase_commit || !phase_commit.ok"
+          then:
+            - set_frontmatter: ["{{plan}}", "phase", "{{phase}}"]
+            - error: "the signed commit for phase {{phase}} failed; the work is left in the worktree and the plan stays on phase {{phase}}"
     - success: "Completed the implementation of <b>phase <yellow>{{phase}}</yellow></b> of the {{link(plan)}} plan"
     - message: "{{pass_icon}}  phase **{{phase}}** (_of {{total_phases}}_) of the plan `{{parent_dir(plan)}}` successfully completed ({{area}}, {{ctx.agent}}/{{ctx.model}})"
     - say: "Phase {{phase}} of the plan in the {{area}} {{ctx.area_description}}, was implemented successfully"
@@ -156,7 +145,7 @@ failure:
     message: "❌️  phase **{{phase}}** (_of {{total_phases}}_) failed in the plan `{{parent_dir(plan)}}` ({{area}}, {{ctx.agent}}/{{ctx.model}}: {{err.msg}})"
     effect: sad-trombone
 loop:
-    until: "phase >= total_phases || (frontmatter(plan, 'phase') || 0) > total_phases"
+    until: "phase >= total_phases"
     action: "increment(phase)"
 ---
 ::block when="total_phases"
@@ -190,7 +179,6 @@ You will log your implementation progress to: {{log}}
 
 ::block when="!file_exists(log) || (markdown_body_empty(log) && is_empty(frontmatter(log)))"
 - the log file for this implementation has not been started yet
-- the runner opens an attempt in the log before launching you. Keep that record and append your work and verification
 - add the following sections:
     - `# Implementation Log for {{parent_dir(spec)}} ({{total_phases}} phases)` for the logs title
     - `## Phase {{phase}}` for the log entries of this phase
@@ -364,10 +352,11 @@ across all phases.
 
 ### Record the Phase Result
 
-Read the live `phase_attempt` mapping from {{log}}. Use its phase and UUID in
-`phase_result` in the same file. Keep the runner's `phase_attempt` mapping and
-attempt history intact. The runner owns the phase pointer, `completed_phase`,
-`last_completed_attempt`, and the final implementation flags.
+The runner advances the plan only when the log ({{log}}) holds a
+`phase_result` whose `phase` is the number {{phase}} (unquoted; the examples
+below use 2). It removes any earlier result before you
+start and owns the phase pointer, `completed_phase`, and the final
+`implemented` flags; do not set those yourself.
 
 After checking off the phase tasks and recording every required check, write
 the result as your final file edit. Use a nonempty `checks` list with one
@@ -377,7 +366,6 @@ evidence such as the test count or a report path.
 ```yaml
 phase_result:
   phase: 2
-  id: "<copy the live phase_attempt.id>"
   status: complete
   checks:
     - command: just test
@@ -393,7 +381,6 @@ work that finished, using an empty list when applicable.
 ```yaml
 phase_result:
   phase: 2
-  id: "<copy the live phase_attempt.id>"
   status: blocked
   reason: "The required verification command could not reach the test host."
   prerequisite: "Restore access to the test host."

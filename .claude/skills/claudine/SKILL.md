@@ -1063,30 +1063,19 @@ refuses `run`, `run_values`, and `run_structured` alike, and its
 The `claudine` library's modules and what each owns are in
 [module-map.md](module-map.md).
 
-## Implementation phase helper
+## Implementation phase driver
 
-The hidden `implementation-phase` command in `cli/src/commands/implementation_phase.rs`
-opens an attempt against the raw plan and log, then checks the current
-attempt's result before advancing. It keeps a private journal and lock in the
-active worktree's Git directory. The plan replacement is the worktree-mode
-commit point. The verified signed HEAD is the commit-mode point. Signed mode
-stages through a private Git index and synchronizes the worktree index after
-checking the commit's parent, tree, signature, and receipt. The command's
-`begin` output is one attempt UUID, `recompose`, or `complete`. `finish`
-exits unsuccessfully for a blocked result, invalid receipt, or repeated
-completion. Lifecycle code must test that exit before announcing success.
-
-The repository driver is `prompts/_implement/implement-plan.md`. Restart with
-`claudine compose prompts/_implement/implement-plan.md plan=<path>`.
-`start` calls begin through a shape-approved shell-valued `set` and captures
-the UUID in runtime state. A reconciled phase mismatch retries once with the
-disk phase. The `complete` token breaks before launch. `success` passes the
-captured UUID to finish and uses explicit `error` on failure before emitting
-success output. Both routers forward the selected paths and commit inputs.
-Worktree mode is the default. Only `commit_phase=true` opts into signed commits.
-Receipt and routing coverage uses the opt-in `tests/prompts/implementation_phase.rs`
-suite, whose staged live prompts invoke the compiled helper and provider fixture.
-Ordinary regression tests use the frozen routing fixture.
+`prompts/_implement/implement-plan.md` gates each phase with its own
+lifecycle, not a Claudine command: `start` deletes the log's `phase_result`,
+and `success` raises `error` unless `phase_result` has this phase (a number),
+`status: complete`, and `checks`, then writes the plan's `phase` and the log's
+`completed_phase` (plus the `implemented` flags after the last phase). Worktree
+mode is the default; `commit_phase=true` stages and makes a signed commit
+through shell-valued `set` results and restores `phase` if either fails. There
+is no journal: the plan's `phase` is the only progress record. Coverage is the
+opt-in `tests/prompts/implementation_phase.rs` suite (the compiled fake Goose's
+`complete`/`blocked`/`missing`/`stale`/`malformed` modes); ordinary regression
+tests use the frozen routing fixture.
 The Goose profile delivers large headless prompts through
 `--instructions -` and counts UTF-16 units and argument escaping before
 choosing argv delivery. The shipped driver exercises that boundary on Windows.

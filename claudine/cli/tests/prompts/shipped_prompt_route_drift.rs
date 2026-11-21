@@ -3,10 +3,10 @@
 //! (`level2_lifecycle_shipped_implement_route_matches_direct_run`,
 //! `features/2026-07-13-proxy-with/spec.md:1068-1072`).
 //!
-//! The fixtures keep the target's schema, routing values, loop, and body.
-//! Their initialize creates an empty log for older composition tests, and
-//! their start and success events omit the transaction and audio actions.
-//! The shipped driver runs with the real helper in `implementation_phase`.
+//! The fixtures keep the target's schema, routing values, loop, initialize,
+//! and body. Their start and success events keep only the messages: the
+//! phase-result check, plan and log writes, commit, and audio are omitted.
+//! The shipped driver itself runs in `implementation_phase`.
 //!
 //! After reviewing a change and refreshing both fixture copies, update the
 //! pins with `CLAUDINE_UPDATE_SHIPPED_PROMPT_HASHES=1 just test-prompts shipped_implement`.

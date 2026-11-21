@@ -422,3 +422,28 @@ The full run was under load when Nextest reported the four flagged cases. The on
 `cd claudine && just lint` passed the diagnostic transport and document guards and Clippy for all five packages after the last edit. `just check-tier-coverage claudine` reported zero stranded tests. Both replacement cases are selected by the unchanged L1 target and filter. `cd tools/test-toolkit && BISCUIT_ARCHIVE_GUARD_PLAN=/tmp/rb-readiness-0jYR5h/archive-guard-plan.json just archive-path-guard` passed both guard tests, checking both changed Rust files with zero violations.
 
 Ruby Psych parsed all four changed Markdown frontmatter blocks with unique keys. The readiness and successor plans have three and seven phase headings respectively. The successor has `phase: 1` and an empty environment allowlist. The six rollout steps match the successor's dispatch inputs and Phase 4 workflow assertion ownership. Feature-document whitespace checks passed, including the untracked rehearsal file. Phase 3's three tasks are checked. The implementation is ready for review, with the final result left to the verified driver to consume and all six production receipt groups outstanding.
+
+## Post-implementation change (2026-11-20): helper removed
+
+The author rejected the hidden `claudine implementation-phase` helper that
+Phases 1–2 built (journal, lock, attempt UUIDs, and an exact-HEAD guard). That
+guard discarded a completed r2-evidence Phase 5 because commits landed on the
+branch while the phase ran. The phase driver now meets the spec's "Stop the
+implementation runner at an incomplete phase" requirement with its own
+lifecycle events:
+
+- `start` deletes any `phase_result` from the log, so an earlier attempt's
+  result cannot satisfy the current one
+- `success` raises `error` unless `phase_result` names this phase as a number,
+  is `complete`, and lists `checks`; a `blocked` result reports its reason and
+  prerequisite. Only then does it write the plan's `phase`, the log's
+  `completed_phase`, and, after the last phase, the `implemented` flags
+- `commit_phase=true` makes a signed commit that includes the next-phase
+  pointer; a failed stage or commit restores `phase` and leaves the work
+
+Departures from the spec: earlier `phase_result` records are not kept in the
+log frontmatter (each phase's log section remains), and there is no separate
+reconciliation of an interrupted commit-mode advance; the plan's `phase` is the
+only progress record. Coverage: `claudine/cli/tests/prompts/implementation_phase.rs`
+(11 tests: two passes, completed plan, missing/blocked/stale/quoted results,
+both routers, no spec, signed commit, refused commit).
