@@ -415,7 +415,7 @@ by this client from the parity collections. `cell-index.json` and
 
 | Field | Validator | Exception | Tests |
 |---|---|---|---|
-| `/revision` | `string` ending in `/{sha256}.json` | | `robustness_cell_index_and_main_pointer_fields` [revision-wrong-type] [revision-empty] [revision-lone-surrogate] [revision-not-content-named] [revision-absent] |
+| `/revision` | `string` with parsed revision coordinates and a UUIDv4 attempt ID or v1 content digest | | `robustness_cell_index_and_main_pointer_fields` [revision-wrong-type] [revision-empty] [revision-lone-surrogate] [revision-not-content-named] [revision-absent] |
 | `/sha256` | `sha256`; `verify` compares downloaded bytes | | `documents::wrapper_digests_are_strict_sha256_strings`, `documents::an_index_verifies_the_revision_it_names` |
 | `/bytes` | `count`, from 1 to 262,144 | | `robustness_cell_index_and_main_pointer_fields` [bytes-zero] [bytes-over-bound] [bytes-string] |
 | `/head` (pointer) | `git_object` | | `robustness_cell_index_and_main_pointer_fields` [head-empty] [head-wrong-type] [head-uppercase] |
@@ -437,7 +437,7 @@ references.
 | manifest `/repository_id`, `/time`, `/certificate` | `positive`, `count` (Unix seconds), `sha256` | | `robustness_retention_document_fields` [repository-id-zero] [time-null] [certificate-absent] |
 | manifest `/previous` | optional `sha256` | **absent on the first sweep**; null is invalid | `robustness_retention_document_fields` [previous-absent] [previous-null] [previous-short] |
 | manifest `/unindexed`, `/unreferenced` | `array` of page references, no page repeated | | `robustness_retention_document_fields` [unindexed-absent] [unindexed-null] [unindexed-wrong-type] [unindexed-empty] [unindexed-mixed] [unindexed-all-invalid] [unreferenced-null] |
-| pointer `/sweep`, `/bytes`, `/time` | `sha256`; `positive` up to 1,048,576; `count`; `verify` checks the manifest's digest, length, and time | | `robustness_retention_document_fields` [sweep-not-a-digest] [sweep-null] [bytes-zero] [bytes-over-bound] [time-absent] [time-negative] [time-float] [time-string] [unknown-field] |
+| pointer `/sweep`, `/bytes`, `/time` | `sha256`; `positive` up to 1,048,576; `count`; `verify` checks the manifest's digest, length, time, and generation | | `robustness_retention_document_fields` [sweep-not-a-digest] [sweep-null] [bytes-zero] [bytes-over-bound] [time-absent] [time-negative] [time-float] [time-string] [unknown-field] |
 | certificate `/request` | nested `{kind, number?, merged?}`; `kind` is `sweep` (no other field) or `pull_request_closed` (both `number`, `positive`, and `merged`, boolean) | | `robustness_retention_document_fields` [request-null] [request-kind-unknown] [request-pull-request] [request-pull-request-without-merged] [request-merged-string] [request-number-zero] [request-sweep-with-number] [request-unknown-field] |
 | certificate `/rounds`, `/complete`, `/time` | `positive`; boolean; `count` | | `robustness_retention_document_fields` [rounds-zero] [complete-string] [complete-null] [complete-number] [time-negative] |
 | certificate `/cancelled` | `array` of non-empty strings, sorted and unique | **an incomplete certificate names at least one reason, and a cancelled one deleted nothing** | `robustness_retention_document_fields` [incomplete-without-a-reason] [incomplete-with-a-reason] [cancelled-null] [cancelled-unsorted] [cancelled-mixed] [cancelled-yet-deleted] |
@@ -463,7 +463,7 @@ document-level shapes are not repeated here.
 | `/cells` | `array` of `{package, environment, gate, outcome}`, sorted and unique by cell; `environment` and `gate` with `one_of`; `outcome` is `promoted` or `missing` | **empty when no cell was requested** | `robustness_promotion_boundary_fields` [cells-null] [cells-empty] [cell-outcome-unknown] [cell-environment-unknown] [cells-unsorted] |
 | `/sources` | `array`, sorted and unique by cell, inputs, and scope | **empty when nothing was found** | `robustness_promotion_boundary_fields` [sources-null] [sources-empty] [sources-mixed] |
 | `/sources/{i}/pull_request`, `/scope` | `positive`, naming a covered same-repository pull request; `scope` is its `prs/{number}` or its source branch's `branches/{digest}` | | `robustness_promotion_boundary_fields` [source-uncovered-pull] [source-fork-pull] [source-other-scope], and the branch-scope control in the same test |
-| `/sources/{i}/inputs`, `/revision`, `/sha256`, `/index`, `/etag` | input-key descriptor; `string` ending in `/{sha256}.json`; `sha256`; `string`; `string` (the exact ETag, quotes included) | | `robustness_promotion_boundary_fields` [source-inputs-not-a-descriptor] [source-revision-not-content-named] [source-etag-empty] [source-etag-absent] |
+| `/sources/{i}/inputs`, `/revision`, `/sha256`, `/index`, `/etag` | input-key descriptor; `string` with parsed revision coordinates and a UUIDv4 attempt ID or v1 content digest; `sha256`; `string`; `string` (the exact ETag, quotes included) | | `robustness_promotion_boundary_fields` [source-inputs-not-a-descriptor] [source-revision-not-content-named] [source-etag-empty] [source-etag-absent] |
 | `/sources/{i}/contexts` | non-empty `array`, sorted and unique by origin, environment, head, and tree | | `robustness_promotion_boundary_fields` [contexts-empty] [contexts-duplicate] |
 | `/sources/{i}/contexts/{j}/…` | exactly one of `collection_id` (`sha256`) or `run` (`{workflow, run_id, attempt}`); `environment` with `one_of`; `head`, `tree` with `git_object`; `outcome` is `promoted`, `inputs-differ`, or `inputs-unproved` | | `robustness_promotion_boundary_fields` [context-two-origins] [context-no-origin] [context-run-attempt-zero] [context-outcome-unknown] [context-outcome-null] |
 | `kind`, `schema_version`, unknown members | shared header | | `robustness_promotion_boundary_fields` [version-other] [unknown-field] |
@@ -753,3 +753,18 @@ Every exception in one place; the rows above link each to its tests.
    that cannot tell absent from null on a load-bearing value. Each is either
    replaced with explicit presence tracking or documented here as a
    legitimate default.
+
+### Protected recovery inputs
+
+The main re-check overlay accepts a strict JSON decision for the exact
+carried plan. The plan digest, main scope, head, and decision version are
+required. The failure list must be present. An empty list means there
+are no verified failures to apply. Invalid fields or duplicate cell
+coordinates refuse the overlay, and the workflow keeps its original
+plan. A failure whose filter differs from the carried cell leaves that
+cell scheduled.
+
+The inbox refusal receipt uses the same strict control-document loader
+and exact lifetime validator as ingestion receipts. Its timestamp and
+reason identify a terminal refusal. Missing, unreadable, or conflicting
+durable receipts leave the ref queued.

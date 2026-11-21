@@ -38,6 +38,8 @@ const DEFAULT_ABORT_SECONDS: u64 = 7 * 86_400;
 pub const ITEM_READ: &str = "Workers R2 Storage Bucket Item Read";
 pub const ITEM_WRITE: &str = "Workers R2 Storage Bucket Item Write";
 pub const ANALYTICS_READ: &str = "Account Analytics Read";
+const STORAGE_WRITE: &str = "Workers R2 Storage Write";
+const ACCOUNT_TOKENS_WRITE: &str = "Account API Tokens Write";
 
 /// Token pages read before the listing is reported unavailable.
 const TOKEN_PAGE_BOUND: u64 = 200;
@@ -614,28 +616,76 @@ fn bucket_findings(name: &str, bucket: Option<&Bucket>) -> Vec<Finding> {
 
 // --- Tokens --------------------------------------------------------------------
 
-async fn read_groups(api: &Cloudflare) -> Result<Groups, EvidenceError> {
-    let mut found = Vec::new();
-    for name in [ITEM_READ, ITEM_WRITE, ANALYTICS_READ] {
-        let path = format!("/accounts/{{account}}/tokens/permission_groups?name={}", name.replace(' ', "%20"));
-        let result = required(api.v4(Method::Get, &path, None, false).await?);
-        let source = format!("GET {path}");
-        let at = At::new(api, &source);
-        let items = result.as_array().ok_or_else(|| at.shape("/result", "must be a list"))?;
-        let mut ids = Vec::new();
-        for (pointer, group) in at.elements(items, "/result")? {
-            if at.text(group, &pointer, "name")? == name {
-                ids.push(at.text(group, &pointer, "id")?);
-            }
-        }
-        match ids.as_slice() {
-            [id] => found.push(id.clone()),
-            [] => return Err(EvidenceError::Unavailable(format!("Cloudflare offers no permission group named {name:?}"))),
-            _ => return Err(at.shape("/result", &format!("lists {name:?} more than once"))),
+async fn permission_group_id(api: &Cloudflare, name: &str) -> Result<String, EvidenceError> {
+    let path = format!("/accounts/{{account}}/tokens/permission_groups?name={}", name.replace(' ', "%20"));
+    let result = required(api.v4(Method::Get, &path, None, false).await?);
+    let source = format!("GET {path}");
+    let at = At::new(api, &source);
+    let items = result.as_array().ok_or_else(|| at.shape("/result", "must be a list"))?;
+    let mut ids = Vec::new();
+    for (pointer, group) in at.elements(items, "/result")? {
+        if at.text(group, &pointer, "name")? == name {
+            ids.push(at.text(group, &pointer, "id")?);
         }
     }
-    let [read, write, analytics]: [String; 3] = found.try_into().map_err(|_| EvidenceError::Unavailable("permission groups".to_owned()))?;
-    Ok(Groups { read, write, analytics })
+    match ids.as_slice() {
+        [id] => Ok(id.clone()),
+        [] => Err(EvidenceError::Unavailable(format!("Cloudflare offers no permission group named {name:?}"))),
+        _ => Err(at.shape("/result", &format!("lists {name:?} more than once"))),
+    }
+}
+
+/// Verify the account-owned management token and its account-scoped policy.
+/// Token details prove account-token read access. The policy and a separate
+/// analytics query establish the capabilities an author apply needs.
+pub async fn preflight(api: &Cloudflare, now: u64) -> Result<String, EvidenceError> {
+    let verify_path = "/accounts/{account}/tokens/verify";
+    let verified = required(api.v4(Method::Get, verify_path, None, false).await?);
+    let at = At::new(api, verify_path);
+    let verified = at.root(&verified)?;
+    let id = at.text(verified, "/result", "id")?;
+    if id.len() != 32 || !id.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+        || at.text(verified, "/result", "status")? != "active"
+    {
+        return Err(at.shape("/result", "must identify an active account-owned token"));
+    }
+    let detail_path = format!("/accounts/{{account}}/tokens/{id}");
+    let detail = required(api.v4(Method::Get, &detail_path, None, false).await?);
+    let at = At::new(api, "GET /accounts/{account}/tokens/{token-id}");
+    let actual = read_token(api, &at, "/result", at.root(&detail)?)?;
+    if actual.id != id || actual.status != "active" {
+        return Err(at.shape("/result", "token identity or status differs from verification"));
+    }
+    let account_scope = canonical(&Json::Object({
+        let mut resources = Object::new();
+        resources.insert(&account_resource("{account}"), "*");
+        resources
+    }));
+    let grants: BTreeSet<_> = actual.policies.iter()
+        .filter(|(_, resources, _)| resources == &account_scope)
+        .filter(|(effect, _, _)| effect == "allow")
+        .flat_map(|(_, _, ids)| ids.iter())
+        .collect();
+    for name in [STORAGE_WRITE, ACCOUNT_TOKENS_WRITE, ANALYTICS_READ] {
+        let group = permission_group_id(api, name).await?;
+        let denied = actual.policies.iter().any(|(effect, _, ids)| effect != "allow" && ids.contains(&group));
+        if denied || !grants.contains(&group) {
+            return Err(EvidenceError::Unavailable(format!("management token lacks a verified account grant for {name}")));
+        }
+    }
+    let usage = super::usage::usage(api, now).await;
+    if usage.state == super::usage::UsageState::Unavailable {
+        return Err(EvidenceError::Unavailable("management token could not prove Account Analytics Read".to_owned()));
+    }
+    Ok(crate::canonical::identity(api.credentials().account_id()))
+}
+
+async fn read_groups(api: &Cloudflare) -> Result<Groups, EvidenceError> {
+    Ok(Groups {
+        read: permission_group_id(api, ITEM_READ).await?,
+        write: permission_group_id(api, ITEM_WRITE).await?,
+        analytics: permission_group_id(api, ANALYTICS_READ).await?,
+    })
 }
 
 async fn read_tokens(api: &Cloudflare) -> Result<Vec<Token>, EvidenceError> {
@@ -709,10 +759,10 @@ fn expected_tokens(bucket: &str, hosts: &BTreeSet<&str>, tokens: &[Token]) -> BT
 /// as `{account}`.
 fn scope(bucket: &str, groups: &Groups, role: TokenRole) -> (String, BTreeSet<String>) {
     let (resource, ids) = match role {
-        TokenRole::Writer | TokenRole::Host => {
+        TokenRole::Writer => {
             (bucket_resource("{account}", bucket), vec![groups.read.clone(), groups.write.clone()])
         }
-        TokenRole::Reader => (bucket_resource("{account}", bucket), vec![groups.read.clone()]),
+        TokenRole::Reader | TokenRole::Host => (bucket_resource("{account}", bucket), vec![groups.read.clone()]),
         TokenRole::Metrics => (account_resource("{account}"), vec![groups.analytics.clone()]),
     };
     let mut resources = Object::new();
@@ -730,8 +780,8 @@ fn account_resource(account: &str) -> String {
 
 fn describe(role: TokenRole) -> &'static str {
     match role {
-        TokenRole::Writer | TokenRole::Host => "Object Read & Write on this bucket only",
-        TokenRole::Reader => "Object Read on this bucket only",
+        TokenRole::Writer => "Object Read & Write on this bucket only",
+        TokenRole::Reader | TokenRole::Host => "Object Read on this bucket only",
         TokenRole::Metrics => "Account Analytics Read only",
     }
 }
@@ -812,8 +862,8 @@ async fn create_token(
 ) -> Result<(String, String), EvidenceError> {
     let account = api.credentials().account_id();
     let (resource, ids) = match role {
-        TokenRole::Writer | TokenRole::Host => (bucket_resource(account, bucket), vec![&groups.read, &groups.write]),
-        TokenRole::Reader => (bucket_resource(account, bucket), vec![&groups.read]),
+        TokenRole::Writer => (bucket_resource(account, bucket), vec![&groups.read, &groups.write]),
+        TokenRole::Reader | TokenRole::Host => (bucket_resource(account, bucket), vec![&groups.read]),
         TokenRole::Metrics => (account_resource(account), vec![&groups.analytics]),
     };
     let mut resources = Object::new();
@@ -863,7 +913,7 @@ fn secret_document(api: &Cloudflare, bucket: &str, role: TokenRole, id: &str, va
     };
     Ok(match role {
         TokenRole::Host => {
-            let config = HostConfig { access: Access::ReadWrite, settings };
+            let config = HostConfig { access: Access::ReadOnly, settings };
             let mut text = config.to_canonical().map_err(|error| EvidenceError::Integrity(error.to_string()))?;
             text.push('\n');
             text.into_bytes()

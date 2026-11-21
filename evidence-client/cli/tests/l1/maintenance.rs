@@ -63,6 +63,8 @@ impl Fixture {
 
     fn command(&self) -> Command {
         let mut command = Command::new(biscuit_test_harness::bin_exe!("evidence-client"));
+        command.env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "");
         command
             .current_dir(self.dir.path())
             .env("HOME", self.dir.path())
@@ -115,7 +117,7 @@ fn stderr(output: &Output) -> String {
 }
 
 #[test]
-fn each_bucket_command_refuses_with_exit_7_while_the_authority_is_notes() {
+fn each_bucket_command_refuses_without_the_required_capability() {
     let fixture = Fixture::new();
     let (plan, repo, out) = (fixture.arg("plan.json"), fixture.arg("repo"), fixture.arg("out"));
     let cases: Vec<(&str, Command, Vec<&str>)> = vec![
@@ -131,9 +133,11 @@ fn each_bucket_command_refuses_with_exit_7_while_the_authority_is_notes() {
     ];
     for (name, command, args) in cases {
         let output = run(command, &args);
-        assert_eq!(output.status.code(), Some(7), "{name}: {}", stderr(&output));
+        let code = if name == "anchors read" { 7 } else { 2 };
+        assert_eq!(output.status.code(), Some(code), "{name}: {}", stderr(&output));
         assert!(output.stdout.is_empty(), "{name}: {}", String::from_utf8_lossy(&output.stdout));
-        assert!(stderr(&output).contains("the evidence authority is notes"), "{name}: {}", stderr(&output));
+        let expected = if code == 7 { "authority is paused" } else { "writer credential" };
+        assert!(stderr(&output).contains(expected), "{name}: {}", stderr(&output));
     }
     assert!(!fixture.path("out").exists(), "anchors certify wrote nothing before the authority");
 }
@@ -178,7 +182,7 @@ fn invalid_input_is_refused_with_exit_2_and_empty_stdout() {
             "a pull request run",
             pull_request_event,
             vec!["anchors", "certify", "--plan", &plan, "--out", &out, "--repo", &repo],
-            "only push and schedule",
+            "only push, schedule, workflow_dispatch",
         ),
         ("no run ID", no_run, vec!["anchors", "certify", "--plan", &plan, "--out", &out, "--repo", &repo], "GITHUB_RUN_ID"),
         ("no event payload", fixture.command(), vec!["reuse", "check", "--wait-minutes", "90"], "GITHUB_EVENT_PATH"),

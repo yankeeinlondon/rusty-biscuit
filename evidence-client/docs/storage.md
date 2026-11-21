@@ -73,18 +73,19 @@ ends in a known state.
 | Kind | Key | Condition | When the condition fails |
 | --- | --- | --- | --- |
 | Blob (report, expected listing, completion record) | `blobs/sha256/<digest>` | `If-None-Match: *` | it already exists: stream it once, and succeed only if its SHA-256 and length are the blob's; otherwise `Integrity` |
-| Record revision | `revisions/<scope>/<cell>/<inputs>/<sha256>.json` | `If-None-Match: *` | the key is the SHA-256 of the canonical bytes, so the same merge was written before: read it and reuse it if its bytes are identical; otherwise `Integrity` |
+| Record revision | `revisions/<scope>/<cell>/<inputs>/<attempt>.json` | `If-None-Match: *` | reconcile a retried create for this attempt by comparing its exact canonical bytes |
 | Cell index, first write | `<scope>/<cell>/<inputs>.json` | `If-None-Match: *` | another writer created it first: reread it and merge |
 | Cell index, replacement | the same key | `If-Match: <etag read>` | another writer replaced it: reread it and merge |
 
 A revision never changes after it is written. Appending writes a new
 revision and points the index at it, so a reader always sees either the old
-revision or the new one, never a half-written record.
+revision or the new one. A version-2 index stores the revision key,
+SHA-256 and size. Version-1 digest-key indexes remain readable.
 
 ### Main's pointer
 
 Main's pointer, `main/<package>/<environment>/<gate>/latest.json`
-(`main_pointer` version 1), is a fifth write, made after the index it names.
+(`main_pointer` version 2), is a fifth write, made after the index it names.
 It records which revision is current for `main` at one cell, and the `main`
 head that revision was certified for. Original producer heads stay inside
 the record's groups; the pointer never claims a test ran at its head.
@@ -176,9 +177,12 @@ Rules worth knowing:
   record, the append succeeded. Otherwise the round is retried with a
   conditional write. An index that reads as absent is never a license to
   overwrite: the retry is still create-only.
-- **Retries are deterministic.** The merged revision's key is its own
-  SHA-256, so a retry of the same merge writes the same key, finds the
-  identical bytes there, and reuses them.
+- **A conditional attempt has one fresh revision key.** Its lowercase UUIDv4
+  names the attempt. A retried create within that attempt reconciles the same
+  key by comparing the stored bytes. If the index changes or one hour passes
+  from the first create attempt, the writer rereads the index and uses a
+  new key. A successful append replay can return a historical revision
+  already named by the index without publishing it again.
 - **A full record is an error.** A merge whose canonical form is over
   `RECORD_SIZE_LIMIT` (262,144 bytes) fails before any revision or index is
   written, with `RecordFull` (exit 7) and the reason `record-too-large`. It is

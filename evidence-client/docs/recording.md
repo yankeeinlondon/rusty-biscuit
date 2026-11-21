@@ -220,9 +220,9 @@ Variables come first. Each family is all four values or none:
 | `EVIDENCE_R2_ACCESS_KEY_ID` | `EVIDENCE_R2_READ_ACCESS_KEY_ID` |
 | `EVIDENCE_R2_SECRET_ACCESS_KEY` | `EVIDENCE_R2_READ_SECRET_ACCESS_KEY` |
 
-Setting both families at once, setting part of one, or setting an empty or
-invalid value is an `InvalidInput` error that names the variable but never
-its value.
+Empty variables are unset. A partially populated family, two populated
+families, or an invalid value produces an error naming the field.
+Protected commands require the complete writer family.
 
 Without variables, the host file
 `<home>/.rusty-biscuit/evidence-client/config.json` is read:
@@ -231,7 +231,7 @@ Without variables, the host file
 {
   "kind": "evidence_client_config",
   "schema_version": 1,
-  "access": "read-write",
+  "access": "read-only",
   "endpoint": "https://<account>.r2.cloudflarestorage.com",
   "bucket": "rusty-biscuit-evidence",
   "access_key_id": "<key id>",
@@ -239,7 +239,7 @@ Without variables, the host file
 }
 ```
 
-`access` is `read-write` or `read-only`. The endpoint must be `https://` with
+Host files require `access: read-only`. The endpoint must be `https://` with
 an optional port and no path. No file and no variables is no configuration
 (`Ok(None)`), not an error.
 

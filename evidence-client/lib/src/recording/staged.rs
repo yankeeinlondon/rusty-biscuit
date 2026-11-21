@@ -19,6 +19,8 @@ use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::qualification::Plan;
 
+pub use super::public_proof::{project_public_command, project_public_completion, project_public_junit, project_public_listing};
+
 /// `local_evidence.RECORDABLE_GATES`: the tiers a receipt records.
 pub const RECORDABLE_GATES: &[&str] = &["L1", "L2", "browser"];
 /// `local_evidence.BACKEND_PROVEN_GATES`.

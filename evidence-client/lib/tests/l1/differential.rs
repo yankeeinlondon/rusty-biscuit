@@ -331,7 +331,7 @@ fn decide(fixture: &Fixture, repository: &Repository, name: &str) -> RustDecisio
     let staging = PendingStore::open_unflushed(&repository.scratch.join("staging"), &context).expect("staging");
     let sources =
         ImportSources { git: git.as_ref(), revisions: &git.inner, reports: &reports, artifacts: &NoArtifacts, pending: None };
-    let outcome = ready(import_notes(&request, &sources, ImportMode::Import { store: store.as_ref(), staging: &staging }))
+    let outcome = ready(import_notes(&request, &sources, ImportMode::Import { store: store.as_ref(), staging: &staging, authority: evidence_client::migration::Authority::Paused, inventory: None }))
         .expect("import");
     assert_eq!(outcome.journal.state, "reconciled", "{name}: the import completed every write");
 

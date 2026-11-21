@@ -259,6 +259,9 @@ pub async fn verify_scope(
             ));
         }
     }
+    if object.get("plan").and_then(Json::as_object).is_some_and(|plan| plan.get("release_comparison").is_some()) {
+        return miss("scope-malformed: a release comparison must be recalculated by the trusted planner".into());
+    }
     if let Some(event) = event {
         let planned = object.get("plan").and_then(Json::as_object).and_then(|plan| plan.get("event"));
         if planned.and_then(Json::as_str) != Some(event) {

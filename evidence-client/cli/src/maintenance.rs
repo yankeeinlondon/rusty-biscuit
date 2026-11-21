@@ -63,6 +63,8 @@ pub enum AnchorsCommand {
     /// Resolve every environment's coverage anchor (the planner's
     /// `--anchors` input, as `reuse_validation.py nightly-anchors` printed).
     Read(AnchorsReadArgs),
+    /// Report prior scheduled runs without treating them as durable coverage.
+    Historical { #[arg(long, default_value = ".")] repo: PathBuf },
     /// Certify a run's per-environment coverage and advance its anchors.
     Certify(AnchorsCertifyArgs),
 }
@@ -74,7 +76,7 @@ pub struct AnchorsReadArgs {
     #[arg(long, value_name = "FILE")]
     plan: Option<PathBuf>,
     /// Anchor the environments this event plans cells for.
-    #[arg(long, default_value = "schedule")]
+    #[arg(long, default_value = "push")]
     event: String,
     /// The checkout whose environment table and `HEAD` are read.
     #[arg(long, value_name = "PATH", default_value = ".")]
@@ -85,7 +87,12 @@ pub struct AnchorsReadArgs {
 pub struct AnchorsCertifyArgs {
     /// The run's resolved plan.
     #[arg(long, value_name = "FILE")]
-    plan: PathBuf,
+    plan: Option<PathBuf>,
+    /// Validate the resolved plan from this exact completed CI run.
+    #[arg(long, conflicts_with = "plan", required_unless_present = "plan", requires = "source_attempt")]
+    source_run: Option<u64>,
+    #[arg(long, requires = "source_run")]
+    source_attempt: Option<u64>,
     /// Directory the certification artifacts are written under.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
@@ -156,6 +163,7 @@ pub fn dispatch(command: &Command) -> ExitCode {
 pub fn anchors(command: &AnchorsCommand) -> ExitCode {
     match command {
         AnchorsCommand::Read(args) => raw(anchors_read(args)),
+        AnchorsCommand::Historical { repo } => raw(anchors_historical(repo)),
         AnchorsCommand::Certify(args) => raw(anchors_certify(args)),
     }
 }
@@ -309,6 +317,19 @@ async fn promote(args: &PromoteArgs) -> Result<(Rendered, u8), EvidenceError> {
 
 // --- anchors -------------------------------------------------------------------
 
+async fn anchors_historical(repo: &Path) -> Result<u8, EvidenceError> {
+    let repository = context();
+    let actions = crate::actions::GitHubActions::from_env(&repository.full_name, env)?;
+    let git = evidence_client::git_inputs::GixObjects::open(repo)?;
+    let head = GitCheckout { repo: repo.to_path_buf() }.revision("HEAD").await?;
+    let anchors = evidence_client::anchors::historical_anchors(&actions, &actions, &git, &repository, &head).await?;
+    let report: Vec<_> = anchors.into_iter().map(|anchor| serde_json::json!({
+        "head": anchor.head.0, "run_id": anchor.run_id, "environments": anchor.environments, "covered_cells": null,
+    })).collect();
+    print_line(&serde_json::Value::Array(report).to_string())?;
+    Ok(0)
+}
+
 async fn anchors_read(args: &AnchorsReadArgs) -> Result<u8, EvidenceError> {
     if !EVENTS.contains(&args.event.as_str()) {
         return Err(invalid(format!("--event {:?} is not one of {}", args.event, EVENTS.join(", "))));
@@ -356,32 +377,61 @@ fn positive_env(name: &str) -> Result<u64, EvidenceError> {
 }
 
 async fn anchors_certify(args: &AnchorsCertifyArgs) -> Result<u8, EvidenceError> {
-    let plan = read(&args.plan)?;
-    let source = args.plan.display().to_string();
-    let head = plan_head(&plan, &source)?;
-    let table = environment_table(&args.repo)?;
-    let repository = required_env("GITHUB_REPOSITORY")?;
-    let run_id = positive_env("GITHUB_RUN_ID")?;
-    let attempt = positive_env("GITHUB_RUN_ATTEMPT")?;
-    let event = required_env("GITHUB_EVENT_NAME")?;
-    if !CERTIFICATION_EVENTS.contains(&event.as_str()) {
-        return Err(invalid(format!(
-            "GITHUB_EVENT_NAME is {event:?}; only {} runs certify coverage",
-            CERTIFICATION_EVENTS.join(" and ")
-        )));
-    }
-    let actions = GitHubActions::from_env(env)?;
-    refuse_read_only("anchors certify")?;
-    require_r2("anchors certify").await?;
-
+    let table;
+    let plan;
+    let artifacts;
     let git = evidence_client::git_inputs::GixObjects::open(&args.repo)?;
-    let tree = git
-        .commit_tree(&head)
-        .await?
-        .ok_or_else(|| invalid(format!("{source}: the head {} is not a commit of {}", head.0, args.repo.display())))?;
-    let jobs = run_jobs(&actions, &repository, run_id).await?;
-    let run = RunFacts { run_id, attempt, head: head.0.clone(), tree: tree.0 };
-    let artifacts = certify_run(&plan, &source, &run, &event, &table, &jobs, args.gate_result == "success")?;
+    let repository = required_env("GITHUB_REPOSITORY")?;
+    if let Some(run_id) = args.source_run {
+        let attempt = args.source_attempt.expect("required by clap");
+        let context = context();
+        if repository != context.full_name {
+            return Err(invalid("the source run must belong to the canonical repository".to_owned()));
+        }
+        refuse_read_only("anchors certify")?;
+        crate::support::require_live_r2("anchors certify").await?;
+        let actions = crate::actions::GitHubActions::from_env(&repository, env)?;
+        let collected = evidence_client::hosted::collect_run(&actions, &context, &git, run_id, Some(attempt)).await
+            .map_err(|error| EvidenceError::Unavailable(format!("cannot certify run {run_id}/{attempt}: {error:?}")))?;
+        if collected.scope != evidence_client::Scope::Main {
+            return Err(invalid("only verified main runs certify coverage".to_owned()));
+        }
+        let witnessed = collected.observed_passes()?;
+        let Some(verified_plan) = collected.plan_bytes else { return Ok(0) };
+        plan = verified_plan;
+        let head = ObjectId(collected.head);
+        let entry = git.tree_entry(&head, ENVIRONMENTS_PATH).await?
+            .filter(|entry| entry.mode.starts_with("100"))
+            .ok_or_else(|| invalid(format!("{}:{ENVIRONMENTS_PATH} is absent", head.0)))?;
+        let policy = git.blob(&entry.id).await?
+            .ok_or_else(|| invalid(format!("{}:{ENVIRONMENTS_PATH} is unreadable", head.0)))?;
+        table = EnvironmentPolicy::table(&policy, ENVIRONMENTS_PATH)?;
+        let jobs = evidence_client::anchors::attempt_jobs(&actions, &repository, run_id, attempt).await?;
+        let run = RunFacts { run_id, attempt, head: head.0, tree: collected.tree.0 };
+        artifacts = evidence_client::anchors::certify_protected_run(&plan, "ci-resolved-plan", &run, &collected.run.event, &table, &jobs, &witnessed)?;
+    } else {
+        let path = args.plan.as_ref().expect("required by clap");
+        plan = read(path)?;
+        let source = path.display().to_string();
+        let head = plan_head(&plan, &source)?;
+        table = environment_table(&args.repo)?;
+        let run_id = positive_env("GITHUB_RUN_ID")?;
+        let attempt = positive_env("GITHUB_RUN_ATTEMPT")?;
+        let event = required_env("GITHUB_EVENT_NAME")?;
+        if !CERTIFICATION_EVENTS.contains(&event.as_str()) {
+            return Err(invalid(format!(
+                "GITHUB_EVENT_NAME is {event:?}; only {} runs certify coverage", CERTIFICATION_EVENTS.join(", ")
+            )));
+        }
+        let actions = GitHubActions::from_env(env)?;
+        refuse_read_only("anchors certify")?;
+        crate::support::require_live_r2("anchors certify").await?;
+        let tree = git.commit_tree(&head).await?
+            .ok_or_else(|| invalid(format!("{source}: the head {} is not a commit of {}", head.0, args.repo.display())))?;
+        let jobs = run_jobs(&actions, &repository, run_id).await?;
+        let run = RunFacts { run_id, attempt, head: head.0, tree: tree.0 };
+        artifacts = certify_run(&plan, &source, &run, &event, &table, &jobs, args.gate_result == "success")?;
+    }
     let mut written = Vec::with_capacity(artifacts.len());
     for artifact in &artifacts {
         let directory = args.out.join(&artifact.name);
@@ -400,6 +450,7 @@ async fn anchors_certify(args: &AnchorsCertifyArgs) -> Result<u8, EvidenceError>
     let client = client(&args.repo, Arc::new(NoForge))?;
     let mut lines = Vec::with_capacity(artifacts.len());
     for artifact in artifacts {
+        crate::support::require_live_r2("anchors certify").await?;
         let environment = table
             .iter()
             .find(|row| row.name == artifact.environment)

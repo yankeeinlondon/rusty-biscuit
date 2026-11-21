@@ -68,6 +68,7 @@ struct World {
     /// model; `graphql` answers the analytics query.
     overrides: BTreeMap<String, (u16, String)>,
     graphql: Option<(u16, String)>,
+    close_before_reply: bool,
     requests: Vec<Request>,
 }
 
@@ -197,6 +198,9 @@ fn serve(mut stream: TcpStream, world: &Mutex<World>) {
     let (status, body) = {
         let mut world = world.lock().expect("lock");
         world.requests.push(request.clone());
+        if world.close_before_reply {
+            return;
+        }
         answer(&mut world, &request)
     };
     let head = format!("HTTP/1.1 {status} Fake\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n", body.len());
@@ -415,6 +419,7 @@ fn apply_creates_the_bucket_rule_and_tokens_and_a_rerun_writes_nothing() {
     let created: Vec<Value> = writes[2..].iter().map(|request| serde_json::from_str(&request.body).expect("token")).collect();
     let scope = |name: &str| created.iter().find(|token| token["name"] == name).expect("created")["policies"].clone();
     assert_eq!(scope(&format!("{BUCKET}-reader"))[0]["permission_groups"], json!([{"id": READ_GROUP}]));
+    assert_eq!(scope(&format!("{BUCKET}-host-mac-studio"))[0]["permission_groups"], json!([{"id": READ_GROUP}]));
     assert_eq!(scope(&format!("{BUCKET}-writer"))[0]["resources"], bucket_resource());
     assert_eq!(scope(&format!("{BUCKET}-metrics"))[0]["permission_groups"], json!([{"id": ANALYTICS_GROUP}]));
 
@@ -444,7 +449,7 @@ fn created_secrets_land_only_in_owner_restricted_files_with_the_derived_s3_secre
     );
     // The host file is a ready host configuration the client itself loads.
     let config = evidence_client::config::from_file(&host).expect("protected and valid").expect("present");
-    assert_eq!(config.access, evidence_client::config::Access::ReadWrite);
+    assert_eq!(config.access, evidence_client::config::Access::ReadOnly);
     assert_eq!(config.settings.bucket, BUCKET);
     assert!(config.settings.access_key_id.starts_with("created-"));
     assert_eq!(config.settings.secret_access_key, s3_secret(&format!("value-of-{}", config.settings.access_key_id)));
@@ -576,7 +581,7 @@ fn every_token_page_is_read_and_other_host_tokens_are_recognized() {
     for index in 0..120 {
         world.tokens.insert(0, token(&format!("other-{index}"), &format!("unrelated-{index}"), json!({}), &[]));
     }
-    world.tokens.push(token("t-host", &format!("{BUCKET}-host-old-rig"), bucket_resource(), &[READ_GROUP, WRITE_GROUP]));
+    world.tokens.push(token("t-host", &format!("{BUCKET}-host-old-rig"), bucket_resource(), &[READ_GROUP]));
     let fake = Fake::start(world);
     let secrets = tempfile::tempdir().expect("secrets");
     let report = run(&fake, secrets.path(), &[], Mode::Inspect).expect("inspects");
@@ -584,6 +589,18 @@ fn every_token_page_is_read_and_other_host_tokens_are_recognized() {
     assert_eq!(status_of(&report, &format!("{BUCKET}-host-old-rig")), Status::Ok);
     let pages = fake.requests().iter().filter(|request| request.path.ends_with("/tokens")).count();
     assert_eq!(pages, 3, "124 tokens at 50 a page");
+}
+
+#[test]
+fn an_existing_host_writer_is_reported_as_drift() {
+    let mut world = provisioned();
+    let host = format!("{BUCKET}-host-old-rig");
+    world.tokens.push(token("t-host", &host, bucket_resource(), &[READ_GROUP, WRITE_GROUP]));
+    let fake = Fake::start(world);
+    let secrets = tempfile::tempdir().unwrap();
+    let report = run(&fake, secrets.path(), &[], Mode::Inspect).unwrap();
+    assert_eq!(status_of(&report, &host), Status::Drift);
+    assert!(fake.writes().is_empty());
 }
 
 #[test]
@@ -905,14 +922,13 @@ fn unreadable_metrics_are_unavailable_never_ok() {
 
 #[test]
 fn a_transport_failure_is_retried_with_the_injected_delay_and_then_unavailable() {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
-    let base = format!("http://{}/client/v4", listener.local_addr().expect("address"));
-    drop(listener);
+    let fake = Fake::start(World { close_before_reply: true, ..World::default() });
     let delays = Arc::new(Mutex::new(Vec::new()));
-    let report = block(usage(&client(&base, delays.clone()), NOW));
+    let report = block(usage(&client(&fake.base(), delays.clone()), NOW));
     assert_eq!(report.state, UsageState::Unavailable);
     assert!(report.reason.contains("after 3 attempts"), "{}", report.reason);
     assert_eq!(*delays.lock().expect("lock"), [Duration::from_millis(100), Duration::from_millis(200)]);
+    assert_eq!(fake.requests().len(), 3);
 }
 
 #[test]

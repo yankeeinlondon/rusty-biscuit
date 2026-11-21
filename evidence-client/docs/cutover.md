@@ -1,59 +1,99 @@
 # The evidence authority
 
-Evidence moves from Git notes to the bucket in one step, with no period in
-which both are authoritative. Every caller that reuses or publishes
-evidence (the pre-push hook, rigs, seeding, the planner, and the protected
-workflows) is built for both paths and asks one document which to take
-before it reuses anything or writes anything.
+The evidence client reads the authority from the canonical repository's
+current `refs/heads/main`. The value selects the Git-note path, pauses reuse
+and publication, or enables inbox reuse and durable R2 evidence. Every
+reader and producer uses the same source.
 
-## What a caller does
+## Sample the authority
+
+```sh
+evidence-client operator cutover --output json
+```
+
+The client verifies GitHub repository ID `1131837348`, resolves the exact
+main ref to a full commit SHA, and reads
+`.github/ci/evidence-authority.json` pinned to that commit. A pull request's
+copy of the file has no authority. Protected merges change the signal.
 
 ```mermaid
 flowchart TD
-    A[Caller is about to reuse or publish] --> C{Storage configured?}
-    C -->|no| N[notes: run the Git-note path]
-    C -->|yes| R{Read rb/control/cutover.json}
-    R -->|absent| N
-    R -->|state notes| N
-    R -->|state paused| P[paused: reuse nothing, publish nothing,<br/>keep recorded work locally]
-    R -->|unreadable or invalid| P
-    R -->|state r2| B[r2: use evidence-client only]
+    A[Resolve canonical main and read its committed file] -->|notes| N[Use Git notes]
+    A -->|paused or unreadable| P[Schedule work and keep proof locally]
+    A -->|r2| R[Check the inbox and optional R2 reads]
+    A -->|Local transport outage| C{Valid owner-only cache?}
+    C -->|Yes| D[Use the last validated main reading]
+    C -->|No| P
 ```
 
-| Reading | Authority | Why |
-| --- | --- | --- |
-| no storage configuration | `notes` | the bucket cannot be authoritative for a caller that cannot reach it |
-| document absent | `notes` | the bucket exists but was never activated |
-| `state: notes` | `notes` | staged, not activated |
-| `state: paused` | `paused` | the operator is draining and importing |
-| `state: r2` | `r2` | activated |
-| read failed, or the document is invalid | `paused` | an outage must neither reactivate the old path after cutover nor let staged code act before it |
-
-In `paused`, readers schedule every cell they would otherwise reuse, and
-producers record into pending bundles without uploading them. Local
-execution constraints still apply in every state.
-
-## The document
-
-`rb/control/cutover.json` is a `cutover_state` document, version 1:
+The committed file is a strict version-1 `cutover_state`.
 
 ```json
-{"kind":"cutover_state","reason":"import reconciled","schema_version":1,"state":"r2"}
+{"kind":"cutover_state","schema_version":1,"state":"notes","reason":"Bootstrap and migration staging"}
 ```
 
-Both members are required; `state` is `notes`, `paused`, or `r2`. Any other
-shape, version, duplicate key, or trailing content is invalid and reads as
-`paused`. Only the protected operator path writes it (**planned**: the
-`operator` commands that pause and activate; until they exist nothing
-writes it).
+Both body members are required. The reason is a nonempty string. A missing,
+denied or invalid live read pauses evidence. Local hosts atomically cache
+valid readings at `~/.rusty-biscuit/evidence-client/authority.json` with the
+repository ID and main commit. Only a transport outage can select the
+cached reading. Actions always requires a live reading.
 
-## How to read it
+Bucket credentials are checked independently. A host with inbox access and
+no bucket reader can see pending failures, while pending passes stay
+unproved until durable ordering is readable. A protected write needs the
+writer credential even when authority is `r2`.
 
-- Rust: `evidence_client::migration::read_authority(store, &keys)`, with
-  `None` for an unconfigured caller. It never fails.
-- Anything else: `evidence-client operator cutover --output json` (see
-  `cli.md`), or `scripts/ci/evidence_client.py authority`, which answers
-  `notes` without starting the binary when no storage is configured.
+Rust callers can inject a `MainAuthority` into
+`evidence_client::migration::read_authority`. Python and shell callers can
+run `scripts/ci/evidence_client.py authority` for the selected word.
+
+## Rehearse and run the switch
+
+Dispatch **Evidence cutover** on main with `expected-main` set to the full
+current commit SHA. The workflow installs the published client. It checks
+the canonical repository, live main tip, operation's authority, and cited
+run lineage before it uses a receipt. It checks main and the note refs again
+before it certifies the result.
+
+| Operation | Authority | Inputs and result |
+| --- | --- | --- |
+| `acceptance` | `notes` | Give the setup receipt's commit and digest. The protected writer proves create-only, exact-ETag replacement, stale-ETag refusal, and cleanup. The receipt includes the observed bucket inventory and the next month's projected growth. See [operator setup](operations.md). |
+| `export-rehearsal` | `notes` | Run the isolated Git and fake-store rollback fixture. Its post-activation failure stays visible and is exported without changing source refs. |
+| `inventory` | `paused` | Capture the exact plan, note refs, and dry-run migration journal. Bundle IDs in the journal bind the proof bytes. No evidence is written. |
+| `import` | `paused` | Give the successful `inventory-run-id` at this head. The client's `--inventory` validates the same head, plan, refs, observation records, and proof IDs before any bucket write. The receipt requires a reconciled journal. |
+| `compare` | `paused` | Give the inventory ID and its successful `import-run-id`. Compare the notes and R2 decisions on the inventory's plan and refs. Inspect `comparison.json` for accepted cells, selected observations, blockers, and differences. Any unexplained difference fails the run. |
+| `export` | `paused` | Give a fresh `inventory-run-id` at the paused rollback head. Recover newer observations into an isolated Git clone and download `export.bundle`. Inspect and reconcile the exported refs before publishing them. |
+
+```mermaid
+flowchart LR
+    N[Notes authority] --> A[Verify live setup and rehearse export]
+    A --> P[Merge paused authority and drain note writers]
+    P --> I[Inventory exact head, plan, refs, and proof]
+    I --> W[Import or resume from that inventory]
+    W --> C[Compare decisions]
+    C -->|Zero unexplained differences| R[Merge R2 authority]
+    I -->|Head or notes move| I
+    R -->|Rollback| PA[Merge paused authority again]
+    PA --> X[Inventory and export to isolated notes]
+    X --> N
+```
+
+Before inventory, disable host note publishers on hooks, seed hosts and test
+rigs, and drain any running publisher. Retain pending bundles and hosted
+artifacts for replay. The inventory refuses while an older main CI run could
+still publish notes, and it captures final refs after the paused authority
+takes effect. A changed head, note ref, or proof inventory requires a new
+inventory receipt. The previous import journal remains available for
+incremental reconciliation. Recheck the head and refs immediately before
+merging the R2 authority change. The workflow publishes evidence for that PR
+and has read-only GitHub permissions.
+
+After activation, replay retained inputs through protected ingestion and
+verify that an R2-only failure still keeps its cell scheduled. For rollback,
+recover exported notes under a new paused head and restore notes readers and
+publishers after reconciliation. Keep the runtime acceptance, monitoring,
+recovery, and activation run IDs with their admitted heads. Each remains
+outstanding until the live result is recorded.
 
 ## Importing the Git-note evidence
 
@@ -129,7 +169,11 @@ imported with its retry chain and a superseded one is not.
 
 A bundle is published through the same path as any recorded run: blobs,
 then revisions, then indexes, each with a conditional write. Its bytes are
-staged under `<evidence-dir>/migration` before the first write.
+staged under `<evidence-dir>/migration` before the first write. Import
+stores a content-addressed recovery copy in the private bucket before adding
+a pending bundle to the journal. A new runner can resume without the old
+local staging directory. A newer pass without proof stays in the journal
+and leaves an earlier qualifying observation eligible.
 
 ### Dispositions
 
@@ -186,7 +230,7 @@ running").
 - `pending` lists the bundles waiting in this host's `pending-upload`
   directory, with how many of their targets are already acknowledged.
   They are reconciled separately: the import reports them and never
-  publishes them; `retry-upload` does.
+  publishes them. Use `inbox submit --bundle <id>` to replay safe, saved public proof.
 
 ### Resuming
 

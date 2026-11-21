@@ -121,23 +121,23 @@ flowchart TD
    listing that errors, or whose continuation does not advance, fails the
    whole request before anything is changed.
 2. **Read strictly.** Each index must name its own revision, that revision
-   must exist, its bytes must match the digest in its name, and its header
+   must exist, its bytes must match the index digest, and its header
    must name the same scope, cell, and inputs. Anything that fails these
    checks is a **blocker**.
 3. **Compact.** Each record is rewritten to what it keeps, stored as a new
-   content-named revision, and the index is moved to it with a conditional
+   revision with a fresh UUIDv4 attempt key, and the index is moved to it with a conditional
    write (see [Compaction and concurrent appends](#compaction-and-concurrent-appends)).
    Compaction never deletes bytes, so it still runs when something else
    blocks deletion.
 4. **Classify orphans.** A revision no index names is deletable only when
-   the last complete sweep, at least 24 hours old, already listed it with
+   the last complete version-2 sweep, at least 24 hours old, already listed it with
    the same ETag, its index is readable, and nothing it holds that the
    index lacks would be kept. A producer that crashed after writing its
    revision and before moving its index leaves such an orphan; if it holds
    an unresolved failure, it is kept.
 5. **Find unreferenced blobs.** A blob is a candidate when no listed
    revision, no compacted revision, no grace copy younger than
-   `GRACE_DAYS` (14), and no release snapshot cites it, and the last
+   `GRACE_DAYS` (14), and no release or promotion record cites it, and the last
    complete sweep also found it unreferenced with the same ETag.
 6. **Recheck.** Before deleting anything, the sweep reads the ETag of every
    index and revision it consulted and every deletion candidate, and lists
@@ -145,13 +145,15 @@ flowchart TD
    identical bytes, gets a new ETag and sends the sweep back to step 1.
 7. **Delete.** Each revision that still held a released observation is
    first copied, create-only, to
-   `rb/superseded/<yyyy-mm-dd>/<the revision key without rb/>` (a **grace
-   copy**) and then deleted. If an index now names a deleted revision, the
-   revision is put back. Blobs are deleted last.
+   `rb/superseded/<yyyy-mm-dd>/revisions/…/<attempt>/<sha256>.json`
+   (a **grace copy**). Before deleting a revision, the sweep rechecks its
+   own index. The one-hour publication window closes before a revision can
+   qualify for deletion. Blobs are deleted last.
 8. **Record the sweep.** The sweep stores its certificate, a **sweep
    manifest** listing what it found unindexed and unreferenced, and moves
    `rb/maintenance/sweeps/latest.json` to the manifest. The next sweep
-   compares against this one.
+   compares against this one. A historical version-1 sweep can be read,
+   and a new sweep establishes a fresh deletion baseline.
 
 ### Two sweeps, at least a day apart
 

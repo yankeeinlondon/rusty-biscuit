@@ -1,5 +1,4 @@
-//! `record-cells`, `publish-receipt`, `retry-predecessor`, and
-//! `retry-upload`: the host and rig producer commands. Their protocol is in
+//! `record-cells`, `publish-receipt`, and `retry-predecessor`: the host and rig producer commands. Their protocol is in
 //! `evidence-client/docs/cli.md`.
 //!
 //! Each command validates its flags first (exit 2), then reads the evidence
@@ -12,26 +11,25 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::{Args, Subcommand, ValueEnum};
 use evidence_client::canonical::{Json, Object, canonical, load_strict};
 use evidence_client::contracts::{
-    AdapterOptions, COLLECTION_SCHEMA_VERSION, COMPLETIONS, ENVIRONMENTS, HostReportReader, MEMBER_LIMIT,
+    AdapterOptions, COLLECTION_SCHEMA_VERSION, COMPLETIONS, ENVIRONMENTS, HostReportReader, MEMBER_LIMIT, ProofCell,
     adapt_receipt_with, validate_collection,
 };
 use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId};
 use evidence_client::hosted::with_identity;
 use evidence_client::keys::branch_digest;
 use evidence_client::migration::{Authority, not_authoritative};
-use evidence_client::pending::{self, BundleStatus, PendingStore, SourceContext, TargetState};
+use evidence_client::pending::{self, PendingStore, SourceContext};
 use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
 use evidence_client::recording::staged::{self, CROSS_CHECK_HOSTS, ReceiptContext, ReceiptHost, RigRun};
-use evidence_client::recording::{self, NativeFiles, RecordingRequest, TestOutcome};
-use evidence_client::{CellKey, EvidenceClient, EvidenceError, RepositoryContext, Scope};
+use evidence_client::recording::{self, NativeFiles, RecordingRequest, TestOutcome, public_staging};
+use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
 
 use crate::actions::GitHubActions;
-use crate::support::{NoForge, authority, client, env, refuse_read_only, store};
+use crate::support::{authority, env, store};
 
 const EXIT_NOTHING_RECORDED: u8 = 3;
 const EXIT_RETAINED_LOCALLY: u8 = 4;
@@ -44,8 +42,6 @@ pub enum Command {
     PublishReceipt(PublishReceiptArgs),
     /// Print the observation a retry of a cell supersedes, or an empty line.
     RetryPredecessor(RetryPredecessorArgs),
-    /// Replay every pending bundle.
-    RetryUpload(RetryUploadArgs),
 }
 
 #[derive(Args, Debug)]
@@ -156,12 +152,6 @@ pub struct RetryPredecessorArgs {
     repo: PathBuf,
 }
 
-#[derive(Args, Debug)]
-pub struct RetryUploadArgs {
-    #[arg(long, default_value = ".")]
-    repo: PathBuf,
-}
-
 pub fn dispatch(command: &Command) -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
@@ -172,7 +162,6 @@ pub fn dispatch(command: &Command) -> ExitCode {
         Command::PublishReceipt(args) if args.kind == Kind::Hook => runtime.block_on(publish_hook(args)),
         Command::PublishReceipt(args) => runtime.block_on(publish_rig(args)),
         Command::RetryPredecessor(args) => runtime.block_on(retry_predecessor(args)),
-        Command::RetryUpload(args) => runtime.block_on(retry_upload(args)),
     }
 }
 
@@ -353,8 +342,18 @@ async fn recorded(args: &RecordCellsArgs) -> Result<recording::Recorded, Evidenc
     let host = ReceiptHost { os, kernel, report_dir: report_dir.display().to_string() };
     let receipt = staged::record_cells(&git, &receipt_context, &host, &args.stage, prior.as_deref()).await?;
     let options = AdapterOptions { package_features: hook_features(&plan_value), ..AdapterOptions::default() };
-    let reader = HostReportReader::new(home().unwrap_or_default());
-    let adapted = adapt_receipt_with(&receipt, &reader, &options).map_err(|problems| {
+    let public = report_dir.join("public");
+    let projection = public_staging::project_hook(&receipt, &report_dir, &public);
+    let private_reader = HostReportReader::new(home().unwrap_or_default());
+    let public_reader = public_staging::PublicReports(public.clone());
+    let (receipt, reader, run_root, listings) = match &projection {
+        Ok((receipt, listings)) => (receipt, &public_reader as &dyn evidence_client::contracts::ReportReader, public, Some(listings)),
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "record-cells: public proof could not be staged ({error}); private proof is retained");
+            (&receipt, &private_reader as &dyn evidence_client::contracts::ReportReader, report_dir, None)
+        }
+    };
+    let adapted = adapt_receipt_with(receipt, reader, &options).map_err(|problems| {
         let joined: Vec<String> = problems.iter().map(ToString::to_string).collect();
         invalid(format!("the receipt: {}", joined.join("; ")))
     })?;
@@ -364,9 +363,13 @@ async fn recorded(args: &RecordCellsArgs) -> Result<recording::Recorded, Evidenc
         source: SourceContext { repository_id: context.repository_id, reference, head, tree },
         plan,
         collection: adapted.canonical.into_bytes(),
-        run_root: report_dir,
+        run_root,
     };
-    recording::record(&request, &git, &NativeFiles, &pending_store(&context)?).await
+    let recorded = recording::record(&request, &git, &NativeFiles, &pending_store(&context)?).await?;
+    if let Some(listings) = listings {
+        public_staging::save_listings(recorded.bundle.path(), listings)?;
+    }
+    Ok(recorded)
 }
 
 // --- publish-receipt ---------------------------------------------------------
@@ -386,9 +389,6 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
         Ok(head) => head,
         Err(error) => return failed(&error),
     };
-    if let Err(error) = refuse_read_only("publish-receipt") {
-        return failed(&error);
-    }
     let reading = match authority().await {
         Ok(reading) => reading,
         Err(error) => return failed(&error),
@@ -412,7 +412,7 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
     let outcome = if reading.authority == Authority::Paused {
         Err(not_authoritative(&reading, "publish-receipt").to_string())
     } else {
-        append_once(&args.repo, &bundle).await
+        submit_once(&args.repo, &bundle).await
     };
     if args.json {
         let error = outcome.as_ref().err().map_or(Json::Null, |error| Json::string(error));
@@ -452,23 +452,9 @@ fn bundle_of(path: &Path) -> Result<String, EvidenceError> {
     }
 }
 
-/// One append of `bundle`; `Err` with the reason when any target stays
-/// pending.
-async fn append_once(repo: &Path, bundle: &pending::PendingBundle) -> Result<(), String> {
-    let client = client(repo, Arc::new(NoForge)).map_err(|error| error.to_string())?;
-    match client.append(bundle).await {
-        Ok(result) if result.status == BundleStatus::Published => Ok(()),
-        Ok(result) if result.status == BundleStatus::Busy => Err("another replay holds the bundle".to_owned()),
-        Ok(result) => Err(result
-            .targets
-            .iter()
-            .find_map(|target| match &target.state {
-                TargetState::Failed(error) => Some(error.to_string()),
-                _ => None,
-            })
-            .unwrap_or_else(|| "a target was not acknowledged".to_owned())),
-        Err(error) => Err(error.to_string()),
-    }
+/// Submit the saved proof without bucket credentials.
+async fn submit_once(repo: &Path, bundle: &pending::PendingBundle) -> Result<(), String> {
+    crate::inbox::submit_bundle(repo, "origin", bundle).await.map(|_| ()).map_err(|error| error.to_string())
 }
 
 /// A rig leg that must publish nothing, with the reason to print.
@@ -518,13 +504,15 @@ async fn publish_rig(args: &PublishReceiptArgs) -> ExitCode {
         base: args.base.as_deref().expect("checked"),
         exit_code: args.exit_code.expect("checked"),
     };
+    if inputs.run_id.is_empty() || inputs.run_id.len() > 128 || !inputs.run_id.bytes().all(|byte|
+        byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return failed(&invalid("--run-id must be a bounded identifier"));
+    }
     if let Some(retry) = &args.retry_of
         && !(retry.len() == 64 && retry.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
     {
         return failed(&invalid(format!("--retry-of {retry} is not an observation ID")));
-    }
-    if let Err(error) = refuse_read_only("publish-receipt") {
-        return failed(&error);
     }
     let environment = &args.environment;
     match rig(args, &inputs).await {
@@ -626,20 +614,15 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
         stage_rig(args, inputs, &RigStage { plan_value: &plan_value, plan: &plan, planned, git: &git, head: &head, base: &base, tree: &tree, retained: &retained }).await
     }
     .await;
-    let (collection, outcome) = match staged {
-        Ok(staged) => staged,
-        Err(declined) => {
-            let _ = std::fs::remove_dir_all(&retained);
-            return Err(declined.into());
-        }
-    };
+    let (collection, outcome) = staged?;
+    let public = retained.join("public");
     let request = RecordingRequest {
         context: context.clone(),
         scope: Scope::Main,
         source: SourceContext { repository_id: context.repository_id, reference: "refs/heads/main".to_owned(), head: head.clone(), tree },
         plan,
         collection,
-        run_root: retained.clone(),
+        run_root: if public.is_dir() { public } else { retained.clone() },
     };
     let recorded = match pending_store(&context) {
         Ok(pending) => recording::record(&request, &git, &NativeFiles, &pending).await,
@@ -655,7 +638,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     if reading.authority == Authority::Paused {
         return Ok(Err((outcome, not_authoritative(&reading, "publish-receipt").to_string())));
     }
-    Ok(match append_once(&args.repo, &recorded.bundle).await {
+    Ok(match submit_once(&args.repo, &recorded.bundle).await {
         Ok(()) => Ok((outcome, head)),
         Err(reason) => Err((outcome, reason)),
     })
@@ -721,6 +704,31 @@ async fn stage_rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>, stage: &Ri
         ));
     }
 
+    let binding = ProofCell {
+        package: package.to_owned(), gate: gate.to_owned(), environment: environment.to_owned(),
+        head: stage.head.0.clone(), target: target.clone(), producer_kind: "rig".to_owned(),
+        run_id: Some(inputs.run_id.to_owned()), attempt: None,
+    };
+    let public = stage.retained.join("public");
+    let (report, expected, completion_file) = if manifest.is_some() {
+        let listing = staged::project_public_listing(&public_staging::read_member(&expected)?, &binding)?;
+        let xml = staged::project_public_junit(&public_staging::read_member(&report)?, &listing, package)?;
+        let public_report = public.join(format!("{package}-{gate}.xml"));
+        let public_listing = public.join(format!("{package}-{gate}.expected.json"));
+        let public_completion = public.join(format!("{package}-{gate}.completion.json"));
+        public_staging::write_member(&public_report, &xml)?;
+        public_staging::write_member(&public_listing, &listing)?;
+        if proven {
+            let projected = staged::project_public_completion(&public_staging::read_member(&completion_file)?, &binding)?;
+            let mut body = load_strict(&projected, MEMBER_LIMIT)
+                .map_err(|error| Declined(error.to_string()))?.as_object().expect("projected completion").clone();
+            body.insert("reports", Json::Array(vec![Json::string(&format!("{package}-{gate}.xml"))]));
+            public_staging::write_member(&public_completion, canonical(&Json::Object(body)).as_bytes())?;
+        }
+        (public_report, public_listing, public_completion)
+    } else {
+        (report, expected, completion_file)
+    };
     let receipt_context = ReceiptContext {
         plan_value: stage.plan_value,
         plan: stage.plan,
@@ -740,6 +748,13 @@ async fn stage_rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>, stage: &Ri
         build_digest: &args.build_digest,
     };
     let receipt = staged::rig_receipt(stage.git, &receipt_context, &run).await?;
+    let (receipt, reader): (Json, Box<dyn evidence_client::contracts::ReportReader>) = if manifest.is_some() {
+        let mut receipt = receipt.as_object().expect("rig receipt").clone();
+        receipt.insert("host", public_staging::public_host(environment));
+        (Json::Object(receipt), Box::new(public_staging::PublicReports(public)))
+    } else {
+        (receipt, Box::new(HostReportReader::new(home().unwrap_or_default())))
+    };
     let nonempty = |name: &str| {
         manifest.as_ref().and_then(|manifest| manifest.get(name)).and_then(Json::as_str).filter(|text| !text.trim().is_empty())
     };
@@ -769,8 +784,7 @@ async fn stage_rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>, stage: &Ri
         package_features: Vec::new(),
         run_id: inputs.run_id.to_owned(),
     };
-    let reader = HostReportReader::new(home().unwrap_or_default());
-    let adapted = adapt_receipt_with(&receipt, &reader, &options).map_err(|problems| {
+    let adapted = adapt_receipt_with(&receipt, reader.as_ref(), &options).map_err(|problems| {
         Declined(problems.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "))
     })?;
     let mut observations: Vec<Json> = adapted
@@ -877,7 +891,7 @@ fn certify(
     }
 }
 
-// --- retry-predecessor and retry-upload ---------------------------------------
+// --- retry-predecessor ---------------------------------------
 
 async fn retry_predecessor(args: &RetryPredecessorArgs) -> ExitCode {
     let resolved = rev_parse(&args.repo, &args.head, "commit")
@@ -903,50 +917,4 @@ async fn retry_predecessor(args: &RetryPredecessorArgs) -> ExitCode {
             failed(&error)
         }
     }
-}
-
-async fn retry_upload(args: &RetryUploadArgs) -> ExitCode {
-    let replayed = async {
-        refuse_read_only("retry-upload")?;
-        crate::support::require_r2("retry-upload").await?;
-        let context = RepositoryContext::rusty_biscuit();
-        let client: EvidenceClient = client(&args.repo, Arc::new(NoForge))?;
-        pending::replay_all(&client, &pending_store(&context)?).await
-    }
-    .await;
-    let results = match replayed {
-        Ok(results) => results,
-        Err(error) => return failed(&error),
-    };
-    let mut lists: [Vec<Json>; 4] = Default::default();
-    for (id, result) in results {
-        match result {
-            Ok(result) if result.status == BundleStatus::Published => lists[0].push(Json::string(&id)),
-            Ok(result) if result.status == BundleStatus::Busy => lists[2].push(Json::string(&id)),
-            Ok(result) => {
-                let reason = result.targets.iter().find_map(|target| match &target.state {
-                    TargetState::Failed(error) => Some(error.to_string()),
-                    _ => None,
-                });
-                let _ = writeln!(std::io::stderr(), "retry-upload: {id} stays pending: {}", reason.unwrap_or_default());
-                lists[1].push(Json::string(&id));
-            }
-            Err(error) => {
-                let _ = writeln!(std::io::stderr(), "retry-upload: {id} could not be replayed: {error}");
-                let mut failure = Object::new();
-                failure.insert("bundle", Json::string(&id)).insert("error", Json::string(&error.to_string()));
-                lists[3].push(Json::Object(failure));
-            }
-        }
-    }
-    let settled = lists[1].is_empty() && lists[2].is_empty() && lists[3].is_empty();
-    let [published, retained, busy, failures] = lists;
-    let mut document = Object::new();
-    document
-        .insert("published", Json::Array(published))
-        .insert("retained", Json::Array(retained))
-        .insert("busy", Json::Array(busy))
-        .insert("failed", Json::Array(failures));
-    println!("{}", canonical(&Json::Object(document)));
-    if settled { ExitCode::SUCCESS } else { ExitCode::from(EXIT_RETAINED_LOCALLY) }
 }

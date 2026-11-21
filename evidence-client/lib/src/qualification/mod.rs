@@ -9,6 +9,8 @@
 
 mod commands;
 mod decision;
+mod inbox;
+
 mod lineage;
 mod lookup;
 mod plan;
@@ -28,8 +30,10 @@ pub use decision::{
     DECISION_SCHEMA_VERSION, DecisionBinding, accepted_json, accepted_text, blocked_json, decision_document,
     rejections_file_text, rejections_json,
 };
+pub use inbox::{InboxReader, InboxRound, VerifiedInbox, persist_inbox};
+
 pub use lineage::{merge_observations, retry_predecessor};
-pub use lookup::{FRESHNESS_ROUNDS, input_descriptors};
+pub use lookup::{FRESHNESS_ROUNDS, evaluate_sources, input_descriptors};
 pub(crate) use lookup::evaluate;
 pub use plan::{PLAN_SIZE_LIMIT, Plan, PlannedBuild, PlannedCell, PlannedCompanion};
 pub use resolve::{
@@ -220,6 +224,7 @@ pub struct VerificationResult {
     pub rejections: Vec<String>,
     /// `blocking_evidence`, which `affected_scope.inherited_blockers` reads.
     pub blocked: BTreeMap<CellKey, String>,
+    pub known_failures: BTreeMap<CellKey, Object>,
     /// `git_inputs::policy_digest()`: the gate-input policy decisions used.
     pub policy_digest: String,
     /// Every index and legacy key read, sorted by key, with the version seen.
@@ -292,6 +297,7 @@ pub fn project(request: &VerificationRequest, resolution: Resolution) -> Verific
             .collect(),
         accepted_evidence: resolution.accepted,
         blocked: resolution.blocked,
+        known_failures: resolution.known_failures,
         policy_digest: crate::git_inputs::policy_digest().to_owned(),
         consulted: Vec::new(),
         rounds: 0,

@@ -36,6 +36,8 @@ pub enum Source {
     /// A Git note on `refs/notes/ci-local/<environment>`, attached to
     /// [`Candidate::commit`]: the note era, kept for parity and migration.
     Note,
+    /// A verified immutable public inbox submission.
+    Inbox { reference: String, commit: ObjectId, durable_ordering: bool },
     /// One collection group of an R2 cell record.
     Record { index_key: String, revision: String },
     /// An imported version-1 receipt at `legacy/<environment>/<tree>.json`.
@@ -157,6 +159,7 @@ pub struct Resolution {
     /// `blocking_evidence`: cells an unsuperseded failure, or results
     /// nothing orders, require to execute, with why.
     pub blocked: BTreeMap<CellKey, String>,
+    pub known_failures: BTreeMap<CellKey, Object>,
     /// Identifiers of the candidates each cell considered, newest first.
     pub considered: BTreeMap<CellKey, Vec<String>>,
 }
@@ -346,14 +349,18 @@ pub async fn resolve(
         let (index, origin, _) = survivors[0];
         let entry = &entries[*index];
         if outcomes.contains("fail") {
-            resolution.blocked.insert(
-                key,
-                format!(
-                    "a later qualifying failure on {} ({}) that no passing retry supersedes",
-                    prefix(&entry.commit.0, 9),
-                    prefix(&entry.identifier, 12)
-                ),
+            let reason = format!(
+                "a later qualifying failure on {} ({}) that no passing retry supersedes",
+                prefix(&entry.commit.0, 9),
+                prefix(&entry.identifier, 12)
             );
+            let candidate = &candidates[entry.source];
+            if entry.observation.is_some() && matches!(candidate.source, Source::Record { .. } | Source::Inbox { .. }) {
+                let mut evidence = accepted_entry(entry, candidate, &key, origin, entry.is_narrowed());
+                evidence.insert("reason", reason.as_str());
+                resolution.known_failures.insert(key.clone(), evidence);
+            }
+            resolution.blocked.insert(key, reason);
             continue;
         }
         let narrowed = entry.is_narrowed();
@@ -419,6 +426,7 @@ impl Reader<'_> {
     fn suffix(candidate: &Candidate) -> String {
         match &candidate.source {
             Source::Record { index_key, .. } => format!(" (record {index_key})"),
+            Source::Inbox { reference, .. } => format!(" (inbox {reference})"),
             Source::Note | Source::Legacy { .. } => {
                 format!(" (note on {})", prefix(&candidate.commit.0, 9))
             }
@@ -635,6 +643,9 @@ impl Reader<'_> {
                 continue;
             }
             if observation.outcome() == "pass" {
+                if matches!(candidate.source, Source::Inbox { durable_ordering: false, .. }) {
+                    continue;
+                }
                 let reason = match report_problem(observation, self.availability) {
                     Some(reason) => Some(reason),
                     None => proof_problem(observation, self.availability),
@@ -996,6 +1007,7 @@ fn accepted_entry(entry: &Entry, candidate: &Candidate, key: &CellKey, origin: &
         Source::Note => format!("{NOTES_PREFIX}/{}", entry.environment),
         Source::Record { index_key, .. } => format!("r2:{index_key}#{}", entry.identifier),
         Source::Legacy { key } => format!("r2:{key}"),
+        Source::Inbox { reference, commit, .. } => format!("inbox:{reference}@{}#{}", commit.0, entry.identifier),
     };
     if entry.legacy {
         let mut evidence = Object::new();
@@ -1037,8 +1049,12 @@ fn accepted_entry(entry: &Entry, candidate: &Candidate, key: &CellKey, origin: &
     if let Some(observation) = &entry.observation {
         evidence.insert("observation", Json::string(observation.id()));
     }
-    if let Source::Record { revision, .. } = &candidate.source {
-        evidence.insert("revision", Json::string(revision));
+    match &candidate.source {
+        Source::Record { revision, .. } => { evidence.insert("revision", Json::string(revision)); }
+        Source::Inbox { reference, commit, .. } => {
+            evidence.insert("inbox_ref", Json::string(reference)).insert("inbox_commit", Json::string(&commit.0));
+        }
+        _ => {}
     }
     let mut accepted = entry.cell.clone();
     accepted

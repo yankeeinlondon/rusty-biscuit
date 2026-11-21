@@ -5,6 +5,8 @@
 mod actions;
 mod forge;
 mod hosted;
+mod inbox;
+
 mod maintenance;
 mod migration;
 mod operator;
@@ -37,6 +39,10 @@ enum Command {
     /// A hosted cell's evidence artifact and its protected import.
     #[command(subcommand)]
     Hosted(hosted::Command),
+    /// Inspect, submit and ingest public Git evidence.
+    #[command(subcommand)]
+    Inbox(inbox::Command),
+
     #[command(flatten)]
     Maintenance(maintenance::Command),
     #[command(flatten)]
@@ -70,6 +76,8 @@ fn main() -> ExitCode {
         Command::Readers(command) => readers::dispatch(&command),
         Command::Producers(command) => producers::dispatch(&command),
         Command::Hosted(command) => hosted::dispatch(&command),
+        Command::Inbox(command) => inbox::dispatch(&command),
+
         Command::Maintenance(command) => maintenance::dispatch(&command),
         Command::Migration(command) => migration::dispatch(&command),
         Command::Anchors(command) => maintenance::anchors(&command),

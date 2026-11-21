@@ -59,7 +59,7 @@ fn ingest_is_refused_for_another_repository_or_an_attempt_without_a_run() {
 }
 
 #[test]
-fn ingest_on_an_unconfigured_host_is_refused_by_the_notes_authority() {
+fn ingest_on_an_unconfigured_host_requires_the_writer_credential() {
     let host = Host::new();
     let output = host.run(&[
         "hosted",
@@ -71,7 +71,7 @@ fn ingest_on_an_unconfigured_host_is_refused_by_the_notes_authority() {
         "--repo",
         &host.repo().display().to_string(),
     ]);
-    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
-    assert!(stderr(&output).contains("hosted ingest refused: the evidence authority is notes"), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains("hosted ingest: invalid input: a protected write requires"), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
 }

@@ -9,6 +9,9 @@
 //! prove. See `evidence-client/docs/recording.md`.
 
 pub mod staged;
+pub mod public_staging;
+
+pub(crate) mod public_proof;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -607,18 +610,15 @@ pub async fn read_record(
     };
     let bytes = body.bytes().await?;
     let index = CellIndex::load(&bytes).map_err(|error| error.into_stored_error(&index_key.0))?;
-    let revision = keys.revision(scope, cell, inputs, &index.sha256)?;
-    let relative = revision.0.split_once('/').map_or(revision.0.as_str(), |(_, rest)| rest);
+    let revision = index.revision_key(keys, scope, cell, inputs, &index_key)?;
     let malformed = |reason: String| EvidenceError::Malformed { key: index_key.0.clone(), reason };
-    if index.revision != relative {
-        return Err(malformed(format!("names revision {}, which is not this cell's revision", index.revision)));
-    }
     let Some(body) = store.get(&revision, RECORD_SIZE_LIMIT as u64).await? else {
         return Err(malformed(format!("names revision {}, which is absent", revision.0)));
     };
     let content = body.bytes().await?;
-    index.verify(&content).map_err(|error| error.into_stored_error(&revision.0))?;
-    CellRecord::load(&content).map(Some).map_err(|error| error.into_stored_error(&revision.0))
+    index.verify_record(&content, keys.repository_id, scope, cell, inputs)
+        .map(Some)
+        .map_err(|error| error.into_stored_error(&revision.0))
 }
 
 /// `observation_notes.retry_predecessor` over the bucket: the one

@@ -186,8 +186,8 @@ impl PagedForge {
 
 #[async_trait]
 impl Forge for PagedForge {
-    async fn pull_request(&self, _: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
-        panic!("promotion verifies merges from the merged listing, not single pull requests")
+    async fn pull_request(&self, number: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
+        Ok(self.pulls.lock().expect("lock").iter().find(|pull| pull.number == number).cloned())
     }
     async fn merged_pull_requests(&self, cursor: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
         self.cursors.lock().expect("lock").push(cursor.map(str::to_owned));
@@ -203,8 +203,8 @@ impl Forge for PagedForge {
             next: (end < pulls.len()).then(|| format!("page-{}", page + 1)),
         })
     }
-    async fn branch_head(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
-        Err(EvidenceError::Unavailable("not used".into()))
+    async fn branch_head(&self, branch: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Ok((branch == "main").then(|| ObjectId(id(M3))))
     }
     async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
         Err(EvidenceError::Unavailable("not used".into()))
@@ -758,10 +758,23 @@ fn a_crash_after_each_copied_cell_converges_on_replay() {
             .store
             .keys()
             .into_iter()
-            .filter(|key| key.starts_with("rb/main/") || key.starts_with("rb/revisions/main/") || key.starts_with("rb/promotions/"))
+            .filter(|key| key.starts_with("rb/main/") || key.starts_with("rb/promotions/"))
             .map(|key| {
-                let bytes = world.store.bytes(&key).expect("listed").to_vec();
-                (key, bytes)
+                let bytes = world.store.bytes(&key).expect("listed");
+                let proof = if key.ends_with("/latest.json") {
+                    let pointer = MainPointer::load(&bytes).expect("valid pointer");
+                    let revision = world.store.bytes(&format!("rb/{}", pointer.revision)).expect("pointed revision");
+                    pointer.verify(&revision).expect("pointer binding");
+                    [pointer.head, pointer.inputs, pointer.sha256].join("/").into_bytes()
+                } else if key.starts_with("rb/main/") {
+                    let index = CellIndex::load(&bytes).expect("valid index");
+                    let revision = world.store.bytes(&format!("rb/{}", index.revision)).expect("indexed revision");
+                    index.verify(&revision).expect("index binding");
+                    revision.to_vec()
+                } else {
+                    bytes.to_vec()
+                };
+                (key, proof)
             })
             .collect()
     };
@@ -786,7 +799,10 @@ fn a_crash_after_each_copied_cell_converges_on_replay() {
 
         let boundary = promote(&world, M3).unwrap_or_else(|error| panic!("{point}: replay: {error}"));
         assert_eq!(boundary.covered().collect::<Vec<_>>(), [1, 2, 3], "{point}");
-        assert_eq!(promoted(&world), expected, "{point}: replay converges on the same objects");
+        assert_eq!(promoted(&world), expected, "{point}: replay converges on the same indexed evidence");
+        let writes = writes_under(&world, "rb/revisions/main/");
+        assert_eq!(promote(&world, M3).expect("completed replay"), boundary);
+        assert_eq!(writes_under(&world, "rb/revisions/main/"), writes, "{point}: completed boundary does not write again");
     }
 }
 
@@ -825,10 +841,11 @@ fn a_promotion_that_failed_leaves_its_pull_requests_to_the_next_head() {
 
 fn pointer(head: u64, revision: &str) -> MainPointer {
     let sha = sha256(revision.as_bytes());
+    let attempt = format!("{}4{}8{}", &sha[..12], &sha[13..16], &sha[17..32]);
     MainPointer {
         head: id(head),
         inputs: format!("tree-{}", id(5)),
-        revision: format!("revisions/main/alpha/{MACOS}/L1/tree-{}/{sha}.json", id(5)),
+        revision: format!("revisions/main/alpha/{MACOS}/L1/tree-{}/{attempt}.json", id(5)),
         sha256: sha,
         bytes: 100,
     }
@@ -887,4 +904,19 @@ fn a_pointer_writer_that_loses_the_race_decides_again_by_ancestry() {
         assert_eq!(advance(&world, &pointer(M2, "ours")), expected);
         assert_eq!(stored_pointer(&world), survivor);
     }
+}
+
+#[test]
+fn a_late_same_repository_import_replays_a_completed_merge_boundary() {
+    let world = world(all_merged());
+    ready(world.client.promote(&request(M2))).unwrap();
+    ready(world.client.promote(&request(M3))).unwrap();
+    let before = stored_boundary(&world, M3).unwrap();
+    let late = passed(&world, "alpha", P2, "late-pr2");
+    publish_everywhere(&world, &Scope::PullRequest(2), "alpha", P2, &[late]);
+    let descriptor = descriptors(&world, "alpha", M3)[0].clone();
+    assert!(main_record(&world, "alpha", &descriptor).is_none());
+    ready(world.client.reconcile_late(&Scope::PullRequest(2), &ObjectId(id(P2)), "refs/heads/feature-2")).unwrap();
+    assert!(main_record(&world, "alpha", &descriptor).is_some());
+    assert_eq!(stored_boundary(&world, M3).unwrap(), before);
 }

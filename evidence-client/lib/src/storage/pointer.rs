@@ -1,5 +1,5 @@
 //! Main's per-cell pointer, `main/<package>/<environment>/<gate>/latest.json`
-//! (`main_pointer` version 1), written last, after the index it names.
+//! (`main_pointer` version 2), written last, after the index it names.
 //!
 //! The pointer only moves forward: it is created when absent, and replaced
 //! (by ETag) only with a pointer for the same head or a descendant of the
@@ -12,7 +12,7 @@ use bytes::Bytes;
 use crate::contracts::{CONTROL_DOCUMENT_LIMIT, Document, MainPointer};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
-use crate::keys::{CellKey, Keys};
+use crate::keys::{CellKey, InputDescriptor, Keys, Scope};
 use crate::storage::append::APPEND_ROUNDS;
 use crate::storage::{ETag, ObjectKey, ObjectStore, PutOutcome};
 
@@ -47,8 +47,20 @@ pub async fn advance_pointer(
 ) -> Result<PointerOutcome, EvidenceError> {
     let key = keys.latest(cell)?;
     let bytes = Bytes::from(pointer.to_canonical().map_err(|error| error.into_stored_error(&key.0))?);
+    validate_key(keys, cell, pointer, &key)?;
     for _ in 0..APPEND_ROUNDS {
-        let written = match read(store, &key).await? {
+        let current = read(store, &key).await?;
+        if let Some((_, current)) = &current {
+            validate_key(keys, cell, current, &key)?;
+        }
+        if pointer.schema_version() == 1 {
+            return if current.is_some_and(|(_, current)| current == *pointer) {
+                Ok(PointerOutcome::Unchanged)
+            } else {
+                Err(EvidenceError::InvalidInput("a historical digest-key pointer is read-only".to_owned()))
+            };
+        }
+        let written = match current {
             None => (store.put_create(&key, bytes.clone()).await, PointerOutcome::Created),
             Some((_, current)) if current == *pointer => return Ok(PointerOutcome::Unchanged),
             Some((etag, current)) => {
@@ -76,6 +88,19 @@ pub async fn advance_pointer(
         "{}: the pointer changed under each of {APPEND_ROUNDS} rounds",
         key.0
     )))
+}
+
+fn validate_key(keys: &Keys, cell: &CellKey, pointer: &MainPointer, key: &ObjectKey) -> Result<(), EvidenceError> {
+    let segments: Vec<_> = pointer.inputs.split('/').collect();
+    let bound = InputDescriptor::from_segments(&segments)
+        .and_then(|inputs| keys.bound_revision(&pointer.revision, &Scope::Main, cell, &inputs));
+    if bound.is_none() {
+        return Err(EvidenceError::Malformed {
+            key: key.0.clone(),
+            reason: format!("names revision {}, which is not this cell's revision", pointer.revision),
+        });
+    }
+    Ok(())
 }
 
 async fn read(store: &dyn ObjectStore, key: &ObjectKey) -> Result<Option<(ETag, MainPointer)>, EvidenceError> {

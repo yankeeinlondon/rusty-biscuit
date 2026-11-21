@@ -10,7 +10,7 @@ use clap::{Args, Subcommand};
 use evidence_client::canonical::identity;
 use evidence_client::contracts::{DISPOSITIONS, Document, HostReportReader, MigrationJournal};
 use evidence_client::git_inputs::{GixObjects, ObjectId};
-use evidence_client::migration::{
+use evidence_client::migration::{AuthoritySource,
     ArtifactReader, ExportAction, ExportedNote, GitNotes, HostedArtifacts, ImportMode, ImportOutcome, ImportRequest,
     ImportSources, NoArtifacts, export_notes, import_notes,
 };
@@ -21,7 +21,7 @@ use renderable::tree::RenderNode;
 use serde_json::{Value, json};
 
 use crate::actions::GitHubActions;
-use crate::support::{OutputArgs, Rendered, configured_store, env, heading, paragraph, parse, read, refuse_read_only, run, store};
+use crate::support::{authority, OutputArgs, Rendered, configured_store, env, heading, paragraph, parse, read, refuse_read_only, run, store};
 
 /// `export-notes`' exit when a post-cutover note could not be exported.
 const EXIT_SKIPPED: u8 = 1;
@@ -50,6 +50,9 @@ pub struct ImportNotesArgs {
     /// The pre-cutover inventory: plan and report, write nothing.
     #[arg(long)]
     dry_run: bool,
+    /// Require the journal from this exact dry-run inventory before a bucket write.
+    #[arg(long, value_name = "FILE", conflicts_with = "dry_run")]
+    inventory: Option<PathBuf>,
     #[command(flatten)]
     output: OutputArgs,
 }
@@ -95,7 +98,20 @@ fn pinned_plan(args: &ImportNotesArgs) -> Result<(Plan, String, ObjectId), Evide
 
 async fn import(args: &ImportNotesArgs) -> Result<(Rendered, u8), EvidenceError> {
     let (plan, plan_sha256, main_tip) = pinned_plan(args)?;
+    let inventory = args.inventory.as_ref().map(|path| {
+        MigrationJournal::load(&read(path)?).map_err(|error| error.into_input_error(&path.display().to_string()))
+    }).transpose()?;
+    if !args.dry_run {
+        refuse_read_only("import-notes")?;
+    }
     let git = GixObjects::open(&args.repo)?;
+    let reading = if args.dry_run { None } else { Some(authority().await?) };
+    if let Some(reading) = &reading
+        && (!matches!(reading.source, AuthoritySource::CanonicalMain(_))
+        || reading.commit.as_ref() != Some(&main_tip))
+    {
+        return Err(EvidenceError::Unavailable("import-notes requires live canonical authority at the plan's main commit".to_owned()));
+    }
     let evidence_dir = match &args.evidence_dir {
         Some(directory) if directory.is_absolute() => directory.clone(),
         Some(directory) => return Err(invalid(format!("--evidence-dir {} is not absolute", directory.display()))),
@@ -104,7 +120,6 @@ async fn import(args: &ImportNotesArgs) -> Result<(Rendered, u8), EvidenceError>
     let configured = if args.dry_run {
         configured_store()?
     } else {
-        refuse_read_only("import-notes")?;
         Some(store()?)
     };
     let staging = if args.dry_run { None } else { Some(PendingStore::open(&evidence_dir.join("migration"), &context())?) };
@@ -128,7 +143,10 @@ async fn import(args: &ImportNotesArgs) -> Result<(Rendered, u8), EvidenceError>
     let request = ImportRequest { context: context(), plan, plan_sha256, main_tip };
     let configured = configured.as_ref().map(|store| store as &dyn ObjectStore);
     let mode = match (&staging, configured) {
-        (Some(staging), Some(store)) => ImportMode::Import { store, staging },
+        (Some(staging), Some(store)) => ImportMode::Import {
+            store, staging, authority: reading.as_ref().expect("writer has checked authority").authority,
+            inventory: inventory.as_ref(),
+        },
         _ => ImportMode::DryRun { store: configured },
     };
     let outcome = import_notes(&request, &sources, mode).await?;
@@ -175,6 +193,10 @@ fn import_rendered(outcome: &ImportOutcome) -> Result<Rendered, EvidenceError> {
 async fn export(args: &ExportNotesArgs) -> Result<(Rendered, u8), EvidenceError> {
     let notes = GitNotes::open(&args.repo)?;
     let store = store()?;
+    let reading = authority().await?;
+    if !matches!(reading.source, AuthoritySource::CanonicalMain(_)) {
+        return Err(EvidenceError::Unavailable("export-notes requires live canonical authority".to_owned()));
+    }
     let exported = export_notes(&context(), &store, &notes).await?;
     let skipped = exported.iter().any(|note| matches!(note.action, ExportAction::Skipped(_)));
     Ok((export_rendered(&exported), if skipped { EXIT_SKIPPED } else { 0 }))

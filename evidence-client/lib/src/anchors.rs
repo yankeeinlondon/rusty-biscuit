@@ -12,6 +12,7 @@
 
 mod certify;
 mod coverage;
+mod historical;
 
 use std::collections::BTreeSet;
 
@@ -19,9 +20,10 @@ use bytes::Bytes;
 
 pub use certify::{
     CERTIFICATION_EVENTS, COVERAGE_POLICY_VERSION, CertificationArtifact, EnvironmentPolicy, JOBS_MAX_PAGES,
-    JOBS_PAGE_SIZE, RunFacts, WORKFLOW_PATH, certification_document, certification_document_for,
-    certification_name, certify_run, count_audits, run_jobs,
+    JOBS_PAGE_SIZE, RunFacts, WORKFLOW_PATH, attempt_jobs, certification_document, certification_document_for,
+    certification_name, certify_protected_run, certify_run, count_audits, legacy_audits_passed, run_jobs,
 };
+pub use historical::{HistoricalAnchor, historical_anchors};
 pub use coverage::{CellRef, CoverageDelta, CoverageRequest, coverage_delta};
 
 use crate::canonical::{Json, Object, canonical, identity, load_strict};

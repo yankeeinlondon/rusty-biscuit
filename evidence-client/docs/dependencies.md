@@ -18,7 +18,8 @@ need.
 | `reqwest` 0.13.2 (`http2`, `rustls-no-provider`; default features off) | the HTTP client behind `R2Store`'s connector |
 | `rustls` 0.23 (`ring`, `std`, `tls12`; default features off) and `webpki-roots` 1 | the connector's TLS configuration on the ring provider with WebPKI roots |
 | `thiserror` 2 | `EvidenceError`'s `Display` and `Error` implementations |
-| `tokio` 1 (`time` only) | the production retry delay; tests inject their own |
+| `tokio` 1 (`time` only) | the production retry delay and revision publication deadline |
+| `uuid` 1 (`v4`) | independent OS-random revision attempt IDs |
 | `unicode-general-category` 1.1 | Python's `str.isprintable`, which decides how a frozen original-generation problem string's `repr` of a value escapes a non-ASCII character |
 
 Platform-specific: `libc` 0.2 on Unix (`geteuid`, so the protected
@@ -44,3 +45,10 @@ repository and `HOME`.
 `repo-deps` (`scripts/`) depends on the library through its `local-tools`
 feature only. The `ci-rollup` merge-gate build and the `build-tools` binaries
 never compile it.
+
+The authority reader uses `base64` to decode GitHub Contents and
+`tempfile` to replace the owner-restricted cache atomically. The shared
+forge adapter uses `serde_json` for GitHub facts.
+
+The CLI depends on the private [release library](../../release/docs/guard.md)
+to recompute a reviewed commit comparison before authorization.

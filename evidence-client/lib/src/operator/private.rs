@@ -19,11 +19,7 @@ fn unavailable(path: &Path) -> impl Fn(std::io::Error) -> EvidenceError + '_ {
 
 /// Creates `directory` and its missing parents, owner-only on Unix.
 pub(crate) fn directory(directory: &Path) -> Result<(), EvidenceError> {
-    let mut builder = std::fs::DirBuilder::new();
-    builder.recursive(true);
-    #[cfg(unix)]
-    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
-    builder.create(directory).map_err(unavailable(directory))
+    crate::config::create_private_directory(directory)
 }
 
 fn options(append: bool) -> OpenOptions {

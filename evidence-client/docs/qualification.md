@@ -317,3 +317,20 @@ in the same suite. `evaluate` is tested against a scripted store that fails
 any listing, and through the production R2 adapter against a loopback S3
 fake, which counts its requests by class and finds no listing for a main,
 pull-request, or branch reader, narrowed or not.
+
+
+## Resolve public inbox and durable candidates together
+
+The hook and `evidence-client verify` discover attributed inbox refs before
+checking R2 indexes. A candidate must belong to the requested scope and
+its tested source must have landed. The same resolver applies input
+matching and retry ordering to the original groups from both sources. A
+newer unresolved durable failure still requires execution when an older
+inbox submission passed.
+
+A durable absence verified by point reads leaves the inbox pass eligible.
+When durable ordering is unreadable, pending passes stay unproved and
+verified failures remain visible. Inbox diagnostics distinguish pending
+sources, refused submissions, and unavailable capability. Reuse results
+identify the inbox ref and exact synthetic commit, or the durable index
+and its exact revision.

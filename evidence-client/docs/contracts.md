@@ -303,6 +303,17 @@ environment, commit, and run.
 
 A `cell_index` names a cell record revision by key, SHA-256, and size. A
 `main_pointer` does the same for one `main` commit and input key, whose
-`inputs` must be an input-key descriptor. Both require the revision key to end in `/<sha256>.json` and the size to be
-between 1 and 262,144 bytes. `verify(bytes)` checks downloaded revision bytes
-against them and returns an `integrity` error on any difference.
+`inputs` must be an input-key descriptor. Version 2 uses a lowercase UUIDv4
+attempt ID in the revision key. Historical version 1 used the content
+digest in the key. Both require a size between 1 and 262,144 bytes.
+A reader checks the key's scope, cell, and inputs and uses
+`verify(bytes)` to check the downloaded revision's digest and length.
+
+
+### Inbox ingestion receipts
+
+An `inbox_ingestion` receipt binds verified cells to the immutable submission
+ID and one branch lifetime's creation activity. It records the verified
+repository, actor and rule facts alongside the exact ref and commit. The writer
+checks each cell's durable proof before recording the receipt and reads the
+receipt back before acknowledgment. See [Public evidence inbox](inbox.md).

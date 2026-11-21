@@ -56,7 +56,7 @@ impl MemberRef {
         Self { sha256: biscuit_hash::sha256_hash_bytes(content), bytes: content.len() as u64 }
     }
 
-    fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
+    pub(crate) fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
         nested(value, pointer, "member", |fields| {
             let sha256 = fields.required("sha256", sha256);
             let bytes = fields.required("bytes", count);
@@ -68,7 +68,7 @@ impl MemberRef {
         })
     }
 
-    fn to_json(&self) -> Json {
+    pub(crate) fn to_json(&self) -> Json {
         let mut object = Object::new();
         object.insert("sha256", Json::string(&self.sha256)).insert("bytes", Json::uint(self.bytes));
         Json::Object(object)

@@ -212,7 +212,7 @@ lowercase hex, which keeps the three forms from ever colliding.
 | Builder | Key |
 | --- | --- |
 | `cell_index` | `rb/<scope>/<package>/<environment>/<gate>/<inputs>.json` |
-| `revision` | `rb/revisions/<scope>/<package>/<environment>/<gate>/<inputs>/<revision>.json` |
+| `revision` | `rb/revisions/<scope>/<package>/<environment>/<gate>/<inputs>/<attempt>.json` |
 | `latest` | `rb/main/<package>/<environment>/<gate>/latest.json` |
 | `blob` | `rb/blobs/sha256/<digest>` |
 | `legacy` | `rb/legacy/<environment>/<tree>.json` |
@@ -222,14 +222,15 @@ lowercase hex, which keeps the three forms from ever colliding.
 | `release` | `rb/releases/<tag>.json` |
 | `release_result` | `rb/release-results/<tag>.json` |
 | `release_record` | `rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json` |
-| `superseded` | `rb/superseded/<yyyy-mm-dd>/<the original key without rb/>` |
+| Sealed revision | `rb/superseded/<yyyy-mm-dd>/revisions/…/<attempt>/<sha256>.json` |
 | `sweep` | `rb/maintenance/sweeps/<sha256>.json` |
 | `sweep_pointer` | `rb/maintenance/sweeps/latest.json` |
 | `inventory_page` | `rb/maintenance/pages/<sha256>.json` |
 | `retention_certificate` | `rb/maintenance/certificates/<sha256>.json` |
 
-A revision is named by the SHA-256 of its canonical bytes, so an identical
-retry writes the same key. For example, the cell `{biscuit-hash,
+A new revision key ends with the lowercase UUIDv4 of its write attempt.
+Its index separately records the SHA-256 of the canonical bytes.
+For example, the cell `{biscuit-hash,
 macos-latest, L1}` with identity `aaaa…` on `main` is indexed at
 `rb/main/biscuit-hash/macos-latest/L1/aaaa….json`.
 

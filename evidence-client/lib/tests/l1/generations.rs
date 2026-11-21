@@ -44,8 +44,12 @@ fn results_generation_matches_ci_rollup() {
 }
 
 #[test]
-fn every_introduced_document_starts_at_version_one_and_names_are_unique() {
-    assert!(INTRODUCED.iter().all(|generation| generation.version == 1));
+fn introduced_documents_advertise_their_current_generations_and_names_are_unique() {
+    const REVISION_V2: &[&str] = &["cell_index", "main_pointer", "sweep_manifest", "sweep_pointer", "release_manifest"];
+    for generation in INTRODUCED {
+        let expected = if REVISION_V2.contains(&generation.kind) { 2 } else { 1 };
+        assert_eq!(generation.version, expected, "{}", generation.kind);
+    }
     let mut kinds: Vec<_> = EXISTING.iter().chain(INTRODUCED).map(|generation| generation.kind).collect();
     let total = kinds.len();
     kinds.sort_unstable();

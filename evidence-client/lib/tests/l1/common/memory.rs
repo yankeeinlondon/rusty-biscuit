@@ -77,7 +77,7 @@ impl Objects {
     }
 }
 
-type Action = Box<dyn FnMut(&mut Objects) -> Option<Fault> + Send>;
+type Action = Box<dyn FnMut(&str, &mut Objects) -> Option<Fault> + Send>;
 
 /// Runs before calls of `op` on keys starting with `prefix`, `remaining`
 /// more times.
@@ -121,7 +121,17 @@ impl MemoryStore {
         op: Op,
         prefix: &str,
         times: u32,
-        action: impl FnMut(&mut Objects) -> Option<Fault> + Send + 'static,
+        mut action: impl FnMut(&mut Objects) -> Option<Fault> + Send + 'static,
+    ) {
+        self.hook_key(op, prefix, times, move |_, objects| action(objects));
+    }
+
+    pub fn hook_key(
+        &self,
+        op: Op,
+        prefix: &str,
+        times: u32,
+        action: impl FnMut(&str, &mut Objects) -> Option<Fault> + Send + 'static,
     ) {
         self.0.lock().expect("lock").hooks.push(Hook {
             op,
@@ -182,7 +192,7 @@ impl MemoryStore {
             .iter_mut()
             .find(|hook| hook.op == op && hook.remaining > 0 && key.starts_with(&hook.prefix))?;
         hook.remaining -= 1;
-        (hook.action)(objects)
+        (hook.action)(key, objects)
     }
 }
 

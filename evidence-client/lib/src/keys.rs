@@ -97,6 +97,14 @@ fn is_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'~')
 }
 
+pub(crate) fn is_revision_attempt(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    bytes.len() == 32
+        && bytes[12] == b'4'
+        && matches!(bytes[16], b'8' | b'9' | b'a' | b'b')
+        && bytes.iter().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
 /// The inverse of [`encode_segment`], decoding exactly once: `%2541` is
 /// `%41`, never `A`.
 ///
@@ -267,6 +275,7 @@ pub const AREAS: &[&str] = &[
     "revisions",
     "releases",
     "promotions",
+    "runs",
     "legacy",
     "superseded",
     "blobs/sha256",
@@ -278,11 +287,12 @@ pub const AREAS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Keys {
     segment: String,
+    pub(crate) repository_id: u64,
 }
 
 impl Keys {
     pub fn new(context: &RepositoryContext) -> Self {
-        Self { segment: context.segment.clone() }
+        Self { segment: context.segment.clone(), repository_id: context.repository_id }
     }
 
     fn key<I, S>(&self, fixed_and_encoded: I, suffix: &str) -> Result<ObjectKey, EvidenceError>
@@ -327,8 +337,10 @@ impl Keys {
         self.key(parts.concat(), ".json")
     }
 
-    /// An immutable record revision, named by the SHA-256 of its canonical
-    /// bytes: `rb/revisions/<scope>/<package>/<environment>/<gate>/<inputs>/<revision>.json`.
+    /// An immutable record revision:
+    /// `rb/revisions/<scope>/<package>/<environment>/<gate>/<inputs>/<revision>.json`.
+    /// A UUIDv4 identifies a write attempt. A SHA-256 name is a historical
+    /// read-only revision.
     pub fn revision(
         &self,
         scope: &Scope,
@@ -336,7 +348,9 @@ impl Keys {
         inputs: &InputDescriptor,
         revision: &str,
     ) -> Result<ObjectKey, EvidenceError> {
-        require_hex(revision, 64..=64, "revision")?;
+        if !is_revision_attempt(revision) {
+            require_hex(revision, 64..=64, "revision")?;
+        }
         let parts = [
             vec!["revisions".to_owned()],
             Self::scope_segments(scope)?,
@@ -345,6 +359,32 @@ impl Keys {
             vec![revision.to_owned()],
         ];
         self.key(parts.concat(), ".json")
+    }
+
+    /// Allocates a new revision key for a single conditional index attempt.
+    pub(crate) fn fresh_revision(
+        &self,
+        scope: &Scope,
+        cell: &CellKey,
+        inputs: &InputDescriptor,
+    ) -> Result<ObjectKey, EvidenceError> {
+        self.revision(scope, cell, inputs, &uuid::Uuid::new_v4().simple().to_string())
+    }
+
+    /// Resolves a validated revision citation only within the requested
+    /// scope, cell, and inputs.
+    pub(crate) fn bound_revision(
+        &self,
+        relative: &str,
+        scope: &Scope,
+        cell: &CellKey,
+        inputs: &InputDescriptor,
+    ) -> Option<ObjectKey> {
+        let (coordinates, revision) = Self::parse_relative_revision(relative)?;
+        if coordinates.scope != *scope || coordinates.cell != *cell || coordinates.inputs != *inputs {
+            return None;
+        }
+        self.revision(scope, cell, inputs, revision).ok()
     }
 
     /// Main's pointer to its current record:
@@ -378,10 +418,7 @@ impl Keys {
         self.key(["anchors".to_owned(), encode_segment(environment)?], ".json")
     }
 
-    /// The evidence authority: `rb/control/cutover.json`.
-    pub fn cutover(&self) -> Result<ObjectKey, EvidenceError> {
-        self.key(["control", "cutover"], ".json")
-    }
+
 
     /// The note import's journal: `rb/control/migration.json`.
     pub fn migration_journal(&self) -> Result<ObjectKey, EvidenceError> {
@@ -394,9 +431,34 @@ impl Keys {
         self.key(["plans", "sha256", sha256], "")
     }
 
+    /// Immutable provenance for the release App's draft pull request.
+    pub fn release_proposal(&self, pr: u64) -> Result<ObjectKey, EvidenceError> {
+        if pr == 0 {
+            return Err(EvidenceError::InvalidInput("a release proposal needs a positive pull request number".into()));
+        }
+        self.key(["release-proposals".to_owned(), pr.to_string()], ".json")
+    }
+
     /// An immutable prepared release manifest: `rb/releases/<tag>.json`.
     pub fn release(&self, tag: &str) -> Result<ObjectKey, EvidenceError> {
         self.key(["releases".to_owned(), encode_segment(tag)?], ".json")
+    }
+
+    /// The selected authorization attempt of a reviewed release batch.
+    pub fn release_selector(&self, lead: &str) -> Result<ObjectKey, EvidenceError> {
+        self.key(["release-attempts".to_owned(), encode_segment(lead)?, "selected".to_owned()], ".json")
+    }
+
+    /// One immutable authorization attempt.
+    pub fn release_attempt(&self, lead: &str, digest: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(digest, 64..=64, "release attempt digest")?;
+        self.key(["release-attempts".to_owned(), encode_segment(lead)?, digest.to_owned()], ".json")
+    }
+
+    /// The guard verdict that established accepted-tree equivalence.
+    pub fn release_guard(&self, digest: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(digest, 64..=64, "release guard digest")?;
+        self.key(["release-guards", digest], ".json")
     }
 
     /// A recoverable publication result: `rb/release-results/<tag>.json`.
@@ -446,6 +508,26 @@ impl Keys {
             return Err(EvidenceError::InvalidInput(format!("{} is already a snapshot", original.0)));
         }
         self.key(["superseded", date, relative], "")
+    }
+
+    /// A sealed revision snapshot keeps its own content digest after the
+    /// index no longer names it. Historical keys already include the digest.
+    pub(crate) fn superseded_revision(
+        &self,
+        date: &str,
+        original: &ObjectKey,
+        digest: &str,
+    ) -> Result<ObjectKey, EvidenceError> {
+        let (_, revision) = self.parse_revision(original).ok_or_else(|| {
+            EvidenceError::InvalidInput(format!("{} is not a revision key", original.0))
+        })?;
+        let mut sealed = self.superseded(date, original)?;
+        if is_revision_attempt(&revision) {
+            require_hex(digest, 64..=64, "sealed revision digest")?;
+            sealed.0.truncate(sealed.0.len() - ".json".len());
+            sealed.0.push_str(&format!("/{digest}.json"));
+        }
+        Ok(sealed)
     }
 
     /// Everything under one scope's indexes: `rb/main/`, `rb/prs/<number>/`,
@@ -542,17 +624,21 @@ impl Keys {
         (rebuilt == *key).then_some(coordinates)
     }
 
-    /// The coordinates and SHA-256 of a revision key, when `key` is exactly
-    /// the key [`Self::revision`] builds for them.
+    /// The coordinates and attempt ID (or historical SHA-256) of a revision.
     pub fn parse_revision(&self, key: &ObjectKey) -> Option<(CellCoordinates, String)> {
-        let path = self.relative(key)?.strip_prefix("revisions/")?.strip_suffix(".json")?;
-        let (path, revision) = path.rsplit_once('/')?;
-        let segments: Vec<&str> = path.split('/').collect();
-        let coordinates = Self::coordinates(&segments)?;
-        let rebuilt = self
-            .revision(&coordinates.scope, &coordinates.cell, &coordinates.inputs, revision)
-            .ok()?;
+        let (coordinates, revision) = Self::parse_relative_revision(self.relative(key)?)?;
+        let rebuilt = self.revision(&coordinates.scope, &coordinates.cell, &coordinates.inputs, revision).ok()?;
         (rebuilt == *key).then(|| (coordinates, revision.to_owned()))
+    }
+
+    pub(crate) fn parse_relative_revision(relative: &str) -> Option<(CellCoordinates, &str)> {
+        let path = relative.strip_prefix("revisions/")?.strip_suffix(".json")?;
+        let (path, revision) = path.rsplit_once('/')?;
+        if !is_revision_attempt(revision) && require_hex(revision, 64..=64, "revision").is_err() {
+            return None;
+        }
+        let segments: Vec<&str> = path.split('/').collect();
+        Some((Self::coordinates(&segments)?, revision))
     }
 
     /// The tag, cell, inputs, and record SHA-256 of a release-cited record

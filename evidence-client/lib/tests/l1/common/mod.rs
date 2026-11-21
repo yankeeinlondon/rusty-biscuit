@@ -21,10 +21,17 @@ use serde_json::Value;
 
 /// Every fake answers synchronously, so one poll completes the future.
 pub fn ready<F: Future>(future: F) -> F::Output {
-    match pin!(future).as_mut().poll(&mut Context::from_waker(Waker::noop())) {
-        Poll::Ready(output) => output,
-        Poll::Pending => panic!("a synchronous fake suspended"),
+    thread_local! {
+        static TIMER: tokio::runtime::Runtime =
+            tokio::runtime::Builder::new_current_thread().enable_time().build().expect("test timer");
     }
+    TIMER.with(|timer| {
+        let _entered = timer.enter();
+        match pin!(future).as_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            Poll::Ready(output) => output,
+            Poll::Pending => panic!("a synchronous fake suspended"),
+        }
+    })
 }
 
 pub fn json(path: &Path) -> Value {

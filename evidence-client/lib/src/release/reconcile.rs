@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::canonical::{Json, Object};
 use crate::client::EvidenceClient;
-use crate::contracts::ContentRef;
+use crate::contracts::{ContentRef, Document, ReleaseApproval};
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
 use crate::keys::{Keys, RepositoryContext};
@@ -161,6 +161,7 @@ pub struct DistributionProof {
     pub manifest: Option<ContentRef>,
     /// Present exactly when [`ProofState::Proven`].
     pub release_id: Option<u64>,
+    pub approval: Option<ReleaseApproval>,
     pub reasons: Vec<String>,
 }
 
@@ -185,6 +186,13 @@ impl DistributionProof {
                     .insert("head", Json::string(&head.0))
                     .insert("manifest", content_json(manifest))
                     .insert("release_id", Json::uint(release_id));
+                if let Some(approval) = &self.approval {
+                    let mut reviewed = Object::new();
+                    reviewed.insert("base", Json::string(&approval.base))
+                        .insert("pr", Json::uint(approval.pr))
+                        .insert("guard", content_json(&approval.guard));
+                    proof.insert("approval", Json::Object(reviewed));
+                }
                 Json::Object(proof)
             }
             _ => Json::Null,
@@ -257,7 +265,7 @@ impl EvidenceClient {
     pub async fn distribution_proof(&self, tag: &str) -> Result<DistributionProof, EvidenceError> {
         let keys = Keys::new(&self.context);
         let mut proof =
-            DistributionProof { tag: tag.to_owned(), state: ProofState::Absent, head: None, manifest: None, release_id: None, reasons: Vec::new() };
+            DistributionProof { tag: tag.to_owned(), state: ProofState::Absent, head: None, manifest: None, release_id: None, approval: None, reasons: Vec::new() };
         let Some((bytes, manifest)) = read_manifest(self.services.store.as_ref(), &keys, &self.context, tag).await? else {
             proof.reasons.push(format!("no-manifest: no prepared release manifest names {tag}"));
             return Ok(proof);
@@ -272,8 +280,35 @@ impl EvidenceClient {
                 proof.reasons.push(reason);
             }
             Ok(CandidateState::Complete) => {
+                let release_id = facts.release.as_ref().map(|release| release.id);
+                if manifest.approval.is_some() {
+                    let store = self.services.store.as_ref();
+                    if super::reviewed::selected(store, &keys, &manifest).await?.is_none() {
+                        proof.state = ProofState::Conflict;
+                        proof.reasons.push("authorization-missing: matching tag has no selected reviewed attempt".into());
+                        return Ok(proof);
+                    }
+                    let result_key = keys.release_result(tag)?;
+                    let result = store.get(&result_key, crate::contracts::CONTROL_DOCUMENT_LIMIT as u64).await?;
+                    let Some(result) = result else {
+                        proof.state = ProofState::Unpublished;
+                        proof.reasons.push("publication-unrecorded: the matching Release has no recorded result".into());
+                        return Ok(proof);
+                    };
+                    let result = crate::contracts::PublicationResult::load(&result.bytes().await?)
+                        .map_err(|error| error.into_stored_error(&result_key.0))?;
+                    if result.repository_id != self.context.repository_id || result.head != manifest.head
+                        || result.tag != tag || Some(&result.manifest) != proof.manifest.as_ref()
+                        || result.entries.last().is_none_or(|event| event.release_id != release_id)
+                    {
+                        proof.state = ProofState::Conflict;
+                        proof.reasons.push("publication-conflict: recorded Release differs from the selected authorization".into());
+                        return Ok(proof);
+                    }
+                }
                 proof.state = ProofState::Proven;
-                proof.release_id = facts.release.as_ref().map(|release| release.id);
+                proof.release_id = release_id;
+                proof.approval = manifest.approval;
             }
             Ok(CandidateState::Recover) => {
                 proof.state = ProofState::Unpublished;

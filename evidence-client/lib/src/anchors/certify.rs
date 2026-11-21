@@ -15,12 +15,9 @@ pub const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
 /// `schema.COVERAGE_POLICY_VERSION`: a certification below this earns no
 /// anchor.
 pub const COVERAGE_POLICY_VERSION: u64 = 1;
-/// The events whose runs may certify coverage: the merge-triggered `push`
-/// run on `main` and the nightly `schedule` recovery run. The frozen
-/// verifier accepted `schedule` alone, because the nightly was then the only
-/// run that proved Windows and WSL2; the certification document's `event`
-/// has always admitted every event (`schema.validate_certification`).
-pub const CERTIFICATION_EVENTS: &[&str] = &["push", "schedule"];
+/// Main pushes and re-checks certify coverage. Historical scheduled runs
+/// remain readable for recovery.
+pub const CERTIFICATION_EVENTS: &[&str] = &["push", "schedule", "workflow_dispatch"];
 /// Jobs read per page when a run's audits are counted.
 pub const JOBS_PAGE_SIZE: usize = 100;
 /// Pages read before a run's job list is too long to prove complete.
@@ -251,6 +248,7 @@ pub fn certification_document_for(
             ))),
         }
     };
+    let mut known_failure = false;
     let (mut executing, mut reused, mut gaps) = (Vec::new(), Vec::new(), 0_u64);
     for cell in objects(member(root, "cells", "the plan")?, "cells")? {
         if text(cell, "environment", "a plan cell")? != environment {
@@ -258,11 +256,14 @@ pub fn certification_document_for(
         }
         let narrowed = truthy(cell.get("test_filter"));
         let (package, gate) = pair(cell, "a plan cell")?;
-        if text(cell, "state", "a plan cell")? == "accepted-gap" {
+        let state = text(cell, "state", "a plan cell")?;
+        if state == "known-failure" {
+            known_failure = true;
+        } else if state == "accepted-gap" {
             gaps += 1;
         } else if text(cell, "execution", "a plan cell")? == "execute" {
             executing.push(contracted(&package, &gate, narrowed)?);
-        } else if text(cell, "state", "a plan cell")? == "reused" {
+        } else if state == "reused" {
             reused.push(contracted(&package, &gate, narrowed)?);
         }
     }
@@ -319,7 +320,7 @@ pub fn certification_document_for(
         .insert("environments_digest", Json::string(&record.digest()))
         .insert("plan_identity", Json::string(&identity(&canonical(plan))))
         .insert("anchors_used", Json::Array(anchors_used))
-        .insert("certified", Json::Bool(gate_passed && required == passed))
+        .insert("certified", Json::Bool(gate_passed && required == passed && !known_failure))
         .insert("cells", counts)
         .insert("covered_cells", Json::Array(covered.values().map(contract_json).collect()))
         .insert("audits", audit_counts);
@@ -385,17 +386,36 @@ pub fn certification_name(environment: &str, head: &str, digest: &str) -> Result
 /// run has more than [`JOBS_MAX_PAGES`] pages of jobs, so the audit count
 /// cannot be proven complete; the API's own errors.
 pub async fn run_jobs(api: &dyn ActionsApi, repo: &str, run_id: u64) -> Result<Vec<Json>, EvidenceError> {
+    read_jobs(api, &format!("repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&")).await
+}
+
+/// Read one exact attempt even if a retry has since changed the latest one.
+pub async fn attempt_jobs(
+    api: &dyn ActionsApi, repo: &str, run_id: u64, attempt: u64,
+) -> Result<Vec<Json>, EvidenceError> {
+    read_jobs(api, &format!("repos/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs?")).await
+}
+
+async fn read_jobs(api: &dyn ActionsApi, endpoint: &str) -> Result<Vec<Json>, EvidenceError> {
     let mut jobs = Vec::new();
     for page in 1..=JOBS_MAX_PAGES {
-        let endpoint = format!("repos/{repo}/actions/runs/{run_id}/jobs?filter=latest&per_page={JOBS_PAGE_SIZE}&page={page}");
+        let endpoint = format!("{endpoint}per_page={JOBS_PAGE_SIZE}&page={page}");
         let answer = api.get(&endpoint).await?;
         let batch = answer
             .as_object()
             .and_then(|root| root.get("jobs"))
             .and_then(Json::as_array)
             .ok_or_else(|| EvidenceError::Malformed { key: endpoint.clone(), reason: "has no jobs list".to_owned() })?;
+        if batch.len() > JOBS_PAGE_SIZE {
+            return Err(EvidenceError::Malformed { key: endpoint, reason: "oversized jobs page".to_owned() });
+        }
         jobs.extend(batch.iter().cloned());
         if batch.len() < JOBS_PAGE_SIZE {
+            if let Some(total) = answer.as_object().and_then(|root| root.get("total_count"))
+                && total.as_u64() != Some(jobs.len() as u64)
+            {
+                return Err(EvidenceError::Malformed { key: endpoint, reason: "nonterminal jobs listing".to_owned() });
+            }
             return Ok(jobs);
         }
     }
@@ -433,6 +453,83 @@ pub fn certify_run(
     jobs: &[Json],
     gate_passed: bool,
 ) -> Result<Vec<CertificationArtifact>, EvidenceError> {
+    certify_plan_with(plan_bytes, source, run, event, table, |_, required, _| {
+        (count_audits(jobs, required), gate_passed)
+    })
+}
+
+/// Certify a provider-validated post-merge plan by environment. The named
+/// attempt's CI gate must be terminal; a failure in another environment
+/// cannot erase completed cells, which are verified again against R2.
+pub fn certify_protected_run(
+    plan_bytes: &[u8], source: &str, run: &RunFacts, event: &str,
+    table: &[EnvironmentPolicy], jobs: &[Json], witnessed: &BTreeSet<crate::keys::CellKey>,
+) -> Result<Vec<CertificationArtifact>, EvidenceError> {
+    let mut by_name = BTreeMap::<&str, Vec<&str>>::new();
+    for (index, job) in jobs.iter().enumerate() {
+        let at = format!("run {} /jobs/{index}", run.run_id);
+        let job = job.as_object().ok_or_else(|| invalid(format!("{at} must be an object")))?;
+        let name = text(job, "name", &at)?;
+        let conclusion = text(job, "conclusion", &at)?;
+        by_name.entry(name).or_default().push(conclusion);
+    }
+    let gate = by_name.get("ci-gate").map(Vec::as_slice);
+    certify_plan_with(plan_bytes, source, run, event, table, |environment, required, root| {
+        if gate == Some(&["success"][..]) {
+            return (count_audits(jobs, required), true);
+        }
+        if gate != Some(&["failure"][..]) {
+            return ((required, 0), false);
+        }
+        // Failed area audits may follow a producer in another environment.
+        // Require actual attempts for every scheduled audit, no failed
+        // prerequisite outside the area/build matrix, and a successful
+        // producer for every executed cell of this environment.
+        let audits = by_name.iter().filter(|(name, _)| is_audit(name)).count() as u64;
+        let all_audits_reported = audits == required && by_name.iter().filter(|(name, _)| is_audit(name))
+            .all(|(_, result)| matches!(result.as_slice(), ["success" | "failure"]));
+        let global_prerequisites = by_name.iter().all(|(name, conclusions)| {
+            *name == "ci-gate" || name.starts_with("area-ci (") || name.starts_with("build (")
+                || name.starts_with("Check runner prerequisites") || name.contains("(advisory)")
+                || conclusions.iter().all(|result| matches!(*result, "success" | "skipped" | "neutral"))
+        });
+        let verified = all_audits_reported && global_prerequisites
+            && executed_jobs_passed(root, environment, &by_name, witnessed);
+        ((required, if verified { required } else { 0 }), verified)
+    })
+}
+
+fn executed_jobs_passed(
+    root: &Object, environment: &str, jobs: &BTreeMap<&str, Vec<&str>>, witnessed: &BTreeSet<crate::keys::CellKey>,
+) -> bool {
+    let Some(cells) = root.get("cells").and_then(Json::as_array) else { return false };
+    cells.iter().filter_map(Json::as_object).filter(|cell| {
+        cell.get("environment").and_then(Json::as_str) == Some(environment)
+            && cell.get("execution").and_then(Json::as_str) == Some("execute")
+    }).all(|cell| {
+        let (Some(package), Some(gate)) = (
+            cell.get("package").and_then(Json::as_str),
+            cell.get("gate").and_then(Json::as_str),
+        ) else { return false };
+        let key = crate::keys::CellKey { package: package.to_owned(), gate: gate.to_owned(), environment: environment.to_owned() };
+        if !witnessed.contains(&key) {
+            return false;
+        }
+        let row = format!("{package}, {gate}, {environment}, ");
+        let mut matches = jobs.iter().filter(|(name, _)| {
+            let mut segments = name.rsplit(" / ");
+            let leaf = segments.next().unwrap_or("");
+            let producer = if leaf == "Run guest tests" { segments.next().unwrap_or("") } else { leaf };
+            producer.split_once(" (").is_some_and(|(_, coordinates)| coordinates.starts_with(&row))
+        });
+        matches.next().is_some_and(|(_, result)| result.as_slice() == ["success"]) && matches.next().is_none()
+    })
+}
+
+fn certify_plan_with(
+    plan_bytes: &[u8], source: &str, run: &RunFacts, event: &str, table: &[EnvironmentPolicy],
+    completion: impl Fn(&str, u64, &Object) -> ((u64, u64), bool),
+) -> Result<Vec<CertificationArtifact>, EvidenceError> {
     Plan::from_bytes(plan_bytes, source)?;
     let plan = load_strict(plan_bytes, PLAN_SIZE_LIMIT).map_err(|problem| invalid(format!("{source}: {problem}")))?;
     let root = plan.as_object().ok_or_else(|| invalid(format!("{source}: the plan is not an object")))?;
@@ -444,7 +541,6 @@ pub fn certify_run(
             areas.insert(text(package, "area", &what)?.to_owned());
         }
     }
-    let audits = count_audits(jobs, areas.len() as u64);
     let anchors = match root.get("coverage_anchors") {
         Some(value) if truthy(Some(value)) => objects(value, "coverage_anchors")?,
         _ => Vec::new(),
@@ -452,6 +548,7 @@ pub fn certify_run(
     let mut artifacts = Vec::with_capacity(anchors.len());
     for anchor in anchors {
         let environment = text(anchor, "environment", "a coverage anchor")?;
+        let (audits, gate_passed) = completion(environment, areas.len() as u64, root);
         let document = certification_document_for(&plan, environment, run, event, table, audits, gate_passed)?;
         let bytes = canonical(&document).into_bytes();
         let parsed = Certification::parse(&bytes).map_err(|problems| {
@@ -465,4 +562,21 @@ pub fn certify_run(
         });
     }
     Ok(artifacts)
+}
+
+/// A historical scheduled run predating certification needs at least one
+/// actual area audit, and every audit must have passed.
+pub async fn legacy_audits_passed(api: &dyn ActionsApi, repo: &str, run_id: u64) -> Result<bool, EvidenceError> {
+    let jobs = run_jobs(api, repo, run_id).await?;
+    let mut count = 0;
+    let mut all_passed = true;
+    for (index, job) in jobs.iter().enumerate() {
+        let location = format!("run {run_id} /jobs/{index}");
+        let job = job.as_object().ok_or_else(|| invalid(format!("{location} must be an object")))?;
+        if is_audit(text(job, "name", &location)?) {
+            count += 1;
+            all_passed &= text(job, "conclusion", &location)? == "success";
+        }
+    }
+    Ok(count > 0 && all_passed)
 }

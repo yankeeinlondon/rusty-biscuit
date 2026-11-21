@@ -311,11 +311,44 @@ fn cell_index_and_main_pointer_round_trip_byte_for_byte() {
 }
 
 #[test]
+fn pointers_round_trip_attempt_keys_with_independent_content_digests() {
+    let mut index = index();
+    let uuid = "0123456789ab4def8123456789abcdef";
+    index.revision = format!("revisions/main/alpha/ubuntu-latest/L1/deadbeefcafe/{uuid}.json");
+    let canonical = index.to_canonical().expect("version 2 index");
+    assert!(canonical.contains("\"schema_version\":2"));
+    let reloaded = CellIndex::load(canonical.as_bytes()).expect("reads");
+    assert_eq!(reloaded.to_canonical().expect("rewrites"), canonical);
+    for malformed in [
+        canonical.replace("\"schema_version\":2", "\"schema_version\":1"),
+        canonical.replace(uuid, "0123456789ab5def8123456789abcdef"),
+        canonical.replace(uuid, "0123456789ab4def7123456789abcdef"),
+        canonical.replace(uuid, &uuid.to_uppercase()),
+        canonical.replace("revisions/main", "revisions/../main"),
+    ] {
+        let error = CellIndex::load(malformed.as_bytes()).expect_err("revision is invalid");
+        assert_eq!(error.problems()[0].pointer, "/revision");
+    }
+    let mut pointer = MainPointer {
+        head: "b".repeat(40),
+        inputs: "deadbeefcafe".to_owned(),
+        revision: index.revision,
+        sha256: index.sha256,
+        bytes: index.bytes,
+    };
+    let encoded = pointer.to_canonical().expect("version 2 pointer");
+    assert!(encoded.contains("\"schema_version\":2"));
+    assert_eq!(MainPointer::load(encoded.as_bytes()).expect("reads").to_canonical().expect("writes"), encoded);
+    pointer.inputs = "feedbabe".to_owned();
+    assert_eq!(pointer.to_canonical().expect_err("mismatched inputs").problems()[0].pointer, "/revision");
+}
+
+#[test]
 fn an_index_verifies_the_revision_it_names() {
     let content = br#"{"some":"revision"}"#;
     let sha256 = sha(content);
     let index = CellIndex {
-        revision: format!("revisions/main/a/ubuntu-latest/L1/x/{sha256}.json"),
+        revision: format!("revisions/main/a/ubuntu-latest/L1/deadbeefcafe/{sha256}.json"),
         sha256,
         bytes: content.len() as u64,
     };
@@ -329,7 +362,7 @@ fn an_index_verifies_the_revision_it_names() {
         ["integrity"]
     );
     let renamed = CellIndex {
-        revision: "revisions/main/a/ubuntu-latest/L1/x/other.json".to_owned(),
+        revision: "revisions/main/a/ubuntu-latest/L1/deadbeefcafe/other.json".to_owned(),
         ..index
     };
     assert_eq!(
@@ -340,7 +373,7 @@ fn an_index_verifies_the_revision_it_names() {
 
 #[test]
 fn documents_read_their_version_before_any_field() {
-    for version in ["2", "0", "1.0", "\"1\"", "true", "null"] {
+    for version in ["3", "0", "1.0", "\"1\"", "true", "null"] {
         let text = format!(
             r#"{{"kind":"cell_index","schema_version":{version},"unknown":1,"revision":7}}"#
         );
@@ -352,14 +385,14 @@ fn documents_read_their_version_before_any_field() {
             }) => {
                 assert_eq!(
                     (kind.as_str(), found.as_str(), supported),
-                    ("cell_index", version, 1)
+                    ("cell_index", version, 2)
                 );
             }
             other => panic!("version {version}: {other:?}"),
         }
     }
     let error =
-        CellIndex::load(br#"{"kind":"cell_index","schema_version":2}"#).expect_err("incompatible");
+        CellIndex::load(br#"{"kind":"cell_index","schema_version":3}"#).expect_err("incompatible");
     let error = error.into_input_error("index.json");
     assert!(matches!(error, EvidenceError::IncompatibleVersion { .. }));
     assert_eq!(

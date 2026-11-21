@@ -35,23 +35,16 @@ library module that implements it.
 
 ## The evidence authority
 
-Every command that reuses or publishes bucket evidence follows
-`rb/control/cutover.json` (see `cutover.md`):
-
-| Authority | Meaning for a caller |
-| --- | --- |
-| `notes` | The Git-note path stays authoritative. Callers run their old Python path; R2 commands refuse with exit 7. Also the reading when no storage is configured. |
-| `paused` | Nothing is reused or published on either path. Readers schedule every cell; producers keep what they recorded locally. Also the reading when the document cannot be read. |
-| `r2` | The bucket is the only authority; callers use these commands. |
-
-`evidence-client operator cutover` prints the reading as a
-`cutover_reading` document and exits 0 whatever the authority is:
+Run `evidence-client operator cutover --output json` to see which path
+canonical main selects. The command returns a version-1 `cutover_reading`.
 
 ```json
-{"authority":"notes","kind":"cutover_reading","reason":null,"source":"unconfigured","state":null}
+{"kind":"cutover_reading","schema_version":1,"repository_id":1131837348,"commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","authority":"notes","source":"canonical_main","reason":"Bootstrap and migration staging"}
 ```
 
-`source` is `unconfigured`, `absent`, `stored`, or `unreadable`.
+The source is `canonical_main`, `local_cache`, or `unavailable`. The
+`commit` is omitted when the main commit could not be resolved. See
+[authority and offline behavior](cutover.md).
 
 ## Launchers
 
@@ -60,15 +53,12 @@ binary. It decides nothing about evidence: it starts the binary, checks the
 exit code against the table below and that a data command printed exactly
 one JSON value, and projects the result.
 
-- **Which binary.** `BISCUIT_EVIDENCE_CLIENT`, the path of an installed or
-  pinned build, or else this worktree's own build through
-  `cargo run --quiet -p evidence-client-cli --`, so a launcher never runs a
-  client older than its checkout.
-- **`authority`** prints `notes`, `paused`, or `r2`. With no `EVIDENCE_R2_*`
-  or `EVIDENCE_R2_READ_*` variable and no host config file it prints `notes`
-  without starting the binary; otherwise it runs `operator cutover --output
-  json`, and a launch failure, an unexpected exit, or anything but a
-  `cutover_reading` naming one of the three is `paused`.
+- **Which binary.** `BISCUIT_EVIDENCE_CLIENT` names the verified installation.
+  Before the pin is committed, the launcher can use the repository's own
+  build through `cargo run --quiet -p evidence-client-cli --`.
+- **`authority`** prints `notes`, `paused`, or `r2` after running
+  `operator cutover --output json`. A launch or protocol failure prints
+  `paused`. Storage configuration has no effect on this command.
 - **`verify --plan P --base B --head H [--rejections F] [--repo R]`** runs
   `verify --output json` and prints the decision's `accepted` array, writing
   `rejections` to `F`, exactly as `local_evidence.py verify --cells` did. A
@@ -98,7 +88,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | 1 | Command-specific refusal (named below), for example a release that may not proceed. |
 | 2 | Invalid input; nothing was read or written. |
 | 3 | `scope-verify`: no reusable scope receipt (unchanged from Python). `publish-receipt`: nothing was recorded. `hosted ingest`: an artifact was rejected. |
-| 4 | `publish-receipt`, `retry-upload`: recorded and retained locally, not uploaded. |
+| 4 | `publish-receipt`: recorded and retained locally, not uploaded. |
 | 5 | `hosted ingest`: the run's artifacts could not be listed. |
 | 6 | A document or protocol generation this client does not read. |
 | 7 | Storage or a required service could not answer, or the authority is not `r2`. No cell becomes reusable. |
@@ -116,7 +106,9 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `record-cells` | `local_evidence.py record-cells` | no (local) | Stages a pending bundle; see [producers](#record-cells-and-publish-receipt). New: `--pull-request N` or `--branch REF` (one required), `--repo`. |
 | `publish-receipt` | `observation_notes.py publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. New: `--retry-of ID`, `--repo`. |
 | `retry-predecessor` | `observation_notes.py retry-predecessor` | reads | Prints an observation ID or an empty line. New: `--repo`. |
-| `retry-upload` | — | writes | Replays every pending bundle; see [`retry-upload`](#retry-predecessor-and-retry-upload). |
+| `inbox submit` | — | Git | Replays one locally staged public bundle. |
+| `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
+| `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt. |
 | `hosted emit` | `hosted_observations.py emit` | no | Writes the artifact; exit 0 written, 1 refused. New: `--repo`. |
 | `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). |
 | `promote` | — | writes | Protected post-merge only; see [`promote`](#promote). |
@@ -305,16 +297,15 @@ receipt they build and the bundle they stage.
 | Exit | Meaning |
 | --- | --- |
 | 0 | published |
-| 2 | invalid flags or a receipt that is not `record-cells` output; a read-only credential |
+| 2 | invalid flags or a receipt that is not `record-cells` output |
 | 3 | nothing recorded: the bundle is not pending here, or the rig leg was declined |
-| 4 | recorded and retained locally: the authority is `paused`, or the append did not finish (`publish-receipt: local only - <reason>` on stderr) |
+| 4 | recorded and retained locally: the authority is `paused`, or the inbox submission did not finish (`publish-receipt: local only - <reason>` on stderr) |
 | 7 | the authority is `notes`, or it could not be read |
 
-### `retry-predecessor` and `retry-upload`
+### `retry-predecessor`
 
 ```sh
 evidence-client retry-predecessor --head <rev> --environment <env> --package <pkg> [--gate L1] [--repo .]
-evidence-client retry-upload [--repo .]
 ```
 
 - **`retry-predecessor`** prints, byte for byte as the Python did, the ID of
@@ -322,11 +313,19 @@ evidence-client retry-upload [--repo .]
   under the head's exact tree), or an empty line when there is none. Exit 0;
   7 with an empty line when the authority is not `r2` or storage cannot
   answer; 2 with nothing printed when `--head` does not resolve.
-- **`retry-upload`** replays every pending bundle on this host and prints
-  `{"busy":[…],"failed":[{"bundle":…,"error":…}],"published":[…],"retained":[…]}`.
-  Exit 0 when every bundle was published (or none was pending), 4 when any
-  stayed pending, 7 when the authority is not `r2` or the pending store
-  cannot be listed.
+### Inbox commands
+
+```sh
+evidence-client inbox submit --bundle <id> [--repo .] [--remote origin]
+evidence-client inbox inspect [--reference <full-ref>] [--repo .] --output json
+evidence-client inbox ingest [--reference <full-ref>] [--expected-main SHA] [--acknowledge] [--repo .] --output json
+```
+
+`submit` uses a create-only lease and preserves the bundle for replay.
+`inspect` shows verified entries and reports pending, refused, and
+unavailable submissions. With live `r2` authority and a protected writer
+credential, `ingest` appends eligible evidence and rereads the receipt it
+writes. Automatic lease deletion after acknowledgment is planned.
 
 ### `hosted emit` and `hosted ingest`
 
@@ -334,7 +333,7 @@ evidence-client retry-upload [--repo .]
 evidence-client hosted emit --plan plan.json --cell <pkg>/<env>/<gate> --stage <dir> \
   [--completion FILE] --gate-outcome <outcome> --run-id <id> --attempt <n> --workflow <ref> \
   [--host-os TEXT] [--host-kernel TEXT] --out FILE [--repo .]
-evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N] | --recent N) [--repo .]
+evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N] | --recent N) [--expected-main SHA] [--repo .]
 ```
 
 - **`hosted emit`** writes the cell's envelope to `--out` (atomically) and
@@ -373,6 +372,13 @@ GitHub at `GITHUB_API_URL` with `GITHUB_TOKEN` or `GH_TOKEN`.
 | 7 | GitHub or storage could not answer, or the authority is not `r2`; no boundary was written |
 
 ### `import-notes` and `export-notes`
+
+For a protected cutover, `import-notes --inventory <journal.json>` requires
+the dry-run journal from the same plan and note refs. It checks the planned
+proof and writes before the bucket is changed. While main is paused,
+`verify --migration-comparison` compares the durable imported records at
+that exact head without applying inbox data or enabling normal reuse. See
+[the cutover workflow](cutover.md#rehearse-and-run-the-switch).
 
 These two commands move evidence between Git notes and the bucket; the
 procedure, the journal, and every disposition are in `cutover.md`.
@@ -436,6 +442,8 @@ goes to stderr only.
 ```sh
 evidence-client anchors read [--plan plan.json] [--event schedule] [--repo .] > anchors.json
 evidence-client anchors certify --plan plan.json --out certifications --gate-result success [--repo .]
+evidence-client anchors certify --source-run ID --source-attempt N --out certifications [--repo .]
+evidence-client anchors historical [--repo .]
 evidence-client reuse check --wait-minutes 90 [--repo .]
 evidence-client reuse record [--repo .]
 ```
@@ -449,17 +457,13 @@ evidence-client reuse record [--repo .]
   invalid, or unreadable anchor is a full-recovery entry, never an error.
   Unless the authority is `r2` it exits 7 with nothing on stdout, so the
   caller keeps its notes path.
-- **`anchors certify`** reads `GITHUB_REPOSITORY`, `GITHUB_RUN_ID`,
-  `GITHUB_RUN_ATTEMPT`, and `GITHUB_EVENT_NAME`, which must be `push` (the
-  merge-triggered run) or `schedule` (nightly recovery). It counts the
-  run's area audits through the GitHub API, writes
-  `<out>/<name>/certification.json` per coverage anchor of the plan, prints
-  `[{"environment":…,"name":…,"certified":…}]`, and then advances each
-  environment's anchor (storing the plan by content). Each advance is
-  reported on stderr and under `## Coverage anchors advanced`. A run that is
-  not certified, or an anchor that may not move, is not an error. The
-  files and stdout are complete before the first advance, so an exit 7
-  after them means only that an anchor did not advance.
+- **`anchors certify`** verifies the completed main attempt named by
+  `--source-run` and `--source-attempt`. It writes one certification per
+  environment in the validated plan, then advances the anchors whose
+  evidence qualifies on main. The older `--plan` form takes run facts
+  from the Actions environment.
+- **`anchors historical`** reports audit-only historical schedule context.
+  It never advances an anchor or grants covered cells.
 - **`reuse check`** reads `GITHUB_EVENT_PATH`, `GITHUB_SHA`,
   `GITHUB_EVENT_NAME`, `GITHUB_REF`, `GITHUB_REPOSITORY`, and
   `GITHUB_OUTPUT`, and appends `reuse=true|false` and `run_id=<id or

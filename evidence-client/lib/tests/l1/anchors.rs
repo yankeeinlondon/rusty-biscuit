@@ -1016,18 +1016,17 @@ fn a_merge_triggered_push_run_certifies_and_a_nightly_advances_past_it() {
 }
 
 #[test]
-fn only_push_and_schedule_runs_certify_coverage() {
+fn push_recheck_and_historical_schedule_can_certify_coverage() {
     let world = world();
-    for event in ["pull_request", "workflow_dispatch"] {
-        let refused = event_run(&world, 1, event).expect_err("refused");
-        assert!(matches!(refused, EvidenceError::InvalidInput(_)), "{event}: {refused}");
-    }
+    let refused = event_run(&world, 1, "pull_request").expect_err("refused");
+    assert!(matches!(refused, EvidenceError::InvalidInput(_)), "{refused}");
+    let recheck = event_run(&world, 1, "workflow_dispatch").expect("re-check certifies");
+    assert!(matches!(advance(&world, &recheck).unwrap(), AdvanceOutcome::Created { .. }));
 
     // A stored anchor whose certification names another event does not verify.
-    advance(&world, &certified_run(&world, 1)).expect("advances");
     let stored = world.store.bytes(ANCHOR_KEY).expect("anchor");
     let mut envelope = AnchorEnvelope::load(&stored).expect("valid");
-    envelope.certification = envelope.certification.replace(r#""event":"schedule""#, r#""event":"pull_request""#);
+    envelope.certification = envelope.certification.replace(r#""event":"workflow_dispatch""#, r#""event":"pull_request""#);
     envelope.certification_sha256 = sha256(envelope.certification.as_bytes());
     world.store.insert(ANCHOR_KEY, envelope.to_canonical().expect("canonical").into_bytes());
     assert!(matches!(recovery(&resolve(&world, 2)), RecoveryReason::Invalid(_)));
@@ -1147,4 +1146,63 @@ fn the_environment_table_reads_names_and_events_and_refuses_every_other_shape() 
         let error = EnvironmentPolicy::table(document.as_bytes(), "environments.json").expect_err(shape);
         assert!(matches!(error, EvidenceError::InvalidInput(_)) && error.to_string().contains("environments.json"), "{shape}: {error}");
     }
+}
+
+#[test]
+fn historical_audits_require_a_nonempty_complete_successful_audit_set() {
+    use evidence_client::anchors::legacy_audits_passed;
+
+    for (jobs, passed) in [
+        (json!([]), false),
+        (json!([{"name":"area / coverage-audit","conclusion":"success"},
+                {"name":"area / Check required results","conclusion":"success"}]), true),
+        (json!([{"name":"area / coverage-audit","conclusion":"success"},
+                {"name":"area / Check required results","conclusion":"skipped"}]), false),
+    ] {
+        let api = FixedApi(BTreeMap::from([(
+            "repos/o/r/actions/runs/9/jobs?filter=latest&per_page=100&page=1".to_owned(),
+            json!({"jobs": jobs}),
+        )]), Mutex::new(0));
+        assert_eq!(ready(legacy_audits_passed(&api, "o/r", 9)).unwrap(), passed);
+    }
+    let malformed = FixedApi(BTreeMap::from([(
+        "repos/o/r/actions/runs/9/jobs?filter=latest&per_page=100&page=1".to_owned(),
+        json!({"jobs":[{"name":"area / coverage-audit","conclusion":"success"}, {"name":null}]}),
+    )]), Mutex::new(0));
+    assert!(ready(legacy_audits_passed(&malformed, "o/r", 9)).is_err());
+    assert!(ready(legacy_audits_passed(&job_pages(&[100; JOBS_MAX_PAGES]), "o/r", 9)).is_err());
+}
+
+#[test]
+fn a_recheck_certifies_a_completed_environment_when_another_build_fails() {
+    use evidence_client::anchors::certify_protected_run;
+
+    let mut plan: Value = serde_json::from_slice(&simple_run(1).plan).unwrap();
+    plan["packages"] = json!([{"package":"alpha", "area":"alpha", "gates":["L1"]}]);
+    let mut windows_cell = plan["cells"][0].clone();
+    windows_cell["environment"] = json!("windows-latest");
+    plan["cells"].as_array_mut().unwrap().push(windows_cell);
+    let mut windows_anchor = plan["coverage_anchors"][0].clone();
+    windows_anchor["environment"] = json!("windows-latest");
+    plan["coverage_anchors"].as_array_mut().unwrap().push(windows_anchor);
+    let bytes = plan.to_string().into_bytes();
+    let run = RunFacts { run_id: 18, attempt: 2, head: commit(1), tree: tree(1) };
+    let policy = [policy(), EnvironmentPolicy::new("windows-latest", &["workflow_dispatch"])];
+    let jobs = [
+        lossless(&json!({"name":"ci-gate","conclusion":"failure"})),
+        lossless(&json!({"name":"area-ci (alpha) / Check required results","conclusion":"failure"})),
+        lossless(&json!({"name":format!("area-ci (alpha) / wsl2 (alpha, L1, {ENV}, windows-latest) / Run guest tests"), "conclusion":"success"})),
+        lossless(&json!({"name":"build (windows-latest)","conclusion":"failure"})),
+    ];
+    let witnessed = BTreeSet::from([CellKey { package: "alpha".to_owned(), gate: "L1".to_owned(), environment: ENV.to_owned() }]);
+    let missing_output = certify_protected_run(&bytes, "recheck.json", &run, "workflow_dispatch", &policy, &jobs, &BTreeSet::new()).unwrap();
+    assert!(missing_output.iter().all(|item| !item.certified));
+    let results = certify_protected_run(&bytes, "recheck.json", &run, "workflow_dispatch", &policy, &jobs, &witnessed).unwrap();
+    assert_eq!(results.iter().map(|item| (item.environment.as_str(), item.certified)).collect::<Vec<_>>(),
+               [(ENV, true), ("windows-latest", false)]);
+    let cancelled = lossless(&json!({"name":"ci-gate","conclusion":"cancelled"}));
+    let mut jobs = jobs;
+    jobs[0] = cancelled;
+    let results = certify_protected_run(&bytes, "recheck.json", &run, "workflow_dispatch", &policy, &jobs, &witnessed).unwrap();
+    assert!(results.iter().all(|item| !item.certified));
 }

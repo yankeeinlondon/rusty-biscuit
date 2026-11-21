@@ -86,6 +86,14 @@ runs, each pull-request run and each `push`, `schedule`, or
 `GITHUB_API_URL` (HTTPS only) with `GITHUB_TOKEN` or `GH_TOKEN`, and writes
 only when the evidence authority is `r2`.
 
+Protected manual recovery supplies `--expected-main SHA`. The client
+checks the full current main commit before writing. The protected workflow
+keeps the per-attempt ingestion summary and the client stores an immutable
+audit under `rb/runs/<run-id>/<attempt>/audit/`. Its environment and job
+outcomes include a failed build or lost runner even if they uploaded no
+test report. An expired artifact is reported as missing proof.
+
+
 ### What refuses a whole run
 
 Nothing of the run is written (exit 1) unless GitHub reports all of this:
@@ -176,7 +184,7 @@ cells, such as the Windows and WSL2 cells only post-merge and nightly runs
 execute, have no pull request to promote from, so their evidence is written
 to `main/` directly; `anchors certify` and release readiness read it there.
 An append that cannot finish leaves the bundle pending on the ingest host
-for `retry-upload` and is exit 7.
+for protected ingestion replay and is exit 7.
 
 Gate-input identity keys need the pull request's head commit in `--repo`'s
 object database (for example `git fetch origin refs/pull/<n>/head`). Without

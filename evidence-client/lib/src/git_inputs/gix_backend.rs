@@ -1,14 +1,15 @@
 //! [`GixObjects`]: the production [`GitObjects`], reading a local repository's
 //! object database through `gix`.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
 use async_trait::async_trait;
 
-use super::objects::{CommitFields, parse_commit, parse_tree};
+use super::objects::{CommitFields, ObjectKind, parse_commit, parse_tree};
 use super::{GitObjects, ObjectId, RawTreeEntry};
 use crate::error::EvidenceError;
+use crate::inbox::InboxObjects;
 
 /// Committed objects of one local repository. Only the object database is
 /// read; the index and the working tree never are.
@@ -124,6 +125,53 @@ impl GixObjects {
         })
     }
 
+    /// Write the protocol tree and synthetic commit without modifying a ref,
+    /// index, working tree, or any ambient author metadata.
+    pub(crate) fn write_inbox_objects(
+        &self, parent: &ObjectId, members: &BTreeMap<String, Vec<u8>>,
+    ) -> Result<ObjectId, EvidenceError> {
+        let raw = parent.to_raw().ok_or_else(|| EvidenceError::InvalidInput("invalid inbox parent ID".to_owned()))?;
+        let repository = self.repository.to_thread_local();
+        let parent = gix::ObjectId::from_bytes_or_panic(&raw);
+        let unavailable = |error: &dyn std::fmt::Display| EvidenceError::Unavailable(format!("write Git inbox objects: {error}"));
+        let entry = |name: &str, mode: gix::objs::tree::EntryKind, oid| gix::objs::tree::Entry {
+            mode: mode.into(), filename: name.into(), oid,
+        };
+        let write_tree = |mut entries: Vec<gix::objs::tree::Entry>| {
+            entries.sort();
+            repository.write_object(gix::objs::Tree { entries })
+                .map(|id| id.detach()).map_err(|error| unavailable(&error))
+        };
+        use gix::objs::tree::EntryKind::{Blob, Tree};
+        let mut collections = Vec::new();
+        let mut blobs = Vec::new();
+        let mut root = Vec::new();
+        for (path, bytes) in members {
+            let id = repository.write_blob(bytes).map_err(|error| unavailable(&error))?.detach();
+            if let Some(name) = path.strip_prefix("collections/") {
+                collections.push(entry(name, Blob, id));
+            } else if let Some(name) = path.strip_prefix("blobs/sha256/") {
+                blobs.push(entry(name, Blob, id));
+            } else {
+                root.push(entry(path, Blob, id));
+            }
+        }
+        root.push(entry("collections", Tree, write_tree(collections)?));
+        if !blobs.is_empty() {
+            let sha256 = entry("sha256", Tree, write_tree(blobs)?);
+            root.push(entry("blobs", Tree, write_tree(vec![sha256])?));
+        }
+        let tree = write_tree(root)?;
+        let signature = gix::actor::Signature {
+            name: "Evidence Client".into(), email: "evidence-client@invalid".into(), ..Default::default()
+        };
+        let commit = gix::objs::Commit {
+            tree, parents: [parent].into_iter().collect(), author: signature.clone(), committer: signature,
+            encoding: None, message: "CI evidence submission\n".into(), extra_headers: Vec::new(),
+        };
+        repository.write_object(commit).map(|id| ObjectId(id.to_hex().to_string())).map_err(|error| unavailable(&error))
+    }
+
     fn malformed(id: &ObjectId, kind: &str) -> EvidenceError {
         EvidenceError::Malformed { key: format!("git:{}", id.0), reason: format!("unparsable {kind} object") }
     }
@@ -189,5 +237,34 @@ impl GitObjects for GixObjects {
             }
         }
         Ok((!incomplete).then_some(false))
+    }
+}
+
+#[async_trait]
+impl InboxObjects for GixObjects {
+    async fn inbox_commit(&self, id: &ObjectId) -> Result<Option<CommitFields>, EvidenceError> {
+        let Some(data) = self.commit_object(id)? else { return Ok(None) };
+        let trees = data.split(|byte| *byte == b'\n').take_while(|line| !line.is_empty())
+            .filter(|line| line.starts_with(b"tree ")).count();
+        if trees != 1 {
+            return Err(Self::malformed(id, "inbox commit"));
+        }
+        parse_commit(&data).map(Some).ok_or_else(|| Self::malformed(id, "inbox commit"))
+    }
+
+    async fn inbox_header(&self, id: &ObjectId) -> Result<Option<(ObjectKind, u64)>, EvidenceError> {
+        let Some(raw) = id.to_raw() else { return Ok(None) };
+        let repository = self.repository.to_thread_local();
+        let header = repository.try_find_header(gix::ObjectId::from_bytes_or_panic(&raw))
+            .map_err(|error| EvidenceError::Unavailable(format!("read Git object header {}: {error}", id.0)))?;
+        Ok(header.map(|header| {
+            let kind = match header.kind() {
+                gix::object::Kind::Blob => ObjectKind::Blob,
+                gix::object::Kind::Tree => ObjectKind::Tree,
+                gix::object::Kind::Commit => ObjectKind::Commit,
+                gix::object::Kind::Tag => ObjectKind::Tag,
+            };
+            (kind, header.size())
+        }))
     }
 }

@@ -170,6 +170,30 @@ binary's `evidence-client compatibility` prints (see [the CLI](cli.md)), so
 the installed binary must report the same document generations the pin
 records.
 
+## Bootstrap the first release
+
+1. Record the exact merged main SHA while notes are authoritative. Require a
+   successful main push run of `ci.yml` at that SHA and verify the notes and
+   cited report bytes for all four environments. The bootstrap certificate
+   also binds the hosted lint and check evidence.
+2. Dispatch `distribute-binaries.yml` on main with `mode=bootstrap`. Record
+   the successful run ID and verify its head equals the merged SHA. Its
+   bundle and smoke reports prove the five builds, including command
+   compatibility. This run publishes no assets.
+3. Dispatch `evidence-client-bootstrap.yml` on main with that
+   `bundle-run-id`. Verify its head and retain its certificate. Its protected
+   job publishes `evidence-client-cli-v0.1.0`. Check asset publication
+   separately. To recover an existing tag, use `distribute-binaries.yml`
+   with `mode=recover` and the same certificate and bundle provenance.
+4. Generate a candidate pin from the published assets as shown below. Install
+   through the pinned action on macOS, Linux, and native Windows. Run the
+   installer with Linux Python inside WSL2 and verify the installed Linux
+   binary there with no Rust toolchain. Record version and compatibility
+   for each environment.
+5. Merge the generated pin separately. Record the bootstrap SHA, build and
+   publication run IDs, certificate, five asset digests, and installation
+   receipts. These are live receipts and remain outstanding until observed.
+
 ## Pin a newly published release
 
 Generate the pin from the published release's own files, after downloading
@@ -178,15 +202,13 @@ them into an empty directory:
 ```sh
 tag=evidence-client-cli-v0.1.0
 gh api "repos/yankeeinlondon/rusty-biscuit/releases/tags/$tag" > release.json
-gh release download "$tag" --pattern distribution-provenance.json
-gh release download "$tag" --pattern 'evidence-client-cli-aarch64-apple-darwin.tar.xz'
-tar -xJf evidence-client-cli-aarch64-apple-darwin.tar.xz
-./evidence-client-cli-aarch64-apple-darwin/evidence-client compatibility > compatibility.json
+gh release download "$tag" --pattern distribution-provenance.json --pattern 'evidence-client-cli-*.tar.xz' --pattern 'evidence-client-cli-*.zip'
+gh run download "$bundle_run_id" --name distribution-smoke-aarch64-apple-darwin
 commit=$(git rev-parse "$tag^{commit}")
 
 python3 scripts/ci/evidence_client_pin.py generate \
   --provenance distribution-provenance.json --compatibility compatibility.json \
-  --release release.json --commit "$commit" --out .github/ci/evidence-client-pin.json
+  --release release.json --commit "$commit" --archives . --out .github/ci/evidence-client-pin.json
 python3 scripts/ci/evidence_client_pin.py check
 ```
 
@@ -199,7 +221,7 @@ python3 scripts/ci/evidence_client_pin.py check
 - the Release's `distribution-provenance.json` asset has the size and
   SHA-256 of the provenance file given;
 - all five archives are in both the provenance and the Release, with the
-  same size and SHA-256 in each;
+  same size and SHA-256 in each, and the local downloads match both;
 - the compatibility document's `client_version` is the release version.
 
 The output is canonical JSON (sorted keys, two-space indent, trailing

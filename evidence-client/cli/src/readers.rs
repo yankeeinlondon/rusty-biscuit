@@ -4,7 +4,6 @@
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::Arc;
 
 use clap::{Args, Subcommand};
 use evidence_client::canonical::canonical;
@@ -12,7 +11,7 @@ use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId};
 use evidence_client::inspection::{self, PendingRun, Run};
 use evidence_client::keys::branch_digest;
 use evidence_client::qualification::{
-    DecisionBinding, Plan, VerificationRequest, VerificationResult, decision_document, input_descriptors,
+    DecisionBinding, InboxReader, InboxRound, Plan, VerificationRequest, VerificationResult, decision_document, evaluate_sources, input_descriptors,
     rejections_file_text,
 };
 use evidence_client::scope::{self, EVENTS, ScopeVerification};
@@ -20,7 +19,7 @@ use evidence_client::{CellKey, EvidenceError, Forge, RepositoryContext, Scope};
 use renderable::tree::{ColumnAlign, RenderNode};
 
 use crate::forge::GitHubForge;
-use crate::support::{NoForge, OutputArgs, Rendered, client, env, heading, paragraph, parse, read, require_r2, row, run, strong};
+use crate::support::{OutputArgs, Rendered, authority, configured_store, env, heading, paragraph, parse, read, require_r2, row, run, store, strong};
 
 /// `scope-verify`'s exit when no receipt is reusable.
 const EXIT_SCOPE_MISS: u8 = 3;
@@ -66,6 +65,9 @@ pub struct VerifyArgs {
     /// Also read this branch's evidence (`refs/heads/<name>`).
     #[arg(long, value_name = "REF")]
     branch: Option<String>,
+    /// Compare staged main evidence during a paused cutover, without inbox reuse.
+    #[arg(long, conflicts_with_all = ["pull_request", "branch"])]
+    migration_comparison: bool,
     #[command(flatten)]
     output: OutputArgs,
 }
@@ -187,26 +189,73 @@ async fn verify(args: &VerifyArgs) -> Result<(Rendered, u8), EvidenceError> {
     let git = GixObjects::open(&args.repo)?;
     let tree = head_tree(&git, &head).await?;
 
-    require_r2("verify").await?;
-    let forge: Arc<dyn Forge> = match args.pull_request {
-        Some(number) => {
-            let forge = Arc::new(GitHubForge::from_env(&context.full_name, env)?);
-            verify_pull_request(forge.as_ref(), &context, number, &head).await?;
-            forge
+    let result = if args.migration_comparison {
+        use evidence_client::migration::{Authority, AuthoritySource};
+        let reading = authority().await?;
+        if reading.authority != Authority::Paused
+            || !matches!(reading.source, AuthoritySource::CanonicalMain(_))
+            || reading.commit.as_ref() != Some(&head)
+        {
+            return Err(EvidenceError::InvalidInput(
+                "migration comparison requires live paused authority at the requested main head".to_owned(),
+            ));
         }
-        None => Arc::new(NoForge),
+        let storage = store()?;
+        let forge = GitHubForge::from_env(&context.full_name, env)?;
+        evaluate_sources(&context, &git, &forge, Some(&storage), &request, None).await?
+    } else {
+        require_r2("verify").await?;
+        verify_authoritative(args, &context, &git, &head, &request).await?
     };
-    let client = client(&args.repo, forge)?;
-    let result = client.evaluate(&request).await?;
     if let Some(path) = &args.rejections {
         std::fs::write(path, rejections_file_text(&result))
             .map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", path.display())))?;
     }
-    // `Plan::from_bytes` accepted the bytes, so they are UTF-8.
     let plan_text = String::from_utf8_lossy(&plan_bytes);
     let binding = DecisionBinding { plan_sha256: evidence_client::canonical::identity(&plan_text), base, tree };
     let document = decision_document(&context, &request, &result, &binding);
     Ok((Rendered { data: parse(&canonical(&document))?, prose: decision_prose(&result) }, 0))
+}
+
+async fn verify_authoritative(
+    args: &VerifyArgs, context: &RepositoryContext, git: &GixObjects, head: &ObjectId,
+    request: &VerificationRequest,
+) -> Result<evidence_client::qualification::VerificationResult, EvidenceError> {
+    let runtime_forge = GitHubForge::for_inbox(&context.full_name, env);
+    let forge = GitHubForge::from_env(&context.full_name, env)?;
+    if let Some(number) = args.pull_request {
+        verify_pull_request(&forge, context, number, head).await?;
+    }
+    let (discovery, unavailable);
+    let (reader, scope_forge): (&dyn InboxReader, &dyn Forge) = match &runtime_forge {
+        Ok(runtime_forge) => {
+            discovery = evidence_client::github::Discovery {
+                forge: runtime_forge, git, repository_id: context.repository_id,
+            };
+            (&discovery, runtime_forge)
+        }
+        Err(error) => {
+            unavailable = UnavailableInbox(format!("inbox-unavailable: {error}"));
+            (&unavailable, &forge)
+        }
+    };
+    let configured = configured_store();
+    let storage = configured.as_ref().ok().and_then(Option::as_ref)
+        .map(|store| store as &dyn evidence_client::ObjectStore);
+    let mut result = evaluate_sources(context, git, scope_forge, storage, request, Some(reader)).await?;
+    if let Err(error) = configured {
+        result.rejections.push(format!("durable-evidence-unavailable: {error}"));
+    }
+    Ok(result)
+}
+
+struct UnavailableInbox(String);
+
+#[async_trait::async_trait]
+impl InboxReader for UnavailableInbox {
+    async fn discover(&self, _: &mut evidence_client::provenance::DiscoveryBudget) -> InboxRound {
+        InboxRound { diagnostics: vec![self.0.clone()], ..InboxRound::default() }
+    }
 }
 
 /// A pull request scope is read only for a same-repository pull request

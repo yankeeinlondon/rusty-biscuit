@@ -50,6 +50,8 @@ impl Host {
     pub fn run(&self, args: &[&str]) -> Output {
         let home = self.path("home");
         let mut command = Command::new(biscuit_test_harness::bin_exe!("evidence-client"));
+        command.env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "");
         command.args(args).env("HOME", &home).env("USERPROFILE", &home).env("BISCUIT_CI_EVIDENCE_DIR", self.path("evidence"));
         for (name, _) in std::env::vars() {
             if name.starts_with("EVIDENCE_") || name.starts_with("GITHUB_") || name == "GH_TOKEN" {
@@ -116,7 +118,7 @@ fn a_hook_publish_refuses_a_receipt_that_is_not_record_cells_output() {
 }
 
 #[test]
-fn a_hook_publish_on_an_unconfigured_host_is_refused_by_the_notes_authority() {
+fn a_hook_publish_without_a_bundle_keeps_authority_unavailable() {
     let host = Host::new();
     let receipt = host.path("receipt.json");
     write(&receipt, &format!("{{\"bundle\":\"{}\",\"test\":\"passed\"}}", "a".repeat(64)));
@@ -133,8 +135,8 @@ fn a_hook_publish_on_an_unconfigured_host_is_refused_by_the_notes_authority() {
         "--repo",
         &host.repo().display().to_string(),
     ]);
-    assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
-    assert!(stderr(&output).contains("publish-receipt refused: the evidence authority is notes"), "{}", stderr(&output));
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert!(stderr(&output).contains("not pending"), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
 }
 
@@ -186,10 +188,10 @@ fn retry_predecessor_prints_an_empty_line_when_the_authority_is_not_r2() {
 }
 
 #[test]
-fn retry_upload_on_an_unconfigured_host_replays_nothing() {
+fn inbox_submit_refuses_when_authority_is_unavailable() {
     let host = Host::new();
-    let output = host.run(&["retry-upload", "--repo", &host.repo().display().to_string()]);
+    let output = host.run(&["inbox", "submit", "--bundle", &"a".repeat(64), "--repo", &host.repo().display().to_string()]);
     assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
-    assert!(stderr(&output).contains("retry-upload refused: the evidence authority is notes"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("inbox submit refused: the evidence authority is paused"), "{}", stderr(&output));
     assert!(output.stdout.is_empty());
 }

@@ -22,8 +22,8 @@ use evidence_client::contracts::{
 use evidence_client::git_inputs::{GixObjects, ObjectId};
 use evidence_client::keys::{InputDescriptor, Keys};
 use evidence_client::migration::{
-    ExportAction, GitNotes, ImportMode, ImportOutcome, ImportRequest, ImportSources, NoArtifacts, export_notes,
-    import_notes,
+    AUTHORITY_PATH, Authority, ExportAction, GitNotes, ImportMode, ImportOutcome, ImportRequest,
+    ImportSources, MainAuthority, MainFileError, NoArtifacts, export_notes, import_notes, read_authority,
 };
 use evidence_client::pending::{PendingStore, SourceContext};
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
@@ -267,7 +267,7 @@ fn run(
 ) -> Result<ImportOutcome, EvidenceError> {
     let git = GixObjects::open(&fixture.repo).expect("open fixture");
     let sources = ImportSources { git: &git, revisions: &git, reports, artifacts: &NoArtifacts, pending };
-    ready(import_notes(&request(tip), &sources, ImportMode::Import { store, staging }))
+    ready(import_notes(&request(tip), &sources, ImportMode::Import { store, staging, authority: evidence_client::migration::Authority::Paused, inventory: None }))
 }
 
 fn import(fixture: &Fixture, tip: &str, store: &MemoryStore) -> ImportOutcome {
@@ -561,13 +561,17 @@ fn three_bundles() -> (Fixture, String) {
     (fixture, parent.expect("tip"))
 }
 
-/// The journal with every entity tag blanked: tags name store versions,
-/// which differ between two stores that hold the same objects.
-fn without_etags(journal: &MigrationJournal) -> MigrationJournal {
+/// Compares the acknowledged bytes across independent stores, whose
+/// revision attempt IDs and ETags differ.
+fn acknowledged_content(journal: &MigrationJournal, store: &MemoryStore) -> MigrationJournal {
     let mut journal = journal.clone();
     for write in &mut journal.writes {
         for known in &mut write.acknowledged {
             known.etag = "-".to_owned();
+            if known.revision.starts_with("rb/revisions/") {
+                let record = store.bytes(&known.revision).expect("acknowledged revision");
+                known.revision = biscuit_hash::sha256_hash_bytes(&record);
+            }
         }
     }
     journal
@@ -576,7 +580,8 @@ fn without_etags(journal: &MigrationJournal) -> MigrationJournal {
 #[test]
 fn import_resumes_after_an_interrupted_write_without_repeating_an_effect() {
     let (fixture, tip) = three_bundles();
-    let uninterrupted = import(&fixture, &tip, &MemoryStore::new());
+    let control = MemoryStore::new();
+    let uninterrupted = import(&fixture, &tip, &control);
 
     let store = MemoryStore::new();
     let mut seen = 0;
@@ -602,12 +607,13 @@ fn import_resumes_after_an_interrupted_write_without_repeating_an_effect() {
             (key, etag)
         })
         .collect();
-    let resumed = run(&fixture, &tip, &store, &staging, &reader, None).expect("resume");
+    let fresh_staging = fixture.evidence("fresh-runner");
+    let resumed = run(&fixture, &tip, &store, &fresh_staging, &reader, None).expect("resume on another runner");
     for (key, etag) in &written {
         assert_eq!(&store.with(|objects| objects.etag(key)), etag, "{key} was written again");
     }
     assert_eq!(resumed.journal.state, "reconciled");
-    assert_eq!(without_etags(&resumed.journal), without_etags(&uninterrupted.journal), "the same final journal");
+    assert_eq!(acknowledged_content(&resumed.journal, &store), acknowledged_content(&uninterrupted.journal, &control), "the same final evidence");
 
     let calls = writes(&store);
     let again = run(&fixture, &tip, &store, &staging, &reader, None).expect("third run");
@@ -674,12 +680,112 @@ fn import_dry_run_plans_the_inventory_and_writes_nothing() {
 }
 
 #[test]
+fn a_changed_note_ref_invalidates_inventory_and_reconciliation_resumes_from_a_new_pin() {
+    let (fixture, tip) = three_bundles();
+    let store = MemoryStore::new();
+    let git = GixObjects::open(&fixture.repo).expect("open");
+    let reader = Counting::new();
+    let sources = ImportSources { git: &git, revisions: &git, reports: &reader, artifacts: &NoArtifacts, pending: None };
+    let request = request(&tip);
+    let staging = fixture.evidence("staging");
+    let dry_run = || ready(import_notes(&request, &sources, ImportMode::DryRun { store: Some(&store) }))
+        .expect("inventory").journal;
+    let import = |inventory| ready(import_notes(&request, &sources, ImportMode::Import {
+        store: &store, staging: &staging, authority: Authority::Paused, inventory: Some(inventory),
+    }));
+    let first = dry_run();
+    assert_eq!(import(&first).expect("initial migration").journal.state, "reconciled");
+
+    let bytes = report("delta");
+    let dir = fixture.reports("later", &[("delta-L1.xml", &bytes)]);
+    let later = observation(&Obs::new("delta", "fail", &dir, &bytes));
+    fixture.note(&remote(LINUX), &tip,
+        &collection(LINUX, &tip, &fixture.tree(&tip), std::slice::from_ref(&later)));
+    let before = writes(&store);
+    let error = import(&first).expect_err("stale inventory");
+    assert!(error.to_string().contains("inventory no longer matches"), "{error}");
+    assert_eq!(writes(&store), before, "no bucket writes after inventory moves");
+    let refreshed = dry_run();
+    assert_ne!(refreshed.refs, first.refs);
+    let outcome = import(&refreshed).expect("incremental import");
+    assert_eq!(outcome.journal.state, "reconciled");
+    assert_eq!(outcome.completed, 1);
+    assert_eq!(disposition(&outcome, &id(&later), &remote(LINUX)), "imported");
+}
+
+struct GitAuthority<'a>(&'a Fixture);
+
+#[async_trait]
+impl MainAuthority for GitAuthority<'_> {
+    async fn main_commit(&self, _: &RepositoryContext) -> Result<ObjectId, MainFileError> {
+        Ok(ObjectId(self.0.git(&["rev-parse", "refs/heads/main"], None)))
+    }
+
+    async fn file(&self, _: &RepositoryContext, commit: &ObjectId, path: &str) -> Result<Vec<u8>, MainFileError> {
+        Ok(self.0.git(&["show", &format!("{}:{path}", commit.0)], None).into_bytes())
+    }
+}
+
+#[test]
+fn cutover_and_rollback_follow_only_the_committed_main_ref() {
+    let fixture = Fixture::new();
+    let context = RepositoryContext::rusty_biscuit();
+    let mut parent = None;
+    for word in ["notes", "paused", "r2", "paused", "notes"] {
+        let document = json!({"kind": "cutover_state", "schema_version": 1, "state": word, "reason": "fixture"});
+        let blob = fixture.git(&["hash-object", "-w", "--stdin"], Some(document.to_string().as_bytes()));
+        let (directory, file) = AUTHORITY_PATH.rsplit_once('/').unwrap();
+        let ci = fixture.git(&["mktree"], Some(format!("100644 blob {blob}\t{file}\n").as_bytes()));
+        let github = fixture.git(&["mktree"], Some(format!("040000 tree {ci}\t{}\n", directory.split_once('/').unwrap().1).as_bytes()));
+        let tree = fixture.git(&["mktree"], Some(format!("040000 tree {github}\t.github\n").as_bytes()));
+        let mut args = vec!["commit-tree", &tree, "-m", word];
+        if let Some(previous) = parent.as_deref() {
+            args.extend(["-p", previous]);
+        }
+        let head = fixture.git(&args, None);
+        fixture.git(&["update-ref", "refs/heads/main", &head], None);
+        let reading = ready(read_authority(&GitAuthority(&fixture), &context, None));
+        assert_eq!(reading.authority.as_str(), word);
+        assert_eq!(reading.commit, Some(ObjectId(head.clone())));
+        parent = Some(head);
+    }
+}
+
+#[test]
+fn a_later_pass_without_proof_does_not_drop_the_latest_qualifying_pass() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "same-tree");
+    let b = fixture.commit(Some(&a), "same-tree");
+    let tree = fixture.tree(&b);
+    let bytes = report("alpha");
+    let kept = fixture.reports("retained", &[("alpha-L1.xml", &bytes)]);
+    let missing = fixture.root.join("expired").display().to_string();
+    let earlier = observation(&Obs::new("alpha", "pass", &kept, &bytes));
+    let later = observation(&Obs { run: "later", ..Obs::new("alpha", "pass", &missing, &bytes) });
+    fixture.note(&local(LINUX), &a, &collection(LINUX, &a, &tree, std::slice::from_ref(&earlier)));
+    fixture.note(&local(LINUX), &b, &collection(LINUX, &b, &tree, std::slice::from_ref(&later)));
+    let store = Arc::new(MemoryStore::new());
+    let imported = import(&fixture, &b, &store);
+    assert_eq!(disposition(&imported, &id(&earlier), &local(LINUX)), "imported");
+    assert_eq!(disposition(&imported, &id(&later), &local(LINUX)), "unavailable");
+    let verification = VerificationRequest::every_cell(
+        RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(b), plan().0,
+    ).expect("verification");
+    let decisions = ready(client(&fixture, store).evaluate(&verification)).expect("evaluate");
+    assert_eq!(decisions.accepted_evidence[0].identifier, id(&earlier));
+}
+
+#[test]
 fn import_refuses_once_the_authority_is_r2() {
     let (fixture, tip) = three_bundles();
     let store = MemoryStore::new();
-    store.insert("rb/control/cutover.json", r#"{"kind":"cutover_state","reason":"activated","schema_version":1,"state":"r2"}"#);
     let staging = fixture.evidence("staging");
-    let error = run(&fixture, &tip, &store, &staging, &Counting::new(), None).expect_err("refused");
+    let git = GixObjects::open(&fixture.repo).expect("open fixture");
+    let reports = Counting::new();
+    let sources = ImportSources { git: &git, revisions: &git, reports: &reports, artifacts: &NoArtifacts, pending: None };
+    let error = ready(import_notes(&request(&tip), &sources, ImportMode::Import {
+        store: &store, staging: &staging, authority: evidence_client::migration::Authority::R2, inventory: None,
+    })).expect_err("refused");
     assert!(error.to_string().contains("already r2"), "{error}");
     assert_eq!(writes(&store), 0);
 }
@@ -886,6 +992,13 @@ fn export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository()
     let host = fixture.evidence("host");
     let recorded = ready(recording::record(&after, &git, &NativeFiles, &host)).expect("records");
     ready(recording::publish(&client(&fixture, store.clone()), &recorded)).publication.expect("published");
+    let verification = VerificationRequest::every_cell(
+        RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(b.clone()), plan().0,
+    ).expect("verification");
+    let decisions = ready(client(&fixture, store.clone()).evaluate(&verification)).expect("evaluate failure");
+    assert!(decisions.blocked.contains_key(&CellKey {
+        package: "alpha".to_owned(), environment: LINUX.to_owned(), gate: "L1".to_owned(),
+    }), "an R2-only failure keeps the cell scheduled");
 
     let target = fixture.root.join("target");
     git_in(&fixture.root, &["clone", "-q", "--no-checkout", fixture.repo.to_str().expect("utf-8 path"), "target"], None);

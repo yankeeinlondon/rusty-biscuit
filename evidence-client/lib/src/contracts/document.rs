@@ -146,6 +146,13 @@ pub trait Document: Sized {
     const KIND: &'static str;
     /// The largest canonical form, and the largest input loaded.
     const MAX_BYTES: usize;
+    /// Whether this contract also reads its frozen version 1.
+    const READS_V1: bool = false;
+
+    /// The wire generation of this value.
+    fn schema_version(&self) -> u32 {
+        supported(Self::KIND)
+    }
 
     /// Reads the body. Returns `None` once a problem has been recorded.
     fn read(fields: &mut Fields<'_>) -> Option<Self>;
@@ -175,10 +182,18 @@ pub trait Document: Sized {
     ///
     /// As [`Self::load`], without the loader's problems.
     fn from_value(value: &Json) -> Result<Self, DocumentError> {
-        let mut fields = header(value, Self::KIND, "")?;
+        let mut fields = read_header(value, Self::KIND, "", Self::READS_V1)?;
         let document = Self::read(&mut fields);
+        let wire_version = fields.schema_version();
         fields.finish()?;
         let document = document.ok_or_else(|| DocumentError::Invalid(Vec::new()))?;
+        if wire_version != Some(u64::from(document.schema_version())) {
+            return Err(DocumentError::one(
+                "integrity",
+                "/revision",
+                "does not match this document's schema version",
+            ));
+        }
         let problems = document.invariants();
         if problems.is_empty() {
             Ok(document)
@@ -192,7 +207,7 @@ pub trait Document: Sized {
         let mut object = Object::new();
         object.insert("kind", Self::KIND).insert(
             "schema_version",
-            Json::uint(u64::from(supported(Self::KIND))),
+            Json::uint(u64::from(self.schema_version())),
         );
         for (key, value) in self.body().iter() {
             object.insert(&key.to_string_lossy(), value.clone());
@@ -254,6 +269,15 @@ pub(crate) fn header<'a>(
     kind: &str,
     pointer: &str,
 ) -> Result<Fields<'a>, DocumentError> {
+    read_header(value, kind, pointer, false)
+}
+
+fn read_header<'a>(
+    value: &'a Json,
+    kind: &str,
+    pointer: &str,
+    reads_v1: bool,
+) -> Result<Fields<'a>, DocumentError> {
     let mut fields = Fields::new(value, pointer, kind).map_err(DocumentError::Invalid)?;
     match fields.object.get("kind") {
         Some(found) if found.as_str() == Some(kind) => {}
@@ -282,6 +306,7 @@ pub(crate) fn header<'a>(
             ));
         }
         Some(found) if found.as_u64() == Some(u64::from(expected)) => {}
+        Some(found) if reads_v1 && found.as_u64() == Some(1) => {}
         Some(found) => {
             return Err(DocumentError::Incompatible {
                 kind: kind.to_owned(),
@@ -330,6 +355,10 @@ impl<'a> Fields<'a> {
 
     pub fn pointer(&self) -> &str {
         &self.pointer
+    }
+
+    pub(crate) fn schema_version(&self) -> Option<u64> {
+        self.object.get("schema_version")?.as_u64()
     }
 
     /// The pointer of member `name`.

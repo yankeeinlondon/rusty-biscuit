@@ -33,7 +33,8 @@ fn envelope(result: Value) -> String {
 fn route(method: &str, path: &str, created: &mut u32, graphql: &(u16, String)) -> (u16, String) {
     let account = format!("/client/v4/accounts/{ACCOUNT}");
     let bucket = format!("{account}/r2/buckets/{BUCKET}");
-    let groups = [("g-read", "Workers R2 Storage Bucket Item Read"), ("g-write", "Workers R2 Storage Bucket Item Write"), ("g-analytics", "Account Analytics Read")];
+    let groups = [("g-read", "Workers R2 Storage Bucket Item Read"), ("g-write", "Workers R2 Storage Bucket Item Write"), ("g-analytics", "Account Analytics Read"),
+        ("g-storage", "Workers R2 Storage Write"), ("g-tokens", "Account API Tokens Write")];
     match method {
         "GET" if path == bucket => (200, envelope(json!({"name": BUCKET, "storage_class": "Standard"}))),
         "GET" if path == format!("{bucket}/domains/managed") => (200, envelope(json!({"enabled": false}))),
@@ -44,6 +45,12 @@ fn route(method: &str, path: &str, created: &mut u32, graphql: &(u16, String)) -
             (200, envelope(json!(groups.iter().map(|(id, name)| json!({"id": id, "name": name})).collect::<Vec<_>>())))
         }
         "GET" if path == format!("{account}/tokens") => (200, envelope(json!([]))),
+        "GET" if path == format!("{account}/tokens/verify") => (200, envelope(json!({"id": "a".repeat(32), "status": "active"}))),
+        "GET" if path == format!("{account}/tokens/{}", "a".repeat(32)) => (200, envelope(json!({
+            "id": "a".repeat(32), "name": "management", "status": "active",
+            "policies": [{"effect": "allow", "resources": {format!("com.cloudflare.api.account.{ACCOUNT}"): "*"},
+                          "permission_groups": [{"id": "g-storage"}, {"id": "g-tokens"}, {"id": "g-analytics"}]}]
+        }))),
         "POST" if path == format!("{account}/tokens") => {
             *created += 1;
             (200, envelope(json!({"id": format!("token-{created}"), "value": format!("value-of-{created}")})))
@@ -228,6 +235,21 @@ fn usage_exits_0_ok_1_alert_and_7_unavailable() {
         let line: Value = serde_json::from_str(std::fs::read_to_string(journal).expect("journaled").trim()).expect("JSON");
         assert_eq!(line["outcome"], state);
     }
+}
+
+#[test]
+fn apply_refuses_unproven_analytics_before_mutating_or_opening_its_journal() {
+    let fake = Fake::start((403, String::new()));
+    let home = tempfile::tempdir().expect("home");
+    let journal = home.path().join("journal.jsonl");
+    let output = operator(home.path(), &fake.base(), true,
+        &["provision", "apply", "--journal", journal.to_str().expect("path"), "--output", "json"]);
+    assert_eq!(output.status.code(), Some(7));
+    let report: Value = serde_json::from_slice(&output.stdout).expect("structured error");
+    let message = report["error"]["message"].as_str().expect("message");
+    assert!(message.contains("Analytics") && !message.contains(TOKEN) && !message.contains(ACCOUNT), "{message}");
+    assert!(!journal.exists());
+    assert!(fake.requests().iter().all(|request| request.starts_with("GET ") || request == "POST /client/v4/graphql"));
 }
 
 #[test]

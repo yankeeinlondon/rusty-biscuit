@@ -102,6 +102,13 @@ impl EvidenceClient {
         crate::pending::publish(&self.context, self.services.store.as_ref(), bundle).await
     }
 
+    /// Reconcile input that reached durable storage after its merge boundary.
+    pub async fn reconcile_late(
+        &self, scope: &crate::keys::Scope, source: &crate::git_inputs::ObjectId, branch: &str,
+    ) -> Result<(), EvidenceError> {
+        crate::promotion::reconcile_late(&self.context, &self.services, scope, source, branch).await
+    }
+
     pub async fn promote(
         &self,
         request: &PromotionRequest,

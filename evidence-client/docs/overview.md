@@ -144,7 +144,7 @@ documents introduced for R2 storage all start at version 1.
 | `hosted` | hosted-cell envelopes (`hosted emit`) and the protected import of a pull-request run's artifacts, validated against GitHub ([hosted.md](hosted.md)) | built |
 | `config` | the protected host configuration file and the `EVIDENCE_R2_*` variables ([recording.md](recording.md)) | built |
 | `promotion` | promotion and its completed boundaries; the `Forge` trait ([promotion.md](promotion.md)) | built |
-| `retention` | classification, compaction, grace copies, two-sweep blob collection, and retention certificates ([retention.md](retention.md)) | built |
+| `retention` | classification, compaction, grace copies, two-sweep collection of unreferenced revisions and blobs, and retention certificates ([retention.md](retention.md)) | built |
 | `anchors` | coverage-anchor certification ([anchors.md](anchors.md)) | built |
 | `release` | readiness, publication authorization, and publication results ([release.md](release.md)) | built |
 | `scope` | scope receipts, which stay in Git notes ([scope.md](scope.md)) | built |

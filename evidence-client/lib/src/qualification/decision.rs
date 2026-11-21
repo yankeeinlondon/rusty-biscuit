@@ -88,7 +88,8 @@ pub fn decision_document(
         .insert("cells", Json::Array(cells))
         .insert("accepted", accepted_json(result))
         .insert("rejections", rejections_json(result))
-        .insert("blocked", blocked_json(result));
+        .insert("blocked", blocked_json(result))
+        .insert("known_failures", Json::Array(result.known_failures.values().cloned().map(Json::Object).collect()));
     Json::Object(document)
 }
 

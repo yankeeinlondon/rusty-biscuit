@@ -17,13 +17,18 @@ pub mod config;
 pub mod contracts;
 pub mod error;
 pub mod git_inputs;
+pub mod github;
 pub mod hosted;
+pub mod inbox;
+pub mod inbox_transport;
+
 pub mod inspection;
 pub mod keys;
 pub mod migration;
 pub mod operator;
 pub mod pending;
 pub mod promotion;
+pub mod provenance;
 pub mod qualification;
 pub mod recording;
 pub mod release;

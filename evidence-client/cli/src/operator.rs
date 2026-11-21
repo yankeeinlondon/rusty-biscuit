@@ -12,7 +12,7 @@ use evidence_client::EvidenceError;
 use evidence_client::canonical::{Json, Object, canonical};
 use evidence_client::operator::cloudflare::{ApiOptions, Cloudflare, Management, api_base};
 use evidence_client::operator::journal::{Entry, Journal, journal_path};
-use evidence_client::operator::provision::{Mode, ProvisionReport, ProvisionRequest, State, provision};
+use evidence_client::operator::provision::{Mode, ProvisionReport, ProvisionRequest, State, preflight, provision};
 use evidence_client::operator::usage::{UsageReport, UsageState, usage};
 use evidence_client::operator::{BUCKET, inventory};
 use evidence_client::storage::r2::ClassCounts;
@@ -52,6 +52,11 @@ pub enum Command {
 
 #[derive(Subcommand, Debug)]
 pub enum ProvisionCommand {
+    /// Verify the account-owned management token and redacted account identity.
+    Preflight {
+        #[command(flatten)]
+        output: OutputArgs,
+    },
     /// Report what exists, what is missing, and what drifted. Read-only.
     Inspect {
         #[command(flatten)]
@@ -98,7 +103,21 @@ pub fn dispatch(command: &Command) -> ExitCode {
             let prose = vec![
                 heading(format!("Evidence authority: {}", reading.authority.as_str())),
                 paragraph(vec![strong("Source "), RenderNode::text(reading.source_name())]),
+                paragraph(vec![RenderNode::text(reading.reason())]),
             ];
+            Ok((Rendered { data, prose }, 0))
+        }),
+        Command::Provision(ProvisionCommand::Preflight { output }) => run(output, async {
+            let (api, _) = cloudflare()?;
+            let account = preflight(&api, now()?).await?;
+            let data = serde_json::json!({
+                "kind": "evidence_management_preflight",
+                "schema_version": 1,
+                "account_fingerprint": account,
+                "capabilities": {"storage_management": "proven", "account_tokens_read": "proven",
+                                 "account_tokens_write": "proven", "analytics": "proven"},
+            });
+            let prose = vec![heading("Management capabilities verified".to_owned())];
             Ok((Rendered { data, prose }, 0))
         }),
         Command::Provision(ProvisionCommand::Inspect { args, output }) => {
@@ -159,6 +178,9 @@ fn error_document(error: &EvidenceError) -> Json {
 
 async fn provision_command(args: &ProvisionArgs, journal_args: Option<&JournalArgs>, mode: Mode) -> Result<(Rendered, u8), EvidenceError> {
     let (api, _) = cloudflare()?;
+    if mode == Mode::Apply {
+        preflight(&api, now()?).await?;
+    }
     let secrets = match &args.secrets_dir {
         Some(path) => path.clone(),
         None => journal_path(&home()?).with_file_name("secrets"),
@@ -246,8 +268,8 @@ fn counts(counts: &ClassCounts) -> Json {
 }
 
 async fn inventory_command(journal_args: &JournalArgs) -> Result<(Rendered, u8), EvidenceError> {
-    let mut journal_file = open_journal(journal_args)?;
     let store = store()?;
+    let mut journal_file = open_journal(journal_args)?;
     let context = evidence_client::RepositoryContext::rusty_biscuit();
     let report = match inventory::inventory(&store, &context).await {
         Ok(report) => report,

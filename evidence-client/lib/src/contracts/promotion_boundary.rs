@@ -18,6 +18,7 @@ use super::document::{
 };
 use super::cell_record::is_input_descriptor;
 use super::original::{ENVIRONMENTS, GATES};
+use super::pointers::valid_revision_binding;
 
 /// A merged pull request as the forge reported it when the boundary was
 /// computed.
@@ -355,11 +356,11 @@ impl PromotionBoundary {
                     "must be a gate-input identity, tree-{tree}, or narrowed/{filter-digest}/tree-{tree}",
                 ));
             }
-            if !source.revision.ends_with(&format!("/{}.json", source.sha256)) {
+            if !valid_revision_binding(&source.revision, &source.sha256) {
                 problems.push(problem(
                     "integrity",
                     &format!("{at}/revision"),
-                    "must end with /{sha256}.json: a revision is named by its canonical SHA-256",
+                    "must name a revision using a UUIDv4 attempt ID or its historical SHA-256",
                 ));
             }
             if source.contexts.is_empty() {

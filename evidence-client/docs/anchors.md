@@ -255,9 +255,12 @@ Not ported, and why:
   GitHub Actions API: paging, the search budget, foreign or unsuccessful
   runs, expired or duplicated artifacts, and the newest qualifying run. R2
   replaces that discovery: an environment has one anchor key.
-- **`legacy_audits_passed`** credited runs from before certifications
-  existed. An anchor is never initialized from a workflow conclusion alone,
-  so there is no legacy credit.
+- The protected `anchors historical` command recognizes both historical
+  audit names. It verifies a successful reachable scheduled run, the
+  policy committed at that run, a complete successful audit set, and the
+  absence of certifications for its scheduled environments. It reports
+  historical context with no covered cells. Durable R2 anchors continue
+  to require a verified certification.
 
 The matrix's raised cases become stored bytes: a duplicate key or trailing
 content inside the certification, and an unreadable artifact as an

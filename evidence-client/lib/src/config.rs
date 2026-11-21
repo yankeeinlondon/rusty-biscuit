@@ -125,12 +125,23 @@ pub fn from_variables(env: impl Fn(&str) -> Option<String>) -> Result<Option<Sto
     }))
 }
 
+/// Load a protected writer's credential, requiring the writer variable family.
+///
+/// # Errors
+///
+/// Refuses missing, conflicting, partial, and read-only credentials.
+pub fn writer(env: impl Fn(&str) -> Option<String>) -> Result<StorageConfig, EvidenceError> {
+    from_variables(env)?.filter(|config| config.access == Access::ReadWrite).ok_or_else(|| {
+        EvidenceError::InvalidInput("a protected write requires the EVIDENCE_R2_* writer credential".to_owned())
+    })
+}
+
 /// A value rule; the error names the rule, never the value.
 type Check = fn(&str) -> Result<(), &'static str>;
 
 /// One variable family: every member set and valid, or none set.
 fn family(env: &impl Fn(&str) -> Option<String>, names: &[&str; 4]) -> Result<Option<[String; 4]>, EvidenceError> {
-    let values = names.map(env);
+    let values = names.map(|name| env(name).filter(|value| !value.is_empty()));
     if values.iter().all(Option::is_none) {
         return Ok(None);
     }
@@ -262,11 +273,28 @@ pub fn from_file(path: &Path) -> Result<Option<StorageConfig>, EvidenceError> {
         return Ok(None);
     };
     let config = HostConfig::load(&bytes).map_err(|error| error.into_input_error(&path.display().to_string()))?;
+    if config.access != Access::ReadOnly {
+        return Err(EvidenceError::InvalidInput(format!("{}: /access must be read-only for a host file", path.display())));
+    }
     Ok(Some(StorageConfig {
         settings: config.settings,
         access: config.access,
         source: ConfigSource::HostFile(path.to_path_buf()),
     }))
+}
+
+/// Create an owner-restricted directory for client state.
+pub(crate) fn create_private_directory(path: &Path) -> Result<(), EvidenceError> {
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    builder.create(path).map_err(|error| EvidenceError::Unavailable(format!("{}: {error}", path.display())))?;
+    restrict_to_owner(path)
+}
+
+pub(crate) fn read_private(path: &Path) -> Result<Option<Vec<u8>>, EvidenceError> {
+    protected::read(path)
 }
 
 /// Whether a private file exists at `path`: `Ok(false)` when nothing is

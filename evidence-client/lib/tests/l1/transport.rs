@@ -520,6 +520,30 @@ fn evaluation_through_the_real_adapter_never_lists() {
     }
 }
 
+#[test]
+fn retention_refuses_a_key_repeated_across_listing_pages() {
+    let rig = rig();
+    let repeated = [("rb/main/alpha.json", "\"same\"", 10)];
+    rig.fake.reply([
+        list_page(&repeated, true, Some("more")),
+        list_page(&repeated, false, None),
+    ]);
+    let context = RepositoryContext::rusty_biscuit();
+    let client = EvidenceClient::new(context.clone(), Services {
+        store: Arc::new(rig.store),
+        git: Arc::new(Commits(BTreeMap::new())),
+        forge: Arc::new(Quiet),
+        clock: Arc::new(Quiet),
+        local: Arc::new(Quiet),
+    });
+    let request = evidence_client::retention::RetentionRequest::sweep(context);
+    let error = run(client.certify_retention(&request)).expect_err("incomplete listing");
+    assert!(matches!(error, EvidenceError::Unavailable(reason) if reason.contains("returned rb/main/alpha.json more than once")));
+    let requests = rig.fake.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|request| request.method == "GET"));
+}
+
 // --- Construction -----------------------------------------------------------
 
 #[test]

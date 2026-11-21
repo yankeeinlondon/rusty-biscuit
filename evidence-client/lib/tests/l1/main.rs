@@ -14,6 +14,9 @@ mod evaluate;
 mod fixture_corpora;
 mod generations;
 mod hosted;
+mod inbox;
+mod inbox_git;
+
 mod input_identity;
 mod keys;
 mod migration;
@@ -22,6 +25,7 @@ mod parity;
 mod pending;
 mod producers;
 mod promotion;
+mod provenance;
 mod qualification;
 mod readers;
 mod real_conditional_writes;

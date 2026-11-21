@@ -19,8 +19,8 @@ use bytes::Bytes;
 use evidence_client::canonical::{load_strict, observation_identity};
 use evidence_client::contracts::{
     Attachment, Availability, BatchMember, BlobRef, CellIndex, CellOutcome, CellRecord, CellRecordHeader,
-    CollectionGroup, ContentRef, Document, InventoryEntry, MergedPullRequest, PageRef, Pin, PinPage, PromotedCell,
-    PromotionBoundary, ReferenceKind, ReleaseAuthorizationCheck, ReleaseCandidate, ReleaseManifest, StoredCertificate,
+    CollectionGroup, ContentRef, ContextOrigin, ContextOutcome, Document, InventoryEntry, MergedPullRequest, PageRef, Pin, PinPage, PromotedCell,
+    PromotionBoundary, PromotionSource, ReferenceKind, ReleaseAuthorizationCheck, ReleaseCandidate, ReleaseManifest, SourceContext, StoredCertificate,
     SweepManifest, SweepPointer, parse_collection,
 };
 use evidence_client::git_inputs::ObjectId;
@@ -394,6 +394,29 @@ fn two_passes(store: &MemoryStore) -> (String, String) {
 // --- Lifecycle ------------------------------------------------------------------
 
 #[test]
+fn retention_compaction_writes_a_fresh_key_even_when_the_record_reproduces_earlier_bytes() {
+    let world = world();
+    let (older, _) = single("macos-latest", &commit(1), T1, "pass", "older");
+    let (newer, _) = single("macos-latest", &commit(2), T1, "pass", "newer");
+    let early = append(&world.store, &Scope::Main, "macos-latest", T1, &[&newer]);
+    let bytes = world.store.bytes(&early.revision.0).expect("original revision");
+    append(&world.store, &Scope::Main, "macos-latest", T1, &[&older]);
+
+    let first = world.sweep_at(T0);
+    assert_eq!(first.compacted.len(), 1);
+    let binding = CellIndex::load(&world.store.bytes(&early.index.0).expect("index")).expect("index binding");
+    let fresh = format!("rb/{}", binding.revision);
+    assert_ne!(fresh, early.revision.0);
+    assert_eq!(world.store.bytes(&fresh), Some(bytes));
+
+    let second = world.sweep_at(T0 + DAY);
+    assert!(second.deleted.iter().any(|entry| entry.key == early.revision.0));
+    assert!(world.has(&fresh));
+    let result = world.evaluate(&commit(2), &["macos-latest"]);
+    assert_eq!(state(&result, "macos-latest"), CellState::Accepted);
+}
+
+#[test]
 fn a_sweep_compacts_superseded_observations_and_keeps_unresolved_failures() {
     let world = world();
     let (p0, p1) = two_passes(&world.store);
@@ -440,13 +463,19 @@ fn lifecycle(page_size: Option<usize>) -> usize {
     };
     let world = world_with(store, history(&[]), &[]);
     let (_, p1) = two_passes(&world.store);
-    let revisions: Vec<String> = objects_under(&world.store, "rb/revisions/").into_keys().collect();
+    let previous = objects_under(&world.store, "rb/revisions/");
+    let revisions: Vec<String> = previous.keys().cloned().collect();
     assert_eq!(revisions.len(), 2, "each append wrote a revision");
 
     // Day 0: compaction leaves both earlier revisions unindexed.
     let first = world.sweep_at(T0);
     assert_eq!(first.compacted.len(), 1);
     assert!(revisions.iter().all(|key| world.has(key)), "nothing is deleted by a first sweep");
+    let index = world.keys.cell_index(&Scope::Main, &cell("macos-latest"), &inputs(T1)).expect("index");
+    let compacted = CellIndex::load(&world.store.bytes(&index.0).expect("indexed")).expect("index binding");
+    assert_eq!(compacted.schema_version(), 2);
+    let compacted_key = format!("rb/{}", compacted.revision);
+    assert!(!previous.contains_key(&compacted_key));
 
     // An hour later: too soon to compare against.
     let soon = world.sweep_at(T0 + HOUR);
@@ -462,10 +491,14 @@ fn lifecycle(page_size: Option<usize>) -> usize {
     assert_eq!(deleted, revisions.iter().map(String::as_str).collect::<Vec<_>>());
     assert_eq!(day1.sealed.len(), 2);
     for (sealed, original) in day1.sealed.iter().zip(&revisions) {
-        assert_eq!(sealed.key, original.replacen("rb/", "rb/superseded/2026-11-16/", 1));
+        let digest = sha256(&previous[original]);
+        let expected = original.strip_suffix(".json").expect("revision suffix")
+            .replacen("rb/", "rb/superseded/2026-11-16/", 1);
+        assert_eq!(sealed.key, format!("{expected}/{digest}.json"));
         assert!(world.has(&sealed.key) && !world.has(original));
     }
     assert!(world.has(&world.blob("run-p0")));
+    assert!(world.has(&compacted_key), "the live attempt survives pruning");
 
     // Fifteen days later the grace copies are prune-eligible: the report is
     // unreferenced for the first time, and kept.
@@ -579,6 +612,30 @@ fn a_stale_certificate_is_recalculated_and_endless_change_is_unavailable() {
 }
 
 #[test]
+fn retention_rechecks_the_index_immediately_before_pruning_a_revision() {
+    let world = world();
+    two_passes(&world.store);
+    world.sweep_at(T0);
+    let index = world.keys.cell_index(&Scope::Main, &cell("macos-latest"), &inputs(T1)).expect("index").0;
+    let mut checks = 0;
+    world.store.hook(Op::Head, &index, 2, {
+        let index = index.clone();
+        move |objects| {
+            checks += 1;
+            if checks == 2 {
+                let bytes = objects.bytes(&index).expect("index");
+                objects.insert(&index, bytes);
+            }
+            None
+        }
+    });
+    let sweep = world.sweep_at(T0 + DAY);
+    assert!(sweep.deleted.is_empty());
+    assert!(sweep.sweep.is_none(), "a raced sweep cannot become the next baseline");
+    assert_eq!(state(&world.evaluate(&commit(2), &["macos-latest"]), "macos-latest"), CellState::Accepted);
+}
+
+#[test]
 fn the_stored_certificate_manifest_and_pointer_name_each_other() {
     let world = world();
     two_passes(&world.store);
@@ -610,6 +667,50 @@ fn the_stored_certificate_manifest_and_pointer_name_each_other() {
     let manifest: SweepManifest = pointer.verify(&world.store.bytes(&sweep.0).expect("manifest")).expect("verifies");
     assert_eq!(certificate.key.0, format!("rb/maintenance/certificates/{}.json", manifest.certificate));
     assert!(manifest.previous.is_some() && manifest.unindexed.is_empty(), "{manifest:?}");
+}
+
+#[test]
+fn retention_v1_sweep_is_readable_but_requires_two_fresh_observations() {
+    let world = world();
+    let stray = world.blob("historical-orphan");
+    world.store.insert(&stray, report("historical-orphan"));
+    let first = world.sweep_at(T0).sweep.expect("first sweep");
+    let bytes = world.store.bytes(&first.0).expect("manifest");
+    let historic = String::from_utf8(bytes.to_vec()).expect("UTF-8")
+        .replace("\"schema_version\":2", "\"schema_version\":1");
+    let digest = sha256(historic.as_bytes());
+    world.store.insert(&world.keys.sweep(&digest).expect("sweep key").0, historic.clone());
+    let pointer_key = world.keys.sweep_pointer().expect("pointer key");
+    world.store.insert(&pointer_key.0, json!({
+        "kind": "sweep_pointer", "schema_version": 1, "sweep": digest, "bytes": historic.len(), "time": T0,
+    }).to_string());
+    let stored = SweepManifest::load(historic.as_bytes()).expect("historical manifest");
+    assert_eq!(stored.to_canonical().expect("round trip"), historic);
+
+    let fresh = world.sweep_at(T0 + DAY);
+    assert!(fresh.complete && fresh.sweep.is_some());
+    assert!(fresh.deleted.is_empty());
+    assert!(world.has(&stray));
+    let pointer = SweepPointer::load(&world.store.bytes(&pointer_key.0).expect("current")).expect("pointer");
+    assert_eq!(pointer.schema_version(), 2);
+    let next = world.sweep_at(T0 + 2 * DAY);
+    assert_eq!(keys_of(&next.deleted), [stray.as_str()]);
+}
+
+#[test]
+fn retention_preserves_a_valid_legacy_receipt_while_pruning_uncited_blobs() {
+    let world = world();
+    let receipt = world.keys.legacy("macos-latest", &ObjectId(T1.to_owned())).expect("legacy key");
+    world.store.insert(&receipt.0, json!({
+        "schema_version": 1, "environment": "macos-latest", "head": commit(1), "tree": T1,
+    }).to_string());
+    let stray = world.blob("stray");
+    world.store.insert(&stray, report("stray"));
+    world.sweep_at(T0);
+    let sweep = world.sweep_at(T0 + DAY);
+    assert!(sweep.complete);
+    assert_eq!(keys_of(&sweep.deleted), [stray.as_str()]);
+    assert!(world.has(&receipt.0));
 }
 
 // --- Pull-request cleanup ---------------------------------------------------------
@@ -760,6 +861,7 @@ fn release(world: &World, run: &str) -> Released {
     let mut blobs = vec![ContentRef::of(report_bytes.as_bytes()), ContentRef::of(proof_bytes.as_bytes())];
     blobs.sort_by(|left, right| left.sha256.cmp(&right.sha256));
     let pin = Pin {
+        revision: None,
         cell: cell("ubuntu-latest"),
         observation,
         index: world.keys.cell_index(&Scope::Main, &cell("ubuntu-latest"), &inputs(T1)).expect("key").0,
@@ -774,6 +876,7 @@ fn release(world: &World, run: &str) -> Released {
     world.store.insert(&pin_page, page.to_canonical().expect("canonical"));
 
     let manifest = ReleaseManifest {
+        approval: None,
         repository_id: context().repository_id,
         head: commit(2),
         tree: T1.to_owned(),
@@ -789,6 +892,47 @@ fn release(world: &World, run: &str) -> Released {
     let manifest_key = world.keys.release(tag).expect("key").0;
     world.store.insert(&manifest_key, manifest.to_canonical().expect("a valid manifest"));
     Released { manifest: manifest_key, pin_page, snapshot: snapshot_key, report: report_key, proof: proof_key }
+}
+
+#[test]
+fn retention_holds_the_exact_revision_and_blobs_cited_by_a_promotion() {
+    let world = world();
+    let scope = Scope::PullRequest(7);
+    let (older, _) = single("macos-latest", &commit(1), T1, "pass", "promoted");
+    let (newer, _) = single("macos-latest", &commit(2), T1, "pass", "newer");
+    let prior = append(&world.store, &scope, "macos-latest", T1, &[&older]);
+    let bytes = world.store.bytes(&prior.revision.0).expect("revision");
+    let record = CellRecord::load(&bytes).expect("record");
+    let origin = record.groups()[0].collection_id().to_owned();
+    let (key, boundary) = boundary(5, &[7]);
+    let mut boundary = PromotionBoundary::load(&boundary).expect("boundary");
+    boundary.cells[0].outcome = CellOutcome::Promoted;
+    boundary.sources.push(PromotionSource {
+        pull_request: 7,
+        scope: scope.label(),
+        cell: cell("macos-latest"),
+        inputs: format!("tree-{T1}"),
+        index: prior.index.0.strip_prefix("rb/").expect("repository").to_owned(),
+        etag: prior.etag.0,
+        revision: prior.revision.0.strip_prefix("rb/").expect("repository").to_owned(),
+        sha256: sha256(&bytes),
+        contexts: vec![SourceContext {
+            origin: ContextOrigin::Collection(origin),
+            environment: "macos-latest".to_owned(),
+            head: commit(1),
+            tree: T1.to_owned(),
+            outcome: ContextOutcome::Promoted,
+        }],
+    });
+    world.store.insert(&key, boundary.to_canonical().expect("completed promotion"));
+    append(&world.store, &scope, "macos-latest", T1, &[&newer]);
+
+    world.sweep_at(T0);
+    let next = world.sweep_at(T0 + DAY);
+    assert!(next.complete, "{next:?}");
+    assert_eq!(world.store.bytes(&prior.revision.0), Some(bytes));
+    assert!(world.has(&world.blob("promoted")));
+    assert!(next.preserved.iter().any(|entry| entry.key == prior.revision.0));
 }
 
 #[test]

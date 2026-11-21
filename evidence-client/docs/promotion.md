@@ -198,7 +198,8 @@ every lookup and merge finished. It records:
 - `cells`: each requested cell, `promoted` or `missing`;
 - `sources`: every record found, with the index key, its exact ETag, the
   revision it named, and each original group's context (collection ID or
-  command run, environment, head, tree) and comparison outcome;
+  command run, environment, head, tree) and comparison outcome. Retention
+  holds the cited revision and its proof bytes;
 - `plan_sha256`: the plan, stored at `rb/plans/sha256/<digest>`.
 
 ```json
@@ -208,7 +209,7 @@ every lookup and merge finished. It records:
  "cells":[{"package":"alpha","environment":"macos-latest","gate":"L1","outcome":"promoted"}],
  "sources":[{"pull_request":2,"scope":"prs/2","package":"alpha","environment":"macos-latest","gate":"L1",
    "inputs":"<identity>","index":"prs/2/alpha/macos-latest/L1/<identity>.json","etag":"\"…\"",
-   "revision":"revisions/prs/2/…/<sha256>.json","sha256":"<sha256>",
+   "revision":"revisions/prs/2/…/<attempt>.json","sha256":"<sha256>",
    "contexts":[{"collection_id":"<id>","environment":"macos-latest","head":"<P2>","tree":"<tree>","outcome":"promoted"}]}]}
 ```
 

@@ -6,7 +6,9 @@
 //! public contracts, as a producer would build them.
 
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -18,12 +20,14 @@ use evidence_client::contracts::{
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::{InputDescriptor, Keys};
 use evidence_client::storage::ObjectKey;
-use evidence_client::storage::append::{APPEND_ROUNDS, AppendOutcome, AppendReceipt, BlobSource, append_record};
-use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
+use evidence_client::storage::r2::{R2Options, R2Settings, R2Store};
+use evidence_client::storage::append::{APPEND_ROUNDS, AppendOutcome, AppendReceipt, BlobSource, append_record, append_record_with_clock};
+use evidence_client::{CellKey, Clock, EvidenceError, RepositoryContext, Scope};
 use serde_json::{Value, json};
 
 use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::ready;
+use crate::common::s3_fake::{Reply, S3Fake};
 
 const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 const TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
@@ -235,7 +239,8 @@ fn the_first_append_creates_blob_revision_and_index_in_order() {
     assert_eq!(receipt.outcome, AppendOutcome::Created);
     assert_eq!(receipt.rounds, 1);
     assert_eq!(receipt.index, ObjectKey(INDEX.to_owned()));
-    assert_eq!(receipt.revision, revision_key(&first));
+    assert_ne!(receipt.revision, revision_key(&first));
+    assert_eq!(keys().parse_revision(&receipt.revision).expect("attempt").1.len(), 32);
     assert!(receipt.restored.is_empty());
     assert_eq!(indexed(&store), first);
     let blob = format!("rb/{}", blob_key(&sha256(REPORT.as_bytes())));
@@ -271,17 +276,60 @@ fn a_second_producer_merges_and_both_observations_survive() {
     let store = MemoryStore::new();
     let first = record(&[collection("pass", "one")]);
     let second = record(&[collection("fail", "two")]);
-    append(&store, &first).expect("first");
+    let previous = append(&store, &first).expect("first");
 
     let receipt = append(&store, &second).expect("second");
 
     assert_eq!(receipt.outcome, AppendOutcome::Merged);
     let merged = first.merge(&second).expect("mergeable");
-    assert_eq!(receipt.revision, revision_key(&merged));
+    assert_ne!(receipt.revision, previous.revision);
+    assert_ne!(receipt.revision, revision_key(&merged));
     assert_eq!(indexed(&store), merged);
     assert_eq!(observation_count(&indexed(&store)), 2);
-    assert!(store.bytes(&revision_key(&first).0).is_some(), "the old revision stays until cleanup");
+    assert!(store.bytes(&previous.revision.0).is_some(), "the old revision stays until cleanup");
     assert_eq!(store.count(Op::PutMatch), 1);
+}
+
+#[test]
+fn append_writes_the_attempt_key_and_exact_index_etag_over_s3() {
+    let fake = S3Fake::start();
+    let store = R2Store::with_options(
+        &R2Settings {
+            endpoint: fake.endpoint(),
+            bucket: "evidence".to_owned(),
+            access_key_id: "AKIDTEST".to_owned(),
+            secret_access_key: "loopback".to_owned(),
+        },
+        R2Options { allow_http: true, ..R2Options::default() },
+    ).expect("S3 client");
+    let first = record(&[collection("pass", "one")]);
+    let (historic_key, historic, index) = published(&first);
+    fake.reply([
+        Reply::put("\"blob\""),
+        Reply::object("\"multipart-7\"", index.to_vec()),
+        Reply::object("\"historic\"", historic.to_vec()),
+        Reply::put("\"revision\""),
+        Reply::put("\"next-index\""),
+        Reply::head("\"blob\"", REPORT.len() as u64),
+    ]);
+    let second = record(&[collection("fail", "two")]);
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+    let receipt = runtime.block_on(append_record(
+        &store, &keys(), &Scope::Main, &inputs(), &second, &Retained::all(),
+    )).expect("append over S3");
+
+    let requests = fake.requests();
+    assert_eq!(requests.len(), 6);
+    assert!(requests[2].path.ends_with(&historic_key));
+    assert_eq!(requests[3].header("if-none-match"), Some("*"));
+    assert!(requests[3].path.ends_with(&receipt.revision.0));
+    assert_eq!(requests[4].header("if-match"), Some("\"multipart-7\""));
+    let next = CellIndex::load(&requests[4].body).expect("published binding");
+    assert_eq!(next.schema_version(), 2);
+    assert_eq!(format!("rb/{}", next.revision), receipt.revision.0);
+    next.verify(&requests[3].body).expect("binding matches the body");
+    assert_eq!(CellRecord::load(&requests[3].body).expect("record"), first.merge(&second).expect("merge"));
+    assert_eq!(receipt.etag.0, "\"next-index\"");
 }
 
 // --- Conflicts --------------------------------------------------------------------
@@ -321,8 +369,10 @@ fn different_bytes_under_the_merged_revision_key_are_integrity() {
     let first = record(&[collection("pass", "one")]);
     let second = record(&[collection("fail", "two")]);
     append(&store, &first).expect("first");
-    let merged = first.merge(&second).expect("mergeable");
-    store.insert(&revision_key(&merged).0, "not the revision");
+    store.hook_key(Op::PutCreate, REVISIONS, 1, |key, objects| {
+        objects.insert(key, "not the revision");
+        None
+    });
     let index = store.bytes(INDEX);
 
     let error = append(&store, &second).expect_err("collision");
@@ -446,20 +496,21 @@ fn an_index_write_that_never_committed_is_retried_conditionally() {
 }
 
 #[test]
-fn a_lost_revision_response_reuses_the_deterministic_revision() {
+fn a_lost_revision_response_reconciles_only_the_current_attempt() {
     let store = MemoryStore::new();
     let first = record(&[collection("pass", "one")]);
     store.hook(Op::PutCreate, REVISIONS, 1, |_| Some(Fault::LoseResponse(unavailable())));
 
     let receipt = append(&store, &first).expect("appended");
 
-    assert_eq!(receipt.revision, revision_key(&first));
+    assert_ne!(receipt.revision, revision_key(&first));
+    assert_eq!(keys().parse_revision(&receipt.revision).expect("attempt").1.len(), 32);
     assert_eq!(writes(&store, REVISIONS), 1, "the revision is written once");
     assert_eq!(indexed(&store), first);
 }
 
 #[test]
-fn a_retry_after_a_crash_between_revision_and_index_reuses_the_revision() {
+fn a_retry_after_a_crash_before_indexing_creates_a_new_attempt() {
     let store = MemoryStore::new();
     let first = record(&[collection("pass", "one")]);
     store.hook(Op::PutCreate, INDEX, 1, |_| Some(Fault::Fail(EvidenceError::Unauthorized("token revoked".into()))));
@@ -469,7 +520,61 @@ fn a_retry_after_a_crash_between_revision_and_index_reuses_the_revision() {
 
     assert_eq!(receipt.outcome, AppendOutcome::Created);
     let revisions: Vec<String> = store.keys().into_iter().filter(|key| key.starts_with(REVISIONS)).collect();
-    assert_eq!(revisions, [revision_key(&first).0]);
+    assert_eq!(revisions.len(), 2);
+    assert!(revisions.contains(&receipt.revision.0));
+    assert!(revisions.iter().all(|key| store.bytes(key).expect("revision") == canonical(&first)));
+    assert_eq!(indexed(&store), first);
+}
+
+struct AttemptClock(AtomicU64);
+
+impl Clock for AttemptClock {
+    fn now(&self) -> SystemTime {
+        SystemTime::UNIX_EPOCH + Duration::from_secs(self.0.load(Ordering::Relaxed))
+    }
+}
+
+#[test]
+fn an_expired_revision_is_never_indexed_even_when_its_bytes_match() {
+    let store = MemoryStore::new();
+    let first = record(&[collection("pass", "one")]);
+    let clock = Arc::new(AttemptClock(AtomicU64::new(1)));
+    store.hook(Op::PutCreate, REVISIONS, 1, {
+        let clock = clock.clone();
+        move |_| {
+            clock.0.fetch_add(3600, Ordering::Relaxed);
+            None
+        }
+    });
+
+    let receipt = ready(append_record_with_clock(
+        &store, &keys(), &Scope::Main, &inputs(), &first, &Retained::all(), clock.as_ref(),
+    )).expect("fresh attempt");
+
+    assert_eq!(receipt.rounds, 2);
+    let creates: Vec<_> = store.calls().into_iter()
+        .filter(|(op, key)| *op == Op::PutCreate && key.starts_with(REVISIONS))
+        .collect();
+    assert_eq!(creates.len(), 2);
+    assert_ne!(creates[0].1, creates[1].1);
+    assert_eq!(creates[1].1, receipt.revision.0);
+    assert_eq!(store.bytes(&creates[0].1), store.bytes(&creates[1].1));
+    assert_eq!(writes(&store, INDEX), 1);
+    assert_eq!(indexed(&store), first);
+}
+
+#[test]
+fn replay_of_an_indexed_historical_revision_does_not_republish_its_key() {
+    let store = MemoryStore::new();
+    let first = record(&[collection("pass", "one")]);
+    publish(&store, &first);
+    let original = store.bytes(INDEX).expect("historic index");
+    let receipt = append(&store, &first).expect("reconciles historic index");
+    assert_eq!(receipt.outcome, AppendOutcome::AlreadyPresent);
+    assert_eq!(receipt.revision, revision_key(&first));
+    assert_eq!(store.bytes(INDEX), Some(original));
+    assert_eq!(writes(&store, REVISIONS), 0);
+    assert_eq!(writes(&store, INDEX), 0);
 }
 
 // --- Limits and blobs -----------------------------------------------------------------
@@ -591,12 +696,31 @@ fn an_unreadable_stored_index_is_malformed() {
 }
 
 #[test]
+fn an_index_cannot_read_a_valid_attempt_key_for_another_cell() {
+    let store = MemoryStore::new();
+    let first = record(&[collection("pass", "one")]);
+    let written = append(&store, &first).expect("published");
+    let mut index = CellIndex::load(&store.bytes(INDEX).expect("index")).expect("valid");
+    index.revision = index.revision.replace("/alpha/", "/bravo/");
+    let another_cell = format!("rb/{}", index.revision);
+    store.insert(&another_cell, store.bytes(&written.revision.0).expect("same revision bytes"));
+    store.insert(INDEX, index.to_canonical().expect("shaped index"));
+
+    let error = ready(evidence_client::recording::read_record(
+        &store, &keys(), &Scope::Main, &cell(), &inputs(),
+    )).expect_err("cross-cell citation");
+
+    assert!(matches!(error, EvidenceError::Malformed { key, .. } if key == INDEX));
+    assert!(!store.calls().iter().any(|(op, key)| *op == Op::Get && key == &another_cell));
+}
+
+#[test]
 fn a_stored_index_of_another_generation_is_incompatible() {
     let store = MemoryStore::new();
     let first = record(&[collection("pass", "one")]);
     let text = canonical(&first);
     let index = json!({
-        "kind": "cell_index", "schema_version": 2,
+        "kind": "cell_index", "schema_version": 3,
         "revision": revision_key(&first).0.strip_prefix("rb/").expect("segment"),
         "sha256": sha256(text.as_bytes()), "bytes": text.len(),
     });
@@ -604,7 +728,7 @@ fn a_stored_index_of_another_generation_is_incompatible() {
 
     let error = append(&store, &record(&[collection("fail", "two")])).expect_err("incompatible");
 
-    assert!(matches!(&error, EvidenceError::IncompatibleVersion { kind, found, .. } if kind == "cell_index" && found == "2"), "{error}");
+    assert!(matches!(&error, EvidenceError::IncompatibleVersion { kind, found, .. } if kind == "cell_index" && found == "3"), "{error}");
 }
 
 #[test]

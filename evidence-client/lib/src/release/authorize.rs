@@ -33,7 +33,7 @@ use crate::retention::scan::{put_content_named, read_pages, write_pages};
 use crate::storage::ObjectStore;
 use crate::storage::plans::put_plan;
 
-use super::readiness;
+use super::{readiness, reviewed};
 use super::{
     AuthorizationBasis, AuthorizationOutcome, CandidatePublication, CandidateState,
     PreparedPublication, ReleaseRequest, pin_page_key,
@@ -86,7 +86,11 @@ pub(super) async fn authorize(
     match prepared {
         Some((bytes, manifest)) => reconcile(context, services, request, outcome, bytes, manifest).await,
         None => {
-            fresh(context, services, request, &mut outcome).await?;
+            if request.require_approval && request.approval.is_none() {
+                return Ok(refuse(outcome, AuthorizationOutcome::Refused,
+                    vec!["release-approval-required: no accepted Release PR was verified".to_owned()]));
+            }
+            fresh(context, services, request, &mut outcome, None).await?;
             Ok(outcome)
         }
     }
@@ -143,7 +147,13 @@ async fn reconcile(
     }
 
     let tagged = members.iter().any(|(_, facts, _)| facts.target.is_some());
+    if tagged || request.approval.is_some() {
+        reviewed::verify_pins(services.store.as_ref(), context, &manifest).await?;
+    }
     let basis = if tagged {
+        if manifest.approval.is_some() && reviewed::selected(services.store.as_ref(), &keys, &manifest).await?.is_none() {
+            return Err(EvidenceError::Integrity("matching tag exists without a selected authorization attempt".into()));
+        }
         AuthorizationBasis::Recovery
     } else {
         let tip = main_tip(services).await?;
@@ -175,6 +185,33 @@ async fn reconcile(
                 )],
             ));
         }
+        if request.require_approval && request.approval.is_none() {
+            return Ok(refuse(outcome, AuthorizationOutcome::Refused,
+                vec!["release-approval-required: an unstarted batch requires a verified accepted Release PR".to_owned()]));
+        }
+        if let Some(accepted) = &request.approval {
+            if manifest.approval.as_ref() != Some(&accepted.approval()) {
+                return Err(EvidenceError::Integrity("a different comparison authorized the prepared batch".into()));
+            }
+            // An unchanged attempt can be used as is only when every package
+            // resolves to the selector. A lost prepare response is recoverable.
+            accepted.verify_and_pin(context, services, request).await?;
+            let initial = initial_manifest(services.store.as_ref(), &keys, context, &manifest.lead_tag).await?
+                .ok_or_else(|| EvidenceError::Integrity("reviewed release is missing the lead manifest".into()))?;
+            for member in &manifest.batch {
+                let key = keys.release(&member.candidate.tag)?;
+                put_content_named(services.store.as_ref(), &key, Bytes::from(initial.0.clone()), CONTROL_DOCUMENT_LIMIT).await?;
+            }
+            if !consulted_unchanged(services.store.as_ref(), &keys, &manifest).await? {
+                fresh(context, services, request, &mut outcome, Some((&bytes, &manifest))).await?;
+                return Ok(outcome);
+            }
+            if main_tip(services).await? != head || !consulted_unchanged(services.store.as_ref(), &keys, &manifest).await? {
+                return Ok(refuse(outcome, AuthorizationOutcome::Refused,
+                    vec!["release-authorization-moved: main or evidence changed during final validation".to_owned()]));
+            }
+            reviewed::select(services.store.as_ref(), &keys, &manifest, &bytes, None).await?;
+        }
         if consulted_unchanged(services.store.as_ref(), &keys, &manifest).await? {
             AuthorizationBasis::Rechecked
         } else {
@@ -195,9 +232,15 @@ async fn reconcile(
         }
     };
     // A crash between two manifest writes left some tags without theirs.
+    let initial_bytes = if manifest.approval.is_some() {
+        initial_manifest(services.store.as_ref(), &keys, context, &manifest.lead_tag).await?
+            .ok_or_else(|| EvidenceError::Integrity("missing lead manifest for its selected batch".into()))?.0
+    } else {
+        bytes
+    };
     for member in &manifest.batch {
         let key = keys.release(&member.candidate.tag)?;
-        put_content_named(services.store.as_ref(), &key, Bytes::from(bytes.clone()), CONTROL_DOCUMENT_LIMIT).await?;
+        put_content_named(services.store.as_ref(), &key, Bytes::from(initial_bytes.clone()), CONTROL_DOCUMENT_LIMIT).await?;
     }
     let unfinished: Vec<&BatchMember> = members
         .iter()
@@ -224,6 +267,7 @@ async fn fresh(
     services: &Services,
     request: &ReleaseRequest,
     outcome: &mut PreparedPublication,
+    previous: Option<(&[u8], &ReleaseManifest)>,
 ) -> Result<(), EvidenceError> {
     let keys = Keys::new(context);
     let store = services.store.as_ref();
@@ -272,6 +316,12 @@ async fn fresh(
         .collect();
     batch.sort_by(|left, right| left.candidate.tag.cmp(&right.candidate.tag));
     let lead = batch[0].candidate.tag.clone();
+    if previous.is_some_and(|(_, manifest)| manifest.batch != batch) {
+        return Err(EvidenceError::Integrity("candidate tags or previous targets changed since preparation".into()));
+    }
+    if let Some(approval) = &request.approval {
+        approval.verify_and_pin(context, services, request).await?;
+    }
 
     for round in 1..=FRESHNESS_ROUNDS {
         let report = readiness::ready(context, services, request).await?;
@@ -300,6 +350,7 @@ async fn fresh(
                 observation: evidence.observation.clone(),
                 index: evidence.index.0.clone(),
                 index_etag: evidence.index_etag.0.clone(),
+                revision: Some(evidence.revision.0.clone()),
                 snapshot: snapshot.0,
                 record: evidence.record.clone(),
                 blobs: evidence.blobs.clone(),
@@ -344,7 +395,10 @@ async fn fresh(
         let manifest = ReleaseManifest {
             repository_id: context.repository_id,
             head: head.0.clone(),
-            tree: report.tree.clone().expect("a ready report read the head's tree").0,
+            tree: request.approval.as_ref().map_or_else(
+                || report.tree.clone().expect("a ready report read the head's tree").0,
+                |approval| approval.head_tree.clone(),
+            ),
             batch: batch.clone(),
             lead_tag: lead.clone(),
             plan: ContentRef { sha256: plan, bytes: request.plan_bytes().len() as u64 },
@@ -353,20 +407,52 @@ async fn fresh(
             pins: pin_pages,
             consulted,
             authorization: ReleaseAuthorizationCheck { main_head: head.0.clone(), time, rounds: u64::from(round) },
+            approval: request.approval.as_ref().map(reviewed::AcceptedRelease::approval),
         };
         let text = manifest.to_canonical().map_err(|error| error.into_stored_error("release manifest"))?;
-        for member in &batch {
-            let key = keys.release(&member.candidate.tag)?;
-            put_content_named(store, &key, Bytes::from(text.clone()), CONTROL_DOCUMENT_LIMIT).await?;
+        if previous.is_none() {
+            for member in &batch {
+                let key = keys.release(&member.candidate.tag)?;
+                put_content_named(store, &key, Bytes::from(text.clone()), CONTROL_DOCUMENT_LIMIT).await?;
+            }
+        }
+        if manifest.approval.is_some() {
+            for member in &batch {
+                let state = forged(services, &member.candidate.tag).await?;
+                if state.target.is_some() || state.release.is_some() {
+                    return Err(EvidenceError::Integrity(format!("{} appeared before authorization selection", member.candidate.tag)));
+                }
+            }
+            if main_tip(services).await? != head || !unchanged(store, &report.consulted).await? {
+                deny_changed_after_prepare(outcome, report);
+                return Ok(());
+            }
+            reviewed::select(store, &keys, &manifest, text.as_bytes(), previous.map(|(bytes, _)| bytes)).await?;
+            for member in &batch {
+                let Some((selected, _)) = read_manifest(store, &keys, context, &member.candidate.tag).await? else {
+                    return Err(EvidenceError::Integrity("a release tag has no prepared attempt".into()));
+                };
+                if selected != text.as_bytes() {
+                    return Err(EvidenceError::Integrity("release tags do not select the same attempt".into()));
+                }
+            }
         }
         outcome.manifest = Some(ContentRef::of(text.as_bytes()));
         outcome.readiness = Some(report);
-        outcome.outcome = AuthorizationOutcome::Authorized(AuthorizationBasis::Fresh);
+        outcome.outcome = AuthorizationOutcome::Authorized(
+            if previous.is_some() { AuthorizationBasis::Reevaluated } else { AuthorizationBasis::Fresh }
+        );
         return Ok(());
     }
     Err(EvidenceError::Unavailable(format!(
         "evidence changed between readiness and authorization in each of {FRESHNESS_ROUNDS} rounds"
     )))
+}
+
+fn deny_changed_after_prepare(outcome: &mut PreparedPublication, report: super::ReadinessReport) {
+    outcome.readiness = Some(report);
+    outcome.outcome = AuthorizationOutcome::Refused;
+    outcome.reasons = vec!["release-authorization-moved: main or evidence changed after preparing the attempt".to_owned()];
 }
 
 fn refuse(mut outcome: PreparedPublication, kind: AuthorizationOutcome, reasons: Vec<String>) -> PreparedPublication {
@@ -384,6 +470,19 @@ fn advanced(head: &ObjectId, tip: &ObjectId) -> String {
 
 /// The prepared manifest at `releases/<tag>.json`, with its exact bytes.
 pub(super) async fn read_manifest(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    context: &RepositoryContext,
+    tag: &str,
+) -> Result<Option<(Vec<u8>, ReleaseManifest)>, EvidenceError> {
+    let Some((bytes, initial)) = initial_manifest(store, keys, context, tag).await? else {
+        return Ok(None);
+    };
+    let selected = reviewed::selected(store, keys, &initial).await?;
+    Ok(Some(selected.unwrap_or((bytes, initial))))
+}
+
+async fn initial_manifest(
     store: &dyn ObjectStore,
     keys: &Keys,
     context: &RepositoryContext,

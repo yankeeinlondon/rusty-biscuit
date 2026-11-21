@@ -454,6 +454,21 @@ fn an_artifact_github_lists_under_another_run_or_head_is_rejected() {
 }
 
 #[test]
+fn an_expired_observation_reports_missing_proof_and_preserves_other_outputs() {
+    let mut broken = scenario();
+    broken.listing = Box::new(|name, artifact| {
+        if name.starts_with("observation-") {
+            artifact["expired"] = json!(true);
+        }
+    });
+    let collected = rejected(&broken);
+    assert!(collected.rejected.iter().any(|reason| reason.contains("has expired; proof is missing")));
+    assert!(collected.plan.is_some());
+    assert_eq!(observations(&collected), 0);
+    assert_eq!(collected.groups[0].commands.len(), 1);
+}
+
+#[test]
 fn an_envelope_not_bound_to_the_runs_plan_is_rejected() {
     let mut broken = scenario();
     let mut other = plan_value();
@@ -667,4 +682,87 @@ fn the_emitted_fixture_reads_as_an_envelope() {
     let value = load_strict(&bytes, 1 << 20).expect("strict JSON");
     assert_eq!(value.as_object().and_then(|object| object.get("schema_version")).and_then(Json::as_u64), Some(1));
     assert!(Path::new(&emit_fixture("pass").join("stage/manifest.jsonl")).is_file());
+}
+
+#[test]
+fn audit_receipt_retains_failed_build_and_runner_loss_without_reports() {
+    let mut fixture = scenario();
+    fixture.artifacts.clear();
+    let collected = collect(&fixture, None).unwrap();
+    assert!(collected.plan.is_none());
+    assert!(collected.groups.is_empty());
+    let jobs: Vec<_> = [
+        json!({"name":"build (windows-latest)","conclusion":"failure"}),
+        json!({"name":"area-ci (queue) / test (queue, L1, macos-latest, macos-latest)",
+            "conclusion":"failure","reason":"lost-runner"}),
+    ].into_iter().map(|value| load_strict(value.to_string().as_bytes(), usize::MAX).unwrap()).collect();
+    let store = MemoryStore::new();
+    let context = RepositoryContext::rusty_biscuit();
+    let outcome = evidence_client::canonical::Object::new();
+    let persist = || ready(evidence_client::hosted::record_audit(&store, &context, &collected, &jobs, &outcome)).unwrap();
+    let first = persist();
+    assert!(first.0.starts_with(&format!("rb/runs/{}/{}/audit/", collected.run.id, collected.run.attempt)));
+    let bytes = store.bytes(&first.0).unwrap();
+    assert_eq!(persist(), first);
+    assert_eq!(store.bytes(&first.0).unwrap(), bytes);
+    let receipt: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(receipt["plan_present"], false);
+    assert_eq!(receipt["environments"]["windows-latest"][0]["conclusion"], "failure");
+    assert_eq!(receipt["environments"]["macos-latest"][0]["reason"], "lost-runner");
+}
+
+#[test]
+fn historical_schedule_context_requires_its_committed_policy_and_no_certification() {
+    use evidence_client::anchors::historical_anchors;
+    use evidence_client::git_inputs::TreeEntry;
+    use evidence_client::reuse::ActionsApi;
+
+    struct HistoricalGit { policy: bool }
+    #[async_trait]
+    impl GitObjects for HistoricalGit {
+        async fn commit_tree(&self, id: &ObjectId) -> Result<Option<ObjectId>, EvidenceError> {
+            MainHistory::reachable().commit_tree(id).await
+        }
+        async fn is_ancestor(&self, ancestor: &ObjectId, head: &ObjectId) -> Result<Option<bool>, EvidenceError> {
+            MainHistory::reachable().is_ancestor(ancestor, head).await
+        }
+        async fn tree_entry(&self, _: &ObjectId, path: &str) -> Result<Option<TreeEntry>, EvidenceError> {
+            assert_eq!(path, ".github/ci/environments.json");
+            Ok(self.policy.then(|| TreeEntry { id: ObjectId(TREE.to_owned()), mode: "100644".to_owned(), kind: "blob".to_owned() }))
+        }
+        async fn tree(&self, _: &ObjectId) -> Result<Option<Vec<RawTreeEntry>>, EvidenceError> { Ok(None) }
+        async fn blob(&self, _: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
+            Ok(Some(br#"{"environments":[{"name":"wsl2-ubuntu","events":["schedule"]},{"name":"windows-latest","events":["schedule"]}]}"#.to_vec()))
+        }
+    }
+    struct HistoricalActions<'a>(&'a FakeGitHub);
+    #[async_trait]
+    impl ActionsApi for HistoricalActions<'_> {
+        async fn get(&self, path: &str) -> Result<Json, EvidenceError> {
+            if path.contains("/workflows/ci.yml/runs?event=schedule") {
+                return Ok(Json::Object({
+                    let mut list = evidence_client::canonical::Object::new();
+                    list.insert("workflow_runs", Json::Array(vec![self.0.run.clone()]));
+                    list
+                }));
+            }
+            assert!(path.contains("/jobs?filter=latest"), "{path}");
+            Ok(lossless(&json!({"jobs":[{"name":"area / coverage-audit","conclusion":"success"}]})))
+        }
+    }
+
+    let mut fixture = on_branch(scenario(), "schedule", "main");
+    fixture.run["conclusion"] = json!("success");
+    fixture.artifacts.clear();
+    let context = RepositoryContext::rusty_biscuit();
+    let github = FakeGitHub::new(&fixture);
+    let head = ObjectId(TIP.to_owned());
+    let anchors = ready(historical_anchors(&HistoricalActions(&github), &github, &HistoricalGit { policy: true }, &context, &head)).unwrap();
+    assert_eq!(anchors.len(), 1);
+    assert_eq!(anchors[0].environments, ["wsl2-ubuntu", "windows-latest"]);
+    assert!(ready(historical_anchors(&HistoricalActions(&github), &github, &HistoricalGit { policy: false }, &context, &head)).unwrap().is_empty());
+    fixture.artifacts.push(("ci-coverage-v1-windows-latest-example".to_owned(), Vec::new()));
+    let github = FakeGitHub::new(&fixture);
+    assert!(ready(historical_anchors(&HistoricalActions(&github), &github, &HistoricalGit { policy: true }, &context, &head)).unwrap().is_empty(),
+        "a certification on Windows makes the old audit ineligible for WSL2 fallback");
 }

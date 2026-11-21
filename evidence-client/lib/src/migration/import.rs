@@ -5,7 +5,8 @@
 //! planned writes one at a time, saving the journal (by entity tag) after
 //! each. A note whose records name a write is never read again, so a
 //! version-2 receipt is adapted exactly once and a resumed run repeats no
-//! effect. See `evidence-client/docs/cutover.md`.
+//! effect. A private content-addressed recovery copy lets a fresh runner
+//! resume without the original staging directory. See `evidence-client/docs/cutover.md`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -13,22 +14,23 @@ use bytes::Bytes;
 
 use crate::canonical::{Json, load_strict};
 use crate::contracts::{
-    Attachment, CellIndex, CellRecord, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
+    Attachment, CellIndex, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
     JournalWrite, MEMBER_LIMIT, MigrationJournal, NoteRef, Observation, ParsedCollection, PendingEntry,
     RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt, parse_collection, parse_receipt,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope};
-use crate::pending::{BundleStatus, PendingStore, SourceContext, TargetState};
+use crate::pending::{BundleStatus, PendingManifest, PendingStore, SourceContext, TargetState};
 use crate::qualification::Plan;
 use crate::recording::{CollectionRecords, bundle_manifest};
+use crate::retention::scan::put_content_named;
 use crate::scope::Revisions;
 use crate::storage::{ETag, ObjectKey, ObjectStore, PutOutcome};
 
 use super::notes::{NoteSource, environment_refs, notes_of};
 use super::originals::{ArtifactReader, Originals, Retrieved};
-use super::{Authority, read_authority};
+use super::Authority;
 
 /// What to import against: the pinned plan at main's tip, whose package
 /// closures decide each record's gate-input key.
@@ -60,7 +62,12 @@ pub enum ImportMode<'a> {
     /// journal a real run would resume.
     DryRun { store: Option<&'a dyn ObjectStore> },
     /// Plan, stage each bundle in `staging`, and write.
-    Import { store: &'a dyn ObjectStore, staging: &'a PendingStore },
+    Import {
+        store: &'a dyn ObjectStore,
+        staging: &'a PendingStore,
+        authority: Authority,
+        inventory: Option<&'a MigrationJournal>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -95,14 +102,11 @@ pub async fn import_notes(
         ImportMode::DryRun { store } => *store,
         ImportMode::Import { store, .. } => Some(*store),
     };
-    if let ImportMode::Import { store, .. } = &mode {
-        let reading = read_authority(Some(*store), &keys).await;
-        if reading.authority == Authority::R2 {
+    if matches!(&mode, ImportMode::Import { authority: Authority::R2, .. }) {
             return Err(EvidenceError::Unavailable(
                 "import-notes refused: the evidence authority is already r2, and notes are imported only before activation"
                     .to_owned(),
             ));
-        }
     }
     if sources.git.commit_tree(&request.main_tip).await?.is_none() {
         return Err(EvidenceError::InvalidInput(format!("main's tip {} is not a commit in this repository", request.main_tip.0)));
@@ -120,9 +124,38 @@ pub async fn import_notes(
     journal.pending = pending_entries(sources.pending)?;
     settle(&mut journal);
 
-    let ImportMode::Import { store, staging } = mode else {
+    let ImportMode::Import { store, staging, inventory, .. } = mode else {
         return Ok(ImportOutcome { journal, completed: 0, dry_run: true });
     };
+    if let Some(inventory) = inventory {
+        fn write_inputs(write: &JournalWrite) -> (&str, &str, &[String]) {
+            (&write.id, &write.kind, &write.targets)
+        }
+        if inventory.main_tip != journal.main_tip
+            || inventory.plan_sha256 != journal.plan_sha256
+            || inventory.refs != journal.refs
+            || inventory.records != journal.records
+            || inventory.writes.iter().map(write_inputs).ne(journal.writes.iter().map(write_inputs))
+        {
+            return Err(EvidenceError::InvalidInput(
+                "migration inventory no longer matches the head, plan, note refs, or proof bytes".to_owned(),
+            ));
+        }
+    }
+    for write in journal.writes.iter().filter(|write| {
+        write.kind == "bundle" && previous.as_ref().is_none_or(|prior| prior.write(&write.id).is_none())
+    }) {
+        let bundle = staging.bundle(&write.id)?.ok_or_else(|| {
+            EvidenceError::Integrity(format!("new import bundle {} is absent from staging", write.id))
+        })?;
+        let manifest = bundle.manifest();
+        for member in &manifest.members {
+            let key = keys.blob(&member.sha256)?;
+            put_content_named(store, &key, Bytes::from(bundle.member(member)?), MEMBER_LIMIT).await?;
+        }
+        let bytes = manifest.to_canonical().map_err(|error| error.into_input_error("migration bundle"))?;
+        put_content_named(store, &keys.blob(&write.id)?, Bytes::from(bytes), CONTROL_DOCUMENT_LIMIT).await?;
+    }
     checkpoint.save(store, &journal).await?;
     let mut completed = 0;
     let pending: Vec<String> =
@@ -240,6 +273,35 @@ impl Checkpoint {
 
 type Partial = (Vec<WriteAcknowledgment>, EvidenceError);
 
+async fn recovery_member(
+    keys: &Keys, store: &dyn ObjectStore, digest: &str, limit: u64,
+) -> Result<Option<Vec<u8>>, EvidenceError> {
+    let key = keys.blob(digest)?;
+    let Some(body) = store.get(&key, limit).await? else { return Ok(None) };
+    let bytes = body.bytes().await?;
+    if biscuit_hash::sha256_hash_bytes(&bytes) != digest {
+        return Err(EvidenceError::Integrity(format!("{}: recovery digest differs", key.0)));
+    }
+    Ok(Some(bytes))
+}
+
+async fn restore_bundle(
+    keys: &Keys, store: &dyn ObjectStore, staging: &PendingStore, id: &str,
+) -> Result<Option<crate::pending::PendingBundle>, EvidenceError> {
+    let Some(bytes) = recovery_member(keys, store, id, CONTROL_DOCUMENT_LIMIT as u64).await? else {
+        return Ok(None);
+    };
+    let manifest = PendingManifest::load(&bytes).map_err(|error| error.into_stored_error(id))?;
+    let mut members = Vec::with_capacity(manifest.members.len());
+    for member in &manifest.members {
+        let bytes = recovery_member(keys, store, &member.sha256, MEMBER_LIMIT as u64).await?.ok_or_else(|| {
+            EvidenceError::Unavailable(format!("bundle {id}: recovery member {} is missing", member.sha256))
+        })?;
+        members.push(bytes);
+    }
+    staging.stage(manifest, &members).map(Some)
+}
+
 async fn perform(
     context: &RepositoryContext,
     keys: &Keys,
@@ -255,7 +317,10 @@ async fn perform(
     if write.kind == "legacy" {
         return legacy(store, git, write, &carried).await.map_err(|error| (Vec::new(), error));
     }
-    let bundle = staging.bundle(id).map_err(|error| (write.acknowledged.clone(), error))?;
+    let bundle = match staging.bundle(id) {
+        Ok(None) => restore_bundle(keys, store, staging, id).await,
+        result => result,
+    }.map_err(|error| (write.acknowledged.clone(), error))?;
     let Some(bundle) = bundle else {
         // Bundles leave the staging directory only once every target is
         // acknowledged; what is left to prove is that the bucket holds them.
@@ -327,13 +392,13 @@ async fn published(
         };
         let etag = body.meta.etag.clone();
         let index = CellIndex::load(&body.bytes().await?).map_err(|error| error.into_stored_error(target))?;
-        let revision = keys.revision(&coordinates.scope, &coordinates.cell, &coordinates.inputs, &index.sha256)?;
+        let revision = index.revision_key(keys, &coordinates.scope, &coordinates.cell, &coordinates.inputs, &index_key)?;
         let Some(body) = store.get(&revision, RECORD_SIZE_LIMIT as u64).await? else {
             return Err(gone());
         };
         let content = body.bytes().await?;
-        index.verify(&content).map_err(|error| error.into_stored_error(&revision.0))?;
-        let record = CellRecord::load(&content).map_err(|error| error.into_stored_error(&revision.0))?;
+        let record = index.verify_record(&content, keys.repository_id, &coordinates.scope, &coordinates.cell, &coordinates.inputs)
+            .map_err(|error| error.into_stored_error(&revision.0))?;
         for group in record.groups() {
             held.extend(group.observations().iter().map(|observation| observation.id().to_owned()));
         }

@@ -1,17 +1,20 @@
 //! The append protocol: publish one cell record at one input key.
 //!
-//! Order is blobs (create-only), then the immutable revision (create-only,
-//! named by the SHA-256 of its canonical bytes), then the cell index
+//! Order is blobs (create-only), then the immutable revision (create-only
+//! at a fresh attempt key), then the cell index
 //! (create, or replace by ETag after rereading and merging), and finally a
 //! check that every cited blob still exists, restoring any missing one from
 //! the caller's retained bytes. Main's `latest.json` pointer is not written
 //! here: advancing it needs ancestry. See `evidence-client/docs/storage.md`.
 
 use std::collections::BTreeMap;
+use std::time::{Duration, SystemTime};
 
 use async_trait::async_trait;
 use bytes::Bytes;
+use tokio::time::{Instant, timeout_at};
 
+use crate::client::{Clock, SystemClock};
 use crate::contracts::{
     Availability, BlobRef, CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, Document, DocumentError,
     MEMBER_LIMIT, RECORD_SIZE_LIMIT,
@@ -22,6 +25,42 @@ use crate::storage::{ETag, ObjectKey, ObjectStore, PutOutcome};
 
 /// Index merge rounds before contention is reported as unavailable.
 pub const APPEND_ROUNDS: u32 = 5;
+const PUBLICATION_WINDOW: Duration = Duration::from_secs(60 * 60);
+const ATTEMPT_IO_LIMIT: Duration = Duration::from_secs(5 * 60);
+
+/// Bounds an attempt from its first revision create through its index CAS.
+pub(crate) struct RevisionAttempt<'a> {
+    clock: &'a dyn Clock,
+    started: SystemTime,
+    deadline: Instant,
+}
+
+impl<'a> RevisionAttempt<'a> {
+    pub(crate) fn start(clock: &'a dyn Clock) -> Self {
+        Self { clock, started: clock.now(), deadline: Instant::now() + PUBLICATION_WINDOW }
+    }
+
+    pub(crate) fn expired(&self) -> bool {
+        self.remaining().is_zero()
+    }
+
+    fn remaining(&self) -> Duration {
+        let elapsed = self.clock.now().duration_since(self.started).unwrap_or_default();
+        PUBLICATION_WINDOW.saturating_sub(elapsed)
+            .min(self.deadline.saturating_duration_since(Instant::now()))
+    }
+
+    /// A timed-out write is ambiguous. Only a reread can settle it.
+    pub(crate) async fn io<T>(&self, future: impl Future<Output = Result<T, EvidenceError>>) -> Result<T, EvidenceError> {
+        let limit = self.remaining().min(ATTEMPT_IO_LIMIT);
+        if limit.is_zero() {
+            return Err(EvidenceError::Unavailable("the revision publication window expired".to_owned()));
+        }
+        timeout_at(Instant::now() + limit, future).await.map_err(|_| {
+            EvidenceError::Unavailable("the revision attempt exhausted its request budget".to_owned())
+        })?
+    }
+}
 
 /// Retained bytes of the blobs a record cites, by SHA-256. A pending bundle
 /// implements this from its staged copies.
@@ -85,10 +124,27 @@ pub async fn append_record(
     record: &CellRecord,
     blobs: &dyn BlobSource,
 ) -> Result<AppendReceipt, EvidenceError> {
+    append_record_with_clock(store, keys, scope, inputs, record, blobs, &SystemClock).await
+}
+
+/// Appends with a supplied clock for the revision publication window.
+///
+/// # Errors
+///
+/// As [`append_record`].
+pub async fn append_record_with_clock(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    scope: &Scope,
+    inputs: &InputDescriptor,
+    record: &CellRecord,
+    blobs: &dyn BlobSource,
+    clock: &dyn Clock,
+) -> Result<AppendReceipt, EvidenceError> {
     let header = record.header();
-    let scope_text = scope_text(scope);
+    let scope_text = scope.label();
     let inputs_text = inputs.segments()?.join("/");
-    if header.scope != scope_text || header.inputs != inputs_text {
+    if header.repository_id != keys.repository_id || header.scope != scope_text || header.inputs != inputs_text {
         return Err(EvidenceError::InvalidInput(format!(
             "the record is for {}/{} and the append targets {scope_text}/{inputs_text}",
             header.scope, header.inputs
@@ -105,8 +161,8 @@ pub async fn append_record(
         index_key: &index_key,
     };
 
-    let cited = cited_blobs(record);
-    for blob in cited.values() {
+    let incoming = cited_blobs(record);
+    for blob in incoming.values() {
         let bytes = retained(blobs, blob).await?;
         target.write_blob(blob, bytes).await?;
     }
@@ -120,7 +176,7 @@ pub async fn append_record(
         let text = merged.to_canonical().map_err(|error| target.merge_error(error))?;
         let digest = biscuit_hash::sha256_hash_bytes(text.as_bytes());
         if let Some(current) = current.as_ref().filter(|current| current.sha256 == digest) {
-            let restored = target.verify_blobs(&cited, blobs).await?;
+            let restored = target.verify_blobs(&cited_blobs(&current.record), blobs).await?;
             return Ok(AppendReceipt {
                 index: index_key.clone(),
                 revision: current.revision.clone(),
@@ -131,8 +187,13 @@ pub async fn append_record(
             });
         }
 
-        let revision = keys.revision(scope, cell, inputs, &digest)?;
-        target.write_revision(&revision, Bytes::from(text.clone())).await?;
+        let revision = keys.fresh_revision(scope, cell, inputs)?;
+        let attempt = RevisionAttempt::start(clock);
+        let created = attempt.io(target.write_revision(&revision, Bytes::from(text.clone()))).await;
+        if attempt.expired() {
+            continue;
+        }
+        created?;
 
         let index = CellIndex {
             revision: relative(&revision),
@@ -141,8 +202,8 @@ pub async fn append_record(
         };
         let index_bytes = Bytes::from(index.to_canonical().map_err(|error| error.into_stored_error(&index_key.0))?);
         let written = match &current {
-            None => store.put_create(&index_key, index_bytes).await,
-            Some(current) => store.put_match(&index_key, &current.etag, index_bytes).await,
+            None => attempt.io(store.put_create(&index_key, index_bytes)).await,
+            Some(current) => attempt.io(store.put_match(&index_key, &current.etag, index_bytes)).await,
         };
         let outcome = if current.is_some() { AppendOutcome::Merged } else { AppendOutcome::Created };
         let etag = match written {
@@ -154,7 +215,7 @@ pub async fn append_record(
             Err(EvidenceError::Unavailable(_)) => match target.read_current().await? {
                 Some(now) if target.holds(&now, record)? => {
                     let outcome = if now.revision == revision { outcome } else { AppendOutcome::AlreadyPresent };
-                    let restored = target.verify_blobs(&cited, blobs).await?;
+                    let restored = target.verify_blobs(&cited_blobs(&now.record), blobs).await?;
                     return Ok(AppendReceipt {
                         index: index_key.clone(),
                         revision: now.revision,
@@ -168,7 +229,7 @@ pub async fn append_record(
             },
             Err(error) => return Err(error),
         };
-        let restored = target.verify_blobs(&cited, blobs).await?;
+        let restored = target.verify_blobs(&cited_blobs(&merged), blobs).await?;
         return Ok(AppendReceipt {
             index: index_key.clone(),
             revision,
@@ -182,14 +243,6 @@ pub async fn append_record(
         "{}: the index changed under each of {APPEND_ROUNDS} append rounds",
         index_key.0
     )))
-}
-
-fn scope_text(scope: &Scope) -> String {
-    match scope {
-        Scope::Main => "main".to_owned(),
-        Scope::PullRequest(number) => format!("prs/{number}"),
-        Scope::Branch { digest } => format!("branches/{digest}"),
-    }
 }
 
 /// `key` without the repository segment, as an index names a revision. The
@@ -287,19 +340,13 @@ impl Target<'_> {
         let etag = body.meta.etag.clone();
         let bytes = body.bytes().await?;
         let index = CellIndex::load(&bytes).map_err(|error| error.into_stored_error(&self.index_key.0))?;
-        let revision = self.keys.revision(self.scope, self.cell, self.inputs, &index.sha256)?;
-        if index.revision != relative(&revision) {
-            return Err(self.malformed(
-                self.index_key,
-                format!("names revision {}, which is not this cell's revision {}", index.revision, revision.0),
-            ));
-        }
+        let revision = index.revision_key(self.keys, self.scope, self.cell, self.inputs, self.index_key)?;
         let Some(body) = self.store.get(&revision, RECORD_SIZE_LIMIT as u64).await? else {
             return Err(self.malformed(self.index_key, format!("names revision {}, which is absent", revision.0)));
         };
         let content = body.bytes().await?;
-        index.verify(&content).map_err(|error| error.into_stored_error(&revision.0))?;
-        let record = CellRecord::load(&content).map_err(|error| error.into_stored_error(&revision.0))?;
+        let record = index.verify_record(&content, self.keys.repository_id, self.scope, self.cell, self.inputs)
+            .map_err(|error| error.into_stored_error(&revision.0))?;
         Ok(Some(Current {
             etag,
             revision,
@@ -345,9 +392,8 @@ impl Target<'_> {
         }
     }
 
-    /// Create-only at a content-named key. An existing object (from a lost
-    /// response or another writer of the same merge) is reused only when its
-    /// bytes are these bytes.
+    /// Create-only at this attempt's key. A lost response or transport
+    /// retry is reconciled by comparing the exact bytes.
     async fn write_revision(&self, key: &ObjectKey, text: Bytes) -> Result<(), EvidenceError> {
         let lost = match self.store.put_create(key, text.clone()).await {
             Ok(PutOutcome::Written(_)) => return Ok(()),
@@ -359,7 +405,7 @@ impl Target<'_> {
             Some(body) => match body.bytes().await {
                 Ok(stored) if stored == text => Ok(()),
                 Ok(_) | Err(EvidenceError::Malformed { .. }) => Err(EvidenceError::Integrity(format!(
-                    "{}: a revision with different bytes already exists under this content-named key",
+                    "{}: a revision with different bytes already exists under this attempt key",
                     key.0
                 ))),
                 Err(error) => Err(error),

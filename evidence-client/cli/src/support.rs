@@ -11,8 +11,7 @@ use biscuit_terminal::output::{OutputTarget, WidthRequest, render_output, resolv
 use biscuit_terminal::terminal::Terminal;
 use clap::Args;
 use evidence_client::git_inputs::ObjectId;
-use evidence_client::keys::Keys;
-use evidence_client::migration::{AuthorityReading, read_authority};
+use evidence_client::migration::{AuthorityReading, github_authority};
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::storage::r2::R2Store;
 use evidence_client::{EvidenceClient, EvidenceError, Forge, RepositoryContext, Services, SystemClock};
@@ -203,12 +202,9 @@ pub(crate) fn configured_store() -> Result<Option<R2Store>, EvidenceError> {
     }
 }
 
-/// The evidence authority: `notes` when no store is configured, else what
-/// `rb/control/cutover.json` records (see `evidence-client/docs/cutover.md`).
+/// The reading from canonical main, independent of optional bucket access.
 pub(crate) async fn authority() -> Result<AuthorityReading, EvidenceError> {
-    let store = configured_store()?;
-    let keys = Keys::new(&RepositoryContext::rusty_biscuit());
-    Ok(read_authority(store.as_ref().map(|store| store as &dyn evidence_client::ObjectStore), &keys).await)
+    Ok(github_authority(env, std::env::home_dir().as_deref()).await)
 }
 
 /// Refuses a staged R2 operation unless the authority is `r2`.
@@ -221,15 +217,20 @@ pub(crate) async fn require_r2(operation: &str) -> Result<(), EvidenceError> {
     }
 }
 
-/// Refuses a writing command run with the read-only credential family
-/// (`EVIDENCE_R2_READ_*`) before anything is read or written. No
-/// configuration is left to [`require_r2`], which reads it as `notes`.
-pub(crate) fn refuse_read_only(operation: &str) -> Result<(), EvidenceError> {
-    let home = std::env::home_dir();
-    match evidence_client::config::load(env, home.as_deref())? {
-        Some(config) if config.access == evidence_client::config::Access::ReadOnly => Err(EvidenceError::InvalidInput(
-            format!("{operation} writes the evidence store and needs the writer credential (EVIDENCE_R2_*), not a read-only one"),
-        )),
-        _ => Ok(()),
+/// A protected mutation requires the live canonical main signal.
+pub(crate) async fn require_live_r2(operation: &str) -> Result<(), EvidenceError> {
+    use evidence_client::migration::{Authority, AuthoritySource, not_authoritative};
+    let reading = authority().await?;
+    if reading.authority == Authority::R2 && matches!(reading.source, AuthoritySource::CanonicalMain(_)) {
+        Ok(())
+    } else {
+        Err(not_authoritative(&reading, operation))
     }
+}
+
+/// Require the protected writer credential before an operation can mutate R2.
+pub(crate) fn refuse_read_only(operation: &str) -> Result<(), EvidenceError> {
+    evidence_client::config::writer(env).map(|_| ()).map_err(|error| {
+        EvidenceError::InvalidInput(format!("{operation}: {error}"))
+    })
 }

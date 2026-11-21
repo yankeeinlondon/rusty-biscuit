@@ -25,7 +25,7 @@ fn compatibility_prints_the_library_generation_table() {
         }
     }
     assert_eq!(document["existing"]["collection"], 3);
-    assert_eq!(document["existing"]["resolved-plan"], 7);
+    assert_eq!(document["existing"]["resolved-plan"], 8);
 }
 
 #[test]

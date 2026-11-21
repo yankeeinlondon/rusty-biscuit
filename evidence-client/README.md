@@ -31,17 +31,22 @@ just install          # from this directory
 $ evidence-client compatibility
 {"client_version":"0.1.0","existing":{"collection":3,...},"introduced":{"cell_record":1,...},"kind":"compatibility","schema_version":1}
 $ evidence-client operator cutover --output json
-{"authority":"notes","kind":"cutover_reading","reason":null,"source":"unconfigured","state":null}
+{"authority":"notes","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"cutover_reading","reason":"Bootstrap and migration staging","repository_id":1131837348,"schema_version":1,"source":"canonical_main"}
 ```
+
+On GitHub Actions, a main re-check recovers hosted results and drains the
+public inbox. Protected ingestion records what it verified and can
+acknowledge the exact inbox ref. See the
+[CI recovery guide](../docs/cicd/evidence-ingestion.md).
 
 ## Documentation
 
 - [Overview](docs/overview.md): modules, operations, and their status
 - [Command line](docs/cli.md): every command, its flags, output, and exit
   codes
-- [The evidence authority](docs/cutover.md): how callers choose between Git
+- [The evidence authority and protected cutover](docs/cutover.md): how callers choose between Git
   notes and R2
-- [Hosted evidence](docs/hosted.md), [Scope receipts](docs/scope.md), and
+- [Public Git inbox](docs/inbox.md), [Hosted evidence](docs/hosted.md), [Scope receipts](docs/scope.md), and
   [Local inspection](docs/inspection.md)
 - [Qualification](docs/qualification.md): how `evaluate` reads evidence and
   decides each cell
@@ -56,7 +61,7 @@ $ evidence-client operator cutover --output json
   run after merge
 - [Retention](docs/retention.md): what is kept, compacted, and deleted
 - [Release readiness and authorization](docs/release.md): clearing a
-  release, pinning its evidence, recovery, and the `release` and `plan put`
+  reviewed release, pinning its proven base and accepted revision, recovery, and the `release` and `plan put`
   commands
 - [Frozen behavior corpora](docs/fixtures.md): the Python parity and
   qualification fixtures the port is checked against

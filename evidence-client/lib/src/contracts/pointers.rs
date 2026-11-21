@@ -1,6 +1,6 @@
 //! The small documents that name record revisions: a cell index
-//! (`cell_index` version 1) per input key, and main's pointer
-//! (`main_pointer` version 1, `latest.json`) per cell.
+//! (`cell_index`) per input key, and main's pointer
+//! (`main_pointer`, `latest.json`) per cell. Version 2 cites attempt keys.
 //!
 //! An index is the stable entry point a reader point-reads and a writer
 //! replaces conditionally; it names one immutable revision by its exact key,
@@ -8,22 +8,35 @@
 //! fetched is the one named.
 
 use crate::canonical::{Json, Object, Problem};
+use crate::error::EvidenceError;
+use crate::keys::{CellKey, InputDescriptor, Keys, Scope, is_revision_attempt};
+use crate::storage::ObjectKey;
 
-use super::cell_record::is_input_descriptor;
+use super::cell_record::{CellRecord, is_input_descriptor};
 use super::document::{
     CONTROL_DOCUMENT_LIMIT, Document, DocumentError, Fields, RECORD_SIZE_LIMIT, count, git_object,
     problem, sha256, string,
 };
 
-/// Checks a revision binding: the key ends in `/{sha256}.json` (revisions
-/// are named by their content), and the size is within the record bound.
+fn revision_version(revision: &str) -> u32 {
+    match Keys::parse_relative_revision(revision) {
+        Some((_, name)) if is_revision_attempt(name) => 2,
+        _ => 1,
+    }
+}
+
+pub(super) fn valid_revision_binding(revision: &str, digest: &str) -> bool {
+    Keys::parse_relative_revision(revision)
+        .is_some_and(|(_, name)| is_revision_attempt(name) || name == digest)
+}
+
 fn revision_problems(revision: &str, digest: &str, bytes: u64) -> Vec<Problem> {
     let mut problems = Vec::new();
-    if !revision.ends_with(&format!("/{digest}.json")) {
+    if !valid_revision_binding(revision, digest) {
         problems.push(problem(
             "integrity",
             "/revision",
-            "must end with /{sha256}.json: a revision is named by its canonical SHA-256",
+            "must name a revision using a UUIDv4 attempt ID or its historical SHA-256",
         ));
     }
     if bytes == 0 || bytes > RECORD_SIZE_LIMIT as u64 {
@@ -60,6 +73,42 @@ pub struct CellIndex {
 }
 
 impl CellIndex {
+    pub(crate) fn revision_key(
+        &self,
+        keys: &Keys,
+        scope: &Scope,
+        cell: &CellKey,
+        inputs: &InputDescriptor,
+        index_key: &ObjectKey,
+    ) -> Result<ObjectKey, EvidenceError> {
+        keys.bound_revision(&self.revision, scope, cell, inputs)
+            .ok_or_else(|| EvidenceError::Malformed {
+                key: index_key.0.clone(),
+                reason: format!("names revision {}, which is not this cell's revision", self.revision),
+            })
+    }
+
+    pub(crate) fn verify_record(
+        &self,
+        bytes: &[u8],
+        repository_id: u64,
+        scope: &Scope,
+        cell: &CellKey,
+        inputs: &InputDescriptor,
+    ) -> Result<CellRecord, DocumentError> {
+        self.verify(bytes)?;
+        let record = CellRecord::load(bytes)?;
+        let header = record.header();
+        if header.repository_id != repository_id
+            || header.scope != scope.label()
+            || header.cell != *cell
+            || !inputs.segments().is_ok_and(|parts| header.inputs == parts.join("/"))
+        {
+            return Err(DocumentError::one("integrity", "", "describes another repository, scope, cell, or input key"));
+        }
+        Ok(record)
+    }
+
     /// # Errors
     ///
     /// An `integrity` problem when `content` is not the named revision.
@@ -71,6 +120,11 @@ impl CellIndex {
 impl Document for CellIndex {
     const KIND: &'static str = "cell_index";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        revision_version(&self.revision)
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
         let revision = fields.required("revision", string);
@@ -122,6 +176,11 @@ impl MainPointer {
 impl Document for MainPointer {
     const KIND: &'static str = "main_pointer";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        revision_version(&self.revision)
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
         let head = fields.required("head", git_object);
@@ -159,6 +218,13 @@ impl Document for MainPointer {
             ));
         }
         problems.extend(revision_problems(&self.revision, &self.sha256, self.bytes));
+        if let Some((coordinates, name)) = Keys::parse_relative_revision(&self.revision)
+            && is_revision_attempt(name)
+            && is_input_descriptor(&self.inputs)
+            && (coordinates.scope != Scope::Main || coordinates.inputs.segments().is_ok_and(|parts| parts.join("/") != self.inputs))
+        {
+            problems.push(problem("integrity", "/revision", "must name a main revision at the pointer's inputs"));
+        }
         problems
     }
 }

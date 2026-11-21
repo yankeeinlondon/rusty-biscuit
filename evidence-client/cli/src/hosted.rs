@@ -8,18 +8,19 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Args, Subcommand};
+use evidence_client::anchors::attempt_jobs;
 use evidence_client::canonical::{Json, Object, canonical, load_strict};
 use evidence_client::git_inputs::{GitObjects, GixObjects};
 use evidence_client::hosted::{
     self, Collected, EmitRequest, IngestFailure, RunArtifacts, RunContext, build_envelope, collect_run,
-    publish_collected, recent_runs, workflow_path,
+    publish_collected, recent_runs, record_audit, workflow_path,
 };
 use evidence_client::pending::{self, BundleStatus, PendingStore, TargetState};
 use evidence_client::{EvidenceError, RepositoryContext, Scope};
 
 use crate::actions::GitHubActions;
 use crate::producers::{host_description, rev_parse};
-use crate::support::{NoForge, client, env, refuse_read_only, require_r2};
+use crate::support::{client, env, refuse_read_only, require_live_r2, store};
 
 const EXIT_REFUSED: u8 = 1;
 const EXIT_REJECTED: u8 = 3;
@@ -86,6 +87,9 @@ pub struct IngestArgs {
     /// pull-request runs or `main`'s push, schedule, and dispatch runs.
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..=100))]
     recent: Option<u64>,
+    /// Refuse manual recovery unless canonical main matches this exact SHA.
+    #[arg(long)]
+    expected_main: Option<String>,
     /// The default-branch checkout whose object database answers gate-input
     /// identities (fetch the pull request head into it for identity keys)
     /// and verifies a `main` run's head as `main`'s history (it needs
@@ -205,12 +209,14 @@ async fn ingest(args: &IngestArgs) -> ExitCode {
     }
     let prepared = async {
         refuse_read_only("hosted ingest")?;
-        require_r2("hosted ingest").await?;
+        require_live_r2("hosted ingest").await?;
         let git = GixObjects::open(&args.repo)?;
-        let client = client(&args.repo, Arc::new(NoForge))?;
+        let forge = crate::forge::GitHubForge::from_env(&repository, env)?;
+        let client = client(&args.repo, Arc::new(forge))?;
         let directory = pending::evidence_dir(env, std::env::home_dir().as_deref())?;
         let pending = PendingStore::open(&directory, &context)?;
         let github = GitHubActions::from_env(&repository, env)?;
+        verify_expected_main(&github, args.expected_main.as_deref()).await?;
         Ok::<_, EvidenceError>((git, client, pending, github, directory.join("hosted-ingest")))
     }
     .await;
@@ -239,7 +245,7 @@ async fn ingest(args: &IngestArgs) -> ExitCode {
     let recovering = args.recent.is_some();
     let mut summaries = Vec::new();
     for (run, attempt) in runs {
-        let summary = ingest_run(&github, &context, &git, &client, &pending, &scratch, run, attempt).await;
+        let summary = ingest_run(&github, &context, &git, &client, &pending, &scratch, run, attempt, args.expected_main.as_deref()).await;
         // In recovery a run that cannot be collected is reported without
         // withholding the others, and counts as a rejection, as `--recent` did.
         let code = if recovering && summary.code == EXIT_UNLISTED { EXIT_REJECTED } else { summary.code };
@@ -263,7 +269,7 @@ fn strings(items: impl IntoIterator<Item = String>) -> Json {
 
 #[allow(clippy::too_many_arguments)]
 async fn ingest_run(
-    github: &dyn RunArtifacts,
+    github: &GitHubActions,
     context: &RepositoryContext,
     git: &dyn GitObjects,
     client: &evidence_client::EvidenceClient,
@@ -271,6 +277,7 @@ async fn ingest_run(
     scratch: &std::path::Path,
     run: u64,
     attempt: Option<u64>,
+    expected_main: Option<&str>,
 ) -> RunSummary {
     let mut document = Object::new();
     document.insert("run_id", Json::uint(run));
@@ -287,6 +294,12 @@ async fn ingest_run(
     };
     for reason in &collected.rejected {
         let _ = writeln!(std::io::stderr(), "hosted ingest: rejected {reason}");
+    }
+    if let Err(error) = require_live_r2("hosted ingest").await {
+        return failure(document, EXIT_UNAVAILABLE, error.to_string());
+    }
+    if let Err(error) = verify_expected_main(github, expected_main).await {
+        return failure(document, EXIT_UNAVAILABLE, error.to_string());
     }
     let outcomes = publish_collected(&collected, client, git, pending, scratch).await;
     let mut code = if collected.rejected.is_empty() { 0 } else { EXIT_REJECTED };
@@ -306,7 +319,7 @@ async fn ingest_run(
                     _ => None,
                 });
                 errors.push(format!(
-                    "{}: bundle {} stays pending for retry-upload: {}",
+                    "{}: bundle {} stays pending for protected ingestion replay: {}",
                     outcome.environment,
                     result.bundle_id,
                     reason.unwrap_or_else(|| "another replay holds it".to_owned())
@@ -320,6 +333,16 @@ async fn ingest_run(
                 code = EXIT_UNAVAILABLE;
                 errors.push(format!("{}: {error}", outcome.environment));
             }
+        }
+    }
+    if (!written.is_empty() || !commands.is_empty()) && matches!(collected.scope, Scope::PullRequest(_)) {
+        let reconciled = async {
+            require_live_r2("reconcile late hosted evidence").await?;
+            client.reconcile_late(&collected.scope, &evidence_client::git_inputs::ObjectId(collected.head.clone()), &collected.head_ref).await
+        }.await;
+        if let Err(error) = reconciled {
+            code = EXIT_UNAVAILABLE;
+            errors.push(format!("late promotion: {error}"));
         }
     }
     for error in &errors {
@@ -354,5 +377,66 @@ async fn ingest_run(
         .insert("commands", strings(commands))
         .insert("rejected", strings(collected.rejected.iter().cloned().chain(errors)))
         .insert("archives", Json::Array(archives));
+    let audit = async {
+        let jobs = attempt_jobs(github, &context.full_name, run, collected.run.attempt).await?;
+        let jobs = summarize_jobs(github, &jobs).await?;
+        verify_expected_main(github, expected_main).await?;
+        require_live_r2("record hosted audit").await?;
+        record_audit(&store()?, context, &collected, &jobs, &document).await
+    }.await;
+    match audit {
+        Ok(key) => { document.insert("audit_receipt", Json::string(&key.0)); }
+        Err(error) => {
+            code = EXIT_UNAVAILABLE;
+            document.insert("audit_error", Json::string(&error.to_string()));
+        }
+    }
     RunSummary { document, code }
+}
+
+async fn verify_expected_main(github: &dyn RunArtifacts, expected: Option<&str>) -> Result<(), EvidenceError> {
+    let Some(expected) = expected else { return Ok(()) };
+    let head = github.branch_head("main").await?;
+    if evidence_client::git_inputs::ObjectId(expected.to_owned()).to_raw().is_none()
+        || head.as_object().and_then(|root| root.get("object")).and_then(Json::as_object)
+            .and_then(|object| object.get("sha")).and_then(Json::as_str) != Some(expected)
+    {
+        return Err(EvidenceError::InvalidInput("expected-main is not the current canonical main revision".to_owned()));
+    }
+    Ok(())
+}
+
+
+async fn summarize_jobs(github: &GitHubActions, jobs: &[Json]) -> Result<Vec<Json>, EvidenceError> {
+    let mut results = Vec::with_capacity(jobs.len());
+    for (index, job) in jobs.iter().enumerate() {
+        let invalid = |field: &str| EvidenceError::Malformed {
+            key: format!("GitHub jobs /{index}/{field}"), reason: "missing or invalid job field".to_owned(),
+        };
+        let job = job.as_object().ok_or_else(|| invalid(""))?;
+        let id = job.get("id").and_then(Json::as_u64).filter(|id| *id > 0).ok_or_else(|| invalid("id"))?;
+        let name = job.get("name").and_then(Json::as_str).ok_or_else(|| invalid("name"))?;
+        let conclusion = job.get("conclusion").and_then(Json::as_str).ok_or_else(|| invalid("conclusion"))?;
+        let mut item = Object::new();
+        item.insert("id", Json::uint(id)).insert("name", name).insert("conclusion", conclusion);
+        if conclusion == "failure" {
+            let path = format!("/check-runs/{id}/annotations");
+            match github.get(&path).await {
+                Ok(value) => {
+                    let annotations = value.as_array().ok_or_else(|| invalid("annotations"))?;
+                    if annotations.iter().filter_map(Json::as_object).any(|annotation| {
+                        annotation.get("annotation_level").and_then(Json::as_str) == Some("failure")
+                            && annotation.get("message").and_then(Json::as_str).is_some_and(|message| {
+                                message.contains("The hosted runner lost communication with the server")
+                            })
+                    }) {
+                        item.insert("reason", "lost-runner");
+                    }
+                }
+                Err(_) => { item.insert("reason", "annotations-unavailable"); }
+            }
+        }
+        results.push(Json::Object(item));
+    }
+    Ok(results)
 }

@@ -2643,6 +2643,7 @@ fn robustness_release_document_fields() {
     let request = ReleaseRequestDocument { repository_id, head: git('2'), candidates: candidates.clone() };
 
     let pin = |package: &str| Pin {
+        revision: None,
         cell: CellKey { package: package.into(), environment: "macos-latest".into(), gate: "L1".into() },
         observation: "a".repeat(64),
         index: format!("rb/main/{package}/macos-latest/L1/tree-{}.json", git('c')),
@@ -2659,6 +2660,7 @@ fn robustness_release_document_fields() {
     assert!(PinPage::verify(&recount, page_text.as_bytes()).is_err(), "a page is bound to its count");
 
     let manifest = ReleaseManifest {
+        approval: None,
         repository_id,
         head: git('2'),
         tree: git('c'),

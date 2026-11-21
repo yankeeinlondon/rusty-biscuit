@@ -14,6 +14,7 @@ name = "evidence-client"
 path = "src/main.rs"
 
 [dependencies]
+release = { path = "../../release/lib" }
 evidence-client = { path = "../lib" }
 clap = { version = "4.5", features = ["derive", "wrap_help"] }
 serde_json = "1"

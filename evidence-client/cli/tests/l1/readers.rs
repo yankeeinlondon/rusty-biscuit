@@ -63,6 +63,8 @@ impl Fixture {
 
     fn run(&self, args: &[&str]) -> Output {
         let mut command = Command::new(biscuit_test_harness::bin_exe!("evidence-client"));
+        command.env("HTTPS_PROXY", "http://127.0.0.1:0")
+            .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "");
         command
             .current_dir(&self.repo)
             .env("HOME", self.dir.path())
@@ -131,7 +133,7 @@ fn verify_refuses_invalid_input_with_exit_2_before_reading_the_authority() {
 }
 
 #[test]
-fn verify_on_an_unconfigured_host_refuses_with_exit_7_and_writes_no_rejections() {
+fn verify_with_unavailable_authority_exits_7_and_writes_no_rejections() {
     let fixture = Fixture::new();
     let plan = fixture.file("plan.json", &fixture.plan());
     let rejections = fixture.path("rejected.json");
@@ -142,7 +144,7 @@ fn verify_on_an_unconfigured_host_refuses_with_exit_7_and_writes_no_rejections()
     assert_eq!(output.status.code(), Some(7), "{}", stderr(&output));
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).expect("one JSON value");
     assert_eq!(value["error"]["exit_code"], 7);
-    assert!(value["error"]["message"].as_str().is_some_and(|message| message.contains("notes")), "{value}");
+    assert!(value["error"]["message"].as_str().is_some_and(|message| message.contains("authority is paused")), "{value}");
     assert!(!rejections.exists());
 }
 

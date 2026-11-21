@@ -46,21 +46,31 @@ fn one_cell(dirs: &Dirs) -> evidence_client::recording::Recorded {
     record(dirs, &request(Scope::Main, plain_plan(&["alpha"]), collection(&observations), &dirs.run)).expect("recorded")
 }
 
-fn bucket(store: &MemoryStore) -> BTreeMap<String, Vec<u8>> {
-    store.keys().into_iter().map(|key| (key.clone(), store.bytes(&key).expect("present").to_vec())).collect()
+fn indexed_evidence(store: &MemoryStore) -> BTreeMap<String, Vec<u8>> {
+    let keys = Keys::new(&RepositoryContext::rusty_biscuit());
+    store.keys().into_iter().filter_map(|key| {
+        if key.starts_with("rb/blobs/") {
+            return Some((key.clone(), store.bytes(&key).expect("present").to_vec()));
+        }
+        let coordinates = keys.parse_index(&evidence_client::storage::ObjectKey(key.clone()))?;
+        let record = ready(evidence_client::recording::read_record(
+            store, &keys, &coordinates.scope, &coordinates.cell, &coordinates.inputs,
+        )).expect("valid indexed bytes").expect("indexed record");
+        Some((key, record.to_canonical().expect("canonical record").into_bytes()))
+    }).collect()
 }
 
 fn append(store: &Arc<MemoryStore>, bundle: &pending::PendingBundle) -> AppendResult {
     ready(client(store.clone()).append(bundle)).expect("append ran")
 }
 
-/// What an uninterrupted publication of [`two_cells`] leaves in the bucket.
+/// The indexed evidence and blobs from an uninterrupted publication of [`two_cells`].
 fn uninterrupted() -> BTreeMap<String, Vec<u8>> {
     let dirs = dirs();
     let recorded = two_cells(&dirs);
     let store = Arc::new(MemoryStore::new());
     assert_eq!(append(&store, &recorded.bundle).status, BundleStatus::Published);
-    bucket(&store)
+    indexed_evidence(&store)
 }
 
 /// Every record the bucket indexes holds each observation once.
@@ -77,9 +87,8 @@ fn assert_no_duplicates(store: &MemoryStore) {
 }
 
 /// Interrupts the first publication with `interrupt`, then drops every
-/// handle, reopens the pending store from disk, and replays: the bucket ends
-/// exactly as an uninterrupted publication leaves it, and the bundle is
-/// gone only after every target was acknowledged.
+/// handle and reopens the pending store. Replay must restore discoverable
+/// evidence and remove the local bundle only when every target is acknowledged.
 fn interrupted_then_replayed(interrupt: impl FnOnce(&MemoryStore)) -> AppendResult {
     let expected = uninterrupted();
     let dirs = dirs();
@@ -103,7 +112,7 @@ fn interrupted_then_replayed(interrupt: impl FnOnce(&MemoryStore)) -> AppendResu
         assert_eq!(result.status, BundleStatus::Published, "{result:?}");
     }
     assert!(reopened.bundles().expect("listed").is_empty(), "nothing left pending");
-    assert_eq!(bucket(&store), expected, "the bucket is what an uninterrupted publication leaves");
+    assert_eq!(indexed_evidence(&store), expected, "the indexed proof matches uninterrupted publication");
     assert_no_duplicates(&store);
     first
 }
@@ -259,7 +268,7 @@ fn replay_after_a_crash_between_the_store_and_the_acknowledgment() {
     let result = result.as_ref().expect("replayed");
     assert_eq!(result.status, BundleStatus::Published);
     assert!(result.targets.iter().all(|target| matches!(&target.state, TargetState::Appended(receipt) if receipt.outcome == AppendOutcome::AlreadyPresent)), "{result:?}");
-    assert_eq!(bucket(&store), expected);
+    assert_eq!(indexed_evidence(&store), expected);
     assert_no_duplicates(&store);
 }
 
@@ -303,7 +312,7 @@ fn a_crash_between_acknowledgments_keeps_the_previous_state() {
         .collect();
     assert_eq!(states, [("alpha", true), ("beta", false)], "an acknowledged target is not sent again");
     assert_eq!(replayed.status, BundleStatus::Published);
-    assert_eq!(bucket(&store), expected);
+    assert_eq!(indexed_evidence(&store), expected);
 }
 
 #[test]
@@ -542,6 +551,8 @@ fn a_host_file_readable_by_others_is_refused_and_an_owner_only_one_is_read() {
     assert!(error.to_string().contains("0644"), "{error}");
     assert_secret_free(&format!("{error} {error:?}"));
 
+    private_file(home.path(), &config_text("read-write"), 0o600);
+    assert!(config::from_file(&path).expect_err("hosts cannot hold writer configs").to_string().contains("/access"));
     private_file(home.path(), &config_text("read-only"), 0o600);
     let loaded = config::load(env(&[]), Some(home.path())).expect("private").expect("present");
     assert_eq!(loaded.access, Access::ReadOnly);
@@ -638,12 +649,12 @@ fn a_host_file_whose_acl_reaches_beyond_the_owner_is_refused() {
     let home = tempfile::tempdir().expect("home");
     let path = config::config_path(home.path());
     std::fs::create_dir_all(path.parent().expect("directory")).expect("directory");
-    std::fs::write(&path, config_text("read-write")).expect("written");
+    std::fs::write(&path, config_text("read-only")).expect("written");
     let owner = format!("*{}:(F)", current_sid());
     icacls(&path, &["/inheritance:r", "/grant:r", &owner, "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"]);
 
     let loaded = config::from_file(&path).expect("owner, SYSTEM, and Administrators only").expect("present");
-    assert_eq!(loaded.access, Access::ReadWrite);
+    assert_eq!(loaded.access, Access::ReadOnly);
 
     icacls(&path, &["/grant", "*S-1-1-0:(R)"]);
     let error = config::from_file(&path).expect_err("Everyone may read it");

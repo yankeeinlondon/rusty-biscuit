@@ -54,7 +54,7 @@ flowchart TD
     apply --> files[Secret files in<br/>~/.rusty-biscuit/evidence-client/operations/secrets]
     files --> github[gh: environments and secrets]
     files --> hosts[Copy each host-NAME.config.json<br/>to its host]
-    github --> monitor[Evidence monitoring workflow<br/>runs operator usage daily]
+    github --> monitor[Evidence monitoring workflow<br/>runs operator usage by dispatch]
     hosts --> inventory[operator inventory<br/>once evidence is written]
 ```
 
@@ -87,11 +87,16 @@ which the inventory uses instead.
 ## Provision the bucket
 
 ```sh
+evidence-client operator provision preflight --output json
 evidence-client operator provision inspect          # read-only
 evidence-client operator provision apply --host mac-studio
 ```
 
-`inspect` reads the account and reports every resource; `apply` creates
+`preflight` verifies the active account-owned token, its account grant for
+R2 storage and account token writes, successful token read access, and
+Analytics Read. It returns a SHA-256 fingerprint of the account ID.
+`apply` does the same checks before opening its journal. `inspect` reads
+the account and reports every resource. `apply` creates
 what is missing and is safe to run again: a second run that finds
 everything in place sends no write at all. Both print an
 `operator_provision` document (`--output json`) or a table:
@@ -144,7 +149,7 @@ nothing applied (exit 7, naming the request and the offending field).
   | `rusty-biscuit-evidence-writer` | Item Read + Item Write on this bucket | `writer.env` |
   | `rusty-biscuit-evidence-reader` | Item Read on this bucket | `reader.env` |
   | `rusty-biscuit-evidence-metrics` | Account Analytics Read, no object access | `metrics.env` |
-  | `rusty-biscuit-evidence-host-NAME` | Item Read + Item Write on this bucket | `host-NAME.config.json` |
+  | `rusty-biscuit-evidence-host-NAME` | Item Read on this bucket | `host-NAME.config.json` |
 
   A token must be active and hold exactly that one policy. A wrong scope,
   an inactive token, two tokens with the same name, and any other token
@@ -224,6 +229,43 @@ when running from `main`. The read-only credential is a repository
 secret, readable by same-repository pull-request jobs; a leak exposes only
 test reports. Delete the `.env` files once they are loaded.
 
+## Record deployment setup
+
+On the author host, record the exact canonical main SHA, run `provision
+preflight --output json`, and inspect the production bucket. Confirm that
+it is private Standard storage and that the lifecycle rule covers only
+sealed objects under `rb/superseded/` for 14 days. If the lifecycle rule is
+the only missing resource, apply it and inspect again. Confirm that both
+GitHub environments admit only main, and inspect the active inbox ruleset
+and matching default-branch bypass with an identity that can see the full
+rules. Record positive reads using the repository reader, the protected
+writer, and the account metrics credential separately. The account-owned
+management token stays on the author host.
+
+Commit the redacted setup receipt at
+`.github/ci/evidence-setup-receipt.json` and record that commit and the
+file's SHA-256. The file uses `kind: evidence_setup_receipt` with
+`schema_version: 1` in JSON. Record these fields:
+
+| Fields | Meaning |
+| --- | --- |
+| `repository`, `repository_id`, `main` | Canonical repository name and ID, and the exact main SHA inspected during setup |
+| `account_fingerprint`, `bucket`, `storage_class`, `private` | Fingerprint from preflight, `rusty-biscuit-evidence`, `Standard`, and `true` |
+| `lifecycle` | `{"id":"rb-superseded-grace","prefix":"rb/superseded/","days":14}` |
+| `environments`, `inbox_ruleset` | Exact numeric IDs for `client-bootstrap`, `evidence-operator`, and the inbox ruleset |
+| `capabilities` | Set each confirmed capability to `"proven"`. Include `storage_management`, `account_tokens_read`, `account_tokens_write`, `analytics`, `repository_reader`, `operator_writer_read`, `metrics_reader`, `default_branch_only`, `inbox_ruleset`, and `main_bypass`. |
+| `monthly_growth_bytes`, `growth_basis` | Estimated additions in a month for `release_pins`, `post_merge_runs`, `conflicts`, `orphan_revisions`, and `grace_copies`. Record the measurements and cleanup cadence behind those estimates. |
+
+After the bootstrap pin merges, dispatch `operation=acceptance` in
+**Evidence cutover** with the exact current SHA, `setup-receipt-ref`, and
+`setup-receipt-sha256`. The runtime verifies the receipt, current GitHub
+resource IDs and environment branch policies, and the writer's bound bucket
+and account. The single required `just test-real` run exercises conditional
+writes and deletes the disposable object under `rb/acceptance/<run-id>/`.
+The acceptance receipt includes the observed bucket inventory and its
+projected usage. Run monitoring separately to get the account-wide meters.
+Keep these live receipts outstanding until the corresponding runs succeed.
+
 ## Check usage
 
 ```sh
@@ -261,15 +303,13 @@ deletes evidence at any threshold: an alert is for you to decide on. The
 
 ### The monitoring workflow
 
-`.github/workflows/evidence-monitoring.yml` runs this command daily and on
-manual dispatch, on the default branch only, in the `evidence-operator`
+`.github/workflows/evidence-monitoring.yml` runs this command by manual dispatch
+on the default branch only, in the `evidence-operator`
 environment (it maps `CLOUDFLARE_METRICS_API_TOKEN` to
 `CLOUDFLARE_API_TOKEN`). The metrics token reads analytics only and holds
 no object access. An alert or an unavailable result fails the job with an
-annotation and the report in the job summary; the workflow is not part of
-`ci-gate`, so it never blocks a merge. Until
-`.github/ci/evidence-client-pin.json` exists (the client is not yet
-published) the job reports that with a notice and checks nothing.
+annotation and a run-attempt usage receipt. The workflow runs outside the merge
+gate. An absent client pin also reports the metrics as unavailable.
 
 ## Inventory the bucket
 

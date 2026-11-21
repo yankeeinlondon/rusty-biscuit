@@ -744,6 +744,7 @@ fn decided() -> (VerificationRequest, VerificationResult) {
     let mut entry = Object::new();
     entry.insert("package", "alpha").insert("gate", "L1").insert("environment", "macos-latest").insert("measurements", "caf\u{e9}");
     let result = VerificationResult {
+        known_failures: Default::default(),
         decisions: vec![
             CellDecision {
                 cell: alpha("L1"),

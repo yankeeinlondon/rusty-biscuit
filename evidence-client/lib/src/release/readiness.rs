@@ -40,7 +40,7 @@ pub(super) async fn ready(
         report.verdict = Verdict::NothingToRelease;
         return Ok(report);
     }
-    let head = &request.main_head;
+    let head = request.evidence_head();
     let Some(tree) = services.git.commit_tree(head).await? else {
         return Err(EvidenceError::InvalidInput(format!(
             "the head {} is not a commit in this repository",
@@ -65,7 +65,7 @@ pub(super) async fn ready(
 fn empty(request: &ReleaseRequest) -> ReadinessReport {
     ReadinessReport {
         verdict: Verdict::NotReady,
-        head: request.main_head.clone(),
+        head: request.evidence_head().clone(),
         tree: None,
         plan: ContentRef::of(request.plan_bytes()),
         policy_digest: crate::git_inputs::policy_digest().to_owned(),
@@ -138,7 +138,7 @@ async fn attempt(
     mut report: ReadinessReport,
 ) -> Result<Option<ReadinessReport>, EvidenceError> {
     let plan = request.plan();
-    let head = &request.main_head;
+    let head = request.evidence_head();
     let evaluated: Vec<CellKey> = plan
         .cells()
         .iter()
@@ -272,6 +272,7 @@ fn passed(
             observation: observation.to_owned(),
             index: index.clone(),
             index_etag: snapshot.etag.clone(),
+            revision: snapshot.revision.clone(),
             record: ContentRef::of(&snapshot.verified.bytes),
             blobs,
         }),
@@ -350,23 +351,18 @@ impl Reader<'_> {
             let Ok(index) = CellIndex::load(&bytes) else {
                 continue;
             };
-            let revision =
-                self.keys.revision(&Scope::Main, &coordinates.cell, &coordinates.inputs, &index.sha256)?;
+            let Ok(revision) = index.revision_key(self.keys, &Scope::Main, &coordinates.cell, &coordinates.inputs, &consulted.key) else {
+                continue;
+            };
             let Some(body) = self.store.get(&revision, RECORD_SIZE_LIMIT as u64).await? else {
                 continue;
             };
             let Some(bytes) = tolerant(body.bytes().await)? else {
                 continue;
             };
-            if index.verify(&bytes).is_err() {
-                continue;
-            }
-            let Ok(record) = CellRecord::load(&bytes) else {
+            let Ok(record) = index.verify_record(&bytes, self.keys.repository_id, &Scope::Main, &coordinates.cell, &coordinates.inputs) else {
                 continue;
             };
-            if record.header().cell != coordinates.cell {
-                continue;
-            }
             snapshots.insert(
                 consulted.key.clone(),
                 Snapshot {
@@ -392,7 +388,7 @@ impl Reader<'_> {
         snapshots: &BTreeMap<ObjectKey, Snapshot>,
     ) -> Result<ReleaseCell, EvidenceError> {
         let plan = request.plan();
-        let head = &request.main_head;
+        let head = request.evidence_head();
         let planned = plan.cell(key).expect("a plan cell");
         let mut indexes = Vec::new();
         for descriptor in input_descriptors(services.git.as_ref(), plan, planned, head, tree).await? {

@@ -131,7 +131,7 @@ fn import_notes_without_a_store_refuses_to_write_with_exit_2() {
     ]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
-    assert!(stderr(&output).contains("no evidence store is configured"), "{}", stderr(&output));
+    assert!(stderr(&output).contains("writer credential"), "{}", stderr(&output));
     assert!(!fixture.temp.path().join("evidence").exists(), "nothing is staged before the store is known");
 }
 

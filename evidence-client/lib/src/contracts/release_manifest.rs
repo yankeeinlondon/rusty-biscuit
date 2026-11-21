@@ -342,6 +342,34 @@ pub struct ReleaseAuthorizationCheck {
     pub rounds: u64,
 }
 
+/// The proposal and committed comparison credited by an accepted release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReleaseApproval {
+    pub pr: u64,
+    pub base: String,
+    pub base_tree: String,
+    pub guard: ContentRef,
+}
+
+impl ReleaseApproval {
+    fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
+        nested(value, pointer, "release approval", |fields| {
+            let pr = fields.required("pr", positive);
+            let base = fields.required("base", git_object);
+            let base_tree = fields.required("base_tree", git_object);
+            let guard = fields.required("guard", ContentRef::read);
+            Some(Self { pr: pr?, base: base?, base_tree: base_tree?, guard: guard? })
+        })
+    }
+
+    fn to_json(&self) -> Json {
+        let mut object = Object::new();
+        object.insert("pr", Json::uint(self.pr)).insert("base", Json::string(&self.base))
+            .insert("base_tree", Json::string(&self.base_tree)).insert("guard", self.guard.to_json());
+        Json::Object(object)
+    }
+}
+
 /// The immutable prepared manifest of one release batch, stored with
 /// identical bytes at `releases/<tag>.json` for every tag of the batch.
 /// It is created once, after its evidence is pinned and the final check
@@ -369,6 +397,7 @@ pub struct ReleaseManifest {
     /// with the ETag seen (absent: the object did not exist).
     pub consulted: Vec<PageRef>,
     pub authorization: ReleaseAuthorizationCheck,
+    pub approval: Option<ReleaseApproval>,
 }
 
 impl ReleaseManifest {
@@ -381,6 +410,11 @@ impl ReleaseManifest {
 impl Document for ReleaseManifest {
     const KIND: &'static str = "release_manifest";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        if self.approval.is_some() { 2 } else { 1 }
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
         let repository_id = fields.required("repository_id", positive);
@@ -393,6 +427,7 @@ impl Document for ReleaseManifest {
         let required_cells = fields.required("required_cells", positive);
         let pins = fields.required("pins", pages);
         let consulted = fields.required("consulted", pages);
+        let approval = fields.optional("approval", ReleaseApproval::read);
         let authorization = fields.required("authorization", |value, pointer| {
             nested(value, pointer, "authorization", |inner| {
                 let main_head = inner.required("main_head", git_object);
@@ -417,6 +452,7 @@ impl Document for ReleaseManifest {
             pins: pins?,
             consulted: consulted?,
             authorization: authorization?,
+            approval: approval?,
         })
     }
 
@@ -439,6 +475,9 @@ impl Document for ReleaseManifest {
             .insert("pins", Json::Array(self.pins.iter().map(page_ref_json).collect()))
             .insert("consulted", Json::Array(self.consulted.iter().map(page_ref_json).collect()))
             .insert("authorization", Json::Object(authorization));
+        if let Some(approval) = &self.approval {
+            object.insert("approval", approval.to_json());
+        }
         object
     }
 
@@ -467,6 +506,9 @@ impl Document for ReleaseManifest {
                 "must be the head: a release is authorized only while its head is main's tip",
             ));
         }
+        if self.approval.as_ref().is_some_and(|approval| approval.base == self.head) {
+            problems.push(problem("invalid-field", "/approval/base", "must precede the accepted head"));
+        }
         if self.pins.is_empty() {
             problems.push(problem("invalid-field", "/pins", "must name at least one page"));
         }
@@ -491,6 +533,8 @@ pub struct Pin {
     /// The main cell index the record was read through, and its ETag then.
     pub index: String,
     pub index_etag: String,
+    /// Full revision key, independent of the record bytes digest.
+    pub revision: Option<String>,
     /// The snapshot key under `releases/<lead_tag>/`: the record's exact
     /// verified bytes.
     pub snapshot: String,
@@ -506,6 +550,7 @@ impl Pin {
             let observation = fields.required("observation", hex_identity);
             let index = fields.required("index", object_key);
             let index_etag = fields.required("index_etag", string);
+            let revision = fields.optional("revision", object_key);
             let snapshot = fields.required("snapshot", object_key);
             let record = fields.required("record", ContentRef::read);
             let blobs = fields.required("blobs", |value, pointer| {
@@ -520,6 +565,7 @@ impl Pin {
                 observation: observation?,
                 index: index?,
                 index_etag: index_etag?,
+                revision: revision?,
                 snapshot: snapshot?,
                 record: record?,
                 blobs: blobs?,
@@ -537,6 +583,9 @@ impl Pin {
             .insert("snapshot", Json::string(&self.snapshot))
             .insert("record", self.record.to_json())
             .insert("blobs", Json::Array(self.blobs.iter().map(ContentRef::to_json).collect()));
+        if let Some(revision) = &self.revision {
+            object.insert("revision", Json::string(revision));
+        }
         Json::Object(object)
     }
 }

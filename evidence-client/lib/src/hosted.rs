@@ -12,6 +12,10 @@
 //! ordinary recording and append path.
 //! See `evidence-client/docs/hosted.md`.
 
+mod audit;
+
+pub use audit::record_audit;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -21,13 +25,13 @@ use async_trait::async_trait;
 use crate::canonical::{Json, Object, canonical, identity, load_strict, observation_identity};
 use crate::client::EvidenceClient;
 use crate::contracts::{
-    ArtifactRef, COLLECTION_SCHEMA_VERSION, CommandObservation, CommandObservationBody, CommandRun,
+    ArtifactRef, COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, CommandObservation, CommandObservationBody, CommandRun,
     Companion, ENVIRONMENTS, Invocation, MEMBER_LIMIT, validate_collection, validate_completion_record,
     validate_observation,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
-use crate::keys::{RepositoryContext, Scope};
+use crate::keys::{CellKey, RepositoryContext, Scope};
 use crate::pending::{AppendResult, PendingStore, SourceContext};
 use crate::qualification::Plan;
 use crate::recording::staged::{
@@ -769,10 +773,32 @@ pub struct Collected {
     /// `head`'s tree.
     pub tree: ObjectId,
     pub plan: Option<Plan>,
+    pub plan_bytes: Option<Vec<u8>>,
     pub groups: Vec<ValidatedGroup>,
     /// One reason per rejected artifact or member; never repaired.
     pub rejected: Vec<String>,
     pub digests: Vec<ArchiveDigest>,
+}
+
+impl Collected {
+    /// Cells with verified passing output from this exact run attempt.
+    pub fn observed_passes(&self) -> Result<BTreeSet<CellKey>, EvidenceError> {
+        let mut cells = BTreeSet::new();
+        for group in &self.groups {
+            let parsed = crate::contracts::parse_collection(&group.collection, COLLECTION_SIZE_LIMIT)
+                .map_err(|problems| EvidenceError::Integrity(format!("validated hosted collection: {problems:?}")))?;
+            cells.extend(parsed.observations().iter().filter(|item| item.outcome() == "pass").map(|item| CellKey {
+                package: item.package().to_owned(),
+                gate: item.gate().to_owned(),
+                environment: group.environment.clone(),
+            }));
+            cells.extend(group.commands.iter().map(|item| item.observation.body())
+                .filter(|body| body.outcome == "pass").map(|body| CellKey {
+                    package: body.package.clone(), gate: body.gate.clone(), environment: body.environment.clone(),
+                }));
+        }
+        Ok(cells)
+    }
 }
 
 /// Downloads, digest-checks, and unpacks artifacts once each.
@@ -788,7 +814,7 @@ impl Archives<'_> {
         let matches: Vec<&ArtifactFacts> = self.listing.iter().filter(|artifact| artifact.name == name).collect();
         match matches.as_slice() {
             [] => Ok(None),
-            [only] if only.expired => Err(format!("{name}: has expired and cannot be imported")),
+            [only] if only.expired => Err(format!("{name}: has expired; proof is missing")),
             [only] => Ok(Some(only)),
             _ => Err(format!("{name}: the run lists it more than once")),
         }
@@ -1001,6 +1027,7 @@ pub async fn collect_run(
         head: run.head_sha.clone(),
         tree,
         plan: None,
+        plan_bytes: None,
         groups: Vec::new(),
         rejected,
         digests: Vec::new(),
@@ -1030,6 +1057,7 @@ pub async fn collect_run(
         }
     }
     let (head, tree) = (collected.head.clone(), collected.tree.clone());
+    collected.plan_bytes = Some(canonical(&plan_value).into_bytes());
     let plan = Plan::from_value(&plan_value, PLAN_ARTIFACT).expect("plan_of validated it");
     let binding = Binding { run: &run, head: &head, plan_value: &plan_value, plan: &plan };
 

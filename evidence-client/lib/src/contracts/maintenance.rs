@@ -250,6 +250,7 @@ fn time(fields: &mut Fields<'_>) -> Option<u64> {
 /// unindexed or unreferenced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepManifest {
+    pub(crate) version: u32,
     pub repository_id: u64,
     pub time: u64,
     /// The sweep this one compared against; absent for the first.
@@ -265,6 +266,11 @@ pub struct SweepManifest {
 impl Document for SweepManifest {
     const KIND: &'static str = "sweep_manifest";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        self.version
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
         let repository_id = fields.required("repository_id", positive);
@@ -274,6 +280,7 @@ impl Document for SweepManifest {
         let unindexed = pages(fields, "unindexed");
         let unreferenced = pages(fields, "unreferenced");
         Some(Self {
+            version: if fields.schema_version() == Some(1) { 1 } else { 2 },
             repository_id: repository_id?,
             time: time?,
             previous: previous?,
@@ -302,6 +309,7 @@ impl Document for SweepManifest {
 /// only if absent and replaced only by ETag.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepPointer {
+    pub(crate) version: u32,
     /// The manifest's SHA-256, which names its key.
     pub sweep: String,
     pub bytes: u64,
@@ -324,6 +332,9 @@ impl SweepPointer {
             ));
         }
         let manifest = SweepManifest::load(content)?;
+        if manifest.version != self.version {
+            return Err(DocumentError::one("integrity", "/schema_version", "differs from the sweep manifest it names"));
+        }
         if manifest.time != self.time {
             return Err(DocumentError::one(
                 "integrity",
@@ -338,12 +349,18 @@ impl SweepPointer {
 impl Document for SweepPointer {
     const KIND: &'static str = "sweep_pointer";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        self.version
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
         let sweep = fields.required("sweep", sha256);
         let bytes = fields.required("bytes", positive);
         let time = time(fields);
         Some(Self {
+            version: if fields.schema_version() == Some(1) { 1 } else { 2 },
             sweep: sweep?,
             bytes: bytes?,
             time: time?,

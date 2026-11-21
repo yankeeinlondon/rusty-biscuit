@@ -21,7 +21,10 @@
 
 mod authorize;
 mod publication;
+mod proposal;
+pub use proposal::ReleaseProposal;
 mod readiness;
+mod reviewed;
 mod reconcile;
 
 use std::collections::BTreeMap;
@@ -58,6 +61,8 @@ pub const LINT_ENVIRONMENT: &str = "ubuntu-latest";
 pub struct ReleaseRequest {
     pub context: RepositoryContext,
     pub main_head: ObjectId,
+    approval: Option<reviewed::AcceptedRelease>,
+    require_approval: bool,
     /// The candidates' packages, in order: the publication scope. The plan's
     /// other packages are consumers that widen the evidence scope only.
     pub packages: Vec<String>,
@@ -110,6 +115,8 @@ impl ReleaseRequest {
         Ok(Self {
             context,
             main_head,
+            approval: None,
+            require_approval: false,
             packages: document.candidates.iter().map(|candidate| candidate.package.clone()).collect(),
             candidates: document.candidates,
             plan,
@@ -140,6 +147,17 @@ impl ReleaseRequest {
             )));
         }
         Self::new(context, ObjectId(document.head), document.candidates, plan_bytes, plan_source)
+    }
+
+    /// Require a trusted planner comparison for any batch without a tag.
+    pub fn require_review(&mut self, comparison_plan: Option<&[u8]>) -> Result<(), EvidenceError> {
+        self.require_approval = true;
+        self.approval = comparison_plan.map(|bytes| reviewed::AcceptedRelease::read(self, bytes)).transpose()?;
+        Ok(())
+    }
+
+    fn evidence_head(&self) -> &ObjectId {
+        self.approval.as_ref().map_or(&self.main_head, |approval| &approval.base)
     }
 
     pub fn candidates(&self) -> &[ReleaseCandidate] {
@@ -249,6 +267,7 @@ pub struct CellEvidence {
     /// The `main/` index the record was read through, and its ETag then.
     pub index: ObjectKey,
     pub index_etag: ETag,
+    pub revision: ObjectKey,
     pub record: ContentRef,
     /// Report and proof blobs, sorted by digest.
     pub blobs: Vec<ContentRef>,
@@ -620,6 +639,13 @@ pub(crate) async fn authorize(
 }
 
 impl EvidenceClient {
+    /// Read the selected prepared manifest for a tag, without mutating storage.
+    pub async fn prepared_release(&self, tag: &str) -> Result<Option<crate::contracts::ReleaseManifest>, EvidenceError> {
+        let keys = crate::keys::Keys::new(&self.context);
+        Ok(authorize::read_manifest(self.services.store.as_ref(), &keys, &self.context, tag).await?
+            .map(|(_, manifest)| manifest))
+    }
+
     /// Appends what the forge shows of `tag` (a tag of a prepared batch) to
     /// `release-results/<tag>.json`; a rerun that sees the same state
     /// writes nothing. See `evidence-client/docs/release.md`.

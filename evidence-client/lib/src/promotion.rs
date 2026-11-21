@@ -236,6 +236,93 @@ pub(crate) async fn promote(
     }
 }
 
+/// Reconcile an import against the last completed promotion without
+/// rewriting that boundary. A later append is a distinct source version.
+pub async fn reconcile_late(
+    context: &RepositoryContext, services: &Services, scope: &Scope,
+    source_head: &ObjectId, branch: &str,
+) -> Result<(), EvidenceError> {
+    if *scope == Scope::Main {
+        return Ok(());
+    }
+    let git = services.git.as_ref();
+    let store = services.store.as_ref();
+    let keys = Keys::new(context);
+    if let Scope::PullRequest(number) = scope
+        && !services.forge.pull_request(*number).await?.is_some_and(|facts| facts.merge_commit.is_some())
+    {
+        return Ok(());
+    }
+    let Some(tip) = services.forge.branch_head("main").await? else {
+        return Err(EvidenceError::Unavailable("canonical main is absent".to_owned()));
+    };
+    let boundary = match load_boundary(store, &keys.promotion(&tip)?, context, &tip).await? {
+        Some(boundary) => boundary,
+        None => {
+            let Some(previous) = previous_boundary(store, &keys, git, &tip, context).await? else { return Ok(()) };
+            let key = keys.promotion(&previous)?;
+            load_boundary(store, &key, context, &previous).await?.ok_or(EvidenceError::Missing(key.0))?
+        }
+    };
+    let head = ObjectId(boundary.head.clone());
+    let mut covered = Vec::new();
+    let mut current = Some(boundary);
+    // Earlier boundaries can cover a PR that the newest one never needed
+    // to consult. This walks their committed lineage with verified forge
+    // facts before copying the newly available version at the latest head.
+    let boundary_plan = current.as_ref().expect("known boundary").plan_sha256.clone();
+    let mut visited = BTreeSet::new();
+    while let Some(boundary) = current {
+        if !visited.insert(boundary.head.clone()) || visited.len() > PULL_REQUEST_PAGE_BOUND {
+            return Err(EvidenceError::Unavailable("promotion history did not terminate".to_owned()));
+        }
+        for merged in boundary.pull_requests {
+            if merged.head_repository_id != context.repository_id
+                || match scope {
+                    Scope::PullRequest(number) => merged.number != *number,
+                    Scope::Branch { .. } => merged.head_ref != branch,
+                    Scope::Main => true,
+                }
+            {
+                continue;
+            }
+            let Some(facts) = services.forge.pull_request(merged.number).await? else {
+                return Err(EvidenceError::Unavailable(format!("merged PR #{} is unavailable", merged.number)));
+            };
+            let verified = validated(facts)?;
+            if self::merged(&verified) != merged {
+                return Err(forge_error(format!("merged PR #{} changed after promotion", merged.number)));
+            }
+            match git.is_ancestor(source_head, &verified.facts.head_sha).await? {
+                Some(true) => covered.push(verified),
+                Some(false) => {}
+                None => return Err(EvidenceError::Unavailable(format!("cannot place the late proof in PR #{}", merged.number))),
+            }
+        }
+        if !covered.is_empty() {
+            break;
+        }
+        current = match boundary.previous {
+            Some(previous) => {
+                let previous = ObjectId(previous);
+                let key = keys.promotion(&previous)?;
+                Some(load_boundary(store, &key, context, &previous).await?.ok_or(EvidenceError::Missing(key.0))?)
+            }
+            None => None,
+        };
+    }
+    if covered.is_empty() {
+        return Ok(());
+    }
+    let bytes = crate::storage::plans::get_plan(store, &keys, &boundary_plan).await?
+        .ok_or_else(|| EvidenceError::Missing(boundary_plan.clone()))?;
+    let request = PromotionRequest::every_cell(context.clone(), head.clone(), &bytes, &boundary_plan)?;
+    let tree = git.commit_tree(&head).await?.ok_or_else(|| EvidenceError::Missing(head.0.clone()))?;
+    let promoter = Promoter { store, git, keys: &keys, context, request: &request, identities: HashMap::new() };
+    promoter.promote(&covered, &tree).await?;
+    Ok(())
+}
+
 /// The merged pull-request numbers every completed boundary covers, with the
 /// head of the boundary that covers each. Retention reads this as the durable
 /// promotion acknowledgment of a merged pull request.
@@ -638,31 +725,14 @@ impl Promoter<'_> {
         let etag = body.meta.etag.clone();
         let bytes = body.bytes().await?;
         let index = CellIndex::load(&bytes).map_err(|error| error.into_stored_error(&index_key.0))?;
-        let revision = self.keys.revision(scope, &lookup.cell, &lookup.inputs, &index.sha256)?;
-        if index.revision != self.relative(&revision) {
-            return Err(Self::malformed(
-                &index_key,
-                format!("names revision {}, which is not this cell's revision {}", index.revision, revision.0),
-            ));
-        }
+        let revision = index.revision_key(self.keys, scope, &lookup.cell, &lookup.inputs, &index_key)?;
         let Some(body) = self.store.get(&revision, RECORD_SIZE_LIMIT as u64).await? else {
             return Err(Self::malformed(&index_key, format!("names revision {}, which is absent", revision.0)));
         };
         let content = body.bytes().await?;
-        index.verify(&content).map_err(|error| error.into_stored_error(&revision.0))?;
-        let record = CellRecord::load(&content).map_err(|error| error.into_stored_error(&revision.0))?;
+        let record = index.verify_record(&content, self.context.repository_id, scope, &lookup.cell, &lookup.inputs)
+            .map_err(|error| error.into_stored_error(&revision.0))?;
         let inputs = lookup.inputs.segments()?.join("/");
-        let header = record.header();
-        if header.repository_id != self.context.repository_id
-            || header.scope != scope.label()
-            || header.cell != lookup.cell
-            || header.inputs != inputs
-        {
-            return Err(Self::malformed(
-                &revision,
-                "describes another repository, scope, cell, or input key than its index",
-            ));
-        }
 
         let mut contexts = Vec::new();
         let mut retained: BTreeSet<&str> = BTreeSet::new();
@@ -777,6 +847,9 @@ impl Promoter<'_> {
         };
         let bytes = body.bytes().await?;
         let index = CellIndex::load(&bytes).map_err(|error| error.into_stored_error(&receipt.index.0))?;
+        if index.schema_version() == 1 {
+            return Ok(());
+        }
         let pointer = MainPointer {
             head: self.request.head().0.clone(),
             inputs: inputs.segments()?.join("/"),

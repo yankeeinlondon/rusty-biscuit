@@ -20,7 +20,7 @@ mod manifest;
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -32,7 +32,7 @@ pub use manifest::{
     Acknowledgment, Acknowledgments, BundleTarget, MemberRef, PendingManifest, SourceContext,
 };
 
-use crate::contracts::{Availability, CONTROL_DOCUMENT_LIMIT, CellRecord, Document, RECORD_SIZE_LIMIT};
+use crate::contracts::{Availability, CONTROL_DOCUMENT_LIMIT, CellRecord, Document, MEMBER_LIMIT, RECORD_SIZE_LIMIT};
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, encode_segment};
@@ -535,14 +535,26 @@ impl PendingBundle {
     ///
     /// `Integrity` when the member is missing or differs from its digest.
     pub fn member(&self, member: &MemberRef) -> Result<Vec<u8>, EvidenceError> {
+        if member.sha256.len() != 64
+            || !member.sha256.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+            || member.bytes > MEMBER_LIMIT as u64
+        {
+            return Err(EvidenceError::InvalidInput("a staged member needs a SHA-256 digest and bounded byte count".to_owned()));
+        }
         let path = self.directory.join(MEMBERS).join(&member.sha256);
-        let bytes = match fs::read(&path) {
-            Ok(bytes) => bytes,
+        let file = match File::open(&path) {
+            Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 return Err(integrity(&path, "a staged member is missing"));
             }
             Err(error) => return Err(disk(&path, error)),
         };
+        let metadata = file.metadata().map_err(|error| disk(&path, error))?;
+        if !metadata.is_file() || metadata.len() != member.bytes {
+            return Err(integrity(&path, "a staged member differs from its declared size"));
+        }
+        let mut bytes = Vec::new();
+        file.take(member.bytes + 1).read_to_end(&mut bytes).map_err(|error| disk(&path, error))?;
         if MemberRef::of(&bytes) != *member {
             return Err(integrity(&path, "a staged member differs from its digest"));
         }

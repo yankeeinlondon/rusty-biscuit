@@ -1,90 +1,117 @@
-//! The evidence authority every staged caller reads before it reuses or
-//! publishes (`migration::read_authority`).
+use evidence_client::git_inputs::ObjectId;
+use evidence_client::migration::{
+    AUTHORITY_PATH, Authority, AuthorityCache, AuthoritySource, MainAuthority, MainFileError,
+    read_authority,
+};
+use evidence_client::RepositoryContext;
 
-use evidence_client::keys::Keys;
-use evidence_client::migration::{Authority, AuthoritySource, read_authority};
-use evidence_client::{EvidenceError, RepositoryContext};
-
-use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::ready;
 
-const KEY: &str = "rb/control/cutover.json";
+const MAIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+const NEWER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-fn keys() -> Keys {
-    Keys::new(&RepositoryContext::rusty_biscuit())
+struct Forge {
+    commit: &'static str,
+    file: Result<Vec<u8>, MainFileError>,
 }
 
-fn state(state: &str) -> String {
-    format!(r#"{{"kind":"cutover_state","reason":"operator","schema_version":1,"state":"{state}"}}"#)
-}
+#[async_trait::async_trait]
+impl MainAuthority for Forge {
+    async fn main_commit(&self, repository: &RepositoryContext) -> Result<ObjectId, MainFileError> {
+        assert_eq!(repository.repository_id, 1_131_837_348);
+        Ok(ObjectId(self.commit.to_owned()))
+    }
 
-#[test]
-fn the_cutover_key_is_the_control_document() {
-    assert_eq!(keys().cutover().expect("key").0, KEY);
-}
-
-#[test]
-fn no_configured_store_keeps_the_notes_path_without_a_read() {
-    let reading = ready(read_authority(None, &keys()));
-    assert_eq!(reading.authority, Authority::Notes);
-    assert_eq!(reading.source, AuthoritySource::Unconfigured);
-    assert_eq!(reading.to_json().as_object().and_then(|o| o.get("source")).and_then(|v| v.as_str()), Some("unconfigured"));
-}
-
-#[test]
-fn an_absent_document_is_notes() {
-    let store = MemoryStore::new();
-    let reading = ready(read_authority(Some(&store), &keys()));
-    assert_eq!(reading.authority, Authority::Notes);
-    assert_eq!(reading.source, AuthoritySource::Absent);
-    assert_eq!(store.count(Op::Get), 1);
-}
-
-#[test]
-fn each_stored_state_selects_its_authority() {
-    for (stored, authority) in [("notes", Authority::Notes), ("paused", Authority::Paused), ("r2", Authority::R2)] {
-        let store = MemoryStore::new();
-        store.insert(KEY, state(stored));
-        let reading = ready(read_authority(Some(&store), &keys()));
-        assert_eq!(reading.authority, authority, "{stored}");
-        let AuthoritySource::Stored(document) = &reading.source else { panic!("{stored}: {:?}", reading.source) };
-        assert_eq!(document.state, stored);
-        assert_eq!(document.reason, "operator");
+    async fn file(
+        &self, _: &RepositoryContext, commit: &ObjectId, path: &str,
+    ) -> Result<Vec<u8>, MainFileError> {
+        assert_eq!(commit.0, self.commit);
+        assert_eq!(path, AUTHORITY_PATH);
+        self.file.clone()
     }
 }
 
-#[test]
-fn an_outage_reads_as_paused_never_notes_or_r2() {
-    let store = MemoryStore::new();
-    store.insert(KEY, state("r2"));
-    store.hook(Op::Get, KEY, 1, |_| Some(Fault::Fail(EvidenceError::Unavailable("503".to_owned()))));
-    let reading = ready(read_authority(Some(&store), &keys()));
-    assert_eq!(reading.authority, Authority::Paused);
-    assert!(matches!(&reading.source, AuthoritySource::Unreadable(why) if why.contains("503")), "{:?}", reading.source);
+fn state(state: &str) -> Vec<u8> {
+    format!(r#"{{"kind":"cutover_state","reason":"operator","schema_version":1,"state":"{state}"}}"#).into_bytes()
+}
+
+fn read(forge: &Forge, cache: Option<&AuthorityCache>) -> evidence_client::migration::AuthorityReading {
+    ready(read_authority(forge, &RepositoryContext::rusty_biscuit(), cache))
 }
 
 #[test]
-fn an_invalid_document_reads_as_paused_naming_the_problem() {
+fn a_pull_request_cannot_select_its_own_authority() {
+    let main = Forge { commit: MAIN, file: Ok(include_bytes!("../../../../.github/ci/evidence-authority.json").to_vec()) };
+    let pr = Forge { commit: NEWER, file: Ok(state("r2")) };
+    assert_eq!(read(&pr, None).authority, Authority::R2);
+    let reading = read(&main, None);
+    assert_eq!(reading.authority, Authority::Notes);
+    assert_eq!(reading.commit, Some(ObjectId(MAIN.to_owned())));
+    assert!(matches!(reading.source, AuthoritySource::CanonicalMain(_)));
+}
+
+#[test]
+fn cache_round_trips_and_updates_only_after_valid_live_reads() {
+    let home = tempfile::tempdir().unwrap();
+    let cache = AuthorityCache::under(home.path());
+    let outage = Forge { commit: MAIN, file: Err(MainFileError::Disconnected("offline".to_owned())) };
+    assert_eq!(read(&outage, Some(&cache)).authority, Authority::Paused);
+    for (commit, word, authority) in [(MAIN, "notes", Authority::Notes), (NEWER, "r2", Authority::R2)] {
+        let live = Forge { commit, file: Ok(state(word)) };
+        assert_eq!(read(&live, Some(&cache)).authority, authority);
+        let offline = read(&outage, Some(&cache));
+        assert_eq!(offline.authority, authority);
+        assert_eq!(offline.commit, Some(ObjectId(commit.to_owned())));
+        assert!(matches!(offline.source, AuthoritySource::LocalCache(_)));
+    }
+    assert_eq!(read(&outage, None).authority, Authority::Paused);
+    let corrupt = Forge { commit: NEWER, file: Ok(state("broken")) };
+    assert_eq!(read(&corrupt, Some(&cache)).authority, Authority::Paused);
+    let denied = Forge { commit: NEWER, file: Err(MainFileError::Invalid("HTTP 403".to_owned())) };
+    assert_eq!(read(&denied, Some(&cache)).authority, Authority::Paused);
+    let missing = Forge { commit: NEWER, file: Err(MainFileError::Invalid("HTTP 404".to_owned())) };
+    assert_eq!(read(&missing, Some(&cache)).authority, Authority::Paused);
+    assert_eq!(read(&outage, Some(&cache)).authority, Authority::R2);
+}
+
+#[test]
+fn authority_document_refuses_invalid_fields_with_locations() {
     let cases = [
-        ("unknown state", r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":"both"}"#.to_owned(), "state"),
-        ("state absent", r#"{"kind":"cutover_state","reason":"x","schema_version":1}"#.to_owned(), "state"),
-        ("state null", r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":null}"#.to_owned(), "state"),
-        ("state wrong type", r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":3}"#.to_owned(), "state"),
-        ("state empty", r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":""}"#.to_owned(), "state"),
-        ("reason absent", r#"{"kind":"cutover_state","schema_version":1,"state":"r2"}"#.to_owned(), "reason"),
-        ("another version", r#"{"kind":"cutover_state","reason":"x","schema_version":2,"state":"r2"}"#.to_owned(), "version"),
-        ("another kind", r#"{"kind":"main_pointer","reason":"x","schema_version":1,"state":"r2"}"#.to_owned(), "kind"),
-        ("duplicate key", r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":"notes","state":"r2"}"#.to_owned(), "state"),
-        ("trailing content", format!("{} x", state("r2")), "cutover"),
-        ("unknown member", r#"{"extra":1,"kind":"cutover_state","reason":"x","schema_version":1,"state":"r2"}"#.to_owned(), "extra"),
+        (r#"{"kind":"cutover_state","reason":"x","schema_version":1}"#, "state"),
+        (r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":null}"#, "state"),
+        (r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":3}"#, "state"),
+        (r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":""}"#, "state"),
+        (r#"{"kind":"cutover_state","schema_version":1,"state":"r2"}"#, "reason"),
+        (r#"{"kind":"cutover_state","schema_version":1,"reason":null,"state":"r2"}"#, "reason"),
+        (r#"{"kind":"cutover_state","schema_version":1,"reason":3,"state":"r2"}"#, "reason"),
+        (r#"{"kind":"cutover_state","schema_version":1,"reason":"","state":"r2"}"#, "reason"),
+        (r#"{"kind":"cutover_state","reason":"x","schema_version":2,"state":"r2"}"#, "version"),
+        (r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":"notes","state":"r2"}"#, "state"),
+        (r#"{"kind":"cutover_state","reason":"x","schema_version":1,"state":"r2"} x"#, AUTHORITY_PATH),
+        (r#"{"extra":1,"kind":"cutover_state","reason":"x","schema_version":1,"state":"r2"}"#, "extra"),
     ];
-    for (name, bytes, needle) in cases {
-        let store = MemoryStore::new();
-        store.insert(KEY, bytes);
-        let reading = ready(read_authority(Some(&store), &keys()));
-        assert_eq!(reading.authority, Authority::Paused, "{name}");
-        let AuthoritySource::Unreadable(why) = &reading.source else { panic!("{name}: {:?}", reading.source) };
-        assert!(why.contains(KEY), "{name}: {why}");
-        assert!(why.contains(needle), "{name}: {why}");
+    for (bytes, location) in cases {
+        let reading = read(&Forge { commit: MAIN, file: Ok(bytes.as_bytes().to_vec()) }, None);
+        assert_eq!(reading.authority, Authority::Paused);
+        let AuthoritySource::Unreadable(why) = reading.source else { panic!("{reading:?}") };
+        assert!(why.contains(AUTHORITY_PATH) && why.contains(location), "{why}");
     }
+}
+
+#[test]
+fn an_abbreviated_ref_never_selects_authority() {
+    let forge = Forge { commit: "aaaa", file: Ok(state("r2")) };
+    assert_eq!(read(&forge, None).authority, Authority::Paused);
+}
+
+#[test]
+fn empty_hosted_credentials_are_absent_and_cannot_supply_writer_capability() {
+    use evidence_client::config::{WRITER_VARIABLES, from_variables, writer};
+    assert!(from_variables(|_| Some(String::new())).unwrap().is_none());
+    let error = writer(|_| Some(String::new())).unwrap_err();
+    assert!(error.to_string().contains("EVIDENCE_R2_"));
+    let error = from_variables(|key| {
+        Some(if key == WRITER_VARIABLES[0] { "https://example.invalid" } else { "" }.to_owned())
+    }).unwrap_err();
+    assert!(error.to_string().contains("EVIDENCE_R2_BUCKET"));
 }

@@ -25,6 +25,13 @@ Some background terms:
 - A **batch** is every candidate of one request. One batch shares one head
   commit and one manifest.
 
+The release App first prepares a draft at the proven main commit **H**.
+The named readiness plan selects the candidate packages' cells on every
+environment. The accepted PR creates **A**. For a reviewed release,
+`release authorize --accepted-plan accepted-plan.json` consumes the
+planner's conforming H-to-A comparison, verifies the immutable proposal,
+and rechecks the guard. Readiness still runs at H. The tag and Release use A.
+
 ## What you can do
 
 | Task | Library | CLI |
@@ -168,13 +175,16 @@ that fails:
    `main-advanced` (the pins stay); a changed record starts a new round,
    which pins the record's new bytes under their own digest beside the old
    snapshot, which stays.
-7. Create the same manifest bytes at `releases/<tag>.json` for every tag.
+7. Create the initial manifest for every batch tag. A reviewed release
+   stores an immutable attempt and conditionally selects it under the
+   lead tag before returning authorization.
 
 After three rounds of changing records the call fails `Unavailable`.
 
-Every write is create-only: identical bytes already present count as
-written, and different bytes are an `Integrity` error. That is what makes a
-rerun safe.
+Snapshots, verdicts, and attempts are create-only. The lead tag's
+selector can move to a new attempt before any tag exists. Each attempt
+retains the exact plan, guarded comparison, record revision keys, and
+independent byte digests.
 
 ### Recovery
 
@@ -240,6 +250,10 @@ package. The workflow is removed at cutover. The step-by-step procedure is in
 | `rb/releases/<lead tag>/pins/<sha256>.json` | a `pin` page | create-only |
 | `rb/maintenance/pages/<sha256>.json` | an inventory page of consulted versions | create-only |
 | `rb/releases/<tag>.json` | the batch's `release_manifest`, identical at every tag | create-only |
+| `rb/release-proposals/<pr>.json` | the App draft's immutable provenance | create-only |
+| `rb/release-guards/<sha256>.json` | the exact guard verdict | create-only |
+| `rb/release-attempts/<lead tag>/<sha256>.json` | a reviewed release authorization attempt | create-only |
+| `rb/release-attempts/<lead tag>/selected.json` | the selected attempt for every tag in the batch | conditional write |
 | `rb/release-results/<tag>.json` | a `publication_result` | conditional append |
 
 The **lead tag** is the batch's first tag in sort order. Snapshots and pin
@@ -486,10 +500,13 @@ exactly one JSON value and stderr stays empty.
 
 ```sh
 evidence-client release ready --request request.json --plan plan.json [--repo .]
-evidence-client release authorize --request request.json --plan plan.json [--repo .]
+evidence-client release authorize --request request.json --plan plan.json --accepted-plan accepted-plan.json [--repo .]
 evidence-client release record-result --tag alpha-v1.0.0 [--repo .]
 evidence-client release reconcile --request request.json --plan plan.json [--repo .]
 evidence-client release distribution-proof --tag alpha-v1.0.0 [--repo .]
+evidence-client release prepared --tag alpha-v1.0.0 [--repo .]
+evidence-client release proposal-get --pr 123
+evidence-client release proposal-put proposal.json
 evidence-client plan put plan.json
 ```
 
@@ -501,11 +518,9 @@ and `distribution-proof` read GitHub at `GITHUB_API_URL` (default
 write access is needed to see draft Releases. `reconcile` writes
 publication results, so it refuses the read-only credential with exit 2.
 
-The release commands do not read the evidence authority
-([cutover](cutover.md)): a release manifest is the release path's own
-immutable record, so it is read and written the same way whatever the
-authority is. Before activation nothing is authorized anyway, because
-`main/` holds no promoted evidence for readiness to pass on.
+The `authorize` and `proposal-put` routes require the writer credential
+and live canonical main authority. Readiness and the proposal, prepared
+manifest, and distribution readers are read-only.
 
 | Exit | `release ready` | `release authorize` | `release record-result` | `release reconcile` | `release distribution-proof` | `plan put` |
 |---|---|---|---|---|---|---|

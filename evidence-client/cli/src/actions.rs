@@ -96,6 +96,16 @@ impl GitHubActions {
 }
 
 #[async_trait]
+impl evidence_client::reuse::ActionsApi for GitHubActions {
+    async fn get(&self, endpoint: &str) -> Result<Json, EvidenceError> {
+        let prefix = format!("repos/{}", self.repository);
+        let path = endpoint.strip_prefix(&prefix).filter(|path| path.starts_with('/'))
+            .ok_or_else(|| EvidenceError::InvalidInput("Actions request names another repository".to_owned()))?;
+        self.get(path).await
+    }
+}
+
+#[async_trait]
 impl RunArtifacts for GitHubActions {
     async fn run(&self, run: u64, attempt: Option<u64>) -> Result<Json, EvidenceError> {
         match attempt {

@@ -1,7 +1,7 @@
 //! Complete listings, strict reads, blob verification, and calendar dates
 //! for retention.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use bytes::Bytes;
 
@@ -29,6 +29,8 @@ pub(crate) async fn list_all(
     prefix: &ObjectKey,
 ) -> Result<Vec<ObjectMeta>, EvidenceError> {
     let mut objects = Vec::new();
+    let mut listed = BTreeSet::new();
+    let mut tokens = BTreeSet::new();
     let mut continuation: Option<String> = None;
     for _ in 0..LISTING_PAGE_BOUND {
         let page = store.list_page(prefix, continuation.as_deref()).await?;
@@ -38,10 +40,18 @@ pub(crate) async fn list_all(
                 reason: format!("the listing returned {}, which is outside the prefix", stray.key.0),
             });
         }
-        objects.extend(page.objects);
+        for meta in page.objects {
+            if !listed.insert(meta.key.clone()) {
+                return Err(EvidenceError::Unavailable(format!(
+                    "{}: the listing returned {} more than once",
+                    prefix.0, meta.key.0
+                )));
+            }
+            objects.push(meta);
+        }
         match page.continuation {
             None => return Ok(objects),
-            Some(next) if next.is_empty() || continuation.as_deref() == Some(next.as_str()) => {
+            Some(next) if next.is_empty() || !tokens.insert(next.clone()) => {
                 return Err(EvidenceError::Unavailable(format!(
                     "{}: the listing's continuation did not advance, so it cannot be completed",
                     prefix.0

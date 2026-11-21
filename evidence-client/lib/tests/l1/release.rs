@@ -21,7 +21,7 @@ use evidence_client::keys::{InputDescriptor, Keys};
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::release::{
     AuthorizationBasis, AuthorizationOutcome, BatchState, CandidateState, ProofState, RecordedState,
-    ReleaseCellState, ReleaseExecutor, ReleaseRequest, Verdict, manifest_citations,
+    ReleaseCellState, ReleaseExecutor, ReleaseProposal, ReleaseRequest, Verdict, manifest_citations,
 };
 use evidence_client::storage::ObjectKey;
 use evidence_client::{
@@ -49,6 +49,7 @@ struct HubState {
     main: VecDeque<String>,
     tags: BTreeMap<String, String>,
     releases: BTreeMap<String, ReleaseFacts>,
+    pull: Option<PullRequestFacts>,
 }
 
 #[derive(Default)]
@@ -78,8 +79,8 @@ impl Hub {
 
 #[async_trait]
 impl Forge for Hub {
-    async fn pull_request(&self, _: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
-        panic!("release reads no pull request")
+    async fn pull_request(&self, number: u64) -> Result<Option<PullRequestFacts>, EvidenceError> {
+        Ok(self.0.lock().unwrap().pull.clone().filter(|pull| pull.number == number))
     }
     async fn merged_pull_requests(&self, _: Option<&str>) -> Result<PullRequestPage, EvidenceError> {
         panic!("release lists no pull requests")
@@ -985,4 +986,143 @@ fn the_distribution_proof_binds_the_manifest_head_to_the_tag_and_its_release() {
     // A stored manifest that does not validate is an error, never absence.
     world.store.insert(&world.keys.release("alpha-v1.0.0").expect("key").0, b"{}".as_slice());
     assert!(ready(world.client.distribution_proof("alpha-v1.0.0")).is_err());
+}
+
+fn reviewed_request() -> ReleaseRequest {
+    let scope = json!({
+        "head": HEAD, "release_scope": {"packages": ["alpha"]},
+        "cells": l1_everywhere("alpha"),
+    });
+    let comparison = json!({
+        "head": LATER, "base": HEAD, "event": "push",
+        "release_comparison": {
+            "outcome": "conforming", "head": LATER, "base": HEAD, "pr": 7,
+            "verdict": {
+                "schema_version": 1, "outcome": "conforming", "base": HEAD, "base_tree": TREE,
+                "head": LATER, "head_tree": "d".repeat(40), "violations": [],
+                "packages": [{"name": "alpha", "to": "1.0.0"}],
+            }
+        }
+    });
+    let mut result = request_at(LATER, vec![alpha()], scope.to_string().into_bytes());
+    result.require_review(Some(comparison.to_string().as_bytes())).expect("attach reviewed comparison");
+    result
+}
+
+fn store_reviewed_proposal(world: &World) {
+    let context = world.client.context();
+    let proposal = ReleaseProposal {
+        repository_id: context.repository_id,
+        repository: context.full_name.clone(),
+        pr: 7, base: HEAD.into(), base_tree: TREE.into(), initial_head: LATER.into(),
+        branch: format!("release-plz-{HEAD}-7-1"), bot_id: 42, packages: vec!["alpha".into()],
+    };
+    ready(proposal.put(world.store.as_ref(), context)).expect("stored proposal");
+    assert_eq!(ready(ReleaseProposal::get(world.store.as_ref(), context, 7)).unwrap(), Some(proposal.clone()));
+    ready(proposal.put(world.store.as_ref(), context)).expect("same bytes replay");
+    let conflicting = ReleaseProposal { bot_id: 43, ..proposal };
+    assert!(ready(conflicting.put(world.store.as_ref(), context)).is_err());
+    world.hub.0.lock().unwrap().pull = Some(PullRequestFacts {
+        number: 7, head_repository_id: context.repository_id, head_ref: format!("release-plz-{HEAD}-7-1"),
+        head_sha: ObjectId(LATER.into()), merge_commit: Some(ObjectId(LATER.into())),
+    });
+}
+
+#[test]
+fn reviewed_release_pins_the_proven_base_and_publishes_the_accepted_commit() {
+    let world = world_at(LATER);
+    for (attempt, environment) in ENVIRONMENTS.into_iter().enumerate() {
+        let index_key = publish_l1(&world, "alpha", environment, &["pass"]);
+        let mut index = CellIndex::load(&world.store.bytes(&index_key.0).unwrap()).unwrap();
+        let record = world.store.bytes(&format!("rb/{}", index.revision)).unwrap();
+        let revision = world.keys.revision(&Scope::Main, &key("alpha", environment, "L1"), &tree(),
+                                           &format!("00000000000040008000{:012x}", attempt + 1)).unwrap();
+        index.revision = revision.0.strip_prefix("rb/").unwrap().to_owned();
+        world.store.insert(&revision.0, record.to_vec());
+        world.store.insert(&index_key.0, index.to_canonical().unwrap().into_bytes());
+    }
+    store_reviewed_proposal(&world);
+    let request = reviewed_request();
+    let executor = Executor::new(&world);
+    let result = ready(world.client.publish_release(&request, &executor)).expect("publication");
+    assert_eq!(result.authorization.outcome, AuthorizationOutcome::Authorized(AuthorizationBasis::Fresh));
+    assert_eq!(executor.tags(), [("alpha-v1.0.0".to_owned(), false)]);
+    let manifest = ready(world.client.prepared_release("alpha-v1.0.0")).unwrap().unwrap();
+    assert_eq!(manifest.schema_version(), 2);
+    assert_eq!(manifest.head, LATER);
+    assert_eq!(manifest.tree, "d".repeat(40));
+    let approval = manifest.approval.as_ref().expect("reviewed manifest");
+    assert_eq!(approval.base, HEAD);
+    assert_eq!(approval.base_tree, TREE);
+    assert_eq!(result.authorization.readiness.as_ref().unwrap().head.0, HEAD);
+    let citation = world.keys.release_guard(&approval.guard.sha256).unwrap();
+    assert!(approval.guard.matches(&world.store.bytes(&citation.0).unwrap()));
+    let pin_key = evidence_client::release::pin_page_key(world.client.context(), &manifest.lead_tag,
+                                                      &manifest.pins[0].sha256).unwrap();
+    let pins = evidence_client::contracts::PinPage::load(&world.store.bytes(&pin_key.0).unwrap()).unwrap();
+    assert_eq!(pins.pins().len(), ENVIRONMENTS.len());
+    for pin in pins.pins() {
+        let revision = pin.revision.as_ref().expect("full revision key");
+        let index = CellIndex::load(&world.store.bytes(&pin.index).expect("index")).expect("index document");
+        assert_eq!(revision, &format!("rb/{}", index.revision));
+        assert!(!revision.ends_with(&format!("/{}.json", index.sha256)));
+        assert_eq!(pin.record.sha256, index.sha256);
+        let bytes = world.store.bytes(revision).expect("revision bytes");
+        assert!(pin.record.matches(&bytes));
+        assert_eq!(world.store.bytes(&pin.snapshot).expect("snapshot bytes"), bytes);
+    }
+    let proof = ready(world.client.distribution_proof("alpha-v1.0.0")).expect("distribution proof");
+    assert_eq!(proof.state, ProofState::Proven);
+    assert_eq!(proof.head.unwrap().0, LATER);
+    assert_eq!(proof.approval.as_ref().unwrap().pr, 7);
+}
+
+#[test]
+fn reviewed_release_replaces_unstarted_selection_and_recovers_after_first_tag() {
+    let world = world_at(LATER);
+    publish_passes(&world, "alpha");
+    store_reviewed_proposal(&world);
+    let request = reviewed_request();
+    let prepared = ready(world.client.authorize_release(&request)).expect("first authorization");
+    let initial = prepared.manifest.unwrap();
+    let indexes = world.store.keys();
+    let index = indexes.iter().find(|key| key.starts_with("rb/main/")).expect("readiness index");
+    let same_record = world.store.bytes(index).unwrap();
+    world.store.insert(index, same_record);
+    let retry = ready(world.client.authorize_release(&request)).expect("reauthorization");
+    assert_eq!(retry.outcome, AuthorizationOutcome::Authorized(AuthorizationBasis::Reevaluated));
+    assert_ne!(retry.manifest.as_ref(), Some(&initial));
+    let selector = world.keys.release_selector("alpha-v1.0.0").unwrap();
+    let selected = world.store.bytes(&selector.0).unwrap();
+    world.hub.tag("alpha-v1.0.0", LATER);
+    world.hub.main_answers(&[PREVIOUS]);
+    let executor = Executor::new(&world);
+    let mut recovery = request.clone();
+    recovery.require_review(None).unwrap();
+    let result = ready(world.client.publish_release(&recovery, &executor)).expect("recovered");
+    assert_eq!(result.authorization.outcome, AuthorizationOutcome::Authorized(AuthorizationBasis::Recovery));
+    assert_eq!(executor.tags(), [("alpha-v1.0.0".to_owned(), true)]);
+    assert_eq!(world.store.bytes(&selector.0).unwrap(), selected);
+}
+
+#[test]
+fn strict_publication_refuses_unreviewed_or_stale_requests_before_the_executor() {
+    let world = world_at(LATER);
+    publish_passes(&world, "alpha");
+    let mut ordinary = request_at(LATER, vec![alpha()], plan(l1_everywhere("alpha")));
+    ordinary.require_review(None).unwrap();
+    let executor = Executor::new(&world);
+    let result = ready(world.client.publish_release(&ordinary, &executor)).expect("refused");
+    assert_eq!(result.authorization.outcome, AuthorizationOutcome::Refused);
+    assert!(executor.tags().is_empty());
+    assert_eq!(writes(&world), 0);
+    let reviewed = reviewed_request();
+    let result = ready(world.client.publish_release(&reviewed, &executor));
+    assert!(matches!(result, Err(EvidenceError::Integrity(_))));
+    assert!(executor.tags().is_empty());
+    world.hub.main_answers(&[HEAD]);
+    let stale = ready(world.client.publish_release(&reviewed, &executor)).expect("stale");
+    assert_eq!(stale.authorization.outcome, AuthorizationOutcome::MainAdvanced);
+    assert!(executor.tags().is_empty());
+    assert_eq!(writes(&world), 0);
 }

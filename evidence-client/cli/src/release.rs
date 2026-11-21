@@ -12,7 +12,7 @@ use evidence_client::contracts::Document;
 use evidence_client::keys::Keys;
 use evidence_client::release::{
     DistributionProof, PreparedPublication, ProofState, PublicationRecord, ReadinessReport, RecordedState,
-    Reconciliation, ReleaseCellState, ReleaseRequest,
+    Reconciliation, ReleaseCellState, ReleaseProposal, ReleaseRequest,
 };
 use evidence_client::{EvidenceError, RepositoryContext};
 use renderable::tree::{ColumnAlign, RenderNode};
@@ -20,7 +20,7 @@ use renderable::tree::{ColumnAlign, RenderNode};
 use crate::forge::GitHubForge;
 use crate::support::{
     NoForge, OutputArgs, Rendered, client, env, heading, paragraph, parse, read, reasons, refuse_read_only, row, run,
-    store, strong,
+    require_live_r2, store, strong,
 };
 
 const EXIT_NOT_AUTHORIZED: u8 = 1;
@@ -35,6 +35,9 @@ pub struct DecisionArgs {
     /// The canonical all-environment resolved plan.
     #[arg(long, value_name = "FILE")]
     plan: PathBuf,
+    /// Trusted planner output for a reviewed H-to-A comparison.
+    #[arg(long, value_name = "FILE")]
+    accepted_plan: Option<PathBuf>,
     /// The repository whose object database holds the head.
     #[arg(long, value_name = "PATH", default_value = ".")]
     repo: PathBuf,
@@ -66,6 +69,28 @@ pub enum ReleaseCommand {
     /// request names, and classify each batch; never tags anything. Exit 1
     /// when a batch or candidate needs publication or an operator.
     Reconcile(DecisionArgs),
+    /// Read the immutable provenance of a release draft.
+    ProposalGet {
+        #[arg(long)]
+        pr: u64,
+        #[command(flatten)]
+        output: OutputArgs,
+    },
+    /// Record a release App draft using the protected writer.
+    ProposalPut {
+        file: PathBuf,
+        #[command(flatten)]
+        output: OutputArgs,
+    },
+    /// Read the selected immutable manifest that names a release tag.
+    Prepared {
+        #[arg(long)]
+        tag: String,
+        #[arg(long, default_value = ".")]
+        repo: PathBuf,
+        #[command(flatten)]
+        output: OutputArgs,
+    },
     /// Read-only: prove a tag's Release was published under its immutable
     /// release manifest (the `r2-authorization` proof distribution reads).
     /// Exit 1 when it is not proven.
@@ -103,7 +128,25 @@ pub fn release(command: &ReleaseCommand) -> ExitCode {
     match command {
         ReleaseCommand::Ready(args) => ready(args),
         ReleaseCommand::Authorize(args) => run(&args.output, async {
-            let request = load_request(args)?;
+            let mut request = load_request(args)?;
+            let accepted = args.accepted_plan.as_deref().map(read).transpose()?;
+            request.require_review(accepted.as_deref())?;
+            if let Some(comparison) = accepted {
+                let plan: serde_json::Value = serde_json::from_slice(&comparison)
+                    .map_err(|error| EvidenceError::InvalidInput(error.to_string()))?;
+                let verdict = &plan["release_comparison"]["verdict"];
+                let base = verdict["base"].as_str()
+                    .ok_or_else(|| EvidenceError::InvalidInput("release comparison does not name its base".into()))?;
+                let verified = ::release::check(&args.repo, base, &request.main_head.0)
+                    .map_err(|error| EvidenceError::InvalidInput(error.to_string()))?;
+                if serde_json::to_value(verified).map_err(|error| EvidenceError::InvalidInput(error.to_string()))? != *verdict {
+                    return Err(EvidenceError::Integrity("trusted guard does not reproduce the comparison verdict".into()));
+                }
+            }
+            if !request.candidates().is_empty() {
+                refuse_read_only("release authorize")?;
+                require_live_r2("release authorize").await?;
+            }
             let context = RepositoryContext::rusty_biscuit();
             let forge = GitHubForge::from_env(&context.full_name, env)?;
             let client = client(&args.repo, Arc::new(forge))?;
@@ -113,6 +156,8 @@ pub fn release(command: &ReleaseCommand) -> ExitCode {
             Ok((authorization_output(client.context(), &prepared)?, if proceed { 0 } else { EXIT_NOT_AUTHORIZED }))
         }),
         ReleaseCommand::RecordResult { tag, repo, output } => run(output, async {
+            refuse_read_only("release record-result")?;
+            require_live_r2("release record-result").await?;
             let context = RepositoryContext::rusty_biscuit();
             let forge = GitHubForge::from_env(&context.full_name, env)?;
             let client = client(repo, Arc::new(forge))?;
@@ -125,10 +170,39 @@ pub fn release(command: &ReleaseCommand) -> ExitCode {
             let context = RepositoryContext::rusty_biscuit();
             let forge = GitHubForge::from_env(&context.full_name, env)?;
             refuse_read_only("release reconcile")?;
+            require_live_r2("release reconcile").await?;
             let client = client(&args.repo, Arc::new(forge))?;
             let reconciliation = client.reconcile_publication(&request).await?;
             let code = if reconciliation.is_consistent() { 0 } else { EXIT_NOT_AUTHORIZED };
             Ok((reconciliation_output(client.context(), &reconciliation)?, code))
+        }),
+        ReleaseCommand::ProposalGet { pr, output } => run(output, async {
+            let context = RepositoryContext::rusty_biscuit();
+            let store = store()?;
+            let data = match ReleaseProposal::get(&store, &context, *pr).await? {
+                Some(proposal) => parse(&evidence_client::canonical::canonical(&proposal.to_json()))?,
+                None => serde_json::Value::Null,
+            };
+            Ok((Rendered { data, prose: vec![] }, 0))
+        }),
+        ReleaseCommand::ProposalPut { file, output } => run(output, async {
+            refuse_read_only("release proposal-put")?;
+            require_live_r2("release proposal-put").await?;
+            let proposal = ReleaseProposal::load(&read(file)?)
+                .map_err(|error| error.into_input_error(&file.display().to_string()))?;
+            let context = RepositoryContext::rusty_biscuit();
+            proposal.put(&store()?, &context).await?;
+            let data = parse(&evidence_client::canonical::canonical(&proposal.to_json()))?;
+            Ok((Rendered { data, prose: vec![] }, 0))
+        }),
+        ReleaseCommand::Prepared { tag, repo, output } => run(output, async {
+            let client = client(repo, Arc::new(NoForge))?;
+            let manifest = client.prepared_release(tag).await?;
+            let data = match manifest {
+                Some(manifest) => parse(&evidence_client::canonical::canonical(&manifest.to_json()))?,
+                None => serde_json::Value::Null,
+            };
+            Ok((Rendered { data, prose: vec![] }, 0))
         }),
         ReleaseCommand::DistributionProof { tag, repo, output } => run(output, async {
             if tag.is_empty() {

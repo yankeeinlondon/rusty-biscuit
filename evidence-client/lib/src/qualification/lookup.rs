@@ -20,9 +20,12 @@ use crate::contracts::{
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
+use crate::promotion::Forge;
+use crate::provenance::DiscoveryBudget;
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
 use crate::storage::{ETag, ObjectBody, ObjectKey, ObjectStore};
 
+use super::inbox::{InboxReader, VerifiedInbox, parsed, references};
 use super::plan::{Plan, PlannedCell};
 use super::{
     Availability, Candidate, CandidateDocument, CellState, ConsultedVersion, ProofFile, Retained,
@@ -40,6 +43,19 @@ pub(crate) async fn evaluate(
     services: &Services,
     request: &VerificationRequest,
 ) -> Result<VerificationResult, EvidenceError> {
+    evaluate_sources(context, services.git.as_ref(), services.forge.as_ref(), Some(services.store.as_ref()), request, None).await
+}
+
+/// Evaluate attributed inbox and durable candidates through the same
+/// resolver. A missing durable capability leaves passes unproved.
+pub async fn evaluate_sources(
+    context: &RepositoryContext,
+    git: &dyn GitObjects,
+    forge: &dyn Forge,
+    store: Option<&dyn ObjectStore>,
+    request: &VerificationRequest,
+    inbox: Option<&dyn InboxReader>,
+) -> Result<VerificationResult, EvidenceError> {
     if request.context() != context {
         return Err(EvidenceError::InvalidInput(format!(
             "the request is for repository {} ({}), and this client reads {} ({})",
@@ -55,7 +71,6 @@ pub(crate) async fn evaluate(
             ..VerificationResult::default()
         });
     }
-    let git = services.git.as_ref();
     let head = request.head();
     let Some(head_tree) = git.commit_tree(head).await? else {
         return Err(EvidenceError::InvalidInput(format!(
@@ -63,22 +78,57 @@ pub(crate) async fn evaluate(
             head.0
         )));
     };
-    let scopes = reader_scopes(services, context, request.scope()).await?;
-    let lookups = lookups(services, request, &head_tree).await?;
-    let mut reader = Reader {
-        store: services.store.as_ref(),
-        keys: Keys::new(context),
-        context,
-        blobs: HashMap::new(),
-    };
+    let scopes = reader_scopes(forge, context, request.scope()).await?;
+    let lookups = lookups(git, request, &head_tree).await?;
+    let mut reader = store.map(|store| Reader {
+        store, keys: Keys::new(context), context, blobs: HashMap::new(),
+    });
+    let mut budget = DiscoveryBudget::default();
     for round in 1..=FRESHNESS_ROUNDS {
-        let mut found = Found::default();
-        for scope in &scopes {
-            for lookup in &lookups {
-                reader.read_index(scope, lookup, &mut found).await?;
+        if let Some(reader) = &mut reader {
+            reader.blobs.clear();
+        }
+        let mut pending = Found::default();
+        let mut diagnostics = Vec::new();
+        let mut changed = false;
+        if let Some(inbox) = inbox {
+            budget.begin_round()?;
+            let batch = inbox.discover(&mut budget).await;
+            changed = batch.changed;
+            diagnostics = batch.diagnostics;
+            for candidate in batch.verified {
+                match candidate.eligible(context, forge, git, &scopes, head).await {
+                    Ok(true) => pending.add_inbox(&candidate, &lookups)?,
+                    Ok(false) => diagnostics.push(format!("inbox-pending: {} is outside the eligible landed scope", candidate.submission.reference())),
+                    Err(error) => diagnostics.push(format!("inbox-unavailable: {}: {error}", candidate.submission.reference())),
+                }
             }
         }
-        rank(&mut found.candidates, services).await?;
+        let mut found = Found::default();
+        let durable = async {
+            let reader = reader.as_mut().ok_or_else(|| EvidenceError::Unavailable("no bucket reader is configured".to_owned()))?;
+            for scope in &scopes {
+                for lookup in &lookups {
+                    reader.read_index(scope, lookup, &mut found).await?;
+                }
+            }
+            Ok::<_, EvidenceError>(())
+        }.await;
+        if let Err(error) = durable {
+            if inbox.is_none() {
+                return Err(error);
+            }
+            if changed && round < FRESHNESS_ROUNDS {
+                continue;
+            }
+            diagnostics.push(format!("durable-evidence-unavailable: {error}"));
+            return without_durable(request, git, pending, diagnostics, round).await;
+        }
+        found.candidates.append(&mut pending.candidates);
+        for (key, proof) in pending.retained {
+            found.keep(key, proof);
+        }
+        rank(&mut found.candidates, git).await?;
         merge_duplicates(&mut found.candidates);
         let availability = found.availability();
         let mut result = decide(request, &found.candidates, git, &availability).await?;
@@ -97,21 +147,36 @@ pub(crate) async fn evaluate(
             })
             .map(|decision| decision.cell.environment.as_str())
             .collect();
+        let reader = reader.as_mut().expect("durable reads established");
         let mut legacy_found = false;
         for environment in environments {
-            legacy_found |= reader
-                .read_legacy(environment, &head_tree, request, &mut found)
-                .await?;
+            match reader.read_legacy(environment, &head_tree, request, &mut found).await {
+                Ok(read) => legacy_found |= read,
+                Err(error) if inbox.is_none() => return Err(error),
+                Err(error) => {
+                    diagnostics.push(format!("durable-evidence-unavailable: {error}"));
+                    return without_durable(request, git, found, diagnostics, round).await;
+                }
+            }
         }
         if legacy_found {
-            rank(&mut found.candidates, services).await?;
+            rank(&mut found.candidates, git).await?;
             merge_duplicates(&mut found.candidates);
             let availability = found.availability();
             result = decide(request, &found.candidates, git, &availability).await?;
         }
         apply_integrity(&mut result, &found.integrity);
 
-        if reader.unchanged(&found.consulted).await? {
+        let unchanged = match reader.unchanged(&found.consulted).await {
+            Ok(unchanged) => unchanged,
+            Err(error) if inbox.is_none() => return Err(error),
+            Err(error) => {
+                diagnostics.push(format!("durable-evidence-unavailable: {error}"));
+                return without_durable(request, git, found, diagnostics, round).await;
+            }
+        };
+        if unchanged && (!changed || round == FRESHNESS_ROUNDS) {
+            result.rejections.extend(diagnostics);
             result.consulted = found
                 .consulted
                 .into_iter()
@@ -126,10 +191,39 @@ pub(crate) async fn evaluate(
     )))
 }
 
+async fn without_durable(
+    request: &VerificationRequest, git: &dyn GitObjects, mut found: Found, diagnostics: Vec<String>, round: u32,
+) -> Result<VerificationResult, EvidenceError> {
+    found.candidates.retain_mut(|candidate| {
+        if let Source::Inbox { durable_ordering, .. } = &mut candidate.source {
+            *durable_ordering = false;
+            true
+        } else {
+            false
+        }
+    });
+    rank(&mut found.candidates, git).await?;
+    // Missing durable ordering cannot prove a pending pass or allow it to
+    // supersede verified failures. Failures do not depend on retained bytes.
+    found.retained.clear();
+    let mut result = decide(request, &found.candidates, git, &found.availability()).await?;
+    let reason = diagnostics.last().expect("durable availability diagnostic").clone();
+    result.rejections.extend(diagnostics);
+    for decision in &mut result.decisions {
+        if decision.blocker.is_none() {
+            decision.state = CellState::Unavailable;
+            decision.blocker = Some(reason.clone());
+            result.blocked.insert(decision.cell.clone(), reason.clone());
+        }
+    }
+    result.rounds = round;
+    Ok(result)
+}
+
 /// The prefixes a reader consults, after verifying a pull request's facts
 /// with the forge rather than taking a branch name from the caller.
 async fn reader_scopes(
-    services: &Services,
+    forge: &dyn Forge,
     context: &RepositoryContext,
     scope: &Scope,
 ) -> Result<Vec<Scope>, EvidenceError> {
@@ -137,7 +231,7 @@ async fn reader_scopes(
         Scope::Main => Ok(vec![Scope::Main]),
         Scope::Branch { .. } => Ok(vec![Scope::Main, scope.clone()]),
         Scope::PullRequest(number) => {
-            let Some(facts) = services.forge.pull_request(*number).await? else {
+            let Some(facts) = forge.pull_request(*number).await? else {
                 return Err(EvidenceError::InvalidInput(format!(
                     "pull request {number} is unknown to the forge"
                 )));
@@ -211,7 +305,7 @@ pub async fn input_descriptors(
 /// The lookups of each resolved cell: its [`input_descriptors`], with a
 /// narrowed key probed in all four environments.
 async fn lookups(
-    services: &Services,
+    git: &dyn GitObjects,
     request: &VerificationRequest,
     head_tree: &ObjectId,
 ) -> Result<Vec<Lookup>, EvidenceError> {
@@ -231,7 +325,7 @@ async fn lookups(
     for wanted in request.resolved_cells() {
         let planned = request.plan().cell(&wanted).expect("resolved cells are plan cells");
         let descriptors =
-            input_descriptors(services.git.as_ref(), request.plan(), planned, request.head(), head_tree).await?;
+            input_descriptors(git, request.plan(), planned, request.head(), head_tree).await?;
         for descriptor in descriptors {
             if matches!(descriptor, InputDescriptor::Narrowed { .. }) {
                 for environment in ENVIRONMENTS {
@@ -261,6 +355,53 @@ struct Found {
 }
 
 impl Found {
+    fn add_inbox(&mut self, candidate: &VerifiedInbox, lookups: &[Lookup]) -> Result<(), EvidenceError> {
+        let submission = &candidate.submission;
+        let manifest = submission.manifest();
+        let mut matched: BTreeMap<(&str, &str), Vec<CellKey>> = BTreeMap::new();
+        for lookup in lookups {
+            let inputs = lookup.inputs.segments()?.join("/");
+            for cell in &manifest.cells {
+                if cell.cell == lookup.cell && cell.inputs == inputs {
+                    matched.entry((&cell.cell.package, &cell.cell.gate)).or_default().extend(lookup.found_for.iter().cloned());
+                }
+            }
+        }
+        if matched.is_empty() {
+            return Ok(());
+        }
+        for member in &manifest.collections {
+            let bytes = submission.collection(&member.sha256).expect("validated collection is present");
+            if super::inbox::command(bytes)?.is_some() {
+                continue;
+            }
+            let original = parsed(bytes)?;
+            let mut observations = Vec::new();
+            let mut targets = BTreeSet::new();
+            for observation in original.observations() {
+                let Some(cells) = matched.get(&(observation.package(), observation.gate())) else { continue };
+                targets.extend(cells.iter().cloned());
+                for (kind, reference, digest) in references(observation) {
+                    if let Some(bytes) = submission.attachment(&digest) {
+                        let key = if kind == ReferenceKind::Report { reference } else { String::new() };
+                        self.keep((observation.id().to_owned(), kind, key), Retained::Bytes(bytes.to_vec()));
+                    }
+                }
+                observations.push(Json::Object(observation.value().clone()));
+            }
+            if !observations.is_empty() {
+                let mut document = original.value().clone();
+                document.insert("observations", Json::Array(observations));
+                self.candidates.push(Candidate {
+                    environment: manifest.environment.clone(), commit: manifest.source.head.clone(), rank: 0,
+                    source: Source::Inbox { reference: submission.reference().to_owned(), commit: submission.commit().clone(), durable_ordering: true },
+                    document: CandidateDocument::Value(Json::Object(document)), found_for: targets.into_iter().collect(),
+                });
+            }
+        }
+        Ok(())
+    }
+
     fn availability(&self) -> StoredAvailability<'_> {
         StoredAvailability {
             retained: &self.retained,
@@ -319,14 +460,6 @@ struct Reader<'a> {
     blobs: HashMap<String, Option<Vec<u8>>>,
 }
 
-fn scope_text(scope: &Scope) -> String {
-    match scope {
-        Scope::Main => "main".to_owned(),
-        Scope::PullRequest(number) => format!("prs/{number}"),
-        Scope::Branch { digest } => format!("branches/{digest}"),
-    }
-}
-
 /// A body read to its end, refused once it passes its limit.
 async fn read_body(key: &ObjectKey, mut body: ObjectBody) -> Result<Vec<u8>, EvidenceError> {
     let mut bytes = Vec::new();
@@ -343,13 +476,6 @@ async fn read_body(key: &ObjectKey, mut body: ObjectBody) -> Result<Vec<u8>, Evi
 }
 
 impl Reader<'_> {
-    fn relative<'k>(&self, key: &'k ObjectKey) -> &'k str {
-        key.0
-            .strip_prefix(&format!("{}/", self.context.segment))
-            .unwrap_or(&key.0)
-    }
-
-    /// `Ok(None)` when absent; a body over `limit` is malformed.
     async fn get(&self, key: &ObjectKey, limit: u64) -> Result<Option<(ETag, Result<Vec<u8>, String>)>, EvidenceError> {
         let Some(body) = self.store.get(key, limit).await? else {
             return Ok(None);
@@ -391,14 +517,14 @@ impl Reader<'_> {
                 return Ok(());
             }
         };
-        let expected = self.keys.revision(scope, &lookup.cell, &lookup.inputs, &index.sha256)?;
-        if index.revision != self.relative(&expected) {
-            integrity(
-                found,
-                format!("names revision {}, which is not this cell's revision {}", index.revision, expected.0),
-            );
-            return Ok(());
-        }
+        let expected = match index.revision_key(&self.keys, scope, &lookup.cell, &lookup.inputs, &key) {
+            Ok(revision) => revision,
+            Err(EvidenceError::Malformed { reason, .. }) => {
+                integrity(found, reason);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         let revision = match self.get(&expected, RECORD_SIZE_LIMIT as u64).await? {
             None => {
                 integrity(found, format!("names revision {}, which is absent", expected.0));
@@ -410,11 +536,7 @@ impl Reader<'_> {
             }
             Some((_, Ok(bytes))) => bytes,
         };
-        if let Err(error) = index.verify(&revision) {
-            integrity(found, error.to_string());
-            return Ok(());
-        }
-        let record = match CellRecord::load(&revision) {
+        let record = match index.verify_record(&revision, self.context.repository_id, scope, &lookup.cell, &lookup.inputs) {
             Ok(record) => record,
             Err(error @ DocumentError::Incompatible { .. }) => return Err(error.into_stored_error(&expected.0)),
             Err(error) => {
@@ -423,18 +545,6 @@ impl Reader<'_> {
             }
         };
         let header = record.header();
-        let inputs = lookup.inputs.segments()?.join("/");
-        if header.repository_id != self.context.repository_id
-            || header.scope != scope_text(scope)
-            || header.cell != lookup.cell
-            || header.inputs != inputs
-        {
-            integrity(
-                found,
-                format!("revision {} describes another repository, scope, cell, or input key", expected.0),
-            );
-            return Ok(());
-        }
         self.attach(&record, found).await?;
         for group in record.groups() {
             let mut collection = Object::new();
@@ -582,13 +692,13 @@ impl Reader<'_> {
 /// other candidate commits descend from it, so the newest come first.
 /// Lookup order never matters: candidates are sorted by rank, then by a
 /// stable textual key.
-async fn rank(candidates: &mut [Candidate], services: &Services) -> Result<(), EvidenceError> {
+async fn rank(candidates: &mut [Candidate], git: &dyn GitObjects) -> Result<(), EvidenceError> {
     let commits: BTreeSet<ObjectId> = candidates.iter().map(|candidate| candidate.commit.clone()).collect();
     let mut ranks: BTreeMap<ObjectId, usize> = BTreeMap::new();
     for commit in &commits {
         let mut newer = 0;
         for other in &commits {
-            if other != commit && services.git.is_ancestor(commit, other).await? == Some(true) {
+            if other != commit && git.is_ancestor(commit, other).await? == Some(true) {
                 newer += 1;
             }
         }
@@ -601,6 +711,7 @@ async fn rank(candidates: &mut [Candidate], services: &Services) -> Result<(), E
     let location = |candidate: &Candidate| match &candidate.source {
         Source::Record { index_key, .. } => index_key.clone(),
         Source::Legacy { key } => key.clone(),
+        Source::Inbox { reference, .. } => reference.clone(),
         Source::Note => String::new(),
     };
     candidates.sort_by(|left, right| {
@@ -642,6 +753,8 @@ fn merge_duplicates(candidates: &mut Vec<Candidate>) {
 fn apply_integrity(result: &mut VerificationResult, integrity: &[(Vec<CellKey>, String)]) {
     for (cells, reason) in integrity {
         result.rejections.push(reason.clone());
+        result.accepted_evidence.retain(|accepted| !cells.contains(&accepted.cell));
+        result.known_failures.retain(|cell, _| !cells.contains(cell));
         for decision in &mut result.decisions {
             let l1 = CellKey {
                 gate: "L1".to_owned(),
@@ -651,6 +764,8 @@ fn apply_integrity(result: &mut VerificationResult, integrity: &[(Vec<CellKey>, 
             if cells.contains(&decision.cell) || check_through_l1 {
                 decision.state = CellState::Rejected;
                 decision.evidence = None;
+                decision.blocker = Some(reason.clone());
+                result.blocked.insert(decision.cell.clone(), reason.clone());
                 if !decision.reasons.contains(reason) {
                     decision.reasons.push(reason.clone());
                 }

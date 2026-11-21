@@ -114,7 +114,7 @@ pub const EXISTING: &[Generation] = &[
     },
     Generation {
         kind: "resolved-plan",
-        version: 7,
+        version: 8,
     },
     Generation {
         kind: "results",
@@ -132,11 +132,11 @@ pub const INTRODUCED: &[Generation] = &[
     },
     Generation {
         kind: "cell_index",
-        version: 1,
+        version: 2,
     },
     Generation {
         kind: "main_pointer",
-        version: 1,
+        version: 2,
     },
     Generation {
         kind: "attachment_manifest",
@@ -150,9 +150,11 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "anchor_envelope",
         version: 1,
     },
+    Generation { kind: "release-proposal", version: 1 },
+    Generation { kind: "release-selector", version: 1 },
     Generation {
         kind: "release_manifest",
-        version: 1,
+        version: 2,
     },
     Generation {
         kind: "publication_result",
@@ -180,14 +182,26 @@ pub const INTRODUCED: &[Generation] = &[
     },
     Generation {
         kind: "sweep_manifest",
-        version: 1,
+        version: 2,
     },
     Generation {
         kind: "sweep_pointer",
-        version: 1,
+        version: 2,
     },
     Generation {
         kind: "inventory_page",
+        version: 1,
+    },
+    Generation {
+        kind: "inbox_submission",
+        version: 1,
+    },
+    Generation {
+        kind: "inbox_ingestion",
+        version: 1,
+    },
+    Generation {
+        kind: "inbox_refusal",
         version: 1,
     },
     Generation {
@@ -204,6 +218,14 @@ pub const INTRODUCED: &[Generation] = &[
     },
     Generation {
         kind: "migration_journal",
+        version: 1,
+    },
+    Generation {
+        kind: "authority_cache",
+        version: 1,
+    },
+    Generation {
+        kind: "cutover_reading",
         version: 1,
     },
     Generation {
