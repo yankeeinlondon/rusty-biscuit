@@ -815,3 +815,9 @@ check will fail: a different machine and JavaScript engine run it, and it
 leaves out database, file-storage, routing, and authentication work. Only the
 deployed check settles a bound.
 
+## Production CI evidence during the transition
+
+The demonstration Worker described above remains staged for retirement.
+For the production R2 evidence path, see [CI evidence and recovery](evidence-ingestion.md).
+Use the [protected retirement workflow](../../evidence-client/docs/retirement.md)
+after migration comparison, activation, and recovery have receipts.

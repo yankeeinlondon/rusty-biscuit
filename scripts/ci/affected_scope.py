@@ -256,6 +256,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_cross_check.py",
             "test_evidence_client.py",
             "test_evidence_cutover.py",
+            "test_evidence_retirement.py",
             "test_evidence_reuse.py",
             "test_hosted_observations.py",
             "test_local_evidence.py",
@@ -3114,22 +3115,53 @@ def whole_environment_evidence(
     }
 
 
+def direct_command_evidence(generation: int) -> bool:
+    """Whether plans of `generation` take lint and check results from the verifier.
+
+    From the reporting generation on, the verifier decides a command gate
+    itself, including the L1-for-check substitution, and the planner only
+    applies its per-cell answer. Older generations keep the substitution here
+    (`check_evidence`), because their verifier never states a check.
+    """
+    return generation >= schema.REPORTING_PLAN_SCHEMA_VERSION
+
+
+def never_reusable(cell: dict[str, Any]) -> bool:
+    """A cell whose required work no attempt elsewhere can prove.
+
+    A check that compiles unchanged dependents proves their consumer closure,
+    which is not the package cell's reuse identity; a cell carrying the
+    archive-path guard proves a scan of the plan's selected files, which no
+    report records. Both keep executing in every generation.
+    """
+    if cell["gate"] == "check" and cell.get("dependents"):
+        return True
+    return any(entry["name"] == ARCHIVE_GUARD_SUITE for entry in cell.get("companions", []))
+
+
 def cell_evidence(
     cell: dict[str, Any],
     accepted: dict[tuple[str, str, str], dict[str, Any]],
     accepted_environments: dict[str, dict[str, Any]] | None,
+    generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
 ) -> dict[str, Any] | None:
     """The verified evidence that satisfies `cell`, or None.
 
     A per-cell acceptance wins over the version-1 whole-environment form so a
-    reused cell always carries the most specific measurement available. A
-    `check` cell has no receipt of its own; see `check_evidence`.
+    reused cell always carries the most specific measurement available. Before
+    the reporting generation a `check` cell has no receipt of its own (see
+    `check_evidence`); from it on, lint and check accept only the verifier's
+    own per-cell result, never a whole-environment note.
     """
-    if cell["gate"] == "check":
+    if never_reusable(cell):
+        return None
+    key = (cell["package"], cell["environment"], cell["gate"])
+    if direct_command_evidence(generation) and cell["gate"] in ("lint", "check"):
+        evidence = accepted.get(key)
+    elif cell["gate"] == "check":
         return check_evidence(cell, accepted)
-    evidence = accepted.get((cell["package"], cell["environment"], cell["gate"])) or (
-        accepted_environments or {}
-    ).get(cell["environment"])
+    else:
+        evidence = accepted.get(key) or (accepted_environments or {}).get(cell["environment"])
     if evidence is None:
         return None
     # A narrowed test-input cell and its evidence must name the same tests, and
@@ -3202,6 +3234,36 @@ def mark_reused(cell: dict[str, Any], evidence: dict[str, Any]) -> None:
     cell.pop("backends", None)
 
 
+def project_cell(
+    cell: dict[str, Any],
+    accepted: dict[tuple[str, str, str], dict[str, Any]],
+    accepted_environments: dict[str, dict[str, Any]] | None,
+    prohibitions: dict[str, dict[str, Any]] | None,
+    generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
+) -> None:
+    """Resolve one selected cell's execution against evidence and constraints, in place.
+
+    Selection decides that a cell exists and what covering it takes; this
+    decides only whether this run executes it. Evidence comes first because a
+    recorded constraint stops an EXECUTION, never a satisfied cell: a reused
+    cell consumes none of the host the constraint protects. A prohibited cell
+    stays a cell, so `--plan` can name the coverage the constraint leaves
+    unsatisfied, and it sheds the execution inputs nothing will use.
+    """
+    if cell["execution"] == "execute" and cell["reusable"]:
+        evidence = cell_evidence(cell, accepted, accepted_environments, generation)
+        if evidence is not None:
+            mark_reused(cell, evidence)
+    constraint = (prohibitions or {}).get(cell["environment"])
+    if constraint is not None and cell["execution"] == "execute":
+        cell["execution"] = "omit"
+        cell["origin"] = "none"
+        cell["state"] = "prohibited"
+        cell["prohibition"] = constraint
+        for name in ("profile", "requires_node", "backends", "test_filter"):
+            cell.pop(name, None)
+
+
 def companion_records(
     names: Sequence[str], environment: str, gate: str
 ) -> list[dict[str, Any]]:
@@ -3262,6 +3324,7 @@ def package_cells(
     accepted_environments: dict[str, dict[str, Any]] | None = None,
     prohibitions: dict[str, dict[str, Any]] | None = None,
     dependents: Sequence[str] = (),
+    generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
 ) -> list[dict[str, Any]]:
     """Every result cell one gating package owns, with its execution decided.
 
@@ -3274,7 +3337,12 @@ def package_cells(
 
     Each cell records whether local evidence may ever satisfy it (`reusable`),
     so evidence verified after the plan was resolved can be applied to the
-    carried document without re-deriving the policy that decided it.
+    carried document without re-deriving the policy that decided it. The cells
+    are selected first and projected through `project_cell` afterwards; with
+    no evidence and no constraint the result is the pre-overlay selection.
+    From the reporting `generation` on, lint and companion cells are reusable
+    unless `never_reusable`: the verifier proves the command and every planned
+    companion activity before it accepts one.
 
     `dependents` are the unchanged direct reverse dependencies this package
     compiles inside its `DEPENDENTS_ENVIRONMENT` check cell (Open Question 1,
@@ -3327,30 +3395,17 @@ def package_cells(
             cell["dependents"] = list(compiled_dependents)
         if companions:
             cell["companions"] = list(companions)
+        if direct_command_evidence(generation) and gap is None:
+            cell["reusable"] = not never_reusable(cell)
         if gap is not None:
             cell["execution"] = "omit"
             cell["origin"] = "none"
             cell["gap"] = gap
             if gap["governed"]:
                 cell["state"] = "accepted-gap"
-        elif reusable:
-            evidence = cell_evidence(cell, accepted, accepted_environments)
-            if evidence is not None:
-                mark_reused(cell, evidence)
-        # A recorded constraint stops an EXECUTION, never a satisfied cell: a
-        # reused or governed cell consumes none of the host the constraint is
-        # protecting. The prohibited cell stays a cell, so `--plan` can name
-        # exactly which coverage the constraint leaves unsatisfied.
-        constraint = (prohibitions or {}).get(environment)
-        if constraint is not None and cell["execution"] == "execute":
-            cell["execution"] = "omit"
-            cell["origin"] = "none"
-            cell["state"] = "prohibited"
-            cell["prohibition"] = constraint
-        # The execution inputs, added after the execution decision and only to
-        # the cells that will run one: a reused or governed cell resolves no
-        # profile and provisions no toolchain, and saying otherwise would
-        # describe work nothing does.
+        # The execution inputs go only on a cell that will run one: a governed
+        # cell resolves no profile and provisions no toolchain. Projection
+        # sheds them again from a cell evidence or a constraint omits.
         if cell["execution"] == "execute" and gate in schema.BUILD_GATES:
             cell["profile"] = schema.CI_PROFILE
             if needs_node(environment):
@@ -3361,6 +3416,7 @@ def package_cells(
         # because it runs nothing, and the schema refuses the field there.
         if cell["execution"] == "execute" and backends:
             cell["backends"] = sorted(backends)
+        project_cell(cell, accepted, accepted_environments, prohibitions, generation)
         cells.append(cell)
 
     # Lint, like check, lives on one environment; a plan that does not carry
@@ -3711,11 +3767,7 @@ def derive_build_records(
 
     The records, sorted by `{package, producer, key}`.
     """
-    demand = [
-        cell
-        for cell in cells
-        if cell["execution"] == "execute" and cell["gate"] in schema.BUILD_GATES
-    ]
+    demand = archive_demand(cells, environments)
     for cell in cells:
         cell.pop("build", None)
     if not demand:
@@ -3726,8 +3778,7 @@ def derive_build_records(
     lockfile = lockfile_digest(root)
 
     identities: dict[tuple[str, str], dict[str, Any]] = {}
-    for cell in demand:
-        producer = producer_of(environments, cell["environment"])
+    for cell, producer in demand:
         slot = (cell["package"], producer)
         if slot in identities:
             continue
@@ -3749,8 +3800,7 @@ def derive_build_records(
     key_of = dict(zip(slots, keys))
 
     builds: dict[str, dict[str, Any]] = {}
-    for cell in demand:
-        producer = producer_of(environments, cell["environment"])
+    for cell, producer in demand:
         slot = (cell["package"], producer)
         key = key_of[slot]
         cell["build"] = key
@@ -3779,6 +3829,123 @@ def derive_build_records(
         builds.values(),
         key=lambda record: (record["package"], record["producer"], record["key"]),
     )
+
+
+def archive_demand(
+    cells: list[dict[str, Any]], environments: list[dict[str, Any]]
+) -> list[tuple[dict[str, Any], str]]:
+    """`(cell, producer)` for every cell that consumes an archive, in cell order.
+
+    The one producer selection: build derivation reads it after evidence is
+    applied, and the fresh-output guards read it before, over the selected
+    cells. An executing test-gate cell consumes the archive of the producer
+    that declares its environment in `executes`.
+    """
+    return [
+        (cell, producer_of(environments, cell["environment"]))
+        for cell in cells
+        if cell["execution"] == "execute" and cell["gate"] in schema.BUILD_GATES
+    ]
+
+
+def fresh_output_guards(
+    cells: list[dict[str, Any]],
+    package_records: list[dict[str, Any]],
+    environments: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """The `fresh_output_guards` a reporting-generation plan carries.
+
+    `cells` are the dispatch cells before evidence and constraints: Schematic's
+    fresh-output check is excluded from the archive's test listing, so no test
+    reuse can stand in for it, and it runs once on each producer that would
+    compile `schematic-gen` for an environment this event schedules. A
+    deferred environment's cells are never passed here, so they select none.
+    """
+    record = next(
+        (entry for entry in package_records if entry["package"] == schema.FRESH_OUTPUT_PACKAGE),
+        None,
+    )
+    if record is None:
+        return []
+    producers = sorted({
+        producer
+        for cell, producer in archive_demand(cells, environments)
+        if cell["package"] == schema.FRESH_OUTPUT_PACKAGE
+    })
+    return [
+        {"producer": producer, "native": sorted(record["native"].get(producer, []))}
+        for producer in producers
+    ]
+
+
+def requirement_row(
+    cell: dict[str, Any], package: dict[str, Any], environment: dict[str, Any]
+) -> dict[str, Any]:
+    """One `reporting_requirements` row: what covering a selected cell takes.
+
+    Read from the cell before evidence or a constraint shed its execution
+    inputs, so the row keeps its profile, backends, and filter whether or not
+    this run executes the cell. Build keys, execution, origin, state, and
+    selection reasons are dispatch facts and are left out.
+    """
+    gate = cell["gate"]
+    coverage: dict[str, Any] = {
+        "mode": schema.reporting_mode(gate, capability(environment, "archive_only")),
+        "target_kinds": list(cell["target_kinds"]),
+        "features": package["test_args"],
+        "invocation": {
+            "check_args": package["check_args"],
+            "runner_tools": list(package["runner_tools"]),
+        },
+        "companions": sorted(entry["name"] for entry in cell.get("companions", [])),
+        "gap": copy.deepcopy(cell.get("gap")),
+    }
+    if gate in schema.BUILD_GATES:
+        coverage["profile"] = schema.CI_PROFILE
+    if gate == "L2":
+        coverage["backends"] = sorted(cell.get("backends", []))
+    if gate == "check":
+        coverage["dependents"] = sorted(cell.get("dependents", []))
+    if "test_filter" in cell:
+        coverage["test_filter"] = cell["test_filter"]
+    if cell.get("companions_only"):
+        coverage["companions_only"] = True
+    return {
+        "package": cell["package"],
+        "area": cell["area"],
+        "environment": cell["environment"],
+        "gate": gate,
+        "coverage": coverage,
+    }
+
+
+def reporting_only_records(
+    dispatch: list[dict[str, Any]],
+    wide: list[dict[str, Any]],
+    deferred_cells: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Records for the packages whose every requirement is in a deferred environment.
+
+    Such a package has no dispatch cell, so it gets no gate, area, or row; its
+    record carries the closure metadata (`input_paths`, `native`, policy) a
+    reader needs to judge evidence for those requirements, with `gates` naming
+    only the gates its requirements use. A dispatch record that owns cells
+    keeps them, and its deferred requirements read that record.
+    """
+    owners = {cell["package"] for cell in deferred_cells}
+    owned = {record["package"] for record in dispatch if record["gates"]}
+    records = []
+    for record in wide:
+        name = record["package"]
+        if name not in owners or name in owned:
+            continue
+        gates = {cell["gate"] for cell in deferred_cells if cell["package"] == name}
+        records.append({
+            **copy.deepcopy(record),
+            "gates": [gate for gate in schema.GATES if gate in gates],
+            "reporting_only": True,
+        })
+    return sorted(records, key=lambda record: record["package"])
 
 
 def prune_build_records(
@@ -3874,6 +4041,45 @@ def build_owner_matrix(plan: dict[str, Any]) -> list[dict[str, Any]]:
             {name for entry in owner["builds"] for name in entry["native"]}
         )
     return [owners[name] for name in sorted(owners)]
+
+
+def fresh_output_guard_demand(plan: dict[str, Any]) -> list[dict[str, Any]]:
+    """The `{producer, native}` owners that must run Schematic's fresh-output guard.
+
+    A version-9 plan states its selection, and an empty list schedules no
+    guard. A version-8 or -7 plan does not, and its `builds` are pruned by
+    reuse, so the selection is unknown and is answered conservatively: once on
+    the producer of every environment where the plan carries a
+    `schematic-gen` test cell, whatever that cell's execution or state.
+
+    ## Errors
+
+    Raises ``ValueError`` for any other generation.
+    """
+    version = plan.get("schema_version")
+    if schema.is_version(version, schema.REPORTING_PLAN_SCHEMA_VERSION):
+        return [
+            {"producer": entry["producer"], "native": list(entry["native"])}
+            for entry in plan["fresh_output_guards"]
+        ]
+    if not any(
+        schema.is_version(version, known)
+        for known in (schema.RESOLVED_PLAN_SCHEMA_VERSION, schema.HISTORICAL_PLAN_SCHEMA_VERSION)
+    ):
+        raise ValueError(f"resolved plan version {version!r} states no fresh-output guard rule")
+    natives = next(
+        (entry.get("native", {}) for entry in plan["packages"] if entry["package"] == schema.FRESH_OUTPUT_PACKAGE),
+        {},
+    )
+    producers = {
+        producer_of(plan["environments"], cell["environment"])
+        for cell in plan["cells"]
+        if cell["package"] == schema.FRESH_OUTPUT_PACKAGE and cell["gate"] in schema.BUILD_GATES
+    }
+    return [
+        {"producer": producer, "native": sorted(natives.get(producer, []))}
+        for producer in sorted(producers)
+    ]
 
 
 def build_slices(owners: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -4352,6 +4558,7 @@ def calculate_scope(
     report_probe: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
     release_packages: Sequence[str] | None = None,
     release_eligible: frozenset[str] = frozenset(),
+    plan_generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
 ) -> dict[str, Any]:
     """The canonical resolved plan for one event.
 
@@ -4410,7 +4617,22 @@ def calculate_scope(
     `release-plz.toml` enables) is reported there as ineligible and selected
     nowhere. It excludes every diff, event, evidence, and anchor input: what a
     release needs is decided against the published records, not reused here.
+
+    `plan_generation` selects the document written: the compatible
+    generation [`schema.RESOLVED_PLAN_SCHEMA_VERSION`] by default, or
+    [`schema.REPORTING_PLAN_SCHEMA_VERSION`] only when a caller asks for it
+    explicitly. The reporting generation adds the pre-overlay requirements
+    (`reporting_requirements`, over `reporting_environments`), the selected
+    fresh-output guards, and records for packages carried for reporting only;
+    on a pull request its requirements span the environments the event
+    defers. Both generations select the same dispatch cells; the reporting
+    one takes lint and check results from the verifier (`cell_evidence`).
     """
+    if plan_generation not in schema.READABLE_PLAN_SCHEMA_VERSIONS:
+        raise RuntimeError(
+            f"the planner writes resolved plan versions "
+            f"{list(schema.READABLE_PLAN_SCHEMA_VERSIONS)}, not {plan_generation!r}"
+        )
     packages = workspace_packages(metadata)
     release_ids: set[str] = set()
     ineligible: list[str] = []
@@ -4452,6 +4674,8 @@ def calculate_scope(
     planned_names = {environment["name"] for environment in cell_environments} | producing_names
     environments = [environment for environment in table if environment["name"] in planned_names]
 
+    searched: dict[tuple[str, ...], list[test_inputs.Reference]] = {}
+
     def select_group(
         files: Sequence[str],
         deleted: Sequence[str],
@@ -4464,24 +4688,27 @@ def calculate_scope(
         Everything between the environment split and the plan's assembly: it
         reads a change list and the environments it plans for, and decides
         which packages are selected and which cells they own. A nightly whose
-        environments sit at different anchors runs this once per anchor.
+        environments sit at different anchors runs this once per anchor. It
+        reads no evidence and no constraint: its cells are the pre-overlay
+        requirements, and `project` decides their execution afterwards.
         """
         full_gates = set(GATES) if force_all else set()
         full_scope = bool(full_gates)
 
         source_paths = source_paths_by_package(list(files), root, packages)
-        references = (
-            []
-            if full_scope
-            else test_input_references(
-                [*files, *renamed_from],
+        changed = (*files, *renamed_from)
+        if not full_scope and changed not in searched:
+            # Searched once per change list: the reporting view selects the
+            # same diff a second time over more environments.
+            searched[changed] = test_input_references(
+                list(changed),
                 root,
                 packages,
                 input_reader or worktree_reader(root),
                 frozenset(name for name, record in policy.items() if record.get("l1_include_slow")),
                 declared_source_inputs(policy),
             )
-        )
+        references = [] if full_scope else searched[changed]
         # A changed file compiled into a package's shipped code IS that package's
         # source, whatever its suffix: selecting it is the ordinary source path.
         embedded_paths: dict[str, list[str]] = {}
@@ -4544,13 +4771,6 @@ def calculate_scope(
         impacted = sorted(packages[package_id]["name"] for package_id in affected_ids)
         id_of = {packages[package_id]["name"]: package_id for package_id in affected_ids}
 
-        accepted = {
-            (entry["package"], entry["environment"], entry["gate"]): entry
-            for entry in (accepted_cells or [])
-            if entry.get("outcome") == "pass"
-        }
-        whole_environments = whole_environment_evidence(accepted_environments)
-
         package_records: list[dict[str, Any]] = []
         cells: list[dict[str, Any]] = []
         for name in impacted:
@@ -4599,10 +4819,9 @@ def calculate_scope(
                 area,
                 target_kinds,
                 cell_environments,
-                accepted,
-                whole_environments,
-                prohibitions,
+                {},
                 dependents=seam["dependents"] if seam else (),
+                generation=plan_generation,
             )
             cells.extend(owned)
             features = feature_args(record, name)
@@ -4682,11 +4901,11 @@ def calculate_scope(
                 policy[guard_owner],
                 package_area(manifest_directory(root, packages[owner_id])),
                 cell_environments,
-                prohibitions,
                 f"archive-path guard selected by {trigger}; this lint cell runs the "
                 f"guard alone and no other {guard_owner} work",
                 native_closure(owner_id, graph, packages, policy),
                 closure_directories(owner_id, root, graph, packages),
+                plan_generation,
             )
             if owned:
                 package_records.append(record)
@@ -4708,9 +4927,7 @@ def calculate_scope(
             policy,
             root,
             cell_environments,
-            prohibitions,
             graph,
-            accepted,
         )
         # As for the guard owner above: a package a changed test input selected now
         # holds a record, so it is no longer an unchanged dependent reported nowhere.
@@ -4746,14 +4963,34 @@ def calculate_scope(
                 f"coverage anchors name {sorted(grouped)}, but this event schedules "
                 f"{sorted(by_name)}; every scheduled environment needs exactly one anchor"
             )
+    accepted = {
+        (entry["package"], entry["environment"], entry["gate"]): entry
+        for entry in (accepted_cells or [])
+        if entry.get("outcome") == "pass"
+    }
+    whole_environments = whole_environment_evidence(accepted_environments)
+    # The reporting generation completes selection, an anchored nightly's
+    # inherited and reopened cells included, before evidence or a constraint
+    # touches a cell, so neither can change which cells it requires. The
+    # compatible generation keeps its order: each group's cells are projected
+    # as they are selected, and the cells evidence satisfies are not counted
+    # among an anchor's required cells.
+    select_first = plan_generation == schema.REPORTING_PLAN_SCHEMA_VERSION
+
+    def project(selection: dict[str, Any]) -> dict[str, Any]:
+        if not select_first:
+            for cell in selection["cells"]:
+                project_cell(cell, accepted, whole_environments, prohibitions, plan_generation)
+        return selection
+
     selections = [
-        select_group(
+        project(select_group(
             group["files"],
             group["deleted"],
             group["renamed_from"],
             group["full"],
             [by_name[name] for name in group["environments"]],
-        )
+        ))
         for group in groups
     ]
     coverage_anchors: list[dict[str, Any]] = []
@@ -4778,9 +5015,9 @@ def calculate_scope(
                         "required_cells": contract_cells(required_contracts(chosen, name)),
                     })
                 continue
-            required = select_group(
+            required = project(select_group(
                 [], [], [], True, [by_name[name] for name in group["environments"]]
-            )
+            ))
             apply_policy_delta(
                 selection, chosen, required, group, coverage_anchors,
                 lambda cells, records: inherited_blockers(
@@ -4798,6 +5035,61 @@ def calculate_scope(
     inventory = selection["inventory"]
     guard = selection["guard"]
     files = selection["files"]
+
+    reporting: dict[str, Any] = {}
+    reporting_only: list[dict[str, Any]] = []
+    if select_first:
+        required_cells = copy.deepcopy(cells)
+        for cell in cells:
+            project_cell(cell, accepted, whole_environments, prohibitions, plan_generation)
+        view = {environment["name"] for environment in environments}
+        deferred_names = {entry["name"] for entry in deferred_environments}
+        if event == "pull_request" and deferred_names and coverage_groups is None:
+            # The same comparison over every environment the pull request
+            # covers, deferred ones included. Only the deferred environments'
+            # cells are read from it: the dispatch environments' requirements
+            # are the dispatch selection's own, so the two views cannot differ.
+            group = groups[0]
+            wide = select_group(
+                group["files"],
+                group["deleted"],
+                group["renamed_from"],
+                group["full"],
+                [entry for entry in table if entry["name"] in by_name or entry["name"] in deferred_names],
+            )
+            deferred_cells = [cell for cell in wide["cells"] if cell["environment"] in deferred_names]
+            required_cells += deferred_cells
+            view |= deferred_names
+            reporting_only = reporting_only_records(package_records, wide["package_records"], deferred_cells)
+            moved = {record["package"] for record in reporting_only}
+            package_records = [record for record in package_records if record["package"] not in moved]
+            # A record's gates name every gate its requirements use, deferred
+            # ones included; under the shipped table a pull request always
+            # schedules the lint and check host, so this adds none there.
+            for record in package_records:
+                deferred = {cell["gate"] for cell in deferred_cells if cell["package"] == record["package"]}
+                if deferred - set(record["gates"]):
+                    record["gates"] = [
+                        gate for gate in schema.GATES if gate in record["gates"] or gate in deferred
+                    ]
+        records = {record["package"]: record for record in [*package_records, *reporting_only]}
+        view_records = sorted(
+            (entry for entry in table if entry["name"] in view), key=lambda entry: entry["name"]
+        )
+        by_view = {entry["name"]: entry for entry in view_records}
+        reporting = {
+            "reporting_environments": view_records,
+            "reporting_requirements": sorted(
+                (
+                    requirement_row(cell, records[cell["package"]], by_view[cell["environment"]])
+                    for cell in required_cells
+                ),
+                key=lambda row: (row["package"], row["environment"], row["gate"]),
+            ),
+            "fresh_output_guards": fresh_output_guards(
+                required_cells[: len(cells)], package_records, environments
+            ),
+        }
 
     gating = [entry for entry in package_records if entry["gates"]]
     if len(gating) > MATRIX_LIMIT:
@@ -4833,7 +5125,7 @@ def calculate_scope(
     )
 
     plan: dict[str, Any] = {
-        "schema_version": schema.RESOLVED_PLAN_SCHEMA_VERSION,
+        "schema_version": plan_generation,
         "base": base,
         "head": head,
         "change_class": outcomes["change_class"],
@@ -4848,7 +5140,7 @@ def calculate_scope(
             {packages[package_id]["name"] for package_id in input_ids},
             {packages[package_id]["name"] for package_id in release_ids},
         ),
-        "packages": package_records,
+        "packages": [*package_records, *reporting_only],
         "source_packages": sorted(
             packages[package_id]["name"] for package_id in source_ids
         ),
@@ -4867,6 +5159,7 @@ def calculate_scope(
         "preflight_os": outcomes["preflight_os"],
         "preflight_reason": outcomes["preflight_reason"],
         "flags": flags,
+        **reporting,
     }
     # Optional, and absent rather than empty: a plan resolved without an event
     # is byte-identical to one from before the field existed (R9: the schema
@@ -4975,6 +5268,7 @@ def apply_accepted_cells(
     evidence_rejections: list[str] | None,
     accepted_environments: list[str] | None = None,
     known_failures: list[dict[str, Any]] | None = None,
+    plan_generation: int | None = None,
 ) -> dict[str, Any]:
     """The resolved plan with verified evidence applied, selection untouched.
 
@@ -4987,10 +5281,18 @@ def apply_accepted_cells(
     no environment table — because the plan carries what it needs.
 
     A cell is resolved to reuse when it is `reusable`, is pending execution or
-    prohibited, and the accepted set names a passing result for it. Failing
-    results are diagnostic records, never execution substitutes. Every other
-    cell is left exactly as carried, and the cell-derived fields are
-    recomputed from the result.
+    prohibited, and the accepted set names a passing result for it (under the
+    carried plan's generation's rules; see `cell_evidence`). Failing results
+    are diagnostic records, never execution substitutes. Every other cell is
+    left exactly as carried, and the cell-derived fields are recomputed from
+    the result. Only dispatch cells are touched: an accepted result for a
+    requirement the event defers changes nothing, and the reporting
+    generation's `reporting_*` and `fresh_output_guards` arrays are carried
+    unchanged.
+
+    `plan_generation` is the generation the caller's path requires. A carried
+    plan of another generation is a scope-schema miss: the caller resolves a
+    fresh plan instead of overlaying one that cannot state what it needs.
 
     ## Returns
 
@@ -5001,11 +5303,19 @@ def apply_accepted_cells(
     ## Errors
 
     Raises ``RuntimeError`` when `plan` does not validate: a document from
-    another schema generation lacks the facts this overlay depends on.
+    another schema generation lacks the facts this overlay depends on. A
+    generation other than `plan_generation` raises one whose message begins
+    `scope-schema:`.
     """
     problems = schema.validate_resolved_plan(plan)
     if problems:
         raise RuntimeError(f"the plan to apply evidence to is invalid: {problems[0]}")
+    generation = plan["schema_version"]
+    if plan_generation is not None and generation != plan_generation:
+        raise RuntimeError(
+            f"scope-schema: the carried plan is version {generation}, this path requires "
+            f"{plan_generation}; resolve a fresh plan from the admitted inputs"
+        )
     applied = copy.deepcopy(plan)
     accepted = {
         (entry["package"], entry["environment"], entry["gate"]): entry
@@ -5024,7 +5334,7 @@ def apply_accepted_cells(
             mark_reused(cell, failure)
             cell.update(execution="omit", state="known-failure", failure_reason=failure["reason"])
             continue
-        evidence = cell_evidence(cell, accepted, whole_environments)
+        evidence = cell_evidence(cell, accepted, whole_environments, generation)
         if evidence is not None:
             mark_reused(cell, evidence)
     applied["builds"] = prune_build_records(applied["builds"], applied["cells"])
@@ -5032,7 +5342,9 @@ def apply_accepted_cells(
     # executions, and a row set describing the pre-overlay plan would dispatch
     # work this document says is already satisfied.
     applied["rows"] = attach_rows(applied)
-    gating = [entry for entry in applied["packages"] if entry["gates"]]
+    gating = [
+        entry for entry in applied["packages"] if entry["gates"] and not entry.get("reporting_only")
+    ]
     applied.update(
         outcome_fields(
             applied["cells"],
@@ -5409,10 +5721,10 @@ def archive_guard_only_selection(
     record: dict[str, Any],
     area: str,
     environments: list[dict[str, Any]],
-    prohibitions: dict[str, dict[str, Any]] | None,
     reason: str,
     native: dict[str, list[str]],
     input_paths: list[str],
+    generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The guard owner's lint-only package record and its single cell.
 
@@ -5425,20 +5737,14 @@ def archive_guard_only_selection(
     `companions_only` marks that cell's required work as its companions rather
     than the package's own Clippy, which this selection did not ask for.
 
-    Lint cells are already non-reusable, which is what the specification's
-    "initially prefer non-reusable guard execution" asks for: a changed-file
-    pull request scan must never be presented as a completed full-tree push
-    scan, and no evidence identity here can represent a scan's inputs.
+    A cell carrying the guard is never reusable (`never_reusable`), which is
+    what the specification's "initially prefer non-reusable guard execution"
+    asks for: a changed-file pull request scan must never be presented as a
+    completed full-tree push scan, and no evidence identity here can represent
+    a scan's inputs.
     """
     lint_only = {**record, "tiers": [], "companion_suites": [ARCHIVE_GUARD_SUITE]}
-    cells = package_cells(
-        lint_only,
-        area,
-        [],
-        environments,
-        {},
-        prohibitions=prohibitions,
-    )
+    cells = package_cells(lint_only, area, [], environments, {}, generation=generation)
     for cell in cells:
         cell["selection_reason"] = reason
         cell["companions_only"] = True
@@ -5585,9 +5891,7 @@ def select_test_inputs(
     policy: dict[str, dict[str, Any]],
     root: Path,
     environments: list[dict[str, Any]],
-    prohibitions: dict[str, dict[str, Any]] | None,
     graph: MemberGraph,
-    accepted: dict[tuple[str, str, str], dict[str, Any]],
 ) -> set[str]:
     """Add one narrowed L1 cell per package whose tests read a changed file.
 
@@ -5629,10 +5933,8 @@ def select_test_inputs(
             area,
             declared_target_kinds(packages[package_id]),
             environments,
-            prohibitions,
             reason,
             " | ".join(f"({unit})" for unit in sorted(units[name])),
-            accepted,
         )
         if not owned:
             continue
@@ -5676,22 +5978,21 @@ def test_input_only_cells(
     area: str,
     target_kinds: list[str],
     environments: list[dict[str, Any]],
-    prohibitions: dict[str, dict[str, Any]] | None,
     reason: str,
     test_filter: str,
-    accepted: dict[tuple[str, str, str], dict[str, Any]],
 ) -> list[dict[str, Any]]:
     """The one narrowed L1 cell a changed test input schedules, if its host is planned.
 
     Built through [`package_cells`] with the package's own policy reduced to
     its L1 tier and handed only [`TEST_INPUT_ENVIRONMENT`], so the cell's
-    execution, target kinds, profile, and prohibition handling are exactly an
-    ordinary L1 cell's, except that `test_filter` intersects the tier's own
-    expression, naming only the tests that read the changed file.
+    execution, target kinds, and profile are exactly an ordinary L1 cell's,
+    except that `test_filter` intersects the tier's own expression, naming
+    only the tests that read the changed file.
 
-    Evidence is applied after the filter is set, because [`cell_evidence`]
-    reads it: only an exact-tree receipt cell carrying the same filter
-    satisfies the cell, and it may come from any host.
+    The cell is returned unprojected. Evidence must be applied after the
+    filter is set, because [`cell_evidence`] reads it: only an exact-tree
+    receipt cell carrying the same filter satisfies the cell, and it may come
+    from any host.
     """
     hosts = [entry for entry in environments if entry["name"] == TEST_INPUT_ENVIRONMENT]
     if not hosts:
@@ -5699,19 +6000,13 @@ def test_input_only_cells(
     l1_only = {**record, "tiers": ["L1"], "companion_suites": []}
     owned = [
         cell
-        for cell in package_cells(
-            l1_only, area, target_kinds, hosts, {}, prohibitions=prohibitions
-        )
+        for cell in package_cells(l1_only, area, target_kinds, hosts, {})
         if cell["gate"] == "L1"
     ]
     for cell in owned:
         cell["selection_reason"] = reason
-        if cell["execution"] != "execute":
-            continue
-        cell["test_filter"] = test_filter
-        evidence = cell_evidence(cell, accepted, None)
-        if evidence is not None:
-            mark_reused(cell, evidence)
+        if cell["execution"] == "execute":
+            cell["test_filter"] = test_filter
     return owned
 
 
@@ -5899,14 +6194,17 @@ def legacy_scope_document(plan: dict[str, Any]) -> dict[str, Any]:
 
     `scheduled_areas` are the areas owning at least one gating package, each
     one `_area-ci.yml` call. An area whose cells are all reused or accepted
-    gaps is still scheduled: it keeps its blocking audit and result slice.
+    gaps is still scheduled: it keeps its blocking audit and result slice. A
+    package carried for reporting only dispatches nothing and is projected
+    nowhere here.
     """
-    scheduled = sorted({entry["area"] for entry in plan["packages"] if entry["gates"]})
+    dispatched = [entry for entry in plan["packages"] if not entry.get("reporting_only")]
+    scheduled = sorted({entry["area"] for entry in dispatched if entry["gates"]})
     owners = build_owner_matrix(plan)
     slices = build_slices(owners)
 
     return {
-        "packages": [entry["package"] for entry in plan["packages"]],
+        "packages": [entry["package"] for entry in dispatched],
         "areas": plan["areas"],
         "scheduled_areas": scheduled,
         # Derived here rather than read from `plan["rows"]`: one function
@@ -5923,7 +6221,7 @@ def legacy_scope_document(plan: dict[str, Any]) -> dict[str, Any]:
         "preflight_reason": plan["preflight_reason"],
         "policy": [
             policy_record(entry, {"test"} if entry["tiers"] else set())
-            for entry in plan["packages"]
+            for entry in dispatched
         ],
         "build_owners": owners,
         "build_slices": slices,
@@ -5995,6 +6293,18 @@ def parse_args() -> argparse.Namespace:
         help=(
             "emit the canonical resolved plan instead of the legacy scope "
             "document the workflow still reads"
+        ),
+    )
+    parser.add_argument(
+        "--plan-generation",
+        type=int,
+        choices=schema.READABLE_PLAN_SCHEMA_VERSIONS,
+        metavar="VERSION",
+        help=(
+            f"resolved plan generation to write: {schema.RESOLVED_PLAN_SCHEMA_VERSION} "
+            f"(the default) or {schema.REPORTING_PLAN_SCHEMA_VERSION}, which adds the "
+            "reporting requirements and fresh-output guards; with --apply-to, the "
+            "generation the carried plan must be, refused as a scope-schema miss otherwise"
         ),
     )
     parser.add_argument(
@@ -6430,6 +6740,7 @@ def main() -> None:
             evidence_rejections,
             accepted_environments=args.accepted_environment,
             known_failures=read_known_failures(args.failure_decision, plan_text, carried),
+            plan_generation=args.plan_generation,
         )
     else:
         environments = load_environments(root / ".github" / "ci" / "environments.json")
@@ -6480,6 +6791,11 @@ def main() -> None:
             release_packages=release_packages,
             release_eligible=(
                 release_eligible_packages(root) if release_packages is not None else frozenset()
+            ),
+            plan_generation=(
+                schema.RESOLVED_PLAN_SCHEMA_VERSION
+                if args.plan_generation is None
+                else args.plan_generation
             ),
         )
         if comparison is not None:

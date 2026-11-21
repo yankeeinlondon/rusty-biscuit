@@ -33,8 +33,21 @@ command = 'just _ci_build_for_tests'
 # Feature attribution's wrapped fixture builds run under the same binary
 # (`wrapper_in`), so they read the same exported path.
 [[profile.default.scripts]]
-filter = 'binary_id(repo-deps::bin/ci-build) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared)))'
+filter = 'binary_id(repo-deps::bin/ci-build) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared) | test(=tests::a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile)))'
 setup = 'build-ci-build'
+
+# The archive end-to-end tests read one produced `archive-portability` fixture
+# (`shared_fixture`). Producing it inside the first test that asked charged
+# that test, and every test waiting on its lock, the whole build: about 5.4 s
+# on native Windows, so each was over the L1 budget. A new test that calls
+# `shared_fixture`, `relocated_fixture`, or `produce_shared_deps` belongs in
+# this filter; outside it, it still passes but builds the fixture itself.
+[scripts.setup.ci-build-archive-fixture]
+command = 'just _ci_build_archive_fixture'
+
+[[profile.default.scripts]]
+filter = 'binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::a_consumer_reports_its_extraction_apart_from_its_identity_checks) | test(=archive::tests::a_missing_sidecar_is_refused_end_to_end) | test(=archive::tests::a_produced_fixture_verifies_including_its_own_archive_inventory) | test(=archive::tests::a_refused_consumer_still_reports_what_its_transfer_cost) | test(=archive::tests::a_tampered_fixture_archive_is_refused_with_a_stable_code_and_exit_status) | test(=archive::tests::an_archive_missing_a_declared_binary_is_refused_before_any_test_starts) | test(=archive::tests::an_archive_of_more_programs_than_the_plan_resolved_is_refused) | test(=archive::tests::an_archive_offered_to_the_wrong_environment_is_refused_end_to_end) | test(=archive::tests::consumer_refuses_a_different_source_tree_even_with_a_recomputed_manifest_digest) | test(=archive::tests::relocated_archive_runs_headless_web_without_a_compiler) | test(=archive::tests::relocated_archive_runs_l1_without_a_compiler) | test(=archive::tests::relocated_archive_runs_l2_without_a_compiler) | test(=archive::tests::the_canonical_headless_web_recipe_runs_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_canonical_l1_recipe_runs_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_canonical_l2_recipe_runs_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_fixture_archive_carries_every_declared_payload_class) | test(=archive::tests::the_manifest_records_the_workspace_the_producer_compiled_at) | test(=archive::tests::one_owner_tree_shares_a_dependency_compile_without_unifying_features))'
+setup = 'ci-build-archive-fixture'
 
 # A process's first CoreText font scan lists the directory its executable is
 # in, and concurrent listings are served one after another. A test binary's is
@@ -227,7 +240,7 @@ slow-timeout = { period = "30s", terminate-after = 3 }
 
 # A new repo-deps test that compiles a fixture workspace belongs here too.
 [[profile.default.overrides]]
-filter = '(binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::a_real_external_dynamic_dependency_is_discovered_and_refused_when_removed) | test(=archive::tests::the_canonical_tier_recipes_run_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach) | test(=archive::tests::a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart) | test(=archive::tests::failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish) | test(=archive::tests::one_owner_tree_shares_a_dependency_compile_without_unifying_features) | test(=archive::tests::produce_accepts_the_planned_head_and_refuses_the_merge_revision) | test(=tests::two_tier_configurations_compile_the_same_package_twice_and_are_reported_apart) | test(=tests::cargo_drives_the_shipped_wrapper_and_a_warm_rebuild_records_no_work))) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared)))'
+filter = '(binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::a_real_external_dynamic_dependency_is_discovered_and_refused_when_removed) | test(=archive::tests::the_canonical_tier_recipes_run_the_fixture_archive_without_rebuilding_it) | test(=archive::tests::the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach) | test(=archive::tests::a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart) | test(=archive::tests::failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish) | test(=archive::tests::produce_accepts_the_planned_head_and_refuses_the_merge_revision) | test(=tests::two_tier_configurations_compile_the_same_package_twice_and_are_reported_apart) | test(=tests::cargo_drives_the_shipped_wrapper_and_a_warm_rebuild_records_no_work))) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared) | test(=tests::a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile)))'
 test-group = 'repo-deps-fixture-compiles'
 
 [[profile.default.overrides]]

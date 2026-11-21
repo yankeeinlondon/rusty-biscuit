@@ -840,6 +840,60 @@ class StoredPlanDocumentTests(unittest.TestCase):
                 self.assertEqual([], schema.validate_resolved_plan(plan))
 
 
+class FreshOutputGuardDemandTests(unittest.TestCase):
+    """Which owners run Schematic's fresh-output guard, per plan generation."""
+
+    FIXTURE = ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v9-reporting.json"
+
+    def reporting(self) -> dict:
+        return json.loads(self.FIXTURE.read_text(encoding="utf-8"))
+
+    def older(self, version: int) -> dict:
+        """The fixture as a generation that states no reporting facts."""
+        plan = self.reporting()
+        for name in schema.REPORTING_PLAN_FIELDS:
+            del plan[name]
+        plan["packages"] = [entry for entry in plan["packages"] if not entry.get("reporting_only")]
+        plan["schema_version"] = version
+        return plan
+
+    def test_a_version_9_plan_is_read_as_stated(self):
+        plan = self.reporting()
+        self.assertEqual(plan["fresh_output_guards"], affected_scope.fresh_output_guard_demand(plan))
+
+    def test_an_empty_version_9_selection_schedules_nothing(self):
+        plan = self.reporting()
+        plan["fresh_output_guards"] = []
+        self.assertEqual([], affected_scope.fresh_output_guard_demand(plan))
+
+    def test_an_older_plan_selects_every_producer_its_schematic_cells_need(self):
+        # The macOS cell is reused and its build pruned; the guard still runs.
+        expected = [
+            {"producer": "macos-latest", "native": []},
+            {"producer": "ubuntu-latest", "native": ["libssl-dev"]},
+        ]
+        for version in (8, 7):
+            with self.subTest(version=version):
+                plan = self.older(version)
+                if version == 8:
+                    self.assertEqual([], schema.validate_resolved_plan(plan, "2026-11-21"))
+                self.assertFalse(
+                    any(b["package"] == "schematic-gen" and b["producer"] == "macos-latest" for b in plan["builds"])
+                )
+                self.assertEqual(expected, affected_scope.fresh_output_guard_demand(plan))
+
+    def test_an_older_plan_without_schematic_cells_schedules_none(self):
+        plan = self.older(8)
+        plan["cells"] = [cell for cell in plan["cells"] if cell["package"] != "schematic-gen"]
+        self.assertEqual([], affected_scope.fresh_output_guard_demand(plan))
+
+    def test_an_unknown_generation_is_refused(self):
+        plan = self.reporting()
+        plan["schema_version"] = 10
+        with self.assertRaises(ValueError):
+            affected_scope.fresh_output_guard_demand(plan)
+
+
 class ClosurePathTests(PlannerFixture):
     """AC7: the plan carries the paths a cell's gate-input identity covers."""
 
@@ -2424,6 +2478,287 @@ class ArchiveGuardCorpusTests(PlannerFixture):
         self.assertEqual(
             second, schema.canonical(apply_accepted_cells(json.loads(second), [], []))
         )
+
+
+
+REPORTING = schema.REPORTING_PLAN_SCHEMA_VERSION
+SCHEMATIC = "schematic/gen/src/lib.rs"
+
+
+def keys(cells: list[dict]) -> list[tuple[str, str, str]]:
+    return sorted((cell["package"], cell["environment"], cell["gate"]) for cell in cells)
+
+
+def passes(plan: dict, gates: tuple[str, ...] = ("lint", "check", "L1", "L2", "browser")) -> list[dict]:
+    """A verified pass for every cell of `plan` on `gates`, as the verifier reports one."""
+    return [
+        {
+            "package": cell["package"], "environment": cell["environment"], "gate": cell["gate"],
+            "origin": "local", "outcome": "pass", "evidence": {"ref": "r2:fixture"},
+            **({"test_filter": cell["test_filter"]} if "test_filter" in cell else {}),
+        }
+        for cell in plan["cells"]
+        if cell["gate"] in gates and cell["execution"] == "execute"
+    ]
+
+
+def reporting_facts(plan: dict) -> str:
+    """The arrays no overlay may change, plus the reporting-only records, as bytes."""
+    return schema.canonical({
+        **{name: plan[name] for name in schema.REPORTING_PLAN_FIELDS},
+        "reporting_only": [entry for entry in plan["packages"] if entry.get("reporting_only")],
+    })
+
+
+class ReportingGenerationTests(PlannerFixture):
+    """The reporting generation selects first and projects execution second.
+
+    Its requirement and guard arrays are the selection before evidence or a
+    constraint, so they are equal however the dispatch view was reached:
+    planned with evidence, or planned without and overlaid afterwards.
+    """
+
+    #: Inputs spanning the selection paths: an ordinary change with a dependent
+    #: seam and the archive-path guard, Schematic, no change, and the full
+    #: workspace. Source paths only: a non-source path makes the planner search
+    #: every test for readers, which costs seconds per plan; the synthetic
+    #: suite in `test_affected_scope.py` covers a narrowed test input.
+    CORPUS = (
+        (("claudine/lib/src/lib.rs",), {}),
+        ((SCHEMATIC,), {}),
+        ((), {}),
+        ((), {"force_all": True}),
+    )
+    EVENTS = (
+        {"event": "pull_request"},
+        {"event": "pull_request", "all_environments": True},
+        {"event": "push"},
+    )
+
+    def v9(self, *files: str, **resolution) -> dict:
+        plan = self.plan(*files, plan_generation=REPORTING, **resolution)
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def corpus(self):
+        for files, extra in self.CORPUS:
+            for event in self.EVENTS:
+                yield files, {**extra, **event}
+
+    def test_version_8_stays_the_default_and_states_no_reporting_facts(self) -> None:
+        default = self.plan("claudine/lib/src/lib.rs", event="pull_request")
+        explicit = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=8)
+        self.assertEqual(8, default["schema_version"])
+        self.assertEqual(schema.canonical(default), schema.canonical(explicit))
+        for name in schema.REPORTING_PLAN_FIELDS:
+            self.assertNotIn(name, default)
+        with self.assertRaises(RuntimeError):
+            self.plan("claudine/lib/src/lib.rs", plan_generation=7)
+
+    def test_every_reporting_plan_validates_and_dispatches_what_version_8_does(self) -> None:
+        # The one dispatch difference is Rule 9's eligibility flag: the
+        # verifier proves lint and companion activity, so those cells become
+        # reusable. Rows, builds, areas, and packages are the same document.
+        for files, resolution in self.corpus():
+            with self.subTest(files=files, **resolution):
+                old = self.plan(*files, **resolution)
+                new = self.v9(*files, **resolution)
+                stripped = {k: v for k, v in new.items() if k not in schema.REPORTING_PLAN_FIELDS}
+                stripped["schema_version"] = old["schema_version"]
+                for plan in (old, stripped):
+                    for cell in plan["cells"]:
+                        cell.pop("reusable")
+                self.assertEqual(schema.canonical(old), schema.canonical(stripped))
+
+    def test_an_ordinary_pull_request_reports_every_environment_but_dispatches_two(self) -> None:
+        plan = self.v9(SCHEMATIC, event="pull_request")
+        names = [entry["name"] for entry in plan["reporting_environments"]]
+        self.assertEqual(sorted(entry["name"] for entry in self.environments), names)
+        deferred = {entry["name"] for entry in plan["deferred_environments"]}
+        self.assertEqual({"windows-latest", "wsl2-ubuntu"}, deferred)
+        required = {row["environment"] for row in plan["reporting_requirements"]}
+        self.assertTrue(deferred <= required, required)
+        # Advisory only: a deferred requirement has no cell, row, build, or owner.
+        self.assertFalse(deferred & {cell["environment"] for cell in plan["cells"]})
+        self.assertFalse(deferred & {entry["name"] for entry in plan["environments"]})
+        self.assertFalse(deferred & {
+            row["environment"] for row in dispatched_rows(plan, "schematic-gen")
+        })
+        self.assertFalse(deferred & {
+            consumer["environment"] for build in plan["builds"] for consumer in build["consumers"]
+        })
+        wsl = next(
+            row for row in plan["reporting_requirements"]
+            if row["environment"] == "wsl2-ubuntu" and row["package"] == "schematic-gen"
+        )
+        self.assertEqual("archive", wsl["coverage"]["mode"])
+
+    def test_an_all_os_pull_request_requires_exactly_what_it_dispatches(self) -> None:
+        plan = self.v9(SCHEMATIC, event="pull_request", all_environments=True)
+        self.assertEqual(
+            sorted(entry["name"] for entry in plan["environments"]),
+            [entry["name"] for entry in plan["reporting_environments"]],
+        )
+        self.assertEqual(keys(plan["cells"]), keys(plan["reporting_requirements"]))
+
+    def test_an_empty_plan_states_zero_requirements_explicitly(self) -> None:
+        plan = self.v9(event="pull_request")
+        self.assertEqual([], plan["cells"])
+        self.assertEqual([], plan["reporting_requirements"])
+        self.assertEqual([], plan["fresh_output_guards"])
+        self.assertEqual(4, len(plan["reporting_environments"]))
+
+    def test_planning_with_evidence_equals_overlaying_it_and_keeps_the_requirements(self) -> None:
+        for files, resolution in self.corpus():
+            plain = self.v9(*files, **resolution)
+            for label, accepted in (("all", passes(plain)), ("tests", passes(plain, ("L1",)))):
+                with self.subTest(files=files, evidence=label, **resolution):
+                    direct = self.v9(*files, accepted_cells=accepted, **resolution)
+                    overlaid = apply_accepted_cells(plain, accepted, [])
+                    self.assertEqual(schema.canonical(direct), schema.canonical(overlaid))
+                    self.assertEqual(reporting_facts(plain), reporting_facts(overlaid))
+
+    def test_all_reused_execution_keeps_requirements_and_guard_demand(self) -> None:
+        plain = self.v9(SCHEMATIC, event="pull_request")
+        reused = apply_accepted_cells(plain, passes(plain), [])
+        executing = [cell for cell in reused["cells"] if cell["execution"] == "execute"]
+        # Only what no attempt elsewhere can prove still runs: the guard's
+        # lint cell. Every Schematic build is pruned, its guard demand is not.
+        self.assertEqual([("test-toolkit", "ubuntu-latest", "lint")], keys(executing))
+        self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
+        self.assertEqual(plain["fresh_output_guards"], reused["fresh_output_guards"])
+        self.assertEqual(reporting_facts(plain), reporting_facts(reused))
+
+    def test_a_constraint_changes_dispatch_but_not_the_requirements(self) -> None:
+        constraint = {"owner": "ken", "reason": "busy", "expiry": "2099-01-01", "source": "c.json"}
+        for files, resolution in self.corpus():
+            with self.subTest(files=files, **resolution):
+                plain = self.v9(*files, **resolution)
+                constrained = self.v9(
+                    *files, prohibitions={"macos-latest": constraint, "ubuntu-latest": constraint},
+                    **resolution,
+                )
+                self.assertEqual(reporting_facts(plain), reporting_facts(constrained))
+
+    def test_an_accepted_deferred_result_creates_and_removes_no_work(self) -> None:
+        plain = self.v9(SCHEMATIC, event="pull_request")
+        advisory = [
+            {"package": row["package"], "environment": row["environment"], "gate": row["gate"],
+             "origin": "local", "outcome": "pass", "evidence": {"ref": "r2:fixture"}}
+            for row in plain["reporting_requirements"]
+            if row["environment"] in ("windows-latest", "wsl2-ubuntu")
+        ]
+        self.assertTrue(advisory)
+        self.assertEqual(
+            schema.canonical(plain), schema.canonical(apply_accepted_cells(plain, advisory, []))
+        )
+        self.assertEqual(
+            schema.canonical(plain),
+            schema.canonical(self.v9(SCHEMATIC, event="pull_request", accepted_cells=advisory)),
+        )
+
+    def test_a_version_8_receipt_on_the_reporting_path_is_a_scope_schema_miss(self) -> None:
+        carried = self.plan(SCHEMATIC, event="pull_request")
+        receipt_problems = schema.validate_scope_receipt(
+            ScopeReceiptMigrationTests.receipt(self, carried, 8)  # type: ignore[arg-type]
+        )
+        self.assertEqual([], receipt_problems, "the receipt itself is a readable generation")
+        with self.assertRaisesRegex(RuntimeError, r"^scope-schema:"):
+            apply_accepted_cells(carried, [], [], plan_generation=REPORTING)
+        fresh = self.v9(SCHEMATIC, event="pull_request")
+        self.assertEqual(REPORTING, fresh["schema_version"])
+        self.assertEqual(keys(carried["cells"]), keys(fresh["cells"]))
+        # Without a required generation the overlay keeps the carried one.
+        self.assertEqual(8, apply_accepted_cells(carried, [], [])["schema_version"])
+
+
+class ReportingCommandEvidenceTests(PlannerFixture):
+    """Rule 9: on the reporting generation lint and check take the verifier's answer."""
+
+    def lint_and_check(self, plan: dict) -> dict[str, dict]:
+        return {
+            cell["gate"]: cell
+            for cell in plan["cells"]
+            if cell["package"] == "schematic-gen" and cell["gate"] in ("lint", "check")
+        }
+
+    def test_a_check_is_not_substituted_from_l1_on_the_reporting_generation(self) -> None:
+        l1 = [entry for entry in passes(self.plan(SCHEMATIC, event="pull_request"), ("L1",))
+              if entry["package"] == "schematic-gen"]
+        old = self.lint_and_check(self.plan(SCHEMATIC, event="pull_request", accepted_cells=l1))
+        new = self.lint_and_check(
+            self.plan(SCHEMATIC, event="pull_request", accepted_cells=l1, plan_generation=REPORTING)
+        )
+        self.assertEqual("L1", old["check"]["evidence"]["covered_by"])
+        self.assertEqual("execute", new["check"]["execution"])
+
+    def test_direct_lint_and_check_results_are_reused_on_the_reporting_generation(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        direct = [entry for entry in passes(plain, ("lint", "check")) if entry["package"] == "schematic-gen"]
+        self.assertEqual(2, len(direct))
+        for plan in (
+            apply_accepted_cells(plain, direct, []),
+            self.plan(SCHEMATIC, event="pull_request", accepted_cells=direct, plan_generation=REPORTING),
+        ):
+            cells = self.lint_and_check(plan)
+            self.assertEqual({"reuse"}, {cell["execution"] for cell in cells.values()})
+        # Version 8 keeps lint non-reusable and ignores a direct check result.
+        old = self.lint_and_check(self.plan(SCHEMATIC, event="pull_request", accepted_cells=direct))
+        self.assertEqual({"execute"}, {cell["execution"] for cell in old.values()})
+
+    def test_a_dependent_check_and_a_guard_cell_execute_whatever_is_accepted(self) -> None:
+        plain = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=REPORTING)
+        accepted = passes(plain)
+        pinned = {("claudine", "ubuntu-latest", "check"), ("test-toolkit", "ubuntu-latest", "lint")}
+        self.assertTrue(pinned <= set(keys(plain["cells"])))
+        for plan in (
+            apply_accepted_cells(plain, accepted, []),
+            self.plan("claudine/lib/src/lib.rs", event="pull_request", accepted_cells=accepted,
+                      plan_generation=REPORTING),
+        ):
+            executing = keys([cell for cell in plan["cells"] if cell["execution"] == "execute"])
+            self.assertEqual(sorted(pinned), executing)
+        guard = next(cell for cell in plain["cells"] if cell["package"] == "test-toolkit")
+        self.assertIs(True, guard["companions_only"])
+        self.assertIs(False, guard["reusable"])
+
+
+class ReportingFreshOutputGuardTests(PlannerFixture):
+    """Rule 12: guard demand is the selection's, not the pruned builds'."""
+
+    def guards(self, *files: str, **resolution) -> list[dict]:
+        plan = self.plan(*files, plan_generation=REPORTING, **resolution)
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan["fresh_output_guards"]
+
+    def native(self, producer: str) -> list[str]:
+        plan = self.plan(SCHEMATIC, event="push")
+        record = next(entry for entry in plan["packages"] if entry["package"] == "schematic-gen")
+        return sorted(record["native"].get(producer, []))
+
+    def test_each_selected_producer_runs_the_guard_once(self) -> None:
+        self.assertEqual(
+            [{"producer": name, "native": self.native(name)} for name in ("macos-latest", "ubuntu-latest")],
+            self.guards(SCHEMATIC, event="pull_request"),
+        )
+        # A push schedules Windows, whose producer compiles for itself; the
+        # WSL2 guest's archive comes from the Linux producer already listed.
+        self.assertEqual(
+            ["macos-latest", "ubuntu-latest", "windows-latest"],
+            [entry["producer"] for entry in self.guards(SCHEMATIC, event="push")],
+        )
+
+    def test_an_empty_or_unrelated_selection_runs_no_guard(self) -> None:
+        self.assertEqual([], self.guards(event="pull_request"))
+        self.assertEqual([], self.guards("claudine/lib/src/lib.rs", event="pull_request"))
+
+    def test_reused_tests_keep_the_guard_demand(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        tests = [entry for entry in passes(plain, ("L1", "L2")) if entry["package"] == "schematic-gen"]
+        reused = self.plan(SCHEMATIC, event="pull_request", accepted_cells=tests, plan_generation=REPORTING)
+        self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
+        self.assertEqual(plain["fresh_output_guards"], reused["fresh_output_guards"])
+        self.assertEqual(plain["fresh_output_guards"], affected_scope.fresh_output_guard_demand(reused))
 
 
 if __name__ == "__main__":

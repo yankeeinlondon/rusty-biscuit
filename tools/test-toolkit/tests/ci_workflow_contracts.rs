@@ -5517,6 +5517,11 @@ fn the_plan_schema_version_matches_the_frozen_contract() {
         Some(test_toolkit::archive_guard::PLAN_SCHEMA_VERSION),
         "the archive-path guard reads a plan generation the contract no longer describes"
     );
+    assert_eq!(
+        contract["resolved_plan"]["reporting_schema_version"].as_u64(),
+        Some(test_toolkit::archive_guard::REPORTING_PLAN_SCHEMA_VERSION),
+        "the archive-path guard reads a reporting generation the contract no longer describes"
+    );
 }
 
 /// The resolved plan the shipped planner prints for `arguments`, which start
@@ -11738,5 +11743,168 @@ fn evidence_maintenance_is_never_reached_by_a_pull_request() {
         body.find("evidence-client retention certify").expect("certification")
             < body.find("evidence-client retention sweep").expect("the sweep"),
         "closed pull requests are certified before the sweep"
+    );
+}
+/// One real execution of the maintenance workflow's closed-PR certification
+/// step.
+#[cfg(unix)]
+struct CertifyStepRun {
+    exit_code: Option<i32>,
+    /// The pull request numbers handed to `evidence-client retention certify`,
+    /// in call order.
+    certified: Vec<String>,
+    context: String,
+}
+
+/// Runs the certification step body with a fake `gh` serving `pages` of the
+/// closed-PR listing and a recording `evidence-client` that fails for `fail`.
+///
+/// The fake `gh` applies the step's own `--jq` expression with the host's
+/// `jq` and, like the real one, follows later pages only under `--paginate`.
+#[cfg(unix)]
+fn run_certify_step(script: &str, pages: &[String], fail: Option<&str>) -> CertifyStepRun {
+    use std::os::unix::fs::PermissionsExt;
+
+    const MAIN: &str = "0123456789abcdef0123456789abcdef01234567";
+    let temp = tempfile::tempdir().expect("temp dir");
+    let bin = temp.path().join("bin");
+    fs::create_dir(&bin).expect("the stub directory is created");
+    for (index, page) in pages.iter().enumerate() {
+        fs::write(temp.path().join(format!("page-{}.json", index + 1)), page)
+            .expect("a page is written");
+    }
+    let gh = r#"#!/bin/sh
+[ "$1" = api ] || { echo "fake gh: unexpected command $*" >&2; exit 64; }
+shift
+paginate=0
+if [ "$1" = --paginate ]; then paginate=1; shift; fi
+url="$1"
+[ "$2" = --jq ] || { echo "fake gh: expected --jq after $url" >&2; exit 64; }
+expr="$3"
+case "$url" in
+  "repos/$GITHUB_REPOSITORY/git/ref/heads/main")
+    printf '{"object":{"sha":"%s"}}' "$FAKE_MAIN" | jq -r "$expr"; exit ;;
+  "repos/$GITHUB_REPOSITORY/pulls?"*state=closed*) ;;
+  *) echo "fake gh: unexpected route $url" >&2; exit 64 ;;
+esac
+for page in "$FAKE_PAGES"/page-*.json; do
+  jq -r "$expr" "$page" || exit 1
+  [ "$paginate" = 1 ] || break
+done
+"#;
+    let client = r#"#!/bin/sh
+[ "$1 $2 $3" = "retention certify --pull-request" ] || { echo "fake client: unexpected $*" >&2; exit 64; }
+echo "$4" >> "$FAKE_PAGES/certified"
+[ "$4" != "$FAKE_FAIL" ]
+"#;
+    for (name, body) in [("gh", gh), ("evidence-client", client)] {
+        let stub = bin.join(name);
+        fs::write(&stub, body).expect("a stub is written");
+        fs::set_permissions(&stub, fs::Permissions::from_mode(0o755))
+            .expect("the stub is executable");
+    }
+
+    let output = Command::new(host_bash())
+        .arg("-c")
+        .arg(script)
+        .env_clear()
+        .env(
+            "PATH",
+            format!(
+                "{}:{}",
+                bin.display(),
+                std::env::var("PATH").unwrap_or_default()
+            ),
+        )
+        .env("GITHUB_REPOSITORY", "owner/repo")
+        .env("EXPECTED_MAIN", MAIN)
+        .env("FAKE_MAIN", MAIN)
+        .env("FAKE_PAGES", temp.path())
+        .env("FAKE_FAIL", fail.unwrap_or(""))
+        .output()
+        .expect("bash must be runnable");
+    let certified = fs::read_to_string(temp.path().join("certified"))
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_owned)
+        .collect();
+    let context = format!(
+        "failing #{fail:?}\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    CertifyStepRun {
+        exit_code: output.status.code(),
+        certified,
+        context,
+    }
+}
+
+/// Maintenance runs only when dispatched, so its closed-PR discovery is the
+/// backlog of missed cleanup, not a recent sample: a pull request closed long
+/// before the dispatch, or listed only on a later page, is certified like a
+/// recent one, and one failed certification still fails the step after the
+/// rest were attempted.
+#[cfg(unix)]
+#[test]
+fn maintenance_certifies_every_closed_pull_request_on_every_page() {
+    let source = fs::read_to_string(repo_root().join(".github/workflows/evidence-maintenance.yml"))
+        .expect("the maintenance workflow is readable")
+        .replace("\r\n", "\n");
+    let retention = jobs(&source)
+        .into_iter()
+        .find(|job| job.starts_with("  retention:"))
+        .expect("evidence-maintenance.yml defines the `retention` job");
+    let steps = steps(&retention);
+    let script = step_script(
+        step_named(&steps, "Certify closed pull requests")
+            .expect("the retention job certifies closed pull requests"),
+    );
+
+    let now = Command::new("date")
+        .args(["-u", "+%Y-%m-%dT%H:%M:%SZ"])
+        .output()
+        .expect("`date` runs");
+    let now = String::from_utf8_lossy(&now.stdout).trim().to_owned();
+    let pr = |number: u32, closed_at: Option<&str>| match closed_at {
+        Some(at) => format!(r#"{{"number":{number},"closed_at":"{at}"}}"#),
+        None => format!(r#"{{"number":{number},"closed_at":null}}"#),
+    };
+    let pages = [
+        format!(
+            "[{},{},{}]",
+            pr(11, Some(&now)),
+            pr(12, Some("2026-01-02T03:04:05Z")),
+            pr(13, None)
+        ),
+        format!("[{}]", pr(21, Some("2025-06-07T08:09:10Z"))),
+    ];
+
+    let run = run_certify_step(&script, &pages, None);
+    assert_eq!(run.exit_code, Some(0), "{}", run.context);
+    assert_eq!(
+        run.certified,
+        ["11", "12", "21"],
+        "the recent PR, the PR closed months ago, and the page-2 PR are all certified; {}",
+        run.context
+    );
+
+    let run = run_certify_step(&script, &pages, Some("12"));
+    assert_ne!(
+        run.exit_code,
+        Some(0),
+        "a failed certification fails the step; {}",
+        run.context
+    );
+    assert_eq!(
+        run.certified,
+        ["11", "12", "21"],
+        "a failure is accumulated, not fatal to the remaining certifications; {}",
+        run.context
+    );
+    assert!(
+        run.context.contains("certification failed for #12"),
+        "{}",
+        run.context
     );
 }

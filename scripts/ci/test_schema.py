@@ -9,6 +9,7 @@ import sys
 import unittest
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
@@ -585,6 +586,17 @@ class SchemaChangelogVersionTests(unittest.TestCase):
             schema.COMPLETION_RECORD_SCHEMA_VERSION,
             self.rust_constant("scripts/ci-rollup.rs", "COMPLETION_RECORD_SCHEMA_VERSION"),
         )
+        for mirror in (
+            "scripts/ci-rollup.rs",
+            "tools/test-toolkit/src/archive_guard.rs",
+            "scripts/ci-push/documents.rs",
+            "evidence-client/lib/src/contracts.rs",
+        ):
+            with self.subTest(mirror=mirror):
+                self.assertEqual(
+                    schema.REPORTING_PLAN_SCHEMA_VERSION,
+                    self.rust_constant(mirror, "REPORTING_PLAN_SCHEMA_VERSION"),
+                )
 
     def test_the_receipt_version_claim_holds(self):
         text = re.sub(r"\s+", " ", SCHEMA_CHANGELOG_PATH.read_text(encoding="utf-8"))
@@ -1220,7 +1232,7 @@ class ResolvedPlanValidationTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertEqual(
             "unknown-schema-version: resolved plan is version 3, this tool writes "
-            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION}",
+            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} and reads 8, 9",
             problems[0],
         )
 
@@ -2662,7 +2674,7 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(
             [
                 "unknown-schema-version: resolved plan is version 4, this tool "
-                "writes 8"
+                "writes 8 and reads 8, 9"
             ],
             problems,
         )
@@ -2925,6 +2937,261 @@ class PendingHarnessTests(unittest.TestCase):
         with self.assertRaises(ContractLanded) as caught:
             body(self)
         self.assertIn("Remove the @pending decorator", str(caught.exception))
+
+
+REPORTING_FIXTURE = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v9-reporting.json"
+V8_FIXTURE = schema.ROOT / "scripts" / "ci" / "fixtures" / "pre-push" / "plans" / "plan-wsl-executing.json"
+V7_FIXTURE = schema.ROOT / "evidence-client" / "tests" / "fixtures" / "hosted" / "emit" / "pass" / "plan.json"
+REPORTING_ARRAYS = tuple(schema.REPORTING_PLAN_FIELDS)
+JUDGED = "2026-11-21"
+
+
+def reporting_plan() -> dict:
+    return json.loads(REPORTING_FIXTURE.read_text(encoding="utf-8"))
+
+
+def requirement(document: dict, package: str, environment: str, gate: str) -> dict:
+    return next(
+        row
+        for row in document["reporting_requirements"]
+        if (row["package"], row["environment"], row["gate"]) == (package, environment, gate)
+    )
+
+
+class ReportingPlanValidationTests(unittest.TestCase):
+    """Version 9's reporting arrays, one edit to the valid fixture per case."""
+
+    def problems(self, document: Any, historical: bool = False) -> list[str]:
+        return schema.validate_resolved_plan(document, JUDGED, historical=historical)
+
+    def assert_refused(self, document: Any, fragment: str) -> None:
+        problems = self.problems(document)
+        self.assertTrue(
+            any(fragment in problem for problem in problems),
+            f"expected a problem naming {fragment!r}, got {problems}",
+        )
+
+    def test_the_version_9_fixture_and_older_baselines_validate(self):
+        self.assertEqual([], self.problems(reporting_plan()))
+        self.assertEqual([], self.problems(json.loads(V8_FIXTURE.read_text(encoding="utf-8"))))
+        v7 = json.loads(V7_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual([], self.problems(v7, historical=True))
+        self.assert_refused(v7, "unknown-schema-version")
+
+    def test_the_fixture_covers_the_reporting_shapes(self):
+        document = reporting_plan()
+        rows = document["reporting_requirements"]
+        reporting_only = {
+            entry["package"] for entry in document["packages"] if entry.get("reporting_only")
+        }
+        self.assertTrue(reporting_only)
+        self.assertFalse({cell["package"] for cell in document["cells"]} & reporting_only)
+        self.assertTrue(any(row["package"] in reporting_only for row in rows))
+        self.assertTrue(any("test_filter" in row["coverage"] for row in rows))
+        self.assertTrue(any((row["coverage"]["gap"] or {}).get("governed") for row in rows))
+        self.assertTrue(any(row["coverage"]["companions"] for row in rows))
+        self.assertTrue(document["fresh_output_guards"])
+        self.assertEqual(
+            ["ubuntu-latest", "macos-latest"], [entry["name"] for entry in document["environments"]]
+        )
+        self.assertEqual(4, len(document["reporting_environments"]))
+
+    def test_each_array_is_required_in_version_9_and_refused_before_it(self):
+        v8 = json.loads(V8_FIXTURE.read_text(encoding="utf-8"))
+        for name in REPORTING_ARRAYS:
+            with self.subTest(field=name):
+                document = reporting_plan()
+                del document[name]
+                self.assert_refused(document, f"missing required field '{name}'")
+                older = deepcopy(v8)
+                older[name] = []
+                self.assert_refused(older, "which only version 9 defines")
+
+    def test_each_array_refuses_null_a_wrong_type_and_wrong_members(self):
+        for name in REPORTING_ARRAYS:
+            for label, edit in (
+                ("null", lambda value: None),
+                ("object", lambda value: {}),
+                ("one member", lambda value: value + [7]),
+                ("every member", lambda value: [7, "x"]),
+            ):
+                with self.subTest(field=name, shape=label):
+                    document = reporting_plan()
+                    document[name] = edit(document[name])
+                    self.assertTrue(self.problems(document))
+
+    def test_empty_arrays_are_explicit(self):
+        document = reporting_plan()
+        document["fresh_output_guards"] = []
+        self.assertEqual([], self.problems(document))
+        for field in ("cells", "builds", "accepted_evidence", "policy_gaps", "reporting_requirements"):
+            document[field] = []
+        self.assertEqual([], self.problems(document))
+        # Empty requirements are "none" only where the dispatch view is empty too.
+        nonempty = reporting_plan()
+        nonempty["reporting_requirements"] = []
+        self.assert_refused(nonempty, "has no reporting requirement")
+        # The dispatch table is part of the view, so the view is never empty.
+        view = reporting_plan()
+        view["reporting_environments"] = []
+        self.assert_refused(view, "omits the dispatch environment 'macos-latest'")
+
+    def test_a_requirement_outside_the_reporting_view_is_refused(self):
+        document = reporting_plan()
+        document["reporting_environments"] = [
+            entry for entry in document["reporting_environments"] if entry["name"] != "windows-latest"
+        ]
+        self.assert_refused(document, "names an environment outside reporting_environments")
+        document = reporting_plan()
+        requirement(document, "alpha", "windows-latest", "L1")["package"] = "omega"
+        document["reporting_requirements"].sort(
+            key=lambda row: (row["package"], row["environment"], row["gate"])
+        )
+        self.assert_refused(document, "names a package the plan carries no record for")
+
+    def test_duplicate_and_unsorted_requirements_are_refused(self):
+        document = reporting_plan()
+        rows = document["reporting_requirements"]
+        rows.insert(1, deepcopy(rows[0]))
+        self.assert_refused(document, "names cell ('alpha', 'macos-latest', 'L1') twice")
+        document = reporting_plan()
+        document["reporting_requirements"].reverse()
+        self.assert_refused(document, "reporting_requirements must be sorted by cell")
+
+    def test_unsupported_coverage_is_refused(self):
+        for package, environment, gate, field, value, fragment in (
+            ("alpha", "ubuntu-latest", "check", "test_filter", "test(=x)", "only an L1 row narrows"),
+            ("alpha", "ubuntu-latest", "L1", "backends", ["tmux"], "which a L1 row cannot use"),
+            ("alpha", "ubuntu-latest", "lint", "profile", "ci", "which a lint row cannot use"),
+            ("alpha", "ubuntu-latest", "check", "dependents", None, "requires 'dependents'"),
+            ("alpha", "ubuntu-latest", "L1", "mode", "archive", "require 'native-or-archive'"),
+            ("delta", "wsl2-ubuntu", "L1", "mode", "native-or-archive", "require 'archive'"),
+            ("alpha", "ubuntu-latest", "L1", "features", "--features extra", "features differ"),
+            ("alpha", "ubuntu-latest", "L1", "build", "a1a1a1a1a1a1a1a1", "unknown field 'build'"),
+        ):
+            with self.subTest(field=field, gate=gate):
+                document = reporting_plan()
+                coverage = requirement(document, package, environment, gate)["coverage"]
+                if value is None:
+                    del coverage[field]
+                else:
+                    coverage[field] = value
+                self.assert_refused(document, fragment)
+
+    def test_a_dispatch_cell_must_agree_with_its_requirement(self):
+        document = reporting_plan()
+        requirement(document, "alpha", "ubuntu-latest", "L1")["coverage"]["test_filter"] = "test(=other)"
+        self.assert_refused(document, "the dispatch cell's test_filter")
+        document = reporting_plan()
+        requirement(document, "alpha", "ubuntu-latest", "lint")["coverage"]["companions"] = []
+        self.assert_refused(document, "the dispatch cell's companions")
+        document = reporting_plan()
+        requirement(document, "gamma", "macos-latest", "browser")["coverage"]["gap"] = None
+        self.assert_refused(document, "the dispatch cell's gap")
+        document = reporting_plan()
+        next(
+            cell for cell in document["cells"]
+            if (cell["package"], cell["environment"], cell["gate"]) == ("alpha", "macos-latest", "L1")
+        )["target_kinds"] = ["lib"]
+        self.assert_refused(document, "the dispatch cell's target_kinds")
+        document = reporting_plan()
+        document["reporting_requirements"].remove(requirement(document, "alpha", "macos-latest", "check"))
+        self.assert_refused(document, "cell alpha/macos-latest/check has no reporting requirement")
+
+    def test_reporting_environments_are_unique_and_carry_the_table_verbatim(self):
+        document = reporting_plan()
+        document["reporting_environments"].insert(0, deepcopy(document["reporting_environments"][0]))
+        self.assert_refused(document, "names environment 'macos-latest' twice")
+        document = reporting_plan()
+        document["reporting_environments"] = [
+            entry for entry in document["reporting_environments"] if entry["name"] != "ubuntu-latest"
+        ]
+        self.assert_refused(document, "omits the dispatch environment 'ubuntu-latest'")
+        document = reporting_plan()
+        document["reporting_environments"][0]["runner"] = "elsewhere"
+        self.assert_refused(document, "differs from the plan's environments record")
+
+    def test_guard_producers_are_unique_dispatch_archive_producers(self):
+        document = reporting_plan()
+        document["fresh_output_guards"].append(deepcopy(document["fresh_output_guards"][-1]))
+        self.assert_refused(document, "names producer 'ubuntu-latest' twice")
+        document = reporting_plan()
+        document["fresh_output_guards"][0]["producer"] = "nowhere-latest"
+        self.assert_refused(document, "is not in the plan's environment table")
+        document = reporting_plan()
+        document["fresh_output_guards"][0]["producer"] = "windows-latest"
+        self.assert_refused(document, "for reporting only")
+        document = reporting_plan()
+        document["fresh_output_guards"][1]["native"] = []
+        self.assert_refused(document, "native differs")
+
+    def test_a_reporting_only_package_holds_no_dispatch_work(self):
+        document = reporting_plan()
+        document["cells"].append(
+            cell(package="delta", area="delta", environment="ubuntu-latest", build=None, profile=None)
+        )
+        self.assert_refused(document, "dispatches the reporting-only package 'delta'")
+        document = reporting_plan()
+        document["areas"][0]["packages"].append("delta")
+        self.assert_refused(document, "selects the reporting-only package 'delta'")
+        older = json.loads(V8_FIXTURE.read_text(encoding="utf-8"))
+        older["packages"][0]["reporting_only"] = True
+        self.assert_refused(older, "which only a version 9 plan defines")
+
+    def test_version_forms(self):
+        for version, valid in ((9, True), (8, False), (7, False), (10, False), ("9", False), (9.0, False), (True, False)):
+            with self.subTest(version=version):
+                document = reporting_plan()
+                document["schema_version"] = version
+                self.assertEqual(valid, not self.problems(document))
+        # A version-8 label on the fixture is refused by its arrays; the
+        # version-8 baseline itself is valid (above), and 7 only historically.
+        older = json.loads(V8_FIXTURE.read_text(encoding="utf-8"))
+        for version, historical, valid in ((8, False, True), (7, False, False), (7, True, True)):
+            with self.subTest(version=version, historical=historical):
+                older["schema_version"] = version
+                self.assertEqual(valid, not self.problems(older, historical=historical))
+        for version in (10, "9", 9.0, True):
+            with self.subTest(version=version):
+                document = reporting_plan()
+                document["schema_version"] = version
+                self.assertTrue(self.problems(document)[0].startswith("unknown-schema-version:"))
+
+    def test_the_strict_loader_refuses_each_extension_on_the_fixture(self):
+        text = REPORTING_FIXTURE.read_text(encoding="utf-8")
+        self.assertEqual([], self.problems(schema.loads_strict(text)))
+        self.assertEqual(reporting_plan(), schema.loads_strict(" \n\t" + text + "\n "))
+        for label, edited in (
+            ("root duplicate", text.replace("{", '{"schema_version": 9,', 1)),
+            ("nested duplicate", text.replace('"capabilities": {', '"capabilities": {"tmux": true,', 1)),
+            ("trailing", text + "{}"),
+            ("nan", text.replace('"job_estimate": 8', '"job_estimate": NaN', 1)),
+            ("infinity", text.replace('"job_estimate": 8', '"job_estimate": Infinity', 1)),
+            ("comment", "// plan\n" + text),
+        ):
+            with self.subTest(label):
+                self.assertNotEqual(text, edited)
+                with self.assertRaises(ValueError):
+                    schema.loads_strict(edited)
+
+    def test_a_scope_receipt_reads_versions_8_and_9(self):
+        document = reporting_plan()
+        scope = {name: [] for name in schema.SCOPE_PROJECTION_FIELDS}
+        scope["packages"] = [entry["package"] for entry in document["packages"] if not entry.get("reporting_only")]
+        receipt = {
+            "schema_version": schema.SCOPE_RECEIPT_SCHEMA_VERSION,
+            "base": document["base"],
+            "head": document["head"],
+            "tree": SHA_T,
+            "plan_schema_version": 9,
+            "plan": document,
+            "scope": scope,
+        }
+        self.assertEqual([], schema.validate_scope_receipt(receipt))
+        receipt["plan_schema_version"] = 7
+        self.assertTrue(schema.validate_scope_receipt(receipt)[0].startswith("scope-schema:"))
+        receipt["plan_schema_version"] = 8
+        self.assertIn("the receipt declares generation 8", schema.validate_scope_receipt(receipt)[0])
 
 
 if __name__ == "__main__":

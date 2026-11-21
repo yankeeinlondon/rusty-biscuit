@@ -1538,13 +1538,18 @@ are a coarse filter, not the authority.
    Release. `evidence-ingest.yml` calls it after a `main` post-merge or
    nightly run is ingested and certified, and a manual dispatch on the
    default branch reaches it too. It runs on the R2 path only. It checks out
-   the default branch (not a SHA: release-plz needs `@{upstream}`), runs
-   `release_path.py request` at that tip, the planner's
-   `--release-packages-file` plan, `evidence-client release reconcile
-   --request --plan` over those two (exit 1, something still to publish, is
-   expected), and `release_path.py publish`. Nothing opens a release proposal any more:
-   `release-plz-pr`, `release_path.py release-pr`, and `select prepare` are
-   gone; versions and changelogs arrive through ordinary pull requests.
+   the default branch (not a SHA: release-plz needs `@{upstream}`) and runs
+   `release_path.py admit` at that tip, which selects one mode. `draft`
+   (an ordinary tip): `release_path.py draft-calculate`, then, with the App
+   token, `release_path.py propose`, which pushes a `release-plz-*` branch
+   and opens or maintains the one draft Release PR once its plan is ready on
+   all four environments (item 4). `publish` (the tip is the merge of an
+   accepted Release PR) and `recover` (an authorized batch with a matching
+   tag): `evidence-client release reconcile` over the request and plan (exit
+   1, something still to publish, is expected), then `release_path.py
+   publish` at the accepted commit. Versions and changelogs reach `main`
+   only through that author-accepted Release PR; nothing is published
+   until the author merges it.
    The one exception is the client's own first release,
    `evidence-client-cli-v0.1.0`: `evidence-client-bootstrap.yml` (dispatch on
    `main`, same concurrency group, `notes` authority only) proves it from Git
@@ -1652,3 +1657,14 @@ its open questions are in `2026-10-03-binary-releases`.
   `actionlint`; they do not justify running every package.
 - Preserve the pinned toolchain. Required CI follows `rust-toolchain.toml`;
   floating stable and nightly belong only to their advisory workflows.
+
+### Evidence transition and retirement
+
+Canonical main declares `notes`, `paused`, or `r2`. Use the
+[cutover guide](../../../evidence-client/docs/cutover.md) for bootstrap,
+paused comparison and rollback. R2 ingestion, certification and publication
+use protected workflows. Use the
+[retirement guide](../../../evidence-client/docs/retirement.md) to bind each
+retirement dispatch to a current pin and protected inventory. See
+[manual recovery](../../../docs/cicd/evidence-ingestion.md) for the two
+different main dispatch paths.

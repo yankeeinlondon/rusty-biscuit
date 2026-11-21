@@ -504,3 +504,13 @@ fn render_document_rejects_malformed_json() {
 
     assert!(result.is_err(), "malformed JSON rendered: {result:?}");
 }
+
+#[test]
+fn a_version_9_plan_renders_every_dispatch_cell() {
+    let text = include_str!("ci/fixtures/resolved-plan/plan-v9-reporting.json");
+    let plan: Plan = serde_json::from_str(text).expect("the renderer reads version 9");
+    let output = render(&plan, &Terminal::new());
+    for key in ["alpha/ubuntu-latest/L1", "schematic-gen/macos-latest/L1"] {
+        assert!(output.contains(key), "the plan omits {key}:\n{output}");
+    }
+}

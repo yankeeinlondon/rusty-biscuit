@@ -653,7 +653,7 @@ def required_backends(cell: dict[str, Any]) -> list[str]:
             "completion-plan-unreadable",
             f"the executing L2 cell {cell['package']}/{cell['environment']}/L2 "
             "names no required backend; a plan of schema version "
-            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} attaches the hostable subset of "
+            f"{' or '.join(str(v) for v in schema.READABLE_PLAN_SCHEMA_VERSIONS)} attaches the hostable subset of "
             "l2_backends to every executing L2 cell",
             infrastructure=True,
         )
@@ -1006,6 +1006,13 @@ def validate(args: argparse.Namespace, today: date | None = None) -> dict[str, A
     """The cell's completion record, or [`Refused`] with every reason it is not."""
     today = today or date.today()
     plan = read_json(args.plan, "completion-plan-unreadable", "the resolved plan")
+    generation = schema.plan_generation_problem(plan)
+    if generation is not None:
+        raise refuse(
+            "completion-plan-unreadable",
+            f"the resolved plan at {args.plan} is unreadable: {generation}",
+            infrastructure=True,
+        )
     package_name, environment, gate = split_cell(args.cell)
     cell = cell_of(plan, package_name, environment, gate)
     package = package_of(plan, package_name)

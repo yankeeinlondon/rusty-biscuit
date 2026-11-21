@@ -1658,10 +1658,28 @@ fn push(git: &git2::Repository, refspecs: &[&str]) {
 
 
 pub(super) fn offline_authority(command: &mut Command) {
-    // Windows rejects destination port zero without retrying a closed port.
-    command.env("HTTPS_PROXY", "http://127.0.0.1:0")
-        .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "")
+    let proxy = offline_proxy();
+    command.env("HTTPS_PROXY", proxy)
+        .env("https_proxy", proxy).env("NO_PROXY", "").env("no_proxy", "")
         .env_remove("GITHUB_ACTIONS");
+}
+
+/// An `HTTPS_PROXY` that fails every request at once: a live loopback
+/// listener that accepts and closes each connection. A closed port does not
+/// do it everywhere: WSL2's mirrored networking drops the SYN, so the
+/// authority read would wait out its 10 s timeout.
+fn offline_proxy() -> &'static str {
+    static PROXY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    PROXY.get_or_init(|| {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind the offline proxy");
+        let address = listener.local_addr().expect("offline proxy address");
+        std::thread::spawn(move || {
+            for connection in listener.incoming() {
+                drop(connection);
+            }
+        });
+        format!("http://{address}")
+    })
 }
 
 pub(super) fn seed_notes_authority(home: &Path) {

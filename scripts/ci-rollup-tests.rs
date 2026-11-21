@@ -7480,7 +7480,10 @@ fn a_version_four_result_document_is_refused_rather_than_read_as_legacy() {
 #[test]
 fn a_plan_from_another_schema_generation_is_refused_rather_than_audited() {
     assert!(plan_expected_cells(&plan_of(vec![])).is_ok());
-    for version in [PLAN_SCHEMA_VERSION - 1, PLAN_SCHEMA_VERSION + 1] {
+    let mut reporting = plan_of(vec![]);
+    reporting.schema_version = REPORTING_PLAN_SCHEMA_VERSION;
+    assert!(plan_expected_cells(&reporting).is_ok(), "version 9 is read alongside 8");
+    for version in [PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
         let mut plan = plan_of(vec![]);
         plan.schema_version = version;
         let error = format!(
@@ -7823,4 +7826,101 @@ fn an_omitted_known_failure_keeps_the_area_audit_red() {
     assert_eq!(EXIT_BLOCKED, rolled.unwrap(), "{summary}");
     assert_eq!(Some(EXIT_BLOCKED), verdict, "{summary}");
     assert!(summary.contains("an unsuperseded verified failure"), "{summary}");
+}
+
+// ---------------------------------------------------------------------------
+// Plan generations: version 9 is read beside 8, through one strict loader
+// ---------------------------------------------------------------------------
+
+const REPORTING_FIXTURE: &str = include_str!("ci/fixtures/resolved-plan/plan-v9-reporting.json");
+const V8_FIXTURE: &str = include_str!("ci/fixtures/pre-push/plans/plan-wsl-executing.json");
+
+/// `load_plan` over `text` written to a temporary file; the error names it.
+fn load_plan_text(temp: &TempDir, text: &str) -> (PathBuf, Result<ResolvedPlan>) {
+    let path = temp.path().join("resolved-plan.json");
+    fs::write(&path, text).unwrap();
+    let loaded = load_plan(&path);
+    (path, loaded)
+}
+
+fn edited_plan(text: &str, edit: impl FnOnce(&mut serde_json::Map<String, serde_json::Value>)) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(text).unwrap();
+    edit(value.as_object_mut().unwrap());
+    value.to_string()
+}
+
+#[test]
+fn both_readable_plan_generations_load_and_audit() {
+    let temp = TempDir::new("plan-generations");
+    for (text, version) in [(REPORTING_FIXTURE, REPORTING_PLAN_SCHEMA_VERSION), (V8_FIXTURE, PLAN_SCHEMA_VERSION)] {
+        let (_, loaded) = load_plan_text(&temp, text);
+        let plan = loaded.expect("a readable generation loads");
+        assert_eq!(plan.schema_version, version);
+        assert!(plan_expected_cells(&plan).is_ok());
+    }
+}
+
+#[test]
+fn the_reporting_arrays_follow_the_plan_generation() {
+    let temp = TempDir::new("plan-arrays");
+    for name in REPORTING_PLAN_FIELDS {
+        let missing = edited_plan(REPORTING_FIXTURE, |root| drop(root.remove(name)));
+        let (path, loaded) = load_plan_text(&temp, &missing);
+        let error = format!("{:#}", loaded.expect_err("a version 9 plan carries every array"));
+        assert!(error.contains(&path.display().to_string()) && error.contains(name), "{error}");
+
+        let null = edited_plan(REPORTING_FIXTURE, |root| drop(root.insert(name.to_owned(), serde_json::Value::Null)));
+        assert!(load_plan_text(&temp, &null).1.is_err(), "{name}: null is not a list");
+
+        let older = edited_plan(V8_FIXTURE, |root| drop(root.insert(name.to_owned(), json!([]))));
+        let (path, loaded) = load_plan_text(&temp, &older);
+        let error = format!("{:#}", loaded.expect_err("a version 8 plan carries none"));
+        assert!(error.contains(&path.display().to_string()) && error.contains("only in a version 9"), "{error}");
+    }
+}
+
+#[test]
+fn a_plan_is_loaded_strictly_and_its_version_must_be_an_integer() {
+    let temp = TempDir::new("plan-strict");
+    let cases = [
+        REPORTING_FIXTURE.replacen('{', r#"{"schema_version": 9,"#, 1),
+        REPORTING_FIXTURE.replacen(r#""capabilities": {"#, r#""capabilities": {"tmux": true,"#, 1),
+        format!("{REPORTING_FIXTURE}{{}}"),
+        REPORTING_FIXTURE.replacen(r#""job_estimate": 8"#, r#""job_estimate": NaN"#, 1),
+        format!("// plan\n{REPORTING_FIXTURE}"),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": "9""#, 1),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": 9.0"#, 1),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": true"#, 1),
+    ];
+    for text in cases {
+        assert_ne!(text, REPORTING_FIXTURE);
+        let (path, loaded) = load_plan_text(&temp, &text);
+        let error = format!("{:#}", loaded.expect_err("refused"));
+        assert!(error.contains(&path.display().to_string()), "{error}");
+    }
+    let (_, loaded) = load_plan_text(&temp, &format!(" \n{REPORTING_FIXTURE}\n "));
+    loaded.expect("JSON whitespace is valid");
+    let future = REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": 10"#, 1);
+    let (_, loaded) = load_plan_text(&temp, &future);
+    let error = format!("{:#}", plan_expected_cells(&loaded.expect("shape loads")).expect_err("an unknown generation"));
+    assert!(error.contains("schema_version 10"), "{error}");
+}
+
+#[test]
+fn summarize_reads_a_version_9_plan_and_refuses_a_mislabeled_one() {
+    let temp = TempDir::new("plan-summarize");
+    let summarize = |text: &str| {
+        let plan = temp.path().join("resolved-plan.json");
+        fs::write(&plan, text).unwrap();
+        let summary = temp.path().join("summary.md");
+        let args = Args::parse(
+            ["--plan", plan.to_str().unwrap(), "--summary", summary.to_str().unwrap()].into_iter().map(str::to_owned),
+        )
+        .unwrap();
+        (plan, cmd_summarize(&args))
+    };
+    assert_eq!(summarize(REPORTING_FIXTURE).1.expect("renders"), 0);
+    let (path, result) = summarize(&edited_plan(REPORTING_FIXTURE, |root| drop(root.remove("fresh_output_guards"))));
+    let error = format!("{:#}", result.expect_err("refused"));
+    assert!(error.contains(&format!("{}: fresh_output_guards", path.display())), "{error}");
 }

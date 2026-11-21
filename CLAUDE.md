@@ -37,7 +37,8 @@
   R2. Notes-mode pushes can still reuse the exact successful PR validation.
   Explicit `mode: full` validates the selected revision in full. Windows
   and WSL2 failures after merge are fixed forward. `just ci-seed` can
-  supply reusable proof before the merge.
+  supply reusable proof before the merge. Use the main `recheck` dispatch
+  to recover retained evidence and run unresolved cells.
 - **Evidence authority.** `python3 scripts/ci/evidence_client.py authority`
   prints `notes`, `paused`, or `r2`. Under `notes` the Git-note path is
   authoritative; `paused` refuses reuse and publication and keeps every
@@ -130,10 +131,9 @@ Two runs in the middle band took 66 and 83 min, so give the band as the
 estimate and allow up to about 1.5 h before treating a run as stuck.
 
 By event across all outcomes (same period): pull request median 34 min (p90
-83), push to `main` median 40 min (p90 78, measured while a push still added
-Windows; it no longer does), nightly schedule
-about 2 h (114–140 min, measured when it ran WSL2 alone over the full
-workspace on every run; it now runs native Windows too, over what changed). Pull requests before 2026-09-18, which ran
+83) and push to `main` median 40 min (p90 78). The former WSL2 nightly
+ran the full workspace in 114–140 min. The main re-check now shares the
+post-merge queue and its environment plan. Pull requests before 2026-09-18, which ran
 every environment, had a median of 2.5 h (p90 4.6 h); those figures no longer
 apply. Refresh the figures with `gh run list --workflow ci.yml --status
 completed` when the schedule or runners change.

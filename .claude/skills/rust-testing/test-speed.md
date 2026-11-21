@@ -218,7 +218,16 @@ built the binary, so it now exports the path through `$NEXTEST_ENV`
 (`_ci_build_for_tests`) and no test calls Cargo. A test that only inspects a
 produced artifact reads the run's shared one rather than compiling its own
 (`shared_fixture` in `scripts/ci-build-archive-tests.rs`): the four that built
-privately took 6-7 s together and 0.3 s each now.
+privately took 6-7 s together and 0.3 s each now. The shared build is itself
+produced by a second setup script (`ci-build-archive-fixture`, recipe
+`_ci_build_archive_fixture`) before any test starts: built inside the first
+test that asked, it charged that test and every test waiting on its lock the
+whole build, about 5.4 s on native Windows. The setup script writes its own
+copy of the fixture plan, and the tests refuse one that differs from theirs.
+The same script produces the shared-deps owner records in parallel with those
+builds (`produce_shared_deps`): measured inside its one test, that production
+was 5.5 s alone and 10.4 s in a loaded package run on native Windows; the test
+now reads it in 0.55 s alone and 0.95 s in the package run.
 
 ### 11. Tests that each run a real compile, fast alone and slow together
 
@@ -226,9 +235,21 @@ A test that compiles a fixture workspace starts a Cargo that uses every core.
 Eleven such repo-deps tests (0.5-4.2 s alone) started together at the end of
 the package run and the last took 5.6-9.3 s on a quiet 16-core host. Remove
 redundant builds first (feature attribution's `wrapper_in` now reads the
-setup script's `ci-build` too). Then put only the compiling tests in a bounded
+setup script's `ci-build` too). Cargo caches its `rustc` probes in `<target dir>/.rustc_info.json` and
+writes no cache when that directory does not exist, so every `cargo tree` or
+`cargo metadata` over a checked-in fixture paid three probes (about 0.35 s on
+macOS): feature attribution's tests now resolve a copy whose target directory
+exists, 2.4-5.1 s each became 0.6-2.9 s. Then put only the compiling tests in a bounded
 Nextest test group (`repo-deps-fixture-compiles`, `max-threads = 4`, in
 `.config/nextest.toml`). A test waiting for a group slot has not started, so
 its time is not counted, and the run's wall-clock stayed about 10.8 s. Keep
 cheap inspections out of the group, and add a new fixture-compiling test to
 the group's override filter.
+
+A test that compares a model against two independent builds is two tests.
+`a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared`
+built the fixture as-is and again with the alignment declared, though the
+what-if's configurations do not depend on the as-built build's timings. Split
+into that test and
+`a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile`,
+it went from 5.2 s alone on native Windows to 3.1 s and 2.7 s.

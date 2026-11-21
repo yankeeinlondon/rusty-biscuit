@@ -2046,3 +2046,8 @@ This is a Rust workspace with the following modules:
   package-keyed artifacts from a shared compilation job.
 
 - `schematic-gen` uses `biscuit-hash` with the `blake3` feature as a dev dependency for canonical definition and schema baseline fingerprints. This adds no runtime dependency or new external crate.
+
+The production evidence client lives in `evidence-client/` and shares the
+workspace's Rust dependencies. Its [dependency guide](../evidence-client/docs/dependencies.md)
+describes the storage, Git, and proof-parsing boundaries. The TypeScript
+demonstration service remains available during the protected cutover.

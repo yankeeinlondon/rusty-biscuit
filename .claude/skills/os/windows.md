@@ -86,6 +86,11 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
     `just ci-local` started by hand has no such probe and fails with
     `FileNotFoundError`. Put the real Python directory (it has `python3.exe`)
     first on `PATH`, or hand an interpreter over with `BISCUIT_CI_PYTHON`.
+  - Git for Windows cannot open a `/cygdrive/c/…` path either. On
+    `build-win`, a recipe shell's `TMPDIR` can be such a path, so a Nextest
+    setup script that makes a fixture under it fails at `git -C … init`.
+    Convert every path a recipe hands to native tools with `cygpath -m`
+    (`C:/…`), as `_ci_build_archive_fixture` in `just/devops.just` does.
   - A Cygwin program run by a Git Bash (MSYS) recipe mixes two POSIX
     runtimes. On `build-win-native` the `ci-push` parity tests ran the real
     `ci-local` recipe under Git's `usr\bin\bash.exe` with `jq` found first
@@ -245,6 +250,19 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   run extracts its binaries under `%TEMP%`, the fixtures' own volume, so the
   link can be to the extracted binary itself. The first launch of a freshly
   extracted large binary (28 MB `ci-push.exe`) took about 0.55 s once per run.
+  The archive tests' toolchain-free PATH (`toolchain_free_path` in
+  `scripts/ci-build-archive-tests.rs`) copied the 21 MB `cargo-nextest.exe`
+  and `just.exe` per test; hard-linked, the canonical L1 recipe test went
+  4.75 → 3.7 s alone and the relocation tests 1.9 → 1.3 s on `build-win`.
+  Writing the copy is cheap (8–20 ms for a 19 MB exe); the scan is on launch.
+- **Each `just <recipe>` call costs about 0.25 s on `build-win`, against
+  0.04 s for `just --summary` or `bash -c true`.** The run evaluates the
+  load-time backticks (`_recipe_bash_bin` in `just/shell.just`,
+  `KACHE_MIN_VERSION` in the root justfile), each a recipe shell, before the
+  recipe's own script starts. A tier recipe nests about ten such calls
+  (`_storage_preflight` alone is 0.6 s), so one `just _test` in archive mode
+  costs about 3.5 s before nextest itself, and a test that loops over the
+  three tier recipes pays it three times: stamp one test per recipe.
 - **A Python helper process costs far more than its interpreter start.**
   Measured on `build-win` (Python 3.13): `python -c pass` about 21 ms, about
   45 ms when a Git Bash recipe starts it. With `PYTHONDONTWRITEBYTECODE=1` and
@@ -677,8 +695,11 @@ on Windows sees the timeout instead of the refusal (schematic-schema's
 `query_secret_is_absent_from_every_dial_error` got `HandshakeTimeout(2s)`).
 Give such a dial a budget well past 2 s (10 s costs nothing, since the
 refusal ends it), or assert on a live listener that rejects instead.
-For an offline proxy fixture that only needs a transport error, use
-`http://127.0.0.1:0`. Winsock reports the invalid destination immediately.
+For an offline proxy fixture that only needs a transport error, Winsock
+reports `http://127.0.0.1:0` as an invalid destination immediately, but
+WSL2's mirrored networking drops that SYN and waits out the timeout
+([wsl.md](wsl.md#a-closed-loopback-port-never-refuses)). A live listener that
+accepts and closes each connection fails fast on every OS.
 
 ## Pushing from native Windows
 

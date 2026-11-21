@@ -12,7 +12,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 
 | Document | Version | Owner (writer and validator) | Mirrors that must move with it |
 |---|---|---|---|
-| [Resolved plan](#resolved-plan) | 8 | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION` | `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, `test_toolkit::archive_guard::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures and `scripts/ci/fixtures/pre-push/affected_scope_stub.py` |
+| [Resolved plan](#resolved-plan) | 8 (reads 9) | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION` (written), `REPORTING_PLAN_SCHEMA_VERSION` (read) | `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, `test_toolkit::archive_guard::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures and `scripts/ci/fixtures/pre-push/affected_scope_stub.py`; for the version read, `REPORTING_PLAN_SCHEMA_VERSION` in `ci-rollup.rs`, `test_toolkit::archive_guard`, `ci-push/documents.rs`, and `evidence_client::contracts` (which advertises it as `resolved-plan` in the compatibility document), and `scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json` |
 | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
 | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
 | [Coverage certification](#coverage-certification) | 1 | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
@@ -106,8 +106,16 @@ release and compatibility document.
 
 Version 8 adds an omitted `known-failure` cell that cites the verified
 observation and its reason. The cell keeps its area audit and cannot certify
-coverage. Current scope receipts require v8. Hosted recovery and stored
-anchors retain access to historical plans.
+coverage. Hosted recovery and stored anchors retain access to historical plans.
+
+Version 9 is read but not yet written. Every current reader accepts it, so a
+reader pinned today can read the plans the planner writes once it switches.
+It adds three required arrays — the reporting view, its pre-reuse requirement
+rows, and the selected fresh-output guards — and the package flag
+`reporting_only`. A version-8 or -7 plan that carries one is refused, and a
+version-9 plan missing one is refused. A version-8 or -7 plan's reporting and
+guard facts are unknown, never empty: a reader that needs the guard selection
+from one selects the producer of every `schematic-gen` test cell instead.
 
 The document that describes everything one run will do. Field contract:
 [`.github/ci/schemas/README.md`](../../.github/ci/schemas/README.md#resolved-plan).
@@ -124,6 +132,8 @@ The document that describes everything one run will do. Field contract:
 | 7 (amended) | The optional per-cell `test_filter`: an L1 cell narrowed to the tests that read a changed file. No bump, because absence means exactly what every version-7 plan already meant — the whole tier — and a plan is only ever read by the code at the head it was resolved for, so no reader meets the field without understanding it. | `2026-09-22-test-input-blind-spot` |
 | 7 (amended) | The optional package `unimplemented: {reason, tests_found}`, and a selected gating package may now carry an empty gate list without an exclusion when the plan schedules no environment or the package is `unimplemented` with no tests. No bump: absence means what it always did, and only the same head's code reads the plan. | `2026-10-08-windows-to-nightly` |
 | 7 (amended) | The optional `release_scope` (`packages`, `ineligible_packages`, `environments_without_cells`), present only on a release-readiness plan (`affected_scope.py --release-packages-file`); such a plan's `change_inventory` reports no diff. No bump: absence means an ordinary plan, every other plan is byte-identical, and `validate_resolved_plan` checks the field against the plan it rides in. | — |
+| 8 | An omitted `known-failure` cell, as described above. | — |
+| 9 (read only) | The required `reporting_environments`, `reporting_requirements`, and `fresh_output_guards`, and the package `reporting_only`. A bump rather than an amendment, because absence has to mean "unknown" and an amended version-8 plan could not say that. Readers were taught it before any writer, so that switching the planner strands no pinned reader. The strict readers that check the generation and the arrays' presence before reading on: `validate_resolved_plan` and `plan_generation_problem` (used by `completion.py` and `publish_gaps.py`), the evidence client's plan and scope-receipt readers, `ci-rollup`'s `--plan` loader, `ci-push`'s plan reader, and the archive-path guard. | — |
 
 A scope receipt from any earlier generation misses once as `scope-schema`.
 
@@ -186,6 +196,7 @@ match.
 | Version | Change | Source |
 |---|---|---|
 | 1 | Introduced. It carries the plan it selected, plus that plan's version as `plan_schema_version`, and that inner version is what makes it miss after a plan bump. Keys the plan has since retired (`matrix`, `area_matrix`) are ignored rather than refused, because the check requires keys and ignores extras. | `2026-09-10-local-affected-scope` |
+| 1 (amended) | A receipt may carry a version-8 or -9 plan, and `plan_schema_version` must equal the carried plan's `schema_version`. A reader that needs the reporting facts misses a version-8 receipt as `scope-schema` and plans again from the exact tree; dispatch readers replay either generation. | — |
 
 ## Expected-test manifest
 
@@ -329,6 +340,8 @@ and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 | Document | Version | Change |
 |---|---|---|
 | `cell_record` | 1 | Introduced. The evidence for one cell under one scope and input binding, at most 262,144 bytes. It keeps each original observation unchanged inside a group that records the whole original collection's identity, and resolves each reference an observation cites through an attachment. A record past the bound is an error; it is never split. |
+| `cell_record` | 2 | Adds the required `attempt_proofs` map: an `attempt_proof` per retained test or command observation ID that has one; an empty map or a missing entry carries no supplemental proof. Version 1 stays readable and is still what a record without attempt proofs is written as. A merge keeps the higher generation and nothing lowers one, so a version-1-only client refuses a version-2 record instead of replacing it. |
+| `attempt_proof` | 1 | Introduced, only inside a version-2 `cell_record`. What one attempt established beyond its original observation: its binding (cell, head, tree, and original collection or run, never a storage scope), checkout isolation and before/after checks, execution mode, platform, tools, build settings and archive, and coverage (selection, backends, companions, and the bytes it cites, each bound by an `attempt-proof-member` attachment). |
 | `command_observation` | 1 | Introduced. One run of a `lint` or `check` command in a hosted workflow, identified by the SHA-256 digest of its canonical content, and bound to its original `status.json` and completion record by digest. |
 | `cell_index`, `main_pointer` | 1 | Introduced. Name the current cell record revision, and the revision that proves a cell for one `main` commit, by key, digest, and size. |
 | `cell_index`, `main_pointer` | 2 | A random UUIDv4 identifies each new revision write attempt. SHA-256 and size verify the bytes independently. Version 1 digest keys remain readable. |
@@ -352,3 +365,10 @@ and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 An attachment is not a versioned document of its own: it is versioned by the
 document that carries it.
 
+## Worker retirement inventory and receipt
+
+The Rust retirement command emits and strictly reads a v1
+`worker_store_retirement_inventory`. The protected workflow emits a v1
+`worker_store_retirement_receipt` binding the inventory digest to its
+repository, main commit, run attempt, and prerequisite runs. See the
+[retirement procedure](../../evidence-client/docs/retirement.md).

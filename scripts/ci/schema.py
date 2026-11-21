@@ -95,6 +95,12 @@ incompatible shapes. A version-4, -5, or -6 scope receipt misses once as
 scheduling representation nor a scan scope is a reason to invalidate a
 validated cell.
 
+Version 8 adds the omitted `known-failure` cell. Version 9 adds the three
+reporting arrays (`REPORTING_PLAN_FIELDS`): the pre-reuse requirements across
+the reporting view and the selected fresh-output guards. The planner still
+writes version 8; every current reader also reads 9, and a version-8 or -7
+plan's reporting and guard facts are unknown, never empty.
+
 The direct-cell-execution work adds two producer-side documents on their own
 version lines. `EXPECTED_MANIFEST_SCHEMA_VERSION` moves 1 → 2: a v1 manifest
 listed only the identities a tier selected, which cannot tell a test that was
@@ -118,7 +124,15 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = ROOT / ".github" / "ci" / "schemas" / "contract.json"
 
+#: The plan generation the planner writes.
 RESOLVED_PLAN_SCHEMA_VERSION = 8
+#: The generation that carries the reporting arrays. Read by every current
+#: reader; written once the planner's reporting projection is selected.
+REPORTING_PLAN_SCHEMA_VERSION = 9
+#: The generations a current reader accepts. Version 7 is read only where a
+#: historical plan is (`validate_resolved_plan(..., historical=True)`).
+READABLE_PLAN_SCHEMA_VERSIONS = (RESOLVED_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION)
+HISTORICAL_PLAN_SCHEMA_VERSION = 7
 RECEIPT_SCHEMA_VERSION = 2
 
 #: The observation collection a note under `refs/notes/ci-local/<environment>`
@@ -758,6 +772,11 @@ PACKAGE_FIELDS: dict[str, bool] = {
     #: `tests_found` is false the package has no test tier and no test cell;
     #: once true it is scheduled normally and the marker is stale.
     "unimplemented": False,
+    #: Version 9 only, and present only as `true`: the package is in the
+    #: reporting view and holds no dispatch work — no cell, no area membership,
+    #: no row. Its record carries the metadata a reporting requirement's input
+    #: closure needs, nothing more.
+    "reporting_only": False,
 }
 
 CELL_FIELDS: dict[str, bool] = {
@@ -821,6 +840,74 @@ CELL_FIELDS: dict[str, bool] = {
     #: (docs/cicd/test-inputs.md). Optional: absent means the whole tier.
     "test_filter": False,
 }
+
+#: The top-level arrays version 9 requires and versions 7 and 8 never carry.
+#: Each is required even when empty: an empty array is an explicit "none",
+#: and absence is what an older generation means by "unknown".
+REPORTING_PLAN_FIELDS: dict[str, bool] = {
+    #: The environment-table records the requirements were resolved against,
+    #: sorted by name. Every `environments` record appears here verbatim; on a
+    #: pull request the view also carries the environments the event defers.
+    "reporting_environments": True,
+    #: The pre-reuse requirement rows, one per `{package, environment, gate}`,
+    #: sorted by that key. Evidence overlay never changes them; `cells` is the
+    #: event's dispatch view of the same selection.
+    "reporting_requirements": True,
+    #: One `{producer, native}` row per archive producer that compiles
+    #: `schematic-gen` before reuse pruning, sorted by producer.
+    "fresh_output_guards": True,
+}
+
+#: One reporting requirement: a cell coordinate and what covering it takes.
+REPORTING_REQUIREMENT_FIELDS: dict[str, bool] = {
+    "package": True,
+    "area": True,
+    "environment": True,
+    "gate": True,
+    "coverage": True,
+}
+
+#: What a requirement demands of any attempt that covers it, independent of
+#: build IDs and dispatch-only fields (`execution`, `origin`, `state`,
+#: `selection_reason`, `build`).
+REPORTING_COVERAGE_FIELDS: dict[str, bool] = {
+    #: `REPORTING_MODES`, derived from the gate and the environment's
+    #: `archive_only` capability.
+    "mode": True,
+    "target_kinds": True,
+    #: The package's isolated feature arguments (its `test_args`), as a build
+    #: identity spells them.
+    "features": True,
+    #: `{check_args, runner_tools}`, the package record's invocation policy.
+    "invocation": True,
+    #: The sorted names of the companion suites the cell must run.
+    "companions": True,
+    #: A governance record (the cell's `gap`) or null. A record with
+    #: `governed: true` is an accepted gap, never a pass.
+    "gap": True,
+    #: Present exactly on a test gate (`BUILD_GATES`).
+    "profile": False,
+    #: Present only on an L1 row a changed test input narrowed.
+    "test_filter": False,
+    #: Present exactly on an L2 row: the sorted hostable backends.
+    "backends": False,
+    #: Present exactly on a check row: the sorted dependents it compiles.
+    "dependents": False,
+    #: Present only as `true`, on a lint row whose work is its companions.
+    "companions_only": False,
+}
+
+REPORTING_INVOCATION_FIELDS: dict[str, bool] = {"check_args": True, "runner_tools": True}
+
+#: `native-or-archive`: a native-capable test cell, proved by a compatible
+#: native run or a verified archive. `archive`: an archive-only environment's
+#: test cell. `native`: a command gate, compiled on the planned environment.
+REPORTING_MODES = ("native-or-archive", "archive", "native")
+
+FRESH_OUTPUT_GUARD_FIELDS: dict[str, bool] = {"producer": True, "native": True}
+
+#: The one package whose fresh-output guard a build owner runs.
+FRESH_OUTPUT_PACKAGE = "schematic-gen"
 
 #: One immutable compile configuration, its native owner, and every result cell
 #: that executes its outputs. Identity is `{package, producer, key}`; area is
@@ -1144,7 +1231,17 @@ def contract() -> dict[str, Any]:
     return {
         "resolved_plan": {
             "schema_version": RESOLVED_PLAN_SCHEMA_VERSION,
+            "reporting_schema_version": REPORTING_PLAN_SCHEMA_VERSION,
+            "readable_schema_versions": list(READABLE_PLAN_SCHEMA_VERSIONS),
+            "historical_schema_version": HISTORICAL_PLAN_SCHEMA_VERSION,
             "document": RESOLVED_PLAN_FIELDS,
+            "reporting_document": REPORTING_PLAN_FIELDS,
+            "reporting_requirement": REPORTING_REQUIREMENT_FIELDS,
+            "reporting_coverage": REPORTING_COVERAGE_FIELDS,
+            "reporting_invocation": REPORTING_INVOCATION_FIELDS,
+            "reporting_modes": list(REPORTING_MODES),
+            "fresh_output_guard": FRESH_OUTPUT_GUARD_FIELDS,
+            "fresh_output_package": FRESH_OUTPUT_PACKAGE,
             "area": AREA_FIELDS,
             "package": PACKAGE_FIELDS,
             "cell": CELL_FIELDS,
@@ -1683,6 +1780,10 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
     Every cell, reused and omitted ones included, must name an environment in
     the plan's `environments` that is not a `producing_environments` entry.
 
+    Versions 8 and 9 are read; `historical` also admits version 7, for a stored
+    plan. Only version 9 carries `REPORTING_PLAN_FIELDS`, and it must carry
+    all three.
+
     ## Returns
 
     Problems in document order. Each begins with a code from [`REJECTIONS`] so
@@ -1694,16 +1795,32 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
     # it lacks — sending the reader after a corrupt document when the answer is
     # that this tool moved on. Guarded on presence because the field check
     # below is what proves the key exists at all.
+    readable = READABLE_PLAN_SCHEMA_VERSIONS + ((HISTORICAL_PLAN_SCHEMA_VERSION,) if historical else ())
     if isinstance(document, dict) and "schema_version" in document:
         version = document["schema_version"]
-        if not is_version(version, RESOLVED_PLAN_SCHEMA_VERSION) and not (historical and is_version(version, 7)):
+        if not any(is_version(version, known) for known in readable):
             return [
                 f"unknown-schema-version: resolved plan is version "
                 f"{document['schema_version']!r}, this tool writes "
-                f"{RESOLVED_PLAN_SCHEMA_VERSION}"
+                f"{RESOLVED_PLAN_SCHEMA_VERSION} and reads "
+                f"{', '.join(str(known) for known in sorted(readable))}"
+            ]
+    reporting = isinstance(document, dict) and is_version(
+        document.get("schema_version"), REPORTING_PLAN_SCHEMA_VERSION
+    )
+    if isinstance(document, dict) and not reporting:
+        # Named before the field check: an older generation carrying these is
+        # a mislabeled newer plan, not a plan with a stray field.
+        carried = [name for name in REPORTING_PLAN_FIELDS if name in document]
+        if carried:
+            return [
+                f"malformed-receipt: resolved plan version {document.get('schema_version')!r} "
+                f"carries {', '.join(repr(name) for name in carried)}, which only version "
+                f"{REPORTING_PLAN_SCHEMA_VERSION} defines"
             ]
 
-    problems = _keys("resolved plan", document, RESOLVED_PLAN_FIELDS)
+    fields = {**RESOLVED_PLAN_FIELDS, **REPORTING_PLAN_FIELDS} if reporting else RESOLVED_PLAN_FIELDS
+    problems = _keys("resolved plan", document, fields)
     if problems:
         return problems
 
@@ -1752,7 +1869,25 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
             )
             continue
         packages[entry["package"]] = entry
-        if not isinstance(entry.get("area"), str) or entry["area"] not in areas:
+        if "reporting_only" in entry:
+            if not reporting:
+                problems.append(
+                    f"malformed-receipt: package {entry['package']} is reporting_only, "
+                    f"which only a version {REPORTING_PLAN_SCHEMA_VERSION} plan defines"
+                )
+            elif entry["reporting_only"] is not True:
+                problems.append(
+                    f"malformed-receipt: package {entry['package']} reporting_only is "
+                    "present only as true"
+                )
+        if entry.get("reporting_only") is True:
+            # A reporting-only package's area is metadata, not a selection.
+            if not isinstance(entry.get("area"), str):
+                problems.append(
+                    f"malformed-receipt: package {entry['package']!r} names area "
+                    f"{entry.get('area')!r}, which is not an area name"
+                )
+        elif not isinstance(entry.get("area"), str) or entry["area"] not in areas:
             problems.append(
                 f"unknown-package: package {entry['package']!r} names area "
                 f"{entry.get('area')!r}, which the plan does not select"
@@ -2029,6 +2164,377 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
         problems += _release_scope(document, packages)
     if "release_comparison" in document:
         problems += _release_comparison(document)
+    if reporting:
+        problems += _reporting_only_dispatch(document, packages)
+        problems += _reporting(document, packages)
+    return problems
+
+
+def _reporting_only_dispatch(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
+    """Every place a reporting-only package was given dispatch work."""
+    reporting_only = {name for name, entry in packages.items() if entry.get("reporting_only") is True}
+    if not reporting_only:
+        return []
+    problems: list[str] = []
+    for entry in document["cells"]:
+        if isinstance(entry, dict) and entry.get("package") in reporting_only:
+            problems.append(
+                f"malformed-receipt: cell {entry['package']}/{entry.get('environment')}/"
+                f"{entry.get('gate')} dispatches the reporting-only package {entry['package']!r}"
+            )
+    for area in document["areas"]:
+        named = area.get("packages") if isinstance(area, dict) else None
+        if isinstance(named, list):
+            problems += [
+                f"malformed-receipt: area {area.get('area')!r} selects the reporting-only "
+                f"package {name!r}"
+                for name in named
+                if isinstance(name, str) and name in reporting_only
+            ]
+    rows = document.get("rows")
+    if isinstance(rows, dict):
+        for area, sets in sorted(rows.items()):
+            for name in ROW_SET_NAMES:
+                entries = sets.get(name) if isinstance(sets, dict) else None
+                for row in entries if isinstance(entries, list) else []:
+                    if isinstance(row, dict) and row.get("package") in reporting_only:
+                        problems.append(
+                            f"malformed-receipt: resolved plan rows {area} {name} dispatch "
+                            f"the reporting-only package {row['package']!r}"
+                        )
+    return problems
+
+
+def _reporting_list(where: str, value: Any) -> tuple[list[str], list[Any]]:
+    """A required reporting array: `null` and a non-list are refused whole."""
+    if not isinstance(value, list):
+        return [f"malformed-receipt: resolved plan {where} must be a list"], []
+    return [], value
+
+
+def _sorted_unique(where: str, keys: list[Any], what: str) -> list[str]:
+    problems: list[str] = []
+    seen: set[Any] = set()
+    for key in keys:
+        if key in seen:
+            problems.append(f"malformed-receipt: resolved plan {where} names {what} {key!r} twice")
+        seen.add(key)
+    if keys != sorted(keys):
+        problems.append(f"malformed-receipt: resolved plan {where} must be sorted by {what}")
+    return problems
+
+
+def _sorted_strings(where: str, value: Any) -> list[str]:
+    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+        return [f"malformed-receipt: {where} must be a list of strings"]
+    if value != sorted(set(value)):
+        return [f"malformed-receipt: {where} must be sorted and unique"]
+    return []
+
+
+def _archive_only(record: dict[str, Any]) -> bool | None:
+    """The record's `archive_only` capability, or `None` when it states none."""
+    capabilities = record.get("capabilities")
+    value = capabilities.get("archive_only") if isinstance(capabilities, dict) else None
+    return value if isinstance(value, bool) else None
+
+
+def reporting_mode(gate: str, archive_only: bool) -> str:
+    """The execution mode a requirement row's gate and environment demand."""
+    if gate not in BUILD_GATES:
+        return "native"
+    return "archive" if archive_only else "native-or-archive"
+
+
+def _reporting(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
+    """Every reason a version-9 plan's reporting arrays are not valid.
+
+    The dispatch arrays are checked by the caller; this checks the reporting
+    view against them: the view contains the dispatch table verbatim, every
+    dispatch cell has a requirement row it agrees with, and every guard names a
+    dispatch archive producer.
+    """
+    problems: list[str] = []
+    dispatch = {
+        entry["name"]: entry
+        for entry in document["environments"]
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    } if isinstance(document["environments"], list) else {}
+
+    found, entries = _reporting_list("reporting_environments", document["reporting_environments"])
+    problems += found
+    view: dict[str, dict[str, Any]] = {}
+    names: list[str] = []
+    for index, entry in enumerate(entries):
+        where = f"resolved plan reporting_environments[{index}]"
+        if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+            problems.append(f"malformed-receipt: {where} must be a named environment record")
+            continue
+        problems += _member(f"{where} name", entry["name"], ENVIRONMENTS, "unknown-environment")
+        names.append(entry["name"])
+        view.setdefault(entry["name"], entry)
+        if entry["name"] in dispatch and dispatch[entry["name"]] != entry:
+            problems.append(
+                f"malformed-receipt: {where} differs from the plan's environments record "
+                f"for {entry['name']!r}; the reporting view carries it verbatim"
+            )
+    problems += _sorted_unique("reporting_environments", names, "environment")
+    if not found:
+        problems += [
+            f"malformed-receipt: resolved plan reporting_environments omits the dispatch "
+            f"environment {name!r}"
+            for name in sorted(dispatch)
+            if name not in view
+        ]
+
+    producing = {
+        entry["name"]
+        for entry in document.get("producing_environments") or []
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    } if isinstance(document.get("producing_environments"), list) else set()
+    cells = {
+        (entry["package"], entry["environment"], entry["gate"]): entry
+        for entry in document["cells"]
+        if isinstance(entry, dict)
+        and all(isinstance(entry.get(key), str) for key in ("package", "environment", "gate"))
+    }
+
+    found, entries = _reporting_list("reporting_requirements", document["reporting_requirements"])
+    problems += found
+    rows: dict[tuple[str, str, str], dict[str, Any]] = {}
+    keys: list[tuple[str, str, str]] = []
+    for index, entry in enumerate(entries):
+        where = f"resolved plan reporting_requirements[{index}]"
+        shape = _keys(where, entry, REPORTING_REQUIREMENT_FIELDS)
+        if shape:
+            problems += shape
+            continue
+        key = (entry["package"], entry["environment"], entry["gate"])
+        if not all(isinstance(part, str) for part in key) or not isinstance(entry["area"], str):
+            problems.append(
+                f"malformed-receipt: {where} package, area, environment, and gate must be strings"
+            )
+            continue
+        label = f"reporting requirement {'/'.join(key)}"
+        keys.append(key)
+        rows.setdefault(key, entry)
+        problems += _member(f"{label} gate", entry["gate"], GATES, "unknown-gate")
+        package = packages.get(entry["package"])
+        if package is None:
+            problems.append(
+                f"unknown-package: {label} names a package the plan carries no record for"
+            )
+        else:
+            if entry["area"] != package.get("area"):
+                problems.append(
+                    f"malformed-receipt: {label} claims area {entry['area']!r} but its "
+                    f"package record says {package.get('area')!r}"
+                )
+            gates = package.get("gates")
+            if isinstance(gates, list) and entry["gate"] not in gates:
+                problems.append(
+                    f"malformed-receipt: {label} requires a gate its package does not declare"
+                )
+        record = view.get(entry["environment"])
+        if record is None:
+            problems.append(
+                f"unknown-environment: {label} names an environment outside reporting_environments"
+            )
+        problems += _reporting_coverage(label, entry, package, record)
+        cell = cells.get(key)
+        if cell is not None:
+            problems += _cell_against_requirement(label, cell, entry["coverage"])
+        elif (
+            entry["environment"] in dispatch
+            and entry["environment"] not in producing
+            and package is not None
+            and package.get("reporting_only") is not True
+        ):
+            problems.append(
+                f"malformed-receipt: {label} is in a dispatch environment but the plan "
+                "carries no cell for it"
+            )
+    problems += _sorted_unique("reporting_requirements", keys, "cell")
+    if not found:
+        problems += [
+            f"malformed-receipt: cell {'/'.join(key)} has no reporting requirement; "
+            "the dispatch view is a projection of the requirements"
+            for key in sorted(cells)
+            if key not in rows
+        ]
+
+    found, entries = _reporting_list("fresh_output_guards", document["fresh_output_guards"])
+    problems += found
+    producers: list[str] = []
+    selected = packages.get(FRESH_OUTPUT_PACKAGE)
+    for index, entry in enumerate(entries):
+        where = f"resolved plan fresh_output_guards[{index}]"
+        shape = _keys(where, entry, FRESH_OUTPUT_GUARD_FIELDS)
+        if shape:
+            problems += shape
+            continue
+        producer = entry["producer"]
+        if not isinstance(producer, str):
+            problems.append(f"malformed-receipt: {where} producer must be an environment name")
+            continue
+        producers.append(producer)
+        problems += _sorted_strings(f"{where} native", entry["native"])
+        if producer not in dispatch:
+            problems.append(
+                f"malformed-receipt: {where} names producer {producer!r}, which "
+                + (
+                    "the plan carries for reporting only; a guard runs on a dispatch producer"
+                    if producer in view
+                    else "is not in the plan's environment table"
+                )
+            )
+            continue
+        build = dispatch[producer].get("build")
+        if not isinstance(build, dict) or "executes" not in build:
+            problems.append(
+                f"malformed-receipt: {where} names {producer!r}, which produces no archive"
+            )
+        if selected is None or selected.get("reporting_only") is True:
+            problems.append(
+                f"malformed-receipt: {where} guards {FRESH_OUTPUT_PACKAGE}, which the plan "
+                "does not select for dispatch"
+            )
+        else:
+            native = selected.get("native")
+            expected = sorted(native.get(producer, [])) if isinstance(native, dict) else None
+            if expected is not None and entry["native"] != expected:
+                problems.append(
+                    f"malformed-receipt: {where} native differs from {FRESH_OUTPUT_PACKAGE}'s "
+                    f"prerequisites for {producer!r}"
+                )
+    problems += _sorted_unique("fresh_output_guards", producers, "producer")
+    return problems
+
+
+def _reporting_coverage(
+    label: str,
+    entry: dict[str, Any],
+    package: dict[str, Any] | None,
+    record: dict[str, Any] | None,
+) -> list[str]:
+    """Every reason a requirement row's `coverage` is malformed or unsupported."""
+    coverage = entry["coverage"]
+    problems = _keys(f"{label} coverage", coverage, REPORTING_COVERAGE_FIELDS)
+    if problems:
+        return problems
+    gate = entry["gate"]
+    problems += _member(f"{label} mode", coverage["mode"], REPORTING_MODES, "malformed-receipt")
+    if record is not None:
+        archive_only = _archive_only(record)
+        if archive_only is None:
+            problems.append(
+                f"malformed-receipt: {label} names an environment record with no boolean "
+                "archive_only capability"
+            )
+        elif coverage["mode"] != reporting_mode(gate, archive_only):
+            problems.append(
+                f"malformed-receipt: {label} mode is {coverage['mode']!r}; its gate and "
+                f"environment require {reporting_mode(gate, archive_only)!r}"
+            )
+    problems += _str_list(f"{label} target_kinds", coverage["target_kinds"], TARGET_KINDS)
+    problems += _sorted_strings(f"{label} companions", coverage["companions"])
+    if not isinstance(coverage["features"], str):
+        problems.append(f"malformed-receipt: {label} features must be a string")
+    invocation = coverage["invocation"]
+    shape = _keys(f"{label} invocation", invocation, REPORTING_INVOCATION_FIELDS)
+    problems += shape
+    if not shape:
+        if not isinstance(invocation["check_args"], str):
+            problems.append(f"malformed-receipt: {label} invocation check_args must be a string")
+        problems += _str_list(f"{label} invocation runner_tools", invocation["runner_tools"])
+    gap = coverage["gap"]
+    if gap is not None and (not isinstance(gap, dict) or not isinstance(gap.get("governed"), bool)):
+        problems.append(
+            f"malformed-receipt: {label} gap must be null or a governance record with a boolean 'governed'"
+        )
+    if isinstance(package, dict):
+        if coverage["features"] != package.get("test_args"):
+            problems.append(f"malformed-receipt: {label} features differ from its package's test_args")
+        if not shape and (
+            invocation["check_args"] != package.get("check_args")
+            or invocation["runner_tools"] != package.get("runner_tools")
+        ):
+            problems.append(f"malformed-receipt: {label} invocation differs from its package record")
+    # Presence rules: each field exists exactly where its gate can use it.
+    for name, applies in (
+        ("profile", gate in BUILD_GATES),
+        ("backends", gate == "L2"),
+        ("dependents", gate == "check"),
+    ):
+        if applies and name not in coverage:
+            problems.append(f"malformed-receipt: {label} requires {name!r} on a {gate} row")
+        if not applies and name in coverage:
+            problems.append(f"malformed-receipt: {label} carries {name!r}, which a {gate} row cannot use")
+    if "profile" in coverage and (not isinstance(coverage["profile"], str) or not coverage["profile"]):
+        problems.append(f"malformed-receipt: {label} profile must be a non-empty string")
+    if "backends" in coverage:
+        problems += _sorted_strings(f"{label} backends", coverage["backends"])
+        declared = package.get("l2_backends") if isinstance(package, dict) else None
+        if isinstance(declared, list) and isinstance(coverage["backends"], list):
+            problems += [
+                f"malformed-receipt: {label} requires backend {backend!r}, which its "
+                "package does not declare in l2_backends"
+                for backend in coverage["backends"]
+                if isinstance(backend, str) and backend not in declared
+            ]
+    if "dependents" in coverage:
+        problems += _sorted_strings(f"{label} dependents", coverage["dependents"])
+    if "test_filter" in coverage:
+        if gate != "L1":
+            problems.append(f"malformed-receipt: {label} carries a test_filter, which only an L1 row narrows")
+        if not isinstance(coverage["test_filter"], str) or not coverage["test_filter"].strip():
+            problems.append(f"malformed-receipt: {label} test_filter must be a non-empty string")
+    if "companions_only" in coverage and (
+        coverage["companions_only"] is not True or gate != "lint" or not coverage["companions"]
+    ):
+        problems.append(
+            f"malformed-receipt: {label} companions_only is present only as true, on a lint "
+            "row that names companions"
+        )
+    return problems
+
+
+def _cell_against_requirement(label: str, cell: dict[str, Any], coverage: Any) -> list[str]:
+    """Every way a dispatch cell disagrees with its requirement row.
+
+    A field the cell carries must equal the requirement's. An executing cell
+    also carries every execution input the requirement names; a reused or
+    omitted cell may have shed them.
+    """
+    if not isinstance(coverage, dict):
+        return []
+    problems: list[str] = []
+    executing = cell.get("execution") == "execute"
+
+    def differs(name: str, cell_value: Any, required: Any) -> None:
+        problems.append(
+            f"malformed-receipt: {label}: the dispatch cell's {name} {cell_value!r} "
+            f"differs from the requirement's {required!r}"
+        )
+
+    if cell.get("target_kinds") != coverage.get("target_kinds"):
+        differs("target_kinds", cell.get("target_kinds"), coverage.get("target_kinds"))
+    names = sorted(
+        companion.get("name") for companion in cell.get("companions", [])
+        if isinstance(companion, dict) and isinstance(companion.get("name"), str)
+    ) if isinstance(cell.get("companions", []), list) else None
+    if names != coverage.get("companions"):
+        differs("companions", names, coverage.get("companions"))
+    if cell.get("companions_only") != coverage.get("companions_only"):
+        differs("companions_only", cell.get("companions_only"), coverage.get("companions_only"))
+    if cell.get("gap") != coverage.get("gap"):
+        differs("gap", cell.get("gap"), coverage.get("gap"))
+    if cell.get("gate") == "check" and cell.get("dependents", []) != coverage.get("dependents"):
+        differs("dependents", cell.get("dependents", []), coverage.get("dependents"))
+    for name in ("profile", "backends", "test_filter"):
+        if name in cell or (executing and name in coverage):
+            if cell.get(name) != coverage.get(name):
+                differs(name, cell.get(name), coverage.get(name))
     return problems
 
 
@@ -2817,6 +3323,34 @@ def _cell_consistency(label: str, entry: dict[str, Any]) -> list[str]:
     return problems
 
 
+def plan_generation_problem(document: Any) -> str | None:
+    """Why a current reader cannot take `document` as a plan generation, or `None`.
+
+    The version and the generation's top-level shape only: a version-9 plan
+    carries every `REPORTING_PLAN_FIELDS` array and an older one none. For a
+    reader that acts on a plan without validating all of it, so a mislabeled
+    generation is refused rather than read under the wrong rules.
+    """
+    if not isinstance(document, dict):
+        return "unknown-schema-version: the resolved plan is not an object"
+    version = document.get("schema_version")
+    if not any(is_version(version, known) for known in READABLE_PLAN_SCHEMA_VERSIONS):
+        return (
+            f"unknown-schema-version: resolved plan is version {version!r}, this tool reads "
+            f"{' and '.join(str(known) for known in READABLE_PLAN_SCHEMA_VERSIONS)}"
+        )
+    reporting = is_version(version, REPORTING_PLAN_SCHEMA_VERSION)
+    for name in REPORTING_PLAN_FIELDS:
+        if reporting and not isinstance(document.get(name), list):
+            return f"malformed-receipt: resolved plan version {version} requires the list '{name}'"
+        if not reporting and name in document:
+            return (
+                f"malformed-receipt: resolved plan version {version} carries '{name}', which "
+                f"only version {REPORTING_PLAN_SCHEMA_VERSION} defines"
+            )
+    return None
+
+
 def is_version(value: Any, expected: int) -> bool:
     """Whether `value` is exactly the integer `expected`.
 
@@ -3234,11 +3768,11 @@ def validate_scope_receipt(document: Any) -> list[str]:
             f"scope-schema: scope receipt is version {document['schema_version']!r}, "
             f"this tool reads {SCOPE_RECEIPT_SCHEMA_VERSION}"
         ]
-    if document["plan_schema_version"] != RESOLVED_PLAN_SCHEMA_VERSION:
+    if not any(is_version(document["plan_schema_version"], known) for known in READABLE_PLAN_SCHEMA_VERSIONS):
         return [
             f"scope-schema: scope receipt carries a version "
             f"{document['plan_schema_version']!r} plan, this tool reads "
-            f"{RESOLVED_PLAN_SCHEMA_VERSION}"
+            f"{' and '.join(str(known) for known in READABLE_PLAN_SCHEMA_VERSIONS)}"
         ]
     for field in ("base", "head", "tree"):
         problems += [
@@ -3246,6 +3780,12 @@ def validate_scope_receipt(document: Any) -> list[str]:
             for problem in _sha(f"scope receipt {field}", document[field])
         ]
     plan = document["plan"]
+    if isinstance(plan, dict) and "schema_version" in plan and plan["schema_version"] != document["plan_schema_version"]:
+        return problems + [
+            f"scope-malformed: the carried plan is invalid: unknown-schema-version: resolved plan is "
+            f"version {plan['schema_version']!r}, the receipt declares generation "
+            f"{document['plan_schema_version']}"
+        ]
     plan_problems = validate_resolved_plan(plan)
     if plan_problems:
         return problems + [f"scope-malformed: the carried plan is invalid: {plan_problems[0]}"]
@@ -3263,7 +3803,8 @@ def validate_scope_receipt(document: Any) -> list[str]:
         for name in SCOPE_PROJECTION_FIELDS
         if name not in scope
     ]
-    if not problems and scope["packages"] != [entry["package"] for entry in plan["packages"]]:
+    dispatched = [entry["package"] for entry in plan["packages"] if entry.get("reporting_only") is not True]
+    if not problems and scope["packages"] != dispatched:
         # One projection of one plan: a scope naming other packages than the
         # plan it travels with would fan out work the plan never resolved.
         problems.append(

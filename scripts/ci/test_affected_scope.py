@@ -4563,6 +4563,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "test_cross_check.py": "repo-deps",
         "test_evidence_client.py": "repo-deps",
         "test_evidence_cutover.py": "repo-deps",
+        "test_evidence_retirement.py": "repo-deps",
         "test_evidence_reuse.py": "repo-deps",
         "test_hosted_observations.py": "repo-deps",
         "test_local_evidence.py": "repo-deps",
@@ -11859,6 +11860,235 @@ class ReleaseComparisonTests(unittest.TestCase):
         self.assertEqual("rejected", comparison["outcome"])
         self.assertEqual("changelog-input", comparison["reason"])
         self.assertEqual("alpha/lib/CHANGELOG.md", comparison["path"])
+
+
+
+# ---------------------------------------------------------------------------
+# The reporting generation: selection first, then evidence and constraints
+# ---------------------------------------------------------------------------
+
+REPORTING = schema.REPORTING_PLAN_SCHEMA_VERSION
+
+
+def cell_keys(cells: list[dict[str, object]]) -> list[tuple[str, str, str]]:
+    return sorted((c["package"], c["environment"], c["gate"]) for c in cells)  # type: ignore[index]
+
+
+def reporting_bytes(plan: dict[str, object]) -> str:
+    """The reporting arrays and reporting-only records, which no overlay may change."""
+    return schema.canonical({
+        **{name: plan[name] for name in schema.REPORTING_PLAN_FIELDS},
+        "reporting_only": [e for e in plan["packages"] if e.get("reporting_only")],  # type: ignore[union-attr]
+    })
+
+
+def verified_pass(package: str, environment: str, gate: str, **fields: object) -> dict[str, object]:
+    return {
+        "package": package, "environment": environment, "gate": gate,
+        "origin": "local", "outcome": "pass", "evidence": {"ref": "r2:fixture"}, **fields,
+    }
+
+
+class ReportingDeferredOnlyPackageTests(unittest.TestCase):
+    """A package whose every requirement the pull request defers dispatches nothing.
+
+    The table schedules only macOS for a pull request, so `lint-only` (no test
+    tier; its one requirement is lint on Linux) owns no dispatch cell. The
+    reporting generation carries it `reporting_only`, with the record its
+    requirement's input closure needs and no area, row, gate job, or build.
+    """
+
+    FILES = ["alpha/lib/src/lib.rs", "lint/only/src/lib.rs"]
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.root = Path(self.temporary_directory.name)
+        seed_build_inputs(self.root)
+        packages = [
+            package(self.root, "alpha-core", "alpha/lib/Cargo.toml", targets=["lib"]),
+            package(self.root, "lint-only", "lint/only/Cargo.toml", targets=["lib"]),
+        ]
+        self.metadata = {
+            "workspace_members": [item["id"] for item in packages],
+            "packages": packages,
+            "resolve": None,
+        }
+        self.policy = package_ci_policy(
+            workspace_packages_from(self.metadata),
+            runner_labels={"ubuntu-latest", "windows-latest", "macos-latest"},
+            root=self.root,
+            today=TODAY,
+        )
+        self.policy["lint-only"]["tiers"] = []
+        self.table = environments_for_tests()
+        for environment in self.table:
+            if environment["name"] != "macos-latest":
+                environment["events"] = ["push", "workflow_dispatch"]
+
+    def plan(self, generation: int = REPORTING, **kwargs: object) -> dict[str, object]:
+        plan = calculate_scope(
+            self.FILES, self.root, self.metadata, self.table, self.policy,
+            event="pull_request", plan_generation=generation, **kwargs,  # type: ignore[arg-type]
+        )
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def test_the_package_is_carried_for_reporting_and_creates_no_work(self) -> None:
+        plan = self.plan()
+        record = next(e for e in plan["packages"] if e["package"] == "lint-only")
+        self.assertIs(True, record["reporting_only"])
+        self.assertEqual(["lint"], record["gates"])
+        self.assertEqual(["lint/only"], record["input_paths"])
+        self.assertIn(
+            ("lint-only", "ubuntu-latest", "lint"), cell_keys(plan["reporting_requirements"])
+        )
+        self.assertEqual([("alpha-core", "macos-latest", "L1")], cell_keys(plan["cells"]))
+        self.assertEqual(["alpha"], [area["area"] for area in plan["areas"]])
+        self.assertEqual(set(), dispatched(plan, "lint-only"))
+        self.assertEqual(["alpha-core"], [build["package"] for build in plan["builds"]])
+        scope = legacy_scope_document(plan)
+        self.assertEqual(["alpha-core"], scope["packages"])
+        self.assertEqual(["alpha"], scope["scheduled_areas"])
+        self.assertEqual(["alpha-core"], [entry["package"] for entry in scope["policy"]])
+
+    def test_version_8_cannot_represent_the_package(self) -> None:
+        # The compatible generation has no reporting-only record, and a gating
+        # package that owns no cell is refused, so the event cannot be planned.
+        with self.assertRaisesRegex(RuntimeError, "lint-only gates nothing"):
+            self.plan(8)
+
+    def test_a_dispatched_package_declares_its_deferred_gates(self) -> None:
+        record = next(e for e in self.plan()["packages"] if e["package"] == "alpha-core")
+        self.assertEqual(["lint", "L1"], record["gates"])
+        self.assertNotIn("reporting_only", record)
+
+    def test_an_overlay_keeps_the_package_reporting_only(self) -> None:
+        plain = self.plan()
+        accepted = [
+            verified_pass("alpha-core", "macos-latest", "L1"),
+            verified_pass("lint-only", "ubuntu-latest", "lint"),
+        ]
+        direct = self.plan(accepted_cells=accepted)
+        overlaid = apply_accepted_cells(plain, accepted, [])
+        self.assertEqual(schema.canonical(direct), schema.canonical(overlaid))
+        self.assertEqual(reporting_bytes(plain), reporting_bytes(overlaid))
+        self.assertEqual([], overlaid["builds"])
+
+
+class ReportingNarrowedInputTests(unittest.TestCase):
+    """A narrowed L1 requirement keeps its filter through evidence and constraints."""
+
+    def setUp(self) -> None:
+        self.inputs = TestInputSelectionTests("test_a_read_document_schedules_one_narrowed_linux_l1_cell")
+        self.inputs.setUp()
+        self.addCleanup(self.inputs.tearDown)
+
+    def plan(self, **kwargs: object) -> dict[str, object]:
+        return self.inputs.plan(["docs/guide.md"], plan_generation=REPORTING, event="pull_request", **kwargs)
+
+    def test_the_requirement_keeps_the_filter_that_dispatch_sheds(self) -> None:
+        plain = self.plan()
+        [row] = plain["reporting_requirements"]
+        cell = plain["cells"][0]
+        self.assertEqual(cell["test_filter"], row["coverage"]["test_filter"])
+        constraint = {"owner": "o", "reason": "r", "expiry": "2099-01-01", "source": "c.json"}
+        prohibited = self.plan(prohibitions={"ubuntu-latest": constraint})
+        self.assertEqual("prohibited", prohibited["cells"][0]["state"])
+        self.assertNotIn("test_filter", prohibited["cells"][0])
+        self.assertEqual(reporting_bytes(plain), reporting_bytes(prohibited))
+        accepted = [verified_pass("reader", "ubuntu-latest", "L1", test_filter=cell["test_filter"])]
+        reused = self.plan(accepted_cells=accepted)
+        self.assertEqual("reused", reused["cells"][0]["state"])
+        self.assertEqual(schema.canonical(reused), schema.canonical(apply_accepted_cells(plain, accepted, [])))
+        self.assertEqual(reporting_bytes(plain), reporting_bytes(reused))
+
+
+class ReportingAnchorTests(unittest.TestCase):
+    """A nightly's reporting requirements are its selection, reopened cells included."""
+
+    def setUp(self) -> None:
+        self.anchors = CoverageAnchorTests("test_wsl2_only_history_anchors_wsl2_and_runs_windows_in_full")
+        self.anchors.setUp()
+        self.addCleanup(self.anchors.tearDown)
+        a = self.anchors
+        self.document = {"schema_version": 1, "anchors": [
+            a.certified(a.WIN, a.OLD, [("alpha-core", "L1"), ("beta-core", "L1")]),
+            a.entry(a.WSL),
+        ]}
+
+    def plan(self, blocked: dict[tuple[str, str, str], str], **kwargs: object) -> dict[str, object]:
+        a = self.anchors
+        groups = affected_scope.coverage_anchor_groups(
+            self.document, a.head, a.root, lambda anchor, head, root: ([a.ALPHA], [], []),
+        )
+        with unittest.mock.patch.object(
+            affected_scope, "inherited_blockers",
+            lambda cells, *args: {key: why for key, why in blocked.items()
+                                  if any((c["package"], c["environment"], c["gate"]) == key for c in cells)},
+        ):
+            plan = calculate_scope(
+                [], a.root, a.metadata, a.table, a.policy, base="0" * 40, head=a.head,
+                event="schedule", coverage_groups=groups, plan_generation=REPORTING, **kwargs,  # type: ignore[arg-type]
+            )
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def test_a_late_failure_reopens_an_inherited_cell_as_a_requirement(self) -> None:
+        win = self.anchors.WIN
+        inherited = self.plan({})
+        self.assertNotIn(("beta-core", win, "L1"), cell_keys(inherited["reporting_requirements"]))
+        blocked = {("beta-core", win, "L1"): "a later failure"}
+        reopened = self.plan(blocked)
+        self.assertIn(("beta-core", win, "L1"), cell_keys(reopened["reporting_requirements"]))
+        self.assertEqual(cell_keys(reopened["cells"]), cell_keys(reopened["reporting_requirements"]))
+        accepted = [verified_pass("beta-core", win, "L1"), verified_pass("alpha-core", win, "L1")]
+        direct = self.plan(blocked, accepted_cells=accepted)
+        overlaid = apply_accepted_cells(reopened, accepted, [])
+        self.assertEqual(schema.canonical(direct), schema.canonical(overlaid))
+        self.assertEqual(reporting_bytes(reopened), reporting_bytes(overlaid))
+
+
+class ReportingCliTests(ApplyFixture):
+    """`--plan-generation` selects the written generation and the overlay's requirement."""
+
+    def run_planner(self, *args: str, cwd: Path) -> subprocess.CompletedProcess:
+        return ApplyCliTests.run_planner(self, *args, cwd=cwd)  # type: ignore[arg-type]
+
+    def test_apply_to_refuses_another_generation_as_a_scope_schema_miss(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            cwd = Path(temporary)
+            (cwd / "v8.json").write_text(schema.canonical(self.plan()), encoding="utf-8")
+            (cwd / "v9.json").write_text(
+                schema.canonical(self.plan(plan_generation=REPORTING)), encoding="utf-8"
+            )
+            refused = self.run_planner("--apply-to", "v8.json", "--plan-generation", "9", cwd=cwd)
+            self.assertNotEqual(0, refused.returncode)
+            self.assertIn("scope-schema:", refused.stderr)
+            accepted = self.run_planner(
+                "--apply-to", "v9.json", "--plan-generation", "9", "--plan-out", "out.json", cwd=cwd,
+            )
+            self.assertEqual(0, accepted.returncode, accepted.stderr)
+            self.assertEqual(REPORTING, json.loads((cwd / "out.json").read_text())["schema_version"])
+            unknown = self.run_planner("--apply-to", "v9.json", "--plan-generation", "7", cwd=cwd)
+            self.assertEqual(2, unknown.returncode)
+
+    def test_the_synthetic_workspace_projects_alike_in_both_generations(self) -> None:
+        # The fixture's companion L1 and lint cells: reusable from the
+        # reporting generation on, where the verifier proves the companions.
+        old, new = self.plan(), self.plan(plan_generation=REPORTING)
+        flags = {
+            key: (o["reusable"], n["reusable"])
+            for key, o, n in zip(cell_keys(old["cells"]), *(
+                sorted(p["cells"], key=lambda c: (c["package"], c["environment"], c["gate"])) for p in (old, new)
+            ))
+            if o["reusable"] != n["reusable"]
+        }
+        self.assertEqual({
+            ("alpha-core", "ubuntu-latest", "lint"): (False, True),
+            ("web-server", "ubuntu-latest", "L1"): (False, True),
+            ("web-server", "ubuntu-latest", "lint"): (False, True),
+        }, flags)
 
 
 if __name__ == "__main__":

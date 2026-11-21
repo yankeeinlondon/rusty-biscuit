@@ -113,3 +113,13 @@ can hold copies of these records and the report files they cite. It is a
 tool, not part of CI: evidence reaches it only when someone sends it
 explicitly, and nothing reads it to decide reuse or coverage. Git notes
 remain the authoritative evidence store.
+
+## Evidence authority and expiry
+
+Read `python3 scripts/ci/evidence_client.py authority` before diagnosing a
+reuse result. In `notes`, bootstrap uses the Git-note readers and publishers.
+In `paused`, CI retains artifact inputs for recovery and grants no reuse. In
+`r2`, the client checks the private bucket and qualified public inbox refs.
+An expired report cannot qualify a result. See
+[ingestion and recovery](evidence-ingestion.md) and the
+[R2 operator guide](../../evidence-client/docs/operations.md).

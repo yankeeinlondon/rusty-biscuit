@@ -233,6 +233,12 @@ pub const PLAN_KEY: &str = "archive_guard";
 /// the pre-push fixtures.
 pub const PLAN_SCHEMA_VERSION: u64 = 8;
 
+/// The plan generation that adds the reporting facts
+/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`, `resolved_plan.reporting_schema_version`
+/// in the frozen contract). It leaves [`PLAN_KEY`] unchanged, so this reader
+/// accepts it beside [`PLAN_SCHEMA_VERSION`] and reads the scope the same way.
+pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = 9;
+
 /// The closed field set of the plan's [`PLAN_KEY`] object, sorted.
 ///
 /// The same set is `scripts/ci/schema.py::ARCHIVE_GUARD_FIELDS` and
@@ -507,8 +513,8 @@ impl GuardPlan {
     /// ## Errors
     ///
     /// Returns [`GuardError::MalformedPlan`] for invalid JSON, a
-    /// `schema_version` that is missing, non-numeric, or not
-    /// [`PLAN_SCHEMA_VERSION`], a missing `archive_guard` key, an
+    /// `schema_version` that is missing, not an integer, or neither
+    /// [`PLAN_SCHEMA_VERSION`] nor [`REPORTING_PLAN_SCHEMA_VERSION`], a missing `archive_guard` key, an
     /// `archive_guard` that is not an object or carries a field outside
     /// [`PLAN_SCOPE_FIELDS`], a missing, blank, or non-string `reason`,
     /// `selected: false` carrying `mode` or `paths`, an unknown `mode`,
@@ -538,15 +544,15 @@ impl GuardPlan {
             None => {
                 return Err(malformed(format!(
                     "it declares no `schema_version`; this reader understands \
-                     {PLAN_SCHEMA_VERSION}"
+                     {PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION}"
                 )));
             }
             Some(version) => match version.as_u64() {
-                Some(version) if version == PLAN_SCHEMA_VERSION => {}
+                Some(PLAN_SCHEMA_VERSION | REPORTING_PLAN_SCHEMA_VERSION) => {}
                 Some(version) => {
                     return Err(malformed(format!(
                         "it is resolved-plan schema version {version}; this reader understands \
-                         {PLAN_SCHEMA_VERSION}"
+                         {PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION}"
                     )));
                 }
                 None => {
@@ -1898,24 +1904,65 @@ fn fixture_root() -> PathBuf {
 
     #[test]
     fn a_plan_from_another_schema_generation_is_an_error() {
-        let err = GuardPlan::from_plan_json(
-            Path::new("plan.json"),
-            &format!(
-                r#"{{"schema_version":{},"archive_guard":{{"selected":true,"mode":"full",
-                    "reason":"explicit full-scope request"}}}}"#,
-                PLAN_SCHEMA_VERSION + 1
-            ),
-        )
-        .expect_err("a plan this reader does not understand is never scanned on faith");
+        for version in [PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
+            let err = GuardPlan::from_plan_json(
+                Path::new("plan.json"),
+                &format!(
+                    r#"{{"schema_version":{version},"archive_guard":{{"selected":true,"mode":"full",
+                        "reason":"explicit full-scope request"}}}}"#
+                ),
+            )
+            .expect_err("a plan this reader does not understand is never scanned on faith");
 
-        assert!(matches!(err, GuardError::MalformedPlan { .. }), "{err}");
-        assert!(
-            err.to_string().contains(&format!(
-                "schema version {}; this reader understands {PLAN_SCHEMA_VERSION}",
-                PLAN_SCHEMA_VERSION + 1
-            )),
-            "{err}"
-        );
+            assert!(matches!(err, GuardError::MalformedPlan { .. }), "{err}");
+            assert!(
+                err.to_string().contains(&format!(
+                    "schema version {version}; this reader understands \
+                     {PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION}"
+                )),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn both_readable_plan_generations_scope_the_guard_alike() {
+        for version in [PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION] {
+            let plan = GuardPlan::from_plan_json(
+                Path::new("plan.json"),
+                &format!(
+                    r#"{{"schema_version":{version},"archive_guard":{{"selected":true,"mode":"full",
+                        "reason":"explicit full-scope request"}}}}"#
+                ),
+            )
+            .expect("a readable generation is scanned");
+            assert_eq!(
+                plan,
+                GuardPlan::from_plan_json(
+                    Path::new("plan.json"),
+                    &format!(
+                        r#"{{"schema_version":{PLAN_SCHEMA_VERSION},"archive_guard":{{"selected":true,"mode":"full",
+                            "reason":"explicit full-scope request"}}}}"#
+                    ),
+                )
+                .unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn a_version_that_only_looks_like_a_generation_is_an_error() {
+        for version in [r#""9""#, "9.0", "true", "null"] {
+            let err = GuardPlan::from_plan_json(
+                Path::new("plan.json"),
+                &format!(
+                    r#"{{"schema_version":{version},"archive_guard":{{"selected":true,"mode":"full",
+                        "reason":"full scope"}}}}"#
+                ),
+            )
+            .expect_err("only an integer names a generation");
+            assert!(err.to_string().contains("not a schema generation number"), "{version}: {err}");
+        }
     }
 
     #[test]

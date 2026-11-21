@@ -496,6 +496,22 @@ class CompletionValidatorOracleTests(ValidatorHarness):
         self.assertEqual(NEXTEST_VERSION, record["nextest_version"])
         self.assertEqual(["L1/claudine.xml"], record["reports"])
 
+    def test_the_plan_generation_is_checked_before_the_plan_is_read(self):
+        # The validator acts on cells alone, so it checks the generation's
+        # top-level shape, not the reporting arrays' content.
+        reporting = plan_document(
+            schema_version=schema.REPORTING_PLAN_SCHEMA_VERSION,
+            reporting_environments=[],
+            reporting_requirements=[],
+            fresh_output_guards=[],
+        )
+        code, stderr, _ = self.validate(plan=reporting)
+        self.assertEqual(0, code, stderr)
+        code, stderr, _ = self.validate(plan=plan_document(schema_version=10))
+        self.assertNotEqual(0, code)
+        self.assertIn(str(self.root / "resolved-plan.json"), stderr)
+        self.assertIn("unknown-schema-version: resolved plan is version 10", stderr)
+
     # -- reports ------------------------------------------------------------
 
     def test_a_missing_report_fails_validation(self):

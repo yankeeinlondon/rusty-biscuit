@@ -1611,3 +1611,12 @@ The Python CI helper suite supports Python 3.9 and later. macOS cross-host
 orchestration supports `/bin/bash` 3.2, including empty argument lists under
 `set -u`. Native Windows script generation quotes arguments for PowerShell;
 Unix script generation quotes them for Bash.
+
+## Evidence authority and retirement
+
+Use [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md)
+for main re-checks and protected recovery. The
+[cutover guide](../../evidence-client/docs/cutover.md) covers notes bootstrap,
+pausing, R2 activation, and rollback. The
+[retirement guide](../../evidence-client/docs/retirement.md) covers exact
+inventory and apply dispatches for the legacy demonstration service.

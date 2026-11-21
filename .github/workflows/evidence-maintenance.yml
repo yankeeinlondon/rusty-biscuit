@@ -111,11 +111,12 @@ jobs:
       - name: Set up the evidence client
         id: setup
         uses: ./.github/actions/setup-evidence-client
-      # Pull requests closed in the last seven days are among the hundred most recently
-      # updated closed ones. Certification is idempotent; a merged pull
-      # request whose promotion is not acknowledged yet is refused and
-      # retried during the next maintenance dispatch.
-      - name: Certify recently closed pull requests
+      # Every closed pull request, across every page, is certified on each
+      # dispatch: maintenance runs only when dispatched, so a recent-window
+      # sample would strand a pull request closed before a missed dispatch.
+      # Certification is idempotent; a merged pull request whose promotion is
+      # not acknowledged yet is refused and retried on the next dispatch.
+      - name: Certify closed pull requests
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -127,10 +128,9 @@ jobs:
           EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          since="$(date -u -d '7 days ago' +%Y-%m-%dT%H:%M:%SZ)"
-          numbers="$(gh api \
-            "repos/${GITHUB_REPOSITORY}/pulls?state=closed&sort=updated&direction=desc&per_page=100" \
-            --jq ".[] | select(.closed_at != null and .closed_at >= \"${since}\") | .number")"
+          numbers="$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/pulls?state=closed&per_page=100" \
+            --jq '.[] | select(.closed_at != null) | .number')"
           failed=""
           for number in ${numbers}; do
             [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]

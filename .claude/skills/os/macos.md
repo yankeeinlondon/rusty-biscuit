@@ -28,6 +28,11 @@ repository defects.
   L1 subprocess launched from the fixture `$HOME` can. Compare with
   `fs::canonicalize` where two such spellings meet, as Claudine's
   `with_prompt_magic_roots` does.
+- **Cargo spells a package's path from what it was handed.** `cargo metadata
+  --manifest-path /var/…/Cargo.toml` reports `/var/…`, while `cargo tree` run
+  with its current directory there reports `/private/var/…`. repo-deps'
+  `feature-attribution` matched no workspace member under a temporary copy
+  until both commands were given the same absolute `--manifest-path`.
 - **macOS sweeps old files under `/tmp` but leaves populated directories.** A
   git worktree there loses its small `.git` pointer file first, and
   `git worktree list` then shows it as `prunable`. That is not corruption: run
@@ -523,6 +528,18 @@ Some system dylibs exist only in dyld's shared cache, so a missing
 imports as `weak-link`, meaning dyld allows them to be absent (libobjc's
 `libobjc-env.dylib`, for example). Follow only the required dependencies, or
 valid programs get rejected.
+
+A workspace `dylib` that Cargo builds has an absolute install name
+(`LC_ID_DYLIB`, shown by `otool -D`) inside the producer's
+`target/<triple>/debug/deps/`, and every binary linking it records that path.
+Archived and extracted elsewhere, the path names nothing, though the library
+loads at run time. `ci-build`'s runtime inspection
+(`scripts/ci-build-runtime.rs`) therefore counts a linked name as bundled
+when a shipped payload declares that install name. It does not count a
+basename match, and it still refuses a missing library the archive does not
+ship. Before this, `ci-build verify` refused any archive whose producer target
+was absent with `build-runtime-incompatible: missing runtime dependency …`.
+Observed 2026-11-21.
 
 ## Audio fixture discovery outside PATH
 

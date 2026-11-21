@@ -102,12 +102,67 @@ pub struct ResolvedPlan {
     pub document: Value,
 }
 
+/// The plan generations this reader accepts (`schema.py::READABLE_PLAN_SCHEMA_VERSIONS`).
+///
+/// The hook always reads a plan its own checkout's planner just wrote, so the
+/// historical version 7 is not among them.
+pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 2] = [8, 9];
+
+/// The generation that carries [`REPORTING_PLAN_FIELDS`]
+/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`).
+pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = 9;
+
+/// Top-level arrays a version 9 plan requires and an older one never carries
+/// (`schema.py::REPORTING_PLAN_FIELDS`). This reader passes them on in
+/// `document` without reading their members.
+pub const REPORTING_PLAN_FIELDS: [&str; 3] =
+    ["fresh_output_guards", "reporting_environments", "reporting_requirements"];
+
+/// The plan's generation, read before any other field: a plan from another
+/// generation differs in shape too, and naming the field it lacks would hide
+/// that the two sides moved apart.
+fn plan_generation(root: &serde_json::Map<String, Value>) -> Result<u64, Located> {
+    let readable = || {
+        READABLE_PLAN_SCHEMA_VERSIONS
+            .map(|version| version.to_string())
+            .join(" or ")
+    };
+    let Some(stated) = root.get("schema_version") else {
+        return Err(Located::new("schema_version", format!("is required; this reader reads {}", readable())));
+    };
+    // `as_u64` is `None` for `9.0`, a negative number, and every non-number.
+    let Some(version) = stated.as_u64() else {
+        return Err(Located::new(
+            "schema_version",
+            format!("must be the integer {}, found {stated}", readable()),
+        ));
+    };
+    if !READABLE_PLAN_SCHEMA_VERSIONS.contains(&version) {
+        return Err(Located::new(
+            "schema_version",
+            format!("is {version}; this reader reads {}", readable()),
+        ));
+    }
+    for field in REPORTING_PLAN_FIELDS {
+        if version == REPORTING_PLAN_SCHEMA_VERSION {
+            json::required_array(root, "", field)?;
+        } else if root.contains_key(field) {
+            return Err(Located::new(
+                field,
+                format!("is defined only in a version {REPORTING_PLAN_SCHEMA_VERSION} plan; this one is version {version}"),
+            ));
+        }
+    }
+    Ok(version)
+}
+
 /// Reads a resolved plan written by `affected_scope.py`.
 pub fn parse_resolved_plan(bytes: &[u8], document: &str) -> Result<ResolvedPlan, DocumentError> {
     let error = |located| DocumentError::at(document, located);
     let value = json::load(bytes).map_err(error)?;
     let parsed = (|| {
         let root = json::object(&value, "")?;
+        plan_generation(root)?;
         let base = json::required_text(root, "", "base")?.to_owned();
         let head = json::required_text(root, "", "head")?.to_owned();
         let cells = json::required_array(root, "", "cells")?

@@ -216,3 +216,20 @@ Measured 2026-10-11 on the WSL guest:
   `max_queued_events` 16384; `BUILD_LINUX` allows 65536 instances). Each inotify instance counts, so
   many concurrent watchers hit `EMFILE` there long before they would on
   `BUILD_LINUX`.
+
+## A closed loopback port never refuses
+
+Measured 2026-11-21 on `BUILD_WSL` (`networkingMode=mirrored`,
+`firewall=true` in the Windows user's `.wslconfig`): a connect to a closed
+IPv4 loopback port gets no reset. The SYN is dropped and the connect waits
+out its whole timeout. `curl -x http://127.0.0.1:0` and `-x
+http://127.0.0.1:9` both took the full `-m 15`, while `-x http://[::1]:9`
+was refused in 2 ms. Native Linux and macOS refuse at once.
+
+A test that points `HTTPS_PROXY` at `http://127.0.0.1:0` so a request
+"fails fast" therefore waits out the client's timeout on WSL2. The
+evidence-client CLI tests waited 10 s each, the authority reader's deadline.
+Serve a live loopback listener that accepts and closes each connection
+instead (`evidence-client/cli/tests/l1/common.rs` `offline_proxy`): the
+tunnel fails at once on every OS. Do not rely on `::1` refusing, because a
+host without IPv6 loopback answers differently.

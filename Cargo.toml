@@ -139,6 +139,16 @@ opt-level = 3
 [profile.test.package.sha2]
 opt-level = 3
 
+# The evidence-client differential tests import and evaluate a window of real
+# `main` history per test process. Unoptimized, one took 2.6 s alone on an
+# M4 Max and 5.4-5.7 s in the parallel native-Windows package run; 1.3 s at
+# this level and 1.8 s at `opt-level = 1`. Assertions and checked arithmetic
+# stay on.
+[profile.test.package.evidence-client]
+opt-level = 3
+debug-assertions = true
+overflow-checks = true
+
 # The same preparation runs in SimplifiedSchema's own code: lowering a host's
 # schema text, judging every schema document, compiling default plans, and
 # translating shapes. Unoptimized, it was most of each Claudine process (a

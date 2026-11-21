@@ -98,7 +98,7 @@ Changes made with an App's token do start workflows.
    | Permission | Access | Why |
    |---|---|---|
    | Contents | Read and write | create tags and Releases |
-   | Pull requests | Read and write | let release-plz link the pull requests named in release notes |
+   | Pull requests | Read and write | open and maintain the draft Release PR, and let release-plz link the pull requests named in release notes |
    | Metadata | Read-only | required by GitHub for every App |
 
 3. After creating it, note the **App ID** on its **General** page (a number, not the Client ID) and
@@ -132,8 +132,10 @@ gh api '/users/my-app%5Bbot%5D' --jq .id
 Delete the downloaded `.pem` file once the secret is stored.
 
 Leave the repository's existing pull-request settings and branch protections as they are. The App
-needs no bypass of the `main` ruleset and no change to **Allow GitHub Actions to create and approve
-pull requests**; it opens no pull request.
+pushes only its own `release-plz-*` branch and opens the draft Release PR from it; it never pushes
+to `main`, so it needs no bypass of the `main` ruleset. The setting **Allow GitHub Actions to create
+and approve pull requests** governs only the workflow's own token, so it can stay off. The App
+never approves or merges the draft; the author does.
 
 ### Configuration errors and what they mean
 
@@ -619,3 +621,18 @@ a release pull request:
   include publishing capabilities that this repository has not enabled.
 - The tool's [guide to editing a release pull request](https://release-plz.dev/docs/faq#can-i-edit-the-release-pr-before-merging-it)
   describes manual version and changelog changes.
+
+## From the release base to the approved commit
+
+```mermaid
+flowchart LR
+    H[H holds the tested release base] --> Proposal[Bot opens Release PR with the exact package set]
+    Proposal --> Compare[Review and compare the candidate with H]
+    Compare --> A[A is the accepted merge commit]
+    A --> Auth[Protected job authorizes this release once]
+    Auth --> Publish[Publish or resume the same release]
+```
+
+A stale proposal cannot authorize new content. The protected release path
+checks the accepted head and uses the evidence pinned for the proposal.
+See [release readiness](../evidence-client/docs/release.md).

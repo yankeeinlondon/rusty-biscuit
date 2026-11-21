@@ -91,6 +91,237 @@ _ci_build_for_tests:
         { printf 'BISCUIT_CI_BUILD_SHIPPED=%s\n' "${binary}" >>"${NEXTEST_ENV}"; } 2>/dev/null || true
     fi
 
+# The `ci-build-archive-fixture` Nextest setup script (`.config/nextest.toml`):
+# produce `scripts/ci/fixtures/archive-portability` through the shipped
+# `ci-build` as `produce_fixture` in `scripts/ci-build-archive-tests.rs` does,
+# twice per run, and hand the tests the directories:
+# `BISCUIT_CI_BUILD_ARCHIVE_FIXTURE`, and `BISCUIT_CI_BUILD_RELOCATED_FIXTURE`
+# with its target directory hidden. Built inside a test, the fixture was
+# charged to whichever test asked first and to every test waiting for it
+# (about 5.4 s on native Windows). Alongside them, where `node` is installed,
+# `scripts/ci/fixtures/shared-deps`'s two measured records as
+# `produce_shared_deps` produces them (`BISCUIT_CI_BUILD_SHARED_DEPS_FIXTURE`).
+# The tests refuse a plan or sidecar table that differs from their own, so the
+# copies cannot drift. Best effort like `_ci_build_for_tests`: without a
+# binary path, or a directory, the tests build it themselves.
+_ci_build_archive_fixture:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -n "${NEXTEST_ENV:-}" ]] || exit 0
+    binary="${BISCUIT_CI_BUILD_SHIPPED:-}"
+    if [[ -z "${binary}" ]]; then
+        messages="$(cargo build --quiet --message-format=json-render-diagnostics \
+            --no-default-features --features build-tools \
+            --manifest-path scripts/Cargo.toml --bin ci-build)"
+        binary="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "ci-build") | .executable // empty' \
+            <<<"${messages}" 2>/dev/null | tail -n 1 || true)"
+    fi
+    [[ -n "${binary}" ]] || exit 0
+
+    windows=0
+    if [[ -n "${MSYSTEM:-}" || "${OS:-}" == "Windows_NT" ]]; then windows=1; fi
+    # `C:/…` spelling throughout on Windows: Bash runs a command word as a path
+    # only when it contains `/`, and the recipe shell's TMPDIR can be a Cygwin
+    # `/cygdrive/c/…` path that Git for Windows cannot open.
+    native() {
+        if (( windows )) && command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s\n' "$1"; fi
+    }
+    binary="$(native "${binary}")"
+    # One directory per run (two builds, about 25 MB on macOS); one from a
+    # run that started over two hours ago is never read again. On
+    # Windows a short path under TEMP: the fixture's own target tree passes
+    # 260 characters beside an extracted archive's binaries (LNK1104).
+    if (( windows )); then
+        parent="$(native "${TMPDIR:-${TEMP:-/tmp}}")/cbas-$(printf '%s' "${PWD}" | sha256sum | cut -c1-8)"
+    else
+        parent="${PWD}/target/ci-build-archive-fixture"
+    fi
+    mkdir -p "${parent}"
+    find "${parent}" -mindepth 1 -maxdepth 1 -mmin +120 -exec rm -rf {} + 2>/dev/null || true
+    run="${parent}/run-${NEXTEST_RUN_ID:0:8}"
+    rm -rf "${run}"
+    root="${run}/shared"
+    mkdir -p "${root}"
+
+    workspace="${root}/workspace"
+    cp -R scripts/ci/fixtures/archive-portability "${workspace}"
+    rm -rf "${workspace}/target"
+    fixture_git() {
+        git -C "${workspace}" -c user.name=Fixture -c user.email=fixture@example.com \
+            -c commit.gpgsign=false -c gc.auto=0 -c maintenance.auto=false "$@"
+    }
+    fixture_git init --quiet
+    fixture_git add -A
+    fixture_git commit --quiet -m fixture
+    commit="$(fixture_git rev-parse HEAD)"
+
+    triple="$(rustc -vV | sed -n 's/^host: //p')"
+    arch="${triple%%-*}"
+    case "${triple}" in
+        *-msvc) abi=msvc libc=msvc ;;
+        *musl*) abi=musl libc=musl ;;
+        *-apple-*) abi=darwin libc=libSystem ;;
+        *) abi=gnu libc=glibc ;;
+    esac
+    linker=cc
+    if (( windows )); then linker=link.exe; fi
+    cat >"${root}/plan.json" <<EOF
+    {
+      "head": "${commit}",
+      "environments": [{"name": "local-host", "build": {"runtime": {
+        "arch": "${arch}", "abi": "${abi}", "libc": "${libc}", "native_libraries": []}}}],
+      "builds": [{
+        "key": "0f1e2d3c4b5a6978",
+        "package": "archive-portability",
+        "producer": "local-host",
+        "artifact": "build-archive-portability-local-host-0f1e2d3c4b5a6978",
+        "compatible_environments": ["local-host"],
+        "compatibility_reason": "the fixture's producer is its only consumer",
+        "consumers": [
+          {"environment": "local-host", "gate": "L1"},
+          {"environment": "local-host", "gate": "L2"},
+          {"environment": "local-host", "gate": "browser"}
+        ],
+        "identity": {
+          "source_commit": "${commit}",
+          "lockfile": "0000000000000000",
+          "rust": "1.97.1",
+          "nextest": "latest",
+          "host": "${triple}",
+          "target": "${triple}",
+          "profile": "test",
+          "rustflags": "",
+          "cargo_config": [],
+          "linker": "${linker}",
+          "archive_format": "tar.zst",
+          "package": "archive-portability",
+          "target_kinds": ["lib", "bin", "test"],
+          "features": "",
+          "native": [],
+          "archive_includes": ["{DLL_PREFIX}archive_portability_dylib{DLL_SUFFIX}", "examples/probe{EXE_SUFFIX}"],
+          "sidecars": ["fixture-tool"]
+        }
+      }]
+    }
+    EOF
+    cat >"${root}/sidecars.json" <<'EOF'
+    {
+      "schema_version": 1,
+      "sidecars": {
+        "fixture-tool": {
+          "package": "archive-portability-sidecar",
+          "features": [],
+          "bins": ["archive-portability-sidecar"],
+          "reason": "stands in for the monorepo's compile-time tools: another package's binary that a consumer cannot build for itself."
+        }
+      }
+    }
+    EOF
+
+    # A second build for `relocated_fixture`, whose target directory is then
+    # hidden: other tests read the first one's. The checkout is copied with its
+    # history, so one plan names both.
+    relocated="${run}/relocated"
+    mkdir -p "${relocated}"
+    cp -R "${workspace}" "${relocated}/workspace"
+    cp "${root}/plan.json" "${root}/sidecars.json" "${relocated}/"
+    produce() {
+        "${binary}" produce --plan "$1/plan.json" --producer local-host \
+            --out-dir "$1/out" --workspace "$1/workspace" --target-dir "$1/target" \
+            --sidecars "$1/sidecars.json" --json >"$1/produce.json"
+    }
+    produce "${root}" &
+    shared_pid=$!
+    produce "${relocated}" &
+    relocated_pid=$!
+
+    # A third, for `produce_shared_deps`: `scripts/ci/fixtures/shared-deps`'s two
+    # records, measured, through the hosted coordinator as the test drives it.
+    # Inside its one test this build was over 10 s in a loaded native Windows
+    # package run. Best effort: without it the test produces them itself.
+    deps="${run}/shared-deps"
+    deps_pid=""
+    if command -v node >/dev/null 2>&1; then
+        mkdir -p "${deps}"
+        cp -R scripts/ci/fixtures/shared-deps "${deps}/workspace"
+        rm -rf "${deps}/workspace/target"
+        deps_git() {
+            git -C "${deps}/workspace" -c user.name=Fixture -c user.email=fixture@example.com \
+                -c commit.gpgsign=false -c gc.auto=0 -c maintenance.auto=false "$@"
+        }
+        deps_git init --quiet
+        deps_git add -A
+        deps_git commit --quiet -m fixture
+        deps_commit="$(deps_git rev-parse HEAD)"
+        deps_record() {
+            cat <<EOF
+        {
+          "key": "$2",
+          "package": "$1",
+          "producer": "local-host",
+          "artifact": "build-$1-local-host-$2",
+          "compatible_environments": ["local-host"],
+          "compatibility_reason": "the fixture's producer is its only consumer",
+          "consumers": [{"environment": "local-host", "gate": "L1"}],
+          "identity": {
+            "source_commit": "${deps_commit}",
+            "lockfile": "0000000000000000",
+            "rust": "1.97.1",
+            "nextest": "latest",
+            "host": "${triple}",
+            "target": "${triple}",
+            "profile": "test",
+            "rustflags": "",
+            "cargo_config": [],
+            "linker": "${linker}",
+            "archive_format": "tar.zst",
+            "package": "$1",
+            "target_kinds": ["lib", "test"],
+            "features": "",
+            "native": [],
+            "archive_includes": [],
+            "sidecars": []
+          }
+        }
+    EOF
+        }
+        cat >"${deps}/plan.json" <<EOF
+    {
+      "head": "${deps_commit}",
+      "environments": [{"name": "local-host", "build": {"runtime": {
+        "arch": "${arch}", "abi": "${abi}", "libc": "${libc}", "native_libraries": []}}}],
+      "builds": [
+    $(deps_record shared-deps-alpha a1a1a1a1a1a1a1a1),
+    $(deps_record shared-deps-beta b2b2b2b2b2b2b2b2)
+      ]
+    }
+    EOF
+        printf '{"schema_version": 1, "sidecars": {}}\n' >"${deps}/sidecars.json"
+        (
+            n="$(native "${deps}")"
+            CI_BUILD_BIN="${binary}" RUNNER_TEMP="${n}" node scripts/ci/artifacts/produce.cjs \
+                --plan "${n}/plan.json" --producer local-host --out "${n}/build" \
+                --verifier "${binary}" --upload-dir "${n}/uploaded" --measure -- \
+                --workspace "${n}/workspace" --target-dir "${n}/owner-target" \
+                --sidecars "${n}/sidecars.json" --json >"${deps}/produce.log" 2>&1
+        ) &
+        deps_pid=$!
+    fi
+
+    wait "${shared_pid}"
+    wait "${relocated_pid}"
+    mv "${relocated}/target" "${relocated}/target-hidden"
+    : >"${root}/ready"
+    : >"${relocated}/ready"
+    {
+        printf 'BISCUIT_CI_BUILD_ARCHIVE_FIXTURE=%s\n' "$(native "${root}")"
+        printf 'BISCUIT_CI_BUILD_RELOCATED_FIXTURE=%s\n' "$(native "${relocated}")"
+    } >>"${NEXTEST_ENV}"
+    if [[ -n "${deps_pid}" ]] && wait "${deps_pid}"; then
+        : >"${deps}/ready"
+        printf 'BISCUIT_CI_BUILD_SHARED_DEPS_FIXTURE=%s\n' "$(native "${deps}")" >>"${NEXTEST_ENV}"
+    fi
+
 # Render the recorded compiler work and write the measurement document for one
 # `{package, environment, gate}` cell.
 #

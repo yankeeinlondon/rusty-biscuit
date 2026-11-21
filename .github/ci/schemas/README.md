@@ -125,7 +125,8 @@ ownership. A cell whose `area` disagrees with its package record is invalid.
   `BISCUIT_ARCHIVE_GUARD_PLAN` hands a document straight to
   `test_toolkit::archive_guard::GuardPlan`, which the validator never sees, so
   that reader enforces this whole shape again — including the document's
-  `schema_version` against `PLAN_SCHEMA_VERSION`, the closed field set, the
+  `schema_version` against `PLAN_SCHEMA_VERSION` and
+  `REPORTING_PLAN_SCHEMA_VERSION`, the closed field set, the
   non-blank `reason`, and the sorted, unique `paths`. A plan it refuses is an
   error, never an empty scan.
 - `areas[]` — one entry per selected area, with the reason it was selected, the
@@ -209,6 +210,91 @@ ownership. A cell whose `area` disagrees with its package record is invalid.
   diff, so its `change_inventory` is `diff_available: false` with a reason.
   How to produce and read one:
   [`docs/cicd/release-planning.md`](../../../docs/cicd/release-planning.md).
+
+- `reporting_environments[]`, `reporting_requirements[]`,
+  `fresh_output_guards[]` — **version 9 only**, and each required there even
+  when empty (see [Plan generations](#plan-generations) below).
+- `reporting_only: true` on a package record — **version 9 only**: the package
+  has requirement rows in an environment the event does not dispatch, and no
+  cell. Its area need not be in `areas`, and the scope projection leaves it out.
+
+### Plan generations
+
+The planner writes version 8 by default. It writes version 9 only when asked
+explicitly (`affected_scope.py --plan-generation 9`, or `plan_generation=9`
+to `calculate_scope`). Every current reader also reads version 9, so the
+planner can be switched to write it without stranding a pinned reader;
+`validate_resolved_plan(..., historical=True)` and the evidence client's
+historical readers also read version 7. The version is read before any other
+field, and must be the JSON integer itself: `"9"`, `9.0`, and `true` are
+refused.
+
+Version 9 is version 8 plus three top-level arrays. A version-8 or -7 plan that
+carries any of them is refused, and so is a version-9 plan missing one. An
+empty array states "none". A version-8 or -7 plan's reporting and guard facts
+are *unknown*, never empty.
+
+| Array | One entry | Order |
+|---|---|---|
+| `reporting_environments` | an `environments.json` record. Every `environments` record appears verbatim, and a pull request adds the environments it defers | by `name`, unique |
+| `reporting_requirements` | `{package, area, environment, gate, coverage}`: what covering that cell takes, before evidence reuse | by `{package, environment, gate}`, unique |
+| `fresh_output_guards` | `{producer, native}`: an archive producer that compiles `schematic-gen`, and that package's native prerequisites there (sorted) | by `producer`, unique |
+
+`coverage` is `{mode, target_kinds, features, invocation: {check_args,
+runner_tools}, companions, gap}`, plus `profile` on a test gate,
+`test_filter` on a narrowed L1 row, `backends` on an L2 row, `dependents` on a
+check row, and `companions_only: true` on a lint row whose work is its
+companions. `mode` follows from the gate and the environment's `archive_only`
+capability: `native` for a gate that builds no archive, otherwise `archive`
+where the environment only runs archives and `native-or-archive` elsewhere.
+`gap` is null or the cell's governance record; `governed: true` is an accepted
+gap, never a pass.
+
+The arrays must agree with the dispatch view. Every row stays inside the
+reporting environments and its package's gates. Every cell has a row that
+agrees with it on coverage. A dispatch environment's row with no cell is
+refused, except on a producing environment or for a reporting-only package.
+Each guard names a dispatch environment that builds archives, for a
+`schematic-gen` the plan dispatches.
+
+How the planner fills the arrays:
+
+- **Selection comes first.** A version-9 plan selects every cell before it
+  looks at evidence or a constraint. That includes a nightly's reopened and
+  policy-delta cells. Projection then decides each cell's execution, so
+  neither evidence nor a constraint can change which cells are required. For
+  the same inputs, planning with evidence and overlaying it later with
+  `--apply-to` give the same bytes. The three arrays are the same either way.
+- **Requirements** are the cells as selection left them. A reused or
+  prohibited cell drops its `profile`, `backends`, and `test_filter`, but its
+  row keeps them. On a pull request, the rows for deferred environments come
+  from the same comparison selected over every environment. Those rows add no
+  cell, build, area, or dispatch row. Other events require exactly the cells
+  they dispatch. For example, a docs-only pull request carries all four
+  `reporting_environments` and an empty `reporting_requirements`.
+- **A reporting-only package** is one whose every requirement is in a
+  deferred environment. Its record is marked `reporting_only: true` and keeps
+  its closure metadata (`input_paths`, `native`). Its `gates` lists only the
+  gates of its rows. `scope.json` leaves it out of `packages`, `policy`, and
+  `scheduled_areas`. A package that dispatches cells also lists the gates of
+  its deferred rows.
+- **Guards** come from the dispatch cells before evidence. There is one row
+  per producer that would compile `schematic-gen` for a scheduled
+  environment. Reusing every Schematic test therefore keeps the guard. A
+  deferred environment selects no guard.
+- **Lint and check evidence.** In version 9, lint and check cells take the
+  verifier's own per-cell result. The planner does not substitute a passing
+  L1 for a check. Lint cells and cells with companions are reusable, except a
+  check that compiles dependents and any cell carrying `archive-path-guard`.
+  Version 8 keeps its rules: lint is never reusable, and a check is satisfied
+  by its package's L1.
+- **Generation mismatch.** `--apply-to … --plan-generation 9` on a version-8
+  plan fails with `scope-schema:`. The caller then resolves a fresh plan.
+
+A reader that needs the guard selection from a version-8 or -7 plan does not
+treat it as "no guards". `affected_scope.fresh_output_guard_demand` selects
+the producer of every `schematic-gen` test cell instead, whatever its
+execution state.
 
 `execution`, `origin`, and `state` are independent axes. The cross-field rules
 that make a combination meaningful — a reused cell must name its evidence, an
@@ -374,7 +460,11 @@ OS-independent — and bound to the exact `{base, head, tree}`. It carries two
 documents: `plan`, the canonical resolved plan exactly as `--plan-out` writes
 it, and `scope`, the legacy `scope.json` projection `ci.yml` still fans out
 from; `plan_schema_version` names the plan's version so a plan migration is
-refused as `scope-schema` rather than parsed. `validate_scope_receipt` checks
+refused as `scope-schema` rather than parsed. A receipt carries a version-8 or
+-9 plan, and `plan_schema_version` must equal the carried plan's own
+`schema_version`. A reader that needs reporting facts treats a version-8
+receipt as a `scope-schema` miss and plans again, rather than replaying a plan
+that cannot answer. `validate_scope_receipt` checks
 structure only — that the carried plan validates and names the receipt's base
 and head, and that the projection carries every key the workflow reads
 (`SCOPE_PROJECTION_FIELDS`) and the plan's packages. The identity comparison

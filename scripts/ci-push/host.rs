@@ -290,7 +290,11 @@ impl PushSession for HostSession<'_> {
                 #[async_trait::async_trait]
                 impl InboxReader for Unavailable {
                     async fn discover(&self, _: &mut evidence_client::provenance::DiscoveryBudget) -> InboxRound {
-                        InboxRound { diagnostics: vec![self.0.clone()], ..InboxRound::default() }
+                        InboxRound {
+                            diagnostics: vec![self.0.clone()],
+                            unavailable: Some(evidence_client::qualification::SourceOutage::NotConfigured),
+                            ..InboxRound::default()
+                        }
                     }
                 }
                 unavailable = Unavailable(format!("inbox-unavailable: {error}"));

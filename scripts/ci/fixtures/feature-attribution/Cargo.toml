@@ -12,3 +12,10 @@
 resolver = "2"
 members = ["core", "util", "owner-own", "owner-plain", "owner-third", "owner-wsdep", "owner-bin", "fwd-user", "owner-fwd"]
 exclude = ["vendor"]
+
+# The wrapped builds compile and link every owner in turn. What they check,
+# which configurations Cargo compiles, depends on neither debug info nor
+# incremental state, and both cost each of those compiles time.
+[profile.dev]
+debug = 0
+incremental = false

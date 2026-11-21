@@ -47,7 +47,8 @@ use chrono::NaiveDate;
 use gix::ObjectId;
 
 pub use documents::{
-    ConstraintCell, ConstraintRecord, DocumentError, PlanCell, PullRequest, ResolvedPlan,
+    ConstraintCell, ConstraintRecord, DocumentError, PlanCell, PullRequest,
+    READABLE_PLAN_SCHEMA_VERSIONS, REPORTING_PLAN_FIELDS, REPORTING_PLAN_SCHEMA_VERSION, ResolvedPlan,
     parse_constraint_plan, parse_constraint_record, parse_pull_requests, parse_resolved_plan,
 };
 pub use bucket::{Authority, EvidenceStore};

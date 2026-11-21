@@ -432,3 +432,54 @@ fn a_pull_request_base_is_wired_to_required_text() {
     let error = parse_pull_requests(&output, "gh").unwrap_err();
     assert_located(error, "[0].baseRefName", "found \"\"");
 }
+
+// --- The plan generation: read first, version 8 or 9, arrays iff 9. ---
+
+const REPORTING_PLAN: &str = include_str!("../../ci/fixtures/resolved-plan/plan-v9-reporting.json");
+
+#[test]
+fn a_version_9_plan_is_read_and_keeps_its_reporting_arrays() {
+    let plan = parse_resolved_plan(REPORTING_PLAN.as_bytes(), "plan.json").expect("version 9 reads");
+    assert!(!plan.cells.is_empty());
+    for field in crate::ci_push::REPORTING_PLAN_FIELDS {
+        assert!(plan.document[field].is_array(), "{field}");
+    }
+}
+
+#[rstest]
+#[case::absent(remove("schema_version"), "is required; this reader reads 8 or 9")]
+#[case::older(set("schema_version", json!(7)), "is 7; this reader reads 8 or 9")]
+#[case::newer(set("schema_version", json!(10)), "is 10; this reader reads 8 or 9")]
+#[case::string(set("schema_version", json!("9")), "must be the integer 8 or 9, found \"9\"")]
+#[case::float(set("schema_version", json!(9.0)), "must be the integer 8 or 9, found 9.0")]
+#[case::boolean(set("schema_version", json!(true)), "must be the integer 8 or 9, found true")]
+#[case::null(set("schema_version", Value::Null), "must be the integer 8 or 9, found null")]
+fn only_a_readable_integer_generation_is_read(#[case] edit: impl FnOnce(&mut Value), #[case] problem: &str) {
+    let error = parse_resolved_plan(&edited(REPORTING_PLAN, edit), "plan.json").unwrap_err();
+    assert_located(error, "schema_version", problem);
+}
+
+#[test]
+fn the_generation_is_read_before_the_fields_it_shapes() {
+    let plan = edited(REPORTING_PLAN, |root| {
+        let root = root.as_object_mut().unwrap();
+        root.insert("schema_version".to_owned(), json!(10));
+        root.remove("cells");
+    });
+    let error = parse_resolved_plan(&plan, "plan.json").unwrap_err();
+    assert_located(error, "schema_version", "is 10");
+}
+
+#[rstest]
+#[case::fresh_output_guards("fresh_output_guards")]
+#[case::reporting_environments("reporting_environments")]
+#[case::reporting_requirements("reporting_requirements")]
+fn each_reporting_array_follows_the_generation(#[case] field: &'static str) {
+    let error = parse_resolved_plan(&edited(REPORTING_PLAN, remove(field)), "plan.json").unwrap_err();
+    assert_located(error, field, "is required");
+    let error = parse_resolved_plan(&edited(REPORTING_PLAN, set(field, Value::Null)), "plan.json").unwrap_err();
+    assert_located(error, field, "must be an array, found null");
+    let older = include_str!("../../ci/fixtures/pre-push/plans/plan-wsl-executing.json");
+    let error = parse_resolved_plan(&edited(older, set(field, json!([]))), "plan.json").unwrap_err();
+    assert_located(error, field, "only in a version 9 plan; this one is version 8");
+}

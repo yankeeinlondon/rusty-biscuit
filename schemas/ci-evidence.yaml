@@ -243,7 +243,7 @@ types:
             observation[](required) ->
             Unique observations sorted by `observation_id`. An empty list means the collection proves no cells.
 
-    reference_kind: enum(report,expected-listing,completion-record,command-status,command-completion)
+    reference_kind: enum(report,expected-listing,completion-record,command-status,command-completion,attempt-proof-member)
 
     cell_key:
         # The package, environment, and gate that identify one cell of CI work.
@@ -420,7 +420,7 @@ types:
             ID of the observation or command observation that cites the reference.
         reference_kind: |-
             reference_kind(required) ->
-            Which reference this is: a report, an expected listing, a completion record, or a command's status or completion artifact.
+            Which reference this is: a report, an expected listing, a completion record, a command's status or completion artifact, or a byte reference of an attempt proof (`attempt-proof-member`, only in a version-2 cell record).
         original_reference: |-
             string(required) ->
             The reference as the observation spells it, such as a report path or an artifact member.
@@ -438,13 +438,13 @@ types:
             Why the bytes were not retained; required when unavailable and forbidden otherwise.
 
     cell_record:
-        # Version 1: the evidence for one cell under one scope and one set of inputs, at most 262,144 bytes. A record that would grow past the bound is an error and is never split.
+        # Versions 1 and 2: the evidence for one cell under one scope and one set of inputs, at most 262,144 bytes. A record that would grow past the bound is an error and is never split. Version 2 adds `attempt_proofs`; a record without attempt proofs is written as version 1.
         kind: |-
             literal(cell_record;required) ->
             Document kind.
         schema_version: |-
-            literal(1;required) ->
-            Format version; read before any other field.
+            enum(1,2;required) ->
+            Format version, an integer; read before any other field.
         repository_id: |-
             number(required;integer;min(1)) ->
             Numeric GitHub repository identifier.
@@ -465,7 +465,146 @@ types:
             Command observations, one group per hosted run. Only lint and check cells carry them.
         attachments: |-
             attachment[](required) ->
-            Exactly one attachment for each reference the record's observations cite, sorted by observation, reference kind, reference, and digest.
+            Exactly one attachment for each reference the record's observations and attempt proofs cite, sorted by observation, reference kind, reference, and digest.
+        attempt_proofs: |-
+            object ->
+            Required in version 2 and refused in version 1. Keys are IDs (64 lowercase hex digits) of test or command observations the record retains; each value is an `attempt_proof`. An empty object, or an observation without an entry, carries no supplemental proof.
+
+    attempt_proof:
+        # Version 1: what one attempt established beyond its original observation. Stored only inside a version-2 cell record, keyed by that observation's ID; it carries no storage scope, so it moves between scopes unchanged.
+        kind: |-
+            literal(attempt_proof;required) ->
+            Document kind.
+        schema_version: |-
+            literal(1;required) ->
+            Format version; read before any other field.
+        binding: |-
+            attempt_binding(required) ->
+            The observation's cell, commit, tree, and original context; must agree with the observation the proof is keyed by.
+        checkout: |-
+            attempt_checkout(required) ->
+            How the checkout was isolated and what the checks before and after the run found.
+        execution: |-
+            attempt_execution(required) ->
+            How and where the attempt ran.
+        coverage: |-
+            attempt_coverage(required) ->
+            What the attempt ran, and the bytes that show it.
+
+    attempt_binding:
+        # Whose attempt a proof describes.
+        cell: |-
+            cell_key(required) ->
+            The record's cell; for a command observation, the observation's package, environment, and gate.
+        head: |-
+            git_object(required) ->
+            The commit the observation recorded.
+        tree: |-
+            git_object(required) ->
+            The tree the observation recorded.
+        original: |-
+            attempt_original(required) ->
+            The observation's original context.
+
+    attempt_original:
+        # Exactly one of `collection_id` (a test observation) or `run` (a command observation).
+        collection_id: |-
+            sha256 ->
+            ID of the original collection holding the test observation.
+        run: |-
+            command_run ->
+            The run that produced the command observation.
+
+    checkout_checks:
+        # One pass of checkout checks; each is `pass`, `fail`, or `unchecked`. A proof with any check other than `pass` is kept as metadata but cannot prove a pass.
+        head: enum(pass,fail,unchecked;required)
+        tree: enum(pass,fail,unchecked;required)
+        index: enum(pass,fail,unchecked;required)
+        tracked: enum(pass,fail,unchecked;required)
+        untracked: enum(pass,fail,unchecked;required)
+        ignored: enum(pass,fail,unchecked;required)
+
+    attempt_checkout:
+        # The checkout an attempt ran in.
+        isolation: |-
+            enum(private-snapshot,disposable-checkout,shared;required) ->
+            How the checkout was kept apart from other writers. A shared checkout cannot prove a pass even when every check passed.
+        before: |-
+            checkout_checks(required) ->
+            Checks taken before the run.
+        after: |-
+            checkout_checks(required) ->
+            Checks taken after the run.
+
+    attempt_execution:
+        # How and where an attempt ran.
+        mode: |-
+            enum(native,archive;required) ->
+            `native` builds and runs on the host; `archive` runs prebuilt test binaries away from the builder.
+        platform: |-
+            {os: enum(linux,macos,windows;required), wsl2: boolean(required), architecture: string(required;not-empty), target: string(required;not-empty)}(required) ->
+            The executing host. `wsl2` is true only on `linux`.
+        tools: |-
+            {rust: string(required;not-empty), nextest: string(not-empty), others: tool_version[](required)}(required) ->
+            Tool versions. `nextest` is required on a test observation's proof; `others` is sorted by name, unique, and never names `rust` or `nextest`.
+        build: |-
+            {profile: string(required;not-empty), features: string[](required), flags: string[](required), config_sha256: sha256(required), linker: string(required;not-empty)}(required) ->
+            Build settings: sorted, unique features; compiler flags in the order passed; the identity of the effective Cargo configuration; and the linker.
+        archive: |-
+            {verdict: enum(verified,rejected;required), build_key: string(required;not-empty), archive_sha256: sha256(required)} ->
+            The archive consumed. Required in `archive` mode and refused in `native` mode.
+
+    tool_version:
+        # A tool other than the Rust toolchain and nextest.
+        name: string(required;not-empty)
+        version: string(required;not-empty)
+
+    attempt_coverage:
+        # What an attempt ran, and the bytes that show it.
+        selection: |-
+            attempt_selection(required) ->
+            The tests or the command the attempt ran.
+        backends: |-
+            string[](required) ->
+            Test backends exercised, sorted and unique. Empty asserts that none was.
+        companions: |-
+            attempt_companion[](required) ->
+            Companion activities run, sorted by name and unique. Empty asserts that none ran.
+        references: |-
+            supplemental_reference[](required) ->
+            Bytes the proof cites, sorted by name and unique. Each is bound by exactly one `attempt-proof-member` attachment of the same observation, whose `original_reference` is the name and `original_digest` the digest.
+
+    attempt_selection:
+        # `kind: tests` carries `listing` and an optional `filter`; `kind: command` carries `argv` and `target_kinds`. A command never carries a test listing, and the kind must match the observation.
+        kind: enum(tests,command;required)
+        listing: |-
+            string(not-empty) ->
+            Tests only: the name of the coverage reference holding the expected test listing.
+        filter: |-
+            string(not-empty) ->
+            Tests only: the test filter the attempt ran with, when it had one.
+        argv: |-
+            string[](min(1)) ->
+            Commands only: the exact arguments run, in order; no argument is empty.
+        target_kinds: |-
+            string[] ->
+            Commands only: the command observation's invocation target kinds, sorted and unique.
+
+    attempt_companion:
+        # A companion activity an attempt ran.
+        name: string(required;not-empty)
+        outcome: outcome(required)
+        references: |-
+            string[](required;min(1)) ->
+            Names of the coverage references showing the activity, sorted and unique.
+
+    supplemental_reference:
+        # Bytes an attempt proof cites.
+        name: |-
+            string(required;not-empty) ->
+            The name the attachment binding these bytes uses as its `original_reference`.
+        sha256: sha256(required)
+        bytes: count(required)
 
     cell_index:
         # Version 1: names the current revision of one cell record.

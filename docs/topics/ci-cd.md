@@ -1105,7 +1105,10 @@ A consumer downloads that artifact, runs `ci-build verify` — plan key, realize
 identity, producer/execution compatibility, archive and sidecar checksums, expected binaries, and
 the host's own runtime ABI and observed external library identities — before tests run. Inventory and
 runtime inspection extract the verified archive; the consumer then runs the canonical tier recipe
-in archive mode. A rejection is a stable infrastructure verdict that stops the cell; nothing
+in archive mode. A library the archive itself ships is never an external library, even when a
+binary names it by its path on the producer: a macOS workspace `dylib`, for example, is linked by
+an absolute install name inside the producer's `target/`, and counts as bundled because a shipped
+payload declares that install name. An external library that does not resolve is refused. A rejection is a stable infrastructure verdict that stops the cell; nothing
 compiles a replacement, and a consumer that finds no build record for its cell refuses rather than
 compiling in place. Linux and WSL2 share one Linux archive and publish two separate result cells;
 native Windows and WSL2 are structurally incompatible and can never pair. Clippy and the
@@ -1490,21 +1493,42 @@ Cross-compiles the three Unfolded Circle integrations (`arcam-amp-integration`,
 then uploads tarballs to the GitHub release via `gh release upload`. `fail-fast: false` so one
 target's failure doesn't strand the others.
 
-This is not an automatic continuation of release-plz: that workflow creates releases with
-`GITHUB_TOKEN`, whose release events [do not start another workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow).
-There is no explicit dispatch between the two workflows. A qualifying release published outside
-that token path can trigger the integration build. It also checks out the default branch rather
-than the release tag, so the archives are not guaranteed to match the tagged source.
+It starts from the `release: published` event of a Release the release job creates. That job
+publishes with a release GitHub App's installation token rather than the workflow's own
+`GITHUB_TOKEN`, because GitHub [does not start another workflow](https://docs.github.com/en/actions/how-tos/write-workflows/choose-when-workflows-run/trigger-a-workflow)
+from events that token causes. Its `select` job (`scripts/ci/integration_release.py select`)
+accepts only an integration's `{package}-v{semver}` tag and reports that tag's commit; every build
+leg checks out exactly that commit and asserts the checkout matches it, so the archives are built
+from the tagged source. Any other Release selects nothing.
 
 ## Release Strategy
 
-A developer releases by reviewing and merging an ordinary pull request that changes package
-versions and changelog entries, calculated with release-plz (the read-only **Release Dry Run**
-shows the calculation for any branch). Merging records the versions on `main`. After the merge's
-post-merge run is ingested, the one release job (`release-publication.yml`, concurrency group
-`r2-release-publication`, never cancelled) finishes any interrupted publication, then creates
-package tags and GitHub releases for the untagged versions at `main`'s tip, and only after the
-evidence client authorizes that exact commit. Nothing opens a release proposal.
+Nothing is published until the author accepts it. The one release job
+(`release-publication.yml`, concurrency group `r2-release-publication`, never cancelled) runs after
+each `main` post-merge run is ingested and does one of three things:
+
+- **Propose.** At an ordinary `main` tip it calculates package versions and changelog entries with
+  release-plz. Once the named packages' plan has passed on all four environments (Linux, macOS,
+  Windows, and WSL2), it pushes a `release-plz-*` branch and opens a **draft Release PR**, or
+  updates the existing one. The read-only **Release Dry Run** shows the same calculation for any
+  branch without proposing anything.
+- **Publish.** When the author marks that draft ready and merges it, the job checks that the merge
+  is the accepted Release PR, that review edits stayed inside what the **Release guard** permits,
+  and that the evidence client authorizes the accepted commit. Only then does it create the
+  package tags and GitHub Releases at that commit.
+- **Recover.** An authorized batch that was interrupted after its first tag is finished on a
+  re-run; nothing is recalculated.
+
+```mermaid
+flowchart LR
+    tip[main tip passes CI] --> draft[draft Release PR opened or updated]
+    draft -->|author reviews, marks ready, merges| accepted[accepted commit on main]
+    accepted -->|guard + evidence authorize| tags[tags and Releases]
+```
+
+The client's first release is the one exception: a separate bootstrap workflow proves it from Git
+notes. A *draft pull request* is the proposal; a *draft GitHub Release* is something different, and
+publication refuses one.
 
 Start with [Releasing a version](../releases.md) for the steps, examples of choosing a version,
 changelog locations, and the current limits of internal dependency management. That guide also
@@ -1515,8 +1539,10 @@ The current configuration disables crates.io publication. The `Distribute binari
 attaches archives, checksums, and a shell installer to an approved CLI package's existing Release,
 and publishes its Homebrew formula when that channel is enabled. No package is approved yet, so
 these channels are **planned** until their first live release; see
-[Binary distribution](../distribution.md). npm and PyPI publication are planned. The
-four-environment release evidence gate is also planned. The specialized integration archive workflow has the limitations described above.
+[Binary distribution](../distribution.md). npm and PyPI publication are planned. The release job
+runs only while the evidence authority is `r2`; under `notes` or `paused` it does nothing, so the
+four-environment readiness check above is implemented but takes effect in production when the
+repository switches to `r2`.
 
 ## Caching and Performance
 
@@ -1668,3 +1694,16 @@ Before adding a new workflow, check:
 - Pre-push hook: `.githooks/pre-push` (launcher) and `scripts/ci-push.rs`
     (`repo-deps`), tested by `just test-githooks`
 - Canonical recipe definitions: root `justfile` and `just/*.just`
+
+## Reuse evidence from a development host
+
+CI reads the evidence authority at canonical main. For an R2 preview, run
+`just ci-local --plan` on your committed branch. A completed pre-push run
+stages its report and submits eligible proof to the public Git inbox.
+Another runner can reuse verified proof before the protected ingestion job
+acknowledges it. When a report expires or cannot be retrieved, CI executes
+its cell.
+
+Git notes continue to serve bootstrap while the authority selects them.
+See [the evidence ingestion guide](../cicd/evidence-ingestion.md) for the
+post-merge queue, a manual re-check, and recovery.

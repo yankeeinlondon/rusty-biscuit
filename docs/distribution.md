@@ -823,3 +823,11 @@ cannot reach `upload`, `install`, `binstall`, `homebrew-tap`, `brew-install`, or
 - [`build-images.json`](../.github/distribution/build-images.json),
   [`dist-workspace.toml`](../dist-workspace.toml), and [`about.toml`](../about.toml) pin the build
   images, `dist`, and license notices.
+
+## After the evidence cutover
+
+The pinned client is installed before a protected job reads evidence.
+[Installing the client in CI](../evidence-client/docs/installation.md) covers
+release asset selection and verification. The bootstrap workflow supplies the
+first pin while Git notes are authoritative. The normal release workflow
+uses authorization tied to the accepted Release PR.

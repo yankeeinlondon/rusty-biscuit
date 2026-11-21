@@ -2017,6 +2017,12 @@ class SelectedInterpreterTests(unittest.TestCase):
 #: step (the same seam `PRE_PUSH_HOOK_UNDER_TEST` gives the hook suite).
 WORKFLOW = Path(os.environ.get("CI_WORKFLOW_UNDER_TEST") or ROOT / ".github" / "workflows" / "ci.yml")
 SCOPE_STEP = "Calculate package and area scope"
+#: The scope job's Release PR steps, which run only for a configured Release App.
+RELEASE_PROBE_STEPS = frozenset({
+    "Identify a possible Release PR",
+    "Build the release comparison tools from main",
+    "Verify the release comparison",
+})
 NULL_OID = "0" * 40
 
 
@@ -2194,7 +2200,16 @@ class WorkflowScopeStepTests(unittest.TestCase):
         names = [step.name for step in steps]
         if SCOPE_STEP not in names:
             raise AssertionError(f"the scope job has no {SCOPE_STEP!r} run step")
-        cls.steps = steps[: names.index(SCOPE_STEP) + 1]
+        missing = sorted(RELEASE_PROBE_STEPS - set(names))
+        if missing:
+            raise AssertionError(f"the scope job has no {missing!r} run step")
+        # The reader keeps no `if:`. With no Release App configured the probe
+        # reports no Release PR and the two steps behind it are skipped, so a
+        # fixture run omits all three as such a run does.
+        cls.steps = [
+            step for step in steps[: names.index(SCOPE_STEP) + 1]
+            if step.name not in RELEASE_PROBE_STEPS
+        ]
 
     def run_step(
         self,
@@ -2320,6 +2335,12 @@ class WorkflowScopeStepTests(unittest.TestCase):
                     "GITHUB_REPOSITORY": "owner/repo",
                     "TEST_CALL_LOG": str(call_log),
                     "EVENT_NAME": event,
+                    # The planner reads workspace metadata and CI policy
+                    # from `--repo`; the fixture holds only the history.
+                    "GITHUB_WORKSPACE": str(ROOT),
+                    "RUNNER_TEMP": str(root),
+                    # A manual run here is the explicit full-scope dispatch.
+                    "DISPATCH_MODE": "full" if event == "workflow_dispatch" else "",
                     # `github.event.before` is empty outside a push; the PR
                     # fields are empty outside a pull request.
                     "PUSH_BASE": (push_base if push_base is not None else base)

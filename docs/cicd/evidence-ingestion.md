@@ -80,9 +80,29 @@ dispatch **Release publication** on `main` with the full `expected-main`
 commit. See [releasing a version](../releases.md).
 
 Dispatch **Evidence maintenance** with the same main binding to certify
-closed pull requests and run one retention sweep. The sweep records its
-durable receipt. Use **Evidence monitoring** to inspect account usage.
-These workflows receive their respective credentials through the protected
+every closed pull request and run one retention sweep. Each dispatch lists
+all closed pull requests, however long ago they closed, so one that an
+earlier dispatch missed or refused is certified on the next. The sweep
+records its durable receipt. Use **Evidence monitoring** to inspect account
+usage. These workflows receive their respective credentials through the protected
 `evidence-operator` environment. See
 [retention](../../evidence-client/docs/retention.md) and
 [operations](../../evidence-client/docs/operations.md).
+
+### How acknowledgment follows ingestion
+
+```mermaid
+flowchart LR
+    Ref[Host publishes a create-only ref] --> Check[Verify plan, commit and proof]
+    Check --> Write[Write evidence and immutable receipt]
+    Check --> Refuse[Refuse and retain ref]
+    Write --> Reread[Acknowledgment job checks receipt and exact ref tip]
+    Reread --> Delete[Delete matching ref with its lease]
+    Reread --> Retain[Keep a moved or unavailable ref]
+```
+
+For a dry run on a development host, start with `just ci-local --plan`.
+Eligible inbox submissions can qualify before protected ingestion writes
+them into R2. If proof expired or is unreachable, the cell is scheduled.
+For the production transition and rollback, use the
+[cutover guide](../../evidence-client/docs/cutover.md).

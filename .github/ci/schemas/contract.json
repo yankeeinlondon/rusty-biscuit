@@ -1,6 +1,12 @@
 {
   "resolved_plan": {
     "schema_version": 8,
+    "reporting_schema_version": 9,
+    "readable_schema_versions": [
+      8,
+      9
+    ],
+    "historical_schema_version": 7,
     "document": {
       "schema_version": true,
       "base": true,
@@ -35,6 +41,45 @@
       "release_scope": false,
       "release_comparison": false
     },
+    "reporting_document": {
+      "reporting_environments": true,
+      "reporting_requirements": true,
+      "fresh_output_guards": true
+    },
+    "reporting_requirement": {
+      "package": true,
+      "area": true,
+      "environment": true,
+      "gate": true,
+      "coverage": true
+    },
+    "reporting_coverage": {
+      "mode": true,
+      "target_kinds": true,
+      "features": true,
+      "invocation": true,
+      "companions": true,
+      "gap": true,
+      "profile": false,
+      "test_filter": false,
+      "backends": false,
+      "dependents": false,
+      "companions_only": false
+    },
+    "reporting_invocation": {
+      "check_args": true,
+      "runner_tools": true
+    },
+    "reporting_modes": [
+      "native-or-archive",
+      "archive",
+      "native"
+    ],
+    "fresh_output_guard": {
+      "producer": true,
+      "native": true
+    },
+    "fresh_output_package": "schematic-gen",
     "area": {
       "area": true,
       "selection_reason": true,
@@ -61,7 +106,8 @@
       "exclusion": false,
       "input_paths": false,
       "dependent_seam": false,
-      "unimplemented": false
+      "unimplemented": false,
+      "reporting_only": false
     },
     "cell": {
       "package": true,

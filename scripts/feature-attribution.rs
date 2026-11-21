@@ -1145,7 +1145,7 @@ fn read_workspace(
     workspace: &Path,
 ) -> Result<(BTreeSet<PackageKey>, BTreeMap<String, OwnerSpec>, FeatureTables)> {
     let metadata = cargo_metadata::MetadataCommand::new()
-        .manifest_path(workspace.join("Cargo.toml"))
+        .manifest_path(std::path::absolute(workspace.join("Cargo.toml")).context("resolving the workspace manifest")?)
         .other_options(vec!["--locked".to_owned()])
         .exec()
         .context("running cargo metadata")?;
@@ -1195,10 +1195,18 @@ fn read_workspace(
 
 fn cargo_tree(workspace: &Path, target: &str, package: &str, features: &[String], dev: bool) -> Result<Tree> {
     let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".to_owned());
+    // Named by the same path `read_workspace` gives `cargo metadata`: Cargo
+    // spells each package's source from the manifest path it was handed, but
+    // from the resolved current directory otherwise, so a workspace reached
+    // through a symlink (macOS's `/var` is one) matched no member and nothing
+    // was attributed. The directory still decides which Cargo config applies.
+    let manifest = std::path::absolute(workspace.join("Cargo.toml")).context("resolving the workspace manifest")?;
     let mut command = Command::new(cargo);
     command
         .current_dir(workspace)
         .args(["tree", "--locked", "--color", "never", "--charset", "ascii"])
+        .arg("--manifest-path")
+        .arg(&manifest)
         .args(["--format", "{p}|{f}", "--target", target, "--package", package])
         .args(["--edges", if dev { "normal,build,dev" } else { "normal,build" }]);
     if !features.is_empty() {

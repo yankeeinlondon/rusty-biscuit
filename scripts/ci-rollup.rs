@@ -50,6 +50,12 @@ use serde::{Deserialize, Serialize};
 #[path = "ci-change-inventory.rs"]
 mod change_inventory;
 
+// The hook's strict loader: refuses duplicate keys at any depth, which a
+// typed `serde_json` read ignores in every field it does not declare.
+#[path = "ci-push/json.rs"]
+#[allow(dead_code)]
+mod strict_json;
+
 use change_inventory::{ChangeInventory, NO_PACKAGE_TESTS};
 
 /// Version of the emitted result document (`results.json`).
@@ -88,9 +94,19 @@ const EXPECTED_MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// other generation proves nothing here: it is reported, never interpreted.
 const COMPLETION_RECORD_SCHEMA_VERSION: u64 = 1;
 
-/// Version of the resolved execution plan this tool reads
+/// The resolved-plan generation the planner writes
 /// (`scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
 const PLAN_SCHEMA_VERSION: u32 = 8;
+
+/// The plan generation that adds the reporting arrays
+/// (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSION`). Read alongside
+/// [`PLAN_SCHEMA_VERSION`]; this tool audits dispatch cells and reads none of
+/// the arrays, but a plan must carry them exactly when its generation does.
+const REPORTING_PLAN_SCHEMA_VERSION: u32 = 9;
+
+/// `scripts/ci/schema.py::REPORTING_PLAN_FIELDS`.
+const REPORTING_PLAN_FIELDS: [&str; 3] =
+    ["reporting_environments", "reporting_requirements", "fresh_output_guards"];
 
 /// Version of `.github/ci/environments.json`
 /// (`scripts/ci/affected_scope.py::ENVIRONMENTS_SCHEMA_VERSION`). Version 2
@@ -1787,6 +1803,35 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
     Ok(())
 }
 
+/// Read a resolved plan strictly: one JSON value with no duplicate key, a
+/// generation this tool reads whose reporting arrays are present exactly when
+/// it defines them, then the fields declared on [`ResolvedPlan`].
+///
+/// ## Errors
+///
+/// Every refusal names `path` and, where there is one, the field.
+fn load_plan(path: &Path) -> Result<ResolvedPlan> {
+    let bytes = fs::read(path).with_context(|| format!("failed to read {}", path.display()))?;
+    let refuse = |location: &str, problem: &str| {
+        let at = if location.is_empty() { String::new() } else { format!(" {location}") };
+        anyhow!("invalid resolved plan {}:{at} {problem}", path.display())
+    };
+    let value = strict_json::load(&bytes).map_err(|located| refuse(&located.location, &located.problem))?;
+    let version = value.get("schema_version").and_then(serde_json::Value::as_u64);
+    let reporting = version == Some(u64::from(REPORTING_PLAN_SCHEMA_VERSION));
+    if reporting || version == Some(u64::from(PLAN_SCHEMA_VERSION)) {
+        for name in REPORTING_PLAN_FIELDS {
+            match (reporting, value.get(name)) {
+                (true, Some(serde_json::Value::Array(_))) | (false, None) => {}
+                (true, _) => return Err(refuse(name, "must be a list in a version 9 plan")),
+                (false, Some(_)) => return Err(refuse(name, "is defined only in a version 9 plan")),
+            }
+        }
+    }
+    serde_json::from_value::<ResolvedPlan>(value)
+        .with_context(|| format!("invalid resolved plan {}", path.display()))
+}
+
 /// Turn the plan's cells into the expectations the rollup classifies against.
 ///
 /// ## Errors
@@ -1794,10 +1839,11 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
 /// A plan from another schema generation is refused rather than partially
 /// interpreted: an unknown vocabulary would silently reclassify cells.
 fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
-    if plan.schema_version != PLAN_SCHEMA_VERSION {
+    if ![PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION].contains(&plan.schema_version) {
         bail!(
-            "resolved plan schema_version {} is not the {PLAN_SCHEMA_VERSION} this tool \
-             reads; regenerate it with scripts/ci/affected_scope.py",
+            "resolved plan schema_version {} is not the {PLAN_SCHEMA_VERSION} or \
+             {REPORTING_PLAN_SCHEMA_VERSION} this tool reads; regenerate it with \
+             scripts/ci/affected_scope.py",
             plan.schema_version
         );
     }
@@ -4944,14 +4990,7 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
         None => PolicyDoc { policy: Vec::new() },
     };
     let plan = match &plan_path {
-        Some(path) => {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            Some(
-                serde_json::from_str::<ResolvedPlan>(&text)
-                    .with_context(|| format!("invalid resolved plan {}", path.display()))?,
-            )
-        }
+        Some(path) => Some(load_plan(path)?),
         None => None,
     };
 
@@ -5237,14 +5276,7 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
         .map(|raw| load_rollup(Path::new(raw)))
         .collect::<Result<Vec<Rollup>>>()?;
     let plan = match &plan_path {
-        Some(path) => {
-            let text = fs::read_to_string(path)
-                .with_context(|| format!("failed to read {}", path.display()))?;
-            Some(
-                serde_json::from_str::<ResolvedPlan>(&text)
-                    .with_context(|| format!("invalid resolved plan {}", path.display()))?,
-            )
-        }
+        Some(path) => Some(load_plan(path)?),
         None => None,
     };
 
