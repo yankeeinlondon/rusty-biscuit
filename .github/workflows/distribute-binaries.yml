@@ -259,15 +259,19 @@ jobs:
           name: client-bootstrap-certificate
           path: ${{ runner.temp }}/certificate
 
-      # A release authorized from R2 evidence is proved by the pinned client's
+      # A release authorized from R2 evidence is proved by protected main's
       # read-only `release distribution-proof`; on the Git-note path no
       # client exists yet and only a historical, proposal-published release
       # can be proved. The read-only bucket credential is the only one
       # offered.
+      - name: Set up the pinned evidence reader
+        if: hashFiles('current/.github/ci/evidence-client-pin.json') != ''
+        uses: ./current/.github/actions/setup-evidence-client
       - name: Read the evidence authority
         id: authority
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
           EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
           EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
@@ -281,9 +285,13 @@ jobs:
           esac
           echo "authority=$authority" >>"$GITHUB_OUTPUT"
 
-      - name: Set up the evidence client
+      - name: Require the pinned reader for R2 proof
         if: steps.authority.outputs.authority == 'r2' && needs.bootstrap-certificate.result != 'success'
-        uses: ./current/.github/actions/setup-evidence-client
+        shell: bash
+        working-directory: current
+        run: |
+          set -euo pipefail
+          test -n "${BISCUIT_EVIDENCE_CLIENT:-}"
 
       # Exit 3 is pending setup (for example the release App's identity is not
       # configured): a selected production release fails here with the
@@ -837,15 +845,19 @@ jobs:
       - name: Set up distribution tools
         uses: ./.github/actions/setup-dist
 
-      # A release authorized from R2 evidence is proved by the pinned client's
+      # A release authorized from R2 evidence is proved by protected main's
       # read-only `release distribution-proof`; on the Git-note path no
       # client exists yet and only a historical, proposal-published release
       # can be proved. The read-only bucket credential is the only one
       # offered.
+      - name: Set up the pinned evidence reader
+        if: hashFiles('current/.github/ci/evidence-client-pin.json') != ''
+        uses: ./current/.github/actions/setup-evidence-client
       - name: Read the evidence authority
         id: authority
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
           EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
           EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
@@ -859,9 +871,13 @@ jobs:
           esac
           echo "authority=$authority" >>"$GITHUB_OUTPUT"
 
-      - name: Set up the evidence client
+      - name: Require the pinned reader for R2 proof
         if: steps.authority.outputs.authority == 'r2' && needs.preflight.outputs.bootstrap != 'true'
-        uses: ./current/.github/actions/setup-evidence-client
+        shell: bash
+        working-directory: current
+        run: |
+          set -euo pipefail
+          test -n "${BISCUIT_EVIDENCE_CLIENT:-}"
 
       # The upload rechecks the release's proof with the same client.
       - name: Upload missing assets to the existing Release

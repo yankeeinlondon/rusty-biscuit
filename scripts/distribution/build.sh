@@ -373,6 +373,10 @@ PY
         [ "$status" -eq 0 ] || die "$command $flag exited $status (see $report)"
         [ -n "$output" ] || die "$command $flag printed nothing"
     done
+    if [ "$package" = evidence-client-cli ]; then
+        bounded "$SMOKE_TIMEOUT" "$binary" compatibility </dev/null >"$out/compatibility.json"
+        [ -s "$out/compatibility.json" ] || die "$command compatibility printed nothing"
+    fi
     if [ "$(uname -s)" = Linux ]; then
         ldd "$binary" >"$out/ldd-$package-$target.txt" 2>&1 || die "ldd failed on $binary"
         ! grep -q 'not found' "$out/ldd-$package-$target.txt" || die "ldd: unresolved library (see $out/ldd-$package-$target.txt)"

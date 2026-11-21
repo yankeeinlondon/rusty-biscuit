@@ -37,28 +37,23 @@ the archives for three home-automation integrations (see
 
 ## 1. How a release flows
 
-A release is an ordinary, reviewed pull request that changes version numbers and changelogs. A tool
-called [release-plz](https://release-plz.dev) calculates them from the commits since each package's
-last release; you run that calculation yourself (see [Choose the version](#5-choose-the-version))
-and commit the result on a branch. Merging records the new versions on `main`. Publication is a
-separate step that runs after the merge: it releases every eligible package whose version on `main`
-has no tag yet, and only after the evidence client (the `evidence-client` command, see
-[its release guide](../evidence-client/docs/release.md)) has checked that CI proved that exact
-commit on every environment and has authorized the release.
+The release App opens a draft pull request from a tested commit on main,
+called **H**. Release-plz supplies the version edits and initial changelogs.
+You can edit the generated sections and package versions before merging
+the draft. The accepted merge commit, called **A**, is the revision that
+the package tags and GitHub Releases point to. A release guard checks that
+the approved edits leave the code, external dependencies, and test inputs
+covered by the evidence for H.
 
 ```mermaid
 flowchart TD
-    P["Pull request with the new versions and changelogs; ci-gate passes"] --> E["Merge: the new versions are on main"]
-    E --> C["Post-merge ci run on main (all four environments)"]
-    C --> I["Evidence ingestion records the run's results and certifies coverage"]
-    I --> J["Release job: finish any interrupted publication first"]
-    J --> F["Release request: untagged eligible versions at main's tip"]
-    F --> G["evidence-client release authorize"]
-    G -->|"not ready, main advanced, or refused"| R["Nothing is written"]
-    G -->|"authorized"| K["Cross-check the authorization against Git and GitHub"]
-    K --> H["release-plz release, one package at a time; result recorded after each"]
-    H --> O["Published GitHub Release, tag at the authorized head"]
-    O --> B["Build UC Integrations selects zero or one integration package"]
+    H["Main at H"] --> E["Qualify required evidence on all four environments"]
+    E -->|"ready"| D["Release App opens one draft from H"]
+    D --> R["Review versions and changelogs"]
+    R --> A["Merge the draft at A"]
+    A --> V["Verify the proposal and guard comparison"]
+    V --> P["Pin H evidence and authorize A"]
+    P --> T["Tag A, publish the Release, and record the result"]
 ```
 
 A few GitHub terms used throughout:
@@ -161,67 +156,45 @@ For example, suppose changes to `git-wt-cli` (the `wt` command) and `sniff-detec
 to release:
 
 1. Merge the code changes into `main` through ordinary pull requests.
-2. On a new branch, calculate and edit the new versions and changelogs (see
-   [Choose the version](#5-choose-the-version) and [Edit the changelog](#4-edit-the-changelog)),
-   then open a pull request. Review its changed files: each package version, its changelog,
-   internal dependency requirements, and `Cargo.lock`. It can include several packages.
-3. `ci-gate` is the required check and must pass. Merge it. Merging puts the new versions on
-   `main`; it does not publish them by itself.
-4. The merge's own **ci** run proves `main` on all four environments. When it completes, **Evidence
-   ingestion** records its results and runs **Authorize and publish releases** for `main`'s tip. If
-   that run could not prove everything, the release waits: the next post-merge run, or the nightly
-   recovery run, tries again. To try again by hand, open **Actions → Release publication → Run
-   workflow** on `main`.
-5. The job summary shows the release inventory: each package, its tag, its state, and the Release
-   link. Then open the repository's **Releases** page and check the tags and release notes.
+2. Wait for the **Release publication** job to open a draft for the passing
+   main tip. The job summary shows the package and environment readiness.
+3. Review the draft's package versions, changelogs, internal dependency
+   requirements, and `Cargo.lock`. Make edits on its existing branch. A
+   package addition to the proposed set or a source edit needs an ordinary
+   pull request.
+4. Mark the draft ready and merge it after CI completes. The **Release
+   guard** check shows whether the review changes qualify to reuse evidence
+   from the tested base. The release job rechecks that decision and writes
+   the tags at the accepted commit.
+5. Check the job inventory and the repository's **Releases** page for the
+   tags and final notes. For recovery, open **Actions → Release publication
+   → Run workflow** on main.
 
 If `git-wt-cli`'s approved version is `0.2.0`, its tag is `git-wt-cli-v0.2.0`. The command users run
 is still named `wt`.
 
 ### How publication is authorized
 
-Publication runs two commands of `scripts/ci/release_path.py`, both for one commit called the
-**head** (the commit every new tag will point at):
+The job admits one operation at a time. It resumes an authorized batch
+that already has a matching tag, evaluates the accepted Release PR at the
+current tip, or calculates a draft at an ordinary tip. Each draft has an
+immutable provenance record keyed by pull request number. A repeat
+readiness check preserves the existing draft and its edits. An advance of
+main closes a stale draft when its identity is verified.
 
-1. `release_path.py request --head-sha H --request-out request.json --packages-out packages.json`
-   lists the **candidates**: each package `release-plz.toml` enables whose version at `H` has no
-   tag yet, or whose tag already points at `H` (so a rerun can finish it). A package whose tag
-   already points at another commit has been released before and is skipped. It writes the
-   evidence client's `release_request` and the `release_packages` list the CI planner uses to
-   schedule the tests that release needs.
-2. `release_path.py publish --request request.json --plan plan.json --evidence-client PATH
-   --workdir DIR` recomputes the candidates at the request's head and refuses a request that no
-   longer matches. It then runs `evidence-client release authorize` and publishes only when the
-   client prints an `authorized` decision.
+For a new publication, the job verifies the GitHub merge association and
+runs the guard over H and A. It resolves readiness from the canonical
+named-package plan at H. Passing results must cover all four environments
+and every required cell, including applicable consumer checks. The guard
+verdict, record digests, and full revision keys are durable before
+authorization. If the index changes before the first tag, the job
+requalifies the evidence and can select a new immutable attempt. After a
+matching tag exists, recovery keeps its authorization even if main advances.
 
-For example, if `main`'s head `H` sets `git-wt-cli` to `0.2.0` and the tag `git-wt-cli-v0.2.0`
-does not exist yet, the request names `git-wt-cli-v0.2.0` together with its previous release, the
-tag with the highest earlier version (`git-wt-cli-v0.1.1`, say). With no untagged version, the
-request is empty, the summary says `nothing to release`, and publication does nothing.
-
-Before minting anything or writing to GitHub, publication rereads the authorization it was given.
-Anything it does not expect stops the run with an error that names the field:
-
-- the document must be a `release_authorization` of the version it knows, with no unknown,
-  repeated, missing, or `null` field, for this repository;
-- the outcome must be `authorized` (any other outcome, such as `not-ready` or `main-advanced`,
-  publishes nothing), and its head must be the request's head;
-- `main`'s tip must still be that head, except when the client is recovering a release that
-  already has tags;
-- it must name exactly the request's candidates and previous tags, and each candidate's state
-  must match what Git and GitHub show now (`new`, `recover`, or `complete`, described in
-  [Read the inventory](#read-the-inventory));
-- each previous tag must still point at the commit the client checked, and that commit must be an
-  ancestor of the head. This last check is repeated immediately before each package is released.
-
-After each package, publication runs `evidence-client release record-result --tag TAG` so the
-client records the tag and Release it now sees, and checks the record it prints. An evidence-client
-exit status other than 0 or 1 (invalid input, a different client version, or an outage) stops
-publication.
-
-A merged pull request is not part of this decision, and `release_path.py select publish` always
-reports that it does not publish. The publishing step has no input for selecting just one package.
-It releases every candidate, so review every version change in the release pull request.
+Publication checks the whole tag inventory before writing and rechecks the
+previous tag's ancestry immediately before each candidate. It reads the
+accepted changelog section from A and records the actual tag and Release
+after each package.
 
 ### The temporary three-package restriction
 
@@ -248,7 +221,7 @@ Open **Actions → Release publication** (or the **Evidence ingestion** run that
   only; nothing is authorized or published until the authority is `r2`.
 - **The job did not run.** The `ci` run was for a pull request or another branch, or came from a
   fork. Only post-merge and nightly runs on `main`, or a manual dispatch on `main`, reach it.
-- **`nothing to release` in the summary.** No eligible package's version on `main` lacks a tag.
+- **`nothing to release` in the summary.** The release calculation selected no eligible packages.
 - **An authorization outcome other than `authorized`**, such as `not-ready` or `main-advanced`. CI
   has not yet proved that head on every environment, or `main` moved on. The next post-merge or
   nightly run tries again at the new tip.
@@ -263,8 +236,7 @@ Publishing a Release also starts the **Distribute binaries** workflow. For a pac
 checksums to the Release this guide created; for any other package it does nothing. It first
 checks that the Release was published through an evidence-client authorization; for
 `evidence-client-cli-v0.1.0` alone, it checks the bootstrap run's certificate instead. The Release therefore briefly has notes but no binaries. Approval
-must already be in the tagged commit, so it is merged before the release, usually inside the
-release pull request itself.
+must already be in the tested base, so merge distribution configuration through an ordinary pull request first.
 
 [Distributing prebuilt binaries](distribution.md) explains approval, the rollout ledger, what to do
 when a distribution run fails, and how users install the results.
@@ -334,13 +306,11 @@ and generated entries together in the release pull request to avoid duplicate no
 ## 5. Choose the version
 
 **The tool proposes a number; the merged files determine the released version.** You can
-edit the release pull request before merging it. Publication reads the versions at `main`'s tip; it
-does not choose another number.
+edit the release pull request before merging it. Publication reads the versions and final notes at the accepted commit.
 
 To see what the tool proposes, run the [dry run](#8-prove-the-calculation-from-a-branch) on your
 branch: its **Release calculation result** lists each version change, and its artifact holds the
-edits as `update.diff`. You can apply that diff on your branch (`git apply update.diff`), or
-make the same edits with release-plz's `set-version` command below.
+edits as `update.diff`. Use the dry run to preview what the next proposal can contain.
 
 Semantic versioning uses `major.minor.patch`, such as `1.4.2`. For a stable `1.x` package, a fix
 normally changes the patch number, a compatible feature the minor number, and a breaking change
@@ -357,17 +327,15 @@ This example uses the `biscuit-hash` library because it has dependents; while th
 [three-package restriction](#the-temporary-three-package-restriction) holds, apply the same steps to
 `git-wt-cli` (`worktree/cli/Cargo.toml` and `worktree/cli/CHANGELOG.md`).
 
-Start from a clean checkout of a new branch for the release pull request and make the following
-edits on it:
+Check out the App draft's existing branch and edit the generated release:
 
 1. Set `[package] version = "0.2.0"` in `biscuit-hash/lib/Cargo.toml`.
 2. Change the new release heading in `biscuit-hash/lib/CHANGELOG.md` to `0.2.0` and explain any
    breaking changes and how callers should adapt.
 3. Review packages that depend on this library. Update their declared version requirements
-   where present, adapt callers if necessary, and review the resulting `Cargo.lock` changes.
-4. Commit and push the edits and open the pull request, using the normal repository workflow.
-   Recheck its files and test results before merging. The merged versions on `main` are what get
-   tagged.
+   where present and review the resulting `Cargo.lock` changes. Merge caller code changes
+   through an ordinary pull request first.
+4. Push edits to the draft branch and recheck its **Release guard** result before merging.
 
 If you have release-plz installed, its
 [`set-version` command](https://release-plz.dev/docs/usage/set-version) edits the package version
@@ -387,8 +355,7 @@ release-plz set-version biscuit-hash@0.2.0 biscuit-hash-cli@0.1.1
 These are examples, not required next versions.
 The versions, changelog files, and lockfile changes should all be visible in its **Files changed** tab.
 
-If other changes reach `main` while the release pull request is open, rerun the calculation and
-review the final files again before merging.
+If other changes reach main, review the replacement draft after it qualifies.
 
 ## 6. Handle packages that depend on the changed package
 
@@ -517,8 +484,7 @@ changed` means the run succeeded but proves nothing about a release.
 
 ### Why the release tool is a patched build
 
-Every release job runs release-plz 0.4.3 built from its upstream source with one small patch that
-lives in this repository. The patch lets release-plz find a package that was **renamed** after its
+Every release job runs release-plz 0.4.3 built from its upstream source with two patches from this repository. The historical manifest patch lets release-plz find a package that was **renamed** after its
 last release.
 
 To work out what changed since a package's last release, release-plz finds the package's newest
@@ -548,13 +514,14 @@ reproducible:
 
 1. It downloads the source archive of the upstream tag `release-plz-v0.4.3` and refuses it unless
    its SHA-256 matches the one pinned in the action.
-2. It applies `release-plz-0.4.3-historical-manifest-path.patch`, stored next to the action, with
-   `git apply`, which fails rather than guess if any part of the patch does not fit.
+2. It applies the historical manifest patch and the draft-report patch with
+   `git apply`. Draft calculation exports the selected packages and retained
+   Git history. Publication supplies the accepted notes through a local file.
 3. It runs the patch's own unit tests, builds with `cargo build --locked` (the exact dependency
    versions upstream committed) on the toolchain in `rust-toolchain.toml`, and checks that the
    binary reports `release-plz 0.4.3`.
 4. It saves the binary in the GitHub Actions cache. The cache key contains the version, the archive's
-   SHA-256, a hash of the patch file, the toolchain, and the runner's operating system and
+   SHA-256, the hash of both patch files, the toolchain, and the runner's operating system and
    architecture, so any change to an input builds again. Later runs restore the binary instead of
    building it; a binary is saved only after its tests and version check pass.
 

@@ -4200,6 +4200,7 @@ name = "evidence-client"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "base64 0.22.1",
  "biscuit-file",
  "biscuit-hash",
  "biscuit-test-harness",
@@ -4220,6 +4221,7 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "unicode-general-category",
+ "uuid",
  "webpki-roots",
  "windows 0.62.2",
  "zip",
@@ -4234,6 +4236,7 @@ dependencies = [
  "biscuit-test-harness",
  "clap 4.6.1",
  "evidence-client",
+ "release",
  "renderable",
  "reqwest 0.13.2",
  "serde_json",
@@ -11649,6 +11652,29 @@ name = "relative-path"
 version = "1.9.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba39f3699c378cd8970968dcbff9c43159ea4cfbd88d43c00b22f2ef10a435d2"
+
+[[package]]
+name = "release"
+version = "0.1.0"
+dependencies = [
+ "gix",
+ "globset",
+ "pulldown-cmark",
+ "semver",
+ "serde",
+ "tempfile",
+ "toml 1.1.2+spec-1.1.0",
+]
+
+[[package]]
+name = "release-guard"
+version = "0.1.0"
+dependencies = [
+ "biscuit-test-harness",
+ "release",
+ "serde_json",
+ "tempfile",
+]
 
 [[package]]
 name = "renderable"

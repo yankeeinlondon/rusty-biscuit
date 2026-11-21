@@ -5,6 +5,8 @@ members = [
     "biscuit-clipboard/lib",
     "biscuit-clipboard/service",
     "biscuit-contract/lib",
+    "release/lib",
+    "release/guard",
     "evidence-client/lib",
     "evidence-client/cli",
     "reaper/lib",
@@ -149,6 +151,13 @@ opt-level = 3
 
 # The YAML parser behind every schema document SimplifiedSchema reads.
 [profile.test.package.unsafe-libyaml]
+opt-level = 3
+
+# Darkmatter tokenizes every composed document and transclusion with
+# markdown-rs. Unoptimized, composing a shipped review or repair prompt took
+# about 0.6 s of CPU per Claudine process, most of it in this tokenizer, so the
+# `just fix` rehearsal's three launches passed 5 s on a loaded host.
+[profile.test.package.markdown]
 opt-level = 3
 
 # Every test that measures or draws a Mermaid diagram lays it out with Merman,

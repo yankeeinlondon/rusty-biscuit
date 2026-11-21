@@ -7,6 +7,12 @@
 
 ## Recent Dependency Notes
 
+- `release` uses isolated `gix` 0.90, `globset`, `toml` 1,
+  `semver`, `pulldown-cmark`, and `serde` to verify a committed release
+  edit. `release-guard` serializes its verdict with `serde_json`.
+  `evidence-client-cli` calls the same library before authorization.
+  See [release dependencies](../release/docs/dependencies.md).
+
 - `repo-deps` (`scripts/`) adds optional `tokio` 1 (`rt` only) and
   `async-trait` 0.1 to its `local-tools` feature (2026-11-15): `ci-push`
   wraps the async evidence client in one blocking facade, a current-thread
@@ -23,6 +29,8 @@
   `windows` 0.62 check the protected configuration file's owner and access.
   New to the lockfile: `object_store`, `quick-xml` 0.41, `md-5` 0.11, `spin`.
   `aws-lc-rs` is not in either evidence-client package's graph.
+- `evidence-client` uses `base64` for pinned GitHub Contents, `tempfile` for atomic authority cache writes, and `serde_json` for GitHub facts.
+- `evidence-client` (library) uses `uuid` 1 with `v4` for one-use revision attempt IDs.
   `biscuit-hash` gains `Sha256Hasher` (incremental SHA-256) in its existing
   `sha256` feature; no new crate.
 - `evidence-client` (library) adds `roxmltree` 0.21.1 (`std` only), `zip` 6
@@ -681,7 +689,7 @@ This is a Rust workspace with the following modules:
 - `biscuit-file/lib/Cargo.toml` - File format utilities (PDF, TOML, YAML)
 - `biscuit-file/cli/Cargo.toml` - File utilities CLI (`bf`)
 - `biscuit-hash/lib/Cargo.toml` - Hashing library (xxHash, BLAKE3, Argon2id)
-- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, flate2, futures-core, gix, http, object_store, reqwest, roxmltree, rustls, thiserror, tokio, unicode-general-category, webpki-roots, zip)
+- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, flate2, futures-core, gix, http, object_store, reqwest, roxmltree, rustls, thiserror, tokio, unicode-general-category, uuid, webpki-roots, zip)
 - `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`) (async-trait, biscuit-terminal, clap, renderable, reqwest, serde_json, tokio)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)

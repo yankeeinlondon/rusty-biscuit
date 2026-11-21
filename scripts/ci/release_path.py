@@ -44,6 +44,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import urllib.error
 import urllib.parse
@@ -662,6 +663,9 @@ class Runner:
     def run(self, argv: Sequence[str], *, cwd: Path, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         return subprocess.run(list(argv), cwd=cwd, env=env, capture_output=True, text=True, check=False)
 
+    def run_bytes(self, argv: Sequence[str], *, cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+        return subprocess.run(list(argv), cwd=cwd, env=env, capture_output=True, check=False)
+
 
 def _git_stdout(runner: Runner, repo: Path, *args: str, env: dict[str, str] | None = None) -> str:
     completed = runner.run(["git", *args], cwd=repo, env=env if env is not None else _git_env())
@@ -717,7 +721,13 @@ class GitHubForge(Forge):
         self.api = os.environ.get("GITHUB_API_URL", "https://api.github.com").rstrip("/")
 
     def _get(self, path: str) -> tuple[int, Any]:
-        request = urllib.request.Request(f"{self.api}{path}")
+        return self._api_request("GET", path)
+
+    def _api_request(self, method: str, path: str, payload: dict[str, Any] | None = None) -> tuple[int, Any]:
+        data = None if payload is None else json.dumps(payload).encode()
+        request = urllib.request.Request(f"{self.api}{path}", data=data, method=method)
+        if data is not None:
+            request.add_header("Content-Type", "application/json")
         request.add_header("Accept", "application/vnd.github+json")
         request.add_header("X-GitHub-Api-Version", "2022-11-28")
         if self.token:
@@ -729,6 +739,46 @@ class GitHubForge(Forge):
             return error.code, None
         except (urllib.error.URLError, TimeoutError, OSError) as error:
             raise ReleasePathError(f"GET {path}", f"request failed: {error}") from None
+
+    def main_tip(self) -> str:
+        status, body = self._get(f"/repos/{self.repository}/git/ref/heads/main")
+        if status != 200:
+            raise ReleasePathError("GitHub main", f"unexpected HTTP {status}")
+        return req_sha(body, "object.sha")
+
+    def pull(self, number: int) -> dict[str, Any]:
+        status, body = self._get(f"/repos/{self.repository}/pulls/{number}")
+        if status != 200 or req_int(body, "number") != number:
+            raise ReleasePathError(f"GitHub PR {number}", f"unexpected HTTP {status} or identity")
+        return body
+
+    def fetch_pull_head(self, number: int, head: str) -> None:
+        probe = self.runner.run(["git", "cat-file", "-e", f"{head}^{{commit}}"], cwd=self.repo, env=_git_env())
+        if probe.returncode != 0:
+            _git(self.runner, self.repo, "fetch", "--no-tags", "origin", f"refs/pull/{number}/head", env=self.git_env)
+
+    def pulls(self, suffix: str, query: str = "") -> list[dict[str, Any]]:
+        pulls = []
+        for page in range(1, 11):
+            status, body = self._get(f"/repos/{self.repository}/{suffix}?per_page=100&page={page}{query}")
+            if status != 200 or not isinstance(body, list) or any(not isinstance(pull, dict) for pull in body):
+                raise ReleasePathError(f"GitHub {suffix}", f"unexpected HTTP {status} or pull list")
+            pulls.extend(body)
+            if len(body) < 100:
+                return pulls
+        raise ReleasePathError(f"GitHub {suffix}", "pull request listing exceeds 1,000 entries")
+
+    def close_draft(self, number: int) -> None:
+        status, _ = self._api_request("PATCH", f"/repos/{self.repository}/pulls/{number}", {"state": "closed"})
+        if status != 200:
+            raise ReleasePathError(f"GitHub PR {number}", f"close returned HTTP {status}")
+
+    def open_draft(self, branch: str, title: str, body: str) -> dict[str, Any]:
+        status, result = self._api_request("POST", f"/repos/{self.repository}/pulls",
+            {"head": branch, "base": "main", "title": title, "body": body, "draft": True})
+        if status != 201:
+            raise ReleasePathError("GitHub draft", f"create returned HTTP {status}")
+        return result
 
     def remote_tag_target(self, tag: str) -> str | None:
         ref = f"refs/tags/{tag}"
@@ -1307,8 +1357,11 @@ class EvidenceClientRunner:
     def __init__(self, runner: Runner, executable: str, *, repo: Path, env: dict[str, str]) -> None:
         self.runner, self.executable, self.repo, self.env = runner, executable, repo, env
 
-    def _run(self, *args: str) -> subprocess.CompletedProcess[str]:
-        argv = [self.executable, "release", *args, "--repo", str(self.repo), "--output", "json"]
+    def _run(self, *args: str, use_repo: bool = True) -> subprocess.CompletedProcess[str]:
+        argv = [self.executable, "release", *args]
+        if use_repo:
+            argv += ["--repo", str(self.repo)]
+        argv += ["--output", "json"]
         where = f"evidence-client release {args[0]}"
         try:
             completed = self.runner.run(argv, cwd=self.repo, env=self.env)
@@ -1319,8 +1372,84 @@ class EvidenceClientRunner:
                                       completed.returncode)
         return completed
 
-    def authorize(self, request: Path, plan: Path) -> Authorization:
-        completed = self._run("authorize", "--request", str(request), "--plan", str(plan))
+    def proposal(self, pr: int) -> dict[str, Any] | None:
+        output = self._run("proposal-get", "--pr", str(pr), use_repo=False)
+        if output.returncode != 0:
+            self._refuse(output, "proposal-get")
+        value = load_json(output.stdout, source="release proposal")
+        return None if value is None else parse_proposal(value, pr)
+
+    def put_proposal(self, document: dict[str, Any]) -> None:
+        with tempfile.TemporaryDirectory(prefix="release-proposal-") as directory:
+            path = Path(directory) / "proposal.json"
+            _write_report(path, document)
+            output = self._run("proposal-put", str(path), use_repo=False)
+            if output.returncode != 0:
+                self._refuse(output, "proposal-put")
+            if parse_proposal(load_json(output.stdout, source="stored proposal"), document["pr"]) != document:
+                raise ReleasePathError("release proposal", "stored document differs from the draft's provenance")
+
+    def ready(self, request: Path, plan: Path) -> bool:
+        import schema
+        request_data = parse_release_request(request.read_text(encoding="utf-8"))
+        document = load_json(plan.read_text(encoding="utf-8"), source=str(plan))
+        problems = schema.validate_resolved_plan(document)
+        names = [candidate["package"] for candidate in request_data["candidates"]]
+        if problems:
+            raise ReleasePathError(str(plan), problems[0])
+        if (document.get("head") != request_data["head"]
+                or _lookup(document, "release_scope.packages") != names
+                or "release_comparison" in document):
+            raise ReleasePathError(str(plan), "readiness requires the named release plan for the proposed commit")
+        output = self._run("ready", "--request", str(request), "--plan", str(plan))
+        if output.returncode != 0:
+            self._refuse(output, "ready")
+        document = load_json(output.stdout, source="release readiness")
+        if req_sha(document, "head") != request_data["head"] or req_int(document, "repository_id") != CANONICAL_REPOSITORY_ID:
+            raise ReleasePathError("release readiness", "decision names a different repository or head")
+        _append_summary("### Release readiness\n\n" + "\n".join(
+            f"- {row['package']} / {row['environment']}: {row['state']}"
+            for row in document["environments"]
+        ) + "\n")
+        return _one_of(document.get("verdict"), "release readiness.verdict", ("ready", "not-ready", "nothing-to-release")) == "ready"
+
+    def require_live_r2(self, head: str) -> None:
+        where = "evidence-client operator cutover"
+        result = self.runner.run([self.executable, "operator", "cutover", "--output", "json"],
+                                 cwd=self.repo, env=self.env)
+        if result.returncode != 0:
+            self._refuse(result, "operator cutover")
+        reading = load_json(result.stdout, source=where)
+        if (req_str(reading, "source"), req_str(reading, "authority"), req_sha(reading, "commit")) != ("canonical_main", "r2", head):
+            raise ReleasePathError(where, "canonical main does not authorize R2 at this head")
+
+    @staticmethod
+    def _refuse(output: subprocess.CompletedProcess[str], operation: str) -> None:
+        raise EvidenceClientError(f"evidence-client {operation}", _client_error(output), output.returncode)
+
+    def prepared(self, tag: str) -> dict[str, Any] | None:
+        completed = self._run("prepared", "--tag", tag)
+        if completed.returncode != 0:
+            self._refuse(completed, "prepared")
+        value = load_json(completed.stdout, source=f"prepared release {tag}")
+        if value is None:
+            return None
+        if req_str(value, "kind") != "release_manifest" or req_int(value, "schema_version") not in (1, 2):
+            raise ReleasePathError(tag, "unsupported prepared release manifest")
+        return value
+
+    def publication_recorded(self, tag: str) -> bool:
+        result = self._run("distribution-proof", "--tag", tag)
+        decision = load_json(result.stdout, source=f"distribution proof {tag}")
+        if req_str(decision, "tag") != tag:
+            raise ReleasePathError(tag, "distribution proof names another tag")
+        return result.returncode == 0 and req_str(decision, "state") == "proven"
+
+    def authorize(self, request: Path, plan: Path, *, accepted_plan: Path | None = None) -> Authorization:
+        arguments = ["authorize", "--request", str(request), "--plan", str(plan)]
+        if accepted_plan is not None:
+            arguments += ["--accepted-plan", str(accepted_plan)]
+        completed = self._run(*arguments)
         authorization = parse_authorization(completed.stdout, source="evidence-client release authorize")
         proceeds = authorization.outcome in ("authorized", "nothing-to-release")
         if proceeds != (completed.returncode == 0):
@@ -1530,6 +1659,7 @@ def publish(
     record: Callable[[str], PublicationRecord],
     env: dict[str, str],
     repository: str = CANONICAL_REPOSITORY,
+    notes: dict[str, str] | None = None,
 ) -> PublicationResult:
     """Publish or recover every authorized candidate, one release-plz process
     each, from a fresh clone detached at `head_sha`, the request's head.
@@ -1554,6 +1684,8 @@ def publish(
     if refused:
         return PublicationResult(1, candidates, [f"refused before any mutation: {reason}" for reason in refused])
 
+    if notes is not None and authorization.basis != "recovery" and forge.main_tip() != head_sha:
+        return PublicationResult(1, candidates, ["refused before any mutation: main moved after authorization"])
     status = 0
     for candidate in candidates:
         code = 0
@@ -1565,7 +1697,8 @@ def publish(
                 break
             if candidate.state != COMPLETE:
                 check_previous_release(runner, repo, forge, candidate, head_sha)
-                code = _release_one(runner, repo, workdir, config, candidate, head_sha, env, repository)
+                code = _release_one(runner, repo, workdir, config, candidate, head_sha, env, repository,
+                                    notes[candidate.package] if notes is not None else None)
         except ReleasePathError as error:
             failures.append(f"{candidate.package}: {error}")
             status = 1
@@ -1605,6 +1738,7 @@ def _release_one(
     head_sha: str,
     env: dict[str, str],
     repository: str,
+    notes: str | None = None,
 ) -> int:
     recovery = candidate.state == RECOVERY
     target = workdir / candidate.package
@@ -1624,18 +1758,19 @@ def _release_one(
     # Outside the clone, so the checkout release-plz inspects stays clean.
     config_path = target / "release-plz.toml"
     config_path.write_text(package_release_config(config, candidate.package, recovery=recovery), encoding="utf-8")
-    completed = runner.run(
-        [
-            "release-plz", "release",
-            "--config", str(config_path),
-            "--manifest-path", str(clone / "Cargo.toml"),
-            "--forge", "github",
-            "--repo-url", f"https://github.com/{repository}",
-            "--output", "json",
-        ],
-        cwd=clone,
-        env=env,
-    )
+    command = [
+        "release-plz", "release",
+        "--config", str(config_path),
+        "--manifest-path", str(clone / "Cargo.toml"),
+        "--forge", "github",
+        "--repo-url", f"https://github.com/{repository}",
+        "--output", "json",
+    ]
+    if notes is not None:
+        notes_path = target / "accepted-notes.md"
+        notes_path.write_bytes(notes.encode("utf-8"))
+        command += ["--release-notes-file", str(notes_path)]
+    completed = runner.run(command, cwd=clone, env=env)
     sys.stdout.write(completed.stdout)
     sys.stderr.write(completed.stderr)
     return completed.returncode
@@ -1775,6 +1910,679 @@ def _write_report(path: Path | None, payload: dict[str, Any]) -> None:
         path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 
 
+def parse_proposal(value: Any, pr: int) -> dict[str, Any]:
+    where = "release proposal"
+    keys = ("kind", "schema_version", "pr", "repository", "repository_id", "base",
+            "base_tree", "initial_head", "branch", "bot_id", "packages")
+    _exact(value, where, keys)
+    if (req_str(value, "kind"), req_int(value, "schema_version")) != ("release-proposal", 1):
+        raise ReleasePathError(where, "unsupported document kind or version")
+    if (req_int(value, "pr"), req_int(value, "repository_id"), req_str(value, "repository")) != (
+            pr, CANONICAL_REPOSITORY_ID, CANONICAL_REPOSITORY):
+        raise ReleasePathError(where, "pull request or repository differs from the lookup")
+    for key in ("base", "base_tree", "initial_head"):
+        req_sha(value, key)
+    _positive(value, where, "bot_id")
+    names = _strings(value["packages"], f"{where}.packages")
+    if not names or tuple(sorted(set(names))) != names:
+        raise ReleasePathError(f"{where}.packages", "must be sorted, nonempty and distinct")
+    if not _draft_branch(req_str(value, "branch"), value["base"]) or value["initial_head"] == value["base"]:
+        raise ReleasePathError(where, "invalid draft branch or initial head")
+    return value
+
+
+def _draft_branch(branch: str, base: str) -> bool:
+    return re.fullmatch(re.escape(PR_BRANCH_PREFIX + base) + r"-[1-9][0-9]*-[1-9][0-9]*", branch) is not None
+
+
+def _tree(runner: Runner, repo: Path, oid: str) -> str:
+    tree = _git(runner, repo, "rev-parse", f"{oid}^{{tree}}")
+    return req_sha({"tree": tree}, "tree")
+
+
+def _parents(runner: Runner, repo: Path, oid: str) -> list[str]:
+    return _git(runner, repo, "show", "-s", "--format=%P", oid).split()
+
+
+def _trusted_pull(pull: dict[str, Any], login: str, bot: int) -> bool:
+    return (
+        _lookup(pull, "user.login") == login
+        and type(_lookup(pull, "user.id")) is int
+        and pull["user"]["id"] == bot
+        and _lookup(pull, "user.type") == "Bot"
+        and type(_lookup(pull, "base.repo.id")) is int
+        and pull["base"]["repo"]["id"] == CANONICAL_REPOSITORY_ID
+        and type(_lookup(pull, "head.repo.id")) is int
+        and pull["head"]["repo"]["id"] == CANONICAL_REPOSITORY_ID
+        and _lookup(pull, "base.ref") == "main"
+    )
+
+
+def _draft_report(path: Path) -> list[dict[str, Any]]:
+    where = str(path)
+    value = _exact(load_json(path.read_text(encoding="utf-8"), source=where), where, ("schema_version", "packages"))
+    if req_int(value, "schema_version") != 1 or not isinstance(value["packages"], list):
+        raise ReleasePathError(where, "expected a version 1 draft calculation with packages")
+    packages = value["packages"]
+    for index, package in enumerate(packages):
+        here = f"{where}.packages[{index}]"
+        _exact(package, here, ("name", "manifest", "changelog", "from", "to", "boundaries", "commits"))
+        for field in ("name", "manifest", "changelog", "from", "to"):
+            _within(here, req_str, package, field)
+        if not _SEMVER.fullmatch(package["from"]) or not _SEMVER.fullmatch(package["to"]):
+            raise ReleasePathError(here, "from and to must be SemVer")
+        for field in ("manifest", "changelog"):
+            _literal_path(package[field], f"{here}.{field}")
+        for oid in _strings(package["boundaries"], f"{here}.boundaries"):
+            req_sha({"boundary": oid}, "boundary")
+        if not isinstance(package["commits"], list):
+            raise ReleasePathError(f"{here}.commits", "must be a list")
+        for commit in package["commits"]:
+            _exact(commit, f"{here}.commits[]", ("oid", "paths"))
+            _within(here, req_sha, commit, "oid")
+            for source in _strings(commit["paths"], f"{here}.commits[].paths"):
+                _literal_path(source, f"{here}.commits[].paths")
+    names = [package["name"] for package in packages]
+    if sorted(set(names)) != names:
+        raise ReleasePathError(where, "package names must be sorted and distinct")
+    return packages
+
+
+def _literal_path(path: str, where: str) -> None:
+    if path == ".":
+        return
+    if any(component in ("", ".", "..") for component in path.split("/")) or any(c in path for c in "\\:\0\n\r"):
+        raise ReleasePathError(where, f"invalid repository path {path!r}")
+
+
+def _guard(runner: Runner, repo: Path, executable: str, base: str, head: str) -> dict[str, Any]:
+    result = runner.run([executable, "check", "--repo", str(repo), "--base", base, "--head", head], cwd=repo, env=_git_env())
+    where = "release-guard"
+    verdict = load_json(result.stdout, source=where)
+    _exact(verdict, where, ("schema_version", "base", "base_tree", "head", "head_tree", "outcome", "packages", "paths", "violations"))
+    expected = (base, head, _tree(runner, repo, base), _tree(runner, repo, head))
+    reported = tuple(req_sha(verdict, key) for key in ("base", "head", "base_tree", "head_tree"))
+    if req_int(verdict, "schema_version") != 1 or reported != expected:
+        raise ReleasePathError(where, "guard verdict does not bind the exact committed comparison")
+    outcome = _one_of(verdict.get("outcome"), where, ("conforming", "rejected"))
+    if result.returncode != (0 if outcome == "conforming" else 1):
+        raise ReleasePathError(where, f"exit {result.returncode} disagrees with {outcome}")
+    _strings(verdict["paths"], "release-guard.paths")
+    if not isinstance(verdict["packages"], list) or not isinstance(verdict["violations"], list):
+        raise ReleasePathError(where, "packages and violations must be lists")
+    names = []
+    for package in verdict["packages"]:
+        _exact(package, where, ("name", "manifest", "changelog", "from", "to"))
+        for key in package:
+            req_str(package, key)
+        for key in ("manifest", "changelog"):
+            _literal_path(package[key], f"release-guard.{key}")
+        names.append(package["name"])
+    for violation in verdict["violations"]:
+        _exact(violation, where, ("path", "code", "detail"))
+        for key in ("code", "detail"):
+            req_str(violation, key)
+        if not isinstance(violation["path"], str):
+            raise ReleasePathError(where, "violation path must be a string")
+    if names != sorted(set(names)) or (outcome == "conforming" and (not names or verdict["violations"])):
+        raise ReleasePathError(where, "guard reported inconsistent package selection or violations")
+    return verdict
+
+
+def compare_release(runner: Runner, repo: Path, forge: GitHubForge, client: EvidenceClientRunner,
+                    event: str, head: str, pr: int | None, login: str,
+                    wait: Callable[[float], None] = time.sleep) -> dict[str, Any]:
+    """Prove exact App provenance and landed topology using live forge facts."""
+    outcome = {"schema_version": 1, "head": head}
+    bot = forge.user_id(login)
+    if event == "pull_request":
+        if pr is None:
+            raise ReleasePathError("comparison", "pull requests require their number")
+        pulls = [forge.pull(pr)]
+    else:
+        pulls = [
+            forge.pull(req_int(pull, "number"))
+            for pull in forge.pulls(f"commits/{head}/pulls")
+            if _lookup(pull, "user.login") == login
+        ]
+    candidates = [pull for pull in pulls if _trusted_pull(pull, login, bot)]
+    if not candidates:
+        return {**outcome, "outcome": "ordinary", "reason": "ordinary-change"}
+    if len(candidates) != 1:
+        return {**outcome, "outcome": "unavailable", "reason": "association-mismatch"}
+    pull = candidates[0]
+    number = _positive(pull, "GitHub pull request", "number")
+    outcome["pr"] = number
+
+    def unavailable(reason: str) -> dict[str, Any]:
+        return {**outcome, "outcome": "unavailable", "reason": reason}
+
+    try:
+        proposal = client.proposal(number)
+        if event == "pull_request":
+            for delay in (2, 4, 8):
+                if proposal is not None:
+                    break
+                wait(delay)
+                proposal = client.proposal(number)
+    except ReleasePathError:
+        return unavailable("record-invalid")
+    if proposal is None:
+        return unavailable("record-missing")
+    base = proposal["base"]
+    pull_head = req_sha(pull, "head.sha")
+    forge.fetch_pull_head(number, pull_head)
+    if (proposal["branch"] != req_str(pull, "head.ref") or proposal["bot_id"] != bot
+            or _tree(runner, repo, base) != proposal["base_tree"]):
+        return unavailable("association-mismatch")
+    # The initial draft may have been amended. Its branch still has to fork at H.
+    if _git(runner, repo, "merge-base", base, pull_head) != base:
+        return unavailable("stale-base")
+    tip = forge.main_tip()
+    if event == "pull_request":
+        if pull_head != head or req_str(pull, "state") != "open":
+            return unavailable("association-mismatch")
+        if tip != base or req_sha(pull, "base.sha") != base:
+            return unavailable("stale-base")
+    else:
+        if not req_bool(pull, "merged") or req_sha(pull, "merge_commit_sha") != head:
+            return unavailable("association-mismatch")
+        ancestors = _git_lines(runner, repo, "rev-list", "--first-parent", tip)
+        if head not in ancestors or base not in ancestors[ancestors.index(head) + 1:]:
+            return unavailable("stale-base")
+        if _tree(runner, repo, pull_head) != _tree(runner, repo, head):
+            return unavailable("tree-mismatch")
+        parents = _parents(runner, repo, head)
+        if parents not in ([base], [base, pull_head]):
+            landed = _git_lines(runner, repo, "rev-list", "--first-parent", "--reverse", f"{base}..{head}")
+            proposed = _git_lines(runner, repo, "rev-list", "--reverse", f"{base}..{pull_head}")
+            if len(landed) != len(proposed) or any(
+                _parents(runner, repo, commit) != [previous]
+                for sequence in (landed, proposed)
+                for previous, commit in zip([base, *sequence], sequence)
+            ) or [_tree(runner, repo, item) for item in landed] != [_tree(runner, repo, item) for item in proposed]:
+                return unavailable("tree-mismatch")
+    return {**outcome, "outcome": "verified", "reason": "verified", "base": base,
+            "base_tree": proposal["base_tree"], "head_tree": _tree(runner, repo, head),
+            "packages": proposal["packages"]}
+
+
+def _command_comparison(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
+    repo = args.repo.resolve()
+    head = req_sha({"head": args.head}, "head")
+    try:
+        result = compare_release(runner, repo, _forge(args, env, runner, "GITHUB_TOKEN"),
+                                 EvidenceClientRunner(runner, args.evidence_client, repo=repo, env=env),
+                                 args.event, head, args.pr, _bot_login(env))
+    except (OSError, ReleasePathError, subprocess.SubprocessError) as error:
+        annotate("warning", "release comparison", str(error))
+        result = {"schema_version": 1, "head": head, "outcome": "unavailable", "reason": "comparison-unavailable"}
+        if args.pr:
+            result["pr"] = args.pr
+    _write_report(args.output, result)
+    print(json.dumps(result, separators=(",", ":")))
+    return 0
+
+
+def _calculated_candidates(repo: Path, runner: Runner, forge: Forge, config: ReleaseConfig,
+                           base: str, packages: list[dict[str, Any]]) -> list[Candidate]:
+    versions = workspace_versions(runner, repo, base)
+    candidates = []
+    for p in packages:
+        name, version, manifest = p["name"], p["to"], p["manifest"]
+        if (name not in config.enabled or versions.get(name) != (p["from"], manifest)
+                or _semver_key(version) <= _semver_key(p["from"])):
+            raise ReleasePathError(f"calculation {name}", "package identity, eligibility or version does not match")
+        tag = f"{name}-v{version}"
+        tags = forge.remote_tags(f"{name}-v")
+        if tag in tags or forge.release(tag).exists:
+            raise ReleasePathError(tag, "calculated release tag or Release already exists")
+        previous = previous_release_tag(name, version, tags)
+        candidates.append(Candidate(name, version, tag, manifest, previous, tags.get(previous)))
+    return candidates
+
+
+def _release_notes(runner: Runner, checkout: Path, head: str, guard: str,
+                   path: str, version: str) -> tuple[bytes, int, int]:
+    data = runner.run_bytes(["git", "show", f"{head}:{path}"], cwd=checkout, env=_git_env())
+    if data.returncode != 0:
+        raise ReleasePathError(path, "cannot read the committed changelog")
+    command = [guard, "changelog-section", "--repo", str(checkout), "--commit", head,
+               "--path", path, "--version", version]
+    result = runner.run(command, cwd=checkout, env=_git_env())
+    if result.returncode != 0:
+        raise ReleasePathError(path, "guard could not locate the release notes")
+    section = load_json(result.stdout, source=path)
+    _exact(section, path, ("schema_version", "heading_start", "heading_end", "body_start", "body_end"))
+    start, end = req_int(section, "body_start"), req_int(section, "body_end")
+    if req_int(section, "schema_version") != 1 or not 0 <= start <= end <= len(data.stdout):
+        raise ReleasePathError(path, "guard returned invalid changelog offsets")
+    return data.stdout, start, end
+
+
+def _draft_body(runner: Runner, checkout: Path, head: str, guard: str,
+                packages: list[dict[str, Any]], note_sources: dict[str, tuple[str, str | None]]) -> str:
+    items = []
+    for package in packages:
+        name, version, path = package["name"], package["to"], package["changelog"]
+        data, start, end = _release_notes(runner, checkout, head, guard, path, version)
+        source, bump = note_sources[name]
+        detail = f"{source} notes" + (f", suggested {bump} bump" if bump else "")
+        link = urllib.parse.quote(path, safe="/")
+        items.append((f"- `{name}` → `{version}` ([changelog]({link}), {detail})", data[start:end].decode().strip()))
+    listing = "\n".join(item[0] for item in items)
+    body = "Review the proposed versions and changelogs before merging.\n\n" + listing
+    for package, (_, notes) in zip(packages, items, strict=True):
+        addition = f"\n\n### {package['name']}\n\n{notes}"
+        if len((body + addition).encode()) > 60 * 1024:
+            break
+        body += addition
+    return body
+
+
+NOTES_INPUT_LIMIT = 256 * 1024
+NOTES_OUTPUT_LIMIT = 64 * 1024
+_NOTES_SECRET = re.compile(
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----|(?:gh[pousr]_|github_pat_|sk-(?:proj-)?)\w{12,}|"
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}|(?:Bearer )[-.\w]{16,}|"
+    r"\b[\w.-]*(?:token|password|secret|api[_-]?key)['\"]?\s*[:=]\s*['\"][^$<{\s'\"][^'\"\r\n]*['\"]",
+    re.IGNORECASE,
+)
+_NOTES_SECRET_PATH = re.compile(
+    r'(?:^|[/\s])(?:\.env(?:[.\w-]*)?|id_(?:rsa|ed25519)|[^/\s"]*(?:secret|credential)[^/\s"]*|[^/\s"]+\.(?:pem|p12|key))(?=["\s]|$)',
+    re.IGNORECASE,
+)
+_NOTES_SECRET_ASSIGNMENT = re.compile(
+    r"\b[\w.-]*(?:token|password|secret|api[_-]?key)\s*[:=]\s*(?![A-Za-z_]+\s*[(])[A-Za-z0-9][-A-Za-z0-9_./+=:@]{7,}",
+    re.IGNORECASE,
+)
+
+
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req: Any, fp: Any, code: int, msg: str, headers: Any, newurl: str) -> None:
+        return None
+
+
+def _notes_input(runner: Runner, repo: Path, package: dict[str, Any], base: str) -> str | None:
+    retained: list[dict[str, str]] = []
+    size = 0
+    for commit in package["commits"]:
+        paths = commit["paths"]
+        if not paths or "." in paths or any(_NOTES_SECRET_PATH.search(path) for path in paths):
+            return None
+        oid = commit["oid"]
+        if not _git_is_ancestor(runner, repo, oid, base):
+            return None
+        diff = runner.run_bytes(
+            ["git", "--literal-pathspecs", "show", "--first-parent", "--diff-merges=first-parent",
+             "--format=%B", "--patch", "--no-ext-diff", "--no-textconv", oid, "--", *paths],
+            cwd=repo, env=_git_env(),
+        )
+        if diff.returncode != 0 or size + len(diff.stdout) > NOTES_INPUT_LIMIT:
+            return None
+        size += len(diff.stdout)
+        try:
+            text = diff.stdout.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+        if _NOTES_SECRET.search(text) or _NOTES_SECRET_ASSIGNMENT.search(text) or "\0" in text:
+            return None
+        if any(_NOTES_SECRET_PATH.search(line) for line in text.splitlines()
+               if line.startswith(("diff --git ", "rename from ", "rename to "))):
+            return None
+        retained.append({"oid": oid, "change": text})
+    return json.dumps({"package": package["name"], "from": package["from"], "to": package["to"], "commits": retained})
+
+
+def _git_is_ancestor(runner: Runner, repo: Path, ancestor: str, descendant: str) -> bool:
+    probe = runner.run(["git", "merge-base", "--is-ancestor", ancestor, descendant], cwd=repo, env=_git_env())
+    return probe.returncode == 0
+
+
+def _notes_reply(text: str) -> tuple[str, str]:
+    document = load_json(text, source="notes response")
+    choices = document.get("choices") if isinstance(document, dict) else None
+    if not isinstance(choices, list) or len(choices) != 1 or req_str(choices[0], "finish_reason") != "stop":
+        raise ReleasePathError("notes response", "expected one completed reply")
+    response = load_json(req_str(choices[0], "message.content"), source="notes content")
+    _exact(response, "notes content", ("notes", "bump"))
+    notes = req_str(response, "notes").strip()
+    if (not notes or any(ord(c) < 32 and c not in "\t\r\n" for c in notes)
+            or re.search(r"(?m)^ {0,3}(?:#{1,2}(?!#)\s|\[[^\]]+\]:|[=-]+\s*$)", notes)
+            or re.search(r"<(?:/?[A-Za-z]|!|\?)", notes)):
+        raise ReleasePathError("notes content", "expected Markdown prose without top-level headings, references or HTML")
+    return notes, _one_of(response["bump"], "notes content.bump", ("patch", "minor", "major"))
+
+
+def _request_notes(token: str, prompt: str, inputs: str) -> tuple[str, str]:
+    request = urllib.request.Request(
+        "https://api.z.ai/api/paas/v4/chat/completions",
+        headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
+        data=json.dumps({"model": "glm-5.3-flash", "stream": False, "messages": [
+            {"role": "system", "content": prompt}, {"role": "user", "content": inputs},
+        ]}).encode(),
+    )
+    with urllib.request.build_opener(NoRedirect()).open(request, timeout=45) as response:
+        encoded = response.read(NOTES_OUTPUT_LIMIT + 1)
+    if len(encoded) > NOTES_OUTPUT_LIMIT:
+        raise ReleasePathError("notes response", "response too large")
+    return _notes_reply(encoded.decode("utf-8"))
+
+
+def _apply_draft_notes(runner: Runner, repo: Path, checkout: Path, base: str, draft: str,
+                       guard: str, packages: list[dict[str, Any]], token: str | None,
+                       request_notes: Callable[[str, str, str], tuple[str, str]] = _request_notes,
+                       ) -> tuple[dict[str, tuple[str, str | None]], bool]:
+    sources: dict[str, tuple[str, str | None]] = {}
+    changed = False
+    prompt = _read_revision(runner, repo, base, "prompts/release.md") if token else None
+    for package in packages:
+        name = package["name"]
+        sources[name] = ("deterministic", None)
+        if not token or not prompt or not package["commits"]:
+            continue
+        inputs = _notes_input(runner, repo, package, base)
+        if inputs is None or len(inputs.encode()) > NOTES_INPUT_LIMIT:
+            continue
+        try:
+            notes, bump = request_notes(token, prompt, inputs)
+        except (OSError, TimeoutError, ValueError, ReleasePathError):
+            annotate("notice", "release notes", f"{name}: provider declined or returned unusable notes")
+            continue
+        path = package["changelog"]
+        data, start, end = _release_notes(runner, checkout, draft, guard, path, package["to"])
+        note = f"\n{notes}\n\n".encode()
+        (checkout / path).write_bytes(data[:start] + note + data[end:])
+        sources[name] = ("AI", bump)
+        changed = True
+    return sources, changed
+
+
+def _command_draft_calculate(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
+    repo = args.repo.resolve()
+    head = req_sha({"head": args.head}, "head")
+    forge = _forge(args, env, runner, "GITHUB_TOKEN")
+    if forge.main_tip() != head:
+        raise ReleasePathError("release calculation", "main moved before calculation")
+    work = args.workdir.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    checkout, report = work / "checkout", work / "calculation.json"
+    if checkout.exists() or report.exists():
+        raise ReleasePathError(str(work), "calculation requires a fresh work directory")
+    _git(runner, repo, "clone", "--quiet", "--no-checkout", str(repo), str(checkout))
+    _git(runner, checkout, "remote", "set-url", "origin", f"https://github.com/{CANONICAL_REPOSITORY}.git")
+    _git(runner, checkout, "checkout", "--quiet", "-b", "release-calculation", head)
+    calculation_env = {key: value for key, value in env.items() if not (
+        key.startswith(("EVIDENCE_R2_", "GIT_CONFIG_", "RELEASE_APP_"))
+        or key in {"GITHUB_TOKEN", "GH_TOKEN", "GIT_TOKEN", "ZAI_API_KEY"})}
+    with calculation_environment(calculation_env) as calculation:
+        result = runner.run(["release-plz", "update", "--config", "release-plz.toml",
+                             "--release-draft-report", str(report)], cwd=checkout, env=calculation)
+    if result.returncode != 0:
+        raise ReleasePathError("release-plz update", result.stderr.strip() or f"exit {result.returncode}")
+    packages = _draft_report(report)
+    candidates = _calculated_candidates(repo, runner, forge, _config_at(runner, repo, head), head, packages)
+    _write_report(work / "request.json", release_request(head, candidates))
+    _write_report(work / "packages.json", release_packages(candidates))
+    if not candidates:
+        if _git(runner, checkout, "status", "--porcelain"):
+            raise ReleasePathError("release-plz update", "changed files without selecting a package")
+        return 0
+    _git(runner, checkout, "add", "--all")
+    _git(runner, checkout, "-c", "user.name=Release calculation", "-c", "user.email=release@users.noreply.github.com",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.git/no-hooks", "commit", "--quiet", "-m", "chore(release): propose versions")
+    draft = _git(runner, checkout, "rev-parse", "HEAD")
+    verdict = _guard(runner, checkout, args.release_guard, head, draft)
+    if verdict["outcome"] != "conforming" or verdict["packages"] != [
+            {key: package[key] for key in ("name", "manifest", "changelog", "from", "to")}
+            for package in packages]:
+        raise ReleasePathError("release calculation", "guard rejected the edit or selected a different release set")
+    sources, changed = _apply_draft_notes(runner, repo, checkout, head, draft, args.release_guard, packages,
+                                          env.get("ZAI_API_KEY"))
+    if changed:
+        _git(runner, checkout, "add", "--all")
+        _git(runner, checkout, "-c", "commit.gpgsign=false", "-c", "core.hooksPath=.git/no-hooks",
+             "commit", "--amend", "--quiet", "--no-edit", "--no-gpg-sign",
+             env={**_git_env(), "GIT_COMMITTER_NAME": "Release calculation",
+                  "GIT_COMMITTER_EMAIL": "release@users.noreply.github.com"})
+        draft = _git(runner, checkout, "rev-parse", "HEAD")
+        if _guard(runner, checkout, args.release_guard, head, draft)["outcome"] != "conforming":
+            raise ReleasePathError("release notes", "notes changed content outside the new release section")
+    (work / "body.md").write_text(_draft_body(runner, checkout, draft, args.release_guard, packages, sources), encoding="utf-8")
+    return 0
+
+
+def maintain_drafts(forge: GitHubForge, client: EvidenceClientRunner, head: str, login: str, bot: int,
+                    exact_branch: str | None = None, exact_head: str | None = None) -> dict[str, Any] | None:
+    """Keep an already recorded H draft and preserve any author edits."""
+    found = None
+    for pull in forge.pulls("pulls", "&state=open&base=main"):
+        if not _trusted_pull(pull, login, bot):
+            continue
+        number = _positive(pull, "pull listing", "number")
+        pull = forge.pull(number)
+        if not _trusted_pull(pull, login, bot) or req_str(pull, "state") != "open":
+            continue
+        branch = req_str(pull, "head.ref")
+        match = re.fullmatch(re.escape(PR_BRANCH_PREFIX) + r"([0-9a-f]{40})-[1-9][0-9]*-[1-9][0-9]*", branch)
+        if not match:
+            continue
+        proposal = client.proposal(number)
+        if proposal is not None and (proposal["branch"] != branch or proposal["bot_id"] != bot):
+            raise ReleasePathError(f"PR {number}", "proposal disagrees with the live App and branch")
+        if proposal is not None and proposal["base"] == head:
+            if found is not None:
+                raise ReleasePathError("release drafts", "multiple proposals already exist for the same commit")
+            found = pull
+        elif proposal is None and branch == exact_branch and req_sha(pull, "head.sha") == exact_head:
+            if found is not None:
+                raise ReleasePathError("release drafts", "multiple proposals already exist for the same commit")
+            found = pull
+        elif proposal is not None or req_bool(pull, "draft"):
+            if forge.main_tip() != head:
+                raise ReleasePathError("release drafts", "main moved during draft maintenance")
+            forge.close_draft(number)
+    return found
+
+
+def _command_propose(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
+    repo = args.repo.resolve()
+    work = args.workdir.resolve()
+    token = env.get("GIT_TOKEN")
+    if not token or env.get("GITHUB_REPOSITORY") != CANONICAL_REPOSITORY:
+        raise ReleasePathError("release proposal", "a canonical release App installation token is required")
+    head = req_sha({"head": args.head}, "head")
+    login = _bot_login(env)
+    forge = _forge(args, env, runner, "GIT_TOKEN")
+    client = EvidenceClientRunner(runner, args.evidence_client, repo=repo, env=env)
+    client.require_live_r2(head)
+    if forge.main_tip() != head:
+        raise ReleasePathError("release proposal", "main moved before proposal maintenance")
+    bot = forge.user_id(login)
+    checkout = work / "checkout"
+    draft = _git(runner, checkout, "rev-parse", "HEAD")
+    run_id = _positive({ "id": int(env.get("GITHUB_RUN_ID", "0")) }, "release proposal", "id")
+    attempt = _positive({ "attempt": int(env.get("GITHUB_RUN_ATTEMPT", "0")) }, "release proposal", "attempt")
+    branch = f"{PR_BRANCH_PREFIX}{head}-{run_id}-{attempt}"
+    existing = maintain_drafts(forge, client, head, login, bot, branch, draft)
+    already_recorded = existing is not None and client.proposal(req_int(existing, "number")) is not None
+    request_path = work / "request.json"
+    request = parse_release_request(request_path.read_text(encoding="utf-8"))
+    if request["head"] != head:
+        raise ReleasePathError("release request", "calculation does not bind the proposed base")
+    if not request["candidates"]:
+        client.ready(request_path, args.plan)
+        return 0
+    verdict = _guard(runner, checkout, args.release_guard, head, draft)
+    candidates = {item["package"]: item["version"] for item in request["candidates"]}
+    if (_parents(runner, checkout, draft) != [head] or verdict["outcome"] != "conforming"
+            or candidates != {p["name"]: p["to"] for p in verdict["packages"]}):
+        raise ReleasePathError("release proposal", "calculation does not match the release request")
+    if not client.ready(request_path, args.plan) or already_recorded:
+        return 0
+    if forge.main_tip() != head:
+        raise ReleasePathError("release proposal", "main moved after readiness evaluation")
+    if existing is None:
+        ref = f"refs/heads/{branch}"
+        remote = _git(runner, checkout, "ls-remote", "--refs", "origin", ref, env=forge.git_env)
+        if not remote:
+            _git(runner, checkout, "push", f"--force-with-lease={ref}:", "origin", f"{draft}:{ref}", env=forge.git_env)
+        elif remote.split() != [draft, ref]:
+            raise ReleasePathError("release proposal", "proposal branch already points somewhere else")
+        if forge.main_tip() != head:
+            raise ReleasePathError("release proposal", "main moved before opening the draft")
+        try:
+            existing = forge.open_draft(branch, "Release proposed package versions",
+                                        (work / "body.md").read_text(encoding="utf-8"))
+        except ReleasePathError:
+            existing = maintain_drafts(forge, client, head, login, bot, branch, draft)
+            if existing is None:
+                raise
+    number = _positive(existing, "draft", "number")
+    if (not _trusted_pull(existing, login, bot) or req_str(existing, "head.ref") != branch
+            or req_sha(existing, "head.sha") != draft or not req_bool(existing, "draft")):
+        raise ReleasePathError("release proposal", "GitHub returned a different pull request")
+    document = {"schema_version": 1, "kind": "release-proposal", "repository_id": CANONICAL_REPOSITORY_ID,
+                "repository": CANONICAL_REPOSITORY, "pr": number, "base": head, "base_tree": verdict["base_tree"],
+                "initial_head": draft, "branch": branch, "bot_id": bot, "packages": sorted(candidates)}
+    client.put_proposal(document)
+    return 0
+
+
+def _request_candidates(runner: Runner, repo: Path, forge: Forge, request: dict[str, Any]) -> list[Candidate]:
+    head = request["head"]
+    versions = workspace_versions(runner, repo, head)
+    candidates = []
+    for item in request["candidates"]:
+        name, version, tag = item["package"], item["version"], item["tag"]
+        if name not in versions or versions[name][0] != version:
+            raise ReleasePathError(name, "requested version differs from the accepted manifest")
+        previous = item.get("previous_tag")
+        candidates.append(Candidate(name, version, tag, versions[name][1], previous,
+                                    forge.remote_tag_target(previous) if previous else None))
+    return candidates
+
+
+def _accepted_request(forge: Forge, head: str, verdict: dict[str, Any]) -> list[Candidate]:
+    candidates = []
+    for package in verdict["packages"]:
+        name, version = package["name"], package["to"]
+        tags = forge.remote_tags(f"{name}-v")
+        tag = f"{name}-v{version}"
+        if tag in tags and tags[tag] != head:
+            raise ReleasePathError(tag, "existing tag targets a different commit")
+        previous = previous_release_tag(name, version, tags)
+        candidates.append(Candidate(name, version, tag, package["manifest"], previous, tags.get(previous)))
+    return candidates
+
+
+def _recovery_request(runner: Runner, repo: Path, forge: GitHubForge,
+                      client: EvidenceClientRunner, enabled: frozenset[str]) -> dict[str, Any] | None:
+    pending: dict[str, dict[str, Any]] = {}
+    seen = set()
+    for name in sorted(enabled):
+        prefix = f"{name}-v"
+        tags = forge.remote_tags(prefix)
+        tagged = [tag for tag in tags if tag.startswith(prefix) and _SEMVER.fullmatch(tag[len(prefix):])]
+        if not tagged:
+            continue
+        latest = max(tagged, key=lambda tag: _semver_key(tag[len(prefix):]))
+        if latest in seen:
+            continue
+        manifest = client.prepared(latest)
+        if manifest is None:
+            continue
+        head = req_sha(manifest, "head")
+        batch = manifest["batch"]
+        candidates = [entry["candidate"] for entry in batch]
+        if not any(item["tag"] == latest for item in candidates):
+            raise ReleasePathError(latest, "prepared release does not include its lookup tag")
+        request = parse_release_request(json.dumps({"kind": "release_request", "schema_version": 1,
+            "repository_id": CANONICAL_REPOSITORY_ID, "head": head,
+            "candidates": sorted(candidates, key=lambda item: item["package"])}))
+        seen.update(item["tag"] for item in candidates)
+        entries = _request_candidates(runner, repo, forge, request)
+        if any(classify(candidate, forge, head).state != COMPLETE for candidate in entries) or (
+            manifest.get("approval") and not all(client.publication_recorded(c.tag) for c in entries)
+        ):
+            pending[manifest["lead_tag"]] = request
+    if len(pending) > 1:
+        raise ReleasePathError("pending releases", "multiple in-flight batches need recovery")
+    return next(iter(pending.values()), None)
+
+
+def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str) -> dict[str, Any]:
+    clean = {key: value for key, value in _git_env().items() if not (
+        key.startswith(("EVIDENCE_R2_", "GIT_CONFIG_", "RELEASE_APP_"))
+        or key in {"GITHUB_TOKEN", "GH_TOKEN", "GIT_TOKEN", "ZAI_API_KEY"})}
+    command = [sys.executable, str(source / "scripts/ci/affected_scope.py"), "--repo", str(checkout),
+               "--resolved-plan", *argv]
+    result = runner.run(command, cwd=source, env=clean)
+    if result.returncode != 0:
+        raise ReleasePathError("affected scope", result.stderr.strip() or f"exit {result.returncode}")
+    return load_json(result.stdout, source="affected scope")
+
+
+def _compare_plan(runner: Runner, repo: Path, forge: GitHubForge, client: EvidenceClientRunner,
+                  head: str, login: str, guard: str, directory: Path) -> tuple[dict[str, Any], Path | None]:
+    comparison = compare_release(runner, repo, forge, client, "push", head, None, login)
+    if comparison["outcome"] != "verified":
+        return comparison, None
+    source = Path(__file__).resolve().parents[2]
+    compare_file = directory / "comparison.json"
+    accepted_plan = directory / "accepted-plan.json"
+    _write_report(compare_file, comparison)
+    plan = _run_planner(runner, source, repo, "--event", "push", "--base", comparison["base"],
+                        "--head", head, "--release-comparison", str(compare_file),
+                        "--release-guard", guard, "--plan-out", str(accepted_plan))
+    verdict = req_object(plan, "release_comparison")
+    return verdict, accepted_plan
+
+
+def _ready_plan(runner: Runner, repo: Path, work: Path, head: str) -> None:
+    source = Path(__file__).resolve().parents[2]
+    with tempfile.TemporaryDirectory(prefix="release-plan-") as temporary:
+        checkout = Path(temporary) / "checkout"
+        _git(runner, repo, "clone", "--quiet", "--no-checkout", str(repo), str(checkout))
+        _git(runner, checkout, "checkout", "--quiet", "--detach", head)
+        _run_planner(runner, source, checkout, "--head", head,
+                     "--release-packages-file", str(work / "packages.json"),
+                     "--plan-out", str(work / "release-plan.json"))
+
+
+def _command_admit(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
+    repo, work = args.repo.resolve(), args.workdir.resolve()
+    work.mkdir(parents=True, exist_ok=True)
+    head = req_sha({"head": args.head}, "head")
+    forge = _forge(args, env, runner, "GITHUB_TOKEN")
+    client = EvidenceClientRunner(runner, args.evidence_client, repo=repo, env=env)
+    if forge.main_tip() != head:
+        raise ReleasePathError("release admission", "main moved before admission")
+    recovery = _recovery_request(runner, repo, forge, client, _config_at(runner, repo, head).enabled)
+    if recovery is not None:
+        _write_report(work / "request.json", recovery)
+        names = [item["package"] for item in recovery["candidates"]]
+        _write_report(work / "packages.json", {"kind": "release_packages", "schema_version": 1, "packages": names})
+        _ready_plan(runner, repo, work, recovery["head"])
+        _write_report(work / "admission.json", {"mode": "recover", "head": recovery["head"]})
+        return 0
+
+    result, _ = _compare_plan(runner, repo, forge, client, head, _bot_login(env), args.release_guard, work)
+    if result["outcome"] == "ordinary":
+        _write_report(work / "admission.json", {"mode": "draft", "head": head})
+        return 0
+    if result["outcome"] != "conforming":
+        _write_report(work / "admission.json", {"mode": "refused", "head": head, "reason": result["reason"]})
+        annotate("error", "release admission", result["reason"])
+        return 1
+    candidates = _accepted_request(forge, head, result["verdict"])
+    _write_report(work / "request.json", release_request(head, candidates))
+    _write_report(work / "packages.json", release_packages(candidates))
+    _ready_plan(runner, repo, work, result["base"])
+    _write_report(work / "admission.json", {"mode": "publish", "head": head})
+    return 0
+
+
 def _command_request(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
     repo = args.repo.resolve()
     forge = _forge(args, env, runner, args.token_env)
@@ -1830,7 +2638,10 @@ def _command_publish(args: argparse.Namespace, env: dict[str, str], runner: Runn
     head_sha = request["head"]
     config = _config_at(runner, repo, head_sha)
     forge = _forge(args, env, runner, "GIT_TOKEN")
-    candidates = publication_candidates(runner, repo, head_sha, config, forge)
+    if args.release_guard:
+        candidates = _request_candidates(runner, repo, forge, request)
+    else:
+        candidates = publication_candidates(runner, repo, head_sha, config, forge)
     if release_request(head_sha, candidates) != request:
         raise ReleasePathError(str(args.request), f"does not name the release candidates at {head_sha}; write it again")
     context = _publication_context(head_sha, env)
@@ -1840,12 +2651,44 @@ def _command_publish(args: argparse.Namespace, env: dict[str, str], runner: Runn
     # The App token lets the client see draft Releases, which a read token cannot.
     client = EvidenceClientRunner(runner, args.evidence_client, repo=repo,
                                   env={**env, "GITHUB_TOKEN": token, "GH_TOKEN": token})
-    authorization = client.authorize(args.request, args.plan)
-    release_env = automation_env(dict(env), token=token, bot_login=login, bot_id=forge.user_id(login))
+    notes = None
+    if args.release_guard:
+        with tempfile.TemporaryDirectory(prefix="release-approval-") as temporary:
+            accepted = None
+            compared = None
+            if args.reviewed:
+                if forge.main_tip() != head_sha:
+                    raise ReleasePathError("release authorization", "main moved before the accepted comparison")
+                compared, accepted = _compare_plan(runner, repo, forge, client, head_sha, login,
+                                                   args.release_guard, Path(temporary))
+                if compared["outcome"] != "conforming" or accepted is None:
+                    raise ReleasePathError("release authorization", "accepted comparison is no longer conforming")
+                checked = _accepted_request(forge, head_sha, compared["verdict"])
+                if release_request(head_sha, checked) != request:
+                    raise ReleasePathError("release authorization", "accepted packages, version or previous tags changed")
+            else:
+                prepared = next((manifest for manifest in (client.prepared(c.tag) for c in candidates) if manifest), None)
+                if prepared is not None and prepared.get("approval"):
+                    compared = {"verdict": _guard(runner, repo, args.release_guard, prepared["approval"]["base"], head_sha)}
+                    if compared["verdict"]["outcome"] != "conforming":
+                        raise ReleasePathError("release recovery", "stored comparison no longer conforms")
+            if compared is not None:
+                notes = {}
+                for package in compared["verdict"]["packages"]:
+                    data, start, end = _release_notes(runner, repo, head_sha, args.release_guard,
+                                                      package["changelog"], package["to"])
+                    notes[package["name"]] = data[start:end].decode("utf-8").strip()
+                if set(notes) != {candidate.package for candidate in candidates}:
+                    raise ReleasePathError("release notes", "accepted changelogs and publication set differ")
+            authorization = client.authorize(args.request, args.plan, accepted_plan=accepted)
+    else:
+        authorization = client.authorize(args.request, args.plan)
+    executor_env = {key: value for key, value in env.items() if not key.startswith("EVIDENCE_R2_")}
+    release_env = automation_env(executor_env, token=token, bot_login=login, bot_id=forge.user_id(login))
     args.workdir.mkdir(parents=True, exist_ok=True)
     result = publish(runner=runner, forge=forge, repo=repo, workdir=args.workdir, config=config,
                      candidates=candidates, head_sha=head_sha, authorization=authorization, record=client.record_result,
-                     env=release_env, repository=env.get("GITHUB_REPOSITORY", CANONICAL_REPOSITORY))
+                     env=release_env, repository=env.get("GITHUB_REPOSITORY", CANONICAL_REPOSITORY), notes=notes)
     _write_report(args.output, {"context": context, "exit_status": result.exit_status, "failures": result.failures,
                                 "authorization": {"outcome": authorization.outcome, "basis": authorization.basis,
                                                   "reasons": list(authorization.reasons)},
@@ -1890,8 +2733,11 @@ def _command_bootstrap_publish(args: argparse.Namespace, env: dict[str, str], ru
 def _command_update(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
     """The dry run's calculation: `release-plz update`, edits left in place.
     No credential is added; its exit status is the command's."""
+    command = ["release-plz", "update", "--config", "release-plz.toml"]
+    if args.draft_report:
+        command += ["--release-draft-report", str(args.draft_report.resolve())]
     with calculation_environment(dict(env)) as calculation:
-        completed = runner.run(["release-plz", "update", "--config", "release-plz.toml"],
+        completed = runner.run(command,
                                cwd=args.repo.resolve(), env=calculation)
     sys.stdout.write(completed.stdout)
     sys.stderr.write(completed.stderr)
@@ -1969,6 +2815,8 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
     publish_command.add_argument("--evidence-client", default=DEFAULT_EVIDENCE_CLIENT, help="the pinned client binary")
     publish_command.add_argument("--workdir", type=Path, required=True, help="disposable clones and configuration")
     publish_command.add_argument("--output", type=Path)
+    publish_command.add_argument("--release-guard")
+    publish_command.add_argument("--reviewed", action="store_true", help="recheck an unstarted accepted release")
 
     boot_check = commands.add_parser("bootstrap-check", help=f"refuse unless {BOOTSTRAP_TAG} can be bootstrapped at a head")
     boot_check.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1984,6 +2832,32 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
     update = commands.add_parser("update", help="run release-plz update in the release calculation environment")
     update.add_argument("--repo", type=Path, default=Path.cwd())
+    update.add_argument("--draft-report", type=Path)
+
+    comparison = commands.add_parser("comparison", help="verify a release proposal using live GitHub and R2")
+    comparison.add_argument("--repo", type=Path, default=Path.cwd())
+    comparison.add_argument("--event", required=True, choices=["pull_request", "push"])
+    comparison.add_argument("--head", required=True)
+    comparison.add_argument("--pr", type=int)
+    comparison.add_argument("--evidence-client", default="evidence-client")
+    comparison.add_argument("--output", type=Path)
+
+    admit = commands.add_parser("admit", help="read-only selection of the next protected release operation")
+    admit.add_argument("--repo", type=Path, default=Path.cwd())
+    admit.add_argument("--head", required=True)
+    admit.add_argument("--workdir", required=True, type=Path)
+    admit.add_argument("--release-guard", required=True)
+    admit.add_argument("--evidence-client", default="evidence-client")
+
+    for name in ("draft-calculate", "propose"):
+        draft = commands.add_parser(name, help="calculate release content" if name == "draft-calculate" else "open a protected release draft")
+        draft.add_argument("--repo", type=Path, default=Path.cwd())
+        draft.add_argument("--head", required=True)
+        draft.add_argument("--workdir", required=True, type=Path)
+        draft.add_argument("--release-guard", required=True)
+        if name == "propose":
+            draft.add_argument("--plan", required=True, type=Path)
+            draft.add_argument("--evidence-client", default="evidence-client")
 
     report = commands.add_parser("calculation-report", help="summarize what a local release-plz update changed")
     report.add_argument("--repo", type=Path, default=Path.cwd())
@@ -1993,6 +2867,10 @@ def _parse_args(argv: Sequence[str]) -> argparse.Namespace:
 
 _COMMANDS = {
     "diagnose": _command_diagnose,
+    "comparison": _command_comparison,
+    "admit": _command_admit,
+    "draft-calculate": _command_draft_calculate,
+    "propose": _command_propose,
     "request": _command_request,
     "inventory": _command_inventory,
     "publish": _command_publish,
@@ -2012,7 +2890,7 @@ def main(argv: Sequence[str] | None = None, *, env: dict[str, str] | None = None
             return 2
     try:
         return _COMMANDS[args.command](args, dict(os.environ) if env is None else env, runner or Runner())
-    except ReleasePathError as error:
+    except (ReleasePathError, OSError, ValueError, subprocess.SubprocessError) as error:
         annotate("error", "release path", str(error))
         return 1
 

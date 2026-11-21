@@ -1,0 +1,13 @@
+[package]
+name = "release-guard"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+release = { path = "../lib" }
+serde_json = "1"
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+tempfile = "3"

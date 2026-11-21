@@ -64,6 +64,7 @@ for leaked in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_CONFIG_COUNT",
 
 CANONICAL = rp.CANONICAL_REPOSITORY
 BOT = "rusty-biscuit-release[bot]"
+BOT_ID = 4242
 SHIPPED_CONFIG = (ROOT / "release-plz.toml").read_text(encoding="utf-8")
 CASES: list = []
 
@@ -1732,6 +1733,185 @@ def the_bootstrap_commands_check_then_publish_the_client_once():
         assert code == 1 and "already has release tags" in text, (code, text)
         code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
         assert code == 1 and "refused before any mutation" in text and runner.calls == [], (code, text)
+
+@case
+def protected_draft_is_idempotent_and_checks_main_after_readiness():
+    from collections import deque
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    repo = SCRATCH / "reviewed-drafts"
+    work = repo / "state"
+    work.mkdir(parents=True)
+    (work / "body.md").write_text("Deterministic notes", encoding="utf-8")
+    head, draft, tree = "a" * 40, "b" * 40, "c" * 40
+    candidate = rp.Candidate("git-wt-cli", "0.1.1", "git-wt-cli-v0.1.1", "worktree/cli/Cargo.toml")
+    rp._write_report(work / "request.json", rp.release_request(head, [candidate]))
+    calls = []
+    pulls = {}
+    records = {}
+    tips = deque()
+    branch = f"{rp.PR_BRANCH_PREFIX}{head}-5-1"
+
+    def pull(number, ref, sha):
+        return {"number": number, "state": "open", "draft": True, "user": {"login": BOT, "id": BOT_ID, "type": "Bot"},
+                "base": {"ref": "main", "sha": head, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}},
+                "head": {"ref": ref, "sha": sha, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}}}
+
+    class Forge:
+        git_env = {}
+
+        def main_tip(self):
+            return tips.popleft() if tips else head
+
+        def user_id(self, login):
+            assert login == BOT
+            return BOT_ID
+
+        def pulls(self, route, query):
+            return list(pulls.values())
+
+        def pull(self, number):
+            return pulls[number]
+
+        def close_draft(self, number):
+            calls.append(("close", number))
+            pulls.pop(number)
+
+        def open_draft(self, ref, title, body):
+            assert body == "Deterministic notes"
+            calls.append(("open", ref))
+            pulls[9] = pull(9, ref, draft)
+            return pulls[9]
+
+    class Client:
+        def require_live_r2(self, at):
+            assert at == head
+
+        def ready(self, request, plan):
+            calls.append(("ready", request))
+            return True
+
+        def proposal(self, number):
+            return records.get(number)
+
+        def put_proposal(self, doc):
+            calls.append(("put", doc["pr"]))
+            records[doc["pr"]] = rp.parse_proposal(doc, doc["pr"])
+
+    def git_call(runner, checkout, *args, **kwargs):
+        if args[0] == "rev-parse":
+            return draft
+        if args[0] == "push":
+            calls.append(("push", args[-1]))
+            return ""
+        if args[0] == "ls-remote":
+            return ""
+        raise AssertionError(args)
+
+    args = SimpleNamespace(repo=repo, workdir=work, head=head, plan=work / "plan.json",
+                           evidence_client="fake-client", release_guard="fake-guard")
+    env = {"GIT_TOKEN": "app-token", "GITHUB_REPOSITORY": rp.CANONICAL_REPOSITORY,
+           "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_RUN_ID": "5", "GITHUB_RUN_ATTEMPT": "1"}
+    with patch.object(rp, "_forge", return_value=Forge()), patch.object(rp, "EvidenceClientRunner", return_value=Client()), \
+            patch.object(rp, "_git", side_effect=git_call), patch.object(rp, "_parents", return_value=[head]), \
+            patch.object(rp, "_guard", return_value={"outcome": "conforming", "base_tree": tree,
+                                                   "packages": [{"name": candidate.package, "to": candidate.version}]}):
+        stale = "d" * 40
+        stale_branch = f"{rp.PR_BRANCH_PREFIX}{stale}-4-1"
+        pulls[8] = pull(8, stale_branch, draft)
+        records[8] = {"base": stale, "branch": stale_branch, "bot_id": BOT_ID}
+        assert rp._command_propose(args, env, rp.Runner()) == 0
+        assert [action for action, _ in calls] == ["close", "ready", "push", "open", "put"], calls
+        assert records[9]["base"] == head and records[9]["branch"] == branch
+        pulls[9]["head"]["sha"] = "e" * 40  # Author's edit.
+        calls.clear()
+        assert rp._command_propose(args, {**env, "GITHUB_RUN_ATTEMPT": "2"}, rp.Runner()) == 0
+        assert pulls[9]["head"]["sha"] == "e" * 40 and not any(action != "ready" for action, _ in calls)
+        pulls.clear()
+        calls.clear()
+        tips.extend((head, stale))
+        try:
+            rp._command_propose(args, env, rp.Runner())
+        except rp.ReleasePathError as error:
+            assert "main moved after readiness" in str(error)
+        else:
+            raise AssertionError("late main movement must prevent opening the draft")
+        assert [action for action, _ in calls] == ["ready"]
+
+
+@case
+def declined_release_notes_preserve_the_deterministic_section():
+    from unittest.mock import patch
+    checkout = SCRATCH / "declined-notes"
+    checkout.mkdir()
+    notes = checkout / "CHANGELOG.md"
+    notes.write_bytes(b"## [0.1.1]\n\nDeterministic notes.\n")
+    entry = {"name": "git-wt-cli", "commits": [{"oid": "a" * 40}], "changelog": "CHANGELOG.md", "to": "0.1.1"}
+    with patch.object(rp, "_read_revision", return_value="Write notes"), patch.object(rp, "_notes_input", return_value="{}"):
+        def declined(*args):
+            raise PermissionError("declined")
+        sources, changed = rp._apply_draft_notes(rp.Runner(), checkout, checkout, "a" * 40, "b" * 40,
+                                                   "guard", [entry], "private", declined)
+    assert sources == {"git-wt-cli": ("deterministic", None)} and not changed
+    assert notes.read_bytes() == b"## [0.1.1]\n\nDeterministic notes.\n"
+    entry.update({"from": "0.1.0", "commits": [{"oid": "a" * 40, "paths": ["config.json"]}]})
+    with (patch.object(rp, "_read_revision", return_value="Write notes"),
+          patch.object(rp, "_git_is_ancestor", return_value=True),
+          patch.object(rp.Runner, "run_bytes") as git_bytes,
+          patch.object(rp, "_release_notes", return_value=(notes.read_bytes(), 11, len(notes.read_bytes())))):
+        requests = []
+
+        def capture(*args):
+            requests.append(args)
+            return "Draft notes.", "major"
+
+        committed_patch = b'+{"api_key": "synthetic-test-value"}\n'
+        git_bytes.return_value = subprocess.CompletedProcess([], 0, committed_patch, b"")
+        sources, changed = rp._apply_draft_notes(rp.Runner(), checkout, checkout, "a" * 40, "b" * 40,
+                                                  "guard", [entry], "private", capture)
+        assert requests == []
+        assert sources == {"git-wt-cli": ("deterministic", None)} and not changed
+        assert notes.read_bytes() == b"## [0.1.1]\n\nDeterministic notes.\n"
+
+        committed_patch = b'+{"api_mode": "read-only"}\n'
+        git_bytes.return_value = subprocess.CompletedProcess([], 0, committed_patch, b"")
+        sources, changed = rp._apply_draft_notes(rp.Runner(), checkout, checkout, "a" * 40, "b" * 40,
+                                                  "guard", [entry], "private", capture)
+        assert len(requests) == 1 and "read-only" in requests[0][2]
+        assert sources == {"git-wt-cli": ("AI", "major")} and changed
+        assert notes.read_bytes() == b"## [0.1.1]\n\nDraft notes.\n\n"
+
+
+@case
+def release_comparison_requires_the_live_app_and_record():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+    head, base, tree = "b" * 40, "a" * 40, "c" * 40
+    branch = f"{rp.PR_BRANCH_PREFIX}{base}-5-1"
+    pull = {"number": 9, "state": "open", "user": {"login": BOT, "id": BOT_ID, "type": "Bot"},
+            "base": {"ref": "main", "sha": base, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}},
+            "head": {"ref": branch, "sha": head, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}}}
+    record = {"base": base, "base_tree": tree, "branch": branch, "bot_id": BOT_ID, "packages": ["git-wt-cli"]}
+    attempts = []
+    forge = SimpleNamespace(user_id=lambda login: BOT_ID, pull=lambda number: pull, main_tip=lambda: base,
+                            fetch_pull_head=lambda number, sha: None)
+    client = SimpleNamespace(proposal=lambda number: record)
+    with patch.object(rp, "_tree", return_value=tree), patch.object(rp, "_git", return_value=base):
+        verify = lambda: rp.compare_release(rp.Runner(), SCRATCH, forge, client, "pull_request", head, 9, BOT, attempts.append)
+        result = verify()
+        assert result["outcome"] == "verified" and result["base"] == base and result["packages"] == ["git-wt-cli"]
+        pull["user"]["id"] = BOT_ID + 1
+        assert verify()["reason"] == "ordinary-change"
+        pull["user"]["id"] = BOT_ID
+        record["branch"] = "release-plz-a-different-draft"
+        assert verify()["reason"] == "association-mismatch"
+        record["branch"] = branch
+        forge.main_tip = lambda: "d" * 40
+        assert verify()["reason"] == "stale-base"
+        client.proposal = lambda number: None
+        assert verify()["reason"] == "record-missing" and attempts == [2, 4, 8]
+
 
 if sys.argv[2:] == ["--list"]:
     print("\n".join(function.__name__ for function in CASES))

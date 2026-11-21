@@ -85,6 +85,7 @@ jobs:
           mkdir -p "${RUNNER_TEMP}/release-diagnostics"
           GIT_TRACE="${RUNNER_TEMP}/release-diagnostics/git-trace.log" \
             python3 scripts/ci/release_path.py update \
+              --draft-report "${RUNNER_TEMP}/release-calculation-private.json" \
             > "${RUNNER_TEMP}/release-diagnostics/update.stdout.log" 2> "${RUNNER_TEMP}/release-diagnostics/update.stderr.log"
 
       - name: Report what the calculation changed
