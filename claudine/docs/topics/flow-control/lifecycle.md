@@ -2033,9 +2033,12 @@ The driver starts at the plan's `phase` and works like this:
         evidence: "84 tests passed, zero slow tests"
   ```
 
-  If a prerequisite is missing, the agent writes `status: blocked` with
-  `reason`, `prerequisite`, and `completed_work`. The run then fails with that
-  reason and prerequisite.
+  If something outside the repository is missing (a credential, an
+  unreachable host, or an action only the author can take), the agent writes
+  `status: blocked` with `reason`, `prerequisite`, and `completed_work`. The
+  run then fails with that reason and prerequisite. Work the agent can do in
+  the checkout, such as a failing test or an unmigrated fixture, never counts
+  as blocked.
 - **After the agent exits**, the driver advances only when `phase_result`
   names this phase as a number, is `complete`, and lists its `checks`. It then
   sets the plan's `phase` to the next phase and `completed_phase` in the log.

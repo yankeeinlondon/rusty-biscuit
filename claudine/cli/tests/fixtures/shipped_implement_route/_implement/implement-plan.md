@@ -273,9 +273,15 @@ the artifact, keep going, and let the review pick it up.
 - if later work depends on a decision a human might reverse, build it on your
   decision anyway; redoing it after review costs less than a stalled run
 - the only reason to stop is that the phase **cannot be completed at all**
-  (for example, a required credential or host is unavailable). Then fail the
-  phase: say exactly what is blocked in your final output and in the log, and
-  exit with an error, so the pipeline does not treat the run as finished
+  because something outside this repository is missing: a credential, a
+  host or service you cannot reach, or an action only the author can take
+  (a merge, a production change, an account setup). Then fail the phase: say
+  exactly what is blocked in your final output and in the log, and record a
+  `blocked` result (see "Record the Phase Result")
+- work you can do in this checkout is never a reason to stop, however large:
+  code, tests, fixtures, workflows, docs, migrations, or rerunning a gate. A
+  failing test, including one that guards older behavior this phase replaces,
+  is work to finish, not a blocker. Keep going until it is done
 
 ### Handoff to the Next Phase
 
@@ -327,8 +333,12 @@ phase_result:
 
 For any check the affected-scope calculator exempts, use `outcome: scope-exempt`
 and add `scope: { packages: [], change_class: <reported change class> }` to
-the entry. If a prerequisite prevents completion, record the problem and any
-work that finished, using an empty list when applicable.
+the entry.
+
+Record `status: blocked` only for a prerequisite outside this repository (see
+"Decisions Are Yours"), never for work left in this checkout. The
+`prerequisite` names what someone other than you must provide. Record the
+problem and any work that finished, using an empty list when applicable.
 
 ```yaml
 phase_result:
