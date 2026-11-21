@@ -4,701 +4,693 @@ plan: features/2026-11-13-r2-evidence/plan.md
 implemented_by: claude/opus
 started_phase: 1
 source_files_during_phase_1:
-  - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+- darkmatter/cli/tests/l1/schema_validate_yaml.rs
 docs_updated_during_phase_1:
-  - docs/cicd/schema-versions.md
-  - features/2026-11-13-r2-evidence/caller-ledger.md
-  - schemas/ci-evidence.yaml
+- docs/cicd/schema-versions.md
+- features/2026-11-13-r2-evidence/caller-ledger.md
+- schemas/ci-evidence.yaml
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
 packages:
-  - darkmatter
-  - darkmatter-cli
-  - evidence-client
-  - evidence-client-cli
-  - queue-cli
-  - release
-  - release-guard
-  - repo-deps
-  - sniff-detection-cli
-  - test-toolkit
-  - tree-hugger
-  - tree-hugger-cli
-  - unchained-ai-cli
+- darkmatter
+- darkmatter-cli
+- evidence-client
+- evidence-client-cli
+- queue-cli
+- release
+- release-guard
+- repo-deps
+- sniff-detection-cli
+- test-toolkit
+- tree-hugger
+- tree-hugger-cli
+- unchained-ai-cli
 decisions_for_review:
-  - |-
-    Placeholder operations return an error instead of panicking. The plan fixes the six core async methods of EvidenceClient, but they are built in Phases 2 to 4. Until then each one returns EvidenceError::Unimplemented, which the CLI maps to exit 7 ("unavailable"), so an unbuilt operation can never look like a finished evaluation that found nothing. The alternatives were todo!() panics, or leaving the methods out until their phase. The variant is deleted once the last operation lands. Picking another option means editing only lib/src/client.rs, lib/src/error.rs, and one test.
-  - |-
-    The injected traits (GitObjects, Forge, LocalBytes, Clock) have small, provisional method sets: tree entry, blob, ancestry, and commit tree for Git; pull_request for the forge; a bounded native-path read for local bytes; now() for the clock. The plan names the traits but not their methods. The ObjectStore methods follow the plan exactly. The phase that implements each trait may extend it. Request and result types (PendingBundle, PromotionRequest, ReleaseRequest, and others) hold only the fields the rules already fix.
-  - |-
-    I added an `evidence-client compatibility` command and a version-1 "compatibility" document kind. The command prints the document-generation table as JSON. It is on the plan's fixed command list, but its output shape was not specified. Its purpose is to let a caller refuse a mismatched binary before handing it documents, which also serves Phase 6's version-specific binary checks. Changing the shape touches cli/src/main.rs and the compatibility test.
-  - |-
-    The parity generator moved out of TypeScript. It was a Python program embedded in tools/evidence-store/cli/capture-parity.ts, so it would have been deleted with the Worker. I moved the program verbatim into evidence-client/tests/fixtures/parity_program.py and added a stdlib Python driver, capture_parity.py. The only byte that changed in the frozen corpus is the manifest's "generator" line. The alternative was keeping the TS generator until Phase 9, which leaves the Rust port's contract owned by code scheduled for deletion.
-  - |-
-    The qualification corpus is about 8 MB across about 3,500 files, above the 5 MB the subagent aimed for. Case files are pretty-printed for review, and Git objects, files, and large values are already stored once by content address. Its generator runs only on POSIX hosts, inside a fixed /tmp sandbox, because recorded note blobs contain absolute report paths that observation IDs hash. The corpus itself is plain files that any OS can read. The alternatives were a smaller corpus (fewer recorded entry points) or compact JSON (harder to review). Shrinking it means regenerating it with capture.py.
-  - |-
-    New packages are not marked `publish = false`, matching the rest of the workspace. Workspace-wide `release = false` in release-plz.toml already keeps them unreleased. They are listed in docs/deployment.yaml as unapproved with every channel false, and Phase 6 approves the bootstrap pin. Cargo's publish flag was left alone so that it does not interfere with release-plz tagging of evidence-client-cli-v0.1.0 later.
-  - |-
-    Only the storage documents Phase 2 reads are implemented. Rule 5 lists 17 new version-1 documents. This phase built the shared machinery (version checked before fields, unknown fields refused, null distinct from absent) and, on it, cell_record, command_observation, attachments, cell_index, main_pointer, and attachment_manifest. The others (promotion_boundary, anchor_envelope, release_manifest, publication_result, retention_certificate, sweep_manifest, pending_bundle, migration_journal, cutover_state, decision, pin) are left to the phase that builds their operation, and are marked planned in the docs. The alternative was to define every document now, before any code reads or writes it, which risks fields that later work must change. Choosing that means adding types under lib/src/contracts/ and rows to schemas/ci-evidence.yaml; nothing built would need redoing.
-  - |-
-    Three deliberate departures from the Python validators. A count part that is a string or null makes schema.py crash; Rust reports one malformed-receipt problem instead. A float such as 1e400, which Python loads as infinity and writes as Infinity, is refused as nonfinite-number. A document over the size limit gets a new loader code, document-too-large. The receipt adapter lists every problem instead of stopping at the first. Where schema.py and the Worker's TypeScript wording differ, schema.py's wording is used. The alternative was to reproduce the crash or the non-JSON output. Changing back touches lib/src/canonical/loader.rs and contracts/original.rs and their tests.
-  - |-
-    The client validates only the plan fields qualification reads, not the whole resolved plan. Plan::from_bytes strictly checks packages and input paths, cells (environment, gate, reusable, filter, build, backends, target kinds, dependents, companions), and builds. The planner validated the full plan (schema.py::validate_resolved_plan, about 350 lines) when it wrote it. `packages` may be absent, meaning no closures and so exact-tree reuse only, because some recorded plans lack it. The alternative was to port the full validator, at a cost of about 1,000 lines duplicating the Python while the planner stays in Python. Choosing it means a new module behind Plan::from_bytes; callers would not change.
-  - |-
-    How storage failures reach decisions. An authentication, transport, or incompatible-version failure fails the whole evaluation (exit 7 or 6) instead of marking single cells Unavailable, so no cell can be skipped on a partial read. A malformed or integrity-failing record or index makes the cell Rejected (code malformed-record), including a check cell whose L1 it affects, which is stricter than the Git-note reader. A version-1 legacy pass never stands in for a check cell. This follows the documented intent where the Python code is looser. New codes: equivalence-unproved, not-reusable, check-not-covered, narrowed-mismatch, malformed-record, command-invocation-mismatch, command-proof-missing. The alternative was per-cell Unavailable decisions, which suits callers that want partial reuse during an outage. Changing this is confined to lib/src/qualification/lookup.rs and the evaluate tests.
-  - |-
-    Gate-input identity is computed against the policy compiled into the binary, not the policy file at the requested commit. The library embeds scripts/ci/gate-input-policy.json with include_str! and reports policy_digest() in every result; a test checks that the embedded copy equals the file on disk. GixObjects::open takes an explicit repository path instead of discovering one through sniff. Trees, commits, and ancestry are parsed from gix's raw objects, so names and modes stay exact and a missing parent returns "unknown" instead of an error. Ancestry is a breadth-first walk with no commit-graph shortcut, so a "not an ancestor" answer walks the whole history. The alternatives were reading the policy through GitObjects at each head (reproducible per commit, but then the client and the Python planner can disagree about which policy applies), sniff-based discovery, and gix's own revision walk. Each change is local to lib/src/git_inputs/.
-  - |-
-    Object-key layout details the spec leaves open. Revisions live at rb/revisions/{main | prs/<n> | branches/<digest>}/<package>/<environment>/<gate>/<inputs>/<sha256>.json. Superseded snapshots live at rb/superseded/<yyyy-mm-dd>/<original key without rb/>. A release record is rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>.json. An empty key segment is an error. Identities, digests, and object IDs must be lowercase hex, so the three input-descriptor forms can never collide. Nothing has been written to a bucket yet, so changing any of these means editing lib/src/keys.rs and tests/l1/keys.rs only.
-  - |-
-    Reader-scope rules. A pull-request reader must be verified through the Forge as a same-repository PR. A fork or unknown PR is invalid input, and the store is never called. The PR's current head does not have to equal the requested head, because candidates are qualified by ancestry. A Scope::Branch reader's digest is used as given; computing it is the caller's job through keys::branch_digest. A companion's identity is the SHA-256 of the plan's canonical record for that companion. The alternatives were to require the PR head to equal the requested head (stricter, but a PR evaluated right after a push would miss) and to derive the branch digest inside the request. Changing this touches lib/src/qualification/lookup.rs and plan.rs.
-  - |-
-    How a cell record treats references it cannot bind. When an observation cites a report path or proof digest that is not valid Unicode, or a byte count too large for u64, the record refuses the observation outright instead of keeping it as unproven. Without that, a pass could look proven while missing an attachment. When attachments merge, an available attachment replaces an unavailable one for the same reference, and two different available ones are a conflict. Real report paths are ASCII, so no import is expected to hit the refusal. The alternative, keeping such observations with an explicit unattachable marker, keeps every bit of history at the cost of one more attachment state. That change lives in lib/src/contracts/cell_record.rs.
-  - |-
-    Retries live in the client's own HTTP connector, not in the storage library's retry loop. That loop ignores Retry-After and always sleeps on the real timer, so tests could not skip its waits. The connector retries connection errors, timeouts, 429, and every 5xx (the plan says transport, 429, and 503), at most five attempts, with jitter up to a 30 s cap and Retry-After up to 60 s. Retrying writes is safe because every write is conditional. Timeouts are 60 s to connect and 60 s between reads, with no limit on a whole request, so a slow 64 MiB blob is not cut off. The alternative is the library's retry config, which loses Retry-After and the injectable delay. Changing it touches lib/src/storage/r2.rs and the transport tests.
-  - |-
-    An append whose merged record would pass the 256 KiB revision bound fails with a new error, RecordFull (exit 7), and leaves the index unchanged and the pending bundle on disk. It is not reported as "unavailable", because retrying cannot help until retention compacts the record. The bundle stays and every replay fails the same way until then. The alternatives were Unavailable (which invites pointless retries) or dropping the bundle after one refusal (which loses local proof). Changing it touches lib/src/error.rs, storage/append.rs, and two tests.
-  - |-
-    Append does not write main's latest.json pointer. Advancing it needs a "same or newer head" check against Git ancestry, which belongs with promotion and maintenance in the next phase. Nothing reads the pointer yet. Adding it later is a new step at the end of append; nothing built here changes.
-  - |-
-    The host configuration is one owner-only JSON file, ~/.rusty-biscuit/evidence-client/config.json (kind evidence_client_config), that holds the endpoint, bucket, access level, and both key values. There is no separate credential file. The EVIDENCE_R2_* variables take precedence over it. Setting both the writer and the read-only variable families is refused, and the endpoint must be https. On Windows the file's owner must be the current user, so a file created from an elevated shell (owned by the Administrators group) is refused. Accepting that owner is a one-line change in lib/src/config.rs. The alternative layout, a config file that points to a separate credential file, adds a second permission check and a second document.
-  - |-
-    Recording refuses rather than guesses. A cell missing from the plan refuses the whole recording, a branch scope must equal the source branch's digest, and a local file over 64 MiB refuses the recording. Under a gate-input identity key, a record keeps only unfiltered observations whose recorded identity matches. Missing or mismatched local report bytes do not refuse: they become an explicit "unavailable" attachment, so a failure is kept and a pass can never prove. Recording takes only original version-3 collections. Producer JSONL, JUnit XML, and lint/check command observations are left to the hosted-ingestion phase. Each rule is in lib/src/recording.rs.
-  - |-
-    Retention defines "the latest qualifying pass per cell" per input key. Classification never compares passes across different input keys, because inputs often change and later revert (the spec's own warning), and an older key's pass becomes useful again when they do. A record keeps the resolver's survivors, its latest qualifying pass even when a later failure supersedes it, every unresolved failure and conflict with their retry predecessors, and anything unsettled, such as a pass with missing bytes or an incomplete run. Storage therefore grows with the number of distinct input keys a cell has seen. The alternative, one pass per cell across all keys, is smaller but loses reusable evidence on a revert. Changing it is confined to lib/src/retention/classify.rs and its tests.
-  - |-
-    Closing a pull request is classified more strictly than a main sweep. It keeps only unresolved failures, conflicts, and their retry predecessors, and leaves anything that arrives during the request for the next one. A merged pull request is cleaned only when the request lists it as covered by a completed promotion. That list (RetentionRequest::promoted) is an explicit input for now, because promotion boundaries are written in the next phase. Without it, the request returns a cancelled certificate and touches nothing. One known cost: a branch prefix shared with a later pull request from the same branch can lose that branch's passes on close. Failures are always kept, so the worst case is a rerun. Choosing to read the promotion boundaries directly means changing lib/src/retention.rs once that document exists.
-  - |-
-    Orphan revisions and blobs need two complete sweeps at least 24 hours apart. A revision no index names is deleted only when the previous complete sweep listed it with the same ETag and nothing in it needs keeping beyond what the index already has. It gets a grace copy only if it held something released. A blob is deleted only when it is unreferenced now and was unreferenced, with the same ETag, in the baseline sweep. A sweep within 24 hours of the last one deletes nothing and writes no manifest, and the first sweep only records. Any document that has no reader yet (release manifests, promotion boundaries, legacy envelopes) cancels all deletion, as does an unreadable record. That is safe but means nothing is deleted once such documents exist, until their readers land. Each rule is in lib/src/retention/.
-  - |-
-    biscuit-hash gains Sha256Hasher, an incremental SHA-256 in its existing sha256 feature. It hashes a streamed blob of up to 64 MiB without holding it in memory, where the transport had added sha2 directly. This keeps the repository rule that hashing goes through biscuit-hash. The alternative was buffering whole blobs and calling sha256_hash_bytes. Reverting it touches biscuit-hash/lib/src/sha256.rs and evidence-client/lib/src/storage.rs.
-  - |-
-    Promotion needs four more forge reads, and they are required methods of the
-    Forge trait with no defaults: listing merged pull requests page by page, a
-    branch's head, a tag's target, and a GitHub Release. A missing
-    implementation is then a compile error, not a silent gap. The alternative,
-    default methods that return "unavailable", would have spared the five test
-    fakes from changing. Undoing it touches lib/src/promotion.rs and those
-    fakes.
-  - |-
-    Promotion is all-or-nothing. A malformed pull-request record, a cited blob
-    missing from the bucket, or two pull requests' records that conflict stops
-    the whole promotion with an error, and no boundary is written, following the
-    rule that any storage error leaves promotion incomplete. The cost is that
-    one bad record blocks every later promotion until someone repairs or removes
-    it. The alternative is to record such a record as a miss and keep going.
-    That is about one error mapping per case in promotion's source reader.
-  - |-
-    Promotion finds its starting point by listing rb/promotions/ and taking the
-    newest boundary whose head is an ancestor of the admitted head. That costs
-    one listing and one ancestry check per boundary. The alternative is a
-    promotions/latest pointer, which needs a new document and its own
-    conditional writes. A boundary that already exists at the head is returned
-    as is, even when the request's plan differs; failing on a different plan
-    digest would be a one-line change.
-  - |-
-    Anchors are advanced only for certifications whose event is "schedule", the
-    frozen verifier's rule (anchors::CERTIFICATION_EVENT). Before advancing, the
-    client rebuilds the certification from the cited plan and requires an exact
-    match, which is how gaps and unplanned cells are refused. That requires the
-    stored plans to carry their execution, state, and coverage-anchor sections.
-    Whole-run validation receipts stay GitHub workflow artifacts, read through
-    an injected Actions API, because R2 has no equivalent document yet. If post-
-    merge push runs should certify anchors, the change is one constant and its
-    tests.
-  - |-
-    `evidence-client release authorize` exits 1 when authorization is refused
-    (stale head, a gap, a missing pass), so a workflow step fails closed.
-    `release-ready` follows the general rule instead and exits 0 whether or not
-    the release is ready, with the answer in its JSON. The alternative is exit 0
-    for both, with callers reading the outcome field; that change is in
-    cli/src/release.rs and its tests.
-  - |-
-    Release pins are laid out per batch. A batch of packages released from one
-    head shares one manifest, written byte for byte under every tag. Record
-    snapshots and pin pages live only under the lead tag (first in sort order),
-    at rb/releases/<lead tag>/<package>/<environment>/<gate>/<inputs>/<record
-    sha256>.json. The digest segment was added after integration, so that a
-    record that changes between pinning and the final check can be pinned again
-    rather than colliding. The alternative, one manifest and snapshot set per
-    tag, multiplies writes by batch size. Changing it touches keys.rs,
-    release/authorize.rs, retention's pin scan, and their tests.
-  - |-
-    The CLI has its own GitHub forge (cli/src/forge.rs, reading GITHUB_TOKEN or
-    GH_TOKEN and an https-only GITHUB_API_URL) for release reads. It does not
-    read pull requests yet, so EvidenceError::Unimplemented was kept rather than
-    deleted when the last library operation landed, as an earlier decision had
-    planned. Phase 5 callers fill in the pull-request reads.
-  - |-
-    Retention no longer takes the set of promoted pull requests from its caller.
-    Closing a pull request now reads completed promotion boundaries itself, and
-    a malformed boundary cancels deletion with a reason. A valid boundary keeps
-    nothing alive: the observations it promoted live on in main's own records,
-    so keeping the pull-request revisions it read would mean a merged pull
-    request is never cleaned. Leftover pins from an authorization refused after
-    pinning are kept, and their blobs counted, rather than blocking retention
-    forever. The alternatives are to keep the source revisions a boundary names
-    (a few lines in retention) and to restore the caller-supplied set.
-  - |-
-    The planner's release mode adds an optional release_scope field to the
-    existing resolved-plan version 7 (the packages, the ineligible packages, and
-    the environments without cells), following the precedent of other optional
-    plan fields, instead of bumping the plan version or wrapping the plan.
-    Packages not enabled for release are dropped from the plan and reported, not
-    refused. Gaps and consumers are read from the existing policy_gaps,
-    reverse_dependencies, and dependents fields. The input is a versioned
-    release_packages object, not a bare array. Reversing the field choice is
-    about an hour of schema, docs, and tests.
-  - |-
-    Until Phase 5 rewires the workflows, `release_path.py select publish` always
-    skips. Merging a release proposal therefore publishes nothing in the
-    meantime, rather than publishing through the old proposal trigger.
-    Distribution's R2 proof is read from `evidence-client release record-
-    result`, because the planned `release distribution-proof` command does not
-    exist yet. The bootstrap proof's workflow path, job names, artifact name,
-    and certificate fields are new names, marked planned in the docs.
-    .github/distribution/rollout.json gains two pending records for the client
-    (approval, bootstrap), and docs/deployment.yaml still lists the client as
-    unapproved. The alternative was to keep the old trigger working until Phase
-    5, leaving two publication paths alive at once.
-  - |-
-    The evidence authority's readings. With no storage configured, or with no rb/control/cutover.json in
-    the bucket, every caller stays on the Git-note path; any read or validation failure reads as
-    "paused" (reuse nothing, publish nothing, keep recorded work locally), never "notes" or "r2". The
-    plan names the three states but not what an absent or unreadable document means. Alternatives: treat
-    an unreadable document as "notes" (risks reactivating the old path after cutover) or as an error
-    that stops the caller (a bucket outage would then block pushes). Changing it means editing
-    migration::read_authority, its 6 tests, scripts/ci/evidence_client.py's authority(), and
-    docs/cutover.md. A related choice: ci-push reads an unusable storage configuration as paused, and
-    ci.yml's scope step reads an unset AUTHORITY as paused.
-  - |-
-    Hosts publish to the branch prefix only. The hook writes every run to branches/<digest of the pushed
-    branch>, never prs/<n>, so it needs no GitHub lookup before the pull request exists; readers of a
-    pull request read main, the pull request, and the branch digest. Pushes to main or to another
-    repository withhold publication. Alternative: look up an open pull request and write prs/<n> (one
-    GitHub call per push, and a pre-push run cannot match the pull request's head yet). Changing it is
-    local to scripts/ci-push/evidence.rs and its bucket tests.
-  - |-
-    Scope receipts stay outside the cutover. scope-record and scope publication in ci-push still run
-    through Python and refs/notes/ci-local/scope, and ci.yml's scope-verify stays on Python; the Rust
-    scope-record/scope-verify commands exist and match Python byte for byte but no caller uses them yet.
-    evidence-client scope-verify --scope-out writes the receipt's recorded scope projection instead of
-    recomputing it with affected_scope.legacy_scope_document, because recomputing would be a second
-    planner calculation. Alternative: switch callers now and add a projection mode to affected_scope.py.
-    The switch is small and belongs with Phase 8's consolidation.
-  - |-
-    ci-push still produces its receipt with Python's local_evidence.py record-cells, then records and
-    publishes it in-process. A Rust port of the staging (recording::staged) now exists, and the CLI's
-    record-cells prints a bundle document {"bundle","test"} rather than the old receipt, with publish-
-    receipt --kind hook reading that document. Switching ci-push to the Rust staging is a few lines in
-    scripts/ci-push/evidence.rs.
-  - |-
-    Coverage anchors may be certified by push runs as well as schedule runs.
-    anchors::CERTIFICATION_EVENT became CERTIFICATION_EVENTS = [push, schedule], because Windows and
-    WSL2 now run after merge. Python's validate_certification already accepts any event and no frozen
-    case uses push. anchors read gained --event (default schedule) so the post-merge run reads the
-    environments a push proves. Reverting is one constant and two tests, but the post-merge workflow
-    would then never advance an anchor.
-  - |-
-    The release commands (release ready, authorize, record-result, reconcile, distribution-proof) do not
-    check the evidence authority. A release manifest is the release path's own immutable record, and
-    distribution-proof refusing under notes would break recovery of historical releases (distribution.py
-    treats exits other than 0/1 as errors and would never fall back to the legacy proposal). Under notes
-    these commands fail anyway for lack of storage. Adding the check is one line per command plus one
-    test.
-  - |-
-    Windows and WSL2 now run on every push to main (environments.json events), in ci.yml's push run
-    under a shared queue group (ci-post-merge, no cancellation), instead of a separate post-merge
-    workflow. Certification and release run in evidence-ingest.yml after that run's evidence is
-    ingested. Under notes, publish-observations now also publishes on push. Alternatives: a dedicated
-    post-merge.yml (cleaner job graph, but duplicates ci.yml's fan-out), or keeping Windows/WSL2 nightly
-    until cutover (the plan moves them in this phase). Expect the policy digest change to force one full
-    anchor recovery after cutover.
-  - |-
-    hosted ingest writes main runs at the plan's head when it is later than the run head GitHub reports.
-    Because a queued push or nightly run rereads main's tip at admission, its plan can name a newer
-    commit; that head is accepted only for a main run, only when it descends from the reported head, is
-    still main's history, and GitHub's tree for it matches. An archive with no GitHub digest is accepted
-    with the computed digest (verified_by_github: false). Exit 1 from hosted ingest (a refused run such
-    as a fork's) and from release reconcile (something needs publication) are notices, not job failures.
-    Alternatives: accept only GitHub-reported heads (queued runs' evidence would then be rejected),
-    reject digest-less archives, or fail the jobs.
-  - |-
-    Rig legs are certified by running scripts/ci/completion.py from the Rust publish-receipt --kind rig
-    (via python3, or BISCUIT_PYTHON), rather than porting about 900 lines, so the rig path still needs
-    Python on the host. Under paused, cross-check.sh still calls publish-receipt, which retains the leg
-    as a pending bundle (exit 4), and ci-seed still runs every owed leg. A full port of completion.py
-    would remove the Python dependency.
-  - |-
-    Provisioning only creates. `operator provision apply` creates a missing bucket, lifecycle rule, or token, and refuses the whole apply when anything existing differs (public access, wrong storage class, a foreign lifecycle rule, a wrongly scoped or extra token). It never deletes, revokes, or edits in place, and it sends each write once (a repeated token creation could leave a second token whose secret nobody holds). Cloudflare's exact default rule (abort unfinished multipart uploads after 7 days) is tolerated and kept. The alternatives were to converge our own rule in place, to treat the default rule as foreign, or to retry creates after a name check. Changing this touches lib/src/operator/provision.rs and its tests.
-  - |-
-    The Cloudflare permission-group names for the tokens (Workers R2 Storage Bucket Item Read and Item Write, and account analytics read) and the GraphQL usage query shape were written from documentation knowledge, because this host has no live account access. They are untested against the real API. If Cloudflare's "Object Read & Write" maps to Item Write alone, existing tokens will be reported as drift on the first live inspect. The S3 secret is derived as SHA-256 of the token value, also from documentation. The first live run is where this gets confirmed or corrected (lib/src/operator/cloudflare.rs, provision.rs, usage.rs).
-  - |-
-    Usage monitoring: storage is the sum of each bucket's monthly peak (an upper bound on GB-month), allowances are decimal (10 GB), unknown operation types count as Class A, and an answer of 10,000 groups is treated as possibly truncated and reported unavailable. Exit 0 is ok, 1 is an alert at 70% or more, and 7 is unavailable. `provision inspect` exits 0 even when it finds drift, and is not journaled. The account ID is treated as a secret and is never printed. The alternatives were averaged storage, a dedicated drift exit code, and journaling reads.
-  - |-
-    The client's first release takes two dispatches. First `distribute-binaries.yml` runs with mode `bootstrap` on main, which builds and smoke-tests the five archives into a publishable bundle without uploading. Then `evidence-client-bootstrap.yml` runs with that run's id. It verifies Git-note evidence, writes the certificate naming the bundle's archive digests, stores it, then tags and releases the client alone. Lint and check cells are proven by main's successful push `ci.yml` run at the commit, because notes do not record those gates. An existing client tag is refused, not recovered (recovery is a `recover` run with the same certificate). Publishing uses a new `client-bootstrap` environment (main only) rather than `evidence-writer`, which holds a bucket credential this job does not need. `actions: read` was added to distribution's preflight and upload jobs so they can read the bootstrap run. The alternatives were building inside the bootstrap workflow (nested workflow calls), rebuilding after tagging (bytes might not match the certificate), or reusing a non-publishable verify bundle (weakens the publishable guard).
-  - |-
-    Pin and installer: the pin format and its validator live in the action's install.py, and the generator imports them, so the two cannot drift. The generator takes GitHub's own per-asset `digest` from the Release JSON rather than re-hashing downloaded archives, and the peeled tag commit as a separate `--commit` argument. Downloads are not retried. A Windows ZIP may be flat or rooted (but not mixed), because dist's ZIP layout could not be confirmed offline. Every installer failure exits 1, and the message's first words name the failure. No schema entry was added under .github/ci/schemas/, because that README lists only documents defined in schema.py.
-  - |-
-    The live conditional-write check is one test, real_conditional_writes::r2_refuses_a_second_create_and_a_stale_etag_and_replaces_at_the_exact_one, a `real_` module inside the existing l1 test binary, run by a now-live `just test-real`. It skips without a read-write configuration, unless EVIDENCE_CLIENT_REAL_R2_REQUIRED=1, which turns the skip into a failure (one switch, after the per-package pattern of the rust-testing skill). It writes one key under rb/acceptance/<run-id>/ and deletes it before any assertion runs. It also requires R2's ETag to be in quoted form. The alternative was a separate `real` test binary; that adds a target for one test.
-  - |-
-    The notes import keeps, for each lane (environment, package, gate, test filter), the newest result, the newest pass, and whatever those retry. Older records are "superseded-not-imported" when a retry link or commit ancestry replaces them. The spec says "each cell's latest qualifying pass"; running the full qualification resolver at main's tip would be more exact, but it needs every candidate to be resolvable. The differential comparison found no case where the heuristic kept the wrong record. Switching means changing lib/src/migration/import.rs and its tests.
-  - |-
-    A version-2 receipt whose report bytes cannot be read is journaled "unavailable" and not imported, because the v2-to-v3 adapter is all-or-nothing, so that receipt's failure history is lost. The spec wants failure history kept even without bytes. Alternative: let the adapter accept a partial report, so failures are kept and can never qualify. That touches contracts/adapter.rs and the import.
-  - |-
-    import-notes runs while the authority is "notes" or "paused" and refuses under "r2". Requiring "paused" would be stricter, but a trial import would then need the operator to pause every publisher first. A one-line check in migration/import.rs decides it.
-  - |-
-    export-notes (the rollback) writes back only main/ collection observations, not command observations, because command observations have no note-era format. Exporting them would need a new note format that the old readers do not understand.
-  - |-
-    import-notes fetches GitHub artifact bytes only when GITHUB_TOKEN or GH_TOKEN is set. Without a token, artifact-only bytes are journaled "unavailable", which is safe but loses passes. Alternative: require the token for a non-dry run. That changes cli/src/migration.rs.
-  - |-
-    The journal is one document at rb/control/migration.json (8 MiB read limit), next to the cutover document, saved after every write with ETag-conditional replacement. Alternatives were per-record journal objects (more requests, no size ceiling) or a local journal file (not shared between operator hosts).
-  - |-
-    The differential comparison records a second expected-change class, "identity-keyed-lookup" (54 rejection diagnostics), in addition to the plan's "durable blob availability" and "squash/rebase promotion". Python lists and rejects old evidence whose gate-input identity and tree both differ from the head's. Rust's point lookup never reads that evidence, by design, so it reports no rejection, and neither side ever accepts it. Alternatives: fold the class into "import rules", or treat it as a spec departure and make Rust list keys (which the storage design avoids). Changing it means editing tests/fixtures/differential/classify.py and regenerating expected/ and report.json.
-  - |-
-    The comparison uses bounded plans (four changed-file groups at two real main commits, plus a nightly and a pruned-reports scenario) instead of `--all` plans, which took about 30 s per test. It has no promotion fixture, because the real data contains no squash/rebase promotion; the Phase 4 promotion tests cover promotion. Alternative: add a synthetic squash commit with a fake GitHub to the fixture.
-  - |-
-    To keep the differential tests under the 5 s budget, the library gained a test-only `test-fixtures` feature (enabled by a self dev-dependency) and `PendingStore::open_unflushed`, which skips stable-storage flushes; production `open` is unchanged. macOS full drive flushes made up most of each test's time. Rejected alternatives: plain fsync instead of F_FULLFSYNC in production (weaker power-loss durability for pending bundles), and serializing the tests in a nextest group (still about 6 s under load, and slower). The root Cargo.toml also gains `[profile.test.package.sha2] opt-level = 3`, which selects 3 packages in CI scope.
-  - |-
-    I reserved version 8 for the canonical resolved plan and version 1 for the new authority reading, inbox documents, protected Release PR proposal and guard verdict. The release manifest, authorization and sweep envelopes move to version 2. The plan specifies the compatibility behavior and several version bumps, but it leaves the remaining generation numbers and shared field groupings open. Version 8 is the integrated scheduling shape, including the previously assigned known-failure disposition, guard result and both evidence locators. A separate rollout would let the scheduling shape ship sooner. It would require a fresh version for the integrated plan and updates to its writers, readers, mirrors and fixtures. Any later downstream change to required fields needs a new generation if the integrated shape has already shipped.
-  - |-
-    Hook observations keep their existing version and carry the selected listing as a member of the inbox manifest. The plan required selected-name proof, and the original hook observation format has no test-proof fields. A new observation generation could move the binding there, but would expand compatibility work. Changing the choice means revising the manifest, proof writers, and their readers and fixtures.
-  - |-
-    The inbox reader gets Git tree metadata and then fetches the bounded raw members from GitHub. Fetching a full Git pack first would fetch candidate proof before the limits could be checked. Local submission creation still uses the Git object database and explicit Git leases. Choosing pack transport would require a bounded transport and validation fixtures that prove limits before accepting any object.
-  - |-
-    A sealed grace copy of a v2 revision includes both the random attempt ID and the content digest in its key. The live index already carries the digest, but the grace copy can outlive that index reference. Using only the attempt ID would need a separate place to store and verify the digest during retention. Changing the choice affects grace-copy keys, readers, and retention fixtures.
-  - |-
-    I kept the release comparison as an optional field in the current plan for the release-only change. The evidence spec places it in the next plan generation, which also introduces protected scheduling and failure reuse. A standalone version bump here would change every planner reader and fixture before that new scheduling exists. Moving it now would require changing the plan readers, fixtures, and hosted clients together. The later plan change should retain this comparison.
-  - |-
-    I kept the live GitHub comparison in the existing release adapter. The release process plan also proposed a separate comparison command in the evidence client. The adapter already owns the App identity, commit association, and Git history checks. The client still reads the immutable proposal and reruns the Rust guard before authorizing. Moving the compare command into the client would require moving those forge checks and updating the two trusted callers and the fake-forge tests.
-  - |-
-    I used the existing Python release adapter for optional notes. The release-process plan proposed a separate TypeScript action and moving the evidence-store JSON loader into a shared directory. Python already has a strict loader and keeps calculation, patch selection and deterministic fallback in one command. It keeps a smaller tooling footprint, while a separate action would give the provider call its own entry point. Changing this would move the provider call, its schema, and the fake-provider cases to that action.
-  - |-
-    Late proof is compared against the latest completed promotion plan after verifying the original merge. The plan requires late data to stay eligible after a boundary completes and leaves the replay comparison point open. Recomputing scope from a newer tip during every ingestion could match a later input change, but would require building a second plan inside the protected workflow. To change the approach, supply the admitted plan explicitly to late reconciliation and keep the same history and input verification.
-  - |-
-    The protected workflow stores an immutable hosted run audit as supplemental evidence while the separate post-merge report producer is unfinished. The plan calls for retaining failures even when the build produced no report and refers to the separate run-record contract. Waiting for that producer would leave those attempts without durable context. Once it lands, store and validate its named artifacts alongside the supplemental audit or use them in place of it.
-  - |-
-    The runtime acceptance reads the setup receipt from an identified commit on main and checks a separately supplied digest. The plan called for an immutable reference and left its form open. An Actions artifact avoids adding a repository file but expires or can be deleted. To switch, change the acceptance input reader and the setup runbook. The resource checks and write acceptance would stay the same.
-  - |-
-    Interrupted import recovery keeps the staged manifest and its members in the same private bucket, addressed by their content digests. The alternative is to keep runner-local staging or recover proof from an external artifact. Local storage disappears between dispatches and an external artifact can expire or expose the source reports. Switching back would change how import restores bundle bytes and how protected runners persist staging.
-  - |-
-    The setup receipt provides a measured estimate for each named growth class and the cleanup cadence. Runtime acceptance adds those estimates to observed evidence-bucket storage. The account usage job keeps its separate billed usage report. Extrapolating billed usage would require a longer measurement history and can hide one category’s growth in a flat aggregate. A reviewer can replace the projection formula and inputs without changing credential checks or the migration.
-  - |-
-    The protected comparison refuses every unexplained live difference and leaves the documented inbox, missing blob, and promotion changes in independent fixtures. A live allowance list would accept evaluated differences but would need immutable per-cell approvals and could conceal drift. Choosing it would change comparison receipts and the authorization runbook.
+- Placeholder operations return an error instead of panicking. The plan fixes the six core async methods of EvidenceClient, but they are built in Phases 2 to 4. Until then each one returns EvidenceError::Unimplemented, which the CLI maps to exit 7 ("unavailable"), so an unbuilt operation can never look like a finished evaluation that found nothing. The alternatives were todo!() panics, or leaving the methods out until their phase. The variant is deleted once the last operation lands. Picking another option means editing only lib/src/client.rs, lib/src/error.rs, and one test.
+- 'The injected traits (GitObjects, Forge, LocalBytes, Clock) have small, provisional method sets: tree entry, blob, ancestry, and commit tree for Git; pull_request for the forge; a bounded native-path read for local bytes; now() for the clock. The plan names the traits but not their methods. The ObjectStore methods follow the plan exactly. The phase that implements each trait may extend it. Request and result types (PendingBundle, PromotionRequest, ReleaseRequest, and others) hold only the fields the rules already fix.'
+- I added an `evidence-client compatibility` command and a version-1 "compatibility" document kind. The command prints the document-generation table as JSON. It is on the plan's fixed command list, but its output shape was not specified. Its purpose is to let a caller refuse a mismatched binary before handing it documents, which also serves Phase 6's version-specific binary checks. Changing the shape touches cli/src/main.rs and the compatibility test.
+- The parity generator moved out of TypeScript. It was a Python program embedded in tools/evidence-store/cli/capture-parity.ts, so it would have been deleted with the Worker. I moved the program verbatim into evidence-client/tests/fixtures/parity_program.py and added a stdlib Python driver, capture_parity.py. The only byte that changed in the frozen corpus is the manifest's "generator" line. The alternative was keeping the TS generator until Phase 9, which leaves the Rust port's contract owned by code scheduled for deletion.
+- The qualification corpus is about 8 MB across about 3,500 files, above the 5 MB the subagent aimed for. Case files are pretty-printed for review, and Git objects, files, and large values are already stored once by content address. Its generator runs only on POSIX hosts, inside a fixed /tmp sandbox, because recorded note blobs contain absolute report paths that observation IDs hash. The corpus itself is plain files that any OS can read. The alternatives were a smaller corpus (fewer recorded entry points) or compact JSON (harder to review). Shrinking it means regenerating it with capture.py.
+- New packages are not marked `publish = false`, matching the rest of the workspace. Workspace-wide `release = false` in release-plz.toml already keeps them unreleased. They are listed in docs/deployment.yaml as unapproved with every channel false, and Phase 6 approves the bootstrap pin. Cargo's publish flag was left alone so that it does not interfere with release-plz tagging of evidence-client-cli-v0.1.0 later.
+- Only the storage documents Phase 2 reads are implemented. Rule 5 lists 17 new version-1 documents. This phase built the shared machinery (version checked before fields, unknown fields refused, null distinct from absent) and, on it, cell_record, command_observation, attachments, cell_index, main_pointer, and attachment_manifest. The others (promotion_boundary, anchor_envelope, release_manifest, publication_result, retention_certificate, sweep_manifest, pending_bundle, migration_journal, cutover_state, decision, pin) are left to the phase that builds their operation, and are marked planned in the docs. The alternative was to define every document now, before any code reads or writes it, which risks fields that later work must change. Choosing that means adding types under lib/src/contracts/ and rows to schemas/ci-evidence.yaml; nothing built would need redoing.
+- Three deliberate departures from the Python validators. A count part that is a string or null makes schema.py crash; Rust reports one malformed-receipt problem instead. A float such as 1e400, which Python loads as infinity and writes as Infinity, is refused as nonfinite-number. A document over the size limit gets a new loader code, document-too-large. The receipt adapter lists every problem instead of stopping at the first. Where schema.py and the Worker's TypeScript wording differ, schema.py's wording is used. The alternative was to reproduce the crash or the non-JSON output. Changing back touches lib/src/canonical/loader.rs and contracts/original.rs and their tests.
+- The client validates only the plan fields qualification reads, not the whole resolved plan. Plan::from_bytes strictly checks packages and input paths, cells (environment, gate, reusable, filter, build, backends, target kinds, dependents, companions), and builds. The planner validated the full plan (schema.py::validate_resolved_plan, about 350 lines) when it wrote it. `packages` may be absent, meaning no closures and so exact-tree reuse only, because some recorded plans lack it. The alternative was to port the full validator, at a cost of about 1,000 lines duplicating the Python while the planner stays in Python. Choosing it means a new module behind Plan::from_bytes; callers would not change.
+- 'How storage failures reach decisions. An authentication, transport, or incompatible-version failure fails the whole evaluation (exit 7 or 6) instead of marking single cells Unavailable, so no cell can be skipped on a partial read. A malformed or integrity-failing record or index makes the cell Rejected (code malformed-record), including a check cell whose L1 it affects, which is stricter than the Git-note reader. A version-1 legacy pass never stands in for a check cell. This follows the documented intent where the Python code is looser. New codes: equivalence-unproved, not-reusable, check-not-covered, narrowed-mismatch, malformed-record, command-invocation-mismatch, command-proof-missing. The alternative was per-cell Unavailable decisions, which suits callers that want partial reuse during an outage. Changing this is confined to lib/src/qualification/lookup.rs and the evaluate tests.'
+- Gate-input identity is computed against the policy compiled into the binary, not the policy file at the requested commit. The library embeds scripts/ci/gate-input-policy.json with include_str! and reports policy_digest() in every result; a test checks that the embedded copy equals the file on disk. GixObjects::open takes an explicit repository path instead of discovering one through sniff. Trees, commits, and ancestry are parsed from gix's raw objects, so names and modes stay exact and a missing parent returns "unknown" instead of an error. Ancestry is a breadth-first walk with no commit-graph shortcut, so a "not an ancestor" answer walks the whole history. The alternatives were reading the policy through GitObjects at each head (reproducible per commit, but then the client and the Python planner can disagree about which policy applies), sniff-based discovery, and gix's own revision walk. Each change is local to lib/src/git_inputs/.
+- Object-key layout details the spec leaves open. Revisions live at rb/revisions/{main | prs/<n> | branches/<digest>}/<package>/<environment>/<gate>/<inputs>/<sha256>.json. Superseded snapshots live at rb/superseded/<yyyy-mm-dd>/<original key without rb/>. A release record is rb/releases/<tag>/<package>/<environment>/<gate>/<inputs>.json. An empty key segment is an error. Identities, digests, and object IDs must be lowercase hex, so the three input-descriptor forms can never collide. Nothing has been written to a bucket yet, so changing any of these means editing lib/src/keys.rs and tests/l1/keys.rs only.
+- Reader-scope rules. A pull-request reader must be verified through the Forge as a same-repository PR. A fork or unknown PR is invalid input, and the store is never called. The PR's current head does not have to equal the requested head, because candidates are qualified by ancestry. A Scope::Branch reader's digest is used as given; computing it is the caller's job through keys::branch_digest. A companion's identity is the SHA-256 of the plan's canonical record for that companion. The alternatives were to require the PR head to equal the requested head (stricter, but a PR evaluated right after a push would miss) and to derive the branch digest inside the request. Changing this touches lib/src/qualification/lookup.rs and plan.rs.
+- How a cell record treats references it cannot bind. When an observation cites a report path or proof digest that is not valid Unicode, or a byte count too large for u64, the record refuses the observation outright instead of keeping it as unproven. Without that, a pass could look proven while missing an attachment. When attachments merge, an available attachment replaces an unavailable one for the same reference, and two different available ones are a conflict. Real report paths are ASCII, so no import is expected to hit the refusal. The alternative, keeping such observations with an explicit unattachable marker, keeps every bit of history at the cost of one more attachment state. That change lives in lib/src/contracts/cell_record.rs.
+- Retries live in the client's own HTTP connector, not in the storage library's retry loop. That loop ignores Retry-After and always sleeps on the real timer, so tests could not skip its waits. The connector retries connection errors, timeouts, 429, and every 5xx (the plan says transport, 429, and 503), at most five attempts, with jitter up to a 30 s cap and Retry-After up to 60 s. Retrying writes is safe because every write is conditional. Timeouts are 60 s to connect and 60 s between reads, with no limit on a whole request, so a slow 64 MiB blob is not cut off. The alternative is the library's retry config, which loses Retry-After and the injectable delay. Changing it touches lib/src/storage/r2.rs and the transport tests.
+- An append whose merged record would pass the 256 KiB revision bound fails with a new error, RecordFull (exit 7), and leaves the index unchanged and the pending bundle on disk. It is not reported as "unavailable", because retrying cannot help until retention compacts the record. The bundle stays and every replay fails the same way until then. The alternatives were Unavailable (which invites pointless retries) or dropping the bundle after one refusal (which loses local proof). Changing it touches lib/src/error.rs, storage/append.rs, and two tests.
+- Append does not write main's latest.json pointer. Advancing it needs a "same or newer head" check against Git ancestry, which belongs with promotion and maintenance in the next phase. Nothing reads the pointer yet. Adding it later is a new step at the end of append; nothing built here changes.
+- The host configuration is one owner-only JSON file, ~/.rusty-biscuit/evidence-client/config.json (kind evidence_client_config), that holds the endpoint, bucket, access level, and both key values. There is no separate credential file. The EVIDENCE_R2_* variables take precedence over it. Setting both the writer and the read-only variable families is refused, and the endpoint must be https. On Windows the file's owner must be the current user, so a file created from an elevated shell (owned by the Administrators group) is refused. Accepting that owner is a one-line change in lib/src/config.rs. The alternative layout, a config file that points to a separate credential file, adds a second permission check and a second document.
+- 'Recording refuses rather than guesses. A cell missing from the plan refuses the whole recording, a branch scope must equal the source branch''s digest, and a local file over 64 MiB refuses the recording. Under a gate-input identity key, a record keeps only unfiltered observations whose recorded identity matches. Missing or mismatched local report bytes do not refuse: they become an explicit "unavailable" attachment, so a failure is kept and a pass can never prove. Recording takes only original version-3 collections. Producer JSONL, JUnit XML, and lint/check command observations are left to the hosted-ingestion phase. Each rule is in lib/src/recording.rs.'
+- Retention defines "the latest qualifying pass per cell" per input key. Classification never compares passes across different input keys, because inputs often change and later revert (the spec's own warning), and an older key's pass becomes useful again when they do. A record keeps the resolver's survivors, its latest qualifying pass even when a later failure supersedes it, every unresolved failure and conflict with their retry predecessors, and anything unsettled, such as a pass with missing bytes or an incomplete run. Storage therefore grows with the number of distinct input keys a cell has seen. The alternative, one pass per cell across all keys, is smaller but loses reusable evidence on a revert. Changing it is confined to lib/src/retention/classify.rs and its tests.
+- 'Closing a pull request is classified more strictly than a main sweep. It keeps only unresolved failures, conflicts, and their retry predecessors, and leaves anything that arrives during the request for the next one. A merged pull request is cleaned only when the request lists it as covered by a completed promotion. That list (RetentionRequest::promoted) is an explicit input for now, because promotion boundaries are written in the next phase. Without it, the request returns a cancelled certificate and touches nothing. One known cost: a branch prefix shared with a later pull request from the same branch can lose that branch''s passes on close. Failures are always kept, so the worst case is a rerun. Choosing to read the promotion boundaries directly means changing lib/src/retention.rs once that document exists.'
+- Orphan revisions and blobs need two complete sweeps at least 24 hours apart. A revision no index names is deleted only when the previous complete sweep listed it with the same ETag and nothing in it needs keeping beyond what the index already has. It gets a grace copy only if it held something released. A blob is deleted only when it is unreferenced now and was unreferenced, with the same ETag, in the baseline sweep. A sweep within 24 hours of the last one deletes nothing and writes no manifest, and the first sweep only records. Any document that has no reader yet (release manifests, promotion boundaries, legacy envelopes) cancels all deletion, as does an unreadable record. That is safe but means nothing is deleted once such documents exist, until their readers land. Each rule is in lib/src/retention/.
+- biscuit-hash gains Sha256Hasher, an incremental SHA-256 in its existing sha256 feature. It hashes a streamed blob of up to 64 MiB without holding it in memory, where the transport had added sha2 directly. This keeps the repository rule that hashing goes through biscuit-hash. The alternative was buffering whole blobs and calling sha256_hash_bytes. Reverting it touches biscuit-hash/lib/src/sha256.rs and evidence-client/lib/src/storage.rs.
+- |-
+  Promotion needs four more forge reads, and they are required methods of the
+  Forge trait with no defaults: listing merged pull requests page by page, a
+  branch's head, a tag's target, and a GitHub Release. A missing
+  implementation is then a compile error, not a silent gap. The alternative,
+  default methods that return "unavailable", would have spared the five test
+  fakes from changing. Undoing it touches lib/src/promotion.rs and those
+  fakes.
+- |-
+  Promotion is all-or-nothing. A malformed pull-request record, a cited blob
+  missing from the bucket, or two pull requests' records that conflict stops
+  the whole promotion with an error, and no boundary is written, following the
+  rule that any storage error leaves promotion incomplete. The cost is that
+  one bad record blocks every later promotion until someone repairs or removes
+  it. The alternative is to record such a record as a miss and keep going.
+  That is about one error mapping per case in promotion's source reader.
+- |-
+  Promotion finds its starting point by listing rb/promotions/ and taking the
+  newest boundary whose head is an ancestor of the admitted head. That costs
+  one listing and one ancestry check per boundary. The alternative is a
+  promotions/latest pointer, which needs a new document and its own
+  conditional writes. A boundary that already exists at the head is returned
+  as is, even when the request's plan differs; failing on a different plan
+  digest would be a one-line change.
+- |-
+  Anchors are advanced only for certifications whose event is "schedule", the
+  frozen verifier's rule (anchors::CERTIFICATION_EVENT). Before advancing, the
+  client rebuilds the certification from the cited plan and requires an exact
+  match, which is how gaps and unplanned cells are refused. That requires the
+  stored plans to carry their execution, state, and coverage-anchor sections.
+  Whole-run validation receipts stay GitHub workflow artifacts, read through
+  an injected Actions API, because R2 has no equivalent document yet. If post-
+  merge push runs should certify anchors, the change is one constant and its
+  tests.
+- |-
+  `evidence-client release authorize` exits 1 when authorization is refused
+  (stale head, a gap, a missing pass), so a workflow step fails closed.
+  `release-ready` follows the general rule instead and exits 0 whether or not
+  the release is ready, with the answer in its JSON. The alternative is exit 0
+  for both, with callers reading the outcome field; that change is in
+  cli/src/release.rs and its tests.
+- |-
+  Release pins are laid out per batch. A batch of packages released from one
+  head shares one manifest, written byte for byte under every tag. Record
+  snapshots and pin pages live only under the lead tag (first in sort order),
+  at rb/releases/<lead tag>/<package>/<environment>/<gate>/<inputs>/<record
+  sha256>.json. The digest segment was added after integration, so that a
+  record that changes between pinning and the final check can be pinned again
+  rather than colliding. The alternative, one manifest and snapshot set per
+  tag, multiplies writes by batch size. Changing it touches keys.rs,
+  release/authorize.rs, retention's pin scan, and their tests.
+- |-
+  The CLI has its own GitHub forge (cli/src/forge.rs, reading GITHUB_TOKEN or
+  GH_TOKEN and an https-only GITHUB_API_URL) for release reads. It does not
+  read pull requests yet, so EvidenceError::Unimplemented was kept rather than
+  deleted when the last library operation landed, as an earlier decision had
+  planned. Phase 5 callers fill in the pull-request reads.
+- |-
+  Retention no longer takes the set of promoted pull requests from its caller.
+  Closing a pull request now reads completed promotion boundaries itself, and
+  a malformed boundary cancels deletion with a reason. A valid boundary keeps
+  nothing alive: the observations it promoted live on in main's own records,
+  so keeping the pull-request revisions it read would mean a merged pull
+  request is never cleaned. Leftover pins from an authorization refused after
+  pinning are kept, and their blobs counted, rather than blocking retention
+  forever. The alternatives are to keep the source revisions a boundary names
+  (a few lines in retention) and to restore the caller-supplied set.
+- |-
+  The planner's release mode adds an optional release_scope field to the
+  existing resolved-plan version 7 (the packages, the ineligible packages, and
+  the environments without cells), following the precedent of other optional
+  plan fields, instead of bumping the plan version or wrapping the plan.
+  Packages not enabled for release are dropped from the plan and reported, not
+  refused. Gaps and consumers are read from the existing policy_gaps,
+  reverse_dependencies, and dependents fields. The input is a versioned
+  release_packages object, not a bare array. Reversing the field choice is
+  about an hour of schema, docs, and tests.
+- |-
+  Until Phase 5 rewires the workflows, `release_path.py select publish` always
+  skips. Merging a release proposal therefore publishes nothing in the
+  meantime, rather than publishing through the old proposal trigger.
+  Distribution's R2 proof is read from `evidence-client release record-
+  result`, because the planned `release distribution-proof` command does not
+  exist yet. The bootstrap proof's workflow path, job names, artifact name,
+  and certificate fields are new names, marked planned in the docs.
+  .github/distribution/rollout.json gains two pending records for the client
+  (approval, bootstrap), and docs/deployment.yaml still lists the client as
+  unapproved. The alternative was to keep the old trigger working until Phase
+  5, leaving two publication paths alive at once.
+- |-
+  The evidence authority's readings. With no storage configured, or with no rb/control/cutover.json in
+  the bucket, every caller stays on the Git-note path; any read or validation failure reads as
+  "paused" (reuse nothing, publish nothing, keep recorded work locally), never "notes" or "r2". The
+  plan names the three states but not what an absent or unreadable document means. Alternatives: treat
+  an unreadable document as "notes" (risks reactivating the old path after cutover) or as an error
+  that stops the caller (a bucket outage would then block pushes). Changing it means editing
+  migration::read_authority, its 6 tests, scripts/ci/evidence_client.py's authority(), and
+  docs/cutover.md. A related choice: ci-push reads an unusable storage configuration as paused, and
+  ci.yml's scope step reads an unset AUTHORITY as paused.
+- |-
+  Hosts publish to the branch prefix only. The hook writes every run to branches/<digest of the pushed
+  branch>, never prs/<n>, so it needs no GitHub lookup before the pull request exists; readers of a
+  pull request read main, the pull request, and the branch digest. Pushes to main or to another
+  repository withhold publication. Alternative: look up an open pull request and write prs/<n> (one
+  GitHub call per push, and a pre-push run cannot match the pull request's head yet). Changing it is
+  local to scripts/ci-push/evidence.rs and its bucket tests.
+- |-
+  Scope receipts stay outside the cutover. scope-record and scope publication in ci-push still run
+  through Python and refs/notes/ci-local/scope, and ci.yml's scope-verify stays on Python; the Rust
+  scope-record/scope-verify commands exist and match Python byte for byte but no caller uses them yet.
+  evidence-client scope-verify --scope-out writes the receipt's recorded scope projection instead of
+  recomputing it with affected_scope.legacy_scope_document, because recomputing would be a second
+  planner calculation. Alternative: switch callers now and add a projection mode to affected_scope.py.
+  The switch is small and belongs with Phase 8's consolidation.
+- |-
+  ci-push still produces its receipt with Python's local_evidence.py record-cells, then records and
+  publishes it in-process. A Rust port of the staging (recording::staged) now exists, and the CLI's
+  record-cells prints a bundle document {"bundle","test"} rather than the old receipt, with publish-
+  receipt --kind hook reading that document. Switching ci-push to the Rust staging is a few lines in
+  scripts/ci-push/evidence.rs.
+- |-
+  Coverage anchors may be certified by push runs as well as schedule runs.
+  anchors::CERTIFICATION_EVENT became CERTIFICATION_EVENTS = [push, schedule], because Windows and
+  WSL2 now run after merge. Python's validate_certification already accepts any event and no frozen
+  case uses push. anchors read gained --event (default schedule) so the post-merge run reads the
+  environments a push proves. Reverting is one constant and two tests, but the post-merge workflow
+  would then never advance an anchor.
+- |-
+  The release commands (release ready, authorize, record-result, reconcile, distribution-proof) do not
+  check the evidence authority. A release manifest is the release path's own immutable record, and
+  distribution-proof refusing under notes would break recovery of historical releases (distribution.py
+  treats exits other than 0/1 as errors and would never fall back to the legacy proposal). Under notes
+  these commands fail anyway for lack of storage. Adding the check is one line per command plus one
+  test.
+- |-
+  Windows and WSL2 now run on every push to main (environments.json events), in ci.yml's push run
+  under a shared queue group (ci-post-merge, no cancellation), instead of a separate post-merge
+  workflow. Certification and release run in evidence-ingest.yml after that run's evidence is
+  ingested. Under notes, publish-observations now also publishes on push. Alternatives: a dedicated
+  post-merge.yml (cleaner job graph, but duplicates ci.yml's fan-out), or keeping Windows/WSL2 nightly
+  until cutover (the plan moves them in this phase). Expect the policy digest change to force one full
+  anchor recovery after cutover.
+- |-
+  hosted ingest writes main runs at the plan's head when it is later than the run head GitHub reports.
+  Because a queued push or nightly run rereads main's tip at admission, its plan can name a newer
+  commit; that head is accepted only for a main run, only when it descends from the reported head, is
+  still main's history, and GitHub's tree for it matches. An archive with no GitHub digest is accepted
+  with the computed digest (verified_by_github: false). Exit 1 from hosted ingest (a refused run such
+  as a fork's) and from release reconcile (something needs publication) are notices, not job failures.
+  Alternatives: accept only GitHub-reported heads (queued runs' evidence would then be rejected),
+  reject digest-less archives, or fail the jobs.
+- |-
+  Rig legs are certified by running scripts/ci/completion.py from the Rust publish-receipt --kind rig
+  (via python3, or BISCUIT_PYTHON), rather than porting about 900 lines, so the rig path still needs
+  Python on the host. Under paused, cross-check.sh still calls publish-receipt, which retains the leg
+  as a pending bundle (exit 4), and ci-seed still runs every owed leg. A full port of completion.py
+  would remove the Python dependency.
+- Provisioning only creates. `operator provision apply` creates a missing bucket, lifecycle rule, or token, and refuses the whole apply when anything existing differs (public access, wrong storage class, a foreign lifecycle rule, a wrongly scoped or extra token). It never deletes, revokes, or edits in place, and it sends each write once (a repeated token creation could leave a second token whose secret nobody holds). Cloudflare's exact default rule (abort unfinished multipart uploads after 7 days) is tolerated and kept. The alternatives were to converge our own rule in place, to treat the default rule as foreign, or to retry creates after a name check. Changing this touches lib/src/operator/provision.rs and its tests.
+- The Cloudflare permission-group names for the tokens (Workers R2 Storage Bucket Item Read and Item Write, and account analytics read) and the GraphQL usage query shape were written from documentation knowledge, because this host has no live account access. They are untested against the real API. If Cloudflare's "Object Read & Write" maps to Item Write alone, existing tokens will be reported as drift on the first live inspect. The S3 secret is derived as SHA-256 of the token value, also from documentation. The first live run is where this gets confirmed or corrected (lib/src/operator/cloudflare.rs, provision.rs, usage.rs).
+- 'Usage monitoring: storage is the sum of each bucket''s monthly peak (an upper bound on GB-month), allowances are decimal (10 GB), unknown operation types count as Class A, and an answer of 10,000 groups is treated as possibly truncated and reported unavailable. Exit 0 is ok, 1 is an alert at 70% or more, and 7 is unavailable. `provision inspect` exits 0 even when it finds drift, and is not journaled. The account ID is treated as a secret and is never printed. The alternatives were averaged storage, a dedicated drift exit code, and journaling reads.'
+- 'The client''s first release takes two dispatches. First `distribute-binaries.yml` runs with mode `bootstrap` on main, which builds and smoke-tests the five archives into a publishable bundle without uploading. Then `evidence-client-bootstrap.yml` runs with that run''s id. It verifies Git-note evidence, writes the certificate naming the bundle''s archive digests, stores it, then tags and releases the client alone. Lint and check cells are proven by main''s successful push `ci.yml` run at the commit, because notes do not record those gates. An existing client tag is refused, not recovered (recovery is a `recover` run with the same certificate). Publishing uses a new `client-bootstrap` environment (main only) rather than `evidence-writer`, which holds a bucket credential this job does not need. `actions: read` was added to distribution''s preflight and upload jobs so they can read the bootstrap run. The alternatives were building inside the bootstrap workflow (nested workflow calls), rebuilding after tagging (bytes might not match the certificate), or reusing a non-publishable verify bundle (weakens the publishable guard).'
+- 'Pin and installer: the pin format and its validator live in the action''s install.py, and the generator imports them, so the two cannot drift. The generator takes GitHub''s own per-asset `digest` from the Release JSON rather than re-hashing downloaded archives, and the peeled tag commit as a separate `--commit` argument. Downloads are not retried. A Windows ZIP may be flat or rooted (but not mixed), because dist''s ZIP layout could not be confirmed offline. Every installer failure exits 1, and the message''s first words name the failure. No schema entry was added under .github/ci/schemas/, because that README lists only documents defined in schema.py.'
+- The live conditional-write check is one test, real_conditional_writes::r2_refuses_a_second_create_and_a_stale_etag_and_replaces_at_the_exact_one, a `real_` module inside the existing l1 test binary, run by a now-live `just test-real`. It skips without a read-write configuration, unless EVIDENCE_CLIENT_REAL_R2_REQUIRED=1, which turns the skip into a failure (one switch, after the per-package pattern of the rust-testing skill). It writes one key under rb/acceptance/<run-id>/ and deletes it before any assertion runs. It also requires R2's ETag to be in quoted form. The alternative was a separate `real` test binary; that adds a target for one test.
+- The notes import keeps, for each lane (environment, package, gate, test filter), the newest result, the newest pass, and whatever those retry. Older records are "superseded-not-imported" when a retry link or commit ancestry replaces them. The spec says "each cell's latest qualifying pass"; running the full qualification resolver at main's tip would be more exact, but it needs every candidate to be resolvable. The differential comparison found no case where the heuristic kept the wrong record. Switching means changing lib/src/migration/import.rs and its tests.
+- 'A version-2 receipt whose report bytes cannot be read is journaled "unavailable" and not imported, because the v2-to-v3 adapter is all-or-nothing, so that receipt''s failure history is lost. The spec wants failure history kept even without bytes. Alternative: let the adapter accept a partial report, so failures are kept and can never qualify. That touches contracts/adapter.rs and the import.'
+- import-notes runs while the authority is "notes" or "paused" and refuses under "r2". Requiring "paused" would be stricter, but a trial import would then need the operator to pause every publisher first. A one-line check in migration/import.rs decides it.
+- export-notes (the rollback) writes back only main/ collection observations, not command observations, because command observations have no note-era format. Exporting them would need a new note format that the old readers do not understand.
+- 'import-notes fetches GitHub artifact bytes only when GITHUB_TOKEN or GH_TOKEN is set. Without a token, artifact-only bytes are journaled "unavailable", which is safe but loses passes. Alternative: require the token for a non-dry run. That changes cli/src/migration.rs.'
+- The journal is one document at rb/control/migration.json (8 MiB read limit), next to the cutover document, saved after every write with ETag-conditional replacement. Alternatives were per-record journal objects (more requests, no size ceiling) or a local journal file (not shared between operator hosts).
+- 'The differential comparison records a second expected-change class, "identity-keyed-lookup" (54 rejection diagnostics), in addition to the plan''s "durable blob availability" and "squash/rebase promotion". Python lists and rejects old evidence whose gate-input identity and tree both differ from the head''s. Rust''s point lookup never reads that evidence, by design, so it reports no rejection, and neither side ever accepts it. Alternatives: fold the class into "import rules", or treat it as a spec departure and make Rust list keys (which the storage design avoids). Changing it means editing tests/fixtures/differential/classify.py and regenerating expected/ and report.json.'
+- 'The comparison uses bounded plans (four changed-file groups at two real main commits, plus a nightly and a pruned-reports scenario) instead of `--all` plans, which took about 30 s per test. It has no promotion fixture, because the real data contains no squash/rebase promotion; the Phase 4 promotion tests cover promotion. Alternative: add a synthetic squash commit with a fake GitHub to the fixture.'
+- 'To keep the differential tests under the 5 s budget, the library gained a test-only `test-fixtures` feature (enabled by a self dev-dependency) and `PendingStore::open_unflushed`, which skips stable-storage flushes; production `open` is unchanged. macOS full drive flushes made up most of each test''s time. Rejected alternatives: plain fsync instead of F_FULLFSYNC in production (weaker power-loss durability for pending bundles), and serializing the tests in a nextest group (still about 6 s under load, and slower). The root Cargo.toml also gains `[profile.test.package.sha2] opt-level = 3`, which selects 3 packages in CI scope.'
+- I reserved version 8 for the canonical resolved plan and version 1 for the new authority reading, inbox documents, protected Release PR proposal and guard verdict. The release manifest, authorization and sweep envelopes move to version 2. The plan specifies the compatibility behavior and several version bumps, but it leaves the remaining generation numbers and shared field groupings open. Version 8 is the integrated scheduling shape, including the previously assigned known-failure disposition, guard result and both evidence locators. A separate rollout would let the scheduling shape ship sooner. It would require a fresh version for the integrated plan and updates to its writers, readers, mirrors and fixtures. Any later downstream change to required fields needs a new generation if the integrated shape has already shipped.
+- Hook observations keep their existing version and carry the selected listing as a member of the inbox manifest. The plan required selected-name proof, and the original hook observation format has no test-proof fields. A new observation generation could move the binding there, but would expand compatibility work. Changing the choice means revising the manifest, proof writers, and their readers and fixtures.
+- The inbox reader gets Git tree metadata and then fetches the bounded raw members from GitHub. Fetching a full Git pack first would fetch candidate proof before the limits could be checked. Local submission creation still uses the Git object database and explicit Git leases. Choosing pack transport would require a bounded transport and validation fixtures that prove limits before accepting any object.
+- A sealed grace copy of a v2 revision includes both the random attempt ID and the content digest in its key. The live index already carries the digest, but the grace copy can outlive that index reference. Using only the attempt ID would need a separate place to store and verify the digest during retention. Changing the choice affects grace-copy keys, readers, and retention fixtures.
+- I kept the release comparison as an optional field in the current plan for the release-only change. The evidence spec places it in the next plan generation, which also introduces protected scheduling and failure reuse. A standalone version bump here would change every planner reader and fixture before that new scheduling exists. Moving it now would require changing the plan readers, fixtures, and hosted clients together. The later plan change should retain this comparison.
+- I kept the live GitHub comparison in the existing release adapter. The release process plan also proposed a separate comparison command in the evidence client. The adapter already owns the App identity, commit association, and Git history checks. The client still reads the immutable proposal and reruns the Rust guard before authorizing. Moving the compare command into the client would require moving those forge checks and updating the two trusted callers and the fake-forge tests.
+- I used the existing Python release adapter for optional notes. The release-process plan proposed a separate TypeScript action and moving the evidence-store JSON loader into a shared directory. Python already has a strict loader and keeps calculation, patch selection and deterministic fallback in one command. It keeps a smaller tooling footprint, while a separate action would give the provider call its own entry point. Changing this would move the provider call, its schema, and the fake-provider cases to that action.
+- Late proof is compared against the latest completed promotion plan after verifying the original merge. The plan requires late data to stay eligible after a boundary completes and leaves the replay comparison point open. Recomputing scope from a newer tip during every ingestion could match a later input change, but would require building a second plan inside the protected workflow. To change the approach, supply the admitted plan explicitly to late reconciliation and keep the same history and input verification.
+- The protected workflow stores an immutable hosted run audit as supplemental evidence while the separate post-merge report producer is unfinished. The plan calls for retaining failures even when the build produced no report and refers to the separate run-record contract. Waiting for that producer would leave those attempts without durable context. Once it lands, store and validate its named artifacts alongside the supplemental audit or use them in place of it.
+- The runtime acceptance reads the setup receipt from an identified commit on main and checks a separately supplied digest. The plan called for an immutable reference and left its form open. An Actions artifact avoids adding a repository file but expires or can be deleted. To switch, change the acceptance input reader and the setup runbook. The resource checks and write acceptance would stay the same.
+- Interrupted import recovery keeps the staged manifest and its members in the same private bucket, addressed by their content digests. The alternative is to keep runner-local staging or recover proof from an external artifact. Local storage disappears between dispatches and an external artifact can expire or expose the source reports. Switching back would change how import restores bundle bytes and how protected runners persist staging.
+- The setup receipt provides a measured estimate for each named growth class and the cleanup cadence. Runtime acceptance adds those estimates to observed evidence-bucket storage. The account usage job keeps its separate billed usage report. Extrapolating billed usage would require a longer measurement history and can hide one category’s growth in a flat aggregate. A reviewer can replace the projection formula and inputs without changing credential checks or the migration.
+- The protected comparison refuses every unexplained live difference and leaves the documented inbox, missing blob, and promotion changes in independent fixtures. A live allowance list would accept evaluated differences but would need immutable per-cell approvals and could conceal drift. Choosing it would change comparison receipts and the authorization runbook.
+- |-
+  The protected retirement dispatch reads the migration comparison run, R2
+  recovery run, disabled demonstration workflow ID, and release-pin digest
+  from a file committed to main. The plan required those proofs and left
+  their transport open. Dispatch inputs would be simpler to enter once,
+  while a committed file gives both operations the same reviewable inputs
+  and makes interrupted apply repeatable. Switching to inputs would change
+  the dispatcher, its receipt binding, and the operator guide.
+- |-
+  The cleanup keeps the cutover `import` operation and retires only
+  `compare` and its `import-run-id` input. The plan keeps "explicit
+  migration/export readers", and runbook step 5 rolls back by inventory and
+  export. The staged patch had dropped `import` from the choices but kept
+  its code. Removing `import` as well would leave the tree smaller, but no
+  Rust-only reader could restore a paused rollback that needs re-import. If
+  the reviewer wants `import` gone, delete `run_import`, its choice in
+  `evidence-cutover.yml`, and its control test in
+  `test_evidence_cutover.py`.
+- |-
+  On a scope-receipt hit, CI now derives the fan-out from the carried plan
+  with a new `affected_scope.py --project-scope PLAN` flag. It does not
+  trust the receipt's stored projection. The spec requires receipts to carry
+  the reviewed plan. The removed Python verifier re-derived the projection,
+  and `--apply-to` would also recompute `preflight_reason`. Trusting the
+  stored projection is simpler, but a receipt written by an older planner
+  could then steer the fan-out. Choosing that would remove the flag, its
+  three tests, and the `projected` branch in the `ci.yml` scope step.
+- |-
+  The cleanup removes the inert whole-run-reuse plumbing from `ci.yml`: the
+  constant `reuse` output, the `ci-reporting` reuse step, and `REUSED` in
+  `permission-scope`. It renames `validation` to "Admit head and read
+  evidence authority" with a 10-minute timeout, and reporting now has two
+  modes. The plan did not mention these. Leaving them would keep a job name
+  and outputs that describe work CI no longer does. Restoring them means
+  reverting those workflow lines and the toolkit reporting contract tests.
+- |-
+  After the cleanup, the pre-push hook treats `notes` like `paused`. It
+  stages a bundle and public proof, prints an advisory on every push, and
+  uploads nothing. The plan deletes the Python notes writers but says
+  nothing about the hook under a reverted `notes` authority. Refusing to
+  push under `notes` would be stricter, but it would block every developer
+  during a rollback the operators are running. Changing this means editing
+  the advisory branch in `scripts/ci-push/evidence.rs` and its `ci-push`
+  tests.
+- |-
+  The cleanup deletes the bootstrap workflow and its orphan copy under
+  `scripts/ci/fixtures/`. Distribution keeps its lookup by workflow file
+  name, which fails closed when the file is absent. The plan retires the
+  bootstrap route once its provenance is recorded. Keeping a stub workflow
+  would leave a dispatchable path to the notes writers. If the reviewer
+  wants the stub kept, restore the file from the base and the two toolkit
+  bootstrap tests the patch removes.
+- |-
+  The patch removes `just fixtures-check`, `just differential`, and `just
+  differential-check`. Those recipes replayed the frozen corpora against the
+  deleted Python. The capture scripts stay as provenance, and `differential-report`
+  stays. The plan did not decide these recipes. Keeping them would
+  leave recipes that can only fail, and porting the replay to Rust
+  duplicates the existing Rust corpus suites. Restoring them means also
+  keeping the five deleted modules.
+- |-
+  The hook's private receipt names its host as `evidence-client`'s recorder
+  does. That is `Darwin`, `Linux`, or `Windows`, plus the kernel release
+  from Sniff outside Windows. The staged patch had written Rust's `macos`
+  and the CI environment name. Keeping Rust's names would need a mapping in
+  every reader that compares a hook receipt with a client receipt. Changing
+  this touches `receipt_system` and `receipt_kernel` and the two tests named
+  in the log.
+- |-
+  The cleanup patch leaves the demo workflow's comment fix out, so
+  `worker-retirement.patch` (which deletes that file) applies on top of it
+  independently. The two patches stage separate transitions. Folding the
+  comment fix in would make the cleanup patch block the retirement patch. If
+  they should be one artifact, regenerate them as one diff from the
+  rehearsal.
+- |-
+  Two evidence-client tests that read `.github/ci/evidence-authority.json`
+  no longer assume it says `notes`. The cutover test serves a `notes`
+  fixture, and the HTTP test compares the reading with the shipped
+  document's own state. Before, the authority-only `r2` PR in the runbook
+  would have failed both. Keeping the old assertions would let that PR edit
+  them too, but then the authority PR would no longer be authority-only.
+  Reverting means restoring the two `Authority::Notes` assertions.
 source_files_during_phase_2:
-  - .github/ci/evidence-authority.json
-  - Cargo.lock
-  - evidence-client/cli/src/forge.rs
-  - evidence-client/cli/src/hosted.rs
-  - evidence-client/cli/src/inbox.rs
-  - evidence-client/cli/src/main.rs
-  - evidence-client/cli/src/migration.rs
-  - evidence-client/cli/src/operator.rs
-  - evidence-client/cli/src/producers.rs
-  - evidence-client/cli/src/readers.rs
-  - evidence-client/cli/src/support.rs
-  - evidence-client/cli/tests/l1/cutover.rs
-  - evidence-client/cli/tests/l1/hosted.rs
-  - evidence-client/cli/tests/l1/maintenance.rs
-  - evidence-client/cli/tests/l1/migration.rs
-  - evidence-client/cli/tests/l1/producers.rs
-  - evidence-client/cli/tests/l1/readers.rs
-  - evidence-client/lib/Cargo.toml
-  - evidence-client/lib/src/config.rs
-  - evidence-client/lib/src/contracts.rs
-  - evidence-client/lib/src/contracts/cutover_state.rs
-  - evidence-client/lib/src/contracts/document.rs
-  - evidence-client/lib/src/contracts/maintenance.rs
-  - evidence-client/lib/src/contracts/pointers.rs
-  - evidence-client/lib/src/contracts/promotion_boundary.rs
-  - evidence-client/lib/src/git_inputs/gix_backend.rs
-  - evidence-client/lib/src/github.rs
-  - evidence-client/lib/src/github/inbox_objects.rs
-  - evidence-client/lib/src/inbox.rs
-  - evidence-client/lib/src/inbox/manifest.rs
-  - evidence-client/lib/src/inbox/payload.rs
-  - evidence-client/lib/src/inbox_transport.rs
-  - evidence-client/lib/src/keys.rs
-  - evidence-client/lib/src/lib.rs
-  - evidence-client/lib/src/migration/authority.rs
-  - evidence-client/lib/src/migration/authority/github.rs
-  - evidence-client/lib/src/migration/import.rs
-  - evidence-client/lib/src/migration/mod.rs
-  - evidence-client/lib/src/operator/private.rs
-  - evidence-client/lib/src/operator/provision.rs
-  - evidence-client/lib/src/pending.rs
-  - evidence-client/lib/src/pending/manifest.rs
-  - evidence-client/lib/src/promotion.rs
-  - evidence-client/lib/src/provenance.rs
-  - evidence-client/lib/src/provenance/receipt.rs
-  - evidence-client/lib/src/provenance/setup.rs
-  - evidence-client/lib/src/qualification/inbox.rs
-  - evidence-client/lib/src/qualification/lookup.rs
-  - evidence-client/lib/src/qualification/mod.rs
-  - evidence-client/lib/src/qualification/resolve.rs
-  - evidence-client/lib/src/recording.rs
-  - evidence-client/lib/src/recording/public_proof.rs
-  - evidence-client/lib/src/recording/public_staging.rs
-  - evidence-client/lib/src/recording/staged.rs
-  - evidence-client/lib/src/release/readiness.rs
-  - evidence-client/lib/src/retention.rs
-  - evidence-client/lib/src/retention/scan.rs
-  - evidence-client/lib/src/storage/append.rs
-  - evidence-client/lib/src/storage/pointer.rs
-  - evidence-client/lib/tests/l1/append.rs
-  - evidence-client/lib/tests/l1/common/memory.rs
-  - evidence-client/lib/tests/l1/common/mod.rs
-  - evidence-client/lib/tests/l1/cutover.rs
-  - evidence-client/lib/tests/l1/differential.rs
-  - evidence-client/lib/tests/l1/documents.rs
-  - evidence-client/lib/tests/l1/generations.rs
-  - evidence-client/lib/tests/l1/inbox.rs
-  - evidence-client/lib/tests/l1/inbox_git.rs
-  - evidence-client/lib/tests/l1/main.rs
-  - evidence-client/lib/tests/l1/migration.rs
-  - evidence-client/lib/tests/l1/operator.rs
-  - evidence-client/lib/tests/l1/pending.rs
-  - evidence-client/lib/tests/l1/promotion.rs
-  - evidence-client/lib/tests/l1/provenance.rs
-  - evidence-client/lib/tests/l1/retention.rs
-  - evidence-client/lib/tests/l1/transport.rs
-  - just/ci-local.just
-  - just/devops.just
-  - scripts/ci-build-archive-tests.rs
-  - scripts/ci-plan-render.rs
-  - scripts/ci-push/bucket.rs
-  - scripts/ci-push/evidence.rs
-  - scripts/ci-push/host.rs
-  - scripts/ci-push/integration/evidence_fixture.rs
-  - scripts/ci-push/integration/push.rs
-  - scripts/ci-push/mod.rs
-  - scripts/ci-push/review.rs
-  - scripts/ci-push/tests/bucket.rs
-  - scripts/ci-push/tests/orchestration.rs
-  - scripts/ci-rollup-tests.rs
-  - scripts/ci-rollup.rs
-  - scripts/ci/evidence_client.py
-  - scripts/ci/seed.py
-  - scripts/ci/test_ci_local.py
-  - scripts/ci/test_cross_check.py
-  - scripts/ci/test_evidence_client.py
-  - scripts/ci/test_seed.py
-  - scripts/cross-check.sh
+- .github/ci/evidence-authority.json
+- Cargo.lock
+- evidence-client/cli/src/forge.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/migration.rs
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/producers.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/src/support.rs
+- evidence-client/cli/tests/l1/cutover.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/migration.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/config.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/cutover_state.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/contracts/maintenance.rs
+- evidence-client/lib/src/contracts/pointers.rs
+- evidence-client/lib/src/contracts/promotion_boundary.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/github/inbox_objects.rs
+- evidence-client/lib/src/inbox.rs
+- evidence-client/lib/src/inbox/manifest.rs
+- evidence-client/lib/src/inbox/payload.rs
+- evidence-client/lib/src/inbox_transport.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/migration/authority.rs
+- evidence-client/lib/src/migration/authority/github.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/migration/mod.rs
+- evidence-client/lib/src/operator/private.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/src/pending.rs
+- evidence-client/lib/src/pending/manifest.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/provenance/setup.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/recording/public_proof.rs
+- evidence-client/lib/src/recording/public_staging.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/retention/scan.rs
+- evidence-client/lib/src/storage/append.rs
+- evidence-client/lib/src/storage/pointer.rs
+- evidence-client/lib/tests/l1/append.rs
+- evidence-client/lib/tests/l1/common/memory.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/cutover.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/documents.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/inbox_git.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/operator.rs
+- evidence-client/lib/tests/l1/pending.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/provenance.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/transport.rs
+- just/ci-local.just
+- just/devops.just
+- scripts/ci-build-archive-tests.rs
+- scripts/ci-plan-render.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/push.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/review.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/evidence_client.py
+- scripts/ci/seed.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_evidence_client.py
+- scripts/ci/test_seed.py
+- scripts/cross-check.sh
 docs_updated_during_phase_2:
-  - docs/cicd/schema-versions.md
-  - docs/dependencies.md
-  - evidence-client/README.md
-  - evidence-client/docs/cli.md
-  - evidence-client/docs/contracts.md
-  - evidence-client/docs/cutover.md
-  - evidence-client/docs/dependencies.md
-  - evidence-client/docs/hosted.md
-  - evidence-client/docs/input-identity.md
-  - evidence-client/docs/input-validation.md
-  - evidence-client/docs/operations.md
-  - evidence-client/docs/overview.md
-  - evidence-client/docs/promotion.md
-  - evidence-client/docs/qualification.md
-  - evidence-client/docs/recording.md
-  - evidence-client/docs/retention.md
-  - evidence-client/docs/storage.md
-  - schemas/ci-evidence.yaml
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/recording.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+- schemas/ci-evidence.yaml
 docs_created_during_phase_2:
-  - evidence-client/docs/inbox.md
+- evidence-client/docs/inbox.md
 skills_files_updated_during_phase_2:
-  - .claude/skills/os/windows.md
-  - .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/os/windows.md
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_3:
-  - .github/actions/setup-release-plz/action.yml
-  - .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
-  - .github/ci/schemas/contract.json
-  - .github/workflows/ci.yml
-  - .github/workflows/distribute-binaries.yml
-  - .github/workflows/evidence-ingest.yml
-  - .github/workflows/release-plz.yml
-  - .github/workflows/release-publication.yml
-  - Cargo.lock
-  - Cargo.toml
-  - evidence-client/cli/Cargo.toml
-  - evidence-client/cli/src/release.rs
-  - evidence-client/lib/src/contracts.rs
-  - evidence-client/lib/src/contracts/release_manifest.rs
-  - evidence-client/lib/src/keys.rs
-  - evidence-client/lib/src/release.rs
-  - evidence-client/lib/src/release/authorize.rs
-  - evidence-client/lib/src/release/proposal.rs
-  - evidence-client/lib/src/release/readiness.rs
-  - evidence-client/lib/src/release/reconcile.rs
-  - evidence-client/lib/src/release/reviewed.rs
-  - evidence-client/lib/src/scope.rs
-  - evidence-client/lib/tests/l1/generations.rs
-  - evidence-client/lib/tests/l1/release.rs
-  - evidence-client/lib/tests/l1/retention.rs
-  - evidence-client/lib/tests/l1/robustness.rs
-  - prompts/release.md
-  - queue/cli/tests/cli_integration.rs
-  - release/guard/Cargo.toml
-  - release/guard/src/main.rs
-  - release/guard/tests/committed.rs
-  - release/justfile
-  - release/lib/Cargo.toml
-  - release/lib/examples/version_bump_check.rs
-  - release/lib/src/changelog.rs
-  - release/lib/src/git.rs
-  - release/lib/src/lib.rs
-  - release/lib/src/lockfile.rs
-  - release/lib/src/manifests.rs
-  - release/lib/tests/contracts.rs
-  - schemas/ci-evidence.yaml
-  - scripts/ci/affected_scope.py
-  - scripts/ci/distribution.py
-  - scripts/ci/local_evidence.py
-  - scripts/ci/release_path.py
-  - scripts/ci/schema.py
-  - scripts/ci/test_affected_scope.py
-  - scripts/ci/test_distribution.py
-  - sniff/cli/tests/l1/snapshots.rs
-  - sniff/cli/tests/l1/snapshots/l1__snapshots__help_output.snap
-  - tools/test-toolkit/tests/ci_workflow_contracts.rs
-  - tools/test-toolkit/tests/fixtures/release_path/driver.py
-  - tree-hugger/cli/tests/fixtures/golden/symbols.json
-  - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
-  - tree-hugger/cli/tests/symbols/golden.rs
-  - tree-hugger/lib/src/lib.rs
-  - tree-hugger/lib/src/shared/schema_v2/mod.rs
-  - unchained-ai/cli/tests/cli.rs
+- .github/actions/setup-release-plz/action.yml
+- .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
+- .github/ci/schemas/contract.json
+- .github/workflows/ci.yml
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/release-plz.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- Cargo.toml
+- evidence-client/cli/Cargo.toml
+- evidence-client/cli/src/release.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/release_manifest.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/authorize.rs
+- evidence-client/lib/src/release/proposal.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/release/reconcile.rs
+- evidence-client/lib/src/release/reviewed.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/robustness.rs
+- prompts/release.md
+- queue/cli/tests/cli_integration.rs
+- release/guard/Cargo.toml
+- release/guard/src/main.rs
+- release/guard/tests/committed.rs
+- release/justfile
+- release/lib/Cargo.toml
+- release/lib/examples/version_bump_check.rs
+- release/lib/src/changelog.rs
+- release/lib/src/git.rs
+- release/lib/src/lib.rs
+- release/lib/src/lockfile.rs
+- release/lib/src/manifests.rs
+- release/lib/tests/contracts.rs
+- schemas/ci-evidence.yaml
+- scripts/ci/affected_scope.py
+- scripts/ci/distribution.py
+- scripts/ci/local_evidence.py
+- scripts/ci/release_path.py
+- scripts/ci/schema.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_distribution.py
+- sniff/cli/tests/l1/snapshots.rs
+- sniff/cli/tests/l1/snapshots/l1__snapshots__help_output.snap
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- tree-hugger/cli/tests/fixtures/golden/symbols.json
+- tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+- tree-hugger/cli/tests/symbols/golden.rs
+- tree-hugger/lib/src/lib.rs
+- tree-hugger/lib/src/shared/schema_v2/mod.rs
+- unchained-ai/cli/tests/cli.rs
 docs_updated_during_phase_3:
-  - .github/ci/README.md
-  - docs/cicd/schema-versions.md
-  - docs/dependencies.md
-  - docs/releases.md
-  - docs/topics/ci-cd.md
-  - evidence-client/README.md
-  - evidence-client/docs/dependencies.md
-  - evidence-client/docs/release.md
+- .github/ci/README.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/release.md
 docs_created_during_phase_3:
-  - release/README.md
-  - release/docs/dependencies.md
-  - release/docs/guard.md
+- release/README.md
+- release/docs/dependencies.md
+- release/docs/guard.md
 skills_files_updated_during_phase_3:
-  - .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_4:
-  - ".github/ci/environments.json"
-  - ".github/ci/schemas/contract.json"
-  - ".github/workflows/ci-infra-retry.yml"
-  - ".github/workflows/ci.yml"
-  - ".github/workflows/evidence-client-bootstrap.yml"
-  - ".github/workflows/evidence-ingest.yml"
-  - ".github/workflows/evidence-maintenance.yml"
-  - ".github/workflows/evidence-monitoring.yml"
-  - ".github/workflows/pr-health.yml"
-  - ".github/workflows/release-publication.yml"
-  - "evidence-client/cli/src/actions.rs"
-  - "evidence-client/cli/src/hosted.rs"
-  - "evidence-client/cli/src/inbox.rs"
-  - "evidence-client/cli/src/maintenance.rs"
-  - "evidence-client/cli/tests/l1/compatibility.rs"
-  - "evidence-client/cli/tests/l1/maintenance.rs"
-  - "evidence-client/lib/src/anchors.rs"
-  - "evidence-client/lib/src/anchors/certify.rs"
-  - "evidence-client/lib/src/anchors/historical.rs"
-  - "evidence-client/lib/src/client.rs"
-  - "evidence-client/lib/src/contracts.rs"
-  - "evidence-client/lib/src/github.rs"
-  - "evidence-client/lib/src/hosted.rs"
-  - "evidence-client/lib/src/hosted/audit.rs"
-  - "evidence-client/lib/src/inbox_transport.rs"
-  - "evidence-client/lib/src/keys.rs"
-  - "evidence-client/lib/src/promotion.rs"
-  - "evidence-client/lib/src/provenance.rs"
-  - "evidence-client/lib/src/provenance/receipt.rs"
-  - "evidence-client/lib/src/qualification/decision.rs"
-  - "evidence-client/lib/src/qualification/inbox.rs"
-  - "evidence-client/lib/src/qualification/lookup.rs"
-  - "evidence-client/lib/src/qualification/mod.rs"
-  - "evidence-client/lib/src/qualification/resolve.rs"
-  - "evidence-client/lib/tests/l1/anchors.rs"
-  - "evidence-client/lib/tests/l1/hosted.rs"
-  - "evidence-client/lib/tests/l1/inbox.rs"
-  - "evidence-client/lib/tests/l1/inbox_git.rs"
-  - "evidence-client/lib/tests/l1/promotion.rs"
-  - "evidence-client/lib/tests/l1/provenance.rs"
-  - "evidence-client/lib/tests/l1/readers.rs"
-  - "evidence-client/tests/fixtures/release-plan/plan.json"
-  - "justfile"
-  - "schemas/ci-evidence.yaml"
-  - "scripts/ci-plan-render.rs"
-  - "scripts/ci-plan-tests.rs"
-  - "scripts/ci-rollup-tests.rs"
-  - "scripts/ci-rollup.rs"
-  - "scripts/ci/affected_scope.py"
-  - "scripts/ci/fixtures/pre-push/affected_scope_stub.py"
-  - "scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json"
-  - "scripts/ci/hosted_observations.py"
-  - "scripts/ci/reuse_validation.py"
-  - "scripts/ci/schema.py"
-  - "scripts/ci/seed.py"
-  - "scripts/ci/test_affected_scope.py"
-  - "scripts/ci/test_resolved_plan.py"
-  - "scripts/ci/test_reuse_validation.py"
-  - "scripts/ci/test_schema.py"
-  - "scripts/ci/test_seed.py"
-  - "tools/test-toolkit/src/archive_guard.rs"
-  - "tools/test-toolkit/tests/ci_workflow_contracts.rs"
+- .github/ci/environments.json
+- .github/ci/schemas/contract.json
+- .github/workflows/ci-infra-retry.yml
+- .github/workflows/ci.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/evidence-monitoring.yml
+- .github/workflows/pr-health.yml
+- .github/workflows/release-publication.yml
+- evidence-client/cli/src/actions.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/historical.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/hosted/audit.rs
+- evidence-client/lib/src/inbox_transport.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/inbox_git.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/provenance.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/tests/fixtures/release-plan/plan.json
+- justfile
+- schemas/ci-evidence.yaml
+- scripts/ci-plan-render.rs
+- scripts/ci-plan-tests.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/fixtures/pre-push/affected_scope_stub.py
+- scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+- scripts/ci/hosted_observations.py
+- scripts/ci/reuse_validation.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/test_schema.py
+- scripts/ci/test_seed.py
+- tools/test-toolkit/src/archive_guard.rs
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
 docs_updated_during_phase_4:
-  - ".github/ci/README.md"
-  - ".github/ci/schemas/README.md"
-  - "CLAUDE.md"
-  - "docs/cicd/evidence-ingestion.md"
-  - "docs/cicd/schema-versions.md"
-  - "docs/topics/ci-cd.md"
-  - "evidence-client/README.md"
-  - "evidence-client/docs/anchors.md"
-  - "evidence-client/docs/cli.md"
-  - "evidence-client/docs/hosted.md"
-  - "evidence-client/docs/inbox.md"
-  - "evidence-client/docs/input-validation.md"
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- CLAUDE.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/schema-versions.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inbox.md
+- evidence-client/docs/input-validation.md
 docs_created_during_phase_4: []
 skills_files_updated_during_phase_4:
-  - ".claude/skills/rust-devops/ci-cd.md"
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_5:
-  - .github/workflows/distribute-binaries.yml
-  - .github/workflows/evidence-client-bootstrap.yml
-  - .github/workflows/evidence-cutover.yml
-  - .github/workflows/evidence-maintenance.yml
-  - .github/workflows/evidence-monitoring.yml
-  - evidence-client/cli/src/migration.rs
-  - evidence-client/cli/src/operator.rs
-  - evidence-client/cli/src/readers.rs
-  - evidence-client/cli/tests/l1/operator.rs
-  - evidence-client/lib/src/migration/import.rs
-  - evidence-client/lib/src/operator/provision.rs
-  - evidence-client/lib/tests/l1/differential.rs
-  - evidence-client/lib/tests/l1/migration.rs
-  - evidence-client/tests/fixtures/parity_program.py
-  - scripts/ci/affected_scope.py
-  - scripts/ci/evidence_client_pin.py
-  - scripts/ci/evidence_cutover.py
-  - scripts/ci/test_affected_scope.py
-  - scripts/ci/test_evidence_cutover.py
-  - scripts/ci/test_setup_evidence_client.py
-  - scripts/distribution/build.sh
-  - scripts/distribution/test_inspect.py
-  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-cutover.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/evidence-monitoring.yml
+- evidence-client/cli/src/migration.rs
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/operator.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/tests/fixtures/parity_program.py
+- scripts/ci/affected_scope.py
+- scripts/ci/evidence_client_pin.py
+- scripts/ci/evidence_cutover.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_evidence_cutover.py
+- scripts/ci/test_setup_evidence_client.py
+- scripts/distribution/build.sh
+- scripts/distribution/test_inspect.py
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
 docs_updated_during_phase_5:
-  - evidence-client/README.md
-  - evidence-client/docs/cli.md
-  - evidence-client/docs/cutover.md
-  - evidence-client/docs/installation.md
-  - evidence-client/docs/operations.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/installation.md
+- evidence-client/docs/operations.md
 docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
-  - .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_6:
-  - .github/actions/setup-dist/action.yml
-  - .github/actions/setup-evidence-client/action.yml
-  - .github/actions/setup-evidence-client/install.py
-  - .github/distribution/build-images.json
-  - .github/distribution/rollout.json
-  - .github/workflows/distribute-binaries.yml
-  - .github/workflows/evidence-client-bootstrap.yml
-  - .github/workflows/evidence-monitoring.yml
-  - docs/deployment.yaml
-  - evidence-client/justfile
-  - evidence-client/cli/src/operator.rs
-  - evidence-client/cli/tests/l1/main.rs
-  - evidence-client/cli/tests/l1/operator.rs
-  - evidence-client/lib/src/config.rs
-  - evidence-client/lib/src/operator.rs
-  - evidence-client/lib/src/operator/cloudflare.rs
-  - evidence-client/lib/src/operator/inventory.rs
-  - evidence-client/lib/src/operator/journal.rs
-  - evidence-client/lib/src/operator/private.rs
-  - evidence-client/lib/src/operator/provision.rs
-  - evidence-client/lib/src/operator/usage.rs
-  - evidence-client/lib/tests/l1/main.rs
-  - evidence-client/lib/tests/l1/operator.rs
-  - evidence-client/lib/tests/l1/real_conditional_writes.rs
-  - evidence-client/tests/fixtures/qualification/manifest.json
-  - scripts/Cargo.toml
-  - scripts/ci/affected_scope.py
-  - scripts/ci/distribution.py
-  - scripts/ci/evidence_client_pin.py
-  - scripts/ci/release_path.py
-  - scripts/ci/test_affected_scope.py
-  - scripts/ci/test_distribution.py
-  - scripts/ci/test_setup_evidence_client.py
-  - scripts/distribution/build.sh
-  - scripts/distribution/inspect_archive.py
-  - scripts/distribution/install_check.sh
-  - scripts/distribution/test_inspect.py
-  - tools/test-toolkit/tests/ci_workflow_contracts.rs
-  - tools/test-toolkit/tests/fixtures/release_path/driver.py
+- .github/workflows/evidence-retirement.yml
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/operator.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/historical.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/migration/authority/github.rs
+- evidence-client/lib/src/operator.rs
+- evidence-client/lib/src/operator/cloudflare.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/src/operator/retirement.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/tests/l1/cutover.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/operator.rs
+- scripts/Cargo.toml
+- scripts/ci/affected_scope.py
+- scripts/ci/evidence_retirement.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_evidence_retirement.py
 docs_updated_during_phase_6:
-  - docs/cicd/evidence-ingestion.md
-  - docs/distribution.md
-  - docs/releases.md
-  - evidence-client/README.md
-  - evidence-client/docs/cli.md
-  - evidence-client/docs/input-validation.md
-  - evidence-client/docs/overview.md
-  - evidence-client/docs/release.md
-  - evidence-client/docs/retention.md
-  - evidence-client/docs/storage.md
+- .github/ci/README.md
+- CLAUDE.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/evidence-store.md
+- docs/cicd/evidence.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/distribution.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/scope.md
 docs_created_during_phase_6:
-  - evidence-client/docs/installation.md
-  - evidence-client/docs/operations.md
+- evidence-client/docs/retirement.md
 skills_files_updated_during_phase_6:
-  - .claude/skills/os/windows.md
-  - .claude/skills/rust-devops/ci-cd.md
-message_to_agent: |-
-  Phase 5 has a protected evidence-cutover dispatch and a separate production bootstrap runbook. Keep the notes readers and publishers reachable until the paused inventory, import and comparison receipts and the R2 activation/recovery receipts exist. Production pin, setup receipt and live checks remain outstanding. The isolated rollback path still needs explicit legacy readers. The import can resume on a fresh runner through private content-addressed staging. Stage cleanup as a patch and preserve the protected receipt contract.
-  The comparison dispatch calls the legacy Python notes verifier while main is paused. Account for that dependency in the staged cleanup patch. The frozen v7 differential inputs use the historical validator in a scoped replay, while the production cutover inventory takes the current plan generation.
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_7:
-  - Cargo.toml
-  - .gitattributes
-  - evidence-client/justfile
-  - evidence-client/lib/Cargo.toml
-  - evidence-client/lib/src/contracts.rs
-  - evidence-client/lib/src/contracts/migration_journal.rs
-  - evidence-client/lib/src/keys.rs
-  - evidence-client/lib/src/migration.rs
-  - evidence-client/lib/src/migration/mod.rs
-  - evidence-client/lib/src/migration/notes.rs
-  - evidence-client/lib/src/migration/originals.rs
-  - evidence-client/lib/src/migration/import.rs
-  - evidence-client/lib/src/migration/export.rs
-  - evidence-client/lib/src/recording.rs
-  - evidence-client/lib/src/pending.rs
-  - evidence-client/lib/src/qualification/lookup.rs
-  - evidence-client/lib/src/git_inputs/identity.rs
-  - evidence-client/lib/tests/l1/main.rs
-  - evidence-client/lib/tests/l1/migration.rs
-  - evidence-client/lib/tests/l1/differential.rs
-  - evidence-client/lib/tests/l1/evaluate.rs
-  - evidence-client/cli/src/main.rs
-  - evidence-client/cli/src/migration.rs
-  - evidence-client/cli/tests/l1/main.rs
-  - evidence-client/cli/tests/l1/migration.rs
-  - evidence-client/tests/fixtures/differential/
-docs_updated_during_phase_7:
-  - evidence-client/README.md
-  - evidence-client/docs/cutover.md
-  - evidence-client/docs/cli.md
-  - evidence-client/docs/input-validation.md
-  - evidence-client/docs/input-identity.md
-  - evidence-client/docs/storage.md
-  - evidence-client/docs/overview.md
-  - evidence-client/docs/fixtures.md
-  - evidence-client/docs/qualification.md
-docs_created_during_phase_7:
-  - evidence-client/docs/differential.md
+- evidence-client/cli/tests/l1/common.rs
+- evidence-client/cli/tests/l1/cutover.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/tests/l1/differential.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+docs_updated_during_phase_7: []
+docs_created_during_phase_7: []
 skills_files_updated_during_phase_7:
-  - .claude/skills/os/macos.md
+- .claude/skills/os/SKILL.md
+- .claude/skills/os/windows.md
+- .claude/skills/os/wsl.md
 source_files_during_phase_8: []
 docs_updated_during_phase_8: []
 docs_created_during_phase_8: []
@@ -707,75 +699,300 @@ source_files_during_phase_9: []
 docs_updated_during_phase_9: []
 docs_created_during_phase_9: []
 skills_files_updated_during_phase_9: []
-completed_phase: 5
+completed_phase: 7
+source_code:
+- .github/actions/setup-release-plz/action.yml
+- .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
+- .github/ci/environments.json
+- .github/ci/evidence-authority.json
+- .github/ci/schemas/contract.json
+- .github/workflows/ci-infra-retry.yml
+- .github/workflows/ci.yml
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-cutover.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/evidence-monitoring.yml
+- .github/workflows/evidence-retirement.yml
+- .github/workflows/pr-health.yml
+- .github/workflows/release-plz.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- Cargo.toml
+- darkmatter/cli/tests/l1/schema_validate_yaml.rs
+- evidence-client/cli/Cargo.toml
+- evidence-client/cli/src/actions.rs
+- evidence-client/cli/src/forge.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/cli/src/migration.rs
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/producers.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/src/support.rs
+- evidence-client/cli/tests/l1/common.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/cli/tests/l1/cutover.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/migration.rs
+- evidence-client/cli/tests/l1/operator.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/historical.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/config.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/cutover_state.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/contracts/maintenance.rs
+- evidence-client/lib/src/contracts/pointers.rs
+- evidence-client/lib/src/contracts/promotion_boundary.rs
+- evidence-client/lib/src/contracts/release_manifest.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/github/inbox_objects.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/hosted/audit.rs
+- evidence-client/lib/src/inbox.rs
+- evidence-client/lib/src/inbox/manifest.rs
+- evidence-client/lib/src/inbox/payload.rs
+- evidence-client/lib/src/inbox_transport.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/migration/authority.rs
+- evidence-client/lib/src/migration/authority/github.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/migration/mod.rs
+- evidence-client/lib/src/operator.rs
+- evidence-client/lib/src/operator/cloudflare.rs
+- evidence-client/lib/src/operator/private.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/src/operator/retirement.rs
+- evidence-client/lib/src/pending.rs
+- evidence-client/lib/src/pending/manifest.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/provenance/setup.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/recording/public_proof.rs
+- evidence-client/lib/src/recording/public_staging.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/authorize.rs
+- evidence-client/lib/src/release/proposal.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/release/reconcile.rs
+- evidence-client/lib/src/release/reviewed.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/retention/scan.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/src/storage/append.rs
+- evidence-client/lib/src/storage/pointer.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/append.rs
+- evidence-client/lib/tests/l1/common/memory.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/cutover.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/documents.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/inbox_git.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/operator.rs
+- evidence-client/lib/tests/l1/pending.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/provenance.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/robustness.rs
+- evidence-client/lib/tests/l1/transport.rs
+- evidence-client/tests/fixtures/parity_program.py
+- evidence-client/tests/fixtures/release-plan/plan.json
+- just/ci-local.just
+- just/devops.just
+- justfile
+- prompts/release.md
+- queue/cli/tests/cli_integration.rs
+- release/guard/Cargo.toml
+- release/guard/src/main.rs
+- release/guard/tests/committed.rs
+- release/justfile
+- release/lib/Cargo.toml
+- release/lib/examples/version_bump_check.rs
+- release/lib/src/changelog.rs
+- release/lib/src/git.rs
+- release/lib/src/lib.rs
+- release/lib/src/lockfile.rs
+- release/lib/src/manifests.rs
+- release/lib/tests/contracts.rs
+- schemas/ci-evidence.yaml
+- scripts/Cargo.toml
+- scripts/ci-build-archive-tests.rs
+- scripts/ci-plan-render.rs
+- scripts/ci-plan-tests.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/push.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/review.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/distribution.py
+- scripts/ci/evidence_client.py
+- scripts/ci/evidence_client_pin.py
+- scripts/ci/evidence_cutover.py
+- scripts/ci/evidence_retirement.py
+- scripts/ci/fixtures/pre-push/affected_scope_stub.py
+- scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+- scripts/ci/hosted_observations.py
+- scripts/ci/local_evidence.py
+- scripts/ci/release_path.py
+- scripts/ci/reuse_validation.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_distribution.py
+- scripts/ci/test_evidence_client.py
+- scripts/ci/test_evidence_cutover.py
+- scripts/ci/test_evidence_retirement.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/test_schema.py
+- scripts/ci/test_seed.py
+- scripts/ci/test_setup_evidence_client.py
+- scripts/cross-check.sh
+- scripts/distribution/build.sh
+- scripts/distribution/test_inspect.py
+- sniff/cli/tests/l1/snapshots.rs
+- sniff/cli/tests/l1/snapshots/l1__snapshots__help_output.snap
+- tools/test-toolkit/src/archive_guard.rs
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- tree-hugger/cli/tests/fixtures/golden/symbols.json
+- tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+- tree-hugger/cli/tests/symbols/golden.rs
+- tree-hugger/lib/src/lib.rs
+- tree-hugger/lib/src/shared/schema_v2/mod.rs
+- unchained-ai/cli/tests/cli.rs
+documentation:
+- .claude/skills/os/SKILL.md
+- .claude/skills/os/windows.md
+- .claude/skills/os/wsl.md
+- .claude/skills/rust-devops/ci-cd.md
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- CLAUDE.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/evidence-store.md
+- docs/cicd/evidence.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/distribution.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inbox.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/installation.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/recording.md
+- evidence-client/docs/release.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/retirement.md
+- evidence-client/docs/scope.md
+- evidence-client/docs/storage.md
+- features/2026-11-13-r2-evidence/caller-ledger.md
+- release/README.md
+- release/docs/dependencies.md
+- release/docs/guard.md
+- schemas/ci-evidence.yaml
 phase_result:
-  phase: 5
-  id: "39ebcd53-9a4a-4a23-a4e8-f33a84e3be24"
+  phase: 7
   status: complete
   checks:
-    - command: "git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py"
-      outcome: passed
-      evidence: "change_class=package. packages=['evidence-client', 'repo-deps', 'test-toolkit', 'darkmatter']. Whole worktree includes concurrent work. No gates exempt."
-    - command: "cd evidence-client && just test"
-      outcome: passed
-      evidence: "548 passed, zero slow, one opt-in live R2 test excluded. /tmp/rb-phase5-evidence-test.log"
-    - command: "cd evidence-client && just lint"
-      outcome: passed
-      evidence: "Both evidence-client packages passed Clippy. /tmp/rb-phase5-evidence-lint.log"
-    - command: "NEXTEST_TEST_THREADS=2 CARGO_BUILD_JOBS=2 just test repo-deps"
-      outcome: passed
-      evidence: "940 passed. One real archive case excluded. The sole 5.032-second case cleared in isolation at 4.843 seconds under the load rule."
-    - command: "NEXTEST_TEST_THREADS=1 CARGO_BUILD_JOBS=2 BISCUIT_TEST_NARROW='test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations)' just test repo-deps"
-      outcome: passed
-      evidence: "One passed in 4.843 seconds. Peak observed one-minute load was 13.92 on 10 logical cores."
-    - command: "just _lint repo-deps"
-      outcome: passed
-      evidence: "Clippy passed. /tmp/rb-phase5-repo-deps-lint.log"
-    - command: "NEXTEST_TEST_THREADS=2 CARGO_BUILD_JOBS=2 just test test-toolkit"
-      outcome: passed
-      evidence: "Final run: 585 passed, zero slow, four existing exclusions. /tmp/rb-phase5-toolkit-test-final.log"
-    - command: "just _lint test-toolkit"
-      outcome: passed
-      evidence: "Clippy passed. /tmp/rb-phase5-toolkit-lint.log"
-    - command: "just check-tier-coverage evidence-client scripts tools/test-toolkit"
-      outcome: passed
-      evidence: "Zero stranded tests. /tmp/rb-phase5-tier.log"
-    - command: "just distribution-test"
-      outcome: passed
-      evidence: "501 passed. /tmp/rb-phase5-distribution.log"
-    - command: "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py --counts-out /tmp/rb-phase5-pin-python.json"
-      outcome: passed
-      evidence: "35 passed. The production pin is absent."
-    - command: "python3 scripts/ci/suite_runner.py test_evidence_cutover.py --counts-out /tmp/rb-phase5-cutover-python.json"
-      outcome: passed
-      evidence: "10 passed, including immutable setup, lineage, and the writer dispatch."
-    - command: "cd scripts/ci && python3 -m unittest test_affected_scope.SuiteOwnershipRegistryTests"
-      outcome: passed
-      evidence: "13 passed. The cutover suite belongs to repo-deps."
-    - command: "cargo nextest run --locked -p evidence-client -p evidence-client-cli -E 'test(/^cutover::|^migration::|^differential::|^operator::/)'"
-      outcome: passed
-      evidence: "82 passed. The differential report has 78 classified changes, zero stale expectations, and zero unexplained differences."
-    - command: "cargo nextest run --locked -p evidence-client -E 'test(=migration::export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository)'"
-      outcome: passed
-      evidence: "Passed in 0.545 seconds with an interruption after the export wrote its note."
-    - command: "cargo nextest run --locked -p test-toolkit --test ci_workflow_contracts -E 'test(=the_client_bootstrap_certifies_from_notes_before_any_tag_is_written)'"
-      outcome: passed
-      evidence: "Passed in 0.013 seconds after restoring the explicitly pre-pin notes path."
-    - command: "python3 -I evidence-client/tests/fixtures/capture_parity.py --check"
-      outcome: passed
-      evidence: "All 297 frozen files match after restoring the historical plan generation."
-    - command: "python3 -B /tmp/rb-phase5-live-python-replay.py"
-      outcome: passed
-      evidence: "Current Python qualification agrees on acceptance and blockers in all ten pinned scenarios via the historical plan validator."
-    - command: "Ruby YAML load and bash -n for the five changed workflows and scripts/distribution/build.sh"
-      outcome: passed
-      evidence: "Five workflow files and 49 Bash steps parsed. The distribution Bash script parsed."
-    - command: "md get plan.md and implementation-log.md phase 5 metadata"
-      outcome: passed
-      evidence: "Both source inventories match and all 23 files exist. The handoff, decisions, and live attempt parsed."
-    - command: "git diff --check"
-      outcome: passed
-      evidence: "No whitespace errors."
+  - command: just test evidence-client evidence-client-cli repo-deps test-toolkit
+    outcome: passed
+    evidence: 2,080 passed on the final tree. Two repo-deps real-cargo-build tests were 5.36 s and 5.12 s at load ~15 on 10 cores; alone they took 3.58 s and 4.97 s (cleared under the loaded-host rule)
+  - command: cd evidence-client && just test
+    outcome: passed
+    evidence: 555 passed, one live case outside L1, zero slow
+  - command: just test release release-cli queue-cli unchained-ai-cli sniff-detection-cli tree-hugger-cli
+    outcome: passed
+    evidence: 3,935 passed, zero slow
+  - command: just test-githooks && just test-pre-push-hook
+    outcome: passed
+    evidence: 1 + 335 + 82 passed, zero slow
+  - command: cd evidence-client && just lint; just _lint repo-deps; just _lint test-toolkit; just _lint release
+    outcome: passed
+    evidence: Clippy clean for all four
+  - command: python3 -m unittest test_affected_scope test_evidence_retirement test_evidence_cutover test_ci_local test_resolved_plan
+    outcome: passed
+    evidence: 525 + 4 + 10 + 113 + 104 passed
+  - command: just distribution-test
+    outcome: passed
+    evidence: distribution suites OK; binstall reports passed
+  - command: just check-tier-coverage evidence-client scripts tools/test-toolkit release
+    outcome: passed
+    evidence: zero stranded
+  - command: YAML load of 22 workflows and bash -n of 96 workflow Bash steps
+    outcome: passed
+    evidence: zero errors
+  - command: git apply --check of notes-cleanup.patch (working tree) and worker-retirement.patch (activated rehearsal tree)
+    outcome: passed
+    evidence: both apply
+  - command: cargo nextest run -p evidence-client -p evidence-client-cli (17 rollout-sequence witnesses)
+    outcome: passed
+    evidence: 17 of 17 passed in 1.3 s
+  - command: just cross-check evidence-client / evidence-client-cli --os linux,wsl,windows
+    outcome: passed
+    evidence: 'Linux 506 + 49 and WSL2 506 + 49 with zero slow (the WSL2 CLI 10 s stall is fixed). Windows 503 + 49 passed; 4 evidence-client tests are 5.4-5.7 s only in the parallel build-win run after three attempts (os_failing: windows stays set)'
+  - command: 'just cross-check repo-deps --os wsl parity:: push:: process::'
+    outcome: passed
+    evidence: 403 passed (68 ci-push integration), zero slow
+  - command: git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py
+    outcome: passed
+    evidence: change_class package; packages claudine, claudine-cli, darkmatter, evidence-client, evidence-client-cli, repo-deps, test-toolkit; gates run, not skipped
+implemented: true
 ---
 
 # Implementation Log for 2026-11-13-r2-evidence (9 phases)
@@ -3090,7 +3307,7 @@ exception, and the plan and log hold the complete Phase 2 file inventory.
 ### Previous implementation attempt
 
 ```json
-{"outcome":"advance verified","phase_attempt":{"phase":2,"id":"389df650-7da4-4279-81eb-0b97d37c8ef3"},"phase_result":{"phase":2,"id":"389df650-7da4-4279-81eb-0b97d37c8ef3","status":"complete","checks":[{"command":"git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py","outcome":"passed","evidence":"change_class package and ten packages in the whole-worktree calculation. Phase 2's three packages ran their gates."},{"command":"cd evidence-client && just test","outcome":"passed","evidence":"531 passed, zero slow. One live R2 case is outside L1."},{"command":"cd evidence-client && just lint","outcome":"passed","evidence":"Both evidence client packages passed Clippy."},{"command":"NEXTEST_TEST_THREADS=2 just test repo-deps","outcome":"passed","evidence":"939 passed, zero slow. One real-package archive case is outside L1."},{"command":"just _lint repo-deps","outcome":"passed","evidence":"Clippy passed for the root tooling package."},{"command":"just check-tier-coverage evidence-client","outcome":"passed","evidence":"One area listed with both packages and zero stranded tests."},{"command":"cd evidence-client && just fixtures-check","outcome":"passed","evidence":"297 parity files, 1,365 qualification cases, and the Python differential replay match."},{"command":"git diff --exit-code HEAD -- evidence-client/tests/fixtures tools/evidence-store/tests/fixtures/hosted-cell","outcome":"passed","evidence":"Frozen fixture bytes match the starting tree."},{"command":"cd scripts/ci && BISCUIT_EVIDENCE_CLIENT=/Volumes/coding/rusty-biscuit/target/debug/evidence-client python3 -m unittest test_evidence_client test_ci_local.PlanPreviewEvidenceTests test_cross_check.RigPublicationRunTests test_seed","outcome":"passed","evidence":"75 tests passed."},{"command":"md schema validate schemas/ci-evidence.yaml","outcome":"passed","evidence":"The shipped kinded schema passed validation."},{"command":"git diff --check","outcome":"passed","evidence":"No whitespace errors."},{"command":"just cross-check evidence-client --os windows","outcome":"passed","evidence":"483 assertions passed, one opt-in case excluded. The four timing cases cleared five seconds in the focused rerun."},{"command":"just cross-check evidence-client-cli --os windows","outcome":"passed","evidence":"The final full Windows run passed 45 tests, zero skipped and zero slow."},{"command":"just cross-check repo-deps --os windows","outcome":"passed","evidence":"The full run passed 926 assertions and the final focused run passed nine. The spec records the allowed Windows exception for five timing failures after three attempts."},{"command":"md get features/2026-11-13-r2-evidence/spec.md os_failing","outcome":"passed","evidence":"Darkmatter parsed the Windows timing exception."},{"command":"md get <plan or implementation log> source_files_during_phase_2 docs_updated_during_phase_2 docs_created_during_phase_2 skills_files_updated_during_phase_2 packages","outcome":"passed","evidence":"The five edited keys parsed in both documents and their values match."},{"command":"md get features/2026-11-13-r2-evidence/implementation-log.md decisions_for_review message_to_agent phase_attempt","outcome":"passed","evidence":"The review decisions, handoff and live phase 2 attempt parsed."}]}}
+{"outcome":"advance verified","phase_attempt":{"phase":2,"id":"389df650-7da4-4279-81eb-0b97d37c8ef3"},"phase_result":{"phase":2,"id":"389df650-7da4-4279-81eb-0b97d37c8ef3","status":"complete","checks":[{"command":"git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py","outcome":"passed","evidence":"change_class package and ten packages in the whole-worktree calculation. Phase 2's three packages ran their gates."},{"command":"cd evidence-client && just test","outcome":"passed","evidence":"531 passed, zero slow. One live R2 case is outside L1."},{"command":"cd evidence-client && just lint","outcome":"passed","evidence":"Both evidence client packages passed Clippy."},{"command":"NEXTEST_TEST_THREADS=2 just test repo-deps","outcome":"passed","evidence":"939 passed, zero slow. One real-package archive case is outside L1."},{"command":"just _lint repo-deps","outcome":"passed","evidence":"Clippy passed for the root tooling package."},{"command":"just check-tier-coverage evidence-client","outcome":"passed","evidence":"One area listed with both packages and zero stranded tests."},{"command":"cd evidence-client && just fixtures-check","outcome":"passed","evidence":"297 parity files, 1,365 qualification cases, and the Python differential replay match."},{"command":"git diff --exit-code HEAD -- evidence-client/tests/fixtures tools/evidence-store/tests/fixtures/hosted-cell","outcome":"passed","evidence":"Frozen fixture bytes match the starting tree."},{"command":"cd scripts/ci && BISCUIT_EVIDENCE_CLIENT=/Volumes/coding/rusty-biscuit/target/debug/evidence-client python3 -m unittest test_evidence_client test_ci_local.PlanPreviewEvidenceTests test_cross_check.RigPublicationRunTests test_seed","outcome":"passed","evidence":"75 tests passed."},{"command":"md schema validate schemas/ci-evidence.yaml","outcome":"passed","evidence":"The shipped kinded schema passed validation."},{"command":"git diff --check","outcome":"passed","evidence":"No whitespace errors."},{"command":"just cross-check evidence-client --os windows","outcome":"passed","evidence":"483 assertions passed, one opt-in case excluded. The four timing cases cleared five seconds in the focused rerun."},{"command":"just cross-check evidence-client-cli --os windows","outcome":"passed","evidence":"The final full Windows run passed 45 tests, zero skipped and zero slow."},{"command":"just cross-check repo-deps --os windows","outcome":"failed","evidence":"926 full-run and nine final-focused assertions passed, but five final individual timings exceeded five seconds; the L1 timing gate failed. os_failing records implementation-phase advancement, not review readiness. Corrected during review on 2026-11-21."},{"command":"md get features/2026-11-13-r2-evidence/spec.md os_failing","outcome":"passed","evidence":"Darkmatter parsed the Windows timing exception."},{"command":"md get <plan or implementation log> source_files_during_phase_2 docs_updated_during_phase_2 docs_created_during_phase_2 skills_files_updated_during_phase_2 packages","outcome":"passed","evidence":"The five edited keys parsed in both documents and their values match."},{"command":"md get features/2026-11-13-r2-evidence/implementation-log.md decisions_for_review message_to_agent phase_attempt","outcome":"passed","evidence":"The review decisions, handoff and live phase 2 attempt parsed."}]}}
 ```
 
 
@@ -3470,3 +3687,517 @@ The 35 installer and generator tests passed. The generator verifies every downlo
   migration, and rollback receipts are outstanding. The phase used macOS for
   its local gates and synthetic archives for platform selection.
 - Scope command `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` reported `change_class: package` and `packages: ["evidence-client", "repo-deps", "test-toolkit", "darkmatter"]`. The root result includes concurrent worktree changes. No owned gates were scope-exempt.
+
+## Phase 6
+
+### Verification map
+
+- Staged source removal crosses the checkout, dependency lock, and workflow boundaries (F2, offline). Apply each actual patch to a disposable copy. Prove the activation copy starts with R2 authority, removed paths have no runtime callers, and the remaining workspace accepts its frozen lock.
+- Retirement crosses the Actions admission and Cloudflare API boundaries (F2 with a local fake). Exercise exact IDs, prior absence, changed ownership, shared tokens, nonempty buckets, interrupted retry, and survival of the protected resources. Malformed inventories must fail before mutation. Replay an inventory through the same command interface used by the workflow.
+- Scope receipt, audit discovery, and history are Git/filesystem boundaries (F2). Use the shipped Rust CLI and its frozen parity fixtures to check scope replay, coverage results, and local history without the old Python entry points.
+
+### Operator documentation
+
+- The current CI, schema, release, distribution, pre-push, and operations
+  guides now link to the R2 paths. Added inbox acknowledgment, sweep/CAS,
+  and release H-to-A flows. The cleanup patch preserves the evidence-store
+  guide URL and changes it to the production R2 guide after activation.
+- `AGENTS.md` points to `CLAUDE.md`; updating the target corrected the
+  shared nightly and manual re-check guidance. The evidence-client area
+  has no caller skill publication recipe or source to update.
+- The migration comparison stays available on the bootstrap tree. The
+  staged cleanup preserves explicit Git-note export and the stand-alone
+  scope ref. Production credentials and resource mutations are outside
+  this implementation rehearsal.
+
+### Scope receipt regression
+
+The staged scope workflow failed its real Git receipt round trip with
+`scope-schema: scope receipt carries a version 8 plan, this tool reads 7`.
+The planner was emitting its shipped generation. The targeted regression
+uses that v8 plan, the real Rust CLI, and the actual workflow scope step.
+The CLI tests also check a stale v7 note produces a miss with no output
+files. Frozen v7 verification and byte replay remain available in the
+library tests.
+
+### Retirement implementation and rehearsal
+
+- The protected workflow checks the exact current main commit, installed
+  release pin, protected comparison and recovery runs, and disabled
+  demonstration workflow. Apply rechecks main and the exact successful
+  inventory attempt and digest before invoking the Rust operator.
+- The loopback Cloudflare tests
+  `retirement_replays_exact_inventory_and_resumes_after_partial_delete`,
+  `retirement_refuses_rebound_worker_before_any_write`, and
+  `retirement_preserves_a_token_that_gained_another_bucket_after_inventory`
+  cover exact deletions, initially absent and previously deleted resources,
+  a nonempty bucket, a failed D1 deletion followed by replay, and survival
+  of the production bucket, unrelated D1 database, and shared credentials.
+- `retirement_inventory_rejects_invalid_shapes_and_document_boundaries`,
+  `retirement_apply_refuses_malformed_inventory_before_network_or_journal`,
+  and `retirement_never_uses_the_management_token_as_a_fallback` cover
+  the strict document and credential boundaries with no accidental writes.
+  The protected dispatch tests exercise the shipped Bash missing-input
+  refusal, an incorrect or forked inventory origin, a tampered artifact,
+  and main moving between verify and apply.
+- Applied `worker-retirement.patch` in an exported checkout. pnpm 10.34.9
+  regenerated the lock and accepted the result with
+  `install --frozen-lockfile --lockfile-only --ignore-scripts`. The frozen
+  Rust parity fixtures compare byte for byte. Two retired Worker test
+  blobs had local line-ending variance, so the deletion uses the committed
+  bytes. The clean checkout needed no whitespace override.
+- Production setup, activation, R2 recovery, and retirement require the
+  live receipts in the rollout guide. This session used stand-ins and
+  performed no Cloudflare deletion or GitHub variable changes.
+
+### Caller cleanup rehearsal and remaining work
+
+- `notes-cleanup.patch` applies in the exported R2 checkout. Its staged
+  Rust hook compiles. The Python import audit found no runtime imports of
+  the five removed modules. Scope receipts still use
+  `refs/notes/ci-local/scope`. The migration comparison stays on the
+  bootstrap tree and the explicit import and export commands still read
+  historical environment notes. The whole-run reuse commands and legacy
+  WSL2 audit discovery are covered by the Rust reader and replay tests.
+- Sixteen isolated preview, seed, and registry checks passed. Four shipped
+  scope workflow checks passed after the fixture migration, covering the
+  v8 receipt round trip and the accepted, rejected, and crashed verifier
+  dispositions. The v7 replay and local history assertions passed in the
+  client suite. The workflow falls back to the planner when the scope CLI reports a v7 note.
+- The staged tree still fails the toolkit's
+  `notes_recheck_certification_requires_the_final_gate_and_is_read_only`
+  contract because it looks for the removed `certify-nightly` job. Other
+  notes-specific toolkit and pre-push fixtures still encode the prior
+  workflow and helper names. The patch remains a review artifact and the
+  caller-consolidation checkbox stays open. Update those tests to witness
+  the R2 certification and pre-push paths before landing the cleanup.
+
+### Active-tree gates
+
+- Client area `just test` passed 555 L1 tests with zero slow cases. The
+  intentionally live conditional-write test was outside L1. Both client
+  Clippy gates passed. The focused readers filter passed 29 tests and the
+  repo-deps scope receipt bridge passed after the generation correction.
+- `just test repo-deps` passed 940 L1 tests with zero slow cases. The
+  real archive case was outside L1. `just _lint repo-deps` passed.
+- `just test test-toolkit` passed 585 L1 tests with zero slow cases. The
+  four exclusions were two live Kache tests and two ignored timing
+  fixtures. `just _lint test-toolkit` passed. The scope-selected Darkmatter
+  schema corpus passed 11 tests with zero slow cases.
+- The 27 focused Python companion assertions passed. Workflow YAML and
+  Bash parsing, the tier audit, and whitespace validation passed. Changes
+  reuse the existing Git, HTTP, and filesystem transport, and this local
+  rehearsal used macOS.
+- Scope command `git status --porcelain --untracked-files=all | awk '{print
+  $NF}' | xargs python3 scripts/ci/affected_scope.py` reported
+  `change_class: package` and packages `evidence-client`,
+  `evidence-client-cli`, `repo-deps`, `test-toolkit`, and `darkmatter`.
+  The scope calculator narrowed Darkmatter to the Markdown schema inputs.
+
+### Phase 6 completion: caller cleanup patch
+
+This pass finished the open "Consolidate Python callers" task. The staged
+`notes-cleanup.patch` had migrated the hook and workflow sources but not
+their tests. Applied to a disposable export of the working tree, it failed
+18 toolkit workflow contracts, 86 `repo-deps` hook tests (40 library, 46
+`ci-push` integration), and seven Python companion modules. The patch was
+rebuilt in a rehearsal copy (`/tmp/rb-p6-final`: `base` is the exported
+working tree, `cleanup` is the patch, and a top commit switches
+`.github/ci/evidence-authority.json` to `r2`). It was regenerated from
+`base..cleanup` and applies cleanly to the working tree with
+`git apply --check`. Stat: 78 files, 1,574 insertions, 15,740 deletions.
+
+Defects found in the earlier patch and fixed in it:
+
+- `seed.py` printed an undefined `warning` under any non-`r2` authority,
+  which made `just ci-seed` crash and left its `paused` branch unreachable.
+  `notes` and `paused` now share one "nothing is reused or published"
+  warning.
+- `Bucket::scope_receipt` opened the checkout directly instead of the
+  session's Git objects, so in-process scope recording could not be tested.
+  It now resolves commits through the session.
+- The hook staged public proof only when the authority was not `notes`, but
+  `notes` now stages a bundle like `paused`. The proof is now staged whenever
+  the gates get the reviewed plan.
+- The hook's private receipt named the host `macos` and used the CI
+  environment as its kernel. It now names the host as `evidence-client`'s
+  recorder does (`Darwin`, `Darwin <release>`).
+- On a scope-receipt hit, CI published the receipt's stored projection, which
+  an older planner may have written. The removed Python verifier re-derived it
+  from the carried plan. A new planner flag, `affected_scope.py
+  --project-scope PLAN`, prints `legacy_scope_document(plan)` without
+  selecting. The scope step uses it whenever no evidence overlay re-derived
+  the projection, so an empty or stale `scheduled_areas` can no longer drive
+  the fan-out.
+- The cutover script dropped `import` from its choices but kept the code,
+  while its tests still named `compare`. `import` is restored, because it is a
+  Rust-only migration reader and the plan keeps those. Only `compare` (which
+  imported the deleted modules) and its `import-run-id` input are removed.
+- `ci.yml` kept inert whole-run-reuse plumbing: a constant `reuse: "false"`
+  output, a reporting step reading the removed `run_id` output, and
+  `REUSED` in `permission-scope`. These are removed. The `validation` job is
+  now "Admit head and read evidence authority" with a 10-minute timeout, and
+  `ci-reporting` has two modes.
+- Blank-line residue was left in `SUITE_REGISTRY` and the
+  `companion-suites` list, along with an orphan copy of the bootstrap
+  workflow under `scripts/ci/fixtures/` that nothing read.
+- `just fixtures-check`, `just differential`, and `just differential-check`
+  replay the frozen corpora against the deleted Python, so they can only
+  fail. They are removed from the patch. `differential-report` stays, since
+  it needs only the Rust tests, `classify.py`, and `capture.py --report`. The
+  Rust `fixture_corpora`, parity, qualification, and differential suites
+  still read every frozen file.
+- The post-cutover documentation was swept: CI topics, `.github/ci` READMEs,
+  the rust-devops and os skills, `docs/cicd/*`, distribution, and the
+  evidence-client docs. Comments and help text in `scripts/ci/*.py`,
+  `cross-check.sh`, `_area-ci.yml`, and `distribute-binaries.yml` were also
+  updated. Provenance mentions of the ported Python stay, in the past tense.
+  The demo workflow's one comment fix was left out, so the retirement patch,
+  which deletes that file, still applies on top.
+
+Pre-existing failures in the working tree, fixed here:
+
+- `test_ci_local.WorkflowScopeStepTests` failed 33 of its cases on the
+  committed tree. Since the R2 rollout the scope job runs the Release PR
+  probe (`set -u` on `$BOT`), passes `--repo "$GITHUB_WORKSPACE"`, and reads
+  `RUNNER_TEMP` and `DISPATCH_MODE`. The fixture now drops the three Release
+  PR steps by name, since no Release App is configured and they would skip,
+  and fails if any of them disappears. It points `GITHUB_WORKSPACE` at the
+  real checkout, as the planner's default `--repo` used to, and supplies
+  `RUNNER_TEMP` and full-mode `DISPATCH_MODE`.
+- `test_resolved_plan.SuiteOwnershipCorpusTests.test_each_tooling_trigger_selects_exactly_its_owner`
+  failed because the test-input index attributed `.github/ci/environments.json`
+  to an evidence-client test. That test only names the path as a fake Git
+  tree entry and reads no repository file. The path is now one library
+  constant, `evidence_client::anchors::ENVIRONMENTS_PATH`, which the
+  historical reader and the test both use. The planner now gives the file to
+  `test-toolkit` alone.
+- `cutover::a_pull_request_cannot_select_its_own_authority` and
+  `authority_http_pins_the_shipped_document_to_the_exact_main_commit`
+  asserted that the committed `.github/ci/evidence-authority.json` says
+  `notes`. The authority-only `r2` PR in the runbook changes that file alone,
+  so both would fail on that PR. That is how the activated rehearsal found
+  them. The cutover test now serves main a `notes` fixture, and still checks
+  that main's state wins over the PR's `r2`. The HTTP test still serves the
+  shipped bytes and checks that the reading equals that document's own state
+  from `CanonicalMain`. Both pass under `notes` and `r2`.
+
+Patch checkpoint: with the authority set to `r2`, the rehearsal tree passes
+the gates listed below. `worker-retirement.patch`,
+using the committed CRLF bytes of the active tree's copy, applies on top of the
+cleanup. With both applied, `tools/evidence-store/` is gone and nothing under
+`.github/workflows`, the root `justfile`, `just/`, `pnpm-workspace.yaml`, or
+`.gitattributes` names it or `EVIDENCE_STORE_ENDPOINT`. pnpm accepted the lock
+with `install --frozen-lockfile --lockfile-only --ignore-scripts`.
+
+### Phase 6 completion: verification
+
+Requirement to test:
+
+| Requirement | Witness |
+| --- | --- |
+| Five Python modules deleted; no runtime importer | rehearsal Python sweep (19 modules, 1,465 tests) and Rust suites with the patch applied |
+| Scope receipts stay on `refs/notes/ci-local/scope` | `test_ci_local.WorkflowScopeStepTests` (receipt hit, rejection, crash), `repo-deps` `ci-push` scope-receipt tests |
+| Receipt hit fans out from the carried plan | `test_affected_scope.ProjectScopeCliTests` (3), `test_ci_local` receipt-hit assertions on `--project-scope` |
+| `notes` reuses and publishes nothing after cleanup | `test_seed.test_notes_and_paused_reuse_nothing_and_fetch_nothing`, `test_ci_local.test_notes_authority_does_not_preview_reuse_after_cleanup`, `test_affected_scope.InheritedBlockersAuthorityTests`, hook advisory tests |
+| Import and export readers kept; `compare` retired | `test_evidence_cutover.test_the_notes_comparison_and_its_import_run_input_are_retired`, evidence-client migration suite |
+| R2 certification and reporting contracts | toolkit `ci_workflow_contracts` (246) in the rehearsal |
+| Hook receipt host names | `a_receipt_names_its_host_as_the_client_recorder_does`, `parity::a_staged_receipt_names_retained_readable_reports` |
+| Authority tests survive activation | the two cutover tests, run in both trees |
+| Retirement patch applies after the cleanup | `git apply` in `/tmp/rb-p6-retire` plus the reference sweep and pnpm lock check |
+
+Rehearsal (`/tmp/rb-p6-final`, authority `r2`):
+
+- Python: every `scripts/ci/test_*.py` module except `test_distribution`
+  and `test_inputs` passed, including `test_affected_scope` (522 in 930 s),
+  `test_ci_local` (113), and `test_resolved_plan` (104).
+  `test_distribution` needs the `semver` package, which only
+  `just distribution-test` installs. The patch doesn't touch distribution
+  code, so it was not run. `test_inputs` reports no tests.
+- `just test test-toolkit`: 583 passed. `just test evidence-client-cli`:
+  49 passed. `just test evidence-client`: 553 of 555 passed before the
+  authority-test fix above. After it, the two tests passed in the rehearsal.
+- `just test repo-deps`: 920 of 932 passed. All 12 failures were
+  `feature-attribution` fixture builds. Run from the `/tmp` symlink path,
+  they report zero divergent configurations. Run from `/private/tmp`, 11
+  pass and one exceeds its timeout at a load average near 14. The patch
+  touches no feature-attribution file, and the same 22 tests pass in the
+  working tree.
+
+Working-tree gates, run serially with no subagent running:
+
+- `cd evidence-client && just test`: 555 passed, one live case outside L1,
+  zero slow. `just lint` passed.
+- `just test evidence-client-cli`: 49 passed, zero slow.
+- `just test repo-deps`: 940 passed, one outside L1. One slow case,
+  `feature-attribution a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared`
+  at 5.08 s, a real cargo build at a load average near 11. It is within the
+  loaded-host allowance and not touched by this phase. `just _lint
+  repo-deps` passed.
+- `just test test-toolkit`: 585 passed, four outside L1, zero slow.
+  `just _lint test-toolkit` passed.
+- `python3 -m unittest test_ci_local` (113) and `test_resolved_plan` (104)
+  passed.
+- `just check-tier-coverage evidence-client scripts tools/test-toolkit`:
+  zero stranded.
+- `git apply --check features/2026-11-13-r2-evidence/notes-cleanup.patch`
+  passed.
+- The scope command reported `change_class: package` with packages
+  `evidence-client`, `evidence-client-cli`, `repo-deps`, `test-toolkit`,
+  `claudine`, `claudine-cli`, and `darkmatter`. The Claudine and Darkmatter
+  entries come from the Claudine prompt and fixture edits, which were
+  already modified when this session started and are not part of this
+  phase.
+- No Windows cross-check was run. The changes are test fixtures, a planner
+  flag, and workflow Bash. The one Rust behavior change (receipt host
+  naming) maps `windows` to `Windows` without a kernel suffix, and its unit
+  test covers that branch on every host.
+## Phase 7
+
+Phase 7 verifies the integrated implementation and closes the record. No
+production resource was touched. Every check below ran against this
+checkout, fixture repositories, the loopback S3 and Cloudflare fakes, and
+the cross-check rigs.
+
+### Wave 12: integrated acceptance
+
+#### macOS gates (final tree, run serially, no subagents)
+
+| Command | Result |
+| --- | --- |
+| `just test evidence-client evidence-client-cli repo-deps test-toolkit` | 2,080 passed, 6 outside L1. Two `repo-deps` real-cargo-build tests were over 5 s at load ~15 on 10 cores (see below) |
+| `just test release release-cli queue-cli unchained-ai-cli sniff-detection-cli tree-hugger-cli` | 3,935 passed, 1 outside L1, zero slow |
+| `cd evidence-client && just test` (after this phase's test edits) | 555 passed, 1 live case outside L1, zero slow |
+| `just test-githooks` / `just test-pre-push-hook` | 1 + 335 + 82 passed, zero slow |
+| `cd evidence-client && just lint`, `just _lint repo-deps`, `just _lint test-toolkit`, `just _lint release` | all passed |
+| `python3 -m unittest test_affected_scope` | 525 passed (915 s) |
+| `python3 -m unittest test_evidence_retirement test_evidence_cutover test_ci_local test_resolved_plan` | 4 + 10 + 113 + 104 passed |
+| `just distribution-test` | passed (binstall reports `passed`) |
+| YAML load of all 22 workflows; `bash -n` of 96 Bash steps in the evidence, release-publication and `ci.yml` workflows | zero errors (actionlint is not installed on this host) |
+| `just check-tier-coverage evidence-client scripts tools/test-toolkit release` | zero stranded |
+| `git apply --check notes-cleanup.patch` on the working tree | applies (78 files, +1,574 / -15,740) |
+| `git apply --check worker-retirement.patch` on the activated rehearsal tree `/private/tmp/rb-p6-final` (cleanup commit + `r2` authority) | applies (476 files, -40,924) |
+
+Slow-test clearance on macOS (loaded host, 10 s allowance; a 5-10 s test is
+cleared only by measuring it alone at 5 s or less):
+
+- `repo-deps ci-build archive::tests::a_real_external_dynamic_dependency_is_discovered_and_refused_when_removed`:
+  5.005 s and 5.361 s in the package runs, 3.600 s and 3.583 s alone (load 18.8, 14.7).
+- `repo-deps feature-attribution tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared`:
+  5.141 s and 5.118 s in the package runs, 4.933 s and 4.968 s alone (load 18.8, 14.3).
+- `repo-deps feature-attribution tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations`:
+  5.102 s in the first package run, then 5.040 s, 4.790 s and 5.151 s alone (load 18.8 to 11.5). It was
+  under 5 s in the final package run. It sits at the bar. It is a real cargo build, this feature does not
+  touch it, and Phase 6 recorded the same borderline timing.
+
+The `syspolicyd` daemon (Gatekeeper scanning freshly built binaries) was the
+largest CPU consumer during the loaded runs; no subagent was running.
+
+#### Cross-OS legs (`just cross-check <pkg> --os <os>`, archive mode)
+
+| Package | Linux | WSL2 | native Windows |
+| --- | --- | --- | --- |
+| `evidence-client` | 506 passed, zero slow | 506 passed, zero slow | 503 passed; 4 slow after three attempts (below) |
+| `evidence-client-cli` | 49 passed, zero slow | 49 passed, zero slow after the fix (was 7 at 10.0 s) | 49 passed, zero slow |
+| `repo-deps` (`parity:: push:: process::`) | not run | 403 passed (68 `ci-push` integration), zero slow | not run |
+| `evidence-client` `differential::` after the setup change | 12 passed, zero slow | 12 passed, zero slow | in the full run below |
+
+Defect found and fixed (WSL2, 10 s per test). Seven CLI tests took exactly
+10.0 s on WSL2: `cutover::hosted_{empty,partial}_secrets_do_not_select_authority`,
+`maintenance::each_bucket_command_refuses_without_the_required_capability`,
+three `producers::` authority-unavailable cases and
+`readers::verify_with_unavailable_authority_exits_7_and_writes_no_rejections`.
+They route HTTPS through `http://127.0.0.1:0` so the authority read fails
+fast. On `build-wsl` (`networkingMode=mirrored`, `firewall=true`), a SYN
+to a closed IPv4 loopback port is dropped, not refused. `curl -x
+http://127.0.0.1:0` and `:9` both waited the full 15 s, and `[::1]:9`
+refused in 2 ms. The authority reader then waited its 10 s timeout. The
+new shared `cli/tests/l1/common.rs::offline_proxy` serves a loopback
+listener that accepts and closes each connection, and the four CLI helpers
+use it. WSL2 went from 10.3 s to 0.38 s for the package, and the asserted
+outcome (`source: unavailable`, exit 7) is unchanged. The same trick in
+`scripts/ci-push/integration/evidence_fixture.rs::offline_authority` (also
+added by this feature) got the same fix. Its pre-fix WSL2 timing was not
+measured; after the fix its 68 integration tests are under 5 s there.
+The `os` skill records the fact (`wsl.md`, a symptom row in `SKILL.md`,
+and a correction to the Windows note that recommended `127.0.0.1:0`).
+
+Windows slow tests (`os_failing: windows` stays set on the spec; Phase 2 set it):
+
+1. First full run: 17 slow, among them 10 `append::` tests at 5.2-7.4 s and 6 `differential::main_tip_*`
+   at 5.6-6.8 s. The `append::` tests take 0.014 s on macOS and 0.72 s alone on Windows. A trivial test in
+   the same binary took 0.013 s, so this is not process start. They use only the in-memory store.
+2. Second full run on the now-scanned binary: 7 slow. Every `append::` test was under 5 s, which fits
+   Defender's first-launch scan of a freshly extracted test binary (the `os` skill's Defender note). The
+   six `main_tip` differential tests (5.2-6.4 s) and
+   `migration::import_reconciles_every_source_record_and_never_imports_pull_request_commits` (5.35 s)
+   remained. Alone, a differential test takes 3.3 s on Windows (1.9 s on macOS, 1.3 s on WSL2) and the
+   migration case 2.7 s. A macOS `sample` of one differential test put 1.2 s of 1.87 s in the full
+   notes import (`import_notes`). SHA-256 is already optimized for tests, and the hashing is the pending
+   store's verify-on-read contract. Next came the per-cell justfile parsing, which `just_gate_inputs`
+   already memoizes. The fixture rebuild cost 440 ms on Windows, 280 ms of it for seven `git update-ref`
+   spawns.
+3. Batched the seven `update-ref` spawns into one `git update-ref --stdin` in `differential.rs::rebuild`.
+   Third full run: 4 slow, `differential_main_tip_{claudine,terminal,workspace}` at 5.4-5.7 s and the
+   migration import at 5.46 s. All four pass alone well under 5 s. They are over the bar only in the
+   parallel package run on `build-win`, where Defender takes about a quarter of the CPU (hosted
+   `windows-latest` disables it). The remaining cost is the deliberate full-history import that the
+   differential comparison exists to replay. Splitting it further would change what the tests prove.
+
+#### Rollout-sequence rehearsal (fake forge, test Git refs, S3/memory and Cloudflare fakes)
+
+One focused run of the witnesses in rollout order passed 17 of 17 in 1.3 s:
+
+| Rollout step | Witness |
+| --- | --- |
+| Setup and notes authority: a PR cannot pick its own authority | `cutover::a_pull_request_cannot_select_its_own_authority` |
+| Paused inventory and import (dry run, reconciliation, resume, pending bundles kept) | `migration::import_dry_run_plans_the_inventory_and_writes_nothing`, `import_reconciles_every_source_record_and_never_imports_pull_request_commits`, `import_resumes_after_an_interrupted_write_without_repeating_an_effect`, `import_reconciles_local_pending_bundles_without_publishing_them` |
+| Activation and rollback follow only committed main | `migration::cutover_and_rollback_follow_only_the_committed_main_ref` |
+| Inbox acknowledgment and crash replay | `inbox::inbox_acknowledgment_waits_for_durable_hook_listing_bytes`, `pending::replay_after_a_crash_between_the_store_and_the_acknowledgment` |
+| Manual re-check certification | `anchors::a_recheck_certifies_a_completed_environment_when_another_build_fails`, `anchors::push_recheck_and_historical_schedule_can_certify_coverage` |
+| Retention and CAS | `retention::two_complete_sweeps_a_day_apart_seal_then_delete_and_blobs_need_two_more` |
+| H-to-A release | `release::reviewed_release_pins_the_proven_base_and_publishes_the_accepted_commit`, `release::a_prepared_release_whose_head_went_stale_before_any_tag_is_retained` |
+| Rollback export | `migration::export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository` |
+| Exact retirement | `operator::retirement_replays_exact_inventory_and_resumes_after_partial_delete`, `retirement_refuses_rebound_worker_before_any_write`, `retirement_preserves_a_token_that_gained_another_bucket_after_inventory` |
+
+#### Installed CLI, Unicode and permissions
+
+- `cargo install --debug --locked --path evidence-client/cli --root /private/tmp/p7/inst`. The installed
+  binary, run outside the checkout, printed `evidence-client 0.1.0` and the `compatibility` generation
+  table (exit 0). `export-notes --repo "/private/tmp/p7/répertoire 日本"` refused with
+  `invalid input: /private/tmp/p7/répertoire 日本 is not a Git repository` and exit 2. The path survived
+  intact.
+- Unicode witnesses: `keys::every_byte_outside_the_unreserved_set_is_percent_encoded` (`é` → `%C3%A9`)
+  and `qualification::new_a_filter_that_is_not_unicode_still_narrows_and_covers_no_full_tier_cell`.
+  Permission witnesses: `pending::a_host_file_readable_by_others_is_refused_and_an_owner_only_one_is_read`
+  (0o644, 0o640, 0o604, 0o620) and `operator::an_unprotected_journal_or_secrets_directory_is_refused`.
+  The WSL drvfs mode refusal is in `config.rs` and runs on the WSL2 leg.
+
+#### Input robustness matrix audit
+
+- `#[serde(default)]` appears nowhere in `evidence-client/lib/src` or `cli/src`.
+- The two `filter_map(.. as_str)` sites (`recording/staged.rs:670`, `qualification/resolve.rs:955`) read
+  documents already validated by their contract validators. In `resolve.rs` a dropped backend counts as
+  missing and refuses reuse, so the error is conservative.
+- `unwrap_or_default()` and `.ok()` sites on JSON reads in `hosted.rs` (envelope, reports, cell, plan
+  head) follow `validate_observation`, `validate_completion_record` or `Plan::from_value`. The envelope's
+  environment falls back to `""` and then fails the `ENVIRONMENTS` membership check, a located refusal.
+  The numeric `.parse().ok()` sites return `None` into callers that refuse.
+- No load-bearing fallback on unvalidated input was found. Per-loader shape coverage is the suite
+  recorded in Phases 2-6 (`robustness::`, `documents::`, `operator::retirement_inventory_rejects_invalid_shapes_and_document_boundaries`).
+- Test-input ownership: Phase 6 moved `.github/ci/environments.json` to `test-toolkit` alone.
+  `test_resolved_plan.SuiteOwnershipCorpusTests` (part of the 104 above) passes.
+
+#### Scope
+
+`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py`
+reported `change_class: package` with packages `claudine`, `claudine-cli`, `darkmatter`,
+`evidence-client`, `evidence-client-cli`, `repo-deps` and `test-toolkit`. Phase 6 is not yet committed,
+so the working tree holds Phases 6 and 7. The Claudine and Darkmatter entries come from prompt and
+fixture edits that predate this session. Gates were run, not skipped.
+
+### Wave 13: implementation closure
+
+Each wave's checkpoint, with its scope and results, is in that phase's section of this log (Phases 1-6
+above). The Phase 6 checkpoint (both staged patches apply after the transition they serve, the
+bootstrap tree supports notes, and the activated rehearsal tree has no environment-note caller or Worker
+dependency) was rechecked here. The cleanup patch applies to the working tree, and the retirement patch
+applies on top of the cleanup and `r2` commit in `/private/tmp/rb-p6-final`.
+
+Evidence reused versus recorded: nothing was reused. Every result above was recorded in this session,
+locally or on the rigs. No CI run was dispatched.
+
+Deliberate differences from the superseded implementation (the earlier Phase 1-9 sections of this log)
+are listed in `decisions_for_review` and in each phase's narrative. The structural one: the note-reader
+removal and Worker retirement ship as staged patches, not tree changes. That keeps the bootstrap
+tree notes-capable until the activation receipt exists.
+
+Review artifacts:
+
+- Staged patches: `features/2026-11-13-r2-evidence/notes-cleanup.patch` (lands after R2 activation and
+  recovery) and `features/2026-11-13-r2-evidence/worker-retirement.patch` (applies on top of the
+  cleanup). Rehearse them as described in the Phase 6 handoff.
+- Diagrams: inbox acknowledgment, retention/CAS and the H-to-A release flow, as Mermaid in
+  `docs/cicd/evidence-ingestion.md`, `docs/cicd/evidence-store.md`, `docs/releases.md` and
+  `evidence-client/docs/{operations,retention,cutover}.md`.
+- Migration comparison report: produced by the protected `operation=compare` run. The fixture
+  differential report is `evidence-client/tests/fixtures/differential/report.json`, which the
+  differential suite asserts is current.
+- Retirement inventory: produced by the protected `evidence-retirement.yml` `operation=inventory` run.
+  Its strict shape is `operator::retirement_inventory_rejects_invalid_shapes_and_document_boundaries`.
+
+Protected dispatch inputs, as the workflows declare them:
+
+| Workflow | Inputs |
+| --- | --- |
+| `distribute-binaries.yml` | `mode` = `verify`, `recover` or `bootstrap`; `tag`, `bundle-run-id`, `package`, `brew`, `binstall` |
+| `evidence-client-bootstrap.yml` | `bundle-run-id` (the distribution run) |
+| `evidence-monitoring.yml`, `evidence-ingest.yml`, `release-publication.yml` | `expected-main` |
+| `evidence-cutover.yml` | `operation` = `acceptance`, `export-rehearsal`, `inventory`, `import`, `compare` or `export`; `expected-main`, `setup-receipt-ref`, `setup-receipt-sha256`, `inventory-run-id`, `import-run-id` (the cleanup patch removes `compare` and `import-run-id`) |
+| `evidence-retirement.yml` | `operation` = `inventory` or `apply`; `expected-main`, `inventory-run-id` |
+
+Outstanding production receipts, all author actions after review (plan, "Production rollout after review"):
+
+1. Setup receipt: repository, account and private bucket, the 14-day sealed lifecycle rule,
+   environments, ruleset, scoped credentials and three positive identity reads. Bootstrap main SHA.
+2. Bootstrap: the `ci.yml` main push with four-environment notes proof, the `distribute-binaries.yml`
+   `mode=bootstrap` and `evidence-client-bootstrap.yml` run IDs, the certificate, the
+   `evidence-client-cli-v0.1.0` tag, five asset digests, compatibility checks on all four OSes, and the
+   pin PR.
+3. Post-pin acceptance: the `evidence-monitoring.yml` run and `evidence-cutover.yml`
+   `operation=acceptance`, the credential, retention, capacity and conditional-write receipts, one
+   protected `EVIDENCE_CLIENT_REAL_R2_REQUIRED=1 just test-real`, and `operation=export-rehearsal`.
+4. Paused: inventory, import and compare run IDs with note refs and digests.
+5. R2 activation: the replay and manual re-check run, an R2-only unresolved failure, per-environment
+   certifications and an independent release-guard check. Then the cleanup patch, then the retirement
+   inventory and apply.
+
+None of these exists yet. Rehearsal checkpoints pass, and the implementation is ready for review.
+The Windows L1 timing failures recorded here were subsequently cleared by the second repair
+cycle and verified in review 3; see the dated review 4 correction below.
+Production acceptance stays open until these receipts exist. The feature stays in its active directory.
+
+### Requirement to test (Phase 7 changes)
+
+| Change | Boundary and rung | Test |
+| --- | --- | --- |
+| CLI offline proxy fails fast on every OS | process to loopback TCP, F2 | the 7 named CLI tests: macOS 49/49, WSL2 49/49 at 0.38 s, Windows 49/49 |
+| `ci-push` offline authority fails fast | process to loopback TCP, F2 | `just test-pre-push-hook` (82 integration tests), WSL2 68 integration tests, zero slow |
+| Differential rebuild writes refs in one process | Git CLI, F2 | `differential::` 12/12 on macOS, Linux and WSL2; Windows full run 503/503 |
+
+The outcome assertions of these tests did not change. These changes only remove waiting, so no new
+assertion was added; the asserted outcomes (exit 7, `source: unavailable`, the report sections) prove
+the same branch fires.
+
+### Review correction (2026-11-21)
+
+The Phase 2 machine-readable checkpoint labeled the Windows repo-deps gate
+`passed`, and the final closure said implementation checkpoints passed. Those
+claims did not account for the required L1 duration gate. The log's own Phase 2
+full/individual timing table records five unresolved Windows cases above five
+seconds individually; Phase 7 additionally records four evidence-client package
+timings above five seconds without the measured-load clearance required by the
+review rules. Assertion success and `os_failing: windows` do not clear that gate.
+The checkpoint and closure wording above are corrected; the original counts and
+timing measurements are preserved. Verification: compared the Phase 2 timing
+table and Phase 7 Windows results with the review's explicit slow-test rule;
+no new Windows run is claimed. See review-1.md, R1-F3, for the complete inventory.
+
+The review separately ran `cd evidence-client && just test`: 555 assertions
+passed, one opt-in live case was outside L1, zero tests reached five seconds,
+and nextest execution took 8.886 seconds on macOS. That result does not clear
+the recorded Windows timings.
+
+### Review 4 record correction (2026-11-21)
+
+The implementation closure still described the Windows timing gate as failing,
+although the later repair had cleared it. That statement described the original
+implementation, not the repaired state, and is updated above. Verification:
+rechecked the second repair's Finding Ledger in `log.md`, review 3's instance
+verification, and `/tmp/r1f3b-win-pkg3.log`, `/tmp/r1f3b-win-alone2.log`, and
+`/tmp/r1f3b-winload-pkg3.txt`. The sampled package run has 934 assertion passes;
+its over-five-second cases remain below ten seconds and have individual
+measurements below five seconds, satisfying the loaded-host rule. The two
+split feature tests measure 3.904/4.573 seconds in the package and
+2.693/3.070 seconds individually. This corrects the current closure statement;
+the original failed measurements and historical correction remain intact.

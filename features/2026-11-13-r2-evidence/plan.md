@@ -2,349 +2,658 @@
 kind: plan
 created: 2026-11-19
 status: planned
-phase: 6
+phase: 8
 total_phases: 7
 agent: codex/gpt-6.2-sol
 yolo: true
 env-allow: []
 source_files_during_phase_1:
-  - darkmatter/cli/tests/l1/schema_validate_yaml.rs
+- darkmatter/cli/tests/l1/schema_validate_yaml.rs
 docs_updated_during_phase_1:
-  - docs/cicd/schema-versions.md
-  - features/2026-11-13-r2-evidence/caller-ledger.md
-  - schemas/ci-evidence.yaml
+- docs/cicd/schema-versions.md
+- features/2026-11-13-r2-evidence/caller-ledger.md
+- schemas/ci-evidence.yaml
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
 packages:
-  - darkmatter
-  - darkmatter-cli
-  - evidence-client
-  - evidence-client-cli
-  - queue-cli
-  - release
-  - release-guard
-  - repo-deps
-  - sniff-detection-cli
-  - test-toolkit
-  - tree-hugger
-  - tree-hugger-cli
-  - unchained-ai-cli
+- darkmatter
+- darkmatter-cli
+- evidence-client
+- evidence-client-cli
+- queue-cli
+- release
+- release-guard
+- repo-deps
+- sniff-detection-cli
+- test-toolkit
+- tree-hugger
+- tree-hugger-cli
+- unchained-ai-cli
 last_completed_attempt:
   phase: 4
   id: 4f643858-4686-47d6-bbab-5f7e9c3cdc48
 source_files_during_phase_2:
-  - .github/ci/evidence-authority.json
-  - Cargo.lock
-  - evidence-client/cli/src/forge.rs
-  - evidence-client/cli/src/hosted.rs
-  - evidence-client/cli/src/inbox.rs
-  - evidence-client/cli/src/main.rs
-  - evidence-client/cli/src/migration.rs
-  - evidence-client/cli/src/operator.rs
-  - evidence-client/cli/src/producers.rs
-  - evidence-client/cli/src/readers.rs
-  - evidence-client/cli/src/support.rs
-  - evidence-client/cli/tests/l1/cutover.rs
-  - evidence-client/cli/tests/l1/hosted.rs
-  - evidence-client/cli/tests/l1/maintenance.rs
-  - evidence-client/cli/tests/l1/migration.rs
-  - evidence-client/cli/tests/l1/producers.rs
-  - evidence-client/cli/tests/l1/readers.rs
-  - evidence-client/lib/Cargo.toml
-  - evidence-client/lib/src/config.rs
-  - evidence-client/lib/src/contracts.rs
-  - evidence-client/lib/src/contracts/cutover_state.rs
-  - evidence-client/lib/src/contracts/document.rs
-  - evidence-client/lib/src/contracts/maintenance.rs
-  - evidence-client/lib/src/contracts/pointers.rs
-  - evidence-client/lib/src/contracts/promotion_boundary.rs
-  - evidence-client/lib/src/git_inputs/gix_backend.rs
-  - evidence-client/lib/src/github.rs
-  - evidence-client/lib/src/github/inbox_objects.rs
-  - evidence-client/lib/src/inbox.rs
-  - evidence-client/lib/src/inbox/manifest.rs
-  - evidence-client/lib/src/inbox/payload.rs
-  - evidence-client/lib/src/inbox_transport.rs
-  - evidence-client/lib/src/keys.rs
-  - evidence-client/lib/src/lib.rs
-  - evidence-client/lib/src/migration/authority.rs
-  - evidence-client/lib/src/migration/authority/github.rs
-  - evidence-client/lib/src/migration/import.rs
-  - evidence-client/lib/src/migration/mod.rs
-  - evidence-client/lib/src/operator/private.rs
-  - evidence-client/lib/src/operator/provision.rs
-  - evidence-client/lib/src/pending.rs
-  - evidence-client/lib/src/pending/manifest.rs
-  - evidence-client/lib/src/promotion.rs
-  - evidence-client/lib/src/provenance.rs
-  - evidence-client/lib/src/provenance/receipt.rs
-  - evidence-client/lib/src/provenance/setup.rs
-  - evidence-client/lib/src/qualification/inbox.rs
-  - evidence-client/lib/src/qualification/lookup.rs
-  - evidence-client/lib/src/qualification/mod.rs
-  - evidence-client/lib/src/qualification/resolve.rs
-  - evidence-client/lib/src/recording.rs
-  - evidence-client/lib/src/recording/public_proof.rs
-  - evidence-client/lib/src/recording/public_staging.rs
-  - evidence-client/lib/src/recording/staged.rs
-  - evidence-client/lib/src/release/readiness.rs
-  - evidence-client/lib/src/retention.rs
-  - evidence-client/lib/src/retention/scan.rs
-  - evidence-client/lib/src/storage/append.rs
-  - evidence-client/lib/src/storage/pointer.rs
-  - evidence-client/lib/tests/l1/append.rs
-  - evidence-client/lib/tests/l1/common/memory.rs
-  - evidence-client/lib/tests/l1/common/mod.rs
-  - evidence-client/lib/tests/l1/cutover.rs
-  - evidence-client/lib/tests/l1/differential.rs
-  - evidence-client/lib/tests/l1/documents.rs
-  - evidence-client/lib/tests/l1/generations.rs
-  - evidence-client/lib/tests/l1/inbox.rs
-  - evidence-client/lib/tests/l1/inbox_git.rs
-  - evidence-client/lib/tests/l1/main.rs
-  - evidence-client/lib/tests/l1/migration.rs
-  - evidence-client/lib/tests/l1/operator.rs
-  - evidence-client/lib/tests/l1/pending.rs
-  - evidence-client/lib/tests/l1/promotion.rs
-  - evidence-client/lib/tests/l1/provenance.rs
-  - evidence-client/lib/tests/l1/retention.rs
-  - evidence-client/lib/tests/l1/transport.rs
-  - just/ci-local.just
-  - just/devops.just
-  - scripts/ci-build-archive-tests.rs
-  - scripts/ci-plan-render.rs
-  - scripts/ci-push/bucket.rs
-  - scripts/ci-push/evidence.rs
-  - scripts/ci-push/host.rs
-  - scripts/ci-push/integration/evidence_fixture.rs
-  - scripts/ci-push/integration/push.rs
-  - scripts/ci-push/mod.rs
-  - scripts/ci-push/review.rs
-  - scripts/ci-push/tests/bucket.rs
-  - scripts/ci-push/tests/orchestration.rs
-  - scripts/ci-rollup-tests.rs
-  - scripts/ci-rollup.rs
-  - scripts/ci/evidence_client.py
-  - scripts/ci/seed.py
-  - scripts/ci/test_ci_local.py
-  - scripts/ci/test_cross_check.py
-  - scripts/ci/test_evidence_client.py
-  - scripts/ci/test_seed.py
-  - scripts/cross-check.sh
+- .github/ci/evidence-authority.json
+- Cargo.lock
+- evidence-client/cli/src/forge.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/migration.rs
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/producers.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/src/support.rs
+- evidence-client/cli/tests/l1/cutover.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/migration.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/config.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/cutover_state.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/contracts/maintenance.rs
+- evidence-client/lib/src/contracts/pointers.rs
+- evidence-client/lib/src/contracts/promotion_boundary.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/github/inbox_objects.rs
+- evidence-client/lib/src/inbox.rs
+- evidence-client/lib/src/inbox/manifest.rs
+- evidence-client/lib/src/inbox/payload.rs
+- evidence-client/lib/src/inbox_transport.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/migration/authority.rs
+- evidence-client/lib/src/migration/authority/github.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/migration/mod.rs
+- evidence-client/lib/src/operator/private.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/src/pending.rs
+- evidence-client/lib/src/pending/manifest.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/provenance/setup.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/recording/public_proof.rs
+- evidence-client/lib/src/recording/public_staging.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/retention/scan.rs
+- evidence-client/lib/src/storage/append.rs
+- evidence-client/lib/src/storage/pointer.rs
+- evidence-client/lib/tests/l1/append.rs
+- evidence-client/lib/tests/l1/common/memory.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/cutover.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/documents.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/inbox_git.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/operator.rs
+- evidence-client/lib/tests/l1/pending.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/provenance.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/transport.rs
+- just/ci-local.just
+- just/devops.just
+- scripts/ci-build-archive-tests.rs
+- scripts/ci-plan-render.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/push.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/review.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/evidence_client.py
+- scripts/ci/seed.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_evidence_client.py
+- scripts/ci/test_seed.py
+- scripts/cross-check.sh
 docs_updated_during_phase_2:
-  - docs/cicd/schema-versions.md
-  - docs/dependencies.md
-  - evidence-client/README.md
-  - evidence-client/docs/cli.md
-  - evidence-client/docs/contracts.md
-  - evidence-client/docs/cutover.md
-  - evidence-client/docs/dependencies.md
-  - evidence-client/docs/hosted.md
-  - evidence-client/docs/input-identity.md
-  - evidence-client/docs/input-validation.md
-  - evidence-client/docs/operations.md
-  - evidence-client/docs/overview.md
-  - evidence-client/docs/promotion.md
-  - evidence-client/docs/qualification.md
-  - evidence-client/docs/recording.md
-  - evidence-client/docs/retention.md
-  - evidence-client/docs/storage.md
-  - schemas/ci-evidence.yaml
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/recording.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+- schemas/ci-evidence.yaml
 docs_created_during_phase_2:
-  - evidence-client/docs/inbox.md
+- evidence-client/docs/inbox.md
 skills_files_updated_during_phase_2:
-  - .claude/skills/os/windows.md
-  - .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/os/windows.md
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_3:
-  - .github/actions/setup-release-plz/action.yml
-  - .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
-  - .github/ci/schemas/contract.json
-  - .github/workflows/ci.yml
-  - .github/workflows/distribute-binaries.yml
-  - .github/workflows/evidence-ingest.yml
-  - .github/workflows/release-plz.yml
-  - .github/workflows/release-publication.yml
-  - Cargo.lock
-  - Cargo.toml
-  - evidence-client/cli/Cargo.toml
-  - evidence-client/cli/src/release.rs
-  - evidence-client/lib/src/contracts.rs
-  - evidence-client/lib/src/contracts/release_manifest.rs
-  - evidence-client/lib/src/keys.rs
-  - evidence-client/lib/src/release.rs
-  - evidence-client/lib/src/release/authorize.rs
-  - evidence-client/lib/src/release/proposal.rs
-  - evidence-client/lib/src/release/readiness.rs
-  - evidence-client/lib/src/release/reconcile.rs
-  - evidence-client/lib/src/release/reviewed.rs
-  - evidence-client/lib/src/scope.rs
-  - evidence-client/lib/tests/l1/generations.rs
-  - evidence-client/lib/tests/l1/release.rs
-  - evidence-client/lib/tests/l1/retention.rs
-  - evidence-client/lib/tests/l1/robustness.rs
-  - prompts/release.md
-  - queue/cli/tests/cli_integration.rs
-  - release/guard/Cargo.toml
-  - release/guard/src/main.rs
-  - release/guard/tests/committed.rs
-  - release/justfile
-  - release/lib/Cargo.toml
-  - release/lib/examples/version_bump_check.rs
-  - release/lib/src/changelog.rs
-  - release/lib/src/git.rs
-  - release/lib/src/lib.rs
-  - release/lib/src/lockfile.rs
-  - release/lib/src/manifests.rs
-  - release/lib/tests/contracts.rs
-  - schemas/ci-evidence.yaml
-  - scripts/ci/affected_scope.py
-  - scripts/ci/distribution.py
-  - scripts/ci/local_evidence.py
-  - scripts/ci/release_path.py
-  - scripts/ci/schema.py
-  - scripts/ci/test_affected_scope.py
-  - scripts/ci/test_distribution.py
-  - sniff/cli/tests/l1/snapshots.rs
-  - sniff/cli/tests/l1/snapshots/l1__snapshots__help_output.snap
-  - tools/test-toolkit/tests/ci_workflow_contracts.rs
-  - tools/test-toolkit/tests/fixtures/release_path/driver.py
-  - tree-hugger/cli/tests/fixtures/golden/symbols.json
-  - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
-  - tree-hugger/cli/tests/symbols/golden.rs
-  - tree-hugger/lib/src/lib.rs
-  - tree-hugger/lib/src/shared/schema_v2/mod.rs
-  - unchained-ai/cli/tests/cli.rs
+- .github/actions/setup-release-plz/action.yml
+- .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
+- .github/ci/schemas/contract.json
+- .github/workflows/ci.yml
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/release-plz.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- Cargo.toml
+- evidence-client/cli/Cargo.toml
+- evidence-client/cli/src/release.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/release_manifest.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/authorize.rs
+- evidence-client/lib/src/release/proposal.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/release/reconcile.rs
+- evidence-client/lib/src/release/reviewed.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/robustness.rs
+- prompts/release.md
+- queue/cli/tests/cli_integration.rs
+- release/guard/Cargo.toml
+- release/guard/src/main.rs
+- release/guard/tests/committed.rs
+- release/justfile
+- release/lib/Cargo.toml
+- release/lib/examples/version_bump_check.rs
+- release/lib/src/changelog.rs
+- release/lib/src/git.rs
+- release/lib/src/lib.rs
+- release/lib/src/lockfile.rs
+- release/lib/src/manifests.rs
+- release/lib/tests/contracts.rs
+- schemas/ci-evidence.yaml
+- scripts/ci/affected_scope.py
+- scripts/ci/distribution.py
+- scripts/ci/local_evidence.py
+- scripts/ci/release_path.py
+- scripts/ci/schema.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_distribution.py
+- sniff/cli/tests/l1/snapshots.rs
+- sniff/cli/tests/l1/snapshots/l1__snapshots__help_output.snap
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- tree-hugger/cli/tests/fixtures/golden/symbols.json
+- tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+- tree-hugger/cli/tests/symbols/golden.rs
+- tree-hugger/lib/src/lib.rs
+- tree-hugger/lib/src/shared/schema_v2/mod.rs
+- unchained-ai/cli/tests/cli.rs
 docs_updated_during_phase_3:
-  - .github/ci/README.md
-  - docs/cicd/schema-versions.md
-  - docs/dependencies.md
-  - docs/releases.md
-  - docs/topics/ci-cd.md
-  - evidence-client/README.md
-  - evidence-client/docs/dependencies.md
-  - evidence-client/docs/release.md
+- .github/ci/README.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/release.md
 docs_created_during_phase_3:
-  - release/README.md
-  - release/docs/dependencies.md
-  - release/docs/guard.md
+- release/README.md
+- release/docs/dependencies.md
+- release/docs/guard.md
 skills_files_updated_during_phase_3:
-  - .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_4:
-  - ".github/ci/environments.json"
-  - ".github/ci/schemas/contract.json"
-  - ".github/workflows/ci-infra-retry.yml"
-  - ".github/workflows/ci.yml"
-  - ".github/workflows/evidence-client-bootstrap.yml"
-  - ".github/workflows/evidence-ingest.yml"
-  - ".github/workflows/evidence-maintenance.yml"
-  - ".github/workflows/evidence-monitoring.yml"
-  - ".github/workflows/pr-health.yml"
-  - ".github/workflows/release-publication.yml"
-  - "evidence-client/cli/src/actions.rs"
-  - "evidence-client/cli/src/hosted.rs"
-  - "evidence-client/cli/src/inbox.rs"
-  - "evidence-client/cli/src/maintenance.rs"
-  - "evidence-client/cli/tests/l1/compatibility.rs"
-  - "evidence-client/cli/tests/l1/maintenance.rs"
-  - "evidence-client/lib/src/anchors.rs"
-  - "evidence-client/lib/src/anchors/certify.rs"
-  - "evidence-client/lib/src/anchors/historical.rs"
-  - "evidence-client/lib/src/client.rs"
-  - "evidence-client/lib/src/contracts.rs"
-  - "evidence-client/lib/src/github.rs"
-  - "evidence-client/lib/src/hosted.rs"
-  - "evidence-client/lib/src/hosted/audit.rs"
-  - "evidence-client/lib/src/inbox_transport.rs"
-  - "evidence-client/lib/src/keys.rs"
-  - "evidence-client/lib/src/promotion.rs"
-  - "evidence-client/lib/src/provenance.rs"
-  - "evidence-client/lib/src/provenance/receipt.rs"
-  - "evidence-client/lib/src/qualification/decision.rs"
-  - "evidence-client/lib/src/qualification/inbox.rs"
-  - "evidence-client/lib/src/qualification/lookup.rs"
-  - "evidence-client/lib/src/qualification/mod.rs"
-  - "evidence-client/lib/src/qualification/resolve.rs"
-  - "evidence-client/lib/tests/l1/anchors.rs"
-  - "evidence-client/lib/tests/l1/hosted.rs"
-  - "evidence-client/lib/tests/l1/inbox.rs"
-  - "evidence-client/lib/tests/l1/inbox_git.rs"
-  - "evidence-client/lib/tests/l1/promotion.rs"
-  - "evidence-client/lib/tests/l1/provenance.rs"
-  - "evidence-client/lib/tests/l1/readers.rs"
-  - "evidence-client/tests/fixtures/release-plan/plan.json"
-  - "justfile"
-  - "schemas/ci-evidence.yaml"
-  - "scripts/ci-plan-render.rs"
-  - "scripts/ci-plan-tests.rs"
-  - "scripts/ci-rollup-tests.rs"
-  - "scripts/ci-rollup.rs"
-  - "scripts/ci/affected_scope.py"
-  - "scripts/ci/fixtures/pre-push/affected_scope_stub.py"
-  - "scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json"
-  - "scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json"
-  - "scripts/ci/hosted_observations.py"
-  - "scripts/ci/reuse_validation.py"
-  - "scripts/ci/schema.py"
-  - "scripts/ci/seed.py"
-  - "scripts/ci/test_affected_scope.py"
-  - "scripts/ci/test_resolved_plan.py"
-  - "scripts/ci/test_reuse_validation.py"
-  - "scripts/ci/test_schema.py"
-  - "scripts/ci/test_seed.py"
-  - "tools/test-toolkit/src/archive_guard.rs"
-  - "tools/test-toolkit/tests/ci_workflow_contracts.rs"
+- .github/ci/environments.json
+- .github/ci/schemas/contract.json
+- .github/workflows/ci-infra-retry.yml
+- .github/workflows/ci.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/evidence-monitoring.yml
+- .github/workflows/pr-health.yml
+- .github/workflows/release-publication.yml
+- evidence-client/cli/src/actions.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/historical.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/hosted/audit.rs
+- evidence-client/lib/src/inbox_transport.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/inbox_git.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/provenance.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/tests/fixtures/release-plan/plan.json
+- justfile
+- schemas/ci-evidence.yaml
+- scripts/ci-plan-render.rs
+- scripts/ci-plan-tests.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/fixtures/pre-push/affected_scope_stub.py
+- scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+- scripts/ci/hosted_observations.py
+- scripts/ci/reuse_validation.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/test_schema.py
+- scripts/ci/test_seed.py
+- tools/test-toolkit/src/archive_guard.rs
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
 docs_updated_during_phase_4:
-  - ".github/ci/README.md"
-  - ".github/ci/schemas/README.md"
-  - "CLAUDE.md"
-  - "docs/cicd/evidence-ingestion.md"
-  - "docs/cicd/schema-versions.md"
-  - "docs/topics/ci-cd.md"
-  - "evidence-client/README.md"
-  - "evidence-client/docs/anchors.md"
-  - "evidence-client/docs/cli.md"
-  - "evidence-client/docs/hosted.md"
-  - "evidence-client/docs/inbox.md"
-  - "evidence-client/docs/input-validation.md"
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- CLAUDE.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/schema-versions.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inbox.md
+- evidence-client/docs/input-validation.md
 docs_created_during_phase_4: []
 skills_files_updated_during_phase_4:
-  - ".claude/skills/rust-devops/ci-cd.md"
+- .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_5:
-  - .github/workflows/distribute-binaries.yml
-  - .github/workflows/evidence-client-bootstrap.yml
-  - .github/workflows/evidence-cutover.yml
-  - .github/workflows/evidence-maintenance.yml
-  - .github/workflows/evidence-monitoring.yml
-  - evidence-client/cli/src/migration.rs
-  - evidence-client/cli/src/operator.rs
-  - evidence-client/cli/src/readers.rs
-  - evidence-client/cli/tests/l1/operator.rs
-  - evidence-client/lib/src/migration/import.rs
-  - evidence-client/lib/src/operator/provision.rs
-  - evidence-client/lib/tests/l1/differential.rs
-  - evidence-client/lib/tests/l1/migration.rs
-  - evidence-client/tests/fixtures/parity_program.py
-  - scripts/ci/affected_scope.py
-  - scripts/ci/evidence_client_pin.py
-  - scripts/ci/evidence_cutover.py
-  - scripts/ci/test_affected_scope.py
-  - scripts/ci/test_evidence_cutover.py
-  - scripts/ci/test_setup_evidence_client.py
-  - scripts/distribution/build.sh
-  - scripts/distribution/test_inspect.py
-  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-cutover.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/evidence-monitoring.yml
+- evidence-client/cli/src/migration.rs
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/operator.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/tests/fixtures/parity_program.py
+- scripts/ci/affected_scope.py
+- scripts/ci/evidence_client_pin.py
+- scripts/ci/evidence_cutover.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_evidence_cutover.py
+- scripts/ci/test_setup_evidence_client.py
+- scripts/distribution/build.sh
+- scripts/distribution/test_inspect.py
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
 docs_updated_during_phase_5:
-  - evidence-client/README.md
-  - evidence-client/docs/cli.md
-  - evidence-client/docs/cutover.md
-  - evidence-client/docs/installation.md
-  - evidence-client/docs/operations.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/installation.md
+- evidence-client/docs/operations.md
 docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
-  - .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_6:
+- .github/workflows/evidence-retirement.yml
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/operator.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/historical.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/migration/authority/github.rs
+- evidence-client/lib/src/operator.rs
+- evidence-client/lib/src/operator/cloudflare.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/src/operator/retirement.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/tests/l1/cutover.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/operator.rs
+- scripts/Cargo.toml
+- scripts/ci/affected_scope.py
+- scripts/ci/evidence_retirement.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_evidence_retirement.py
+docs_updated_during_phase_6:
+- .github/ci/README.md
+- CLAUDE.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/evidence-store.md
+- docs/cicd/evidence.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/distribution.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/scope.md
+docs_created_during_phase_6:
+- evidence-client/docs/retirement.md
+skills_files_updated_during_phase_6:
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_7:
+- evidence-client/cli/tests/l1/common.rs
+- evidence-client/cli/tests/l1/cutover.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/tests/l1/differential.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+docs_updated_during_phase_7: []
+docs_created_during_phase_7: []
+skills_files_updated_during_phase_7:
+- .claude/skills/os/SKILL.md
+- .claude/skills/os/windows.md
+- .claude/skills/os/wsl.md
+source_code:
+- .github/actions/setup-release-plz/action.yml
+- .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
+- .github/ci/environments.json
+- .github/ci/evidence-authority.json
+- .github/ci/schemas/contract.json
+- .github/workflows/ci-infra-retry.yml
+- .github/workflows/ci.yml
+- .github/workflows/distribute-binaries.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-cutover.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/evidence-monitoring.yml
+- .github/workflows/evidence-retirement.yml
+- .github/workflows/pr-health.yml
+- .github/workflows/release-plz.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- Cargo.toml
+- darkmatter/cli/tests/l1/schema_validate_yaml.rs
+- evidence-client/cli/Cargo.toml
+- evidence-client/cli/src/actions.rs
+- evidence-client/cli/src/forge.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/cli/src/migration.rs
+- evidence-client/cli/src/operator.rs
+- evidence-client/cli/src/producers.rs
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/src/support.rs
+- evidence-client/cli/tests/l1/common.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/cli/tests/l1/cutover.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/migration.rs
+- evidence-client/cli/tests/l1/operator.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/Cargo.toml
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/historical.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/config.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/cutover_state.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/contracts/maintenance.rs
+- evidence-client/lib/src/contracts/pointers.rs
+- evidence-client/lib/src/contracts/promotion_boundary.rs
+- evidence-client/lib/src/contracts/release_manifest.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/github/inbox_objects.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/hosted/audit.rs
+- evidence-client/lib/src/inbox.rs
+- evidence-client/lib/src/inbox/manifest.rs
+- evidence-client/lib/src/inbox/payload.rs
+- evidence-client/lib/src/inbox_transport.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/migration/authority.rs
+- evidence-client/lib/src/migration/authority/github.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/migration/mod.rs
+- evidence-client/lib/src/operator.rs
+- evidence-client/lib/src/operator/cloudflare.rs
+- evidence-client/lib/src/operator/private.rs
+- evidence-client/lib/src/operator/provision.rs
+- evidence-client/lib/src/operator/retirement.rs
+- evidence-client/lib/src/pending.rs
+- evidence-client/lib/src/pending/manifest.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/provenance/setup.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/recording/public_proof.rs
+- evidence-client/lib/src/recording/public_staging.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/authorize.rs
+- evidence-client/lib/src/release/proposal.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/release/reconcile.rs
+- evidence-client/lib/src/release/reviewed.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/retention/scan.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/src/storage/append.rs
+- evidence-client/lib/src/storage/pointer.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/append.rs
+- evidence-client/lib/tests/l1/common/memory.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/cutover.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/documents.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/inbox_git.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/operator.rs
+- evidence-client/lib/tests/l1/pending.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/provenance.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/robustness.rs
+- evidence-client/lib/tests/l1/transport.rs
+- evidence-client/tests/fixtures/parity_program.py
+- evidence-client/tests/fixtures/release-plan/plan.json
+- just/ci-local.just
+- just/devops.just
+- justfile
+- prompts/release.md
+- queue/cli/tests/cli_integration.rs
+- release/guard/Cargo.toml
+- release/guard/src/main.rs
+- release/guard/tests/committed.rs
+- release/justfile
+- release/lib/Cargo.toml
+- release/lib/examples/version_bump_check.rs
+- release/lib/src/changelog.rs
+- release/lib/src/git.rs
+- release/lib/src/lib.rs
+- release/lib/src/lockfile.rs
+- release/lib/src/manifests.rs
+- release/lib/tests/contracts.rs
+- schemas/ci-evidence.yaml
+- scripts/Cargo.toml
+- scripts/ci-build-archive-tests.rs
+- scripts/ci-plan-render.rs
+- scripts/ci-plan-tests.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/push.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/review.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/distribution.py
+- scripts/ci/evidence_client.py
+- scripts/ci/evidence_client_pin.py
+- scripts/ci/evidence_cutover.py
+- scripts/ci/evidence_retirement.py
+- scripts/ci/fixtures/pre-push/affected_scope_stub.py
+- scripts/ci/fixtures/pre-push/plans/plan-macos-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-macos-two-packages.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-absent.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-executing.json
+- scripts/ci/fixtures/pre-push/plans/plan-wsl-reused.json
+- scripts/ci/hosted_observations.py
+- scripts/ci/local_evidence.py
+- scripts/ci/release_path.py
+- scripts/ci/reuse_validation.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_distribution.py
+- scripts/ci/test_evidence_client.py
+- scripts/ci/test_evidence_cutover.py
+- scripts/ci/test_evidence_retirement.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/test_schema.py
+- scripts/ci/test_seed.py
+- scripts/ci/test_setup_evidence_client.py
+- scripts/cross-check.sh
+- scripts/distribution/build.sh
+- scripts/distribution/test_inspect.py
+- sniff/cli/tests/l1/snapshots.rs
+- sniff/cli/tests/l1/snapshots/l1__snapshots__help_output.snap
+- tools/test-toolkit/src/archive_guard.rs
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- tree-hugger/cli/tests/fixtures/golden/symbols.json
+- tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+- tree-hugger/cli/tests/symbols/golden.rs
+- tree-hugger/lib/src/lib.rs
+- tree-hugger/lib/src/shared/schema_v2/mod.rs
+- unchained-ai/cli/tests/cli.rs
+documentation:
+- .claude/skills/os/SKILL.md
+- .claude/skills/os/windows.md
+- .claude/skills/os/wsl.md
+- .claude/skills/rust-devops/ci-cd.md
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- CLAUDE.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/evidence-store.md
+- docs/cicd/evidence.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- docs/distribution.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inbox.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/installation.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/recording.md
+- evidence-client/docs/release.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/retirement.md
+- evidence-client/docs/scope.md
+- evidence-client/docs/storage.md
+- features/2026-11-13-r2-evidence/caller-ledger.md
+- release/README.md
+- release/docs/dependencies.md
+- release/docs/guard.md
+- schemas/ci-evidence.yaml
+implemented: true
+completed_phase: 7
 ---
 
 # R2 evidence implementation plan
@@ -496,17 +805,17 @@ The seven phases are the non-interactive implementation and rehearsal sequence. 
 
 ### Wave 10 — Disjoint cleanup
 
-- [ ] **Consolidate Python callers**
+- [x] **Consolidate Python callers**
   - Keep thin launcher `evidence_client.py`, canonical planner, distribution and release wrappers, and schema/projection duties still in use. Prepare `notes-cleanup.patch` under the active feature directory containing deletion of replaced `local_evidence.py`, `observation_notes.py`, `hosted_observations.py`, `reuse_validation.py` and `evidence_index.py`. Apply and test it in an isolated fixture/temporary copy with R2 authority. The branch used for production bootstrap preserves the notes-only inputs until the R2 activation receipt exists.
   - Move the remaining scope/whole-run use, audit compatibility, local inspection and history fixtures to Rust before removing imports. Update `scripts/Cargo.toml` companion registrations, `affected_scope.py::SUITE_REGISTRY`, `just/ci-local.just`, hook fixtures and `test_evidence_index.py` coverage. Keep `refs/notes/ci-local/scope` and explicit migration/export readers. Audit all tracked and hidden workflow/script callers for legacy environment-note reads and writes.
 
-- [ ] **Stage exact retirement**
+- [x] **Stage exact retirement**
   - Add `operator retire-worker-store` with `inventory`, `verify` and `apply` operations. Define protected `evidence-retirement.yml` dispatch with `operation=inventory|apply` and required `expected-main`. Apply also requires the exact protected `inventory-run-id` and rechecks the current head and resource identities before deletion. Use a strictly parsed inventory with account, resource type, exact name/ID, ownership evidence and must-survive list. Require the reconciled migration, R2 recovery, current release pin and zero active legacy caller receipts. Use the short-lived retirement credential only for legacy inventory and journaled apply. Preflight Worker, D1, R2 bucket and object-deletion capabilities against the verified account and exact targets.
   - Use fake Cloudflare/GitHub inventory for exact-match delete, already absent, ownership mismatch, nonempty bucket, interrupted retry, exclusive token vs shared token, and proof that production and unrelated D1 survive. Stage and test `worker-retirement.patch` under the active feature directory for `tools/evidence-store/`, its workflow, root just recipe and comment, its pnpm workspace/importer and unused lock entries, and Worker-only `.gitattributes` paths. Preserve frozen Rust fixtures. Regenerate the lock with the pinned pnpm tool and run frozen-lock validation in the temporary copy.
 
 ### Wave 11 — Current documentation
 
-- [ ] **Document operator paths**
+- [x] **Document operator paths**
   - Update the evidence client's README and affected topics, `docs/cicd/{evidence,evidence-store,evidence-ingestion,schema-versions}.md`, CI/release/pre-push/distribution guides, `.github/ci/README.md`, dependency documentation and the rust-devops skill. Update stale nightly and evidence-authority passages in `AGENTS.md` and the corresponding `CLAUDE.md` guidance. Keep notes behavior documented while it is staged. Include the post-cutover documentation in the cleanup patch, and preserve the old evidence-store guide's URL as the R2 guide.
   - Explain host submission and reuse, authorization and expiry, approval and publication, the manual re-check, rollback and exact retirement for a developer new to this repository. Include Mermaid flows for inbox acknowledgment, retention/CAS and the H-to-A release path. Reference canonical docs from caller skills and publish changed caller skills through their area recipe where present.
 
@@ -516,13 +825,13 @@ The seven phases are the non-interactive implementation and rehearsal sequence. 
 
 ### Wave 12 — Integrated acceptance
 
-- [ ] **Verify affected scope**
+- [x] **Verify affected scope**
   - Run root `just test evidence-client evidence-client-cli repo-deps test-toolkit` and the corresponding owning guard and version-pinned package recipes (`just test release release-cli queue-cli unchained-ai-cli sniff-detection-cli tree-hugger-cli`). Run `just test-githooks`, distribution/workflow/schema companion checks and focused lint. Use the rust-testing L1 protocol with no terminal/browser focus. Select the affected cells and use qualifying exact-scope evidence before re-executing changed or missing proof.
   - Use the OS skill's configured transport and canonical Just/nextest on macOS, Linux, Windows and WSL2. Keep GNU/Windows compile evidence separate from native execution and use archive execution for WSL2. Exercise Unicode, path/permissions and installed CLI behavior. Keep unavailable live or OS evidence explicit in the rollout receipts. Run the input matrix below and audit test-input fixture ownership.
 
 ### Wave 13 — Implementation closure
 
-- [ ] **Close implementation record**
+- [x] **Close implementation record**
   - Record each completed wave, exact checkpoints and scope, evidence reused versus recorded, test results, deliberate differences from the superseded implementation, patch locations, protected dispatch inputs, and the outstanding production receipts. Validate the full post-review sequence with a fake forge, test Git refs and S3 fake. Review output includes the proposal contents and stale/accepted behavior, diagrams, migration comparison report, retirement inventory and both staged removal patches.
   - Mark implementation ready for review only after every implementation/rehearsal checkpoint passes. Keep production acceptance open until the rollout receipts exist. Leave the feature in its active directory.
 

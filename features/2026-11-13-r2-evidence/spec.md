@@ -5,11 +5,11 @@ date: 2026-11-13
 status: human-in-the-loop
 next_spec: 2026-11-06-any-host-evidence
 related:
-  - 2026-10-26-next-gen-pipeline
-  - 2026-11-06-merge-triggered-os-runs
-  - 2026-10-27-release-process
-  - 2026-11-18-evidence-pipeline-readiness
-  - 2026-11-18-frontmatter-env-include
+- 2026-10-26-next-gen-pipeline
+- 2026-11-06-merge-triggered-os-runs
+- 2026-10-27-release-process
+- 2026-11-18-evidence-pipeline-readiness
+- 2026-11-18-frontmatter-env-include
 $schema:
   status: |-
     enum(
@@ -31,283 +31,111 @@ $schema:
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
 reviewed: true
-reviewed_by: "codex/gpt-6.2-sol"
-reviewed_on: "2026-11-19"
-review_iterations: 0
-implemented: false
+reviewed_by: codex/gpt-6.2-sol
+reviewed_on: 2026-11-19
+review_iterations: 4
+completed: true
+implemented: true
 needs_rulings: false
 rulings:
-  - id: publish-means-release
-    decided_by: Ken Snyder
-    decided_on: 2026-11-13
-    decision: >-
-      "Publish" in step 7 of the flow means tag and release directly: when
-      every OS is proven at the current main commit, the post-merge workflow
-      runs the release (tags, GitHub Releases, binary distribution) with no
-      intermediate release pull request.
-  - id: keep-post-merge-queue
-    decided_by: Ken Snyder
-    decided_on: 2026-11-13
-    decision: >-
-      A newer merge does not cancel an active post-merge run. The
-      post-merge-queue ruling of 2026-11-06-merge-triggered-os-runs stands
-      (one active, one pending, pending replaced by the newest head); only a
-      run whose head is still main's tip may publish.
-  - id: scheduling-stays-in-merge-triggered-os-runs
-    decided_by: Ken Snyder
-    decided_on: 2026-11-13
-    decision: >-
-      This spec owns evidence storage, keys, promotion, expiry, the publish
-      check, tokens, cutover, and retirement. The nightly-to-merge scheduling
-      move stays specified by 2026-11-06-merge-triggered-os-runs; this spec
-      records what that spec must change.
-  - id: cleanup-coordination
-    decided_by: Ken Snyder
-    decided_on: 2026-11-15
-    decision: >-
-      Immutable record revisions behind a conditionally replaced per-cell
-      index, with a fail-safe blob sweep. Every append writes a new revision
-      object and then replaces the cell's index with If-Match; cleanup deletes
-      only revisions no index names, so no append can be lost. A blob is
-      deleted only when it was unreferenced on two sweeps at least 24 hours
-      apart; writers re-upload missing blobs from their pending bundles. A
-      residual race leaves a record citing a missing blob, which readers treat
-      as unproved: the cell reruns and failures stay visible. No maintenance
-      generations and no publisher pause.
-  - id: pr-protected-ingestion
-    decided_by: Ken Snyder
-    decided_on: 2026-11-15
-    decision: >-
-      No pull-request job holds an R2 write credential. PR jobs upload their
-      observations and reports as workflow artifacts, as today; a protected
-      workflow_run job running default-branch code verifies the originating
-      run, repository, head, and artifact digests and writes them to
-      prs/{number}/, never executing candidate code. PR planning jobs may hold
-      an Object Read only token for reuse. Developer hosts and test rigs keep
-      individually revocable per-host read-write tokens as trusted writers.
-  - id: release-authorization-boundary
-    decided_by: Ken Snyder
-    decided_on: 2026-11-15
-    decision: >-
-      "Still main's tip" means main's tip at the final verified check. The
-      publish job re-reads the tip and every evidence version it relies on
-      immediately before the first release write, records that authorization
-      with the pinned evidence, and releases exactly that head. Once a tag
-      exists the authorized publication is finished or recovered even if main
-      has advanced. Before each package's tag, its previous release tag must be
-      an ancestor of the head. Merges are never blocked for publication.
-  - id: actions-central-writer
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      GitHub Actions is the only writer of evidence to R2, because it holds
-      the secrets in one place. Developer hosts and test rigs hold no bucket
-      write credential: the pre-push hook, ci-seed, and cross-check record
-      their cells as a submission pushed to the repository, and a protected
-      ingestion job running default-branch code verifies and writes it. Git is
-      the queue: an unsubmitted or uningested submission waits in the
-      repository, so local pending-upload replay is not needed for writes.
-      Supersedes the last sentence of pr-protected-ingestion ("Developer hosts
-      and test rigs keep individually revocable per-host read-write tokens as
-      trusted writers"); the rest of that ruling stands.
-  - id: submission-trust-by-merge-rights
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      A submission is a short-lived branch evidence/inbox/{id}. Its submitter
-      is the GitHub-authenticated actor GitHub's repository activity records
-      for that push. Ingestion accepts it only if that actor may merge into
-      the default branch, resolved from GitHub at ingest time (repository
-      permission combined with the active rulesets on the default branch and
-      their bypass actors), never from a static list and never from a commit
-      signature. Granting or removing merge rights changes who is trusted
-      with no change to this repository. Ingestion is never push-triggered,
-      and every push-triggered workflow ignores evidence/inbox/**.
-  - id: planning-reads-inbox
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      PR planning, post-merge planning, and local reuse read open inbox
-      submissions as well as R2, applying ingestion's checks read-only, so a
-      cell a host just proved is reused before it is ingested. A submission
-      that fails those checks is not reused.
-  - id: availability-not-host-roles
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      No tool, recipe, or plan step branches on which host it runs on: there
-      is no operator host, host list, or rig/developer distinction. Each step
-      checks what is available (a credential is present and holds the
-      permissions the step needs) and acts on that, or fails naming what is
-      missing. A host may read R2 when a read-only credential is available;
-      without one it reuses only inbox submissions and runs the rest.
-  - id: operator-work-in-actions
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Recurring operator work (usage monitoring, the live conditional-write
-      check, notes import, retention, and retirement) runs as manually
-      dispatched workflows in protected environments that hold the needed
-      Cloudflare token; a host with that capability may run the same command
-      locally. Creating the bucket tokens and setting them as GitHub secrets
-      is a one-time author task; no GitHub App is used to write secrets. The
-      Cloudflare management token is account-owned and holds Workers R2
-      Storage Edit, Account API Tokens Read and Write, and Account Analytics
-      Read, so a capability check can read its own policies.
-  - id: secrets-before-merge
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The plan orders work so the bucket exists and its GitHub secrets are set
-      before the implementation branch merges to main, the bootstrap release
-      runs after that merge, and the client pin lands in a second merge. An
-      empty storage variable (GitHub's value for a secret a run cannot see) is
-      treated as unconfigured rather than as invalid configuration; a job that
-      requires a secret fails loudly when it is absent.
-  - id: retirement-token
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Retirement uses its own short-lived, account-owned Cloudflare token in
-      CLOUDFLARE_RETIREMENT_API_TOKEN, created by the author immediately
-      before and revoked immediately after, and read only by the retirement
-      command; the management token never carries delete rights. Every
-      deletion is pinned to an exact name and identifier from a recorded
-      inventory, with an explicit must-survive list. Tokens the API cannot see
-      (user-owned) are revoked by the author.
-
-  - id: release-pr-approval
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      When every release-scope cell passes on all four environments at main's
-      current commit, the post-merge workflow opens a draft Release PR (version
-      bumps, changelog, and release notes for the packages that changed).
-      Nothing is published until the author accepts it; accepting starts
-      publication with no further testing, because the commit it creates
-      reuses the evidence of the commit the Release PR was built from. Edits
-      to the Release PR's generated release content (versions, changelog,
-      release notes) need no retest; an edit to any other source code or
-      configuration file requires the normal test cycle. When another commit
-      merges into main, any open draft Release PR is closed, and a new one
-      opens only when the newer commit passes on all four environments.
-      Supersedes publish-means-release, which was recorded without the
-      author's decision; the author has always required this approval step.
-
-  - id: release-pr-edit-scope
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Clarifies release-pr-approval. Version changes of this repository's own
-      packages (the Release PR's version bumps) never trigger retesting. A
-      change to an external third-party dependency's version does require
-      retesting, like any other source or configuration change.
-  - id: legacy-audit-reader
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Before reuse_validation.py is deleted, this spec ports
-      legacy_audits_passed (coverage-audit job discovery for the legacy-
-      wsl2-ancestor anchor fallback) to Rust beside count_audits in
-      evidence-client anchors/certify.rs, or records that anchor setup
-      no longer needs that fallback and removes it deliberately (ruling
-      audit-job-discovery-owner of 2026-11-06-python-retirement).
-  - id: release-scope-definition
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      A draft Release PR includes every package enabled in release-
-      plz.toml whose files changed since its last {package}-v* tag, plus
-      any enabled package that depends on one of those when release-plz
-      requires it to be bumped too. This is release-plz's default
-      selection; no custom logic.
-  - id: tag-at-accepted-commit
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Tags and GitHub Releases point at the accepted commit A (the
-      commit created by accepting the draft Release PR), because only A
-      carries the released version numbers. A is credited with the
-      evidence proven at H, the commit the Release PR was built from,
-      once release-guard confirms A differs from H only in generated
-      release content; the release manifest records both.
-  - id: release-pr-edited-beyond-release-content
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      release-guard runs as a check on the draft Release PR; any edit
-      beyond generated release content (code, configuration, or a third-
-      party dependency version) fails that check, and publication
-      refuses the accepted commit even if it is merged. To change code,
-      the author merges an ordinary pull request, which closes the open
-      Release PR (ruling release-pr-approval); a fresh draft Release PR
-      opens when the new commit passes on all four environments. There
-      is no second testing path for Release PRs.
-
-  - id: single-operator-environment
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      One GitHub environment, evidence-operator (deployment branches: main
-      only), holds every protected evidence credential: the bucket writer
-      keys (EVIDENCE_R2_*), the operator Cloudflare token
-      (rusty-biscuit-operator, Workers R2 Storage Write only), the metrics
-      token, and CLOUDFLARE_ACCOUNT_ID. There is no separate evidence-writer
-      or evidence-monitoring environment. The admin token
-      (rusty-biscuit-admin, which can create tokens) is never stored in
-      GitHub. The read-only EVIDENCE_R2_READ_* keys stay repository secrets
-      because pull-request jobs, which cannot enter a main-only environment,
-      read them.
-
-  - id: inbox-report-transport
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Host submissions wait for ingestion on public evidence/inbox/{id}
-      branches, and planners may reuse them from there. The repository
-      is public, so a submission may contain only test reports and proof
-      files, under a size limit, and never environment dumps or anything
-      a credential could leak into; the submission tool enforces this
-      before pushing. No private staging area is built.
-
-  - id: submitter-eligibility
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      A repository ruleset on refs/heads/evidence/inbox/** restricts
-      creating, updating, and deleting those branches to the Repository
-      admin role, the same role that bypasses main's merge rules (today
-      only yankeeinlondon). GitHub enforces it at push time, so an inbox
-      branch's existence proves an eligible pusher; readers additionally
-      confirm through the repository activity API that the pusher still
-      holds that role. Adding a merge-eligible person means granting the
-      role; the inbox follows. Refines submission-trust-by-merge-rights.
-
-  - id: authority-signal
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The evidence authority (notes, paused, or r2) is a small file
-      committed on main, for example .github/ci/evidence-authority.json,
-      changed only by an ordinary merged pull request. Every caller
-      reads it from main's latest commit, never from the tree under
-      test, so a pull request cannot switch it for itself. An unreadable
-      or invalid value means paused; an offline host uses its last-known
-      value from main, or paused if it has none. The control document no
-      longer lives in the bucket.
-
-  - id: revision-key-and-sweep
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Amends cleanup-coordination. Each record revision is stored under
-      a unique per-attempt key (a one-time identifier, not a digest of
-      its content), so identical content never shares a key. Revision
-      sweep deletes a revision only after no index has named it for at
-      least 24 hours across two sweeps, the same grace rule as blobs.
-      Everything else in cleanup-coordination stands. The bucket holds
-      no evidence yet, so no migration is needed.
+- id: publish-means-release
+  decided_by: Ken Snyder
+  decided_on: 2026-11-13
+  decision: '"Publish" in step 7 of the flow means tag and release directly: when every OS is proven at the current main commit, the post-merge workflow runs the release (tags, GitHub Releases, binary distribution) with no intermediate release pull request.'
+- id: keep-post-merge-queue
+  decided_by: Ken Snyder
+  decided_on: 2026-11-13
+  decision: A newer merge does not cancel an active post-merge run. The post-merge-queue ruling of 2026-11-06-merge-triggered-os-runs stands (one active, one pending, pending replaced by the newest head); only a run whose head is still main's tip may publish.
+- id: scheduling-stays-in-merge-triggered-os-runs
+  decided_by: Ken Snyder
+  decided_on: 2026-11-13
+  decision: This spec owns evidence storage, keys, promotion, expiry, the publish check, tokens, cutover, and retirement. The nightly-to-merge scheduling move stays specified by 2026-11-06-merge-triggered-os-runs; this spec records what that spec must change.
+- id: cleanup-coordination
+  decided_by: Ken Snyder
+  decided_on: 2026-11-15
+  decision: 'Immutable record revisions behind a conditionally replaced per-cell index, with a fail-safe blob sweep. Every append writes a new revision object and then replaces the cell''s index with If-Match; cleanup deletes only revisions no index names, so no append can be lost. A blob is deleted only when it was unreferenced on two sweeps at least 24 hours apart; writers re-upload missing blobs from their pending bundles. A residual race leaves a record citing a missing blob, which readers treat as unproved: the cell reruns and failures stay visible. No maintenance generations and no publisher pause.'
+- id: pr-protected-ingestion
+  decided_by: Ken Snyder
+  decided_on: 2026-11-15
+  decision: No pull-request job holds an R2 write credential. PR jobs upload their observations and reports as workflow artifacts, as today; a protected workflow_run job running default-branch code verifies the originating run, repository, head, and artifact digests and writes them to prs/{number}/, never executing candidate code. PR planning jobs may hold an Object Read only token for reuse. Developer hosts and test rigs keep individually revocable per-host read-write tokens as trusted writers.
+- id: release-authorization-boundary
+  decided_by: Ken Snyder
+  decided_on: 2026-11-15
+  decision: '"Still main''s tip" means main''s tip at the final verified check. The publish job re-reads the tip and every evidence version it relies on immediately before the first release write, records that authorization with the pinned evidence, and releases exactly that head. Once a tag exists the authorized publication is finished or recovered even if main has advanced. Before each package''s tag, its previous release tag must be an ancestor of the head. Merges are never blocked for publication.'
+- id: actions-central-writer
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'GitHub Actions is the only writer of evidence to R2, because it holds the secrets in one place. Developer hosts and test rigs hold no bucket write credential: the pre-push hook, ci-seed, and cross-check record their cells as a submission pushed to the repository, and a protected ingestion job running default-branch code verifies and writes it. Git is the queue: an unsubmitted or uningested submission waits in the repository, so local pending-upload replay is not needed for writes. Supersedes the last sentence of pr-protected-ingestion ("Developer hosts and test rigs keep individually revocable per-host read-write tokens as trusted writers"); the rest of that ruling stands.'
+- id: submission-trust-by-merge-rights
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: A submission is a short-lived branch evidence/inbox/{id}. Its submitter is the GitHub-authenticated actor GitHub's repository activity records for that push. Ingestion accepts it only if that actor may merge into the default branch, resolved from GitHub at ingest time (repository permission combined with the active rulesets on the default branch and their bypass actors), never from a static list and never from a commit signature. Granting or removing merge rights changes who is trusted with no change to this repository. Ingestion is never push-triggered, and every push-triggered workflow ignores evidence/inbox/**.
+- id: planning-reads-inbox
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: PR planning, post-merge planning, and local reuse read open inbox submissions as well as R2, applying ingestion's checks read-only, so a cell a host just proved is reused before it is ingested. A submission that fails those checks is not reused.
+- id: availability-not-host-roles
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'No tool, recipe, or plan step branches on which host it runs on: there is no operator host, host list, or rig/developer distinction. Each step checks what is available (a credential is present and holds the permissions the step needs) and acts on that, or fails naming what is missing. A host may read R2 when a read-only credential is available; without one it reuses only inbox submissions and runs the rest.'
+- id: operator-work-in-actions
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Recurring operator work (usage monitoring, the live conditional-write check, notes import, retention, and retirement) runs as manually dispatched workflows in protected environments that hold the needed Cloudflare token; a host with that capability may run the same command locally. Creating the bucket tokens and setting them as GitHub secrets is a one-time author task; no GitHub App is used to write secrets. The Cloudflare management token is account-owned and holds Workers R2 Storage Edit, Account API Tokens Read and Write, and Account Analytics Read, so a capability check can read its own policies.
+- id: secrets-before-merge
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: The plan orders work so the bucket exists and its GitHub secrets are set before the implementation branch merges to main, the bootstrap release runs after that merge, and the client pin lands in a second merge. An empty storage variable (GitHub's value for a secret a run cannot see) is treated as unconfigured rather than as invalid configuration; a job that requires a secret fails loudly when it is absent.
+- id: retirement-token
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Retirement uses its own short-lived, account-owned Cloudflare token in CLOUDFLARE_RETIREMENT_API_TOKEN, created by the author immediately before and revoked immediately after, and read only by the retirement command; the management token never carries delete rights. Every deletion is pinned to an exact name and identifier from a recorded inventory, with an explicit must-survive list. Tokens the API cannot see (user-owned) are revoked by the author.
+- id: release-pr-approval
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: When every release-scope cell passes on all four environments at main's current commit, the post-merge workflow opens a draft Release PR (version bumps, changelog, and release notes for the packages that changed). Nothing is published until the author accepts it; accepting starts publication with no further testing, because the commit it creates reuses the evidence of the commit the Release PR was built from. Edits to the Release PR's generated release content (versions, changelog, release notes) need no retest; an edit to any other source code or configuration file requires the normal test cycle. When another commit merges into main, any open draft Release PR is closed, and a new one opens only when the newer commit passes on all four environments. Supersedes publish-means-release, which was recorded without the author's decision; the author has always required this approval step.
+- id: release-pr-edit-scope
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Clarifies release-pr-approval. Version changes of this repository's own packages (the Release PR's version bumps) never trigger retesting. A change to an external third-party dependency's version does require retesting, like any other source or configuration change.
+- id: legacy-audit-reader
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Before reuse_validation.py is deleted, this spec ports legacy_audits_passed (coverage-audit job discovery for the legacy- wsl2-ancestor anchor fallback) to Rust beside count_audits in evidence-client anchors/certify.rs, or records that anchor setup no longer needs that fallback and removes it deliberately (ruling audit-job-discovery-owner of 2026-11-06-python-retirement).
+- id: release-scope-definition
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: A draft Release PR includes every package enabled in release- plz.toml whose files changed since its last {package}-v* tag, plus any enabled package that depends on one of those when release-plz requires it to be bumped too. This is release-plz's default selection; no custom logic.
+- id: tag-at-accepted-commit
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Tags and GitHub Releases point at the accepted commit A (the commit created by accepting the draft Release PR), because only A carries the released version numbers. A is credited with the evidence proven at H, the commit the Release PR was built from, once release-guard confirms A differs from H only in generated release content; the release manifest records both.
+- id: release-pr-edited-beyond-release-content
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: release-guard runs as a check on the draft Release PR; any edit beyond generated release content (code, configuration, or a third- party dependency version) fails that check, and publication refuses the accepted commit even if it is merged. To change code, the author merges an ordinary pull request, which closes the open Release PR (ruling release-pr-approval); a fresh draft Release PR opens when the new commit passes on all four environments. There is no second testing path for Release PRs.
+- id: single-operator-environment
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'One GitHub environment, evidence-operator (deployment branches: main only), holds every protected evidence credential: the bucket writer keys (EVIDENCE_R2_*), the operator Cloudflare token (rusty-biscuit-operator, Workers R2 Storage Write only), the metrics token, and CLOUDFLARE_ACCOUNT_ID. There is no separate evidence-writer or evidence-monitoring environment. The admin token (rusty-biscuit-admin, which can create tokens) is never stored in GitHub. The read-only EVIDENCE_R2_READ_* keys stay repository secrets because pull-request jobs, which cannot enter a main-only environment, read them.'
+- id: inbox-report-transport
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Host submissions wait for ingestion on public evidence/inbox/{id} branches, and planners may reuse them from there. The repository is public, so a submission may contain only test reports and proof files, under a size limit, and never environment dumps or anything a credential could leak into; the submission tool enforces this before pushing. No private staging area is built.
+- id: submitter-eligibility
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: A repository ruleset on refs/heads/evidence/inbox/** restricts creating, updating, and deleting those branches to the Repository admin role, the same role that bypasses main's merge rules (today only yankeeinlondon). GitHub enforces it at push time, so an inbox branch's existence proves an eligible pusher; readers additionally confirm through the repository activity API that the pusher still holds that role. Adding a merge-eligible person means granting the role; the inbox follows. Refines submission-trust-by-merge-rights.
+- id: authority-signal
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: The evidence authority (notes, paused, or r2) is a small file committed on main, for example .github/ci/evidence-authority.json, changed only by an ordinary merged pull request. Every caller reads it from main's latest commit, never from the tree under test, so a pull request cannot switch it for itself. An unreadable or invalid value means paused; an offline host uses its last-known value from main, or paused if it has none. The control document no longer lives in the bucket.
+- id: revision-key-and-sweep
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Amends cleanup-coordination. Each record revision is stored under a unique per-attempt key (a one-time identifier, not a digest of its content), so identical content never shares a key. Revision sweep deletes a revision only after no index has named it for at least 24 hours across two sweeps, the same grace rule as blobs. Everything else in cleanup-coordination stands. The bucket holds no evidence yet, so no migration is needed.
 os_failing: windows
+implemented_by: claude/opus
 ---
 
 # Evidence in R2, computed by hosts and CI
