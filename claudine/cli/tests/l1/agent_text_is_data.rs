@@ -222,25 +222,43 @@ Body.
 // Row 3: frontmatter keys an agent adds in an inline document
 // ============================================================================
 
-/// Spec row "frontmatter keys an agent adds or changes in an inline document":
-/// the rerun reads the agent's value back as the original string.
+const INLINE_SUMMARY_PROMPT: &str = "Summary so far: [{{ summary || 'none' }}]";
+const INLINE_AGENT_SUMMARY: &str = "fixed {{…}} parsing";
+
 #[test]
-fn inline_agent_added_frontmatter_survives_a_second_run() {
+fn inline_agent_added_frontmatter_is_persisted_as_literal_data() {
     let fixture = CliProcessFixture::named("agent-text-inline");
     let md = fixture.cwd().join("doc.md");
     fs::write(
         &md,
-        "---\ntitle: t\nprompt: \"Summary so far: [{{ summary || 'none' }}]\"\n---\nold body\n",
+        format!("---\ntitle: t\nprompt: \"{INLINE_SUMMARY_PROMPT}\"\n---\nold body\n"),
     )
     .unwrap();
 
     common::InlineAgentStub::new(&md)
-        .frontmatter_additions("summary: fixed {{…}} parsing\n")
+        .frontmatter_additions(&format!("summary: {INLINE_AGENT_SUMMARY}\n"))
         .body("first body\n")
         .install(fixture.bin_dir(), "goose");
-    let (first_code, first_stderr) =
-        run(&fixture, &["inline-compose", "--goose", md.to_str().unwrap()]);
-    assert_eq!(first_code, 0, "first run; stderr:\n{first_stderr}");
+    let (code, stderr) = run(&fixture, &["inline-compose", "--goose", md.to_str().unwrap()]);
+    assert_eq!(code, 0, "stderr:\n{stderr}");
+
+    let stored = fs::read_to_string(&md).unwrap();
+    let encoded = darkmatter::markdown::literal_token::encode(INLINE_AGENT_SUMMARY);
+    assert_eq!(frontmatter_value(&stored, "summary"), serde_json::json!(encoded));
+    assert_eq!(frontmatter_value(&stored, "prompt"), serde_json::json!(INLINE_SUMMARY_PROMPT));
+    assert!(stored.ends_with("first body\n"), "{stored}");
+}
+
+#[test]
+fn inline_agent_added_frontmatter_is_read_back_exactly() {
+    let fixture = CliProcessFixture::named("agent-text-inline-readback");
+    let md = fixture.cwd().join("doc.md");
+    let encoded = darkmatter::markdown::literal_token::encode(INLINE_AGENT_SUMMARY);
+    fs::write(
+        &md,
+        format!("---\ntitle: t\nprompt: \"{INLINE_SUMMARY_PROMPT}\"\nsummary: '{encoded}'\n---\nfirst body\n"),
+    )
+    .unwrap();
 
     let prompt_log = fixture.home().join("prompt.txt");
     let capture = format!(
@@ -251,16 +269,12 @@ fn inline_agent_added_frontmatter_survives_a_second_run() {
         .prelude(&capture)
         .body("second body\n")
         .install(fixture.bin_dir(), "goose");
-    let (second_code, second_stderr) =
-        run(&fixture, &["inline-compose", "--goose", md.to_str().unwrap()]);
+    let (code, stderr) = run(&fixture, &["inline-compose", "--goose", md.to_str().unwrap()]);
 
-    assert_eq!(
-        second_code, 0,
-        "the rerun must prepare the agent-written key as data; stderr:\n{second_stderr}"
-    );
+    assert_eq!(code, 0, "stderr:\n{stderr}");
     let prompt = fs::read_to_string(&prompt_log).unwrap_or_default();
     assert!(
-        prompt.contains("Summary so far: [fixed {{…}} parsing]"),
+        prompt.contains(&format!("Summary so far: [{INLINE_AGENT_SUMMARY}]")),
         "the rerun must read back the agent's exact text; prompt:\n{prompt}"
     );
 }

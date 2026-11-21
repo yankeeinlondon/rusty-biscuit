@@ -102,10 +102,6 @@ mod handoff_owners;
 mod home_lookup_round_trip;
 mod hooks_cli;
 mod host_registration_refresh;
-// Installs the `claudine-argv-recorder` and `claudine-fake-goose` fixture
-// binaries, which only `test-fixtures` builds.
-#[cfg(feature = "test-fixtures")]
-mod implement_plan_commit_message;
 mod implementation_phase_cli;
 #[cfg(unix)]
 mod inline_completion_lifecycle;

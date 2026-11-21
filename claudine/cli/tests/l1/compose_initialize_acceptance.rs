@@ -582,7 +582,14 @@ fn stage_shipped_route(accept: &Acceptance, plan_phase: u32, target_suffix: &str
     let manifest = biscuit_test_harness::manifest_dir!();
     stage_frozen_prompts(
         &accept.path("prompts"),
-        &["implement.md", "_implement/implement-plan.md"],
+        &[
+            "implement.md",
+            "_implement/implement-plan.md",
+            "_frontmatter_edits.md",
+            "_finish-before-exit.md",
+            "_test-scope.md",
+            "_slow-tests-fail.md",
+        ],
     );
     let target = fs::read_to_string(
         manifest.join("tests/fixtures/frozen_prompts/shipped_implement_route/_implement/implement-plan.md"),

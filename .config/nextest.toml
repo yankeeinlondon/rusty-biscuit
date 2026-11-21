@@ -81,6 +81,20 @@ platform = { host = "cfg(target_os = \"macos\")" }
 filter = 'package(darkmatter) & test(/mer(maid|man)/) & !test(/(^|::)(level2_|level3_|browser_|real_)/)'
 setup = 'coretext-small-bundle'
 
+# Every Cargo command re-creates `target/debug/claudine`, and macOS checks a new
+# file's code signature on its first exec, before `main`: about 4 s for the
+# 397 MB debug binary (2026-11-20). Whichever claudine-cli test spawned it first
+# paid that inside its own time (a 0.9 s compose took 5.2 s), and later spawns
+# of the same file take 0.01 s. Running it once here pays the check before any
+# test starts. A missing binary is not an error: this only moves a cost.
+[scripts.setup.claudine-first-exec]
+command = '''sh -c 'bin="${CARGO_TARGET_DIR:-$NEXTEST_WORKSPACE_ROOT/target}/debug/claudine"; if [ -x "$bin" ]; then "$bin" --version >/dev/null 2>&1; fi; exit 0' '''
+
+[[profile.default.scripts]]
+platform = { host = "cfg(target_os = \"macos\")" }
+filter = 'package(claudine-cli)'
+setup = 'claudine-first-exec'
+
 [test-groups]
 # Claudine's L1 library tests repeatedly perform repository discovery, so CI
 # keeps their concurrency bounded on contended runners. Local runs use the

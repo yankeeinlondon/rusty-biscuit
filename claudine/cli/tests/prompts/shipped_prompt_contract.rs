@@ -231,9 +231,7 @@ fn shipped_prompt_schemas_project_at_both_phases() {
 ///
 /// `--dry-run` stops after provider resolution, so the shipped document's
 /// `say:`/`effect:`/`shell:` lifecycle effects never run. The completion half
-/// of the same document is covered end-to-end by
-/// `level2_shipped_implement_plan_*`, whose fixture also stages no sibling
-/// spec.
+/// of the same document is covered by the implementation-phase process tests.
 #[cfg(unix)]
 #[test]
 fn shipped_implement_plan_launches_without_a_sibling_spec() {
@@ -703,9 +701,8 @@ fn shipped_commit_prompt_with_nothing_staged_launches_no_agent() {
 /// Composes `implement-plan.md` once through the normal CLI path and returns
 /// the prompt the provider received.
 ///
-/// The shipped document's success stack runs `git`/`just`/`gitnexus` and its
-/// lifecycle speaks, so this drives the side-effect-free Level 2 copy, whose
-/// body `shipped_prompt_route_drift` pins byte-identical to the shipped body.
+/// This exercises the body of the routing fixture, which stages an empty log
+/// during initialize. The phase-driver process tests exercise live log writes.
 #[cfg(unix)]
 fn deliver_implement_plan_prompt(
     fixture: &common::CliProcessFixture,
@@ -728,7 +725,7 @@ fn deliver_implement_plan_prompt(
     let _ = std::fs::remove_file(&delivered);
     write_executable(
         &fixture.bin_dir().join("goose"),
-        "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$CLAUDINE_PROMPT_CAPTURE\"\nexit 0\n",
+        "#!/bin/sh\n{ printf '%s\\n' \"$@\"; cat; } > \"$CLAUDINE_PROMPT_CAPTURE\"\nexit 0\n",
     );
 
     let output = fixture

@@ -1977,6 +1977,68 @@ finalize:
 
 See [Flow Control Reference — Passing values with `with:`](flow-control-reference.md#passing-values-with-with).
 
+### Verify a phase on disk before advancing
+
+In the rusty-biscuit checkout, run or restart the implementation driver with
+the plan file. Use a Claudine build that includes the phase helper and is
+available on `PATH`. For Goose, Claudine sends large headless prompts through
+Goose's standard input to keep the launch within Windows' command-line limit.
+[Goose task guide](https://goose-docs.ai/docs/guides/running-tasks/#with-stdin)
+
+```sh
+claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md"
+```
+
+The driver reconciles the worktree's transaction journal against the plan
+before launching a provider. When recovery changes the phase, the driver
+recomposes once using the reconciled phase. A completed plan exits successfully
+without launching a provider. Reuse the original mode and any custom spec or
+log paths when resuming after an interruption. The implementation router accepts an explicit
+`plan`, including for a completed spec. When called with only a spec, an
+unimplemented review takes precedence.
+
+Before launch, the driver records the active phase and UUID as `phase_attempt`
+in the implementation log. The provider reads that identity from the live log,
+does the work, and writes `phase_result` with matching identity and verification
+evidence. An attempt that passed its tests could write the following receipt.
+
+```yaml
+phase_result:
+  phase: 1
+  id: "045e637e-0ad0-4202-a49b-85cdd4f6ed77"
+  status: complete
+  checks:
+    - command: just test
+      outcome: passed
+      evidence: "84 tests passed, zero slow tests"
+```
+
+A provider exit of zero starts verification. The success event captures the
+helper's structured shell result and raises `error` if verification fails.
+Success announcements and the next phase follow only after the helper verifies
+the current receipt and persists the advance. When a prerequisite is missing,
+the provider can write `status: blocked` with `reason`, `prerequisite`, and
+`completed_work`. The failure event then reports the helper's sanitized
+diagnostic. Each new attempt archives the previous identity and receipt in the
+log. Lifecycle shell commands still require approval by their typed command
+shape before the provider starts.
+
+Worktree mode saves progress to disk and leaves the Git index and HEAD alone.
+Pass `commit_phase=true` to authorize one signed Git commit per verified phase
+using the worktree's configured Git identity and signing key. Start a fresh
+signed attempt from a clean worktree and index on a named branch. A supplied
+`commit_message` customizes the message when committing.
+
+```sh
+claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md" \
+  commit_phase=true "commit_message=Implement the verified phase"
+```
+
+A denied signature leaves authored work and the receipt available for a retry.
+Re-run the command with signed intent after correcting the signing issue and
+keeping the retained worktree exactly as it was, or use worktree mode to resume
+with disk-only advancement.
+
 ### Resume after a timeout
 
 Both the wall-clock `timeout` and the step-silence `step_timeout` surface in the `failure` event under the locked `timeout.*` codes — `timeout.wall_clock` and `timeout.step_silence`. `resume` continues the **same** agent session — context intact — with a follow-up message, which is usually better than `retry` for a timeout (retry re-runs the invocation from scratch).

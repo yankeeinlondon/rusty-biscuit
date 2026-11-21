@@ -467,6 +467,7 @@ impl CliProcessFixture {
         ClaudineCommandBuilder {
             fixture: self,
             path_policy: PathPolicy::Minimal,
+            compiled_claudine_on_path: false,
             current_dir: self.cwd.clone(),
             inherit_env: true,
         }
@@ -492,6 +493,7 @@ enum PathPolicy {
 pub struct ClaudineCommandBuilder<'fixture> {
     fixture: &'fixture CliProcessFixture,
     path_policy: PathPolicy,
+    compiled_claudine_on_path: bool,
     current_dir: PathBuf,
     inherit_env: bool,
 }
@@ -514,6 +516,13 @@ impl<'fixture> ClaudineCommandBuilder<'fixture> {
     /// visible to the child, including real provider binaries.
     pub fn host_path(mut self) -> Self {
         self.path_policy = PathPolicy::Host;
+        self
+    }
+
+    /// Expose the compiled CLI to nested commands, behind the fixture's own
+    /// binaries. Used when a shipped document invokes `claudine` by name.
+    pub fn compiled_claudine_on_path(mut self) -> Self {
+        self.compiled_claudine_on_path = true;
         self
     }
 
@@ -656,7 +665,7 @@ impl<'fixture> ClaudineCommandBuilder<'fixture> {
 
     fn path_value(&self) -> std::ffi::OsString {
         let bin_dir = self.fixture.bin_dir();
-        match self.path_policy {
+        let baseline = match self.path_policy {
             PathPolicy::Minimal => {
                 let mut entries = vec![bin_dir.to_path_buf()];
                 entries.extend(minimal_system_path());
@@ -666,7 +675,15 @@ impl<'fixture> ClaudineCommandBuilder<'fixture> {
                 std::env::join_paths([bin_dir]).expect("fake-only PATH must join")
             }
             PathPolicy::Host => augmented_path(bin_dir),
+        };
+        if !self.compiled_claudine_on_path {
+            return baseline;
         }
+        let compiled_dir = Path::new(claudine_bin()).parent().expect("compiled CLI has a parent");
+        let mut entries = std::env::split_paths(&baseline);
+        std::env::join_paths(
+            entries.next().into_iter().chain([compiled_dir.to_path_buf()]).chain(entries),
+        ).expect("compiled CLI PATH must join")
     }
 }
 

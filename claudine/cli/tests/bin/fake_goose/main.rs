@@ -11,6 +11,8 @@
 //! - `fail` exits 7;
 //! - `sleep:<ms>` sleeps, then exits 0;
 //! - `hang` sleeps for ten minutes.
+//! - phase result modes record the disk attempt and exit 0, with a current,
+//!   blocked, missing, stale, or malformed receipt.
 //!
 //! Marker mode can append a body update to `FAKE_INLINE_DOCUMENT` for inline
 //! composition tests that require the provider to edit its target, or, with
@@ -63,12 +65,19 @@ fn main() {
         if previous.as_deref() == Some("-t") {
             prompt = argument.clone();
         }
+        if previous.as_deref() == Some("--instructions") && argument == "-" {
+            use std::io::Read as _;
+            std::io::stdin().read_to_string(&mut prompt).unwrap();
+        }
         previous = Some(argument);
     }
     fs::write(dir.join(format!("launch-{n}.txt")), &prompt).unwrap();
     let plan = env::var("FAKE_PLAN").unwrap_or_default();
     let step = plan.split(',').nth(n - 1).unwrap_or("ok").trim().to_string();
-    let code = if step == "fail" {
+    let code = if matches!(step.as_str(), "complete" | "blocked" | "missing" | "stale" | "malformed") {
+        record_phase_result(&dir, n, &step);
+        0
+    } else if step == "fail" {
         7
     } else if step == "hang" {
         thread::sleep(Duration::from_secs(600));
@@ -81,4 +90,50 @@ fn main() {
     };
     fs::write(dir.join(format!("done-{n}.txt")), code.to_string()).unwrap();
     std::process::exit(code);
+}
+
+
+fn record_phase_result(dir: &std::path::Path, launch: usize, step: &str) {
+    use darkmatter::markdown::Markdown;
+    use serde_json::{Value, json};
+
+    let log = env::var_os("FAKE_PHASE_LOG").expect("FAKE_PHASE_LOG");
+    let plan = env::var_os("FAKE_PHASE_PLAN").expect("FAKE_PHASE_PLAN");
+    let log_source = fs::read_to_string(&log).unwrap();
+    let log_doc = Markdown::try_from_content(&log_source).unwrap();
+    let plan_doc = Markdown::try_from_content(&fs::read_to_string(plan).unwrap()).unwrap();
+    let log_fields = log_doc.frontmatter().as_map();
+    let plan_fields = plan_doc.frontmatter().as_map();
+    let attempt = &log_fields["phase_attempt"];
+    assert!(!log_fields.contains_key("phase_result"), "begin must archive the previous result");
+    fs::write(
+        dir.join(format!("phase-{launch}.json")),
+        json!({
+            "attempt": attempt,
+            "plan_phase": plan_fields["phase"],
+            "last_completed_attempt": plan_fields.get("last_completed_attempt"),
+        }).to_string(),
+    ).unwrap();
+
+    let mut result = attempt.clone();
+    result["status"] = json!("complete");
+    result["checks"] = json!([{"command": "fixture check", "outcome": "passed", "evidence": "fixture evidence"}]);
+    match step {
+        "missing" => return,
+        "blocked" => result = json!({
+            "phase": attempt["phase"],
+            "id": attempt["id"],
+            "status": "blocked",
+            "reason": "Fixture verification could not run",
+            "prerequisite": "Restore the fixture test host",
+            "completed_work": [],
+        }),
+        "stale" => result["id"] = json!("00000000-0000-4000-8000-000000000000"),
+        "malformed" => result["phase"] = Value::String(attempt["phase"].to_string()),
+        "complete" => {}
+        _ => unreachable!(),
+    }
+    let updated = log_source.replacen("\n---\n", &format!("\nphase_result: {result}\n---\n"), 1);
+    assert_ne!(updated, log_source, "runner opened log frontmatter");
+    fs::write(log, updated).unwrap();
 }

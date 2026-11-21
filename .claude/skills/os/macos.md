@@ -104,6 +104,12 @@ before `main`, so in-process timing never sees it, and `sample` shows it as
   --help`), or compare the same test's later spawns.
 - In a full run, the tests that spawn the binary first pay it together.
 - It is not fixture state: a fresh `TMPDIR` or `HOME` does not trigger it.
+- It grows with the binary: about 4 s for the 397 MB debug `claudine`
+  (2026-11-20), which pushed single claudine-cli tests over the 5 s budget.
+  Because each Cargo command re-creates the file, a "warm" repeat run pays it
+  again. `.config/nextest.toml`'s `claudine-first-exec` setup script runs the
+  binary once before any test starts; do the same for another large binary
+  whose tests spawn it, rather than accepting the cost inside a test.
 
 Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for

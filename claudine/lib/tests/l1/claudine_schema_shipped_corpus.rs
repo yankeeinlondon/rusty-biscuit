@@ -387,6 +387,28 @@ fn frozen_cli_review() {
 }
 
 #[test]
+fn frozen_cli_finish_before_exit() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/prompts/_finish-before-exit.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_finish-before-exit.md"),
+        selects: NONE,
+        schema: Valid,
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
+fn frozen_cli_frontmatter_edits() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/prompts/_frontmatter_edits.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_frontmatter_edits.md"),
+        selects: NONE,
+        schema: Valid,
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
 fn frozen_cli_headless_orchestration() {
     assert_shipped(&Shipped {
         label: "cli/tests/fixtures/frozen_prompts/prompts/_headless-orchestration.md",
@@ -435,6 +457,28 @@ fn frozen_cli_set_spec_schema() {
     assert_shipped(&Shipped {
         label: "cli/tests/fixtures/frozen_prompts/prompts/_set_spec_schema.md",
         text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_set_spec_schema.md"),
+        selects: NONE,
+        schema: Valid,
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
+fn frozen_cli_slow_tests_fail() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/prompts/_slow-tests-fail.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_slow-tests-fail.md"),
+        selects: NONE,
+        schema: Valid,
+        parser: ACCEPTS,
+    });
+}
+
+#[test]
+fn frozen_cli_test_scope() {
+    assert_shipped(&Shipped {
+        label: "cli/tests/fixtures/frozen_prompts/prompts/_test-scope.md",
+        text: include_str!("../../../cli/tests/fixtures/frozen_prompts/prompts/_test-scope.md"),
         selects: NONE,
         schema: Valid,
         parser: ACCEPTS,

@@ -10,6 +10,13 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
 
 ## Environment and processes
 
+- **Large Goose prompts can exceed the process command-line limit.** Native
+  Windows CreateProcess counts UTF-16 units after quoting. The shipped
+  implementation prompt crosses that limit on `goose run -t` and fails
+  before Goose starts with OS error 206. Claudine keeps large headless
+  prompts off argv with Goose's `--instructions -` stdin mode. Test with the
+  full shipped prompt because a small provider probe stays below the limit.
+
 - **Environment variable names are case-insensitive.** Matching an exact
   spelling while iterating `env::vars()` misses `Path`/`PATH`; compare
   ASCII-case-insensitively. `env::var_os("PATH")` is fine.
@@ -670,6 +677,8 @@ on Windows sees the timeout instead of the refusal (schematic-schema's
 `query_secret_is_absent_from_every_dial_error` got `HandshakeTimeout(2s)`).
 Give such a dial a budget well past 2 s (10 s costs nothing, since the
 refusal ends it), or assert on a live listener that rejects instead.
+For an offline proxy fixture that only needs a transport error, use
+`http://127.0.0.1:0`. Winsock reports the invalid destination immediately.
 
 ## Pushing from native Windows
 

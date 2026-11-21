@@ -224,3 +224,21 @@ loop:
 | `stack:` wrapper, `- action:` items, `{action: shell, command}` | list the verbs directly; `shell: {command}` |
 | `say_first`, `message:`/`sound:` in long forms, `route:` | list order; `text:`; messaging config |
 | `_loop_*`, `loop.max_iterations`, `loop.fail_fast` | `loop.*`, `max`, a `failure` handler |
+
+## Verify a phase before advancing
+
+When a provider produces work that needs verification, capture the check
+command using a whole-value shell result in `success`. Check its `ok` field
+and issue an explicit `error` before announcing success or advancing a loop.
+
+In the rusty-biscuit checkout, restart the phase driver by passing the plan
+explicitly. The driver reconciles the on-disk phase and checks the current
+attempt's receipt before it advances.
+
+```sh
+claudine compose prompts/_implement/implement-plan.md "plan=features/my-change/plan.md"
+```
+
+The driver saves progress in the worktree by default. Pass `commit_phase=true`
+to authorize signed commits. See
+[the phase driver example](https://github.com/yankeeinlondon/rusty-biscuit/blob/main/claudine/docs/topics/flow-control/lifecycle.md#verify-a-phase-on-disk-before-advancing).

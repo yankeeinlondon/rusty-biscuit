@@ -7,6 +7,19 @@ use super::{PromptDelivery, WrapperProfile};
 
 pub(crate) struct GooseWrapper;
 
+// CreateProcess allows 32,767 UTF-16 units including the executable path.
+// Leave room for the executable, fixed flags, and process setup.
+const INLINE_COMMAND_LIMIT: usize = 30_000;
+
+fn inline_command_units(args: &[String], prompt: &str) -> usize {
+    args.iter().map(String::as_str).chain(std::iter::once(prompt))
+        .map(|arg| {
+            let escapes = arg.bytes().filter(|byte| matches!(byte, b'"' | b'\\')).count();
+            arg.encode_utf16().count() + escapes + 3
+        })
+        .sum()
+}
+
 impl WrapperProfile for GooseWrapper {
     fn provider(&self) -> Provider {
         Provider::Goose
@@ -76,6 +89,21 @@ impl WrapperProfile for GooseWrapper {
     ) -> Result<PromptDelivery> {
         let run_at = args.iter().position(|a| a == "run");
         if non_interactive {
+            if inline_command_units(args, prompt) > INLINE_COMMAND_LIMIT {
+                let mut instructions = vec!["--instructions".to_string(), "-".to_string()];
+                let index = match run_at {
+                    Some(pos) => pos + 1,
+                    None => {
+                        instructions.insert(0, "run".to_string());
+                        args.len()
+                    }
+                };
+                return Ok(PromptDelivery::InsertArgsWithStdin {
+                    index,
+                    args: instructions,
+                    prompt: prompt.to_string(),
+                });
+            }
             return Ok(match run_at {
                 Some(pos) => PromptDelivery::InsertArgs {
                     index: pos + 1,

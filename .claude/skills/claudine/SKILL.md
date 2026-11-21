@@ -1076,6 +1076,21 @@ checking the commit's parent, tree, signature, and receipt. The command's
 exits unsuccessfully for a blocked result, invalid receipt, or repeated
 completion. Lifecycle code must test that exit before announcing success.
 
+The repository driver is `prompts/_implement/implement-plan.md`. Restart with
+`claudine compose prompts/_implement/implement-plan.md plan=<path>`.
+`start` calls begin through a shape-approved shell-valued `set` and captures
+the UUID in runtime state. A reconciled phase mismatch retries once with the
+disk phase. The `complete` token breaks before launch. `success` passes the
+captured UUID to finish and uses explicit `error` on failure before emitting
+success output. Both routers forward the selected paths and commit inputs.
+Worktree mode is the default. Only `commit_phase=true` opts into signed commits.
+Receipt and routing coverage uses the opt-in `tests/prompts/implementation_phase.rs`
+suite, whose staged live prompts invoke the compiled helper and provider fixture.
+Ordinary regression tests use the frozen routing fixture.
+The Goose profile delivers large headless prompts through
+`--instructions -` and counts UTF-16 units and argument escaping before
+choosing argv delivery. The shipped driver exercises that boundary on Windows.
+
 ## CLI Commands
 
 The `claudine` binary provides interactive setup, hook inspection, event handling, shared-resource management, MCP management, log reporting, provider wrapping, and Markdown composition. Output flows through a structured logging system that separates pipeable data (stdout) from status messages (stderr), formatted with biscuit-terminal components. Provider names accept fuzzy matching (exact → prefix → contains), so `cl` resolves to `claude`. Full reference: [cli-reference.md](cli-reference.md).
