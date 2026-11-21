@@ -452,6 +452,7 @@ struct Node {
     commit: ObjectId,
     lane: Lane,
     pass: bool,
+    prior_disposition: Option<String>,
     /// The planned document holding it; `None` for one already journaled.
     doc: Option<usize>,
     retry_of: Option<String>,
@@ -557,6 +558,7 @@ impl Planner<'_> {
                     commit: ObjectId(record.commit.clone()),
                     lane: (record.environment.clone(), package.clone(), gate.clone(), record.test_filter.clone()),
                     pass: outcome == "pass",
+                    prior_disposition: Some(record.disposition.clone()),
                     doc: None,
                     retry_of: None,
                 });
@@ -612,13 +614,14 @@ impl Planner<'_> {
                         observation.test_filter().map(str::to_owned),
                     ),
                     pass: observation.outcome() == "pass",
+                    prior_disposition: None,
                     doc: Some(position),
                     retry_of: observation.retry_of().map(str::to_owned),
                 });
             }
         }
 
-        let roles = self.select(&nodes).await?;
+        let roles = self.select(&nodes, &docs).await?;
         for (position, doc) in docs.iter().enumerate() {
             self.plan_doc(doc, position, &nodes, &roles, &mut records, &mut writes).await?;
         }
@@ -812,12 +815,13 @@ impl Planner<'_> {
     /// Why each planned observation is imported, by node index; an
     /// observation absent here is superseded, with the node that supersedes
     /// it.
-    async fn select(&mut self, nodes: &[Node]) -> Result<BTreeMap<usize, Result<String, usize>>, EvidenceError> {
+    async fn select(&mut self, nodes: &[Node], docs: &[Doc]) -> Result<BTreeMap<usize, Result<String, usize>>, EvidenceError> {
         let mut lanes: BTreeMap<&Lane, Vec<usize>> = BTreeMap::new();
         for (index, node) in nodes.iter().enumerate() {
             lanes.entry(&node.lane).or_default().push(index);
         }
         let mut roles: BTreeMap<usize, Result<String, usize>> = BTreeMap::new();
+        let mut can_order = BTreeMap::new();
         for members in lanes.values() {
             for &index in members {
                 let node = &nodes[index];
@@ -835,6 +839,17 @@ impl Planner<'_> {
                     let later = &nodes[other];
                     let retries = later.doc == node.doc && later.retry_of.as_deref() == Some(node.id.as_str());
                     if retries || self.descends(&node.commit, &later.commit).await? {
+                        let eligible = match can_order.get(&other) {
+                            Some(known) => *known,
+                            None => {
+                                let eligible = self.can_order(later, docs).await;
+                                can_order.insert(other, eligible);
+                                eligible
+                            }
+                        };
+                        if !eligible {
+                            continue;
+                        }
                         if by_any.is_none_or(|known| later.id < nodes[known].id) {
                             by_any = Some(other);
                         }
@@ -871,6 +886,29 @@ impl Planner<'_> {
             }
         }
         Ok(roles)
+    }
+
+    /// A newer unproved pass stays in the journal but cannot displace the
+    /// older observation that qualification would still choose.
+    async fn can_order(&self, node: &Node, docs: &[Doc]) -> bool {
+        let Some(position) = node.doc else {
+            return !node.pass || node.prior_disposition.as_deref() == Some("imported");
+        };
+        let doc = &docs[position];
+        let observation = doc.parsed.observations().iter()
+            .find(|observation| observation.id() == node.id).expect("a node of this document");
+        if observation.completion() != "complete" || observation.run_completion() != "complete" {
+            return false;
+        }
+        if !node.pass {
+            return true;
+        }
+        let cell = CellKey { environment: node.lane.0.clone(), package: node.lane.1.clone(), gate: node.lane.2.clone() };
+        if crate::qualification::observation_refusal(observation, &cell, &self.request.plan, &node.id).is_some() {
+            return false;
+        }
+        let originals = Originals { reports: self.sources.reports, artifacts: self.sources.artifacts };
+        originals.retrieve(&doc.source.environment, observation).await.unavailable().is_empty()
     }
 
     /// The keys an observation of `lane` at the note's commit is recorded

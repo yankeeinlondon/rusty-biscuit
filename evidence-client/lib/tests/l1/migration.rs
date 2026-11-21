@@ -23,7 +23,8 @@ use evidence_client::git_inputs::{GixObjects, ObjectId};
 use evidence_client::keys::{InputDescriptor, Keys};
 use evidence_client::migration::{
     AUTHORITY_PATH, Authority, ExportAction, GitNotes, ImportMode, ImportOutcome, ImportRequest,
-    ImportSources, MainAuthority, MainFileError, NoArtifacts, export_notes, import_notes, read_authority,
+    ImportSources, MainAuthority, MainFileError, NoArtifacts, NoteRepository, export_notes, import_notes,
+    read_authority,
 };
 use evidence_client::pending::{PendingStore, SourceContext};
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
@@ -956,6 +957,23 @@ fn journal_refuses_each_broken_invariant_at_its_location() {
 
 // --- Export --------------------------------------------------------------------
 
+struct InterruptAfterNoteWrite<'a>(&'a GitNotes);
+
+impl NoteRepository for InterruptAfterNoteWrite<'_> {
+    fn has_commit(&self, commit: &ObjectId) -> Result<bool, EvidenceError> {
+        self.0.has_commit(commit)
+    }
+
+    fn read(&self, reference: &str, commit: &ObjectId) -> Result<Option<Vec<u8>>, EvidenceError> {
+        self.0.read(reference, commit)
+    }
+
+    fn write(&self, reference: &str, commit: &ObjectId, bytes: &[u8]) -> Result<(), EvidenceError> {
+        self.0.write(reference, commit, bytes)?;
+        Err(EvidenceError::Unavailable("interrupted after the note write".to_owned()))
+    }
+}
+
 #[test]
 fn export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository() {
     let fixture = Fixture::new();
@@ -1007,10 +1025,16 @@ fn export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository()
     git_in(&target, &["config", "user.name", "Fixture"], None);
     git_in(&target, &["config", "user.email", "fixture@example.invalid"], None);
     let notes = GitNotes::open(&target).expect("a Git repository");
-    let exported = ready(export_notes(&RepositoryContext::rusty_biscuit(), &*store, &notes)).expect("exports");
+    let context = RepositoryContext::rusty_biscuit();
+    let error = ready(export_notes(&context, &*store, &InterruptAfterNoteWrite(&notes)))
+        .expect_err("the exporter lost its response after the write");
+    assert!(error.to_string().contains("interrupted after the note write"));
+    let pinned = git_in(&target, &["rev-parse", &local(LINUX)], None);
+    let exported = ready(export_notes(&context, &*store, &notes)).expect("resumes export");
 
     assert_eq!(exported.len(), 1, "{exported:?}");
-    assert_eq!(exported[0].action, ExportAction::Written);
+    assert_eq!(exported[0].action, ExportAction::Unchanged);
+    assert_eq!(git_in(&target, &["rev-parse", &local(LINUX)], None), pinned);
     assert_eq!(exported[0].commit.0, b);
     assert_eq!(exported[0].observations, [id(&failure)]);
     let note = git_in(&target, &["notes", "--ref", &local(LINUX), "show", &b], None);
@@ -1019,9 +1043,6 @@ fn export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository()
     assert_eq!(ids, [id(&failure).as_str()], "only the post-cutover failure, in note form");
     assert_eq!(written["observations"][0]["cell"]["outcome"], "fail");
     assert_eq!(fixture.refs(), source_refs, "the source repository's notes are untouched");
-
-    let again = ready(export_notes(&RepositoryContext::rusty_biscuit(), &*store, &notes)).expect("exports again");
-    assert_eq!(again[0].action, ExportAction::Unchanged);
 }
 
 #[test]

@@ -440,6 +440,9 @@ local_evidence.revision = lambda reference: SHA_B
 fixture = types.SimpleNamespace(first=SHA_A, second=SHA_B, scratch=SCRATCH / "hosted", staged=0)
 fixture.scratch.mkdir(parents=True)
 hosted_plan = test_hosted_observations.HostedFixture.plan(fixture)
+# The scope identity hashes the plan generation. The frozen observations
+# came from generation 7 and retain their original IDs as the planner evolves.
+hosted_plan["schema_version"] = 7
 run = hosted_observations.RunContext(
     run_id="100", attempt=1, workflow=".github/workflows/ci.yml",
     host_os="Linux", host_kernel="Linux 6.8.0-1017-azure",
