@@ -42,11 +42,16 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
   `all` (the default) skips the local OS and names it in the banner. It
   errors if no other OS is declared. An explicit `--os` runs even when it
   matches the local OS, and errors if that host is undeclared.
-- **Archive vs native mode.** The `wsl` leg runs CI's nextest archive mode,
-  with the builder's target dir hidden. It catches failures that only the
-  `wsl2-ubuntu` CI leg would see. Any Cargo build flag (`--features`,
+- **Archive vs native mode.** By default every leg runs CI's nextest archive
+  mode, with the builder's target dir hidden; on `wsl` it catches failures
+  that only the `wsl2-ubuntu` CI leg would see. `--mode native` runs the
+  native `just _expected_manifest` / `just _test` recipes in the standing
+  clone (PowerShell on `windows`, never a WSL process) with the plan's
+  features; on `wsl` it is always smoke, since CI runs WSL2 only from an
+  archive. `--mode archive` is explicit archive, and refuses a build flag
+  (exit 2). Without `--mode`, any Cargo build flag (`--features`,
   `--all-features`, `--no-default-features`) switches *every* host to plain
-  `cargo nextest run`, with no tier filter, no receipt, and no published
+  `cargo nextest run`, with no tier filter, no capture, and no published
   observation. In archive mode a target selector (`--test l1`, `--lib`) gets a
   usage error from `--archive-file` and the leg fails.
 - **Filtering.** Positional args are nextest test-name substrings, and
@@ -83,13 +88,28 @@ any checkout that is not `plan.head`, or whose tracked tree is dirty.
 
 ### Publication
 
-A leg publishes a `rig` observation for its own environment only
-(`wsl2-ubuntu` or `windows-latest`), and only when all of these hold:
+A captured leg builds the tested revision's own `evidence-client` on the
+host and runs `capture begin` in the checkout its tests read, once before
+the tests and once after. It ships both sessions (and an archive leg's
+verified build manifest) in `<reports>/capture`. Under `r2` and `paused`,
+`evidence-client publish-receipt --kind rig` judges the leg by those facts,
+not by its host. The script requests version-1 records, which are still
+filed for `wsl2-ubuntu` and `windows-latest` only, so a Linux or macOS leg
+prints why it published nothing. It publishes a `rig` observation for the leg's own
+environment only when all of these hold:
 
-- the remote tested tree is exactly the outgoing `HEAD`'s tree;
-- the remote worktree is clean;
-- the run is unfiltered and in archive mode;
+- the captured tree is exactly the outgoing `HEAD`'s tree, and both
+  sessions bind the same plan and cell;
+- the checkout was clean before the run and unchanged after it;
+- the capture is not smoke: the filter is none or exactly the planner's
+  `BISCUIT_TEST_NARROW` narrowing (forwarded nextest arguments are always
+  smoke), features match the plan, and a native leg is not on `wsl2-ubuntu`;
+- an archive leg's archive passed `_ci_build_verify`;
 - the leg reported `cross-check-manifest-exit: 0`.
+
+Under `notes` the legacy `observation_notes.py` publisher still records
+archive-mode `wsl2-ubuntu` and `windows-latest` legs only, from the tree,
+dirty, and filter markers.
 
 Any other run prints `cross-check: publishing no <environment> observation -
 <reason>`. A completed failure is published as a failing observation. A
@@ -99,9 +119,8 @@ its tests publishes nothing.
 The leg leaves its staging dir (`manifest.jsonl`, `L1/<package>.xml`,
 `expected-L1.json`) at `<clone dir>/cross-check-<run id>-reports`. The
 orchestrating host fetches it and then deletes it remotely. `completion.py`
-and the publisher (`scripts/ci/observation_notes.py publish-receipt --kind
-rig`) run on the orchestrating host, because the Windows host has no usable
-`python3`. Evidence lands under
+and the publisher run on the orchestrating host, because the Windows host
+has no usable `python3`. Evidence lands under
 `${BISCUIT_CI_EVIDENCE_DIR:-~/.rusty-biscuit/ci-evidence}/<head>/<environment>/`.
 
 Exit statuses:

@@ -239,12 +239,14 @@ its reports, listing, and plan are on guest ext4 (the `os` skill's `wsl.md`).
 **One suite runs on the build owner, outside every cell.** Schematic's
 fresh-output guard (`just -f schematic/justfile test-fresh-output`) compiles
 generated crates with a child Cargo, so `ci.yml`'s `build` job runs it before
-`produce-owner.sh` whenever its plan builds `schematic-gen`, and uploads the
+`produce-owner.sh` whenever its `build_owners` row sets `fresh_output_guard`
+(selected before reuse; a guard-only row has `builds: []` and skips archive
+transport, the producer tool, production, and publication), and uploads the
 JUnit as `fresh-output-schematic-gen-<producer>`. Consumers skip it only because
 the guard's tests are `slow_` and `schematic-gen` keeps `l1-include-slow` off;
 `completion.py` accepts no other per-test exclusion. No completion record
-covers the guard, so a red guard surfaces as a failed `build` job, and a reused
-`schematic-gen` runs it nowhere. `ci_workflow_contracts` pins the step order and
+covers the guard, so a red guard surfaces as a failed `build` job; a reused
+`schematic-gen` keeps it on a guard-only owner. `ci_workflow_contracts` pins the step order and
 the selection.
 
 **The audit reads the record, not the tests** (result document **5**). Every
@@ -397,6 +399,18 @@ changing it:
   outcome governs that push. Scope receipts use their Git notes ref in
   each authority state. See [authority](../../../evidence-client/docs/cutover.md)
   and [inbox](../../../evidence-client/docs/inbox.md).
+- **A reusable run never uses the developer checkout.** A run of the
+  reviewed plan goes through `scripts/ci-push/capture.rs`: it is materialized
+  in a private worktree, bound with `capture::begin` (preflight printed
+  before launch), checked again after the gates, and finished with
+  `capture::finish` under `paused`/`r2`. The generation is the activation's
+  (`evidence_client::activation::github_activation`, read with the authority
+  in `Bucket::read`): only `active` stages version-2 records and hands
+  `--plan-generation 9` to the planner and `--apply-to`; `refused` verifies
+  nothing and withholds the receipt (`ActivationRefused`). Any other run is
+  smoke in the checkout and never published. A gate that writes an ignored
+  file into the source tree (other than `target/`) withholds evidence; fix the
+  writer rather than widening the capture's declared outputs.
 - **Review blocks in every mode.** Only an ordinary gate failure passes in
   `warn`; an interruption, a constraint refusal (exit 1), and a review failure
   (exit 2) never do.
@@ -498,10 +512,13 @@ deprecated alias of `scope-only`. A receipt's
 inventing one. `just ci-evidence` (`evidence-client inspect`, through
 `scripts/ci/evidence_client.py exec`) lists the store by branch and subject,
 pending bundles included, without changing its SHA-keyed layout. Every
-non-Rust launcher (`cross-check.sh`, `seed.py`, `ci-local --plan`, the
-planner's inherited blockers) asks `evidence_client.py authority` first:
-`notes` keeps the Python path, `r2` calls `evidence-client`, `paused` reuses
-nothing and only records locally.
+non-Rust launcher (`ci-local --plan`, the planner's inherited blockers) asks
+`evidence_client.py authority` first: `notes` keeps the Python path, `r2`
+calls `evidence-client`, `paused` reuses nothing and only records locally.
+`cross-check.sh` (once per run), `seed.py`, and `release_path.py admit` ask
+`evidence_client.py activation` (the release path the trusted client's
+`activation`) instead, which carries the same authority plus the plan
+generation, the rig's `--proof-writes`, and the credit and writes refusals.
 
 Same-head retries must update that evidence cumulatively. The planner skips
 the already-passing cells, so replacing the note or clearing the retained
@@ -1415,6 +1432,35 @@ Nothing outside `publish-observations` may hold `contents: write`;
 `accepted-gaps` remains the only `checks: write` job. Unverified on a hosted
 run: that rulesets let `GITHUB_TOKEN` push `refs/notes/*`, cancellation
 behavior of the publisher, re-run attempts that repeat an artifact name.
+
+**Activation read.** The scope job's `Decide the evidence generations` step
+runs `evidence_client.py activation --authority A [--pin <main's pin>]
+--github-output` once, before planning (off r2 it launches no client and
+answers `legacy`). Its outputs are the only source of `--plan-generation 9`
+(planner, `scope-verify`, `--apply-to`), of `evidence_proof`, and of the
+credit guard that skips every verifier; the r2 verifier writes the advisory
+only for a written version 9 plan, uploaded by a separate best-effort step,
+and the overlay takes `evidence_client.py dispatch-acceptances`, never the raw
+`accepted` list. `ci-reporting` passes `--evidence-advisory`,
+`--evidence-authority`, `--evidence-unavailable`, `--pr-admitted-head`, and
+`--pr-live-head` with `contents: read` and `pull-requests: read` only. The
+contracts are the `the_scope_job_decides_activation_once_before_planning`
+group at the end of `ci_workflow_contracts.rs`.
+
+**Proof mode** (`evidence-proof: attempt-proof` on `_package-ci.yml` and
+`_wsl-ci.yml`; default `legacy`; `ci.yml`'s `area-ci` passes the scope job's
+`evidence_proof` through `_area-ci.yml`). Each producer
+installs the pinned client (`setup-evidence-client`; in the WSL2 guest,
+`install.py --dest` for the Linux asset), runs `capture begin` before the gate,
+and finishes it on `!cancelled()`: tests through `hosted emit
+--envelope-version 2`, lint and check through `hosted command-proof` plus an
+`attempt-proof-<package>-<gate>-<environment>` upload. All of these steps are
+`continue-on-error` and credential-free, and the Python recorder takes over
+when the client is missing; the contracts are
+`the_attempt_proof_capture_is_dormant_and_credential_free` and
+`every_command_cell_uploads_its_attempt_proof_after_its_completion_record`.
+`ci-artifacts/` is added to `.git/info/exclude` and declared an output, or
+the capture's checkout check refuses it as untracked.
 
 `scripts/cross-check.sh` publishes a `rig` observation per finished leg, under that
 leg's environment (`wsl2-ubuntu`, `windows-latest`), only when the leg ran the

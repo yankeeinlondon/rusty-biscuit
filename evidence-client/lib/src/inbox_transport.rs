@@ -7,7 +7,7 @@ use async_trait::async_trait;
 
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
-use crate::inbox::{InboxTransport, REF_PREFIX};
+use crate::inbox::{InboxTransport, REF_PREFIX, SubmissionState, SubmitReceipt};
 
 pub struct GitInboxTransport {
     repo: PathBuf,
@@ -146,10 +146,12 @@ impl InboxTransport for GitInboxTransport {
 
 /// Submit validated proof saved in the pending store. The local attempt
 /// marker keeps an absent, previously used ref indeterminate until a
-/// durable lifetime acknowledgment can establish its disposition.
+/// durable lifetime acknowledgment can establish its disposition. The
+/// bundle is never removed here, so an error leaves it for a retry, which
+/// prepares the same bytes and therefore the same ref and commit.
 pub async fn submit_saved(
     repo: &Path, remote: &str, bundle: &crate::pending::PendingBundle,
-) -> Result<(String, ObjectId), EvidenceError> {
+) -> Result<SubmitReceipt, EvidenceError> {
     submit_saved_with_recovery(repo, remote, bundle, None).await
 }
 
@@ -159,10 +161,12 @@ pub struct InboxRecovery<'a> {
     pub store: &'a dyn crate::ObjectStore,
 }
 
-/// As `submit_saved`, with optional durable reads for a known closed ref.
+/// As `submit_saved`, with optional durable reads for a known closed ref. A
+/// closed ref whose ingestion the durable store records is
+/// [`SubmissionState::Stored`].
 pub async fn submit_saved_with_recovery(
     repo: &Path, remote: &str, bundle: &crate::pending::PendingBundle, recovery: Option<InboxRecovery<'_>>,
-) -> Result<(String, ObjectId), EvidenceError> {
+) -> Result<SubmitReceipt, EvidenceError> {
     let git = crate::git_inputs::GixObjects::open(repo)?;
     let transport = GitInboxTransport::new(repo, remote)?;
     let listings = crate::recording::public_staging::load_listings(bundle)?;
@@ -182,13 +186,15 @@ pub async fn submit_saved_with_recovery(
     {
         use crate::provenance::{ClosedDisposition, closed_disposition};
         match closed_disposition(recovery.store, recovery.context, recovery.forge, submission.reference()).await? {
-            ClosedDisposition::Ingested(commit) => return Ok((submission.reference().to_owned(), commit)),
+            ClosedDisposition::Ingested(commit) => {
+                return Ok(SubmitReceipt { reference: submission.reference().to_owned(), commit, state: SubmissionState::Stored });
+            }
             ClosedDisposition::Refused => allow_recreate = true,
         }
     }
     let transport = Once { transport, marker, allow_recreate };
-    let accepted = crate::inbox::submit(&transport, &git, &submission).await?;
-    Ok((submission.reference().to_owned(), accepted))
+    let commit = crate::inbox::submit(&transport, &git, &submission).await?;
+    Ok(SubmitReceipt { reference: submission.reference().to_owned(), commit, state: SubmissionState::Submitted })
 }
 
 struct Once {

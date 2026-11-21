@@ -23,12 +23,11 @@ use rstest::rstest;
 use serde_json::{Value, json};
 
 use super::orchestration::{
-    BASE_TIP, ELSEWHERE, Fake, HEAD, MAIN_TIP, OTHER, WSL_EXECUTING, blocked, feature, id, main_push, push,
+    BASE_TIP, ELSEWHERE, Fake, HEAD, MAIN_TIP, OTHER, TREE, WSL_EXECUTING, blocked, feature, id, main_push, push,
     record, value,
 };
 use crate::ci_push::{BlockReason, Diagnostic, EvidenceStore, Validation, WithholdReason};
 
-const TREE: &str = "5555555555555555555555555555555555555555";
 const THIS_REPOSITORY: &str = "git@github.com:yankeeinlondon/rusty-biscuit.git";
 const REPORT: &str = r#"<testsuites tests="1" failures="0" errors="0"><testsuite name="alpha" tests="1"><testcase name="suite::works"><system-out>credential-shaped-fixture</system-out></testcase></testsuite></testsuites>"#;
 
@@ -146,11 +145,11 @@ impl MemoryStore {
         change(&mut self.state.lock().unwrap());
     }
 
-    fn writes(&self) -> Vec<String> {
+    pub(super) fn writes(&self) -> Vec<String> {
         self.state.lock().unwrap().writes.clone()
     }
 
-    fn gets(&self) -> Vec<String> {
+    pub(super) fn gets(&self) -> Vec<String> {
         self.state.lock().unwrap().gets.clone()
     }
 
@@ -219,7 +218,7 @@ impl ObjectStore for MemoryStore {
 
 /// A fake that pushes this repository's `feature` branch with a valid
 /// receipt and a countable report, against `store`.
-fn bucket_fake(store: &Arc<MemoryStore>) -> Fake {
+pub(super) fn bucket_fake(store: &Arc<MemoryStore>) -> Fake {
     let mut fake = Fake::new();
     fake.url = Some(THIS_REPOSITORY.to_owned());
     fake.store = EvidenceStore::Configured(Arc::clone(store) as Arc<dyn ObjectStore>);
@@ -230,11 +229,11 @@ fn bucket_fake(store: &Arc<MemoryStore>) -> Fake {
 }
 
 /// The JSON `--apply-to` was handed through `flag`.
-fn applied(fake: &Fake, flag: &str) -> Value {
+pub(super) fn applied(fake: &Fake, flag: &str) -> Value {
     serde_json::from_slice(&fake.applied[0][flag]).unwrap()
 }
 
-fn pending_bundles(fake: &Fake) -> Vec<PathBuf> {
+pub(super) fn pending_bundles(fake: &Fake) -> Vec<PathBuf> {
     let directory = fake.evidence_root().join("pending-upload").join("rb");
     let Ok(entries) = std::fs::read_dir(directory) else {
         return Vec::new();
@@ -249,7 +248,7 @@ fn feature_digest() -> String {
     branch_digest(RepositoryContext::rusty_biscuit().repository_id, "feature")
 }
 
-fn advised(fake: &Fake, needle: &str) -> bool {
+pub(super) fn advised(fake: &Fake, needle: &str) -> bool {
     fake.emitted.iter().any(|line| line.contains(needle))
 }
 

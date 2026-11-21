@@ -547,29 +547,6 @@ pub fn merge_prior_receipt(current: Json, prior: &[u8]) -> Result<Json, Evidence
     Ok(Json::Object(current))
 }
 
-/// `local_evidence.cross_check_rejection`: why a rig run is not evidence
-/// for `head_tree`, or `None`.
-pub fn cross_check_rejection(tested_tree: &str, head_tree: &str, remote_dirty: bool, run_filters: &str) -> Option<String> {
-    let short = |text: &str| text.chars().take(9).collect::<String>();
-    if tested_tree.is_empty() || tested_tree != head_tree {
-        let tested = if tested_tree.is_empty() { "<unknown>".to_owned() } else { short(tested_tree) };
-        return Some(format!(
-            "the remote tested tree {tested} is not this head's tree {}; a patched or older tree is not evidence for this head",
-            short(head_tree)
-        ));
-    }
-    if remote_dirty {
-        return Some("the remote worktree was dirty, so the run did not test a known tree".to_owned());
-    }
-    if !run_filters.trim().is_empty() {
-        return Some(format!(
-            "the run was narrowed by '{}'; a filtered run does not cover the cell it would be published as",
-            run_filters.trim()
-        ));
-    }
-    None
-}
-
 /// A finished rig leg's measurement.
 #[derive(Debug, Clone)]
 pub struct RigRun<'a> {

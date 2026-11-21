@@ -4240,6 +4240,7 @@ dependencies = [
  "renderable",
  "reqwest 0.13.2",
  "serde_json",
+ "sniff",
  "tempfile",
  "test-toolkit",
  "tokio",

@@ -15,9 +15,12 @@ function byPackageThenKey(left, right) {
 // before the next starts, so a completed archive leaves the runner's disk as
 // soon as its upload is recorded. A failed child or upload is remembered and
 // the remaining records are still attempted. Statuses the producer never wrote
-// are left to `finalizeOwner`.
+// are left to `finalizeOwner`. Records are the plan's `builds` alone: an owner
+// that runs only the fresh-output guard holds none, and produces, stages, and
+// uploads nothing.
 async function produceOwner({plan, producer, out, verifier, upload, runRecord, queueSeconds, measure}) {
   const records = plan.builds.filter(r => r.producer === producer).sort(byPackageThenKey);
+  if (records.length === 0) return true;
   const started = Date.now();
   await fsp.mkdir(out, {recursive: true});
   const ledger = await loadLedger(out);

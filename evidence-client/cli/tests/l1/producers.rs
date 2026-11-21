@@ -1,7 +1,8 @@
 //! Tests of the producer commands' wiring: flag refusals (exit 2), the
-//! `notes` authority on an unconfigured host (exit 7), and a rig leg
-//! declined before anything is read from the bucket (exit 3). What they
-//! record is proven in the library's `producers` and `recording` tests.
+//! `notes` authority on an unconfigured host (exit 7), and a rig leg judged
+//! by its captured facts and declined before anything is read from the
+//! bucket (exit 3). What they record is proven in the library's `producers`,
+//! `recording`, and `capture` tests.
 
 use std::path::Path;
 use std::process::{Command, Output};
@@ -140,37 +141,227 @@ fn a_hook_publish_without_a_bundle_keeps_authority_unavailable() {
     assert!(output.stdout.is_empty());
 }
 
-#[test]
-fn a_rig_publish_declines_a_dirty_remote_before_reading_the_authority() {
-    let host = Host::new();
-    let tree = String::from_utf8(
-        Command::new("git").arg("-C").arg(host.repo()).args(["rev-parse", "HEAD^{tree}"]).output().expect("git").stdout,
-    )
-    .expect("utf-8");
-    let rig = |extra: &[&str]| {
-        let args = [
-            "publish-receipt", "--kind", "rig", "--head", &host.head, "--environment", "wsl2-ubuntu", "--plan", "plan.json",
-            "--package", "alpha", "--reports-dir", "reports", "--evidence-dir", "evidence", "--run-id", "1", "--base",
-            &host.head, "--exit-code", "0", "--tested-tree", tree.trim(),
-        ];
-        let repo = host.repo().display().to_string();
-        host.run(&[&args[..], extra, &["--repo", &repo]].concat())
-    };
+/// A plan whose execution contracts match the host the test runs on, as
+/// `capture begin` classifies it, so a capture of its cells can earn reuse:
+/// the leg's environment, a narrowed `beta` cell beside `alpha`, and an
+/// archive-only `wsl2-ubuntu` cell. The environment is `wsl2-ubuntu` on a
+/// WSL2 guest and `ubuntu-latest` (whatever this host's OS) elsewhere.
+struct RigPlan {
+    path: std::path::PathBuf,
+    environment: &'static str,
+}
 
-    let dirty = rig(&["--remote-dirty"]);
-    assert_eq!(dirty.status.code(), Some(3), "{}", stderr(&dirty));
-    assert!(
-        stderr(&dirty).contains("cross-check: publishing no wsl2-ubuntu observation - the remote worktree was dirty"),
-        "{}",
-        stderr(&dirty)
-    );
-    let filtered = rig(&["--run-filters", "-E test(x)"]);
-    assert_eq!(filtered.status.code(), Some(3));
-    assert!(stderr(&filtered).contains("narrowed by '-E test(x)'"), "{}", stderr(&filtered));
+const NARROWED: &str = "test(=reads_the_fixture)";
+
+impl RigPlan {
+    fn new(host: &Host) -> Self {
+        let probe_plan = host.path("probe-plan.json");
+        let probe = serde_json::json!({
+            "schema_version": 8, "head": host.head,
+            "cells": [{"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true}],
+        });
+        write(&probe_plan, &probe.to_string());
+        let staging = host.path("probe");
+        let begun = host.run(&[
+            "capture", "begin", "--plan", &probe_plan.display().to_string(), "--cell", "alpha/ubuntu-latest/L1", "--mode",
+            "archive", "--checkout", &host.repo().display().to_string(), "--isolation", "disposable-checkout", "--staging",
+            &staging.display().to_string(),
+        ]);
+        assert_eq!(begun.status.code(), Some(0), "{}", stderr(&begun));
+        let session: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(staging.join("session.json")).expect("session")).expect("json");
+        let (os, wsl2) = (session["host"]["os"].as_str().expect("os"), session["host"]["wsl2"] == true);
+        let arch = session["host"]["architecture"].as_str().expect("architecture").to_owned();
+        let target = match os {
+            "linux" => format!("{arch}-unknown-linux-gnu"),
+            "macos" => format!("{arch}-apple-darwin"),
+            _ => format!("{arch}-pc-windows-msvc"),
+        };
+        let environment = if wsl2 { "wsl2-ubuntu" } else { "ubuntu-latest" };
+        let build = serde_json::json!({
+            "host": target, "target": target, "profile": "test", "rustflags": "", "cargo_config": [], "linker": "cc",
+            "nextest": "latest", "runtime": {"arch": arch},
+        });
+        let cells: Vec<serde_json::Value> = [environment, "wsl2-ubuntu"]
+            .into_iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .flat_map(|environment| {
+                [
+                    serde_json::json!({"package": "alpha", "environment": environment, "gate": "L1", "reusable": true}),
+                    serde_json::json!({"package": "beta", "environment": environment, "gate": "L1", "reusable": true, "test_filter": NARROWED}),
+                ]
+            })
+            .collect();
+        let plan = serde_json::json!({
+            "schema_version": 8, "head": host.head,
+            "environments": [
+                {"name": "ubuntu-latest", "native_key": "ubuntu-latest", "capabilities": {"archive_only": false}, "build": build},
+                {"name": "wsl2-ubuntu", "native_key": "ubuntu-latest", "capabilities": {"archive_only": true},
+                 "build": {"nextest": "latest", "runtime": {"arch": arch}}},
+            ],
+            "cells": cells,
+        });
+        let path = host.path("plan.json");
+        write(&path, &plan.to_string());
+        std::fs::create_dir_all(host.path("capture")).expect("capture directory");
+        Self { path, environment }
+    }
+
+    /// `capture begin` for one cell into `capture/<phase>`; the session ID.
+    fn capture(&self, host: &Host, phase: &str, cell: &str, extra: &[&str]) -> String {
+        let staging = host.path("capture").join(phase);
+        let args = [
+            "capture", "begin", "--plan", &self.path.display().to_string(), "--cell", cell, "--checkout",
+            &host.repo().display().to_string(), "--isolation", "disposable-checkout", "--staging",
+            &staging.display().to_string(),
+        ];
+        let mode = if extra.contains(&"--mode") { Vec::new() } else { vec!["--mode", "archive"] };
+        let begun = host.run(&[&args[..], &mode, extra].concat());
+        assert_eq!(begun.status.code(), Some(0), "{}", stderr(&begun));
+        let printed: serde_json::Value = serde_json::from_slice(&begun.stdout).expect("one JSON line");
+        printed["session"].as_str().expect("session").to_owned()
+    }
+
+    /// `publish-receipt --kind rig` for `package` on `environment`, with the
+    /// archive facts a verified archive leg prints (its verdict unless
+    /// `extra` names one), and `extra`.
+    fn publish(&self, host: &Host, package: &str, environment: &str, extra: &[&str]) -> std::process::Output {
+        let (plan, repo) = (self.path.display().to_string(), host.repo().display().to_string());
+        let (capture, evidence) = (host.path("capture").display().to_string(), host.path("evidence").display().to_string());
+        let args = [
+            "publish-receipt", "--kind", "rig", "--head", &host.head, "--environment", environment, "--plan", &plan,
+            "--package", package, "--reports-dir", "reports", "--evidence-dir", &evidence, "--run-id", "1", "--base",
+            &host.head, "--exit-code", "0", "--capture", &capture, "--rust", "1.97.1", "--build-key", "0f1e2d3c4b5a6978",
+            "--build-digest", "9a8b7c6d5e4f3021", "--archive-sha256", &"5".repeat(64), "--repo", &repo,
+        ];
+        let verdict: &[&str] = if extra.contains(&"--archive-verdict") { &[] } else { &["--archive-verdict", "verified"] };
+        host.run(&[&args[..], verdict, extra].concat())
+    }
+}
+
+/// The decline a leg whose captured facts qualify reaches next: the fixture
+/// repository has no `origin/main`, checked only after the facts.
+const PAST_THE_FACTS: &str = "origin/main does not resolve";
+
+fn declined(output: &std::process::Output, environment: &str, reason: &str) {
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(output));
+    let text = stderr(output);
+    assert!(text.contains(&format!("cross-check: publishing no {environment} observation - ")), "{text}");
+    assert!(text.contains(reason), "expected {reason:?} in: {text}");
+}
+
+#[test]
+fn a_rig_leg_is_judged_by_its_captured_facts_not_by_its_producer() {
+    let host = Host::new();
+    let rig = RigPlan::new(&host);
+    let cell = format!("alpha/{}/L1", rig.environment);
+    let before = rig.capture(&host, "before", &cell, &[]);
+    let after = rig.capture(&host, "after", &cell, &[]);
+
+    let admitted = rig.publish(&host, "alpha", rig.environment, &[
+        "--capture-session", &before, "--capture-after", &after, "--proof-writes", "attempt-proof",
+    ]);
+    declined(&admitted, rig.environment, PAST_THE_FACTS);
+
+    // A version-1 record has no proof of where it ran, so it keeps the two
+    // environments its readers credit, before any fact is read.
+    let legacy = rig.publish(&host, "alpha", "macos-latest", &["--capture-session", &before, "--capture-after", &after]);
+    declined(&legacy, "macos-latest", "macos-latest is not a rig environment for a version-1 record");
 
     let incomplete = host.run(&["publish-receipt", "--kind", "rig", "--head", "HEAD", "--environment", "wsl2-ubuntu"]);
     assert_eq!(incomplete.status.code(), Some(2));
     assert!(stderr(&incomplete).contains("--kind rig needs --plan, --package"), "{}", stderr(&incomplete));
+}
+
+#[test]
+fn an_incomplete_remote_capture_publishes_nothing() {
+    let host = Host::new();
+    let rig = RigPlan::new(&host);
+    let cell = format!("alpha/{}/L1", rig.environment);
+    let before = rig.capture(&host, "before", &cell, &[]);
+    let attempt = ["--proof-writes", "attempt-proof"];
+    let publish = |extra: &[&str]| rig.publish(&host, "alpha", rig.environment, &[&attempt[..], extra].concat());
+
+    declined(&publish(&[]), rig.environment, "the remote captured no facts before its tests");
+    declined(&publish(&["--capture-session", &before]), rig.environment, "the remote recorded no facts after its tests");
+    declined(
+        &publish(&["--capture-session", &before, "--capture-after", &"0".repeat(64)]),
+        rig.environment,
+        "the remote's after capture is unusable",
+    );
+    declined(
+        &publish(&["--capture-session", &"0".repeat(64), "--capture-after", &before]),
+        rig.environment,
+        "the remote's before capture is unusable",
+    );
+
+    // The run left an untracked file behind: the after session says so.
+    write(&host.repo().join("stray.txt"), "left by the run\n");
+    let after = rig.capture(&host, "after", &cell, &[]);
+    declined(
+        &publish(&["--capture-session", &before, "--capture-after", &after]),
+        rig.environment,
+        "the remote checkout changed during the run: untracked files are present: stray.txt",
+    );
+    std::fs::remove_file(host.repo().join("stray.txt")).expect("restore");
+
+    // An archive leg whose archive nothing verified.
+    let clean_after = {
+        std::fs::remove_dir_all(host.path("capture").join("after")).expect("reset");
+        rig.capture(&host, "after", &cell, &[])
+    };
+    let unverified = rig.publish(&host, "alpha", rig.environment, &[
+        "--capture-session", &before, "--capture-after", &clean_after, "--proof-writes", "attempt-proof",
+        "--archive-verdict", "rejected",
+    ]);
+    declined(&unverified, rig.environment, "the remote recorded no verified archive");
+}
+
+#[test]
+fn a_smoke_capture_never_publishes_and_a_native_wsl2_leg_is_smoke() {
+    let host = Host::new();
+    let rig = RigPlan::new(&host);
+    let native = ["--mode", "native"];
+    let before = rig.capture(&host, "before", "alpha/wsl2-ubuntu/L1", &native);
+    let after = rig.capture(&host, "after", "alpha/wsl2-ubuntu/L1", &native);
+    let output = rig.publish(&host, "alpha", "wsl2-ubuntu", &["--capture-session", &before, "--capture-after", &after]);
+    declined(&output, "wsl2-ubuntu", "the run was smoke and proves nothing: ");
+    assert!(stderr(&output).contains("native-on-archive-only"), "{}", stderr(&output));
+
+    for phase in ["before", "after"] {
+        std::fs::remove_dir_all(host.path("capture").join(phase)).expect("reset");
+    }
+    write(&host.repo().join("stray.txt"), "here before the run\n");
+    let cell = format!("alpha/{}/L1", rig.environment);
+    let before = rig.capture(&host, "before", &cell, &[]);
+    let after = rig.capture(&host, "after", &cell, &[]);
+    let dirty = rig.publish(&host, "alpha", rig.environment, &[
+        "--capture-session", &before, "--capture-after", &after, "--proof-writes", "attempt-proof",
+    ]);
+    declined(&dirty, rig.environment, "dirty-checkout: untracked files are present: stray.txt");
+}
+
+#[test]
+fn only_the_planned_narrowing_of_a_cell_can_publish_a_filtered_rig_leg() {
+    let host = Host::new();
+    let rig = RigPlan::new(&host);
+    let cell = format!("beta/{}/L1", rig.environment);
+    let attempt = ["--proof-writes", "attempt-proof"];
+
+    let before = rig.capture(&host, "before", &cell, &["--filter", NARROWED]);
+    let after = rig.capture(&host, "after", &cell, &["--filter", NARROWED]);
+    let narrowed = rig.publish(&host, "beta", rig.environment, &[&["--capture-session", &before, "--capture-after", &after][..], &attempt].concat());
+    declined(&narrowed, rig.environment, PAST_THE_FACTS);
+
+    for phase in ["before", "after"] {
+        std::fs::remove_dir_all(host.path("capture").join(phase)).expect("reset");
+    }
+    let other = "nextest arguments: level2_";
+    let before = rig.capture(&host, "before", &cell, &["--filter", other]);
+    let after = rig.capture(&host, "after", &cell, &["--filter", other]);
+    let filtered = rig.publish(&host, "beta", rig.environment, &[&["--capture-session", &before, "--capture-after", &after][..], &attempt].concat());
+    declined(&filtered, rig.environment, "filter-mismatch");
 }
 
 #[test]

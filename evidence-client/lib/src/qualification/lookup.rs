@@ -15,7 +15,7 @@ use std::future::poll_fn;
 use crate::canonical::{Json, Object};
 use crate::client::Services;
 use crate::contracts::{
-    CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, Document, DocumentError, ENVIRONMENTS,
+    CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, CommandGroup, Document, DocumentError, ENVIRONMENTS,
     MEMBER_LIMIT, Observation, RECORD_SIZE_LIMIT, ReferenceKind, ReportReference, SupplementalRef,
 };
 use crate::error::EvidenceError;
@@ -176,6 +176,17 @@ pub async fn evaluate_sources(
         for (key, proof) in pending.retained {
             found.keep(key, proof);
         }
+        // A durable copy of an inbox command observation is read first, so
+        // its record revision is the locator, as for a test observation.
+        for (cell, groups) in pending.commands.groups {
+            add_command_groups(found.commands.groups.entry(cell).or_default(), &groups);
+        }
+        for (id, locator) in pending.commands.locators {
+            found.commands.locators.entry(id).or_insert(locator);
+        }
+        for (id, artifacts) in pending.commands.artifacts {
+            found.commands.artifacts.entry(id).or_insert(artifacts);
+        }
         rank(&mut found.candidates, git).await?;
         merge_duplicates(&mut found.candidates);
         let mut result =
@@ -326,8 +337,8 @@ async fn without_durable(
     // Missing durable ordering cannot prove a pending pass or allow it to
     // supersede verified failures. Failures do not depend on retained bytes.
     found.retained.clear();
-    let mut result =
-        decide_evaluation(evaluation, &found.candidates, &CommandCandidates::default(), git, &found.availability()).await?;
+    let commands = CommandCandidates { artifacts: BTreeMap::new(), ..std::mem::take(&mut found.commands) };
+    let mut result = decide_evaluation(evaluation, &found.candidates, &commands, git, &found.availability()).await?;
     let reason = diagnostics.last().expect("durable availability diagnostic").clone();
     result.rejections.extend(diagnostics);
     for decision in &mut result.decisions {
@@ -487,6 +498,23 @@ impl Found {
             for cell in &manifest.cells {
                 if cell.cell == lookup.cell && cell.inputs == inputs {
                     matched.entry((&cell.cell.package, &cell.cell.gate)).or_default().extend(lookup.found_for.iter().cloned());
+                    let commanded: Vec<&CellKey> =
+                        lookup.found_for.iter().filter(|cell| cell.gate == "lint" || cell.gate == "check").collect();
+                    if commanded.is_empty() {
+                        continue;
+                    }
+                    let (groups, artifacts) = super::inbox::command_candidates(submission, &cell.cell, &cell.inputs)?;
+                    for observation in groups.iter().flat_map(CommandGroup::observations) {
+                        let id = observation.id();
+                        let locator = format!("inbox:{}@{}#{id}", submission.reference(), submission.commit().0);
+                        self.commands.locators.entry(id.to_owned()).or_insert((locator, None));
+                    }
+                    for found_for in commanded {
+                        add_command_groups(self.commands.groups.entry(found_for.clone()).or_default(), &groups);
+                    }
+                    for (id, supplied) in artifacts {
+                        self.commands.artifacts.entry(id).or_insert(supplied);
+                    }
                 }
             }
         }
@@ -501,6 +529,7 @@ impl Found {
             let original = parsed(bytes)?;
             let mut observations = Vec::new();
             let mut targets = BTreeSet::new();
+            let mut proofs = BTreeMap::new();
             for observation in original.observations() {
                 let Some(cells) = matched.get(&(observation.package(), observation.gate())) else { continue };
                 targets.extend(cells.iter().cloned());
@@ -509,6 +538,15 @@ impl Found {
                         let key = if kind == ReferenceKind::Report { reference } else { String::new() };
                         self.keep((observation.id().to_owned(), kind, key), Retained::Bytes(bytes.to_vec()));
                     }
+                }
+                if let Some(proof) = manifest.attempt_proofs.as_ref().and_then(|proofs| proofs.get(observation.id())) {
+                    for reference in &proof.coverage.references {
+                        if let Some(bytes) = submission.attachment(&reference.sha256) {
+                            let key = (observation.id().to_owned(), ReferenceKind::AttemptProofMember, reference.name.clone());
+                            self.keep(key, Retained::Bytes(bytes.to_vec()));
+                        }
+                    }
+                    proofs.insert(observation.id().to_owned(), proof.clone());
                 }
                 observations.push(Json::Object(observation.value().clone()));
             }
@@ -519,7 +557,7 @@ impl Found {
                     environment: manifest.environment.clone(), commit: manifest.source.head.clone(), rank: 0,
                     source: Source::Inbox { reference: submission.reference().to_owned(), commit: submission.commit().clone(), durable_ordering: true },
                     document: CandidateDocument::Value(Json::Object(document)), found_for: targets.into_iter().collect(),
-                    proofs: BTreeMap::new(),
+                    proofs,
                 });
             }
         }
@@ -541,6 +579,21 @@ impl Found {
                 self.retained.insert(key, retained);
             }
         }
+    }
+}
+
+/// Adds each of `new` to `groups` unless a held group already holds all its
+/// observations, and drops held groups it holds all of: the same run read
+/// from the inbox and from a record is one group.
+fn add_command_groups(groups: &mut Vec<CommandGroup>, new: &[CommandGroup]) {
+    let ids = |group: &CommandGroup| group.observations().iter().map(|observation| observation.id().to_owned()).collect::<BTreeSet<_>>();
+    for group in new {
+        let added = ids(group);
+        if groups.iter().any(|held| ids(held).is_superset(&added)) {
+            continue;
+        }
+        groups.retain(|held| !added.is_superset(&ids(held)));
+        groups.push(group.clone());
     }
 }
 
@@ -773,10 +826,7 @@ impl Reader<'_> {
         }
         for group in record.command_groups() {
             for cell in &cells {
-                let groups = found.commands.groups.entry((*cell).clone()).or_default();
-                if !groups.contains(group) {
-                    groups.push(group.clone());
-                }
+                add_command_groups(found.commands.groups.entry((*cell).clone()).or_default(), std::slice::from_ref(group));
             }
             for observation in group.observations() {
                 let id = observation.id();

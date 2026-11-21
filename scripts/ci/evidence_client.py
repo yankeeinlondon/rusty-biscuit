@@ -14,6 +14,10 @@ client older than the checkout it serves.
 Command line, for shell scripts and workflows:
 
     evidence_client.py authority              print notes, paused, or r2
+    evidence_client.py activation [--authority A] [--pin F] [--github-output FILE]
+                                              print the activation decision as JSON
+    evidence_client.py dispatch-acceptances --decision D --plan P
+                                              print the decision's accepted dispatch cells
     evidence_client.py verify --plan P --base B --head H [--rejections F] [--repo R]
                                               print the accepted cells as JSON
     evidence_client.py exec -- <command> ...  run the binary, passing its exit through
@@ -164,6 +168,132 @@ def authority(
     return read_authority(env, home, root)[0]
 
 
+ACTIVATION_STATES = ("legacy", "active", "refused")
+ACTIVATION_FIELDS = frozenset(("state", "reason", "detail", "authority", "plan_generation", "proof_writes",
+                               "envelope_version", "credit", "writes"))
+
+
+def _activation_problem(document: Any) -> str | None:
+    """Why `document` is not an `activation` decision, or `None`."""
+    if not isinstance(document, dict) or set(document) != ACTIVATION_FIELDS:
+        return "printed no activation decision"
+    state = document["state"]
+    if state not in ACTIVATION_STATES:
+        return f"named an unknown state {state!r}"
+    if document["authority"] not in AUTHORITIES:
+        return f"named an unknown authority {document['authority']!r}"
+    if not isinstance(document["reason"], str) or not document["reason"]:
+        return "did not report a reason code"
+    if not isinstance(document["detail"], str):
+        return "did not report a detail"
+    for name in ("plan_generation", "envelope_version"):
+        if type(document[name]) is not int:
+            return f"reported a non-integer {name}"
+    for name in ("credit", "writes"):
+        if type(document[name]) is not bool:
+            return f"reported a non-boolean {name}"
+    active = state == "active"
+    expected = (9 if active else 8, "attempt-proof" if active else "legacy", 2 if active else 1, state != "refused")
+    found = (document["plan_generation"], document["proof_writes"], document["envelope_version"], document["credit"])
+    if found != expected or document["writes"] != document["credit"]:
+        return f"reported outputs inconsistent with state {state!r}"
+    return None
+
+
+def activation(
+    env: Mapping[str, str] | None = None,
+    root: Path = ROOT,
+    authority: str | None = None,
+    pin: str | Path | None = None,
+) -> dict[str, Any]:
+    """The binary's `activation` decision, strictly validated.
+
+    `authority` decides offline (with `pin`, a pin file, when given);
+    without it the binary reads canonical main.
+    """
+    args = ["activation"]
+    if authority is not None:
+        args += ["--authority", authority]
+    if pin is not None:
+        args += ["--pin", str(Path(pin).resolve())]
+    try:
+        document = run(args, env=env, root=root).document
+        problem = _activation_problem(document)
+        if problem is not None:
+            raise EvidenceClientError(f"evidence-client activation {problem}")
+        return document
+    except EvidenceClientError as error:
+        # A client that predates `activation` cannot advertise the required
+        # generations, and the setup action has verified the installed client
+        # against its pin, so the previous path is what that pin selects.
+        return {"state": "legacy", "reason": "client-unavailable", "detail": str(error),
+                "authority": authority if authority in AUTHORITIES else "paused",
+                "plan_generation": 8, "proof_writes": "legacy", "envelope_version": 1,
+                "credit": True, "writes": True}
+
+
+def scope_activation(
+    authority: str,
+    pin: str | Path | None = None,
+    env: Mapping[str, str] | None = None,
+    root: Path = ROOT,
+) -> dict[str, Any]:
+    """The CI scope job's one activation decision for `authority`.
+
+    Off `r2` the decision's first rule answers `legacy` whatever the pin says,
+    and the scope job installs no client there, so that answer is stated
+    without launching one. On `r2` it is [`activation`], including its
+    `client-unavailable` fallback.
+    """
+    if authority not in AUTHORITIES:
+        raise ValueError(f"unknown authority {authority!r}")
+    if authority != "r2":
+        return {"state": "legacy", "reason": f"authority-{authority}",
+                "detail": f"the evidence authority is {authority}, so the previous generations stay in use",
+                "authority": authority, "plan_generation": 8, "proof_writes": "legacy",
+                "envelope_version": 1, "credit": True, "writes": True}
+    return activation(env, root, authority, pin)
+
+
+def activation_outputs(decision: Mapping[str, Any]) -> str:
+    """`decision` as the scope job's `$GITHUB_OUTPUT` lines.
+
+    The detail is folded onto one line: an output value cannot span lines.
+    """
+    flag = {True: "true", False: "false"}
+    pairs = (
+        ("plan_generation", decision["plan_generation"]),
+        ("evidence_proof", decision["proof_writes"]),
+        ("evidence_credit", flag[decision["credit"]]),
+        ("evidence_writes", flag[decision["writes"]]),
+        ("activation_state", decision["state"]),
+        ("activation_reason", decision["reason"]),
+        ("activation_detail", " ".join(decision["detail"].split())),
+    )
+    return "".join(f"{name}={value}\n" for name, value in pairs)
+
+
+def dispatch_acceptances(decision: Any, plan: Any) -> list[dict[str, Any]]:
+    """The decision's `accepted` cells that are dispatch cells of `plan`.
+
+    Only a dispatch cell may skip its execution. The verifier decides the
+    plan's `cells` alone, so a key outside them would be a requirement the
+    event defers or reports only, and it is dropped rather than overlaid.
+
+    ## Errors
+
+    Raises [`EvidenceClientError`] when either document lacks its cells.
+    """
+    if not isinstance(decision, dict) or decision.get("kind") != "decision":
+        raise EvidenceClientError("the evidence decision is not a decision document")
+    accepted = _cells(decision.get("accepted"), "accepted")
+    if not isinstance(plan, dict):
+        raise EvidenceClientError("the resolved plan is not an object")
+    scheduled = {(cell["package"], cell["environment"], cell["gate"])
+                 for cell in _cells(plan.get("cells"), "cells")}
+    return [cell for cell in accepted if (cell["package"], cell["environment"], cell["gate"]) in scheduled]
+
+
 def _cells(value: Any, what: str, reason: bool = False) -> list[dict[str, Any]]:
     fields = ("package", "environment", "gate", *(("reason",) if reason else ()))
     if not isinstance(value, list) or not all(
@@ -224,6 +354,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("authority", help="print the evidence authority (notes, paused, or r2)")
+    activator = commands.add_parser("activation", help="print the activation decision as JSON")
+    activator.add_argument("--authority", choices=AUTHORITIES)
+    activator.add_argument("--pin", metavar="FILE")
+    activator.add_argument(
+        "--github-output", metavar="FILE",
+        help="the scope job's form: needs --authority, launches no client off r2, and appends "
+             "the decision's step outputs to FILE",
+    )
+    dispatcher = commands.add_parser("dispatch-acceptances",
+                                     help="print the decision's accepted cells that the plan dispatches")
+    dispatcher.add_argument("--decision", required=True, metavar="FILE")
+    dispatcher.add_argument("--plan", required=True, metavar="FILE")
     verifier = commands.add_parser("verify", help="print the accepted cells, as `local_evidence.py verify --cells` did")
     verifier.add_argument("--plan", required=True)
     verifier.add_argument("--base", required=True)
@@ -239,6 +381,29 @@ def main(argv: Sequence[str] | None = None) -> int:
         if word == "paused":
             print(f"evidence-client: authority paused ({why})", file=sys.stderr)
         print(word)
+        return 0
+    if args.command == "activation":
+        if args.pin is not None and args.authority is None:
+            parser.error("--pin requires --authority")
+        if args.github_output is None:
+            decided = activation(authority=args.authority, pin=args.pin)
+        elif args.authority is None:
+            parser.error("--github-output requires --authority")
+        else:
+            decided = scope_activation(args.authority, args.pin)
+            with open(args.github_output, "a", encoding="utf-8") as outputs:
+                outputs.write(activation_outputs(decided))
+        print(json.dumps(decided, sort_keys=True, separators=(",", ":")))
+        return 0
+    if args.command == "dispatch-acceptances":
+        try:
+            documents = [schema.loads_strict(Path(path).read_text(encoding="utf-8"))
+                         for path in (args.decision, args.plan)]
+            accepted = dispatch_acceptances(*documents)
+        except (OSError, ValueError, EvidenceClientError) as error:
+            print(f"evidence-client: {error}", file=sys.stderr)
+            return EXIT_UNAVAILABLE
+        print(json.dumps(accepted, separators=(",", ":")))
         return 0
     if args.command == "verify":
         try:

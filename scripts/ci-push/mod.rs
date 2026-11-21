@@ -15,16 +15,22 @@
 //! 1. validate the mode, the selection, and the complete update list;
 //! 2. review every context of every branch update ([`review`]);
 //! 3. publish HEAD's scope receipt (advisory);
-//! 4. resolve `auto`, then run `just pre-push` for `strict`/`warn`;
+//! 4. resolve `auto`, then run `just pre-push` for `strict`/`warn`: a run of
+//!    the reviewed plan in a private worktree of HEAD, bound by a capture
+//!    before launch ([`capture`]), and any other run as smoke in the checkout;
 //! 5. decide and publish the validation receipt ([`evidence`]).
 //!
 //! The evidence authority (`evidence-client/docs/cutover.md`) is read once,
 //! before the review, and decides how steps 2 and 5 reuse and publish
 //! evidence: through the Git-note helpers (`notes`), not at all (`paused`),
-//! or through the in-process evidence client (`r2`). Scope receipts are not
+//! or through the in-process evidence client (`r2`). The activation read
+//! with it from the same main commit selects the plan generation and the
+//! cell-record generation, and refuses credit and new writes when main's pin
+//! enables generations this build does not write. Scope receipts are not
 //! part of the cutover and stay on their notes ref in every state.
 
 mod bucket;
+mod capture;
 
 pub mod constraints;
 mod documents;
@@ -44,6 +50,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use chrono::NaiveDate;
+use evidence_client::recording::capture::{CheckoutInspector, HostFacts};
 use gix::ObjectId;
 
 pub use documents::{
@@ -139,19 +146,30 @@ pub trait PushSession {
     fn render_plan(&mut self, plan: &[u8]) -> anyhow::Result<String>;
     /// Attaches `receipt` to `head` on the scope notes ref and pushes it.
     fn publish_scope_note(&mut self, receipt: &[u8], head: ObjectId) -> Result<(), String>;
-    /// Runs `just pre-push <selection...>` in the checkout with `variables`
-    /// set, the selected interpreter handed over through `staging`, and its
-    /// output reaching the developer directly.
+    /// Runs `just pre-push <selection...>` in `cwd` (the checkout, or the
+    /// private worktree of a reusable run) with `variables` set, the
+    /// selected interpreter handed over through `staging`, and its output
+    /// reaching the developer directly.
     fn run_gates(
         &mut self,
+        cwd: &Path,
         selection: &[String],
         variables: &[(OsString, OsString)],
         staging: &Path,
     ) -> Result<Completed, ProcessError>;
     /// This host's CI environment name; `None` when CI has none for its OS.
     fn environment(&mut self) -> Option<String>;
-    /// The canonical main authority, sampled once inside the evidence runtime.
-    fn evidence_authority(&mut self, runtime: &tokio::runtime::Runtime) -> evidence_client::migration::AuthorityReading;
+    /// What a capture reads about a checkout before and after the gates.
+    fn checkout_inspector(&self) -> &dyn CheckoutInspector;
+    /// The executing host's facts a capture records.
+    fn host_facts(&self) -> &dyn HostFacts;
+    /// The canonical main authority and the activation decided from main's
+    /// pin at the same commit (`evidence_client::activation::read_activation`),
+    /// sampled once inside the evidence runtime. Only main's pin can enable
+    /// the attempt-proof generations; this build's own table can only refuse.
+    fn evidence_activation(
+        &mut self, runtime: &tokio::runtime::Runtime,
+    ) -> (evidence_client::migration::AuthorityReading, evidence_client::activation::Activation);
     /// The evidence store this host's configuration names
     /// (`evidence_client::config::load`). Called once per push, inside the
     /// runtime the store's calls run on.
@@ -243,6 +261,15 @@ pub enum WithholdReason {
     /// The bucket is the authority and the remote is not this repository on
     /// GitHub, so the pushed branch is no verified destination.
     UnverifiedDestination,
+    /// A reusable run could not run in a private worktree or be bound to a
+    /// capture before launch.
+    CaptureUnavailable,
+    /// The private worktree the gates ran in was not exactly the outgoing
+    /// tree before or after them.
+    SnapshotChanged,
+    /// Canonical main's pin enables evidence generations this client does
+    /// not advertise, so it writes nothing new.
+    ActivationRefused,
 }
 
 impl fmt::Display for WithholdReason {
@@ -283,6 +310,15 @@ impl fmt::Display for WithholdReason {
             }
             WithholdReason::UnverifiedDestination => {
                 "the remote is not this repository on GitHub, so the pushed branch is no verified evidence destination"
+            }
+            WithholdReason::CaptureUnavailable => {
+                "the run could not be isolated in a private worktree of HEAD and bound before launch"
+            }
+            WithholdReason::SnapshotChanged => {
+                "the private worktree the gates ran in was not exactly the outgoing tree before and after them"
+            }
+            WithholdReason::ActivationRefused => {
+                "canonical main enables evidence generations this client does not write, so nothing new is recorded or published"
             }
         })
     }
@@ -423,6 +459,9 @@ pub struct GateRun {
     pub selection: Vec<String>,
     /// The reviewed plan fed through `BISCUIT_CI_PLAN_IN`; `None` replanned.
     pub plan_in: Option<PathBuf>,
+    /// Where the gates ran: the private worktree of a reusable run, else
+    /// the checkout.
+    pub cwd: PathBuf,
     /// The gates' exit code; `None` when they did not exit on their own.
     pub exit_code: Option<i32>,
     /// Cancelled, killed, or exited with 128 or more.
@@ -591,14 +630,20 @@ fn reviewed_push(
     if mode == PushMode::ScopeOnly {
         return Ok(());
     }
-    let gates = run_gates(&mut flow, mode, selection, &review, staging.path())?;
+    let (gates, capture) = run_gates(&mut flow, mode, selection, &review, staging.path())?;
     let retained = evidence::publish_validation(
         &mut flow,
         &request.remote_name,
         &review,
         &gates,
+        &capture,
         staging.path(),
     );
+    if capture.private_root().is_some() {
+        if let Err(failure) = flow.session.release_tree() {
+            flow.say(Diagnostic::Advisory(failure.to_string()));
+        }
+    }
     if !retained {
         let kept = staging.keep();
         flow.say(Diagnostic::Advisory(format!(
@@ -614,7 +659,7 @@ fn reviewed_push(
 struct Flow<'s, 'o> {
     session: &'s mut dyn PushSession,
     report: Report<'o>,
-    /// The evidence authority, read once for the whole push.
+    /// The evidence authority and activation, read once for the whole push.
     bucket: bucket::Bucket,
 }
 
@@ -716,7 +761,7 @@ fn run_gates(
     selection: &[String],
     review: &review::PushReview,
     staging: &Path,
-) -> anyhow::Result<GateRun> {
+) -> anyhow::Result<(GateRun, capture::Capture)> {
     let reports = staging.join(evidence::REPORTS_DIRECTORY);
     std::fs::create_dir_all(&reports)
         .map_err(|error| anyhow::anyhow!("cannot create {}: {error}", reports.display()))?;
@@ -765,11 +810,28 @@ fn run_gates(
         variables.push((process::PLAN_INPUT_VARIABLE.into(), plan.clone().into()));
     }
 
-    if plan_in.is_some() && flow.bucket.authority() != Authority::Notes {
+    if plan_in.is_some() && flow.bucket.authority() != Authority::Notes && flow.bucket.activation().writes() {
         variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), "1".into()));
     }
 
-    let completed = flow.session.run_gates(selection, &variables, staging);
+    // Only a run of the reviewed plan can earn reuse, so only it is
+    // isolated and captured; a replanned run stays smoke in the checkout.
+    let capture = match &plan_in {
+        Some(plan) => capture::prepare(flow, review, plan, staging),
+        None => capture::Capture::Smoke,
+    };
+    let cwd = capture.private_root().unwrap_or(flow.session.root()).to_path_buf();
+    if capture.private_root().is_some() {
+        if flow.session.variable(capture::TARGET_VARIABLE).is_none() {
+            let target = flow.session.root().join("target").join(capture::TARGET_DIRECTORY);
+            variables.push((capture::TARGET_VARIABLE.into(), target.into()));
+        }
+        // The gates' Python helpers run from the worktree, and an ignored
+        // `__pycache__` there would fail the capture's after check.
+        variables.push(("PYTHONDONTWRITEBYTECODE".into(), "1".into()));
+    }
+
+    let completed = flow.session.run_gates(&cwd, selection, &variables, staging);
     // The gates mark a run they abandoned after staging reports; like a
     // signal, that makes the run an interruption in every mode.
     let cancelled = flow.session.cancelled().is_some()
@@ -782,6 +844,7 @@ fn run_gates(
             mode,
             selection: selection.to_vec(),
             plan_in,
+            cwd,
             exit_code: match completed.termination {
                 process::Termination::Exited(status) => status.code(),
                 process::Termination::TimedOut | process::Termination::Cancelled(_) => None,
@@ -796,6 +859,7 @@ fn run_gates(
                 mode,
                 selection: selection.to_vec(),
                 plan_in,
+                cwd,
                 exit_code: Some(127),
                 interrupted: cancelled,
                 incomplete: false,
@@ -803,7 +867,7 @@ fn run_gates(
         }
     };
     flow.report.outcome.gates = Some(run.clone());
-    Ok(run)
+    Ok((run, capture))
 }
 
 /// The exit status and final words once the gates ended and evidence was

@@ -54,6 +54,19 @@ test("records are produced in ci-build's byte order, each published before the n
   } finally { await fs.rm(out, {recursive: true, force: true}); }
 });
 
+test('an owner holding no records produces, stages, and uploads nothing', async () => {
+  const {out, verifier, plan} = await owner([]);
+  try {
+    const uploads = [];
+    const ok = await produceOwner({plan, producer: 'linux', out, verifier, measure: true,
+      upload: async name => { uploads.push(name); },
+      runRecord: async record => { throw new Error(`ran ${record.package}`); }});
+    assert.equal(ok, true);
+    assert.deepEqual(uploads, []);
+    assert.deepEqual(await fs.readdir(out), ['ci-build'], 'no verifier copy, ledger, or timing is written');
+  } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
 test('the comparator matches Rust byte order on the key once packages tie', () => {
   const records = [{package: 'a', key: 'b'}, {package: 'a', key: 'B'}, {package: 'a', key: 'ä'}];
   assert.deepEqual(records.sort(byPackageThenKey).map(r => r.key), ['B', 'b', 'ä']);

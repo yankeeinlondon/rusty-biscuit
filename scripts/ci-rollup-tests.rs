@@ -7924,3 +7924,6 @@ fn summarize_reads_a_version_9_plan_and_refuses_a_mislabeled_one() {
     let error = format!("{:#}", result.expect_err("refused"));
     assert!(error.contains(&format!("{}: fresh_output_guards", path.display())), "{error}");
 }
+
+#[path = "ci-rollup-advisory-tests.rs"]
+mod advisory;

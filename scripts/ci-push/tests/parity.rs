@@ -157,7 +157,7 @@ fn run_hook_forwards_no_selection_without_an_override() {
     let (outcome, fake) = push(Fake::new(), "warn", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0);
     assert_eq!(outcome.mode, Some(PushMode::Warn));
-    let Call::Gates { selection, variables } = fake.gate_calls()[0].clone() else { panic!() };
+    let Call::Gates { selection, variables, .. } = fake.gate_calls()[0].clone() else { panic!() };
     assert!(selection.is_empty());
     assert!(!variables.keys().any(|name| name.contains("PRE_PUSH_AREAS")), "{variables:?}");
 }

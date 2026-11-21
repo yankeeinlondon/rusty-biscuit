@@ -1158,10 +1158,15 @@ impl Evidence {
             .env(python::PYTHON_VARIABLE, interpreter)
             .env(python::PYTHON_ARGS_FILE_VARIABLE, &prefix_file);
         let run = run(command, b"");
+        let mut reports = read_tree(&reports);
+        // The capture's build facts, which a hook-fed run always writes;
+        // their values are this host's toolchain, so only presence is
+        // compared (`test_ci_local.py` checks the fields).
+        assert!(reports.remove("build-facts.json").is_some(), "{}", run);
         RecipeRun {
             outcome: GateOutcome {
                 code: run.code,
-                reports: read_tree(&reports),
+                reports,
             },
             plan_out: std::fs::read_to_string(&plan_out).ok(),
             run,

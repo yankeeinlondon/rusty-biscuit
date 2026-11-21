@@ -9,9 +9,17 @@
 //! move to their durable home before a receipt names them; publication
 //! failures are advisory, because CI then calculates and executes itself.
 //!
+//! A reusable run is one the gates ran in a private worktree of HEAD under a
+//! capture bound before launch ([`super::capture`]); that worktree, not the
+//! developer checkout, must be the outgoing tree before and after the gates.
+//!
 //! The evidence authority decides where a validation receipt goes: the
 //! environment's notes ref (`notes`), a pending bundle that is not uploaded
-//! (`paused`), or a create-only public Git inbox submission (`r2`). Scope receipts stay on their notes ref in every state.
+//! (`paused`), or a create-only public Git inbox submission (`r2`). Under
+//! `paused` and `r2` the bundle is staged by `capture::finish`, in the
+//! cell-record generation the push's activation selects; an activation that
+//! refuses writes withholds the receipt instead. Scope receipts stay on their
+//! notes ref in every state.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -20,13 +28,14 @@ use evidence_client::contracts::{
     AdapterOptions, COLLECTION_SIZE_LIMIT, HostReportReader, adapt_receipt_with, parse_receipt,
 };
 use evidence_client::keys::{Scope, branch_digest};
-use evidence_client::pending::SourceContext;
-use evidence_client::qualification::Plan;
-use evidence_client::recording::{RecordingRequest, public_staging};
+use evidence_client::qualification::ProofFile;
+use evidence_client::recording::capture::{AttemptOutcome, FinishRequest, ProofWrites, Session};
+use evidence_client::recording::public_staging;
 use gix::ObjectId;
 use sniff::os::OsType;
 
 use super::bucket::{self, Authority};
+use super::capture::{self, Capture};
 use super::review::{FirstContext, PushReview};
 use super::{Diagnostic, Flow, GateRun, HelperError, WithholdReason};
 
@@ -135,10 +144,11 @@ pub(super) fn publish_validation(
     remote_name: &str,
     review: &PushReview,
     gates: &GateRun,
+    capture: &Capture,
     staging: &Path,
 ) -> bool {
     let reports = staging.join(REPORTS_DIRECTORY);
-    if let Some(reason) = withhold_reason(flow, review, gates, staging) {
+    if let Some(reason) = withhold_reason(flow, review, gates, capture, staging) {
         return withhold(flow, reason);
     }
     let Some(first) = &review.first else {
@@ -152,7 +162,24 @@ pub(super) fn publish_validation(
         if let Err(reason) = destination(review, first) {
             return withhold(flow, reason);
         }
+        if !flow.bucket.activation().writes() {
+            return withhold(flow, WithholdReason::ActivationRefused);
+        }
     }
+    let session = match capture {
+        Capture::Bound { root, session } => {
+            if let Some(problem) = capture::checkout_problem(flow, root, session) {
+                flow.say(Diagnostic::Advisory(format!("The private worktree {} changed {problem}.", root.display())));
+                return withhold(flow, WithholdReason::SnapshotChanged);
+            }
+            session.as_ref()
+        }
+        Capture::Unavailable { reason, .. } => {
+            flow.say(Diagnostic::Advisory(format!("No capture: {reason}.")));
+            return withhold(flow, WithholdReason::CaptureUnavailable);
+        }
+        Capture::Smoke => return withhold(flow, WithholdReason::NoReviewedComparison),
+    };
     let head = short(review.head);
 
     // The staging directory dies with this process, so the reports move to
@@ -192,7 +219,7 @@ pub(super) fn publish_validation(
         "--plan".into(),
         first.raw_plan.clone().into(),
         "--stage".into(),
-        reports.into(),
+        reports.clone().into(),
         "--base".into(),
         base.into(),
         "--head".into(),
@@ -236,7 +263,8 @@ pub(super) fn publish_validation(
             environment,
             report_dir,
         };
-        stage_bundle(flow, review, first, receipt, &root, remote_name);
+        let run = Run { session, gates, reports: &reports };
+        stage_bundle(flow, review, first, receipt, &run, &root, remote_name);
         return true;
     }
 
@@ -305,6 +333,14 @@ fn destination(review: &PushReview, first: &FirstContext) -> Result<(), Withhold
     Ok(())
 }
 
+/// The captured run a bundle records.
+struct Run<'a> {
+    session: &'a Session,
+    gates: &'a GateRun,
+    /// The staged reports, where the gates wrote their build facts.
+    reports: &'a Path,
+}
+
 /// A validation receipt `record-cells` wrote, with the facts publication
 /// reports.
 struct Receipt<'a> {
@@ -315,11 +351,12 @@ struct Receipt<'a> {
 }
 
 /// The `paused` and `r2` publication: the receipt becomes the version-3
-/// collection `observation_notes.py` would have written, is staged as a
-/// pending bundle in the evidence directory, and, under `r2` only, is
-/// submitted to the public Git inbox.
+/// collection `observation_notes.py` would have written, `capture::finish`
+/// stages it as a pending bundle in the evidence directory, and, under `r2`
+/// only, the bundle is submitted to the public Git inbox.
 fn stage_bundle(
-    flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, receipt: Receipt<'_>, root: &Path, remote: &str,
+    flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, receipt: Receipt<'_>, run: &Run<'_>, root: &Path,
+    remote: &str,
 ) {
     let head = short(review.head);
     let Receipt {
@@ -332,14 +369,20 @@ fn stage_bundle(
     let projected = parse_receipt(bytes, COLLECTION_SIZE_LIMIT)
         .map_err(|problems| problems_text("the receipt", &problems))
         .and_then(|parsed| public_staging::project_hook(&parsed, &report_dir, &projected_dir).map_err(|error| error.to_string()));
+    let projected = projected.and_then(|public| place_listings(&projected_dir, &public.1).map(|()| public));
     let (public, projection_error) = match projected {
         Ok(public) => (Some(public), None),
         Err(error) => (None, Some(error)),
     };
     let proof = public.as_ref().map(|(receipt, _)| (receipt, projected_dir.as_path()));
-    let recorded = recording_request(flow, review, first, bytes, &report_dir, proof)
-        .and_then(|request| flow.bucket.record(&mut *flow.session, &request, root).map_err(|error| error.to_string()));
+    let recorded = finish_request(flow, first, bytes, &report_dir, proof, run).and_then(|request| {
+        flow.bucket.finish(&mut *flow.session, &request, root).map_err(|error| error.to_string())
+    });
     let recorded = match recorded {
+        Ok(recorded) if recorded.writes == ProofWrites::AttemptProof && !recorded.unproved.is_empty() => {
+            flow.info(recorded.unproved.iter().map(|line| format!("capture: unproved: {line}")).collect::<Vec<_>>().join("\n"));
+            recorded
+        }
         Ok(recorded) => recorded,
         Err(detail) => {
             flow.say(Diagnostic::Advisory(format!(
@@ -370,7 +413,7 @@ fn stage_bundle(
         return;
     }
     let published = public_ready.and_then(|()| {
-        flow.bucket.publish(&mut *flow.session, remote, &recorded).map_err(|error| error.to_string())
+        flow.bucket.publish(&mut *flow.session, remote, &recorded.bundle).map_err(|error| error.to_string())
     });
     let validation = match published {
         Ok(locator) => {
@@ -391,22 +434,33 @@ fn stage_bundle(
     flow.report.outcome.validation = Some(validation);
 }
 
-/// The recording of `receipt`: its version-3 collection, adapted exactly as
-/// `observation_notes.py publish-receipt` adapts a hook receipt, recorded
-/// under the pushed branch's scope with the retained reports as run root.
-fn recording_request(
+/// Copies each selected listing to the name `capture::finish` reads in the
+/// run root, so a test observation's proof cites the listing the gates ran
+/// with; `save_listings` keeps the bundle's own copy.
+fn place_listings(run_root: &Path, listings: &public_staging::PublicListings) -> Result<(), String> {
+    for (cell, bytes) in listings {
+        let path = run_root.join(ProofFile::ExpectedListing.name(&cell.package, &cell.gate));
+        std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
+/// The capture's finish of `receipt`: its version-3 collection, adapted
+/// exactly as `observation_notes.py publish-receipt` adapts a hook receipt,
+/// recorded under the pushed branch's scope with the retained reports as run
+/// root, and the tools and build settings the gates recorded.
+fn finish_request(
     flow: &mut Flow<'_, '_>,
-    review: &PushReview,
     first: &FirstContext,
     receipt: &[u8],
     report_dir: &Path,
     proof: Option<(&evidence_client::canonical::Json, &Path)>,
-) -> Result<RecordingRequest, String> {
+    run: &Run<'_>,
+) -> Result<FinishRequest, String> {
     let parsed = parse_receipt(receipt, COLLECTION_SIZE_LIMIT).map_err(|problems| problems_text("the receipt", &problems))?;
     let plan_bytes = std::fs::read(&first.raw_plan)
         .map_err(|error| format!("cannot read {}: {error}", first.raw_plan.display()))?;
-    let source = first.raw_plan.display().to_string();
-    let plan = Plan::from_bytes(&plan_bytes, &source).map_err(|error| error.to_string())?;
+    let (tools, build) = capture::build_facts(run.reports)?;
     let options = AdapterOptions {
         package_features: hook_features(&plan_bytes),
         ..AdapterOptions::default()
@@ -416,27 +470,31 @@ fn recording_request(
         Some((receipt, directory)) => adapt_receipt_with(receipt, &public_staging::PublicReports(directory.to_path_buf()), &options),
         None => adapt_receipt_with(&parsed, &HostReportReader::new(home), &options),
     }.map_err(|problems| problems_text("the receipt's collection", &problems))?;
-    let head = evidence_client::git_inputs::ObjectId(review.head.to_string());
-    let tree = flow
-        .bucket
-        .commit_tree(&mut *flow.session, &head)
-        .map_err(|error| error.to_string())?
-        .ok_or_else(|| format!("{} is not a commit of the checkout", review.head))?;
     let context = bucket::context();
-    Ok(RecordingRequest {
+    Ok(FinishRequest {
+        staging: run.session.staging().to_path_buf(),
+        session: run.session.id().to_owned(),
         scope: Scope::Branch {
             digest: branch_digest(context.repository_id, &first.branch),
         },
-        source: SourceContext {
-            repository_id: context.repository_id,
-            reference: format!("refs/heads/{}", first.branch),
-            head,
-            tree,
-        },
+        reference: format!("refs/heads/{}", first.branch),
         context,
-        plan,
-        collection: adapted.canonical.into_bytes(),
+        collection: Some(adapted.canonical.into_bytes()),
+        // No lint or check command observation: the public inbox admits one
+        // only from `.github/workflows/ci.yml` (`project_public_command`),
+        // so a hook run identity would make the whole submission invalid.
+        commands: Vec::new(),
         run_root: proof.map_or(report_dir, |(_, path)| path).to_path_buf(),
+        // An interrupted run never gets here: it is withheld first.
+        outcome: match run.gates.exit_code {
+            Some(0) => AttemptOutcome::Completed,
+            _ => AttemptOutcome::Failed,
+        },
+        tools,
+        build,
+        archive: None,
+        companions: Vec::new(),
+        writes: flow.bucket.activation().proof_writes(),
     })
 }
 
@@ -469,6 +527,7 @@ fn withhold_reason(
     flow: &mut Flow<'_, '_>,
     review: &PushReview,
     gates: &GateRun,
+    capture: &Capture,
     staging: &Path,
 ) -> Option<WithholdReason> {
     let reports = staging.join(REPORTS_DIRECTORY);
@@ -484,11 +543,16 @@ fn withhold_reason(
     if review.initial_dirty {
         return Some(WithholdReason::InitialDirty);
     }
-    if flow.session.head().map(|head| head.commit).ok() != Some(review.head) {
-        return Some(WithholdReason::HeadChanged);
-    }
-    if flow.session.is_dirty().unwrap_or(true) {
-        return Some(WithholdReason::FinalDirty);
+    // A run in a private worktree never read the checkout, so a checkout
+    // edited or moved meanwhile does not touch it; the worktree's own
+    // checks follow in `publish_validation`.
+    if capture.private_root().is_none() {
+        if flow.session.head().map(|head| head.commit).ok() != Some(review.head) {
+            return Some(WithholdReason::HeadChanged);
+        }
+        if flow.session.is_dirty().unwrap_or(true) {
+            return Some(WithholdReason::FinalDirty);
+        }
     }
     if gates.incomplete {
         return Some(WithholdReason::Incomplete);

@@ -1,6 +1,6 @@
-//! `hosted emit` and `hosted ingest`: a hosted cell's evidence artifact, and
-//! its protected import. Their protocol is in `evidence-client/docs/cli.md`
-//! and `evidence-client/docs/hosted.md`.
+//! `hosted emit`, `hosted command-proof`, and `hosted ingest`: a hosted
+//! cell's evidence artifacts, and their protected import. Their protocol
+//! is in `evidence-client/docs/cli.md` and `evidence-client/docs/hosted.md`.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -11,10 +11,13 @@ use clap::{Args, Subcommand};
 use evidence_client::anchors::attempt_jobs;
 use evidence_client::canonical::{Json, Object, canonical, load_strict};
 use evidence_client::git_inputs::{GitObjects, GixObjects};
+use evidence_client::contracts::{ArchiveProof, ArchiveVerdict, AttemptProof, ToolVersion, Tools};
 use evidence_client::hosted::{
-    self, Collected, EmitRequest, IngestFailure, RunArtifacts, RunContext, build_envelope, collect_run,
-    publish_collected, recent_runs, record_audit, workflow_path,
+    self, Captured, Collected, CommandProofRequest, EmitRequest, EnvelopeGeneration, HostedCapture, IngestFailure,
+    RunArtifacts, RunContext, build_envelope_with, captured_command_proof, captured_test_proof, collect_run,
+    proof_document, publish_collected, recent_runs, record_audit, workflow_path,
 };
+use evidence_client::recording::capture::{ActualBuild, GitCheckout, cargo_config_identity};
 use evidence_client::pending::{self, BundleStatus, PendingStore, TargetState};
 use evidence_client::{EvidenceError, RepositoryContext, Scope};
 
@@ -31,7 +34,11 @@ const EXIT_UNAVAILABLE: u8 = 7;
 pub enum Command {
     /// Write a hosted cell's observation artifact (no credential; never
     /// changes the cell's verdict).
-    Emit(EmitArgs),
+    Emit(Box<EmitArgs>),
+    /// Write a hosted lint or check cell's attempt proof from its capture,
+    /// for its status artifact (no credential; never changes the verdict).
+    #[command(name = "command-proof")]
+    Proof(Box<CommandProofArgs>),
     /// Validate a workflow run's evidence artifacts against GitHub and write
     /// them to the bucket (protected default-branch jobs only).
     Ingest(IngestArgs),
@@ -69,6 +76,83 @@ pub struct EmitArgs {
     /// The checkout whose `HEAD` must be the plan's head.
     #[arg(long, default_value = ".")]
     repo: PathBuf,
+    /// The envelope generation: 1 (the default, byte-identical to the
+    /// Python emitter) or 2, which carries the attempt proof.
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u64).range(1..=2))]
+    envelope_version: u64,
+    /// The cell's producer status, which a proof cites for companions.
+    #[arg(long, default_value = "")]
+    status: String,
+    #[command(flatten)]
+    capture: CaptureFacts,
+}
+
+/// The capture a version-2 producer finishes: the session `capture begin`
+/// bound before the gate and the facts of the attempt as it ran. Every
+/// field is `capture finish`'s.
+#[derive(Args, Debug)]
+pub struct CaptureFacts {
+    /// The staging directory `capture begin` created.
+    #[arg(long, value_name = "DIR", requires_all = ["capture_session", "rust", "target", "profile", "linker"])]
+    capture_staging: Option<PathBuf>,
+    /// The session identity `capture begin` printed.
+    #[arg(long, value_name = "ID", requires = "capture_staging")]
+    capture_session: Option<String>,
+    #[arg(long, requires = "capture_staging")]
+    rust: Option<String>,
+    #[arg(long, requires = "capture_staging")]
+    nextest: Option<String>,
+    /// Another runner tool as NAME=VERSION; repeat for each.
+    #[arg(long = "tool", value_name = "NAME=VERSION", requires = "capture_staging")]
+    tools: Vec<String>,
+    #[arg(long, requires = "capture_staging")]
+    target: Option<String>,
+    #[arg(long, requires = "capture_staging")]
+    profile: Option<String>,
+    #[arg(long, default_value = "", allow_hyphen_values = true)]
+    rustflags: String,
+    #[arg(long, default_value = "[]")]
+    cargo_config: String,
+    #[arg(long, requires = "capture_staging")]
+    linker: Option<String>,
+    #[arg(long, requires_all = ["archive_sha256", "archive_verdict", "capture_staging"])]
+    archive_build_key: Option<String>,
+    #[arg(long, requires_all = ["archive_build_key", "archive_verdict"])]
+    archive_sha256: Option<String>,
+    #[arg(long, value_parser = ["verified", "rejected"], requires_all = ["archive_build_key", "archive_sha256"])]
+    archive_verdict: Option<String>,
+}
+
+#[derive(Args, Debug)]
+pub struct CommandProofArgs {
+    #[arg(long, value_name = "FILE")]
+    plan: PathBuf,
+    /// `package/environment/gate` of a lint or check cell.
+    #[arg(long)]
+    cell: String,
+    /// The cell's producer status, exactly as it is uploaded.
+    #[arg(long, value_name = "FILE")]
+    status: PathBuf,
+    /// The cell's completion record, if any; a passing command needs it.
+    #[arg(long, default_value = "")]
+    completion: String,
+    /// The gate command's exact argv as a JSON list of strings.
+    #[arg(long, value_name = "JSON", allow_hyphen_values = true)]
+    command_argv: String,
+    #[arg(long)]
+    run_id: String,
+    #[arg(long)]
+    attempt: u64,
+    /// The workflow reference (`owner/repo/.github/workflows/ci.yml@ref`).
+    #[arg(long)]
+    workflow: String,
+    #[arg(long, value_name = "FILE")]
+    out: PathBuf,
+    /// The checkout whose `HEAD` must be the plan's head.
+    #[arg(long, default_value = ".")]
+    repo: PathBuf,
+    #[command(flatten)]
+    capture: CaptureFacts,
 }
 
 #[derive(Args, Debug)]
@@ -108,6 +192,7 @@ pub fn dispatch(command: &Command) -> ExitCode {
     };
     match command {
         Command::Emit(args) => runtime.block_on(emit(args)),
+        Command::Proof(args) => runtime.block_on(command_proof(args)),
         Command::Ingest(args) => runtime.block_on(ingest(args)),
     }
 }
@@ -151,30 +236,173 @@ fn refuse_emit(args: &EmitArgs, reason: &str) -> ExitCode {
     ExitCode::from(EXIT_REFUSED)
 }
 
+fn invalid(message: impl Into<String>) -> EvidenceError {
+    EvidenceError::InvalidInput(message.into())
+}
+
+/// The capture `facts` name, or `None` when none was given.
+fn hosted_capture(facts: &CaptureFacts) -> Result<Option<HostedCapture>, EvidenceError> {
+    let (Some(staging), Some(session)) = (&facts.capture_staging, &facts.capture_session) else {
+        return Ok(None);
+    };
+    let mut others = facts
+        .tools
+        .iter()
+        .map(|tool| match tool.split_once('=') {
+            Some((name, version)) if !name.is_empty() && !version.is_empty() => {
+                Ok(ToolVersion { name: name.to_owned(), version: version.to_owned() })
+            }
+            _ => Err(invalid(format!("--tool {tool:?} is not NAME=VERSION"))),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    others.sort();
+    let config = load_strict(facts.cargo_config.as_bytes(), 1024 * 1024)
+        .map_err(|problem| invalid(format!("--cargo-config: {problem}")))?;
+    let text = |value: &Option<String>| value.clone().unwrap_or_default();
+    let archive = match (&facts.archive_build_key, &facts.archive_sha256, facts.archive_verdict.as_deref()) {
+        (Some(build_key), Some(archive_sha256), Some(verdict)) => Some(ArchiveProof {
+            verdict: if verdict == "verified" { ArchiveVerdict::Verified } else { ArchiveVerdict::Rejected },
+            build_key: build_key.clone(),
+            archive_sha256: archive_sha256.clone(),
+        }),
+        _ => None,
+    };
+    Ok(Some(HostedCapture {
+        staging: staging.clone(),
+        session: session.clone(),
+        tools: Tools { rust: text(&facts.rust), nextest: facts.nextest.clone(), others },
+        build: ActualBuild {
+            target: text(&facts.target),
+            profile: text(&facts.profile),
+            flags: facts.rustflags.split_whitespace().map(str::to_owned).collect(),
+            config_sha256: cargo_config_identity(&config)?,
+            linker: text(&facts.linker),
+        },
+        archive,
+    }))
+}
+
+fn run_context(run_id: &str, attempt: u64, workflow: &str, host_os: &str, host_kernel: &str) -> RunContext {
+    let (os, kernel) = host_description();
+    RunContext {
+        run_id: run_id.to_owned(),
+        attempt,
+        workflow: workflow_path(workflow),
+        host_os: if host_os.is_empty() { os } else { host_os.to_owned() },
+        host_kernel: if host_kernel.is_empty() { kernel } else { host_kernel.to_owned() },
+    }
+}
+
+/// Reports what capture found; a proof's absence never refuses the
+/// observation it would have supplemented.
+fn report_capture(cell: &str, captured: &Result<Captured, EvidenceError>) -> Option<AttemptProof> {
+    match captured {
+        Ok(captured) => {
+            for line in captured.after_failures.iter().map(|line| format!("after: {line}")).chain(captured.unproved.iter().map(|line| format!("unproved: {line}"))) {
+                let _ = writeln!(std::io::stderr(), "hosted capture: {cell}: {line}");
+            }
+            captured.proof.clone()
+        }
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "hosted capture: {cell}: no attempt proof: {error}");
+            if env("GITHUB_ACTIONS").is_some() {
+                println!("::warning title=no attempt proof recorded::{cell}: {error}");
+            }
+            None
+        }
+    }
+}
+
 async fn envelope(args: &EmitArgs) -> Result<Vec<u8>, EvidenceError> {
+    let capture = hosted_capture(&args.capture)?;
+    if args.envelope_version == 1 && capture.is_some() {
+        return Err(invalid("a capture's proof travels only in --envelope-version 2"));
+    }
     let plan = std::fs::read(&args.plan)
         .map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", args.plan.display())))?;
     let checkout = rev_parse(&args.repo, "HEAD", "commit")?;
     let git = GixObjects::open(&args.repo)?;
-    let (os, kernel) = host_description();
-    let run = RunContext {
-        run_id: args.run_id.clone(),
-        attempt: args.attempt,
-        workflow: workflow_path(&args.workflow),
-        host_os: if args.host_os.is_empty() { os } else { args.host_os.clone() },
-        host_kernel: if args.host_kernel.is_empty() { kernel } else { args.host_kernel.clone() },
-    };
+    let run = run_context(&args.run_id, args.attempt, &args.workflow, &args.host_os, &args.host_kernel);
     let completion = (!args.completion.is_empty()).then(|| PathBuf::from(&args.completion));
+    let status = (!args.status.is_empty()).then(|| PathBuf::from(&args.status));
     let request = EmitRequest {
         plan: &plan,
         cell: &args.cell,
         stage: &args.stage,
         completion: completion.as_deref(),
+        status: status.as_deref(),
         gate_outcome: &args.gate_outcome,
         run: &run,
         checkout: &checkout,
     };
-    build_envelope(&request, &git).await
+    if args.envelope_version == 1 {
+        return build_envelope_with(&request, &git, EnvelopeGeneration::V1).await;
+    }
+    let proof = match &capture {
+        Some(capture) => report_capture(&args.cell, &captured_test_proof(&request, &git, capture, &GitCheckout).await),
+        None => None,
+    };
+    match build_envelope_with(&request, &git, EnvelopeGeneration::V2 { attempt_proof: proof.as_ref() }).await {
+        Err(error) if proof.is_some() => {
+            let _ = writeln!(std::io::stderr(), "hosted capture: {}: the proof is not carried: {error}", args.cell);
+            build_envelope_with(&request, &git, EnvelopeGeneration::V2 { attempt_proof: None }).await
+        }
+        result => result,
+    }
+}
+
+// --- command-proof -----------------------------------------------------------
+
+async fn command_proof(args: &CommandProofArgs) -> ExitCode {
+    let refuse = |reason: &str| {
+        let _ = std::fs::remove_file(&args.out);
+        let message = format!("no attempt proof for {}: {reason}", args.cell);
+        let _ = writeln!(std::io::stderr(), "hosted command-proof: {message}");
+        if env("GITHUB_ACTIONS").is_some() {
+            println!("::warning title=no attempt proof recorded::{message}");
+        }
+        ExitCode::from(EXIT_REFUSED)
+    };
+    let proof = async {
+        let Some(capture) = hosted_capture(&args.capture)? else {
+            return Err(invalid("a command proof needs --capture-staging and --capture-session"));
+        };
+        let argv = load_strict(args.command_argv.as_bytes(), 64 * 1024)
+            .ok()
+            .and_then(|value| value.as_array().and_then(|items| items.iter().map(|item| item.as_str().map(str::to_owned)).collect::<Option<Vec<_>>>()))
+            .ok_or_else(|| invalid("--command-argv must be a JSON list of strings"))?;
+        let plan = std::fs::read(&args.plan).map_err(|error| invalid(format!("{}: {error}", args.plan.display())))?;
+        let checkout = rev_parse(&args.repo, "HEAD", "commit")?;
+        let git = GixObjects::open(&args.repo)?;
+        let run = run_context(&args.run_id, args.attempt, &args.workflow, "", "");
+        let completion = (!args.completion.is_empty()).then(|| PathBuf::from(&args.completion));
+        let request = CommandProofRequest {
+            plan: &plan,
+            cell: &args.cell,
+            status: &args.status,
+            completion: completion.as_deref(),
+            argv,
+            run: &run,
+            checkout: &checkout,
+        };
+        let captured = captured_command_proof(&request, &git, &capture, &GitCheckout).await;
+        if let Err(error) = &captured {
+            return Err(invalid(error.to_string()));
+        }
+        report_capture(&args.cell, &captured).ok_or_else(|| invalid("capture recorded no proof of the command"))
+    }
+    .await;
+    match proof {
+        Ok(proof) => match write_atomic(&args.out, &proof_document(&proof)) {
+            Ok(()) => {
+                println!("hosted command-proof: recorded the attempt proof of {}", args.cell);
+                ExitCode::SUCCESS
+            }
+            Err(error) => refuse(&error.to_string()),
+        },
+        Err(EvidenceError::InvalidInput(reason)) => refuse(&reason),
+        Err(error) => refuse(&error.to_string()),
+    }
 }
 
 fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {

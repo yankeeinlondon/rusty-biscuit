@@ -83,6 +83,11 @@ on:
         type: boolean
         required: false
         default: false
+      evidence-proof:
+        description: "`legacy` (the default) records each cell exactly as before: a version 1 observation and no attempt proof. `attempt-proof` captures every check, lint, and test cell with the pinned evidence client and records its attempt proof: a test cell's in its version 2 observation, a check or lint cell's in an `attempt-proof-{package}-{gate}-{environment}` artifact. Only the protected R2 ingestion reads either; the Git-note publisher refuses a version 2 observation."
+        type: string
+        required: false
+        default: legacy
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -238,6 +243,49 @@ jobs:
         run: |
           set -euo pipefail
           just _ci_build_counter "check ${{ matrix.environment }}"
+      # PROOF MODE ONLY (`evidence-proof: attempt-proof`); the default runs
+      # none of the capture steps. The capture binds this cell and the clean
+      # checkout before the gate and is finished after it, so the attempt
+      # proof says what ran, where, and from which tree. Every capture step is
+      # `continue-on-error`: a capture that cannot start records no proof, and
+      # never changes the cell's verdict.
+      - name: Set up the evidence client
+        if: ${{ inputs.evidence-proof == 'attempt-proof' }}
+        continue-on-error: true
+        uses: ./.github/actions/setup-evidence-client
+      # `ci-artifacts/` is this job's download area inside the checkout.
+      # Excluded, it is an ignored path inside a declared output; otherwise it
+      # is an untracked file, and the checkout proves nothing. A native cell's
+      # build settings are the plan's environment record, which is what this
+      # job compiles with: nothing here sets flags, configuration, or a linker.
+      - name: Begin this cell's attempt capture
+        id: capture
+        if: ${{ inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          ENVIRONMENT: ${{ matrix.environment }}
+        run: |
+          set -euo pipefail
+          plan=ci-artifacts/ci-resolved-plan/resolved-plan.json
+          capture="$RUNNER_TEMP/capture"
+          rm -rf "$capture"
+          mkdir -p "$capture"
+          exclude="$(git rev-parse --git-path info/exclude)"
+          mkdir -p "$(dirname "$exclude")"
+          printf 'ci-artifacts/\n' >>"$exclude"
+          session="$(evidence-client capture begin --plan "$plan" --cell "$CELL" --mode native \
+            --checkout "$GITHUB_WORKSPACE" --isolation disposable-checkout \
+            --output target --output ci-artifacts --output node_modules \
+            --staging "$capture/staging" | jq -r '.session')"
+          build="$(jq -c --arg environment "$ENVIRONMENT" \
+            '.environments[] | select(.name == $environment) | .build' "$plan")"
+          printf '%s\n' --capture-staging "$capture/staging" --capture-session "$session" \
+            --rust "$(rustc --version)" \
+            --target "$(jq -r '.target' <<<"$build")" --profile "$(jq -r '.profile' <<<"$build")" \
+            --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")" \
+            --linker "$(jq -r '.linker' <<<"$build")" >"$capture/facts"
       # Gate command. Its outcome is both the producer and cell outcome.
       - name: Check compilation of declared targets
         id: check
@@ -377,6 +425,50 @@ jobs:
         with:
           name: ${{ steps.cell.outputs.completion_artifact }}
           path: ${{ runner.temp }}/completion
+      # PROOF MODE ONLY. A check or lint cell's proof needs the completion
+      # record, which is written after the status upload, so it travels in its
+      # own artifact rather than in the status or an observation. It runs on
+      # `!cancelled()` so a failed gate keeps a failing proof; it cites the
+      # completion record only when the completion step wrote it. Like
+      # the observation it holds no credential: protected ingestion reads it
+      # from this run and attempt and validates every member it cites.
+      - name: Record this cell's attempt proof
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          COMPLETION: ${{ steps.completion.outcome }}
+          CHECK_ARGS: ${{ steps.cell.outputs.check_args }}
+        run: |
+          set -euo pipefail
+          facts=()
+          while IFS= read -r fact; do facts+=("$fact"); done <"$RUNNER_TEMP/capture/facts"
+          # The gate's argv exactly as the step above word-splits it.
+          argv="$(jq -cn --arg args "$CHECK_ARGS" '["cargo", "check"] + ($args | split(" ") | map(select(. != "")))')"
+          completion=()
+          if [[ "$COMPLETION" == success ]]; then
+            completion=(--completion "$RUNNER_TEMP/completion/completion.json")
+          fi
+          evidence-client hosted command-proof \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --cell "$CELL" \
+            --status "$RUNNER_TEMP/status/status.json" \
+            ${completion[@]+"${completion[@]}"} \
+            --command-argv "$argv" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow "$GITHUB_WORKFLOW_REF" \
+            --out "$RUNNER_TEMP/attempt-proof/attempt-proof.json" \
+            "${facts[@]}"
+      - name: Upload this cell's attempt proof
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: attempt-proof-${{ matrix.package }}-check-${{ matrix.environment }}
+          path: ${{ runner.temp }}/attempt-proof
+          retention-days: 90
+          if-no-files-found: ignore
 
   # Every NATIVE test row of this area — L1, L2, and browser — in one job.
   #
@@ -769,6 +861,70 @@ jobs:
         run: |
           set -euo pipefail
           just _ci_build_counter "${{ matrix.gate }} ${{ matrix.environment }}"
+      # PROOF MODE ONLY (`evidence-proof: attempt-proof`); the default runs
+      # none of the capture steps. The capture binds this cell, its test
+      # filter, and the clean checkout before the gate; the observation step
+      # finishes it, so the observation carries the attempt proof. Every
+      # capture step is `continue-on-error`: a capture that cannot start
+      # records no proof, and never changes the cell's verdict.
+      - name: Set up the evidence client
+        if: ${{ inputs.evidence-proof == 'attempt-proof' }}
+        continue-on-error: true
+        uses: ./.github/actions/setup-evidence-client
+      # `ci-artifacts/` is excluded for the reason the check job gives. An
+      # archive cell's build facts are the verified manifest's, and its
+      # verdict is the verifier's; a native cell's are the plan's environment
+      # record, which is what this job compiles with. The nextest version is
+      # the one the expected listing recorded.
+      - name: Begin this cell's attempt capture
+        id: capture
+        if: ${{ inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          ENVIRONMENT: ${{ matrix.environment }}
+          GATE: ${{ matrix.gate }}
+          TEST_FILTER: ${{ steps.cell.outputs.test_filter }}
+          CONSUMES_ARCHIVE: ${{ steps.cell.outputs.consumes_archive }}
+          BUILD_ARTIFACT: ${{ steps.cell.outputs.build_artifact }}
+        run: |
+          set -euo pipefail
+          plan=ci-artifacts/ci-resolved-plan/resolved-plan.json
+          capture="$RUNNER_TEMP/capture"
+          rm -rf "$capture"
+          mkdir -p "$capture"
+          exclude="$(git rev-parse --git-path info/exclude)"
+          mkdir -p "$(dirname "$exclude")"
+          printf 'ci-artifacts/\n' >>"$exclude"
+          selection=(--mode native)
+          if [[ "$CONSUMES_ARCHIVE" == true ]]; then selection=(--mode archive); fi
+          if [[ -n "$TEST_FILTER" ]]; then selection+=(--filter "$TEST_FILTER"); fi
+          session="$(evidence-client capture begin --plan "$plan" --cell "$CELL" "${selection[@]}" \
+            --checkout "$GITHUB_WORKSPACE" --isolation disposable-checkout \
+            --output target --output ci-artifacts --output node_modules \
+            --staging "$capture/staging" | jq -r '.session')"
+          facts=(--capture-staging "$capture/staging" --capture-session "$session")
+          nextest="$(jq -r '.nextest_version // empty' "target/nextest/ci-reports/expected-$GATE.json" 2>/dev/null || true)"
+          if [[ -n "$nextest" ]]; then facts+=(--nextest "$nextest"); fi
+          if [[ "$CONSUMES_ARCHIVE" == true ]]; then
+            manifest="$RUNNER_TEMP/build/$BUILD_ARTIFACT.manifest.json"
+            verdict="$RUNNER_TEMP/build/$BUILD_ARTIFACT.verdict.json"
+            archive="$RUNNER_TEMP/build/$(jq -r '.archive.file' "$manifest")"
+            build="$(jq -c '.identity' "$manifest")"
+            facts+=(--rust "$(jq -r '.realized.rustc' "$manifest")"
+              --archive-build-key "$(jq -r '.key' "$manifest")"
+              --archive-sha256 "$(python3 -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$archive")"
+              --archive-verdict "$(jq -r 'if .accepted == true then "verified" else "rejected" end' "$verdict")")
+          else
+            build="$(jq -c --arg environment "$ENVIRONMENT" \
+              '.environments[] | select(.name == $environment) | .build' "$plan")"
+            facts+=(--rust "$(rustc --version)")
+          fi
+          facts+=(--target "$(jq -r '.target' <<<"$build")" --profile "$(jq -r '.profile' <<<"$build")"
+            --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")"
+            --linker "$(jq -r '.linker' <<<"$build")")
+          printf '%s\n' "${facts[@]}" >"$capture/facts"
       # Gate command. Its outcome is both the producer and cell outcome. The
       # recipe comes from the cell contract, so the gate-to-recipe mapping
       # lives in one place rather than in three near-identical jobs.
@@ -1102,7 +1258,9 @@ jobs:
       # pull-request run). The step holds no credential: the artifact
       # is data that a protected job validates before anything is written.
       # The Python emitter stays until the cutover; `evidence-client hosted
-      # emit` writes the same bytes and replaces it then.
+      # emit` writes the same bytes and replaces it then. In proof mode the
+      # client emits instead (the next step), unless it could not be set up;
+      # the two guards are disjoint, so exactly one of them records the cell.
       #
       # `!cancelled()` is `always()` minus cancellation, which is the point: a
       # failed gate still records its honest failure, while a cancelled job
@@ -1112,7 +1270,7 @@ jobs:
       # verdict; it refuses (and annotates why) rather than invent proof for a
       # cell with no usable report, an unfinished gate, or no completion record.
       - name: Record this cell's observation
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && (inputs.evidence-proof != 'attempt-proof' || env.BISCUIT_EVIDENCE_CLIENT == '') }}
         continue-on-error: true
         shell: bash
         env:
@@ -1130,6 +1288,39 @@ jobs:
             --attempt "$GITHUB_RUN_ATTEMPT" \
             --workflow "$GITHUB_WORKFLOW_REF" \
             --out "$RUNNER_TEMP/observation/observation.json"
+      # PROOF MODE ONLY. A version 2 observation: the same observation, plus
+      # the attempt proof when the capture began, finished here against the
+      # same reports, completion record, and status the run uploaded. A
+      # failed gate finishes a failing proof; a refused proof leaves the
+      # observation without one (and annotates why), never without the
+      # observation.
+      - name: Record this cell's observation with its attempt proof
+        if: ${{ !cancelled() && inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          GATE_OUTCOME: ${{ steps.gate.outcome }}
+          CAPTURED: ${{ steps.capture.outcome }}
+        run: |
+          set -euo pipefail
+          facts=()
+          if [[ "$CAPTURED" == success ]]; then
+            while IFS= read -r fact; do facts+=("$fact"); done <"$RUNNER_TEMP/capture/facts"
+          fi
+          evidence-client hosted emit \
+            --envelope-version 2 \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --cell "$CELL" \
+            --stage target/nextest/ci-reports \
+            --completion "$RUNNER_TEMP/completion/completion.json" \
+            --status "$RUNNER_TEMP/status/status.json" \
+            --gate-outcome "$GATE_OUTCOME" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow "$GITHUB_WORKFLOW_REF" \
+            --out "$RUNNER_TEMP/observation/observation.json" \
+            ${facts[@]+"${facts[@]}"}
       - name: Upload this cell's observation
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
@@ -1268,6 +1459,49 @@ jobs:
         run: |
           set -euo pipefail
           just _ci_build_counter "lint ${{ matrix.environment }}"
+      # PROOF MODE ONLY (`evidence-proof: attempt-proof`); the default runs
+      # none of the capture steps. The capture binds this cell and the clean
+      # checkout before the gate and is finished after it, so the attempt
+      # proof says what ran, where, and from which tree. Every capture step is
+      # `continue-on-error`: a capture that cannot start records no proof, and
+      # never changes the cell's verdict.
+      - name: Set up the evidence client
+        if: ${{ inputs.evidence-proof == 'attempt-proof' }}
+        continue-on-error: true
+        uses: ./.github/actions/setup-evidence-client
+      # `ci-artifacts/` is this job's download area inside the checkout.
+      # Excluded, it is an ignored path inside a declared output; otherwise it
+      # is an untracked file, and the checkout proves nothing. A native cell's
+      # build settings are the plan's environment record, which is what this
+      # job compiles with: nothing here sets flags, configuration, or a linker.
+      - name: Begin this cell's attempt capture
+        id: capture
+        if: ${{ inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          ENVIRONMENT: ${{ matrix.environment }}
+        run: |
+          set -euo pipefail
+          plan=ci-artifacts/ci-resolved-plan/resolved-plan.json
+          capture="$RUNNER_TEMP/capture"
+          rm -rf "$capture"
+          mkdir -p "$capture"
+          exclude="$(git rev-parse --git-path info/exclude)"
+          mkdir -p "$(dirname "$exclude")"
+          printf 'ci-artifacts/\n' >>"$exclude"
+          session="$(evidence-client capture begin --plan "$plan" --cell "$CELL" --mode native \
+            --checkout "$GITHUB_WORKSPACE" --isolation disposable-checkout \
+            --output target --output ci-artifacts --output node_modules \
+            --staging "$capture/staging" | jq -r '.session')"
+          build="$(jq -c --arg environment "$ENVIRONMENT" \
+            '.environments[] | select(.name == $environment) | .build' "$plan")"
+          printf '%s\n' --capture-staging "$capture/staging" --capture-session "$session" \
+            --rust "$(rustc --version)" \
+            --target "$(jq -r '.target' <<<"$build")" --profile "$(jq -r '.profile' <<<"$build")" \
+            --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")" \
+            --linker "$(jq -r '.linker' <<<"$build")" >"$capture/facts"
       # Gate commands. Their outcomes are both producer and cell outcomes.
       #
       # The COMMAND is timed, not the job: the job also carries checkout,
@@ -1537,6 +1771,55 @@ jobs:
         with:
           name: ${{ steps.cell.outputs.completion_artifact }}
           path: ${{ runner.temp }}/completion
+      # PROOF MODE ONLY. A check or lint cell's proof needs the completion
+      # record, which is written after the status upload, so it travels in its
+      # own artifact rather than in the status or an observation. It runs on
+      # `!cancelled()` so a failed gate keeps a failing proof; it cites the
+      # completion record only when the completion step wrote it. Like
+      # the observation it holds no credential: protected ingestion reads it
+      # from this run and attempt and validates every member it cites.
+      - name: Record this cell's attempt proof
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        continue-on-error: true
+        shell: bash
+        env:
+          CELL: ${{ steps.cell.outputs.cell }}
+          COMPLETION: ${{ steps.completion.outcome }}
+          PACKAGE: ${{ matrix.package }}
+          COMPANIONS_ONLY: ${{ steps.cell.outputs.companions_only }}
+        run: |
+          set -euo pipefail
+          facts=()
+          while IFS= read -r fact; do facts+=("$fact"); done <"$RUNNER_TEMP/capture/facts"
+          # A companions-only cell runs no Clippy; its gate is the suites.
+          if [[ "$COMPANIONS_ONLY" == true ]]; then
+            argv='["python3", "scripts/ci/companion_suites.py", "--gate", "lint"]'
+          else
+            argv="$(jq -cn --arg package "$PACKAGE" '["just", "_lint", $package]')"
+          fi
+          completion=()
+          if [[ "$COMPLETION" == success ]]; then
+            completion=(--completion "$RUNNER_TEMP/completion/completion.json")
+          fi
+          evidence-client hosted command-proof \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --cell "$CELL" \
+            --status "$RUNNER_TEMP/status/status.json" \
+            ${completion[@]+"${completion[@]}"} \
+            --command-argv "$argv" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --workflow "$GITHUB_WORKFLOW_REF" \
+            --out "$RUNNER_TEMP/attempt-proof/attempt-proof.json" \
+            "${facts[@]}"
+      - name: Upload this cell's attempt proof
+        if: ${{ !cancelled() && steps.capture.outcome == 'success' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: attempt-proof-${{ matrix.package }}-lint-${{ matrix.environment }}
+          path: ${{ runner.temp }}/attempt-proof
+          retention-days: 90
+          if-no-files-found: ignore
 
   # WSL2 is a supported Linux environment, not a runner label. Delegating one
   # row at a time to a dedicated reusable workflow is the whole point: that job
@@ -1562,6 +1845,7 @@ jobs:
       # plan exactly as a native job does; there is no second input surface,
       # and no environment list reaches this level at all.
       row: ${{ toJSON(matrix) }}
+      evidence-proof: ${{ inputs.evidence-proof }}
     secrets: inherit
 
   # THERE IS NO `classify` JOB HERE ANY MORE (retired D15 — judgement lives in

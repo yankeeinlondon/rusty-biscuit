@@ -16,8 +16,8 @@ use async_trait::async_trait;
 use evidence_client::canonical::{Json, load_strict};
 use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
 use evidence_client::hosted::{
-    ArtifactFacts, Collected, EmitRequest, IngestFailure, RunArtifacts, RunContext, RunFacts, WORKFLOW_PATH,
-    archive_members, build_envelope, collect_run, publish_collected, recent_runs,
+    ArtifactFacts, Collected, EmitRequest, EnvelopeGeneration, IngestFailure, RunArtifacts, RunContext, RunFacts,
+    WORKFLOW_PATH, archive_members, build_envelope, build_envelope_with, collect_run, publish_collected, recent_runs,
 };
 use evidence_client::pending::{BundleStatus, PendingStore};
 use evidence_client::{EvidenceError, RepositoryContext, Scope};
@@ -63,6 +63,7 @@ fn emit(case: &str, outcome: &str, completion: bool, run: &RunContext) -> Result
         cell: "alpha-core/ubuntu-latest/L1",
         stage: &stage,
         completion: completion.then_some(completion_path.as_path()),
+        status: None,
         gate_outcome: outcome,
         run,
         checkout: &ObjectId("0".repeat(40)),
@@ -140,6 +141,13 @@ fn completion_at(head: &str, gate: &str, reports: &[&str]) -> Vec<u8> {
 
 /// The envelope `hosted emit` writes for alpha's passing L1 cell at `head`.
 fn envelope(plan: &[u8], completion_record: &[u8], head: &str) -> Vec<u8> {
+    envelope_with(plan, completion_record, head, EnvelopeGeneration::V1).expect("an envelope")
+}
+
+/// [`envelope`] at `generation`.
+fn envelope_with(
+    plan: &[u8], completion_record: &[u8], head: &str, generation: EnvelopeGeneration<'_>,
+) -> Result<Vec<u8>, EvidenceError> {
     let temp = tempfile::tempdir().expect("stage");
     let stage = temp.path();
     std::fs::create_dir_all(stage.join("L1")).expect("stage dir");
@@ -158,11 +166,12 @@ fn envelope(plan: &[u8], completion_record: &[u8], head: &str) -> Vec<u8> {
         cell: "alpha/ubuntu-latest/L1",
         stage,
         completion: Some(&completion_path),
+        status: None,
         gate_outcome: "success",
         run: &run,
         checkout: &ObjectId(head.to_owned()),
     };
-    ready(build_envelope(&request, &MainHistory::reachable())).expect("an envelope")
+    ready(build_envelope_with(&request, &MainHistory::reachable(), generation))
 }
 
 type Members = Vec<(String, Vec<u8>)>;
@@ -766,4 +775,609 @@ fn historical_schedule_context_requires_its_committed_policy_and_no_certificatio
     let github = FakeGitHub::new(&fixture);
     assert!(ready(historical_anchors(&HistoricalActions(&github), &github, &HistoricalGit { policy: true }, &context, &head)).unwrap().is_empty(),
         "a certification on Windows makes the old audit ineligible for WSL2 fallback");
+}
+
+// --- version 2: attempt proofs -------------------------------------------------
+
+const LISTING_MEMBER: &str = "junit-alpha-L1-ubuntu-latest/expected-L1.json";
+
+/// A case name, the reason it must produce, and its one edit to an envelope.
+type ShapeCase = (&'static str, &'static str, Box<dyn FnOnce(&mut Value)>);
+
+/// A proof of alpha's L1 attempt at [`HEAD`] citing its expected listing.
+fn hosted_proof() -> evidence_client::contracts::AttemptProof {
+    use evidence_client::contracts::{Selection, SupplementalRef};
+    let mut proof = crate::attempt_proofs::sample_proof();
+    proof.binding.cell = evidence_client::CellKey {
+        package: "alpha".to_owned(), environment: "ubuntu-latest".to_owned(), gate: "L1".to_owned(),
+    };
+    proof.binding.head = HEAD.to_owned();
+    proof.binding.tree = TREE.to_owned();
+    proof.coverage.selection = Selection::Tests { filter: None, listing: LISTING_MEMBER.to_owned() };
+    proof.coverage.companions = Vec::new();
+    proof.coverage.references = vec![SupplementalRef {
+        name: LISTING_MEMBER.to_owned(), sha256: biscuit_hash::sha256_hash_bytes(EXPECTED.as_bytes()), bytes: EXPECTED.len() as u64,
+    }];
+    proof
+}
+
+fn emit_v2(proof: Option<&evidence_client::contracts::AttemptProof>) -> Result<Vec<u8>, EvidenceError> {
+    let plan = serde_json::to_vec(&plan_value()).expect("plan");
+    envelope_with(&plan, &completion("L1", &["L1/alpha.xml"]), HEAD, EnvelopeGeneration::V2 { attempt_proof: proof })
+}
+
+/// [`scenario`] whose observation artifact holds `members`.
+fn observing(members: Vec<(&str, Vec<u8>)>) -> Scenario {
+    let mut scenario = scenario();
+    scenario.artifacts[1].1 = members.into_iter().map(|(name, bytes)| (name.to_owned(), bytes)).collect();
+    scenario
+}
+
+fn edited(envelope: &[u8], edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+    let mut value: Value = serde_json::from_slice(envelope).expect("JSON");
+    edit(&mut value);
+    serde_json::to_vec(&value).expect("JSON")
+}
+
+#[test]
+fn a_version_1_envelope_is_the_default_and_version_2_is_written_only_when_asked() {
+    let plan = serde_json::to_vec(&plan_value()).expect("plan");
+    let record = completion("L1", &["L1/alpha.xml"]);
+    let v1 = envelope(&plan, &record, HEAD);
+    assert_eq!(envelope_with(&plan, &record, HEAD, EnvelopeGeneration::V1).expect("v1"), v1);
+    let v1: Value = serde_json::from_slice(&v1).expect("JSON");
+    assert_eq!(v1["schema_version"], 1);
+    assert!(v1.get("attempt_proofs").is_none());
+
+    let empty: Value = serde_json::from_slice(&emit_v2(None).expect("v2")).expect("JSON");
+    assert_eq!((empty["schema_version"].clone(), empty["attempt_proofs"].clone()), (json!(2), json!({})));
+    assert_eq!(empty["observation"], v1["observation"], "the observation and its ID do not change");
+
+    let proven: Value = serde_json::from_slice(&emit_v2(Some(&hosted_proof())).expect("v2")).expect("JSON");
+    let id = v1["observation"]["observation_id"].as_str().expect("ID");
+    let collection = evidence_client::hosted::envelope_collection_id(
+        "ubuntu-latest", HEAD, TREE, &lossless(&v1["observation"]),
+    );
+    assert_eq!(proven["attempt_proofs"][id]["binding"]["original"]["collection_id"], json!(collection));
+}
+
+#[test]
+fn emit_refuses_a_proof_that_does_not_supplement_its_envelope() {
+    let refused = |edit: fn(&mut evidence_client::contracts::AttemptProof)| {
+        let mut proof = hosted_proof();
+        edit(&mut proof);
+        emit_v2(Some(&proof)).expect_err("refused").to_string()
+    };
+    assert!(refused(|proof| proof.binding.cell.gate = "L2".to_owned()).contains("/binding"));
+    assert!(refused(|proof| proof.binding.head = "e".repeat(40)).contains("/binding"));
+    assert!(refused(|proof| proof.execution.tools.nextest = None).contains("nextest"));
+    assert!(refused(|proof| {
+        proof.coverage.references[0].name = "status-alpha-lint/status.json".to_owned();
+        proof.coverage.selection = evidence_client::contracts::Selection::Tests { filter: None, listing: "status-alpha-lint/status.json".to_owned() };
+    }).contains("not a member of this cell's artifacts"));
+    assert!(refused(|proof| proof.coverage.references[0].bytes += 1).contains("absent or differ"));
+}
+
+#[test]
+fn a_version_2_envelope_is_collected_with_its_proof_bound_to_the_run_collection() {
+    let collected = collect(&observing(vec![("observation.json", emit_v2(Some(&hosted_proof())).expect("v2"))]), None).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    let group = &collected.groups[0];
+    let id = &group.observation_ids[0];
+    let proof = &group.attempt_proofs[id];
+    let collection = evidence_client::canonical::identity(std::str::from_utf8(&group.collection).expect("UTF-8"));
+    assert_eq!(proof.binding.original, evidence_client::contracts::OriginalContext::Collection(collection));
+    assert_eq!(group.proof_members[LISTING_MEMBER], EXPECTED.as_bytes());
+    assert!(published_keys(&collected, &EmptyTree).iter().any(|key| key.starts_with("rb/prs/9/alpha/ubuntu-latest/L1/")));
+}
+
+#[test]
+fn hosted_proof_map_shapes_and_members_are_refused_per_envelope() {
+    let v2 = emit_v2(Some(&hosted_proof())).expect("v2");
+    let id = serde_json::from_slice::<Value>(&v2).expect("JSON")["observation"]["observation_id"].as_str().expect("ID").to_owned();
+    let entry = serde_json::from_slice::<Value>(&v2).expect("JSON")["attempt_proofs"][&id].clone();
+    let at_proof = |edit: fn(&mut Value)| {
+        let id = id.clone();
+        move |value: &mut Value| edit(&mut value["attempt_proofs"][&id])
+    };
+    let cases: Vec<ShapeCase> = vec![
+        ("null map", "/attempt_proofs", Box::new(|value: &mut Value| value["attempt_proofs"] = Value::Null)),
+        ("missing map", "needs exactly attempt_proofs", Box::new(|value: &mut Value| { value.as_object_mut().expect("object").remove("attempt_proofs"); })),
+        ("map on version 1", "not an observation envelope", Box::new(|value: &mut Value| value["schema_version"] = json!(1))),
+        ("unknown version", "is not 1 or 2", Box::new(|value: &mut Value| value["schema_version"] = json!(3))),
+        ("malformed ID", "/attempt_proofs/XYZ", Box::new(move |value: &mut Value| value["attempt_proofs"] = json!({"XYZ": entry}))),
+        ("orphan ID", "does not retain", Box::new({
+            let id = id.clone();
+            move |value: &mut Value| {
+                let proof = value["attempt_proofs"].as_object_mut().expect("map").remove(&id).expect("entry");
+                value["attempt_proofs"]["e".repeat(64)] = proof;
+            }
+        })),
+        ("binding mismatch", "/binding", Box::new(at_proof(|proof| proof["binding"]["original"]["collection_id"] = json!("f".repeat(64))))),
+        ("missing member", "is absent or differs from the attempt proof", Box::new(at_proof(|proof| {
+            let absent = "junit-alpha-L1-ubuntu-latest/absent.json";
+            proof["coverage"]["references"][0]["name"] = json!(absent);
+            proof["coverage"]["selection"]["listing"] = json!(absent);
+        }))),
+        ("tampered member", "is absent or differs from the attempt proof", Box::new(at_proof(|proof| {
+            proof["coverage"]["references"][0]["sha256"] = json!("d".repeat(64));
+        }))),
+    ];
+    for (name, wanted, edit) in cases {
+        let collected = rejected(&observing(vec![("observation.json", edited(&v2, edit))]));
+        assert!(collected.rejected.iter().any(|reason| reason.contains(wanted)), "{name}: {:?}", collected.rejected);
+        assert_eq!(observations(&collected), 0, "{name}");
+    }
+}
+
+#[test]
+fn an_equal_duplicate_hosted_proof_collapses_and_a_conflicting_one_is_rejected() {
+    let v2 = emit_v2(Some(&hosted_proof())).expect("v2");
+    let collected = collect(&observing(vec![("a.json", v2.clone()), ("b.json", v2.clone())]), None).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!((observations(&collected), collected.groups[0].attempt_proofs.len()), (1, 1));
+
+    let mut other = hosted_proof();
+    other.execution.tools.rust = "1.92.0".to_owned();
+    let conflicting = emit_v2(Some(&other)).expect("v2");
+    let collected = collect(&observing(vec![("a.json", v2), ("b.json", conflicting)]), None).expect("collected");
+    assert!(collected.rejected.iter().any(|reason| reason.contains("differs from another envelope's")), "{:?}", collected.rejected);
+    assert_eq!((observations(&collected), collected.groups[0].attempt_proofs.len()), (1, 1));
+}
+
+// --- capture: hosted producers' attempt proofs ----------------------------------
+
+use evidence_client::contracts::{
+    ArchiveProof, ArchiveVerdict, CellRecord, CheckOutcome, Document as _, ExecutionMode, Isolation, OriginalContext,
+    ReferenceKind, Tools,
+};
+use evidence_client::hosted::{
+    ATTEMPT_PROOF_FILE, CommandProofRequest, attempt_proof_artifact, HostedCapture, captured_command_proof, captured_test_proof, proof_document,
+};
+use evidence_client::recording::capture::{
+    self, ActualBuild, BeginRequest, CheckoutFacts, CheckoutInspector, HostFacts, HostPlatform,
+};
+use evidence_client::{CellKey, CellState, VerificationRequest};
+
+const FAILING: &str = "<testsuites><testsuite name=\"alpha\" tests=\"2\" failures=\"1\" errors=\"0\" skipped=\"0\"><testcase classname=\"alpha\" name=\"one\"/><testcase classname=\"alpha\" name=\"two\"><failure message=\"broken\"/></testcase></testsuite></testsuites>";
+const WSL2: &str = "wsl2-ubuntu";
+
+/// A clean disposable checkout of [`HEAD`].
+struct Clean;
+
+impl CheckoutInspector for Clean {
+    fn inspect(&self, _: &Path, _: &ObjectId) -> Result<CheckoutFacts, EvidenceError> {
+        Ok(CheckoutFacts {
+            head: Some(ObjectId(HEAD.into())),
+            tree: Some(ObjectId(TREE.into())),
+            expected_tree: Some(ObjectId(TREE.into())),
+            ..CheckoutFacts::default()
+        })
+    }
+}
+
+/// An x86_64 Linux host, inside WSL2 when `.0`.
+struct Linux(bool);
+
+impl HostFacts for Linux {
+    fn platform(&self) -> Result<HostPlatform, EvidenceError> {
+        HostPlatform::new("linux", self.0, "x86_64")
+    }
+}
+
+/// [`plan_value`] with the four environment contracts and alpha's WSL2 L1.
+fn proof_plan() -> Vec<u8> {
+    let mut plan = plan_value();
+    plan["environments"] = crate::execution::environments();
+    plan["cells"][1]["companions"] = json!([{"name": "ui-suite"}]);
+    plan["cells"].as_array_mut().expect("cells").push(json!({"package": "alpha", "environment": WSL2, "gate": "L1", "reusable": true}));
+    serde_json::to_vec(&plan).expect("plan")
+}
+
+fn parsed_plan(bytes: &[u8]) -> evidence_client::qualification::Plan {
+    evidence_client::qualification::Plan::from_value(&load_strict(bytes, usize::MAX).expect("plan"), "plan.json").expect("a valid plan")
+}
+
+fn completion_in(environment: &str, gate: &str) -> Vec<u8> {
+    let mut record: Value = serde_json::from_slice(&completion(gate, if gate == "L1" { &["L1/alpha.xml"] } else { &[] })).expect("record");
+    record["environment"] = json!(environment);
+    serde_json::to_vec_pretty(&record).expect("record")
+}
+
+/// One hosted cell's attempt: its capture session, staged reports, and
+/// the outputs its producer uploads.
+struct Attempt {
+    temp: tempfile::TempDir,
+    environment: &'static str,
+    capture: HostedCapture,
+    passed: bool,
+}
+
+impl Attempt {
+    /// Binds alpha's L1 (or `gate`) on `environment` before the gate, as
+    /// `capture begin` does on the runner.
+    fn begin(environment: &'static str, gate: &str, mode: ExecutionMode, archive: Option<ArchiveVerdict>, passed: bool) -> Self {
+        let temp = tempfile::tempdir().expect("attempt");
+        std::fs::create_dir_all(temp.path().join("checkout")).expect("checkout");
+        let request = BeginRequest {
+            plan: proof_plan(),
+            cells: vec![CellKey { package: "alpha".into(), environment: environment.into(), gate: gate.into() }],
+            mode,
+            checkout: temp.path().join("checkout"),
+            isolation: Isolation::DisposableCheckout,
+            predecessors: Vec::new(),
+            filter: None,
+            features: None,
+            outputs: vec!["target".into()],
+            staging: temp.path().join("staging"),
+        };
+        let session = capture::begin(&request, &Clean, &Linux(environment == WSL2)).expect("bound");
+        let capture = HostedCapture {
+            staging: session.staging().to_path_buf(),
+            session: session.id().to_owned(),
+            tools: Tools { rust: "rustc 1.97.1".into(), nextest: (gate == "L1").then(|| "0.9.100".into()), others: Vec::new() },
+            build: ActualBuild {
+                target: "x86_64-unknown-linux-gnu".into(),
+                profile: "test".into(),
+                flags: Vec::new(),
+                config_sha256: capture::cargo_config_identity(&Json::Array(Vec::new())).expect("identity"),
+                linker: "cc".into(),
+            },
+            archive: archive.map(|verdict| ArchiveProof { verdict, build_key: "a1a1a1a1a1a1a1a1".into(), archive_sha256: "e".repeat(64) }),
+        };
+        let attempt = Self { temp, environment, capture, passed };
+        attempt.stage();
+        attempt
+    }
+
+    fn path(&self, name: &str) -> std::path::PathBuf {
+        self.temp.path().join(name)
+    }
+
+    fn report(&self) -> &'static str {
+        if self.passed { REPORT } else { FAILING }
+    }
+
+    fn stage(&self) {
+        let stage = self.path("stage");
+        std::fs::create_dir_all(stage.join("L1")).expect("stage");
+        std::fs::write(stage.join("L1/alpha.xml"), self.report()).expect("report");
+        std::fs::write(stage.join("expected-L1.json"), EXPECTED).expect("listing");
+        let record = json!({
+            "tier": "L1", "package": "alpha", "xml": "L1/alpha.xml", "exit_code": if self.passed { 0 } else { 100 },
+            "environment": self.environment, "duration_s": 3, "report_present": true,
+        });
+        std::fs::write(stage.join("manifest.jsonl"), format!("{record}\n")).expect("manifest");
+        if self.passed {
+            std::fs::write(self.path("completion.json"), completion_in(self.environment, "L1")).expect("completion");
+        }
+    }
+
+    fn run() -> RunContext {
+        RunContext { run_id: RUN.to_string(), attempt: 1, workflow: WORKFLOW_PATH.to_owned(), host_os: "Linux".into(), host_kernel: "Linux 6".into() }
+    }
+
+    /// The envelope `hosted emit --envelope-version 2` writes after
+    /// capturing the attempt's proof, and that proof.
+    fn emit(&self) -> (Vec<u8>, Option<evidence_client::contracts::AttemptProof>) {
+        let plan = proof_plan();
+        let stage = self.path("stage");
+        let completion = self.path("completion.json");
+        let run = Self::run();
+        let cell = format!("alpha/{}/L1", self.environment);
+        let request = EmitRequest {
+            plan: &plan,
+            cell: &cell,
+            stage: &stage,
+            completion: self.passed.then_some(completion.as_path()),
+            status: None,
+            gate_outcome: if self.passed { "success" } else { "failure" },
+            run: &run,
+            checkout: &ObjectId(HEAD.to_owned()),
+        };
+        let captured = ready(captured_test_proof(&request, &MainHistory::reachable(), &self.capture, &Clean)).expect("captured");
+        let envelope = ready(build_envelope_with(&request, &MainHistory::reachable(), EnvelopeGeneration::V2 { attempt_proof: captured.proof.as_ref() }))
+            .expect("an envelope");
+        (envelope, captured.proof)
+    }
+
+    /// `main`'s post-merge run whose only cell is this attempt's, its
+    /// observation artifact holding `envelope`.
+    fn run_of(&self, envelope: Vec<u8>) -> Scenario {
+        let environment = self.environment;
+        let mut scenario = on_branch(scenario(), "push", "main");
+        let owned = |pairs: &[(&str, &[u8])]| pairs.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect::<Members>();
+        let mut artifacts = vec![
+            ("ci-resolved-plan".to_owned(), owned(&[("resolved-plan.json", &proof_plan())])),
+            (format!("observation-alpha-L1-{environment}"), owned(&[("observation.json", &envelope)])),
+            (format!("junit-alpha-L1-{environment}"), owned(&[("L1/alpha.xml", self.report().as_bytes()), ("expected-L1.json", EXPECTED.as_bytes())])),
+        ];
+        if self.passed {
+            artifacts.push((format!("completion-alpha-L1-{environment}"), owned(&[("completion.json", &completion_in(environment, "L1"))])));
+        }
+        scenario.artifacts = artifacts;
+        scenario
+    }
+}
+
+fn collect_main(scenario: &Scenario) -> Collected {
+    collect_with(scenario, None, &MainHistory::reachable()).expect("collected")
+}
+
+/// Publishes `collected` to a fresh store, which it returns.
+fn publish(collected: &Collected) -> Arc<MemoryStore> {
+    let store = Arc::new(MemoryStore::new());
+    let temp = tempfile::tempdir().expect("evidence dir");
+    let pending = PendingStore::open(&temp.path().join("evidence"), &RepositoryContext::rusty_biscuit()).expect("pending");
+    for outcome in ready(publish_collected(collected, &client(store.clone()), &MainHistory::reachable(), &pending, &temp.path().join("scratch"))) {
+        assert_eq!(outcome.result.expect("published").status, BundleStatus::Published);
+    }
+    store
+}
+
+/// The cell record stored for `cell` (alpha's on `environment`).
+fn stored_record(store: &MemoryStore, environment: &str, gate: &str) -> CellRecord {
+    let prefix = format!("rb/revisions/main/alpha/{environment}/{gate}/");
+    let keys: Vec<String> = store.keys().into_iter().filter(|key| key.starts_with(&prefix)).collect();
+    let [key] = keys.as_slice() else { panic!("one revision under {prefix}: {:?}", store.keys()) };
+    CellRecord::load(&store.bytes(key).expect("the revision")).expect("a cell record")
+}
+
+/// `main`'s decision of alpha's L1 on `environment`, and its reasons.
+fn decided(store: Arc<MemoryStore>, environment: &str) -> (CellState, Option<ExecutionMode>, Vec<String>) {
+    let request = VerificationRequest::every_cell(RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(HEAD.to_owned()), parsed_plan(&proof_plan()))
+        .expect("request");
+    let result = ready(client(store).evaluate(&request)).expect("evaluates");
+    let wanted = CellKey { package: "alpha".into(), environment: environment.into(), gate: "L1".into() };
+    let decision = result.decisions.iter().find(|decision| decision.cell == wanted).expect("decided");
+    let mode = result.accepted_evidence.iter().find(|accepted| accepted.cell == wanted).and_then(|accepted| accepted.execution);
+    (decision.state, mode, decision.reasons.clone())
+}
+
+/// Alpha's passing L1 on ubuntu-latest captured natively at a host
+/// (`run` keeps the local and rig attempts apart) and staged as a
+/// capture bundle, then appended as the hook or a rig does.
+fn captured_bundle(run: &str) -> Arc<MemoryStore> {
+    let attempt = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, true);
+    let plan = parsed_plan(&proof_plan());
+    let identity = ready(evidence_client::recording::staged::cell_identity(&EmptyTree, &plan, &ObjectId(HEAD.to_owned()), "alpha", "L1"))
+        .expect("the plan's identity");
+    let root = attempt.path("run");
+    std::fs::create_dir_all(&root).expect("run root");
+    std::fs::write(root.join("alpha-L1.xml"), REPORT).expect("report");
+    std::fs::write(root.join("alpha-L1.expected.json"), EXPECTED).expect("listing");
+    let observed = crate::recording::observation(&crate::recording::Observed {
+        identity: &identity,
+        run,
+        ..crate::recording::Observed::new("alpha", "pass", REPORT.as_bytes())
+    });
+    let collection = json!({"schema_version": 3, "environment": "ubuntu-latest", "head": HEAD, "tree": TREE, "observations": [observed]});
+    let request = capture::FinishRequest {
+        staging: attempt.capture.staging.clone(),
+        session: attempt.capture.session.clone(),
+        context: RepositoryContext::rusty_biscuit(),
+        scope: Scope::Main,
+        reference: "refs/heads/main".into(),
+        collection: Some(collection.to_string().into_bytes()),
+        commands: Vec::new(),
+        run_root: root,
+        outcome: capture::AttemptOutcome::Completed,
+        tools: attempt.capture.tools.clone(),
+        build: attempt.capture.build.clone(),
+        archive: None,
+        companions: Vec::new(),
+        writes: capture::ProofWrites::AttemptProof,
+    };
+    let pending = PendingStore::open(&attempt.path("evidence"), &RepositoryContext::rusty_biscuit()).expect("pending");
+    let finished = ready(capture::finish(&request, &Clean, &EmptyTree, &evidence_client::recording::NativeFiles, &pending)).expect("finished");
+    assert_eq!(finished.proofs.len(), 1, "{:?}", finished.unproved);
+    let store = Arc::new(MemoryStore::new());
+    assert_eq!(ready(client(store.clone()).append(&finished.bundle)).expect("appended").status, BundleStatus::Published);
+    store
+}
+
+#[test]
+fn the_same_complete_work_from_a_hosted_rig_or_local_source_earns_the_same_qualification() {
+    let hosted = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, true);
+    let (envelope, proof) = hosted.emit();
+    let proof = proof.expect("a passing attempt is proved");
+    assert_eq!(
+        proof.coverage.references.iter().map(|reference| reference.name.as_str()).collect::<Vec<_>>(),
+        [LISTING_MEMBER],
+        "the hosted proof cites the junit artifact's listing member"
+    );
+    let collected = collect_main(&hosted.run_of(envelope));
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    let store = publish(&collected);
+    let record = stored_record(&store, "ubuntu-latest", "L1");
+    assert_eq!(record.generation(), 2);
+    let id = &collected.groups[0].observation_ids[0];
+    assert!(
+        record.attachments().iter().any(|attachment| attachment.observation_id == *id
+            && attachment.reference_kind == ReferenceKind::AttemptProofMember
+            && attachment.original_reference == LISTING_MEMBER),
+        "the cited member is bound by an attempt-proof-member attachment"
+    );
+    let hosted = decided(store, "ubuntu-latest");
+
+    let local = decided(captured_bundle("local1"), "ubuntu-latest");
+    let rig = decided(captured_bundle("rig1"), "ubuntu-latest");
+    assert_eq!(hosted, (CellState::Accepted, Some(ExecutionMode::Native), hosted.2.clone()), "{hosted:?}");
+    assert_eq!((local.0, local.1), (hosted.0, hosted.1), "local: {local:?}");
+    assert_eq!((rig.0, rig.1), (hosted.0, hosted.1), "rig: {rig:?}");
+}
+
+#[test]
+fn a_relocated_archive_qualifies_only_when_its_verification_accepted_it() {
+    let verified = Attempt::begin(WSL2, "L1", ExecutionMode::Archive, Some(ArchiveVerdict::Verified), true);
+    let (envelope, _) = verified.emit();
+    let state = decided(publish(&collect_main(&verified.run_of(envelope))), WSL2);
+    assert_eq!((state.0, state.1), (CellState::Accepted, Some(ExecutionMode::Archive)), "{state:?}");
+
+    let rejected = Attempt::begin(WSL2, "L1", ExecutionMode::Archive, Some(ArchiveVerdict::Rejected), true);
+    let (envelope, _) = rejected.emit();
+    let state = decided(publish(&collect_main(&rejected.run_of(envelope))), WSL2);
+    assert_ne!(state.0, CellState::Accepted, "{state:?}");
+    assert!(state.2.iter().any(|reason| reason.contains("execution-archive")), "{state:?}");
+
+    // A guest that ran natively relocated nothing it verified.
+    let native = Attempt::begin(WSL2, "L1", ExecutionMode::Native, None, true);
+    let (envelope, _) = native.emit();
+    let state = decided(publish(&collect_main(&native.run_of(envelope))), WSL2);
+    assert_ne!(state.0, CellState::Accepted, "{state:?}");
+    assert!(state.2.iter().any(|reason| reason.contains("execution-mode")), "{state:?}");
+}
+
+#[test]
+fn a_failed_gate_records_a_retained_failing_proof() {
+    let failed = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, false);
+    let (envelope, proof) = failed.emit();
+    let proof = proof.expect("a failed attempt keeps its proof");
+    assert_eq!(proof.checkout.after.tree, CheckOutcome::Unchecked, "nothing completed, so nothing was checked after");
+    let collected = collect_main(&failed.run_of(envelope));
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    let record = stored_record(&publish(&collected), "ubuntu-latest", "L1");
+    let id = &collected.groups[0].observation_ids[0];
+    assert_eq!(record.generation(), 2);
+    assert!(record.attempt_proofs().contains_key(id), "the failing observation keeps its proof");
+}
+
+#[test]
+fn incomplete_or_forged_hosted_test_proofs_earn_nothing() {
+    // A pass whose completion record is not in the run cannot be collected.
+    let attempt = Attempt::begin("ubuntu-latest", "L1", ExecutionMode::Native, None, true);
+    let (envelope, _) = attempt.emit();
+    let mut missing = attempt.run_of(envelope.clone());
+    missing.artifacts.retain(|(name, _)| !name.starts_with("completion-"));
+    let collected = collect_main(&missing);
+    assert!(collected.rejected.iter().any(|reason| reason.contains("absent or differs from the proof")), "{:?}", collected.rejected);
+    assert_eq!(observations(&collected), 0);
+
+    // A junit member that differs from the bytes the proof cites.
+    let mut tampered = attempt.run_of(envelope.clone());
+    tampered.artifacts[2].1[1].1 = b"{\"tampered\":true}".to_vec();
+    let collected = collect_main(&tampered);
+    assert_eq!(observations(&collected), 0, "{:?}", collected.rejected);
+
+    // An envelope produced by another run is not this run's evidence.
+    let other: Vec<u8> = edited(&envelope, |value| {
+        value["observation"]["producer"]["run_id"] = json!("501");
+        let body = lossless(&value["observation"]).as_object().expect("object").clone();
+        let identified = evidence_client::hosted::with_identity(&body);
+        value["observation"] = serde_json::from_str(&evidence_client::canonical::canonical(&identified)).expect("JSON");
+    });
+    let collected = collect_main(&attempt.run_of(other));
+    assert!(collected.rejected.iter().any(|reason| reason.contains("belongs to another run")), "{:?}", collected.rejected);
+    assert_eq!(observations(&collected), 0);
+}
+
+#[test]
+fn a_version_1_run_still_writes_version_1_records() {
+    let collected = collect_main(&on_branch(scenario(), "push", "main"));
+    assert!(collected.groups.iter().all(|group| group.attempt_proofs.is_empty()));
+    let store = publish(&collected);
+    assert_eq!(stored_record(&store, "ubuntu-latest", "L1").generation(), 1);
+    assert_eq!(stored_record(&store, "ubuntu-latest", "lint").generation(), 1);
+}
+
+/// Alpha's lint attempt on ubuntu-latest, captured: its status with
+/// `result`, and the proof `hosted command-proof` writes for it.
+fn lint_proof(result: &str, run: &str) -> (Vec<u8>, Vec<u8>) {
+    let attempt = Attempt::begin("ubuntu-latest", "lint", ExecutionMode::Native, None, true);
+    let status = serde_json::to_vec(&json!({
+        "package": "alpha", "job": "lint", "environment": "ubuntu-latest", "result": result,
+        "companions": {"ui-suite": {"outcome": if result == "success" { "success" } else { "failure" }, "duration_s": 1.0}},
+    }))
+    .expect("status");
+    std::fs::write(attempt.path("status.json"), &status).expect("status");
+    let mut record: Value = serde_json::from_slice(&completion("lint", &[])).expect("record");
+    record["run"] = json!(run);
+    std::fs::write(attempt.path("completion.json"), serde_json::to_vec(&record).expect("record")).expect("completion");
+    let plan = proof_plan();
+    let completion = (result == "success").then(|| attempt.path("completion.json"));
+    let context = RunContext { run_id: run.to_owned(), ..Attempt::run() };
+    let request = CommandProofRequest {
+        plan: &plan,
+        cell: "alpha/ubuntu-latest/lint",
+        status: &attempt.path("status.json"),
+        completion: completion.as_deref(),
+        argv: vec!["just".into(), "_lint".into(), "alpha".into()],
+        run: &context,
+        checkout: &ObjectId(HEAD.to_owned()),
+    };
+    let captured = ready(captured_command_proof(&request, &MainHistory::reachable(), &attempt.capture, &Clean)).expect("captured");
+    (status, proof_document(&captured.proof.expect("a finished command is proved")))
+}
+
+/// `main`'s run of [`scenario`] whose lint status artifact holds `status`
+/// and, when given, whose lint proof artifact holds `proof`. A failed lint
+/// leaves no completion record.
+fn lint_run(status: &[u8], proof: Option<&[u8]>) -> Scenario {
+    let mut scenario = on_branch(scenario(), "push", "main");
+    scenario.artifacts.retain(|(name, _)| !name.ends_with("-L1-ubuntu-latest"));
+    let failed = serde_json::from_slice::<Value>(status).expect("status")["result"] == "failure";
+    let artifact = scenario.artifacts.iter_mut().find(|(name, _)| name == "status-alpha-lint").expect("status artifact");
+    artifact.1 = vec![("status.json".to_owned(), status.to_vec())];
+    if failed {
+        scenario.artifacts.retain(|(name, _)| name != "completion-alpha-lint-ubuntu-latest");
+    }
+    if let Some(proof) = proof {
+        let name = attempt_proof_artifact("alpha", "lint", "ubuntu-latest");
+        scenario.artifacts.push((name, vec![(ATTEMPT_PROOF_FILE.to_owned(), proof.to_vec())]));
+    }
+    scenario.artifacts[0].1[0].1 = proof_plan();
+    scenario
+}
+
+#[test]
+fn a_command_proof_travels_in_its_own_artifact_and_is_stored_with_its_command() {
+    let (status, proof) = lint_proof("success", &RUN.to_string());
+    let collected = collect_main(&lint_run(&status, Some(&proof)));
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    let group = &collected.groups[0];
+    let id = group.commands[0].observation.id().to_owned();
+    let held = &group.attempt_proofs[&id];
+    assert!(matches!(&held.binding.original, OriginalContext::Run(run) if run.run_id == RUN.to_string()), "a command proof keeps its run");
+    assert_eq!(
+        (held.coverage.companions.len(), held.coverage.companions[0].outcome.as_str(), held.coverage.references[0].name.as_str()),
+        (1, "pass", "status-alpha-lint/status.json"),
+        "the companion outcome is the status writer's, cited by its member"
+    );
+    let record = stored_record(&publish(&collected), "ubuntu-latest", "lint");
+    assert_eq!(record.generation(), 2);
+    assert!(record.attempt_proofs().contains_key(&id));
+
+    let (status, proof) = lint_proof("failure", &RUN.to_string());
+    let collected = collect_main(&lint_run(&status, Some(&proof)));
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    let group = &collected.groups[0];
+    assert_eq!(group.commands[0].observation.body().outcome, "fail");
+    assert!(group.attempt_proofs.contains_key(group.commands[0].observation.id()), "a failed command keeps its proof");
+}
+
+#[test]
+fn a_command_proof_from_another_run_or_with_a_tampered_member_is_rejected() {
+    let (status, proof) = lint_proof("success", "501");
+    let collected = collect_main(&lint_run(&status, Some(&proof)));
+    assert!(collected.rejected.iter().any(|reason| reason.contains("attempt-proof.json") && reason.contains("/binding")), "{:?}", collected.rejected);
+    assert!(collected.groups.iter().all(|group| group.commands.is_empty()), "the cell is rejected whole");
+
+    let (status, proof) = lint_proof("success", &RUN.to_string());
+    let mut proof: Value = serde_json::from_slice(&proof).expect("proof");
+    proof["coverage"]["selection"]["argv"] = json!([]);
+    let collected = collect_main(&lint_run(&status, Some(&serde_json::to_vec(&proof).expect("JSON"))));
+    assert!(collected.rejected.iter().any(|reason| reason.contains("attempt-proof.json")), "{:?}", collected.rejected);
+
+    // The proof cites the status for its companion outcome, so a status
+    // rewritten after the proof was taken proves nothing.
+    let (status, proof) = lint_proof("success", &RUN.to_string());
+    let mut tampered: Value = serde_json::from_slice(&status).expect("status");
+    tampered["companions"]["ui-suite"]["duration_s"] = json!(2.0);
+    let collected = collect_main(&lint_run(&serde_json::to_vec(&tampered).expect("JSON"), Some(&proof)));
+    assert!(
+        collected.rejected.iter().any(|reason| reason.contains("status-alpha-lint/status.json is absent or differs from the attempt proof")),
+        "{:?}",
+        collected.rejected
+    );
+    assert!(collected.groups.iter().all(|group| group.commands.is_empty()));
 }

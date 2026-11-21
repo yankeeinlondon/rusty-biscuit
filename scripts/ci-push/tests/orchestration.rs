@@ -12,8 +12,11 @@ use std::collections::HashMap;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use chrono::NaiveDate;
+use evidence_client::activation::{Capabilities, PinReading, decide};
+use evidence_client::recording::capture::{CheckoutFacts, CheckoutInspector, HostFacts, HostPlatform};
 use gix::ObjectId;
 use rstest::rstest;
 
@@ -39,6 +42,8 @@ pub(super) const OTHER: &str = "2222222222222222222222222222222222222222";
 pub(super) const MAIN_TIP: &str = "3333333333333333333333333333333333333333";
 pub(super) const BASE_TIP: &str = "4444444444444444444444444444444444444444";
 pub(super) const ZERO: &str = "0000000000000000000000000000000000000000";
+/// The root tree of every fake commit.
+pub(super) const TREE: &str = "5555555555555555555555555555555555555555";
 pub(super) const GITHUB: &str = "git@github.com:owner/repo.git";
 pub(super) const ELSEWHERE: &str = "https://example.com/owner/repo.git";
 pub(super) const ARGUMENTS: &[u8] = b"--deleted\0gone.rs\0--\0kept.rs\0";
@@ -83,7 +88,7 @@ pub(super) enum Call {
     /// every argument.
     Python { script: String, cwd: PathBuf, args: Vec<String> },
     Note(ObjectId),
-    Gates { selection: Vec<String>, variables: HashMap<String, String> },
+    Gates { cwd: PathBuf, selection: Vec<String>, variables: HashMap<String, String> },
 }
 
 /// A one-shot change to the checkout, made while a named session call runs:
@@ -113,6 +118,8 @@ pub(super) struct Gates {
     pub(super) signal: Option<CancelSignal>,
     pub(super) head_after: Option<ObjectId>,
     pub(super) dirty_after: bool,
+    /// The gates leave an untracked file in the tree they ran in.
+    pub(super) tree_dirtied: bool,
     pub(super) report: Option<(&'static str, &'static str)>,
 }
 
@@ -126,8 +133,45 @@ impl Default for Gates {
             signal: None,
             head_after: None,
             dirty_after: false,
+            tree_dirtied: false,
             report: Some(("alpha-L1.xml", "<testsuites/>")),
         }
+    }
+}
+
+/// What Git reports about a gate checkout: always the expected head and
+/// [`TREE`], with an untracked file once the tree is dirtied.
+#[derive(Default)]
+pub(super) struct FakeCheckout {
+    pub(super) dirty_before: AtomicBool,
+    pub(super) dirty_after: AtomicBool,
+    pub(super) inspections: AtomicUsize,
+}
+
+impl CheckoutInspector for FakeCheckout {
+    fn inspect(
+        &self, _checkout: &Path, expected: &evidence_client::git_inputs::ObjectId,
+    ) -> Result<CheckoutFacts, evidence_client::EvidenceError> {
+        let first = self.inspections.fetch_add(1, Ordering::SeqCst) == 0;
+        let dirty = if first { &self.dirty_before } else { &self.dirty_after };
+        let tree = evidence_client::git_inputs::ObjectId(TREE.to_owned());
+        Ok(CheckoutFacts {
+            head: Some(expected.clone()),
+            tree: Some(tree.clone()),
+            expected_tree: Some(tree),
+            linked: true,
+            untracked: if dirty.load(Ordering::SeqCst) { vec!["stray.txt".to_owned()] } else { Vec::new() },
+            ..CheckoutFacts::default()
+        })
+    }
+}
+
+/// An Apple-silicon macOS host.
+pub(super) struct FakeHost;
+
+impl HostFacts for FakeHost {
+    fn platform(&self) -> Result<HostPlatform, evidence_client::EvidenceError> {
+        HostPlatform::new("macos", false, "aarch64")
     }
 }
 
@@ -166,6 +210,11 @@ pub(super) struct Fake {
     /// the Git-note path is authoritative.
     pub(super) store: EvidenceStore,
     pub(super) authority: evidence_client::migration::AuthorityReading,
+    /// What the fake read from main's pin at the authority's commit; absent
+    /// by default, which keeps every authority on the previous generations.
+    pub(super) pin: PinReading,
+    /// The generations the client advertises; this build's by default.
+    pub(super) runtime: Capabilities,
     /// `record-cells` prints a valid version-2 receipt of the staged
     /// reports instead of a stub.
     pub(super) valid_receipt: bool,
@@ -174,6 +223,9 @@ pub(super) struct Fake {
     /// Each `--apply-to` run's `(flag, file contents)` of its evidence
     /// inputs, read before the staging directory goes.
     pub(super) applied: Vec<HashMap<String, Vec<u8>>>,
+    pub(super) checkout: FakeCheckout,
+    /// How many diagnostics had been emitted when the gates started.
+    pub(super) emitted_before_gates: Option<usize>,
     cancelled: Cell<Option<CancelSignal>>,
     /// The `--arguments-file` contents each planner run was handed.
     arguments_seen: Vec<Vec<u8>>,
@@ -223,10 +275,14 @@ impl Fake {
             status_unreadable: false,
             store: EvidenceStore::Unconfigured,
             authority: super::bucket::reading("notes"),
+            pin: PinReading::Absent,
+            runtime: Capabilities::runtime(),
             valid_receipt: false,
             inbox_attempts: 0,
             inbox_failure: false,
             applied: Vec::new(),
+            checkout: FakeCheckout::default(),
+            emitted_before_gates: None,
             cancelled: Cell::new(None),
             arguments_seen: Vec::new(),
             counts: HashMap::new(),
@@ -439,6 +495,8 @@ impl PushSession for Fake {
                     .or_else(|| self.plans.get(&head))
                     .copied()
                     .unwrap_or(MACOS_EXECUTING);
+                // The real planner plans the revision it is given.
+                let plan = plan.replace("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", &head.to_string());
                 std::fs::write(value(&args, "--plan-out"), plan).unwrap();
                 b"{\"scope\": \"doc\"}\n".to_vec()
             }
@@ -485,6 +543,7 @@ impl PushSession for Fake {
 
     fn run_gates(
         &mut self,
+        cwd: &Path,
         selection: &[String],
         variables: &[(OsString, OsString)],
         staging: &Path,
@@ -494,14 +553,24 @@ impl PushSession for Fake {
             .map(|(name, value)| (name.to_string_lossy().into_owned(), value.to_string_lossy().into_owned()))
             .collect();
         self.calls.push(Call::Gates {
+            cwd: cwd.to_owned(),
             selection: selection.to_vec(),
             variables: variables.clone(),
         });
+        self.emitted_before_gates = Some(self.emitted.len());
         assert!(staging.is_dir());
         let gates = self.gates.clone();
         let reports = PathBuf::from(&variables["BISCUIT_CI_REPORTS_OUT"]);
         if let Some((name, body)) = gates.report {
             std::fs::write(reports.join(name), body).unwrap();
+        }
+        std::fs::write(
+            reports.join("build-facts.json"),
+            r#"{"rust":"1.97.1","target":"aarch64-apple-darwin","nextest":"cargo-nextest 0.9.100","rustflags":"","profile":"test","linker":"default"}"#,
+        )
+        .unwrap();
+        if gates.tree_dirtied {
+            self.checkout.dirty_after.store(true, Ordering::SeqCst);
         }
         if variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") && self.valid_receipt {
             let directory = reports.join("public-listings").join("L1");
@@ -544,8 +613,19 @@ impl PushSession for Fake {
         self.environment.map(str::to_owned)
     }
 
-    fn evidence_authority(&mut self, _: &tokio::runtime::Runtime) -> evidence_client::migration::AuthorityReading {
-        self.authority.clone()
+    fn checkout_inspector(&self) -> &dyn CheckoutInspector {
+        &self.checkout
+    }
+
+    fn host_facts(&self) -> &dyn HostFacts {
+        &FakeHost
+    }
+
+    fn evidence_activation(
+        &mut self, _: &tokio::runtime::Runtime,
+    ) -> (evidence_client::migration::AuthorityReading, evidence_client::activation::Activation) {
+        let activation = decide(self.authority.authority, &self.pin, &self.runtime);
+        (self.authority.clone(), activation)
     }
 
     fn evidence_store(&mut self) -> EvidenceStore {
@@ -1311,7 +1391,7 @@ fn an_override_or_dirty_checkout_replans_and_publishes_no_validation(
     fake.dirty = dirty;
     let (outcome, fake) = push(fake, "strict", selection, &main_push(MAIN_TIP));
     assert_eq!(outcome.exit_code, 0);
-    let Call::Gates { selection: selectors, variables } = fake.gate_calls()[0].clone() else { panic!() };
+    let Call::Gates { selection: selectors, variables, .. } = fake.gate_calls()[0].clone() else { panic!() };
     assert!(!variables.contains_key("BISCUIT_CI_PLAN_IN"), "the gates replan");
     if selection.is_some() {
         assert_eq!(selectors, ["alpha", "beta"]);
@@ -1379,8 +1459,7 @@ fn an_interrupted_run_blocks_even_in_warn_and_withholds_validation(#[case] gates
 }
 
 #[rstest]
-#[case::head_moved(Gates { head_after: Some(id(OTHER)), ..Gates::default() }, WithholdReason::HeadChanged)]
-#[case::dirtied(Gates { dirty_after: true, ..Gates::default() }, WithholdReason::FinalDirty)]
+#[case::tree_dirtied(Gates { tree_dirtied: true, ..Gates::default() }, WithholdReason::SnapshotChanged)]
 #[case::no_plan(Gates { plan: false, ..Gates::default() }, WithholdReason::NoLocalPlan)]
 #[case::no_manifest(Gates { manifest: false, ..Gates::default() }, WithholdReason::EmptyManifest)]
 fn a_run_that_is_not_the_outgoing_trees_withholds_validation(#[case] gates: Gates, #[case] reason: WithholdReason) {

@@ -39,6 +39,7 @@ pub use inbox::{InboxReader, InboxRefVersion, InboxRound, InboxSnapshot, Verifie
 pub use lineage::{merge_observations, retry_predecessor};
 pub use lookup::{FRESHNESS_ROUNDS, evaluate_sources, input_descriptors};
 pub(crate) use lookup::evaluate;
+pub(crate) use execution::feature_list;
 pub use plan::{PLAN_SIZE_LIMIT, Plan, PlanGeneration, PlannedBuild, PlannedCell, PlannedCompanion, ReportingFacts};
 pub use plan::environment::ExecutionContract;
 pub use plan::reporting::{

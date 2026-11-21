@@ -14,17 +14,25 @@ The pass is resumable by construction rather than by bookkeeping:
 2. The cells already proved are found by the same verifier post-merge CI runs,
    with the all-zero bootstrap base, so a cell proved by any earlier pass, the
    pre-push hook, or another host is reused and never run again. Which
-   verifier follows the evidence authority (`evidence_client.py authority`):
-   `notes` fetches the rig environments' notes and runs
-   `local_evidence.verify_cells`; `r2` asks `evidence-client verify`; `paused`
-   reuses nothing, so every owed cell runs and stays unproved until cutover.
+   verifier follows the evidence authority, read once with the activation
+   (`evidence_client.py activation`): `notes` fetches the rig environments'
+   notes and runs `local_evidence.verify_cells`; `r2` asks `evidence-client
+   verify`; `paused` reuses nothing, so every owed cell runs and stays
+   unproved until cutover. The activation's plan generation is the one
+   resolved; when it refuses credit nothing is verified, every owed cell
+   runs, and `cross-check.sh` publishes none of it.
 3. Each package still owing a cell runs `scripts/cross-check.sh <package>
    --os windows|wsl`. That script publishes one observation per finished leg
    the moment the leg ends, so an interruption loses only the leg in flight.
-4. After every run the package's cells are verified again; the state file
-   (`<evidence dir>/seed/<seed id>/state.json`) records each attempt. It is a
-   progress report, never a source of proof: deleting it changes nothing a
-   rerun decides.
+   Under `r2` the legs are chosen by mode rather than left to the default:
+   `--mode native` on native Windows and `--mode archive` on WSL2, which
+   consumes the relocated Linux archive. Either leg is judged by the facts it
+   captured, not by the host that ran it.
+4. After every run the whole pass is verified again by the same verifier,
+   so a cell another host proved meanwhile is reused rather than run. The
+   state file (`<evidence dir>/seed/<seed id>/state.json`) records each
+   attempt. It is a progress report, never a source of proof: deleting it
+   changes nothing a rerun decides.
 
 Running the command again continues where it stopped. A pass pinned to an
 older revision keeps its proof; post-merge CI reuses it wherever the cell's
@@ -38,13 +46,20 @@ Running Level 1 again would not prove it.
 The exit code is 0 only when every requested cell is proved or a governed
 accepted gap. A busy or unreachable rig, a missing `BUILD_*` host, a failed
 run, a run that published nothing, and a gate the transport cannot run each
-leave their cells unproved and are reported separately.
+leave their cells unproved and are reported separately, and every unproved
+cell is listed at the end. An attempt that was retained locally or never
+verified completes nothing: only proof the verifier reads does. Under `r2`
+without a bucket reader configured on this host (the `EVIDENCE_R2_*` or
+`EVIDENCE_R2_READ_*` variables, or the evidence client's `config.json`), a
+leg can submit to the inbox but nothing here can verify it, so such a cell
+is reported as `inbox-only`.
 """
 
 from __future__ import annotations
 
 import argparse
 import contextlib
+import functools
 import hashlib
 import json
 import os
@@ -64,6 +79,15 @@ import schema  # noqa: E402
 SEED_ENVIRONMENTS = {"windows": "windows-latest", "wsl": "wsl2-ubuntu"}
 #: The variable that declares each rig, as `cross-check.sh` reads it.
 HOST_VARIABLES = {"windows": "BUILD_WIN", "wsl": "BUILD_WSL"}
+#: The `cross-check.sh --mode` each leg runs under `r2`. Native Windows is
+#: native-capable, so it skips producing an archive; WSL2 runs only a verified
+#: archive (any native WSL2 leg is smoke).
+R2_LEG_MODES = {"windows": "native", "wsl": "archive"}
+#: Any variable of either bucket credential family, as the evidence client
+#: reads them (`evidence-client/lib/src/config.rs`).
+BUCKET_VARIABLE_PREFIXES = ("EVIDENCE_R2_",)
+#: The evidence client's host configuration file, below the home directory.
+BUCKET_CONFIG_FILE = Path(".rusty-biscuit/evidence-client/config.json")
 #: The gates `cross-check.sh` executes and publishes: its archive consumers
 #: list and run the Level 1 recipe only.
 SEED_GATES = frozenset({"L1"})
@@ -146,10 +170,15 @@ def fetch_notes(cwd: Path = ROOT) -> list[str]:
     return warnings
 
 
-def resolve_plan(path: Path, cwd: Path = ROOT) -> dict[str, Any]:
+def resolve_plan(
+    path: Path, cwd: Path = ROOT, generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION
+) -> dict[str, Any]:
+    """The pass's plan at `generation`, which the activation decides; the
+    planner's default generation is passed as no flag at all."""
+    selected = [] if generation == schema.RESOLVED_PLAN_SCHEMA_VERSION else ["--plan-generation", str(generation)]
     subprocess.run(
         [sys.executable, str(ROOT / "scripts/ci/affected_scope.py"), "--all", "--event",
-         "push", "--resolved-plan", "--plan-out", str(path)],
+         "push", "--resolved-plan", *selected, "--plan-out", str(path)],
         cwd=cwd, check=True, stdout=subprocess.DEVNULL, timeout=600,
     )
     return schema.loads_strict(path.read_text(encoding="utf-8"))
@@ -193,9 +222,13 @@ class Pass:
             self.cells.append(Cell(cell["package"], cell["environment"], cell["gate"], cell["state"]))
         self.cells.sort(key=lambda cell: (cell.package, cell.environment, cell.gate))
 
-    def refresh(self) -> None:
+    def refresh(self, running: list[Cell] = ()) -> set[tuple[str, str, str]]:
+        """Re-derive every cell but `running` (the leg just run, which the
+        caller classifies) from the verifier; the proved set."""
         proved = self.verify(self.plan_path, self.commit)
         for cell in self.cells:
+            if cell in running or cell.status == "proved":
+                continue
             if cell.state == "accepted-gap":
                 cell.status, cell.detail = "gap", "governed accepted gap; nothing to prove"
             elif (cell.package, cell.environment, cell.gate) in proved:
@@ -205,6 +238,7 @@ class Pass:
                     "unsupported",
                     f"the seed runs Level 1 only; this {cell.gate} cell stays for post-merge CI",
                 )
+        return proved
 
     def owing(self) -> list[tuple[str, str]]:
         """`(package, os)` pairs that still have an unproved cell, in order."""
@@ -247,23 +281,42 @@ def verifier_for(authority: str) -> Callable[[Path, str], set[tuple[str, str, st
     return {"notes": verified_cells, "r2": client_verified_cells}.get(authority, nothing_verified)
 
 
-def classify(exit_code: int, proved: bool) -> tuple[str, str]:
+def bucket_reader_configured(environ: dict[str, str] | None = None, home: Path | None = None) -> bool:
+    """Whether this host names a bucket credential the verifier could read
+    with. Presence only: the client itself validates what it finds."""
+    environ = os.environ if environ is None else environ
+    if any(name.startswith(BUCKET_VARIABLE_PREFIXES) and value for name, value in environ.items()):
+        return True
+    return ((Path.home() if home is None else home) / BUCKET_CONFIG_FILE).is_file()
+
+
+def classify(exit_code: int, proved: bool, inbox_only: bool = False) -> tuple[str, str]:
     if proved:
         return "proved", "proved by this pass"
     if exit_code == EXIT_BUSY:
         return "busy", "the rig's clone is locked by another run; rerun to retry"
     if exit_code == EXIT_UNREACHABLE:
         return "unreachable", "ssh could not reach the rig"
+    if exit_code == 0 and inbox_only:
+        return "inbox-only", (
+            "submitted to the inbox at most; no bucket reader is configured here, "
+            "so nothing verifies it and the cell stays unproved"
+        )
     if exit_code == 0:
-        return "unproved", "the run passed but published no qualifying observation; see its log"
+        return "unproved", (
+            "the run passed but no verified proof exists: an unsubmitted or retained "
+            "attempt completes nothing; see its log"
+        )
     return "failed", f"cross-check exited {exit_code}; a completed failure is published and blocks reuse"
 
 
-def run_cross_check(package: str, os_name: str, log: Path) -> int:
-    """One `cross-check.sh` leg, streamed to the terminal and kept in `log`."""
+def run_cross_check(package: str, os_name: str, log: Path, modes: dict[str, str] | None = None) -> int:
+    """One `cross-check.sh` leg, streamed to the terminal and kept in `log`.
+    `modes` picks the leg's `--mode` by OS; absent, the script's default."""
+    mode = ["--mode", modes[os_name]] if modes and os_name in modes else []
     with log.open("w", encoding="utf-8") as sink:
         process = subprocess.Popen(
-            [str(ROOT / "scripts/cross-check.sh"), package, "--os", os_name],
+            [str(ROOT / "scripts/cross-check.sh"), package, "--os", os_name, *mode],
             cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         assert process.stdout is not None
@@ -342,7 +395,8 @@ def pass_lock(directory: Path) -> Iterator[None]:
         lock.rmdir()
 
 
-def render(seed: Pass, hosts: dict[str, str | None], out: Any = sys.stdout) -> None:
+def render(seed: Pass, hosts: dict[str, str | None], out: Any = None) -> None:
+    out = out or sys.stdout
     by_status: dict[str, int] = {}
     for cell in seed.cells:
         by_status[cell.status] = by_status.get(cell.status, 0) + 1
@@ -357,6 +411,19 @@ def render(seed: Pass, hosts: dict[str, str | None], out: Any = sys.stdout) -> N
             "cannot run; they stay unproved for post-merge CI",
             file=out,
         )
+    if by_status.get("gap"):
+        print(f"{by_status['gap']} governed accepted gap(s): nothing to prove", file=out)
+
+
+def render_unproved(seed: Pass, out: Any = None) -> None:
+    """Every cell still owed, so a nonzero exit names its work."""
+    out = out or sys.stdout
+    unproved = seed.unproved()
+    if not unproved:
+        return
+    print(f"\n{len(unproved)} cell(s) remain unproved:", file=out)
+    for cell in unproved:
+        print(f"  {cell.key}  ({cell.status})", file=out)
 
 
 def run(
@@ -365,6 +432,7 @@ def run(
     state_path: Path,
     state: dict[str, Any],
     leg: Callable[[str, str, Path], int],
+    inbox_only: bool = False,
 ) -> None:
     attempts: dict[str, list[dict[str, Any]]] = state.setdefault("attempts", {})
     for package, os_name in seed.owing():
@@ -373,6 +441,8 @@ def run(
             if cell.package == package and cell.environment == SEED_ENVIRONMENTS[os_name]
             and cell.status in OWING
         ]
+        if not cells:  # proved since the pass began, by an earlier refresh
+            continue
         if not hosts.get(os_name):
             for cell in cells:
                 cell.status, cell.detail = "no-host", f"{HOST_VARIABLES[os_name]} is not set"
@@ -381,10 +451,10 @@ def run(
         log.parent.mkdir(parents=True, exist_ok=True)
         print(f"\n== {package} on {SEED_ENVIRONMENTS[os_name]} ({hosts[os_name]})", flush=True)
         exit_code = leg(package, os_name, log)
-        proved = seed.verify(seed.plan_path, seed.commit)
+        proved = seed.refresh(cells)
         for cell in cells:
             cell.status, cell.detail = classify(
-                exit_code, (cell.package, cell.environment, cell.gate) in proved
+                exit_code, (cell.package, cell.environment, cell.gate) in proved, inbox_only
             )
         attempts.setdefault(f"{package}/{os_name}", []).append(
             {"exit_code": exit_code, "log": str(log),
@@ -407,7 +477,25 @@ def main(argv: list[str] | None = None) -> int:
     evidence = Path(os.environ.get("BISCUIT_CI_EVIDENCE_DIR") or Path.home() / ".rusty-biscuit/ci-evidence")
     try:
         commit, tree = pin_revision(args.revision, preview=args.plan)
-        authority = evidence_client.authority()
+        # One canonical main reading: its authority picks the verifier, its
+        # generation the plan, and its credit whether anything is reused.
+        decision = evidence_client.activation()
+        authority = decision["authority"]
+        print(f"evidence generations: {decision['state']} ({decision['reason']}): {decision['detail']}")
+        if not decision["credit"]:
+            print(
+                f"warning: evidence credit and writes are refused ({decision['reason']}): nothing is "
+                "reused or published; every owed cell runs and stays unproved",
+                file=sys.stderr,
+            )
+        inbox_only = authority == "r2" and decision["writes"] and not bucket_reader_configured()
+        if inbox_only:
+            print(
+                "warning: no bucket reader is configured on this host: legs submit to the "
+                "inbox only, nothing they publish can be verified here, and every owed cell "
+                "stays unproved",
+                file=sys.stderr,
+            )
         if authority == "notes":
             for warning in fetch_notes():
                 print(f"warning: {warning}", file=sys.stderr)
@@ -419,11 +507,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         with tempfile.TemporaryDirectory(prefix="ci-seed-") as scratch:
             plan_path = Path(scratch) / "plan.json"
-            plan = resolve_plan(plan_path)
+            plan = resolve_plan(plan_path, generation=decision["plan_generation"])
             identity = seed_id(commit, plan_path)
             directory = evidence / "seed" / identity
-            seed = Pass(plan_path, plan, commit, oses, set(args.package) if args.package else None,
-                        verifier_for(authority))
+            verify = verifier_for(authority) if decision["credit"] else nothing_verified
+            seed = Pass(plan_path, plan, commit, oses, set(args.package) if args.package else None, verify)
             if args.package and not seed.cells:
                 raise SeedError(f"no {'/'.join(oses)} cell is planned for {', '.join(args.package)}")
             seed.refresh()
@@ -440,11 +528,15 @@ def main(argv: list[str] | None = None) -> int:
                     "pinned": {"revision": commit, "tree": tree},
                     "plan": {"sha256": file_digest(plan_path), "cell_count": len(seed.cells)},
                 }
-                run(seed, hosts, state_path, state, run_cross_check)
+                leg = run_cross_check
+                if authority == "r2":
+                    leg = functools.partial(run_cross_check, modes=R2_LEG_MODES)
+                run(seed, hosts, state_path, state, leg, inbox_only)
                 state["cells"] = {cell.key: cell.status for cell in seed.cells}
                 write_state(state_path, state)
             print(f"\nseed {identity}: state in {state_path}")
             render(seed, hosts)
+            render_unproved(seed)
             return 1 if seed.unproved() else 0
     except SeedError as error:
         print(f"ci-seed: {error}", file=sys.stderr)

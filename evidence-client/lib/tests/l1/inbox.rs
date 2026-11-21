@@ -86,6 +86,10 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> Self {
+        Self::in_environment(ENVIRONMENT)
+    }
+
+    fn in_environment(environment: &str) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let repository = gix::init_bare(temp.path()).unwrap();
         let tree = repository.write_object(gix::objs::Tree::empty()).unwrap().detach();
@@ -96,11 +100,12 @@ impl Fixture {
             repository_id: RepositoryContext::rusty_biscuit().repository_id,
             reference: "refs/heads/unpushed".to_owned(), head, tree,
         };
-        let environment = ENVIRONMENT.to_owned();
+        let environment = environment.to_owned();
         let cell = CellKey { package: "queue".to_owned(), environment: environment.clone(), gate: "L1".to_owned() };
         Self { _temp: temp, repository, git, manifest: InboxManifest {
             source: source.clone(), environment, collections: Vec::new(), attachments: Vec::new(),
             cells: vec![InboxCell { cell, inputs: format!("tree-{}", source.tree.0), expected_listing: None }],
+            attempt_proofs: None,
         }, members: BTreeMap::new() }
     }
 
@@ -368,14 +373,15 @@ fn inbox_pending_replay_uses_exact_staged_bytes_and_refuses_replaced_members() {
     let remote = bare.path().to_str().unwrap();
     let repo = fixture._temp.path();
     let accepted = ready(submit_saved(repo, remote, &recorded.bundle)).unwrap();
-    assert_eq!(accepted.0, staged.reference());
+    assert_eq!(accepted.reference, staged.reference());
+    assert_eq!(accepted.state, evidence_client::inbox::SubmissionState::Submitted);
     assert_eq!(ready(submit_saved(repo, remote, &recorded.bundle)).unwrap(), accepted);
     let deletion = std::process::Command::new("git").current_dir(bare.path())
-        .args(["update-ref", "-d", &accepted.0, &accepted.1.0]).output().unwrap();
+        .args(["update-ref", "-d", &accepted.reference, &accepted.commit.0]).output().unwrap();
     assert!(deletion.status.success(), "{:?}", deletion.stderr);
     let absent = ready(submit_saved(repo, remote, &recorded.bundle)).unwrap_err();
     assert!(absent.to_string().contains("durable lifetime acknowledgment"), "{absent}");
-    assert!(GixObjects::open(bare.path()).unwrap().resolve(&accepted.0).unwrap().is_none());
+    assert!(GixObjects::open(bare.path()).unwrap().resolve(&accepted.reference).unwrap().is_none());
 
     let path = recorded.bundle.path().join("members").join(&original.sha256);
     std::fs::write(path, b"replaced after staging").unwrap();
@@ -853,4 +859,388 @@ fn a_version_9_check_that_compiles_dependents_is_never_reused() {
         .find(|outcome| outcome.cell.environment == "ubuntu-latest" && outcome.cell.gate == "check")
         .unwrap();
     assert_eq!((check.outcome, check.reason.as_deref(), check.dispatch), (Outcome::Unproved, Some("not-reusable"), true));
+}
+
+// --- version 2: attempt proofs through the public inbox ------------------------
+
+/// The only observation of `fixture`'s test collection.
+fn observation_id(fixture: &Fixture) -> String {
+    let member = &fixture.manifest.collections[0];
+    let collection: Value = serde_json::from_slice(&fixture.members[&format!("collections/{}", member.sha256)]).unwrap();
+    collection["observations"][0]["observation_id"].as_str().unwrap().to_owned()
+}
+
+/// A proof of `fixture`'s test observation citing the selected listing the
+/// observation already carries.
+fn listing_proof(fixture: &Fixture) -> evidence_client::contracts::AttemptProof {
+    use evidence_client::contracts::{OriginalContext, Selection, SupplementalRef};
+    let listing = fixture.manifest.cells[0].expected_listing.clone().unwrap();
+    let source = &fixture.manifest.source;
+    let mut proof = crate::attempt_proofs::sample_proof();
+    proof.binding.cell = fixture.manifest.cells[0].cell.clone();
+    proof.binding.head = source.head.0.clone();
+    proof.binding.tree = source.tree.0.clone();
+    proof.binding.original = OriginalContext::Collection(fixture.manifest.collections[0].sha256.clone());
+    proof.coverage.selection = Selection::Tests { filter: None, listing: "expected-L1.json".to_owned() };
+    proof.coverage.companions = Vec::new();
+    proof.coverage.references = vec![SupplementalRef { name: "expected-L1.json".to_owned(), sha256: listing.sha256, bytes: listing.bytes }];
+    proof
+}
+
+/// The passing hook fixture at version 2 with `proof` keyed by its
+/// observation.
+fn proven_fixture() -> Fixture {
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let proof = listing_proof(&fixture);
+    fixture.manifest.attempt_proofs = Some(BTreeMap::from([(observation_id(&fixture), proof)]));
+    fixture
+}
+
+#[test]
+fn a_version_2_submission_round_trips_and_a_version_1_manifest_is_unchanged() {
+    let mut fixture = proven_fixture();
+    let proofs = fixture.manifest.attempt_proofs.take();
+    let v1: Value = serde_json::from_str(&fixture.manifest.to_canonical().unwrap()).unwrap();
+    assert_eq!(v1["schema_version"], 1);
+    assert!(v1.get("attempt_proofs").is_none());
+
+    fixture.manifest.attempt_proofs = proofs;
+    let first = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    let second = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    assert_eq!((first.reference(), first.commit()), (second.reference(), second.commit()));
+    let read = ready(validate(&fixture.git, fixture.manifest.source.repository_id, first.reference(), first.commit())).unwrap();
+    assert_eq!(read.manifest(), &fixture.manifest);
+    let bytes = read.member("manifest.json").unwrap();
+    assert_eq!(bytes, fixture.manifest.to_canonical().unwrap().as_bytes());
+    assert_eq!(InboxManifest::load(bytes).unwrap().to_canonical().unwrap().as_bytes(), bytes);
+    let v2: Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(v2["schema_version"], 2);
+    assert_eq!(v2["attempt_proofs"].as_object().unwrap().len(), 1);
+
+    fixture.manifest.attempt_proofs = Some(BTreeMap::new());
+    let empty = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
+    assert_ne!(empty.reference(), first.reference());
+    assert_eq!(empty.manifest().attempt_proofs, Some(BTreeMap::new()));
+}
+
+/// A case name, the pointer its error names, and its one edit to a manifest.
+type ManifestCase = (&'static str, &'static str, Box<dyn Fn(&mut Value)>);
+
+#[test]
+fn inbox_proof_map_shapes_are_refused_at_their_pointer() {
+    let fixture = proven_fixture();
+    let good: Value = serde_json::from_str(&fixture.manifest.to_canonical().unwrap()).unwrap();
+    let id = observation_id(&fixture);
+    let entry = good["attempt_proofs"][&id].clone();
+    let load = |edit: &dyn Fn(&mut Value)| {
+        let mut candidate = good.clone();
+        edit(&mut candidate);
+        InboxManifest::load(candidate.to_string().as_bytes()).map_err(|error| error.to_string())
+    };
+    assert!(load(&|_| {}).is_ok());
+    let cases: [ManifestCase; 7] = [
+        ("null map", "/attempt_proofs", Box::new(|value| value["attempt_proofs"] = Value::Null)),
+        ("missing map", "attempt_proofs", Box::new(|value| { value.as_object_mut().unwrap().remove("attempt_proofs"); })),
+        ("array map", "/attempt_proofs", Box::new(|value| value["attempt_proofs"] = json!([]))),
+        ("map on version 1", "/attempt_proofs", Box::new(|value| value["schema_version"] = json!(1))),
+        ("malformed ID", "/attempt_proofs/ABC", Box::new(move |value| value["attempt_proofs"] = json!({"ABC": entry.clone()}))),
+        ("unknown proof field", "extra", Box::new(|value| {
+            let key = value["attempt_proofs"].as_object().unwrap().keys().next().unwrap().clone();
+            value["attempt_proofs"][&key]["extra"] = json!(1);
+        })),
+        ("null proof", "/attempt_proofs/", Box::new(|value| {
+            let key = value["attempt_proofs"].as_object().unwrap().keys().next().unwrap().clone();
+            value["attempt_proofs"][&key] = Value::Null;
+        })),
+    ];
+    for (name, pointer, edit) in &cases {
+        let error = load(edit.as_ref()).expect_err(name);
+        assert!(error.contains(pointer), "{name}: {error}");
+    }
+}
+
+#[test]
+fn an_inbox_proof_must_supplement_an_observation_and_carry_only_public_values() {
+    use evidence_client::contracts::{OriginalContext, SupplementalRef};
+    let fixture = proven_fixture();
+    let id = observation_id(&fixture);
+    let refuse = |edit: &dyn Fn(&mut BTreeMap<String, evidence_client::contracts::AttemptProof>)| {
+        let mut manifest = fixture.manifest.clone();
+        edit(manifest.attempt_proofs.as_mut().unwrap());
+        ready(prepare_members(&fixture.git, &manifest, fixture.members.clone())).unwrap_err().to_string()
+    };
+    let edit_proof = |change: fn(&mut evidence_client::contracts::AttemptProof)| {
+        let id = id.clone();
+        move |proofs: &mut BTreeMap<String, evidence_client::contracts::AttemptProof>| change(proofs.get_mut(&id).unwrap())
+    };
+    let orphan = refuse(&|proofs| {
+        let proof = proofs.remove(&id).unwrap();
+        proofs.insert("e".repeat(64), proof);
+    });
+    assert!(orphan.contains("does not retain"), "{orphan}");
+    let binding = refuse(&edit_proof(|proof| proof.binding.original = OriginalContext::Collection("f".repeat(64))));
+    assert!(binding.contains("/binding"), "{binding}");
+    let unretained = refuse(&edit_proof(|proof| {
+        proof.coverage.references[0] = SupplementalRef { name: "expected-L1.json".to_owned(), sha256: "d".repeat(64), bytes: 4 };
+    }));
+    assert!(unretained.contains("not a member its observation carries"), "{unretained}");
+    let tampered = refuse(&edit_proof(|proof| proof.coverage.references[0].bytes += 1));
+    assert!(tampered.contains("not a member its observation carries"), "{tampered}");
+    for private in [
+        edit_proof(|proof| proof.execution.build.linker = "/usr/bin/cc".to_owned()),
+        edit_proof(|proof| proof.execution.build.flags = vec!["-L/home/someone/lib".to_owned()]),
+        edit_proof(|proof| proof.execution.tools.rust = "$HOME".to_owned()),
+        edit_proof(|proof| proof.execution.build.flags = vec!["GITHUB_TOKEN=credential-shaped-fixture".to_owned()]),
+        edit_proof(|proof| proof.execution.platform.target = "C:\\Users\\someone".to_owned()),
+    ] {
+        let error = refuse(&private);
+        assert!(error.contains("outside its public projection"), "{error}");
+    }
+}
+
+#[test]
+fn the_read_path_refuses_a_version_2_submission_that_prepare_would_refuse() {
+    let mut fixture = proven_fixture();
+    let valid = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    // A submission built without the producer's checks: the same members and
+    // a manifest whose proof names no observation of the submission.
+    let proofs = fixture.manifest.attempt_proofs.as_mut().unwrap();
+    let proof = proofs.pop_first().unwrap().1;
+    proofs.insert("e".repeat(64), proof);
+    let manifest = fixture.manifest.to_canonical().unwrap();
+    let reference = fixture.manifest.reference().unwrap();
+    let blob = |bytes: &[u8]| fixture.repository.write_blob(bytes).unwrap().detach();
+    let entry = |name: &str, mode: gix::objs::tree::EntryKind, oid| gix::objs::tree::Entry { mode: mode.into(), filename: name.into(), oid };
+    let tree = |mut entries: Vec<gix::objs::tree::Entry>| {
+        entries.sort_by(|left, right| left.filename.cmp(&right.filename));
+        fixture.repository.write_object(gix::objs::Tree { entries }).unwrap().detach()
+    };
+    let members = |prefix: &str| fixture.members.iter().filter_map(|(path, bytes)| {
+        path.strip_prefix(prefix).map(|name| entry(name, gix::objs::tree::EntryKind::Blob, blob(bytes)))
+    }).collect::<Vec<_>>();
+    let sha256 = tree(vec![entry("sha256", gix::objs::tree::EntryKind::Tree, tree(members("blobs/sha256/")))]);
+    let root = tree(vec![
+        entry("blobs", gix::objs::tree::EntryKind::Tree, sha256),
+        entry("collections", gix::objs::tree::EntryKind::Tree, tree(members("collections/"))),
+        entry("manifest.json", gix::objs::tree::EntryKind::Blob, blob(manifest.as_bytes())),
+    ]);
+    let parent = gix::ObjectId::from_bytes_or_panic(&fixture.manifest.source.head.to_raw().unwrap());
+    let forged = commit(&fixture.repository, root, Some(parent), "Forged proof\n");
+    assert_ne!(reference, valid.reference());
+    let error = ready(validate(&fixture.git, fixture.manifest.source.repository_id, &reference, &forged)).unwrap_err();
+    assert!(error.to_string().contains("does not retain"), "{error}");
+}
+
+#[test]
+fn the_public_inbox_admits_only_protocol_member_paths() {
+    let fixture = proven_fixture();
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    let tree = ready(fixture.git.commit_tree(submission.commit())).unwrap().unwrap();
+    let entries = ready(fixture.git.tree(&tree)).unwrap().unwrap();
+    let parent = gix::ObjectId::from_bytes_or_panic(&fixture.manifest.source.head.to_raw().unwrap());
+    let blob = fixture.repository.write_blob(b"credential-shaped-fixture").unwrap().detach();
+    for (name, extra) in [("src", true), (".env", false), ("home", true), ("credentials.json", false)] {
+        let mut listed: Vec<gix::objs::tree::Entry> = entries.iter().map(|entry| gix::objs::tree::Entry {
+            mode: gix::objs::tree::EntryMode::try_from(entry.mode).unwrap(), filename: entry.name.as_slice().into(),
+            oid: gix::ObjectId::from_bytes_or_panic(&entry.id.to_raw().unwrap()),
+        }).collect();
+        let oid = if extra {
+            fixture.repository.write_object(gix::objs::Tree { entries: vec![gix::objs::tree::Entry {
+                mode: gix::objs::tree::EntryKind::Blob.into(), filename: "lib.rs".into(), oid: blob,
+            }] }).unwrap().detach()
+        } else {
+            blob
+        };
+        let mode = if extra { gix::objs::tree::EntryKind::Tree } else { gix::objs::tree::EntryKind::Blob };
+        listed.push(gix::objs::tree::Entry { mode: mode.into(), filename: name.into(), oid });
+        listed.sort_by(|left, right| left.filename.cmp(&right.filename));
+        let root = fixture.repository.write_object(gix::objs::Tree { entries: listed }).unwrap().detach();
+        let forged = commit(&fixture.repository, root, Some(parent), "Private member\n");
+        let error = ready(validate(&fixture.git, fixture.manifest.source.repository_id, submission.reference(), &forged)).unwrap_err();
+        assert!(error.to_string().contains("forbidden member path"), "{name}: {error}");
+    }
+    let mut extra = fixture.members.clone();
+    extra.insert(format!("blobs/sha256/{}", MemberRef::of(b"credential-shaped-fixture").sha256), b"credential-shaped-fixture".to_vec());
+    let error = ready(prepare_members(&fixture.git, &fixture.manifest, extra)).unwrap_err();
+    assert!(error.to_string().contains("member set differs"), "{error}");
+}
+
+#[test]
+fn an_inbox_test_proof_reaches_the_execution_qualifier() {
+    use evidence_client::qualification::{InboxRound, evaluate_sources};
+    let mut fixture = proven_fixture();
+    let request = decision_request(fixture.manifest.source.head.clone(), None);
+    let forge = SourceForge { branch: Some(fixture.manifest.source.head.clone()) };
+    let store = crate::common::memory::MemoryStore::new();
+    let mut accepted = Vec::new();
+    for proofs in [None, fixture.manifest.attempt_proofs.take()] {
+        fixture.manifest.attempt_proofs = proofs;
+        let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+        let inbox = InboxRounds(Mutex::new([InboxRound {
+            verified: vec![crate::provenance::verify_fixture_inbox(submission)],
+            ..InboxRound::default()
+        }].into()));
+        let result = ready(evaluate_sources(
+            request.context(), &fixture.git, &forge, Some(&store as &dyn evidence_client::ObjectStore), &request, Some(&inbox),
+        )).unwrap();
+        accepted.push((result.accepted().count(), result.rejections.iter().any(|reason| reason.starts_with("execution-"))));
+    }
+    // Without proof the legacy pass stands; with it the plan, which names no
+    // environment contract, cannot credit it.
+    assert_eq!(accepted, [(1, false), (0, true)]);
+}
+
+/// A submission of `alpha`'s passing `check` on `ubuntu-latest`, with an
+/// attempt proof when `proven`; its command observation ID.
+fn command_submission(fixture: &mut Fixture, proven: bool) -> (evidence_client::inbox::ValidatedSubmission, String) {
+    use evidence_client::contracts::{ArtifactRef, CommandObservation, CommandObservationBody, CommandRun, Invocation, OriginalContext};
+    use evidence_client::recording::staged::project_public_command;
+    let source = fixture.manifest.source.clone();
+    let status = br#"{"package":"alpha","job":"check","environment":"ubuntu-latest","result":"success","dependents":[]}"#;
+    let completion = format!(
+        r#"{{"schema_version":1,"package":"alpha","environment":"ubuntu-latest","gate":"check","complete":true,"head":"{}","run":"500","attempt":1,"reports":[]}}"#,
+        source.head.0
+    );
+    let artifact = |reference: &str, bytes: &[u8]| ArtifactRef {
+        reference: reference.to_owned(), sha256: biscuit_hash::sha256_hash_bytes(bytes), bytes: bytes.len() as u64,
+    };
+    let run = CommandRun { workflow: ".github/workflows/ci.yml".to_owned(), run_id: "500".to_owned(), attempt: 1 };
+    let original = CommandObservation::new(CommandObservationBody {
+        repository_id: source.repository_id, environment: "ubuntu-latest".to_owned(),
+        head: source.head.0.clone(), tree: source.tree.0.clone(), run: run.clone(),
+        package: "alpha".to_owned(), gate: "check".to_owned(), gate_input_identity: "a".repeat(64),
+        invocation: Invocation { command: "check".to_owned(), target_kinds: vec!["lib".to_owned(), "test".to_owned()],
+            dependents: Vec::new(), companions: Vec::new() },
+        outcome: "pass".to_owned(), status: artifact("status.json", status),
+        completion: Some(artifact("completion.json", completion.as_bytes())), retry_of: None,
+    }).unwrap();
+    let staged = project_public_command(&original, status, Some(completion.as_bytes())).unwrap();
+    let id = staged.observation.id().to_owned();
+    let collection = staged.observation.canonical().into_bytes();
+    let completion = staged.completion.unwrap();
+    let cell = CellKey { package: "alpha".to_owned(), environment: "ubuntu-latest".to_owned(), gate: "check".to_owned() };
+    let mut attachments = vec![MemberRef::of(&staged.status), MemberRef::of(&completion)];
+    attachments.sort();
+    fixture.members = BTreeMap::from([
+        (format!("collections/{}", MemberRef::of(&collection).sha256), collection.clone()),
+        (format!("blobs/sha256/{}", MemberRef::of(&staged.status).sha256), staged.status.clone()),
+        (format!("blobs/sha256/{}", MemberRef::of(&completion).sha256), completion.clone()),
+    ]);
+    fixture.manifest.cells = vec![InboxCell { cell: cell.clone(), inputs: format!("tree-{}", source.tree.0), expected_listing: None }];
+    fixture.manifest.collections = vec![MemberRef::of(&collection)];
+    fixture.manifest.attachments = attachments;
+    fixture.manifest.attempt_proofs = proven.then(|| {
+        let mut proof = crate::execution::command_proof(&cell, &["lib", "test"]);
+        proof.binding.head = source.head.0.clone();
+        proof.binding.tree = source.tree.0.clone();
+        proof.binding.original = OriginalContext::Run(run);
+        BTreeMap::from([(id.clone(), proof)])
+    });
+    (ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap(), id)
+}
+
+fn proven_manifest_proof<'a>(fixture: &'a Fixture, id: &str) -> Option<&'a evidence_client::contracts::AttemptProof> {
+    fixture.manifest.attempt_proofs.as_ref().and_then(|proofs| proofs.get(id))
+}
+
+/// The version-9 fixture plan at `head` with the environment contracts the
+/// execution qualifier compares a proof with.
+fn contracted_v9_request(head: &ObjectId) -> evidence_client::VerificationRequest {
+    let (request, _) = v9_request(head, |plan| {
+        let settings = crate::execution::environments();
+        for list in ["environments", "reporting_environments"] {
+            for record in plan[list].as_array_mut().unwrap() {
+                let full = settings.as_array().unwrap().iter().find(|full| full["name"] == record["name"]).unwrap();
+                record["build"] = full["build"].clone();
+            }
+        }
+    });
+    let digest = evidence_client::keys::branch_digest(RepositoryContext::rusty_biscuit().repository_id, "unpushed");
+    evidence_client::VerificationRequest::every_cell(
+        RepositoryContext::rusty_biscuit(), evidence_client::Scope::Branch { digest }, head.clone(), request.plan().clone(),
+    ).unwrap()
+}
+
+#[test]
+fn an_inbox_command_observation_qualifies_through_the_shared_resolver_before_and_after_ingestion() {
+    use evidence_client::qualification::{InboxRound, Outcome, evaluate_sources, persist_inbox};
+    let check = CellKey { package: "alpha".to_owned(), environment: "ubuntu-latest".to_owned(), gate: "check".to_owned() };
+    let mut fixture = Fixture::in_environment("ubuntu-latest");
+    let head = fixture.manifest.source.head.clone();
+    let request = contracted_v9_request(&head);
+    let forge = SourceForge { branch: Some(head.clone()) };
+    let (unproven, _) = command_submission(&mut fixture, false);
+    let (proven, id) = command_submission(&mut fixture, true);
+    let evaluate = |store: &crate::common::memory::MemoryStore, submissions: Vec<evidence_client::inbox::ValidatedSubmission>| {
+        let inbox = InboxRounds(Mutex::new([InboxRound {
+            verified: submissions.into_iter().map(crate::provenance::verify_fixture_inbox).collect(),
+            ..InboxRound::default()
+        }].into()));
+        ready(evaluate_sources(
+            request.context(), &fixture.git, &forge, Some(store as &dyn evidence_client::ObjectStore), &request, Some(&inbox),
+        )).unwrap()
+    };
+    let decided = |result: &evidence_client::VerificationResult| {
+        result.outcomes.iter().find(|outcome| outcome.cell == check).map(|outcome| outcome.outcome).unwrap()
+    };
+
+    let result = evaluate(&crate::common::memory::MemoryStore::new(), vec![unproven]);
+    assert_ne!(decided(&result), Outcome::Passed, "{result:?}");
+    assert!(result.rejections.iter().any(|reason| reason.starts_with("execution-unproved")), "{:?}", result.rejections);
+
+    let store = crate::common::memory::MemoryStore::new();
+    let result = evaluate(&store, vec![proven.clone()]);
+    assert_eq!(decided(&result), Outcome::Passed, "{:?}", result.rejections);
+    let accepted = canonical(&evidence_client::qualification::accepted_json(&result));
+    assert!(accepted.contains(&format!("inbox:{}@", proven.reference())) && accepted.contains(&id), "{accepted}");
+
+    ready(persist_inbox(request.context(), &store, request.scope(), &crate::provenance::verify_fixture_inbox(proven))).unwrap();
+    let keys = evidence_client::keys::Keys::new(request.context());
+    let inputs = evidence_client::keys::InputDescriptor::Tree(fixture.manifest.source.tree.clone());
+    let stored = ready(evidence_client::recording::read_record(&store, &keys, request.scope(), &check, &inputs)).unwrap().unwrap();
+    assert_eq!(stored.generation(), evidence_client::contracts::PROOF_GENERATION);
+    assert_eq!(stored.attempt_proof(&id), proven_manifest_proof(&fixture, &id));
+    let result = evaluate(&store, Vec::new());
+    assert_eq!(decided(&result), Outcome::Passed, "{:?}", result.rejections);
+    assert!(canonical(&evidence_client::qualification::accepted_json(&result)).contains("r2:"));
+}
+
+/// A transport whose create reaches the remote or not, and then loses its
+/// acknowledgment either way.
+struct LostAcknowledgment {
+    tip: Mutex<Option<ObjectId>>,
+    reaches_remote: bool,
+}
+
+#[async_trait]
+impl InboxTransport for LostAcknowledgment {
+    async fn tip(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        Ok(self.tip.lock().unwrap().clone())
+    }
+
+    async fn create(&self, _: &str, commit: &ObjectId) -> Result<(), EvidenceError> {
+        if self.reaches_remote {
+            *self.tip.lock().unwrap() = Some(commit.clone());
+        }
+        Err(EvidenceError::Unavailable("push acknowledgment lost".to_owned()))
+    }
+}
+
+#[test]
+fn a_lost_push_acknowledgment_is_submitted_only_when_the_ref_holds_the_same_submission() {
+    let fixture = proven_fixture();
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    let absent = LostAcknowledgment { tip: Mutex::new(None), reaches_remote: false };
+    let error = ready(submit(&absent, &fixture.git, &submission)).unwrap_err();
+    assert!(matches!(error, EvidenceError::Unavailable(ref reason) if reason == "push acknowledgment lost"), "{error}");
+
+    let retry = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    assert_eq!((retry.reference(), retry.commit()), (submission.reference(), submission.commit()));
+    assert_eq!(retry.member("manifest.json"), submission.member("manifest.json"));
+    let reached = LostAcknowledgment { tip: Mutex::new(None), reaches_remote: true };
+    assert_eq!(ready(submit(&reached, &fixture.git, &retry)).unwrap(), *submission.commit());
 }

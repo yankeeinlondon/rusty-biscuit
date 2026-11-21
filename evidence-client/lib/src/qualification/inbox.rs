@@ -4,7 +4,7 @@ use async_trait::async_trait;
 
 use crate::canonical::{Json, load_strict};
 use crate::contracts::{
-    Attachment, Availability, BlobRef, COLLECTION_SIZE_LIMIT, CellRecord, CellRecordHeader,
+    Attachment, Availability, AttemptProof, BlobRef, COLLECTION_SIZE_LIMIT, CellRecord, CellRecordHeader,
     CommandGroup, CommandObservation, Document, ParsedCollection, ReferenceKind, parse_collection,
 };
 use crate::error::EvidenceError;
@@ -16,7 +16,7 @@ use crate::provenance::{DiscoveryBudget, VerifiedProvenance};
 use crate::recording::CollectionRecords;
 use crate::storage::ObjectStore;
 
-use super::{ProofFile, SourceOutage};
+use super::{CommandArtifacts, ProofFile, SourceOutage};
 
 pub struct VerifiedInbox {
     pub provenance: VerifiedProvenance,
@@ -184,6 +184,45 @@ pub(super) fn command(bytes: &[u8]) -> Result<Option<CommandObservation>, Eviden
     }
 }
 
+/// The submission's command observations of `cell` under the manifest
+/// `inputs` it was matched with, grouped by original run, and the status,
+/// completion, proof, and proof members of each pass, by observation ID.
+pub(super) fn command_candidates(
+    submission: &ValidatedSubmission, cell: &CellKey, inputs: &str,
+) -> Result<(Vec<CommandGroup>, BTreeMap<String, CommandArtifacts>), EvidenceError> {
+    let manifest = submission.manifest();
+    let descriptor = InputDescriptor::from_segments(&inputs.split('/').collect::<Vec<_>>());
+    let mut runs: BTreeMap<_, Vec<CommandObservation>> = BTreeMap::new();
+    let mut artifacts = BTreeMap::new();
+    for member in &manifest.collections {
+        let bytes = submission.collection(&member.sha256).expect("validated collection is present");
+        let Some(observation) = command(bytes)? else { continue };
+        let body = observation.body();
+        if (&body.package, &body.environment, &body.gate) != (&cell.package, &cell.environment, &cell.gate)
+            || matches!(&descriptor, Some(InputDescriptor::Identity(identity)) if identity != &body.gate_input_identity)
+        {
+            continue;
+        }
+        if body.outcome == "pass" {
+            let member = |digest: &str| submission.attachment(digest).map(<[u8]>::to_vec);
+            let proof = manifest.attempt_proofs.as_ref().and_then(|proofs| proofs.get(observation.id())).cloned();
+            let supplemental = proof.iter().flat_map(|proof| &proof.coverage.references)
+                .filter_map(|reference| member(&reference.sha256).map(|bytes| (reference.name.clone(), bytes)))
+                .collect();
+            artifacts.insert(observation.id().to_owned(), CommandArtifacts {
+                status: member(&body.status.sha256),
+                completion: body.completion.as_ref().and_then(|completion| member(&completion.sha256)),
+                proof,
+                supplemental,
+            });
+        }
+        runs.entry(body.run.clone()).or_default().push(observation);
+    }
+    let groups = runs.into_values().map(CommandGroup::new).collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.into_input_error("validated inbox command observations"))?;
+    Ok((groups, artifacts))
+}
+
 pub(super) fn parsed(bytes: &[u8]) -> Result<ParsedCollection, EvidenceError> {
     parse_collection(bytes, COLLECTION_SIZE_LIMIT).map_err(|problems| {
         let problems = problems.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ");
@@ -215,8 +254,36 @@ impl crate::storage::append::BlobSource for ValidatedSubmission {
     }
 }
 
+/// `record` as a version-2 cell record holding the submission's proofs of
+/// its observations and an `attempt-proof-member` attachment per byte each
+/// cites; unchanged when it retains no observation with a proof.
+fn with_proofs(
+    record: CellRecord, proofs: &BTreeMap<String, AttemptProof>, submission: &ValidatedSubmission,
+) -> Result<CellRecord, EvidenceError> {
+    let held: Vec<(String, AttemptProof)> = record.observation_ids().into_iter()
+        .filter_map(|id| proofs.get(id).map(|proof| (id.to_owned(), proof.clone()))).collect();
+    if held.is_empty() {
+        return Ok(record);
+    }
+    let mut attachments = record.attachments().to_vec();
+    for (id, proof) in &held {
+        for reference in &proof.coverage.references {
+            let bytes = submission.attachment(&reference.sha256).expect("validated proof member");
+            attachments.push(Attachment {
+                observation_id: id.clone(), reference_kind: ReferenceKind::AttemptProofMember,
+                original_reference: reference.name.clone(), original_digest: reference.sha256.clone(),
+                availability: Availability::Available(BlobRef::of(bytes)),
+            });
+        }
+    }
+    CellRecord::with_attempt_proofs(
+        record.header().clone(), record.groups().to_vec(), record.command_groups().to_vec(), attachments, held,
+    ).map_err(|error| error.into_input_error("inbox record"))
+}
+
 /// Write the validated original groups and cited bytes to their ordinary
-/// durable indexes. Returns the cells to bind in the ingestion receipt.
+/// durable indexes, with a version-2 submission's attempt proofs in
+/// version-2 records. Returns the cells to bind in the ingestion receipt.
 pub async fn persist_inbox(
     repository: &RepositoryContext, store: &dyn ObjectStore, scope: &Scope, verified: &VerifiedInbox,
 ) -> Result<Vec<(CellKey, InputDescriptor)>, EvidenceError> {
@@ -292,6 +359,9 @@ pub async fn persist_inbox(
             };
             records.push(CellRecord::new(header, Vec::new(), groups, attachments)?);
         }
+    }
+    if let Some(proofs) = &manifest.attempt_proofs {
+        records = records.into_iter().map(|record| with_proofs(record, proofs, submission)).collect::<Result<_, _>>()?;
     }
     let mut durable = Vec::new();
     let keys = crate::keys::Keys::new(repository);

@@ -38,6 +38,15 @@ PLAN = plan_of(
 HOSTS = {"windows": "build-win", "wsl": "build-wsl"}
 
 
+def decision(authority: str, state: str = "legacy") -> dict:
+    """An `evidence_client.activation` decision of `state` under `authority`."""
+    active, refused = state == "active", state == "refused"
+    reason = {"active": "enabled", "refused": "runtime-not-capable"}.get(state, f"authority-{authority}")
+    return {"state": state, "reason": reason, "detail": f"fixture {state} decision", "authority": authority,
+            "plan_generation": 9 if active else 8, "proof_writes": "attempt-proof" if active else "legacy",
+            "envelope_version": 2 if active else 1, "credit": not refused, "writes": not refused}
+
+
 class PlanSelectionTests(unittest.TestCase):
     def test_seeding_uses_post_merge_environment_policy(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
@@ -50,6 +59,16 @@ class PlanSelectionTests(unittest.TestCase):
             table = json.loads((seed.ROOT / ".github/ci/environments.json").read_text(encoding="utf-8"))
             scheduled = {row["name"] for row in table["environments"] if "push" in row["events"]}
             self.assertTrue({"windows-latest", "wsl2-ubuntu"} <= scheduled)
+            self.assertNotIn("--plan-generation", args, "the default generation passes no flag")
+
+    def test_an_activated_generation_is_handed_to_the_planner(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "plan.json"
+            path.write_text(json.dumps(PLAN), encoding="utf-8")
+            with unittest.mock.patch.object(seed.subprocess, "run") as planner:
+                seed.resolve_plan(path, generation=9)
+            args = planner.call_args.args[0]
+            self.assertEqual("9", args[args.index("--plan-generation") + 1])
 
 
 class Rigs:
@@ -246,9 +265,9 @@ class SeedRunTests(unittest.TestCase):
         rigs = Rigs(proved={("alpha", "windows-latest", "L1"), ("alpha", "wsl2-ubuntu", "L1")})
         self.directory.joinpath("plan.json").write_text(json.dumps(plan), encoding="utf-8")
         with unittest.mock.patch.object(seed, "pin_revision", return_value=("c" * 40, "d" * 40)), \
-                unittest.mock.patch.object(seed.evidence_client, "authority", return_value="notes"), \
+                unittest.mock.patch.object(seed.evidence_client, "activation", return_value=decision("notes")), \
                 unittest.mock.patch.object(seed, "fetch_notes", return_value=[]), \
-                unittest.mock.patch.object(seed, "resolve_plan", side_effect=lambda path: (
+                unittest.mock.patch.object(seed, "resolve_plan", side_effect=lambda path, **_: (
                     path.write_text(json.dumps(plan), encoding="utf-8"), plan)[1]), \
                 unittest.mock.patch.object(seed, "verified_cells", rigs.verify), \
                 unittest.mock.patch.object(seed, "run_cross_check", rigs.leg), \
@@ -263,6 +282,74 @@ class SeedRunTests(unittest.TestCase):
         cells = json.loads(state_path.read_text(encoding="utf-8"))["cells"]
         self.assertEqual("unsupported", cells["alpha/windows-latest/L2"])
 
+    def test_a_cell_proved_elsewhere_during_the_pass_is_reused_not_run(self) -> None:
+        rigs = Rigs()
+        real_leg = rigs.leg
+
+        def leg(package: str, os_name: str, log: Path) -> int:
+            if (package, os_name) == ("alpha", "windows"):
+                # Another host proves beta's Windows cell while this leg runs.
+                rigs.proved.add(("beta", "windows-latest", "L1"))
+            return real_leg(package, os_name, log)
+
+        result = self.seed(rigs)
+        seed.run(result, HOSTS, self.state_path, {"schema_version": 1}, leg)
+        self.assertNotIn(("beta", "windows"), rigs.calls)
+        self.assertEqual("reused", self.statuses(result)["beta/windows-latest/L1"])
+        self.assertEqual("proved", self.statuses(result)["alpha/windows-latest/L1"])
+
+    def test_a_passing_leg_whose_attempt_was_never_verified_completes_nothing(self) -> None:
+        rigs = Rigs(publishes=set())
+        for inbox_only, status in ((False, "unproved"), (True, "inbox-only")):
+            with self.subTest(inbox_only=inbox_only):
+                result = self.seed(rigs)
+                seed.run(result, HOSTS, self.state_path, {"schema_version": 1}, rigs.leg, inbox_only)
+                statuses = self.statuses(result)
+                self.assertEqual(status, statuses["alpha/windows-latest/L1"])
+                self.assertEqual(4, len([c for c in result.unproved() if c.gate == "L1"]))
+
+    def test_a_resumed_r2_seed_without_a_bucket_reader_is_inbox_only_and_lists_what_remains(self) -> None:
+        plan = plan_of(
+            ("alpha", "windows-latest", "L1", "pending"),
+            ("alpha", "windows-latest", "L2", "pending"),
+            ("alpha", "wsl2-ubuntu", "L1", "pending"),
+            ("beta", "windows-latest", "L2", "accepted-gap"),
+        )
+        legs: list[tuple[str, str, dict | None]] = []
+
+        def leg(package: str, os_name: str, log: Path, modes: dict | None = None) -> int:
+            legs.append((package, os_name, modes))
+            log.write_text("submitted to the inbox\n", encoding="utf-8")
+            return 0
+
+        with unittest.mock.patch.object(seed, "pin_revision", return_value=("c" * 40, "d" * 40)), \
+                unittest.mock.patch.object(seed.evidence_client, "activation", return_value=decision("r2")), \
+                unittest.mock.patch.object(seed.evidence_client, "verify", return_value=([], [], {})), \
+                unittest.mock.patch.object(seed, "bucket_reader_configured", return_value=False), \
+                unittest.mock.patch.object(seed, "resolve_plan", side_effect=lambda path, **_: (
+                    path.write_text(json.dumps(plan), encoding="utf-8"), plan)[1]), \
+                unittest.mock.patch.object(seed, "run_cross_check", leg), \
+                unittest.mock.patch.object(seed, "git", return_value="git@example.com:o/r.git"), \
+                unittest.mock.patch.dict("os.environ", {"BUILD_WIN": "build-win", "BUILD_WSL": "build-wsl",
+                                               "BISCUIT_CI_EVIDENCE_DIR": str(self.directory)}):
+            for attempt in ("first pass", "resume"):
+                with self.subTest(attempt=attempt), \
+                        unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as out, \
+                        unittest.mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+                    legs.clear()
+                    self.assertEqual(1, seed.main([]))
+                    self.assertEqual(
+                        [("alpha", "windows", seed.R2_LEG_MODES), ("alpha", "wsl", seed.R2_LEG_MODES)], legs)
+                    self.assertIn("no bucket reader is configured", err.getvalue())
+                    text = out.getvalue()
+                    self.assertIn("3 cell(s) remain unproved:", text)
+                    for line in ("alpha/windows-latest/L1  (inbox-only)", "alpha/wsl2-ubuntu/L1  (inbox-only)",
+                                 "alpha/windows-latest/L2  (unsupported)"):
+                        self.assertIn(line, text)
+                    self.assertNotIn("beta/windows-latest/L2  (", text, "a governed gap is not owed")
+                    self.assertIn("1 governed accepted gap(s)", text)
+        self.assertEqual({"windows": "native", "wsl": "archive"}, seed.R2_LEG_MODES)
+
     def test_the_preview_lists_every_cell_with_its_host(self) -> None:
         out = io.StringIO()
         seed.render(self.seed(Rigs(proved={("alpha", "windows-latest", "L1")})),
@@ -273,19 +360,46 @@ class SeedRunTests(unittest.TestCase):
         self.assertIn("5 cell(s)", text)
 
 
+class LegTests(unittest.TestCase):
+    def test_a_leg_passes_its_mode_only_when_one_is_chosen(self) -> None:
+        for modes, expected in ((None, []), (seed.R2_LEG_MODES, ["--mode", "native"])):
+            with self.subTest(modes=modes), tempfile.TemporaryDirectory() as temp, \
+                    unittest.mock.patch.object(seed.subprocess, "Popen") as popen, \
+                    unittest.mock.patch("sys.stdout", new_callable=io.StringIO):
+                popen.return_value.stdout = iter(["line\n"])
+                popen.return_value.wait.return_value = 0
+                self.assertEqual(0, seed.run_cross_check("alpha", "windows", Path(temp) / "log", modes))
+                self.assertEqual(["alpha", "--os", "windows", *expected], popen.call_args.args[0][1:])
+
+    def test_a_bucket_reader_is_any_credential_variable_or_the_client_config(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            self.assertFalse(seed.bucket_reader_configured({"PATH": "/bin"}, home))
+            self.assertFalse(seed.bucket_reader_configured({"EVIDENCE_R2_READ_BUCKET": ""}, home))
+            self.assertTrue(seed.bucket_reader_configured({"EVIDENCE_R2_READ_BUCKET": "b"}, home))
+            self.assertTrue(seed.bucket_reader_configured({"EVIDENCE_R2_BUCKET": "b"}, home))
+            config = home / seed.BUCKET_CONFIG_FILE
+            config.parent.mkdir(parents=True)
+            config.write_text("{}", encoding="utf-8")
+            self.assertTrue(seed.bucket_reader_configured({}, home))
+
+
 class AuthorityTests(unittest.TestCase):
     """Which verifier a pass uses, and the per-environment note fetch, follow
     the evidence authority. `evidence_client` itself is stubbed here; its
     protocol checks are `test_evidence_client.py`'s."""
 
-    def preview(self, authority: str, verify=None) -> tuple[int, list, Pass]:
-        """`main(["--plan"])` under `authority`; returns its exit, the note
-        fetches it made, and the pass it built."""
+    def preview(self, authority: str, verify=None, state: str = "legacy") -> tuple[int, list, Pass]:
+        """`main(["--plan"])` under `authority` and an activation of `state`;
+        returns its exit, the note fetches it made, and the pass it built. The
+        generation each plan was resolved at is kept in `self.generations`."""
         fetched: list = []
         built: list = []
+        self.generations: list = []
         real_pass = seed.Pass
 
-        def resolve(path: Path, cwd: Path = seed.ROOT) -> dict:
+        def resolve(path: Path, cwd: Path = seed.ROOT, generation: int = 8) -> dict:
+            self.generations.append(generation)
             path.write_text(json.dumps(PLAN), encoding="utf-8")
             return PLAN
 
@@ -298,7 +412,7 @@ class AuthorityTests(unittest.TestCase):
             unittest.mock.patch.object(seed, "fetch_notes", side_effect=lambda: fetched.append(1) or []),
             unittest.mock.patch.object(seed, "resolve_plan", side_effect=resolve),
             unittest.mock.patch.object(seed, "Pass", side_effect=capture),
-            unittest.mock.patch.object(seed.evidence_client, "authority", return_value=authority),
+            unittest.mock.patch.object(seed.evidence_client, "activation", return_value=decision(authority, state)),
             unittest.mock.patch.object(seed.evidence_client, "verify", side_effect=verify),
             unittest.mock.patch.object(seed.local_evidence, "verify_cells", return_value=([], [])),
         ]
@@ -348,6 +462,32 @@ class AuthorityTests(unittest.TestCase):
         self.assertEqual([], fetched)
         self.assertIs(seed.nothing_verified, result.verify)
         self.assertIn("paused", self.stderr)
+
+
+    def test_a_legacy_activation_resolves_the_default_generation(self) -> None:
+        code, _, _ = self.preview("r2", lambda *_args, **_kwargs: ([], [], {}))
+        self.assertEqual(0, code)
+        self.assertEqual([8], self.generations)
+
+    def test_an_active_activation_resolves_generation_9_and_reuses_what_the_client_verifies(self) -> None:
+        accepted = [{"package": "alpha", "environment": "windows-latest", "gate": "L1"}]
+        code, _, result = self.preview("r2", lambda *_args, **_kwargs: (accepted, [], {}), "active")
+        self.assertEqual(0, code)
+        self.assertEqual([9], self.generations)
+        self.assertEqual("reused", {cell.key: cell.status for cell in result.cells}["alpha/windows-latest/L1"])
+
+    def test_a_refused_activation_verifies_nothing_and_says_why(self) -> None:
+        def verify(*_args, **_kwargs):
+            raise AssertionError("a refused activation must verify nothing")
+
+        code, fetched, result = self.preview("r2", verify, "refused")
+        self.assertEqual(0, code)
+        self.assertEqual([8], self.generations)
+        self.assertEqual([], fetched)
+        self.assertIs(seed.nothing_verified, result.verify)
+        self.assertNotIn("reused", {cell.status for cell in result.cells})
+        self.assertIn("refused (runtime-not-capable)", self.stderr)
+        self.assertNotIn("no bucket reader", self.stderr, "a leg that writes nothing is not inbox-only")
 
 
 class StateTests(unittest.TestCase):

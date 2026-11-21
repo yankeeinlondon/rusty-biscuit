@@ -3,6 +3,7 @@ use std::process::ExitCode;
 
 use clap::{Args, Subcommand};
 use evidence_client::git_inputs::GixObjects;
+use evidence_client::inbox::{SubmissionState, SubmitReceipt};
 use evidence_client::inbox_transport::{InboxRecovery, submit_saved, submit_saved_with_recovery};
 use evidence_client::pending::{self, PendingBundle, PendingStore};
 use evidence_client::provenance::{DiscoveryBudget, acknowledge, lifetime_age, record_ingestion, record_refusal, refusal_due};
@@ -65,9 +66,8 @@ pub fn dispatch(command: &Command) -> ExitCode {
 
 pub(crate) async fn submit_bundle(
     repo: &Path, remote: &str, bundle: &PendingBundle,
-) -> Result<(String, String), EvidenceError> {
-    let (reference, commit) = submit_saved(repo, remote, bundle).await?;
-    Ok((reference, commit.0))
+) -> Result<SubmitReceipt, EvidenceError> {
+    submit_saved(repo, remote, bundle).await
 }
 
 async fn submit_command(args: &SubmitArgs) -> Result<(Rendered, u8), EvidenceError> {
@@ -76,7 +76,7 @@ async fn submit_command(args: &SubmitArgs) -> Result<(Rendered, u8), EvidenceErr
     let directory = pending::evidence_dir(env, std::env::home_dir().as_deref())?;
     let bundle = PendingStore::open(&directory, &repository)?.bundle(&args.bundle)?
         .ok_or_else(|| EvidenceError::InvalidInput(format!("no pending bundle {}", args.bundle)))?;
-    let (reference, commit) = match evidence_client::config::load(env, std::env::home_dir().as_deref())? {
+    let receipt = match evidence_client::config::load(env, std::env::home_dir().as_deref())? {
         Some(config) => {
             let storage = evidence_client::storage::r2::R2Store::new(&config.settings)?;
             // The first create uses Git credentials. GitHub API and bucket
@@ -84,17 +84,21 @@ async fn submit_command(args: &SubmitArgs) -> Result<(Rendered, u8), EvidenceErr
             match GitHubForge::for_inbox(&repository.full_name, env) {
                 Ok(forge) => {
                     let recovery = InboxRecovery { context: &repository, forge: &forge, store: &storage };
-                    let (reference, commit) = submit_saved_with_recovery(&args.repo, &args.remote, &bundle, Some(recovery)).await?;
-                    (reference, commit.0)
+                    submit_saved_with_recovery(&args.repo, &args.remote, &bundle, Some(recovery)).await?
                 }
                 Err(_) => submit_bundle(&args.repo, &args.remote, &bundle).await?,
             }
         }
         None => submit_bundle(&args.repo, &args.remote, &bundle).await?,
     };
+    let (state, reference, commit) = (receipt.state.as_str(), &receipt.reference, &receipt.commit.0);
+    let verb = match receipt.state {
+        SubmissionState::Submitted => "Submitted",
+        SubmissionState::Stored => "Stored",
+    };
     Ok((Rendered {
-        data: json!({"state": "submitted", "ref": reference, "commit": commit}),
-        prose: vec![heading(format!("Submitted {reference} at {commit}"))],
+        data: json!({"state": state, "ref": reference, "commit": commit}),
+        prose: vec![heading(format!("{verb} {reference} at {commit}"))],
     }, 0))
 }
 

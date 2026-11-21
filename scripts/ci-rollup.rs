@@ -13,7 +13,8 @@
 //!   non-zero when the run must not merge. It must run even when every producer
 //!   job failed.
 //! - `summarize` folds several area result documents into one reader-facing
-//!   view. It applies no policy at all.
+//!   view and, for a version 9 plan, renders the scope job's evidence
+//!   advisory. It applies no policy at all.
 //!
 //! The split is observation versus judgement. `rollup` never consults the
 //! baseline and never excuses anything: its grid shows every cell that is not
@@ -100,8 +101,10 @@ const PLAN_SCHEMA_VERSION: u32 = 8;
 
 /// The plan generation that adds the reporting arrays
 /// (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSION`). Read alongside
-/// [`PLAN_SCHEMA_VERSION`]; this tool audits dispatch cells and reads none of
-/// the arrays, but a plan must carry them exactly when its generation does.
+/// [`PLAN_SCHEMA_VERSION`]; the audit reads dispatch cells only, and
+/// `summarize` reads the reporting environments and requirements for its
+/// evidence coverage section. A plan must carry the arrays exactly when its
+/// generation does.
 const REPORTING_PLAN_SCHEMA_VERSION: u32 = 9;
 
 /// `scripts/ci/schema.py::REPORTING_PLAN_FIELDS`.
@@ -1557,6 +1560,30 @@ struct ResolvedPlan {
     /// on a nightly only. Read by `summarize` alone.
     #[serde(default)]
     coverage_anchors: Vec<CoverageAnchor>,
+    /// The environments this event dispatches work to. Read by `summarize`
+    /// alone, to say which reporting environment the run blocks on.
+    #[serde(default)]
+    environments: Vec<PlanEnvironmentName>,
+    /// Version 9 only: [`load_plan`] requires both arrays there and refuses
+    /// them in a version 8 plan, so the default is only ever a version 8
+    /// plan's absence. Read by `summarize`'s evidence coverage section.
+    #[serde(default)]
+    reporting_environments: Vec<PlanEnvironmentName>,
+    #[serde(default)]
+    reporting_requirements: Vec<ReportingRequirement>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PlanEnvironmentName {
+    name: String,
+}
+
+/// One `{package, environment, gate}` a version 9 plan requires evidence for.
+#[derive(Clone, Debug, Deserialize)]
+struct ReportingRequirement {
+    package: String,
+    environment: String,
+    gate: String,
 }
 
 /// One environment's comparison anchor, as `summarize` reports it. The planner
@@ -4797,6 +4824,806 @@ fn render_comparison(comparison: &Comparison, base: &Rollup, head: &Rollup) -> S
 }
 
 // ---------------------------------------------------------------------------
+// Evidence coverage (advisory)
+// ---------------------------------------------------------------------------
+
+/// The `ci-evidence-advisory` generation `summarize` reads. The contract is
+/// `evidence-client/docs/contracts.md#ci-evidence-advisory`; this tool links
+/// no monorepo crate, so this is a second reader of it, held to the writer's
+/// own reader by the fixture both accept
+/// (`scripts/ci/fixtures/ci-evidence-advisory/`).
+const ADVISORY_KIND: &str = "ci-evidence-advisory";
+const ADVISORY_SCHEMA_VERSION: u64 = 1;
+/// `evidence_client::qualification::FRESHNESS_ROUNDS`.
+const ADVISORY_ROUNDS: u64 = 3;
+const ADVISORY_ENVIRONMENTS: [&str; 4] = ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"];
+const ADVISORY_GATES: [&str; 5] = ["lint", "check", "L1", "L2", "browser"];
+const ADVISORY_OUTAGES: [&str; 3] = ["not-configured", "read-failed", "changed-every-round"];
+/// The verifier's typed outcomes, in the report's column order.
+const ADVISORY_OUTCOMES: [&str; 6] = ["passed", "failed", "conflict", "unproved", "unavailable", "accepted-gap"];
+const ADVISORY_ROOT_FIELDS: [&str; 9] =
+    ["kind", "schema_version", "plan_sha256", "head", "scope", "rounds", "sources", "consulted", "outcomes"];
+const ADVISORY_OUTCOME_FIELDS: [&str; 6] = ["package", "environment", "gate", "dispatch", "outcome", "reason"];
+
+/// The `summarize` flags that describe evidence coverage. Any of them asks for
+/// the coverage section even when the plan states no requirements.
+const EVIDENCE_FLAGS: [&str; 5] =
+    ["evidence-advisory", "evidence-authority", "evidence-unavailable", "pr-admitted-head", "pr-live-head"];
+
+type JsonObject = serde_json::Map<String, serde_json::Value>;
+
+/// One located problem in an advisory. `rule` is a literal of this file and
+/// `pointer` is built from contract field names and indices, so neither can
+/// carry a value read from the document into a log or the report.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdvisoryProblem {
+    pointer: String,
+    rule: &'static str,
+}
+
+impl fmt::Display for AdvisoryProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let at = if self.pointer.is_empty() { "the document" } else { self.pointer.as_str() };
+        write!(f, "{at}: {}", self.rule)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SourceStatus {
+    Available,
+    /// A reason code from [`ADVISORY_OUTAGES`].
+    Unavailable(String),
+}
+
+/// One `{package, environment, gate}` an advisory reports on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AdvisoryCell {
+    package: String,
+    environment: String,
+    gate: String,
+    /// Whether the plan dispatches the cell, rather than only requiring it.
+    dispatch: bool,
+}
+
+impl AdvisoryCell {
+    fn key(&self) -> (&str, &str, &str) {
+        (&self.package, &self.environment, &self.gate)
+    }
+}
+
+/// A validated advisory, read against the plan it reports on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Advisory {
+    scope: String,
+    rounds: u64,
+    durable: SourceStatus,
+    inbox: SourceStatus,
+    /// `(key, ETag)`; `None` is an index that was absent when read.
+    indexes: Vec<(String, Option<String>)>,
+    /// `(ref, commit)`.
+    inbox_refs: Vec<(String, String)>,
+    /// Exactly [`advisory_requirements`] of that plan, each with its outcome
+    /// from [`ADVISORY_OUTCOMES`].
+    outcomes: Vec<(AdvisoryCell, &'static str)>,
+}
+
+/// What a version 9 plan requires evidence for, in the order its advisory
+/// reports it: the dispatch cells in plan order, then the other reporting
+/// requirements in requirement order
+/// (`evidence_client::qualification::Plan::evaluation_plan`).
+fn advisory_requirements(plan: &ResolvedPlan) -> Vec<AdvisoryCell> {
+    let mut cells: Vec<AdvisoryCell> = plan
+        .cells
+        .iter()
+        .map(|cell| AdvisoryCell {
+            package: cell.package.clone(),
+            environment: cell.environment.clone(),
+            gate: cell.gate.clone(),
+            dispatch: true,
+        })
+        .collect();
+    for row in &plan.reporting_requirements {
+        let key = (row.package.as_str(), row.environment.as_str(), row.gate.as_str());
+        if !cells.iter().any(|cell| cell.key() == key) {
+            cells.push(AdvisoryCell {
+                package: row.package.clone(),
+                environment: row.environment.clone(),
+                gate: row.gate.clone(),
+                dispatch: false,
+            });
+        }
+    }
+    cells
+}
+
+fn is_hex(text: &str, length: usize) -> bool {
+    text.len() == length && text.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+/// The writer's plain-spelling rule (`qualification::advisory::plain`).
+fn is_plain(text: &str, limit: usize, extra: &[u8]) -> bool {
+    !text.is_empty()
+        && text.len() <= limit
+        && !text.contains("..")
+        && text.bytes().all(|byte| byte.is_ascii_alphanumeric() || extra.contains(&byte))
+}
+
+fn is_plain_ref(text: &str) -> bool {
+    text.starts_with("refs/") && !text.contains("//") && is_plain(text, 255, b"._/-")
+}
+
+fn is_plain_key(text: &str) -> bool {
+    is_plain(text, 1024, b"._/=%-")
+}
+
+fn is_plain_etag(text: &str) -> bool {
+    is_plain(text, 256, b"\"/:._+=-")
+}
+
+/// Lowercase letters, digits, and inner hyphens, at most 64 bytes.
+fn is_reason_code(text: &str) -> bool {
+    !text.is_empty()
+        && text.len() <= 64
+        && !text.starts_with('-')
+        && !text.ends_with('-')
+        && text.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+fn is_scope(text: &str) -> bool {
+    text == "main"
+        || text.strip_prefix("prs/").is_some_and(|number| {
+            !number.is_empty() && !number.starts_with('0') && number.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        || text.strip_prefix("branches/").is_some_and(|digest| is_hex(digest, 64))
+}
+
+/// Reads advisory bytes against the version 9 `plan` they report on: strict
+/// JSON, the contract's closed field set at every level, and exactly the
+/// plan's requirements in order.
+///
+/// ## Errors
+///
+/// Every located problem found; never empty.
+fn read_advisory(bytes: &[u8], plan: &ResolvedPlan) -> std::result::Result<Advisory, Vec<AdvisoryProblem>> {
+    let Ok(value) = strict_json::load(bytes) else {
+        // The loader's message can quote a duplicated key, so only the fact
+        // that the document is not one strict JSON value is kept.
+        return Err(vec![AdvisoryProblem {
+            pointer: String::new(),
+            rule: "must be exactly one JSON value with no duplicate key",
+        }]);
+    };
+    let mut reader = AdvisoryReader::default();
+    let advisory = reader.root(&value, plan);
+    match advisory {
+        Some(advisory) if reader.problems.is_empty() => Ok(advisory),
+        _ if reader.problems.is_empty() => {
+            Err(vec![AdvisoryProblem { pointer: String::new(), rule: "is not a valid advisory" }])
+        }
+        _ => Err(reader.problems),
+    }
+}
+
+#[derive(Default)]
+struct AdvisoryReader {
+    problems: Vec<AdvisoryProblem>,
+}
+
+impl AdvisoryReader {
+    fn problem(&mut self, pointer: impl Into<String>, rule: &'static str) {
+        self.problems.push(AdvisoryProblem { pointer: pointer.into(), rule });
+    }
+
+    /// Every missing field and any unknown one; every field is required.
+    fn closed(&mut self, object: &JsonObject, pointer: &str, fields: &[&str]) {
+        for name in fields {
+            if !object.contains_key(*name) {
+                self.problem(format!("{pointer}/{name}"), "is required");
+            }
+        }
+        if object.keys().any(|key| !fields.contains(&key.as_str())) {
+            self.problem(pointer, "has a field the contract does not define");
+        }
+    }
+
+    /// A present string member satisfying `valid`; a missing one is reported
+    /// by [`Self::closed`].
+    fn text<'a>(
+        &mut self,
+        object: &'a JsonObject,
+        pointer: &str,
+        name: &str,
+        valid: impl Fn(&str) -> bool,
+        rule: &'static str,
+    ) -> Option<&'a str> {
+        match object.get(name)?.as_str() {
+            Some(text) if valid(text) => Some(text),
+            _ => {
+                self.problem(format!("{pointer}/{name}"), rule);
+                None
+            }
+        }
+    }
+
+    fn object<'a>(&mut self, value: Option<&'a serde_json::Value>, pointer: &str) -> Option<&'a JsonObject> {
+        let object = value?.as_object();
+        if object.is_none() {
+            self.problem(pointer, "must be an object");
+        }
+        object
+    }
+
+    /// A present list's members, each with its pointer; `None` when it or
+    /// any member is not an object, each such member reported.
+    fn objects<'a>(
+        &mut self,
+        value: Option<&'a serde_json::Value>,
+        pointer: &str,
+    ) -> Option<Vec<(String, &'a JsonObject)>> {
+        let Some(items) = value?.as_array() else {
+            self.problem(pointer, "must be a list");
+            return None;
+        };
+        let mut all = Some(Vec::with_capacity(items.len()));
+        for (index, item) in items.iter().enumerate() {
+            let at = format!("{pointer}/{index}");
+            match (item.as_object(), all.as_mut()) {
+                (Some(object), Some(all)) => all.push((at, object)),
+                (Some(_), None) => {}
+                (None, _) => {
+                    self.problem(at, "must be an object");
+                    all = None;
+                }
+            }
+        }
+        all
+    }
+
+    fn root(&mut self, value: &serde_json::Value, plan: &ResolvedPlan) -> Option<Advisory> {
+        let Some(root) = value.as_object() else {
+            self.problem("", "must be a JSON object");
+            return None;
+        };
+        self.closed(root, "", &ADVISORY_ROOT_FIELDS);
+        if root.get("kind").and_then(serde_json::Value::as_str) != Some(ADVISORY_KIND) {
+            self.problem("/kind", "must be ci-evidence-advisory");
+        }
+        if root.get("schema_version").and_then(serde_json::Value::as_u64) != Some(ADVISORY_SCHEMA_VERSION) {
+            self.problem("/schema_version", "must be the integer 1");
+        }
+        // Format only: the reporting job reads the plan after the scope job's
+        // evidence overlay rewrote it, so these are not the bytes the verifier
+        // hashed. The overlay never adds or removes a cell, so the exact
+        // requirement set `outcomes` must match is what binds the two.
+        self.text(root, "", "plan_sha256", |text| is_hex(text, 64), "must be 64 lowercase hex digits");
+        let head = self.text(root, "", "head", |text| is_hex(text, 40), "must be a 40-digit lowercase commit ID");
+        if head.is_some_and(|head| head != plan.head) {
+            self.problem("/head", "must be the head of the plan this report reads");
+        }
+        let scope = self.text(root, "", "scope", is_scope, "must be main, prs/<number>, or branches/<64 hex digits>");
+        let rounds = match root.get("rounds") {
+            None => None,
+            Some(value) => match value.as_u64() {
+                Some(rounds) if rounds <= ADVISORY_ROUNDS => Some(rounds),
+                _ => {
+                    self.problem("/rounds", "must be an integer from 0 to 3");
+                    None
+                }
+            },
+        };
+        let sources = self.sources(root.get("sources"));
+        let consulted = self.consulted(root.get("consulted"));
+        let outcomes = self.outcomes(root.get("outcomes"), plan);
+        let (durable, inbox) = sources?;
+        let (indexes, inbox_refs) = consulted?;
+        Some(Advisory {
+            scope: scope?.to_owned(),
+            rounds: rounds?,
+            durable,
+            inbox,
+            indexes,
+            inbox_refs,
+            outcomes: outcomes?,
+        })
+    }
+
+    fn sources(&mut self, value: Option<&serde_json::Value>) -> Option<(SourceStatus, SourceStatus)> {
+        let sources = self.object(value, "/sources")?;
+        self.closed(sources, "/sources", &["durable", "inbox"]);
+        let durable = self.source(sources.get("durable"), "/sources/durable");
+        let inbox = self.source(sources.get("inbox"), "/sources/inbox");
+        Some((durable?, inbox?))
+    }
+
+    fn source(&mut self, value: Option<&serde_json::Value>, at: &str) -> Option<SourceStatus> {
+        let source = self.object(value, at)?;
+        self.closed(source, at, &["state", "reason"]);
+        let (state, reason) = (source.get("state")?, source.get("reason")?);
+        match (state.as_str(), reason) {
+            (Some("available"), serde_json::Value::Null) => Some(SourceStatus::Available),
+            (Some("available"), _) => {
+                self.problem(format!("{at}/reason"), "must be null for an available source");
+                None
+            }
+            (Some("unavailable"), serde_json::Value::String(code)) if ADVISORY_OUTAGES.contains(&code.as_str()) => {
+                Some(SourceStatus::Unavailable(code.clone()))
+            }
+            (Some("unavailable"), _) => {
+                self.problem(
+                    format!("{at}/reason"),
+                    "must be not-configured, read-failed, or changed-every-round for an unavailable source",
+                );
+                None
+            }
+            _ => {
+                self.problem(format!("{at}/state"), "must be available or unavailable");
+                None
+            }
+        }
+    }
+
+    #[allow(clippy::type_complexity)]
+    fn consulted(
+        &mut self,
+        value: Option<&serde_json::Value>,
+    ) -> Option<(Vec<(String, Option<String>)>, Vec<(String, String)>)> {
+        let consulted = self.object(value, "/consulted")?;
+        self.closed(consulted, "/consulted", &["indexes", "inbox"]);
+        let indexes = self.objects(consulted.get("indexes"), "/consulted/indexes").and_then(|entries| {
+            let mut all = Some(Vec::with_capacity(entries.len()));
+            for (at, entry) in entries {
+                self.closed(entry, &at, &["key", "etag"]);
+                let key = self.text(entry, &at, "key", is_plain_key, "must be a plain object key");
+                let etag = match entry.get("etag") {
+                    None => None,
+                    Some(serde_json::Value::Null) => Some(None),
+                    Some(_) => self
+                        .text(entry, &at, "etag", is_plain_etag, "must be a plain ETag, or null for an absent index")
+                        .map(Some),
+                };
+                match (key, etag, all.as_mut()) {
+                    (Some(key), Some(etag), Some(all)) => all.push((key.to_owned(), etag.map(str::to_owned))),
+                    _ => all = None,
+                }
+            }
+            all
+        });
+        let inbox = self.objects(consulted.get("inbox"), "/consulted/inbox").and_then(|entries| {
+            let mut all = Some(Vec::with_capacity(entries.len()));
+            for (at, entry) in entries {
+                self.closed(entry, &at, &["ref", "commit"]);
+                let reference = self.text(entry, &at, "ref", is_plain_ref, "must be a plain refs/ name");
+                let commit =
+                    self.text(entry, &at, "commit", |text| is_hex(text, 40), "must be a 40-digit lowercase commit ID");
+                match (reference, commit, all.as_mut()) {
+                    (Some(reference), Some(commit), Some(all)) => all.push((reference.to_owned(), commit.to_owned())),
+                    _ => all = None,
+                }
+            }
+            all
+        });
+        let ascending = |keys: &mut dyn Iterator<Item = &String>| {
+            let keys: Vec<&String> = keys.collect();
+            keys.windows(2).all(|pair| pair[0] < pair[1])
+        };
+        if indexes.as_ref().is_some_and(|list| !ascending(&mut list.iter().map(|(key, _)| key))) {
+            self.problem("/consulted/indexes", "must be sorted by key with no key repeated");
+        }
+        if inbox.as_ref().is_some_and(|list| !ascending(&mut list.iter().map(|(reference, _)| reference))) {
+            self.problem("/consulted/inbox", "must be sorted by ref with no ref repeated");
+        }
+        Some((indexes?, inbox?))
+    }
+
+    fn outcomes(
+        &mut self,
+        value: Option<&serde_json::Value>,
+        plan: &ResolvedPlan,
+    ) -> Option<Vec<(AdvisoryCell, &'static str)>> {
+        let entries = self.objects(value, "/outcomes")?;
+        if plan.schema_version != REPORTING_PLAN_SCHEMA_VERSION {
+            self.problem("/outcomes", "has no requirements to report: only a version 9 plan states them");
+            return None;
+        }
+        let mut all = Some(Vec::with_capacity(entries.len()));
+        for (at, entry) in entries {
+            self.closed(entry, &at, &ADVISORY_OUTCOME_FIELDS);
+            let package = self.text(entry, &at, "package", |text| !text.is_empty(), "must be a package name");
+            let environment = self.text(
+                entry,
+                &at,
+                "environment",
+                |text| ADVISORY_ENVIRONMENTS.contains(&text),
+                "must be a known environment",
+            );
+            let gate = self.text(entry, &at, "gate", |text| ADVISORY_GATES.contains(&text), "must be a known gate");
+            let dispatch = match entry.get("dispatch") {
+                None => None,
+                Some(serde_json::Value::Bool(flag)) => Some(*flag),
+                Some(_) => {
+                    self.problem(format!("{at}/dispatch"), "must be a boolean");
+                    None
+                }
+            };
+            let outcome = match entry.get("outcome") {
+                None => None,
+                Some(value) => {
+                    let parsed = value.as_str().and_then(|text| ADVISORY_OUTCOMES.into_iter().find(|known| *known == text));
+                    if parsed.is_none() {
+                        self.problem(
+                            format!("{at}/outcome"),
+                            "must be passed, failed, conflict, unproved, unavailable, or accepted-gap",
+                        );
+                    }
+                    parsed
+                }
+            };
+            let reason = match (outcome, entry.get("reason")) {
+                (_, None) => None,
+                (Some("passed"), Some(serde_json::Value::Null)) => Some(()),
+                (Some("passed"), Some(_)) => {
+                    self.problem(format!("{at}/reason"), "must be null for a passed outcome");
+                    None
+                }
+                (_, Some(serde_json::Value::String(_))) => {
+                    self.text(entry, &at, "reason", is_reason_code, "must be a reason code").map(drop)
+                }
+                (_, Some(_)) => {
+                    self.problem(format!("{at}/reason"), "must be a reason code for an outcome that did not pass");
+                    None
+                }
+            };
+            match (package, environment, gate, dispatch, outcome, reason, all.as_mut()) {
+                (Some(package), Some(environment), Some(gate), Some(dispatch), Some(outcome), Some(()), Some(all)) => {
+                    let cell = AdvisoryCell {
+                        package: package.to_owned(),
+                        environment: environment.to_owned(),
+                        gate: gate.to_owned(),
+                        dispatch,
+                    };
+                    all.push((cell, outcome));
+                }
+                _ => all = None,
+            }
+        }
+        let all = all?;
+        let expected = advisory_requirements(plan);
+        for (index, (cell, _)) in all.iter().enumerate() {
+            let at = format!("/outcomes/{index}");
+            if all[..index].iter().any(|(earlier, _)| earlier.key() == cell.key()) {
+                self.problem(at, "reports a requirement an earlier outcome reports");
+                continue;
+            }
+            match expected.iter().find(|required| required.key() == cell.key()) {
+                None => self.problem(at, "reports a cell that is no requirement of the plan"),
+                Some(required) if required.dispatch != cell.dispatch => {
+                    self.problem(format!("{at}/dispatch"), "differs from whether the plan dispatches the cell");
+                }
+                Some(_) => {}
+            }
+        }
+        if expected.iter().any(|required| !all.iter().any(|(cell, _)| cell.key() == required.key())) {
+            self.problem("/outcomes", "omits a requirement of the plan");
+        }
+        let reported: Vec<_> = all.iter().map(|(cell, _)| cell.key()).collect();
+        let ordered: Vec<_> =
+            expected.iter().map(AdvisoryCell::key).filter(|key| reported.contains(key)).collect();
+        if reported.len() == ordered.len() && reported != ordered {
+            self.problem(
+                "/outcomes",
+                "must list the dispatch cells in plan order, then the other requirements in requirement order",
+            );
+        }
+        Some(all)
+    }
+}
+
+/// What `summarize` reports about evidence coverage.
+#[derive(Clone, Debug)]
+struct EvidenceCoverage {
+    state: CoverageState,
+    pr_head: Option<PrHead>,
+}
+
+#[derive(Clone, Debug)]
+enum CoverageState {
+    /// No resolved plan reached the report, so no advisory can be checked.
+    NoPlan,
+    /// The plan's generation, older than 9, states no reporting requirements.
+    NotStated(u32),
+    /// `reason` is a reason code; `note` is safe prose built by this file.
+    Unavailable { reason: String, note: Option<String> },
+    Read(Advisory),
+}
+
+/// GitHub's PR source head at admission against its live value. Both are
+/// distinct from the plan `head`, which on a pull request is the merge commit
+/// the run evaluated.
+#[derive(Clone, Debug)]
+struct PrHead {
+    admitted: Option<String>,
+    live: Option<String>,
+    status: PrHeadStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrHeadStatus {
+    Current,
+    Stale,
+    Unverified,
+}
+
+/// The coverage section `summarize` renders, or `None` when it renders none:
+/// no evidence flag was given and the plan, if any, states no requirements.
+/// Every problem degrades to an unavailable section and a stderr line; none
+/// fails the command, because the report around it must still render.
+fn evidence_coverage(args: &Args, plan: Option<&ResolvedPlan>) -> Option<EvidenceCoverage> {
+    let flagged = EVIDENCE_FLAGS.iter().any(|name| args.one(name).is_some());
+    let stated = plan.is_some_and(|plan| plan.schema_version == REPORTING_PLAN_SCHEMA_VERSION);
+    if !flagged && !stated {
+        return None;
+    }
+    let pr_head = pr_head(args.one("pr-admitted-head"), args.one("pr-live-head"));
+    let state = match plan {
+        None => CoverageState::NoPlan,
+        Some(plan) if !stated => CoverageState::NotStated(plan.schema_version),
+        Some(plan) => advisory_state(args, plan),
+    };
+    Some(EvidenceCoverage { state, pr_head })
+}
+
+fn advisory_state(args: &Args, plan: &ResolvedPlan) -> CoverageState {
+    let unavailable = |reason: &str, note: Option<&str>| CoverageState::Unavailable {
+        reason: reason.to_owned(),
+        note: note.map(str::to_owned),
+    };
+    let invalid_argument = |note: &'static str| {
+        eprintln!("ci-rollup: {note}; evidence coverage is reported unavailable");
+        unavailable("invalid-argument", Some(note))
+    };
+    match args.one("evidence-authority") {
+        None | Some("r2") => {}
+        Some("notes") => return unavailable("authority-notes", None),
+        Some("paused") => return unavailable("authority-paused", None),
+        Some(_) => return invalid_argument("--evidence-authority is not notes, paused, or r2"),
+    }
+    let stated = match args.one("evidence-unavailable") {
+        None => None,
+        Some(code) if is_reason_code(code) => Some(code),
+        Some(_) => return invalid_argument("--evidence-unavailable is not a reason code"),
+    };
+    let missing = || unavailable(stated.unwrap_or("artifact-missing"), None);
+    let Some(path) = args.one("evidence-advisory") else {
+        return missing();
+    };
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return missing(),
+        Err(_) => {
+            eprintln!("ci-rollup: the evidence advisory could not be read; evidence coverage is reported unavailable");
+            return unavailable("artifact-invalid", Some("the advisory artifact could not be read"));
+        }
+    };
+    match read_advisory(&bytes, plan) {
+        Ok(advisory) => CoverageState::Read(advisory),
+        Err(problems) => {
+            for problem in &problems {
+                eprintln!("ci-rollup: invalid evidence advisory: {problem}");
+            }
+            let first = problems.first().map_or_else(String::new, |problem| format!(", the first at {problem}"));
+            let note = format!("the advisory artifact is invalid: {} problem(s){first}", problems.len());
+            unavailable("artifact-invalid", Some(&note))
+        }
+    }
+}
+
+fn pr_head(admitted: Option<&str>, live: Option<&str>) -> Option<PrHead> {
+    if admitted.is_none() && live.is_none() {
+        return None;
+    }
+    let valid = |flag: &str, value: Option<&str>| -> Option<String> {
+        let value = value?;
+        if is_hex(value, 40) {
+            return Some(value.to_owned());
+        }
+        if !(flag == "pr-live-head" && value == "unreadable") {
+            eprintln!("ci-rollup: --{flag} is not a 40-digit lowercase commit ID; the PR head is reported unverified");
+        }
+        None
+    };
+    let admitted = valid("pr-admitted-head", admitted);
+    let live = valid("pr-live-head", live);
+    let status = match (&admitted, &live) {
+        (Some(admitted), Some(live)) if admitted == live => PrHeadStatus::Current,
+        (Some(_), Some(_)) => PrHeadStatus::Stale,
+        _ => PrHeadStatus::Unverified,
+    };
+    Some(PrHead { admitted, live, status })
+}
+
+/// `text` safe inside a Markdown table cell and outside a code span: every
+/// character Markdown or a table would interpret is escaped, and a line break
+/// cannot end the row.
+fn markdown_cell(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for character in text.chars() {
+        match character {
+            '\\' | '|' | '`' | '*' | '_' | '[' | ']' => {
+                out.push('\\');
+                out.push(character);
+            }
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '&' => out.push_str("&amp;"),
+            '\n' | '\r' => out.push(' '),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// A commit ID as a code span when it is one, escaped text otherwise.
+fn markdown_commit(text: &str) -> String {
+    if is_hex(text, 40) {
+        format!("`{text}`")
+    } else {
+        markdown_cell(text)
+    }
+}
+
+/// The evidence coverage section: per reporting environment what the plan
+/// requires and what the advisory found, each source's availability, and what
+/// was consulted. It renders the verifier's outcomes and derives none.
+fn render_evidence_coverage(plan: Option<&ResolvedPlan>, coverage: &EvidenceCoverage) -> String {
+    let mut out = String::from("## Evidence coverage (advisory)\n\n");
+    if let Some(plan) = plan.filter(|plan| !plan.head.is_empty()) {
+        out.push_str(&format!(
+            "Evaluated checkout: {} (the plan head; on a pull request, the merge commit GitHub built, not the \
+             PR source head).\n\n",
+            markdown_commit(&plan.head)
+        ));
+    }
+    if let Some(head) = &coverage.pr_head {
+        let spelled = |sha: &Option<String>, missing: &str| sha.as_deref().map_or_else(|| missing.to_owned(), markdown_commit);
+        let status = match head.status {
+            PrHeadStatus::Current => "**current**: the PR source has not moved since admission",
+            PrHeadStatus::Stale => "**stale**: the PR source moved after admission, so this run evaluated an older head",
+            PrHeadStatus::Unverified => "**unverified**: the live PR source head could not be read or compared",
+        };
+        out.push_str(&format!(
+            "PR source head at admission: {}; live PR source head: {}; {status}.\n\n",
+            spelled(&head.admitted, "not given"),
+            spelled(&head.live, "unreadable"),
+        ));
+    }
+    let plan = match (&coverage.state, plan) {
+        (CoverageState::NoPlan, _) | (_, None) => {
+            out.push_str(
+                "Evidence coverage is **unavailable** (`plan-missing`): no resolved plan reached this report, \
+                 so no advisory can be checked against it.\n\n",
+            );
+            return out;
+        }
+        (CoverageState::NotStated(generation), _) => {
+            out.push_str(&format!(
+                "A version {generation} plan states no reporting requirements, so this run has no evidence \
+                 advisory.\n\n"
+            ));
+            return out;
+        }
+        (_, Some(plan)) => plan,
+    };
+    let advisory = match &coverage.state {
+        CoverageState::Read(advisory) => Some(advisory),
+        CoverageState::Unavailable { reason, note } => {
+            let why = match reason.as_str() {
+                "authority-notes" => {
+                    "the evidence authority is `notes`: scheduling reuses Git-note evidence as before, and \
+                     advisory evidence is unavailable under the R2 contract"
+                }
+                "authority-paused" => {
+                    "the evidence authority is `paused`: no evidence is reused or published and every attempt \
+                     is retained"
+                }
+                "artifact-missing" => "no evidence advisory reached this report",
+                "artifact-invalid" => "the evidence advisory that reached this report is invalid, so none of it is shown",
+                "invalid-argument" => "this report was given an invalid evidence argument",
+                _ => "the scope job published no evidence advisory",
+            };
+            out.push_str(&format!("Evidence coverage is **unavailable** (`{reason}`): {why}.\n\n"));
+            if let Some(note) = note {
+                out.push_str(&format!("Note: {}.\n\n", markdown_cell(note)));
+            }
+            None
+        }
+        CoverageState::NoPlan | CoverageState::NotStated(_) => None,
+    };
+    if let Some(advisory) = advisory {
+        out.push_str(&format!(
+            "Scope: {}; freshness rounds: {}.\n\n",
+            markdown_cell(&advisory.scope),
+            advisory.rounds
+        ));
+    }
+
+    let required = advisory_requirements(plan);
+    out.push_str(
+        "| environment | dispatched | required | passed | failed | conflict | unproved | unavailable | accepted gap |\n\
+         | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n",
+    );
+    for environment in &plan.reporting_environments {
+        let name = environment.name.as_str();
+        let dispatched = plan.environments.iter().any(|dispatched| dispatched.name == name);
+        let count = required.iter().filter(|cell| cell.environment == name).count();
+        let outcomes: Vec<String> = match advisory {
+            // Only an evaluated environment may say it required nothing: an
+            // unread advisory leaves the requirement set unproved.
+            Some(_) if count == 0 => {
+                let mut columns = vec!["No cells required".to_owned()];
+                columns.extend(std::iter::repeat_n("—".to_owned(), ADVISORY_OUTCOMES.len() - 1));
+                columns
+            }
+            Some(advisory) => ADVISORY_OUTCOMES
+                .iter()
+                .map(|outcome| {
+                    advisory
+                        .outcomes
+                        .iter()
+                        .filter(|(cell, found)| cell.environment == name && found == outcome)
+                        .count()
+                        .to_string()
+                })
+                .collect(),
+            None => vec!["unavailable".to_owned(); ADVISORY_OUTCOMES.len()],
+        };
+        out.push_str(&format!(
+            "| {} | {} | {count} | {} |\n",
+            markdown_cell(name),
+            if dispatched { "yes" } else { "no" },
+            outcomes.join(" | ")
+        ));
+    }
+    out.push('\n');
+
+    let source = |status: Option<&SourceStatus>| match status {
+        Some(SourceStatus::Available) => "available | —".to_owned(),
+        Some(SourceStatus::Unavailable(reason)) => format!("unavailable | {}", markdown_cell(reason)),
+        None => "not read | —".to_owned(),
+    };
+    let artifact = match &coverage.state {
+        CoverageState::Unavailable { reason, .. } => format!("unavailable | {}", markdown_cell(reason)),
+        _ => "available | —".to_owned(),
+    };
+    out.push_str("| evidence source | state | reason |\n| --- | --- | --- |\n");
+    out.push_str(&format!("| advisory artifact | {artifact} |\n"));
+    out.push_str(&format!("| durable (R2) | {} |\n", source(advisory.map(|advisory| &advisory.durable))));
+    out.push_str(&format!("| inbox | {} |\n\n", source(advisory.map(|advisory| &advisory.inbox))));
+
+    if let Some(advisory) = advisory {
+        if advisory.indexes.is_empty() {
+            out.push_str("Consulted R2 index versions: none.\n\n");
+        } else {
+            out.push_str("Consulted R2 index versions:\n\n| key | ETag |\n| --- | --- |\n");
+            for (key, etag) in &advisory.indexes {
+                let etag = etag.as_deref().map_or_else(|| "absent".to_owned(), markdown_cell);
+                out.push_str(&format!("| {} | {etag} |\n", markdown_cell(key)));
+            }
+            out.push('\n');
+        }
+        if advisory.inbox_refs.is_empty() {
+            out.push_str("Consulted inbox refs: none.\n\n");
+        } else {
+            out.push_str("Consulted inbox refs:\n\n| ref | commit |\n| --- | --- |\n");
+            for (reference, commit) in &advisory.inbox_refs {
+                out.push_str(&format!("| {} | {} |\n", markdown_cell(reference), markdown_commit(commit)));
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -4851,9 +5678,29 @@ SUMMARIZE OPTIONS:
   --results <file>               an area's result slice; repeatable. Absent for a
                                  run that scheduled no package, which the report
                                  states rather than leaving blank
+  --evidence-advisory <file>     the scope job's ci-evidence-advisory artifact. An
+                                 absent flag or file reports evidence unavailable
+                                 (`artifact-missing`); an unreadable or invalid one
+                                 reports `artifact-invalid` and prints its located
+                                 problems to stderr
+  --evidence-authority <notes|paused|r2>
+                                 the evidence authority (default r2). `notes` and
+                                 `paused` report evidence unavailable whatever the
+                                 artifact says
+  --evidence-unavailable <code>  the scope job's reason code for publishing no
+                                 advisory, reported in place of `artifact-missing`
+  --pr-admitted-head <sha>       the PR source head captured at admission
+  --pr-live-head <sha|unreadable>
+                                 GitHub's current PR source head; the report labels
+                                 the PR head current, stale, or unverified
   --summary <file>               append Markdown (default $GITHUB_STEP_SUMMARY)
 
   One of --plan or --results is required.
+
+  A version 9 plan, or any evidence flag, adds the evidence coverage section:
+  per reporting environment, the required count and the verifier's outcome
+  counts, each evidence source's availability, and the consulted R2 index
+  versions and inbox refs. Its problems never fail the command.
 
   Folds area slices into one view and applies NO policy: no baseline, no gap
   acceptance, no missing-cell rule, no merge decision. Each area's own rollup
@@ -5280,7 +6127,8 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
         None => None,
     };
 
-    let markdown = render_report(plan.as_ref(), &slices);
+    let coverage = evidence_coverage(args, plan.as_ref());
+    let markdown = render_report_with(plan.as_ref(), &slices, coverage.as_ref());
     append_summary(args, &markdown)?;
     print!("{markdown}");
     Ok(0)
@@ -5295,7 +6143,14 @@ fn cmd_summarize(args: &Args) -> Result<i32> {
 /// a run required no package test — an affirmative scheduling decision — but
 /// never that a change may merge: `ci-gate` is the only authority on that, and
 /// a second claim here could contradict a red area.
+#[cfg(test)]
 fn render_report(plan: Option<&ResolvedPlan>, slices: &[Rollup]) -> String {
+    render_report_with(plan, slices, None)
+}
+
+/// [`render_report`] with the evidence coverage section, when there is one,
+/// before the closing sentence.
+fn render_report_with(plan: Option<&ResolvedPlan>, slices: &[Rollup], coverage: Option<&EvidenceCoverage>) -> String {
     let mut out = String::new();
     if let Some(plan) = plan {
         out.push_str(&render_change_report(plan));
@@ -5321,6 +6176,9 @@ fn render_report(plan: Option<&ResolvedPlan>, slices: &[Rollup]) -> String {
             )),
             None => {}
         }
+    }
+    if let Some(coverage) = coverage {
+        out.push_str(&render_evidence_coverage(plan, coverage));
     }
     out.push_str(
         "The merge decision belongs to `ci-gate` and the other required checks; this report \

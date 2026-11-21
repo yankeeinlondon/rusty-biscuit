@@ -8,6 +8,7 @@ use std::sync::Arc;
 use anyhow::{Context, Result};
 use biscuit_terminal::prelude::{Terminal, TerminalRenderable, UnorderedList};
 use chrono::NaiveDate;
+use evidence_client::recording::capture::{CheckoutInspector, GitCheckout, HostFacts, HostPlatform};
 use gix::ObjectId;
 
 use super::evidence::{SCOPE_NOTES_REF, ci_environment};
@@ -219,6 +220,7 @@ impl PushSession for HostSession<'_> {
 
     fn run_gates(
         &mut self,
+        cwd: &Path,
         selection: &[String],
         variables: &[(OsString, OsString)],
         staging: &Path,
@@ -233,7 +235,7 @@ impl PushSession for HostSession<'_> {
         let mut command = ChildCommand::new("just")
             .arg("pre-push")
             .args(selection)
-            .current_dir(self.repository.root())
+            .current_dir(cwd)
             .repository_independent()
             .clear_plan_input();
         for (name, value) in variables {
@@ -251,9 +253,19 @@ impl PushSession for HostSession<'_> {
         ci_environment(&os.os_type, &os.kernel).map(str::to_owned)
     }
 
-    fn evidence_authority(&mut self, runtime: &tokio::runtime::Runtime) -> evidence_client::migration::AuthorityReading {
+    fn checkout_inspector(&self) -> &dyn CheckoutInspector {
+        &GitCheckout
+    }
+
+    fn host_facts(&self) -> &dyn HostFacts {
+        &SniffHost
+    }
+
+    fn evidence_activation(
+        &mut self, runtime: &tokio::runtime::Runtime,
+    ) -> (evidence_client::migration::AuthorityReading, evidence_client::activation::Activation) {
         let home = self.home();
-        runtime.block_on(evidence_client::migration::github_authority(
+        runtime.block_on(evidence_client::activation::github_activation(
             |name| std::env::var(name).ok(), home.as_deref(),
         ))
     }
@@ -317,10 +329,10 @@ impl PushSession for HostSession<'_> {
         bundle: &evidence_client::pending::PendingBundle,
     ) -> Result<String, evidence_client::EvidenceError> {
         let remote = self.url.as_deref().unwrap_or(remote);
-        let (reference, commit) = runtime.block_on(evidence_client::inbox_transport::submit_saved(
+        let receipt = runtime.block_on(evidence_client::inbox_transport::submit_saved(
             self.repository.root(), remote, bundle,
         ))?;
-        Ok(format!("{reference}@{}", commit.0))
+        Ok(format!("{}@{}", receipt.reference, receipt.commit.0))
     }
 
     fn evidence_git(&mut self) -> Result<Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {
@@ -349,6 +361,27 @@ impl PushSession for HostSession<'_> {
 
     fn emit(&mut self, diagnostic: &Diagnostic) {
         report(diagnostic);
+    }
+}
+
+/// The host's facts a capture records, read with `sniff`.
+struct SniffHost;
+
+impl HostFacts for SniffHost {
+    fn platform(&self) -> Result<HostPlatform, evidence_client::EvidenceError> {
+        use sniff::os::{OsType, RuntimeEnvironment};
+        let unavailable = evidence_client::EvidenceError::Unavailable;
+        let os = match sniff::os::detect_os_type() {
+            OsType::Linux => "linux",
+            OsType::MacOS => "macos",
+            OsType::Windows => "windows",
+            other => return Err(unavailable(format!("a capture cannot describe a {other:?} host"))),
+        };
+        let wsl2 = sniff::os::detect_runtime_environment() == RuntimeEnvironment::Wsl2;
+        let request = sniff::request::HardwareRequest::summary().include_memory(false);
+        let hardware = sniff::hardware::detect_hardware_with_request(&request)
+            .map_err(|error| unavailable(format!("the host's architecture: {error}")))?;
+        HostPlatform::new(os, wsl2, &hardware.cpu.arch)
     }
 }
 

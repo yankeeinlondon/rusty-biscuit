@@ -9,14 +9,14 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 
-use crate::contracts::{CONTROL_DOCUMENT_LIMIT, Document, MEMBER_LIMIT};
+use crate::contracts::{CONTROL_DOCUMENT_LIMIT, Document, MEMBER_LIMIT, PROOF_GENERATION, merge_proof};
 use crate::error::EvidenceError;
 use crate::git_inputs::{CommitFields, GitObjects, GixObjects, ObjectId, ObjectKind, RawTreeEntry};
 use crate::hosted::{ARCHIVE_LIMIT, MEMBER_COUNT_LIMIT};
 use crate::keys::CellKey;
 use crate::pending::{MemberRef, PendingBundle};
 
-pub use manifest::{InboxCell, InboxManifest, REF_PREFIX};
+pub use manifest::{FIRST_SUBMISSION_GENERATION, InboxCell, InboxManifest, PROOF_SUBMISSION_GENERATION, REF_PREFIX};
 
 /// Git's object database, with bounded preflight reads in addition to the
 /// normal committed-input APIs.
@@ -198,6 +198,15 @@ pub async fn prepare(git: &GixObjects, bundle: &PendingBundle) -> Result<Validat
 /// Stage a pending bundle with explicit selected listings for hook cells.
 /// The supplied bytes must already be public projections because changing
 /// cited bytes after recording would change the original observation IDs.
+///
+/// The submission is version 1 unless a staged record is a version-2 cell
+/// record; it is then version 2 with the union of the records' attempt
+/// proofs, whose bytes travel as attachments.
+///
+/// # Errors
+///
+/// As [`prepare_members`]; an `Integrity` error when two records hold
+/// different proofs of one observation.
 pub async fn prepare_with_listings(
     git: &GixObjects, bundle: &PendingBundle, listings: &BTreeMap<CellKey, Vec<u8>>,
 ) -> Result<ValidatedSubmission, EvidenceError> {
@@ -205,6 +214,7 @@ pub async fn prepare_with_listings(
     let mut collections = BTreeMap::from([(pending.collection.clone(), None)]);
     let mut attachments = BTreeMap::new();
     let mut cells = Vec::new();
+    let mut attempt_proofs: Option<BTreeMap<_, _>> = None;
     let mut collection_bytes = pending.collection.bytes;
     for target in &pending.targets {
         let listing = listings.get(&target.cell).map(|bytes| MemberRef::of(bytes));
@@ -212,6 +222,14 @@ pub async fn prepare_with_listings(
             attachments.insert(reference.clone(), Some(bytes.as_slice()));
         }
         let record = bundle.record(target)?;
+        if record.generation() >= PROOF_GENERATION {
+            let proofs = attempt_proofs.get_or_insert_with(BTreeMap::new);
+            for (id, proof) in record.attempt_proofs() {
+                merge_proof(proofs, id.clone(), proof.clone()).map_err(|_| {
+                    EvidenceError::Integrity(format!("two staged records hold different attempt proofs of observation {id}"))
+                })?;
+            }
+        }
         for group in record.command_groups() {
             for observation in group.observations() {
                 let bytes = observation.canonical().into_bytes();
@@ -238,6 +256,7 @@ pub async fn prepare_with_listings(
     let manifest = InboxManifest {
         source: pending.source.clone(), environment, cells,
         collections: collections.keys().cloned().collect(), attachments: attachments.keys().cloned().collect(),
+        attempt_proofs,
     };
     manifest.to_canonical().map_err(|error| error.into_input_error("manifest.json"))?;
     let mut members = BTreeMap::new();
@@ -290,9 +309,39 @@ pub trait InboxTransport: Send + Sync {
     async fn create(&self, reference: &str, commit: &ObjectId) -> Result<(), EvidenceError>;
 }
 
+/// What a successful submission result establishes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubmissionState {
+    /// The exact ref names a commit with this submission's tree and
+    /// manifest. Nothing durable has read it yet.
+    Submitted,
+    /// A protected durable read verified the submission's ingestion.
+    Stored,
+}
+
+impl SubmissionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Submitted => "submitted",
+            Self::Stored => "stored",
+        }
+    }
+}
+
+/// A submission's ref, the commit accepted for it, and what is known about
+/// it. A failed or uncertain transport is an error instead, and the pending
+/// bundle stays for an explicit retry of the same immutable submission.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubmitReceipt {
+    pub reference: String,
+    pub commit: ObjectId,
+    pub state: SubmissionState,
+}
+
 /// Submit once using a create-only lease. An existing matching commit or a
-/// racing writer that installed the same tree and manifest is success. Any
-/// other result keeps the local submission available for replay.
+/// racing writer that installed the same tree and manifest is success, which
+/// is [`SubmissionState::Submitted`]. Any other result keeps the local
+/// submission available for replay.
 pub async fn submit(
     transport: &dyn InboxTransport, git: &dyn InboxObjects, submission: &ValidatedSubmission,
 ) -> Result<ObjectId, EvidenceError> {

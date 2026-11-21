@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -251,10 +252,19 @@ class CiLocalTests(unittest.TestCase):
                 # asserted by the arguments it passes, and no build happens.
                 "cargo": (
                     "import json, os, sys\n"
+                    "if sys.argv[1:] == ['nextest', '--version']:\n"
+                    "    print('cargo-nextest 0.9.100')\n"
+                    "    raise SystemExit(0)\n"
                     "if sys.argv[1:2] != ['check']:\n"
                     "    raise SystemExit('Rust builds are forbidden in this test')\n"
                     "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
                     "    log.write(json.dumps({'args': ['cargo', *sys.argv[1:]]}) + '\\n')\n"
+                ),
+                # The build facts' toolchain, never a real compiler.
+                "rustc": (
+                    "import sys\n"
+                    "assert sys.argv[1:] == ['-vV'], sys.argv\n"
+                    "print('rustc 1.97.1 (stub)\\nhost: aarch64-apple-darwin\\nrelease: 1.97.1')\n"
                 ),
             }
             for name, body in stubs.items():
@@ -318,10 +328,33 @@ class CiLocalTests(unittest.TestCase):
                     if staged.is_file()
                     else []
                 )
+                facts = root / "reports" / "build-facts.json"
+                reports["build_facts"] = json.loads(facts.read_text()) if facts.is_file() else None
             log = root / "calls.jsonl"
             if not log.is_file():
                 return []
             return [json.loads(line) for line in log.read_text().splitlines()]
+
+    def test_a_hook_run_records_the_build_facts_of_the_checkout_it_runs_in(self) -> None:
+        reports: dict = {}
+        self.run_recipe(reports=reports)
+        facts = reports["build_facts"]
+        self.assertIsNotNone(facts)
+        self.assertEqual(
+            {"rust": "1.97.1", "target": "aarch64-apple-darwin", "nextest": "cargo-nextest 0.9.100",
+             "profile": "test", "linker": "default"},
+            {key: value for key, value in facts.items() if key != "rustflags"},
+        )
+        self.assertIn("rustflags", facts)
+
+    def test_a_standalone_run_is_labeled_smoke_and_a_hook_run_is_not(self) -> None:
+        standalone: dict = {}
+        self.run_recipe(output=standalone)
+        self.assertIn("Evidence: none (smoke)", standalone["stdout"])
+        hooked: dict = {}
+        reports: dict = {}
+        self.run_recipe(output=hooked, reports=reports)
+        self.assertNotIn("Evidence: none (smoke)", hooked["stdout"])
 
     def test_gates_use_local_evidence_profile_and_an_unwrapped_reserved_target(self) -> None:
         calls = self.run_recipe()
@@ -2017,6 +2050,8 @@ class SelectedInterpreterTests(unittest.TestCase):
 #: step (the same seam `PRE_PUSH_HOOK_UNDER_TEST` gives the hook suite).
 WORKFLOW = Path(os.environ.get("CI_WORKFLOW_UNDER_TEST") or ROOT / ".github" / "workflows" / "ci.yml")
 SCOPE_STEP = "Calculate package and area scope"
+#: A step `env:` value that is exactly one earlier step's output.
+STEP_OUTPUT_REFERENCE = re.compile(r"\$\{\{ steps\.(?P<id>[A-Za-z0-9_-]+)\.outputs\.(?P<key>[A-Za-z0-9_-]+) \}\}")
 #: The scope job's Release PR steps, which run only for a configured Release App.
 RELEASE_PROBE_STEPS = frozenset({
     "Identify a possible Release PR",
@@ -2263,6 +2298,14 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 ROOT / "scripts" / "ci" / "diff_scope.py", scripts / "diff_scope.py"
             )
             call_log = root / "tool-calls.log"
+            # The activation step's launcher, unchanged: these tests read the
+            # `notes` authority (or none, which the step reads as `paused`),
+            # for which it decides `legacy` without launching a client.
+            (scripts / "evidence_client.py").write_text(
+                "import runpy\n"
+                f"runpy.run_path({str(ROOT / 'scripts' / 'ci' / 'evidence_client.py')!r}, run_name='__main__')\n",
+                encoding="utf-8",
+            )
             for tool in ("affected_scope.py", "local_evidence.py"):
                 real = ROOT / "scripts" / "ci" / tool
                 # The planner trampoline records every invocation in the
@@ -2363,7 +2406,17 @@ class WorkflowScopeStepTests(unittest.TestCase):
             # One shell per step, as GitHub runs them; a failing step ends
             # the job unless it is `continue-on-error` (the notes fetch is,
             # and fails here because the fixture has no `origin`).
+            # Each step's `$GITHUB_OUTPUT` lines, by step id: a later step's
+            # `${{ steps.<id>.outputs.<key> }}` env entry reads them, and an
+            # output a step never wrote renders empty, as Actions does.
+            outputs: dict[str, dict[str, str]] = {}
             for index, step in enumerate(self.steps):
+                step_environment = dict(environment)
+                for name, value in step.env.items():
+                    reference = STEP_OUTPUT_REFERENCE.fullmatch(value)
+                    if reference:
+                        step_environment[name] = outputs.get(reference["id"], {}).get(reference["key"], "")
+                written = output.read_text(encoding="utf-8")
                 # From a file, as GitHub runs a step: on Windows a `-c`
                 # argument goes through the command line, where MSYS and
                 # Cygwin re-split the script at its nested quotes and bash
@@ -2373,11 +2426,16 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 result = subprocess.run(
                     [STEP_BASH, script.as_posix()],
                     cwd=root,
-                    env=environment,
+                    env=step_environment,
                     capture_output=True,
                     text=True,
                     timeout=120,
                 )
+                if step.id:
+                    for line in output.read_text(encoding="utf-8")[len(written):].splitlines():
+                        key, separator, value = line.partition("=")
+                        if separator:
+                            outputs.setdefault(step.id, {})[key] = value
                 if result.returncode != 0 and not step.continue_on_error:
                     break
             run = StepRun(root, result, output, summary, call_log)

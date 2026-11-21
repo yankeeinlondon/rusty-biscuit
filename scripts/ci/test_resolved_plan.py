@@ -2761,5 +2761,133 @@ class ReportingFreshOutputGuardTests(PlannerFixture):
         self.assertEqual(plain["fresh_output_guards"], affected_scope.fresh_output_guard_demand(reused))
 
 
+
+class GuardOwnerTests(PlannerFixture):
+    """Rule 12: an owner runs the fresh-output guard whether or not it builds.
+
+    `build_owner_matrix` unions the guard demand with the surviving records, so
+    reusing every test a producer would build for still schedules that
+    producer's owner, as a guard-only owner with no records.
+    """
+
+    def owners(self, plan: dict) -> dict[str, dict]:
+        return {owner["environment"]: owner for owner in build_owner_matrix(plan)}
+
+    def reuse_tests(self, plain: dict, environment: str | None = None) -> dict:
+        accepted = [
+            entry for entry in passes(plain, ("L1", "L2", "browser"))
+            if environment is None or entry["environment"] == environment
+        ]
+        return apply_accepted_cells(plain, accepted, [])
+
+    def guard_native(self, plan: dict, producer: str) -> list[str]:
+        record = next(entry for entry in plan["packages"] if entry["package"] == "schematic-gen")
+        return sorted(record["native"].get(producer, []))
+
+    def test_a_reused_schematic_producer_keeps_a_guard_only_owner(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        reused = self.reuse_tests(plain, "macos-latest")
+        self.assertEqual([], schema.validate_resolved_plan(reused))
+        self.assertFalse([b for b in reused["builds"] if b["producer"] == "macos-latest"])
+        macos = self.owners(reused)["macos-latest"]
+        self.assertEqual(
+            {"environment": "macos-latest", "runner": "macos-latest", "packages": [], "builds": [],
+             "fresh_output_guard": True, "native": self.guard_native(reused, "macos-latest")},
+            macos,
+        )
+        # No cell stands for that job, so the accounting adds it: its runner is
+        # preflighted and it is counted once.
+        self.assertFalse(any(
+            cell["environment"] == "macos-latest" and cell["execution"] == "execute"
+            for cell in reused["cells"]
+        ))
+        self.assertIn("macos-latest", reused["preflight_os"])
+        self.assertEqual(
+            affected_scope.estimate_jobs(reused["cells"], reused["environments"]) + 1,
+            reused["job_estimate"],
+        )
+        # Planning with the evidence reaches the same document as overlaying it.
+        direct = self.plan(
+            SCHEMATIC, event="pull_request", plan_generation=REPORTING,
+            accepted_cells=[e for e in passes(plain, ("L1", "L2", "browser")) if e["environment"] == "macos-latest"],
+        )
+        self.assertEqual(schema.canonical(direct), schema.canonical(reused))
+        # A guard-only owner contributes no artifact to the inventories.
+        scoped = legacy_scope_document(reused)
+        self.assertIn(macos, scoped["build_owners"])
+        self.assertFalse([entry for entry in scoped["build_slices"] if entry["producer"] == "macos-latest"])
+        self.assertFalse([name for name in scoped["build_artifacts"] if "-macos-latest-" in name])
+
+    def test_a_guard_plus_build_owner_is_one_owner_counted_by_its_cells(self) -> None:
+        plain = self.plan(SCHEMATIC, event="pull_request", plan_generation=REPORTING)
+        owners = self.owners(plain)
+        self.assertEqual(["macos-latest", "ubuntu-latest"], sorted(owners))
+        for producer, owner in owners.items():
+            with self.subTest(producer=producer):
+                self.assertIs(True, owner["fresh_output_guard"])
+                self.assertIn("schematic-gen", owner["packages"])
+                self.assertTrue(set(self.guard_native(plain, producer)) <= set(owner["native"]))
+        self.assertEqual(
+            affected_scope.estimate_jobs(plain["cells"], plain["environments"]), plain["job_estimate"]
+        )
+
+    def test_an_empty_selection_schedules_no_owner(self) -> None:
+        for generation in (8, REPORTING):
+            with self.subTest(generation=generation):
+                plan = self.plan(event="pull_request", plan_generation=generation)
+                self.assertEqual([], build_owner_matrix(plan))
+                self.assertEqual([], legacy_scope_document(plan)["build_owners"])
+
+    def test_an_unrelated_change_selects_no_guard(self) -> None:
+        for generation in (8, REPORTING):
+            with self.subTest(generation=generation):
+                plan = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=generation)
+                owners = build_owner_matrix(plan)
+                self.assertTrue(owners)
+                self.assertEqual([], [owner for owner in owners if owner["fresh_output_guard"]])
+                self.assertTrue(all(owner["builds"] for owner in owners))
+
+    def test_an_older_plan_falls_back_to_every_schematic_producer(self) -> None:
+        # The default generation states no guard selection, and its pruned
+        # `builds` cannot say one existed: the conservative rule schedules it.
+        plain = self.plan(SCHEMATIC, event="pull_request")
+        self.assertEqual(8, plain["schema_version"])
+        reused = self.reuse_tests(plain)
+        self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
+        for version in (8, 7):
+            with self.subTest(version=version):
+                plan = copy.deepcopy(reused)
+                plan["schema_version"] = version
+                owners = self.owners(plan)
+                self.assertEqual(["macos-latest", "ubuntu-latest"], sorted(owners))
+                for owner in owners.values():
+                    self.assertEqual(([], True), (owner["builds"], owner["fresh_output_guard"]))
+        self.assertEqual(["macos-latest", "ubuntu-latest"], reused["preflight_os"])
+
+    def test_guard_only_owners_leave_the_archive_path_guard_and_dependent_checks_executing(self) -> None:
+        # The companion runs on an ordinary lint cell (test-toolkit changed)
+        # and on its guard-only lint cell (another source changed); a check
+        # compiling unchanged dependents runs in both. Everything else reused.
+        for files, check in (
+            ((SCHEMATIC, "tools/test-toolkit/src/lib.rs"), "test-toolkit"),
+            ((SCHEMATIC, "claudine/lib/src/lib.rs"), "claudine"),
+        ):
+            with self.subTest(files=files):
+                plain = self.plan(*files, event="pull_request", plan_generation=REPORTING)
+                reused = apply_accepted_cells(plain, passes(plain), [])
+                executing = {
+                    (cell["package"], cell["environment"], cell["gate"]): cell
+                    for cell in reused["cells"]
+                    if cell["execution"] == "execute"
+                }
+                lint = executing[("test-toolkit", "ubuntu-latest", "lint")]
+                self.assertIn("archive-path-guard", [entry["name"] for entry in lint["companions"]])
+                self.assertEqual(check == "claudine", bool(lint.get("companions_only")))
+                self.assertTrue(executing[(check, "ubuntu-latest", "check")]["dependents"])
+                owners = self.owners(reused)
+                self.assertEqual(["macos-latest", "ubuntu-latest"], sorted(owners))
+                self.assertTrue(all(owner["fresh_output_guard"] and not owner["builds"] for owner in owners.values()))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

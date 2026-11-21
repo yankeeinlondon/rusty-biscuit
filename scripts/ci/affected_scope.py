@@ -262,6 +262,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_local_evidence.py",
             "test_permission_scope.py",
             "test_publish_gaps.py",
+            "test_release_path.py",
             "test_resolved_plan.py",
             "test_reuse_validation.py",
             "test_runner_loss.py",
@@ -4000,28 +4001,45 @@ def archive_builds(plan: dict[str, Any]) -> list[dict[str, Any]]:
 def build_owner_matrix(plan: dict[str, Any]) -> list[dict[str, Any]]:
     """The deterministic native build-owner projection of a resolved plan.
 
-    One entry per producer environment that owns at least one record, carrying
-    the runner label a workflow needs and the records themselves. A projection,
-    never a second calculation: the plan's `builds` list is its only input, so a
-    workflow reading this cannot schedule a build the plan did not resolve.
+    One entry per producer environment that owns at least one record or runs
+    Schematic's fresh-output guard, carrying the runner label a workflow needs,
+    the records themselves, and `fresh_output_guard`. A projection, never a
+    second calculation: the records come only from the plan's `builds` and the
+    guard only from `fresh_output_guard_demand`, so a workflow reading this
+    cannot schedule a build the plan did not resolve, and reusing every
+    `schematic-gen` test (which prunes its records) cannot drop the guard.
+
+    A guard-only owner has an empty `builds` and `packages`: it produces no
+    archive. `native` is the union of what its records' compiles and its guard
+    need on that runner.
     """
     runners = {
         environment["name"]: environment["runner"]
         for environment in plan["environments"]
     }
+    producers = archive_producers(plan["environments"])
     natives = {entry["package"]: entry.get("native", {}) for entry in plan["packages"]}
+    guards = {
+        entry["producer"]: entry["native"]
+        for entry in fresh_output_guard_demand(plan)
+        if entry["producer"] in producers
+    }
     owners: dict[str, dict[str, Any]] = {}
-    for record in archive_builds(plan):
-        owner = owners.setdefault(
-            record["producer"],
+
+    def owner_of(producer: str) -> dict[str, Any]:
+        return owners.setdefault(
+            producer,
             {
-                "environment": record["producer"],
-                "runner": runners.get(record["producer"], record["producer"]),
+                "environment": producer,
+                "runner": runners.get(producer, producer),
                 "packages": [],
                 "builds": [],
+                "fresh_output_guard": producer in guards,
             },
         )
-        owner["builds"].append(
+
+    for record in archive_builds(plan):
+        owner_of(record["producer"])["builds"].append(
             {
                 "key": record["key"],
                 "package": record["package"],
@@ -4034,13 +4052,33 @@ def build_owner_matrix(plan: dict[str, Any]) -> list[dict[str, Any]]:
                 "native": sorted(natives.get(record["package"], {}).get(record["producer"], [])),
             }
         )
-    for owner in owners.values():
+    for producer in guards:
+        owner_of(producer)
+    for producer, owner in owners.items():
         owner["packages"] = sorted({entry["package"] for entry in owner["builds"]})
         owner["builds"].sort(key=lambda entry: (entry["package"], entry["key"]))
         owner["native"] = sorted(
             {name for entry in owner["builds"] for name in entry["native"]}
+            | set(guards.get(producer, []))
         )
     return [owners[name] for name in sorted(owners)]
+
+
+def guard_owner_accounting(plan: dict[str, Any]) -> dict[str, Any]:
+    """`job_estimate` and `preflight_os` with the guard-only owners counted.
+
+    No cell stands for an owner that runs only the fresh-output guard, so the
+    cell-derived fields miss its job and its runner. Applied after
+    `outcome_fields` on both the planning and the overlay path, so a plan
+    resolved with evidence and one overlaid with it still agree.
+    """
+    guard_only = [owner for owner in build_owner_matrix(plan) if not owner["builds"]]
+    if not guard_only:
+        return {}
+    return {
+        "job_estimate": plan["job_estimate"] + len(guard_only),
+        "preflight_os": sorted({*plan["preflight_os"], *(owner["runner"] for owner in guard_only)}),
+    }
 
 
 def fresh_output_guard_demand(plan: dict[str, Any]) -> list[dict[str, Any]]:
@@ -5196,6 +5234,7 @@ def calculate_scope(
                 if environment["name"] not in owned
             ],
         }
+    plan.update(guard_owner_accounting(plan))
     plan["rows"] = attach_rows(plan)
     # Refused here, before the CLI writes `--plan-out` or prints a projection:
     # a cell naming an environment the event did not schedule would otherwise
@@ -5354,6 +5393,7 @@ def apply_accepted_cells(
             evidence_rejections,
         )
     )
+    applied.update(guard_owner_accounting(applied))
     return applied
 
 

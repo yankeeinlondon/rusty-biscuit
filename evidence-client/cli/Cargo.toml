@@ -25,6 +25,8 @@ biscuit-terminal = { path = "../../biscuit-terminal/lib" }
 renderable = { path = "../../renderable" }
 # The release forge's GitHub REST client, on the library's ring TLS config.
 reqwest = { version = "0.13.2", default-features = false, features = ["http2", "rustls-no-provider"] }
+# `capture begin`'s host facts: OS, WSL2 runtime, and CPU architecture.
+sniff = { path = "../../sniff/lib" }
 # A current-thread runtime for the async library calls.
 tokio = { version = "1", default-features = false, features = ["rt", "net", "time"] }
 

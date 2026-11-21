@@ -130,6 +130,19 @@ pub(super) fn review_push(
             problem: format!("the planner and evidence helpers need Python: {error}"),
         });
     }
+    let activation = flow.bucket.activation().clone();
+    flow.info(format!(
+        "Evidence generations: {} ({}): {}",
+        activation.state.as_str(),
+        activation.reason.as_str(),
+        activation.detail
+    ));
+    if !activation.credit() {
+        flow.say(super::Diagnostic::Advisory(format!(
+            "Evidence reuse and publication are refused ({}): every planned cell is scheduled, and nothing new is recorded or published.",
+            activation.reason.as_str()
+        )));
+    }
     if flow.bucket.authority() == Authority::Paused {
         flow.say(super::Diagnostic::Advisory(format!(
             "Evidence reuse and publication are paused ({}): every planned cell is scheduled, and a validated run is kept locally as a pending bundle.",
@@ -554,6 +567,8 @@ fn review_context(
         "--head".into(),
         target.trigger.to_string().into(),
     ];
+    let generation = generation_arguments(flow);
+    planner.extend(generation.iter().cloned());
     if base.is_null() {
         planner.push("--all".into());
     } else {
@@ -604,15 +619,18 @@ fn review_context(
                 .map_err(|error| error.block(unverified))?;
             write(&files.accepted, &accepted.stdout).map_err(blocked)?;
         }
-        // Announced once when the review began.
+        // Both announced once when the review began.
         Authority::Paused => write_projections(&files, NO_ACCEPTED, NO_REJECTIONS).map_err(blocked)?,
+        Authority::R2 if !flow.bucket.activation().credit() => {
+            write_projections(&files, NO_ACCEPTED, NO_REJECTIONS).map_err(blocked)?;
+        }
         Authority::R2 => {
             let scope = reader_scope(review, context, target);
             verify_in_bucket(flow, &files, target.trigger, scope, unverified)?;
         }
     }
 
-    let apply: Vec<OsString> = vec![
+    let mut apply: Vec<OsString> = vec![
         scripts.join("affected_scope.py").into(),
         "--apply-to".into(),
         files.raw_plan.clone().into(),
@@ -624,6 +642,7 @@ fn review_context(
         "--plan-out".into(),
         files.review_plan.clone().into(),
     ];
+    apply.extend(generation);
     flow.helper(&checkout, &apply).map_err(|error| {
         error.block(|detail| {
             blocked(format!(
@@ -663,6 +682,19 @@ fn review_context(
     }
     flow.report.outcome.reviews[entry].status = ReviewStatus::Passed;
     Ok(())
+}
+
+/// `--plan-generation` only when the activation selects a generation other
+/// than the planner's default, so a legacy push hands the planner exactly
+/// the arguments it had before. The overlay gets the same arguments and
+/// refuses a carried plan of another generation.
+fn generation_arguments(flow: &Flow<'_, '_>) -> Vec<OsString> {
+    let generation = flow.bucket.activation().plan_generation();
+    if generation == evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION {
+        Vec::new()
+    } else {
+        vec!["--plan-generation".into(), generation.to_string().into()]
+    }
 }
 
 /// The staging files of one context.

@@ -1,9 +1,11 @@
 //! The immutable manifest whose canonical bytes name an inbox ref.
 
-use crate::canonical::{Json, Object, Problem};
+use std::collections::BTreeMap;
+
+use crate::canonical::{Json, Object, Problem, child_pointer};
 use crate::contracts::{
-    COLLECTION_SIZE_LIMIT, CONTROL_DOCUMENT_LIMIT, Document, ENVIRONMENTS, Fields, GATES,
-    MEMBER_LIMIT, array, git_object, nested, one_of, positive, string,
+    AttemptProof, COLLECTION_SIZE_LIMIT, CONTROL_DOCUMENT_LIMIT, Document, ENVIRONMENTS, Fields,
+    GATES, MEMBER_LIMIT, array, git_object, nested, one_of, positive, read_proofs, string,
 };
 use crate::git_inputs::ObjectId;
 use crate::hosted::{ARCHIVE_LIMIT, MEMBER_COUNT_LIMIT};
@@ -58,8 +60,13 @@ impl InboxCell {
     }
 }
 
-/// A version-1 inbox manifest. Member lists are ordered by unique digest and
-/// cells by unique coordinates and inputs.
+/// The submission generation without attempt proofs.
+pub const FIRST_SUBMISSION_GENERATION: u32 = 1;
+/// The submission generation that carries `attempt_proofs`.
+pub const PROOF_SUBMISSION_GENERATION: u32 = 2;
+
+/// An inbox manifest. Member lists are ordered by unique digest and cells by
+/// unique coordinates and inputs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InboxManifest {
     pub source: SourceContext,
@@ -67,6 +74,11 @@ pub struct InboxManifest {
     pub collections: Vec<MemberRef>,
     pub cells: Vec<InboxCell>,
     pub attachments: Vec<MemberRef>,
+    /// `None` is version 1, which has no such member. `Some` is version 2:
+    /// an attempt proof per original observation ID that has one, with each
+    /// byte it cites among [`Self::attachments`]. An empty map, or an ID
+    /// without an entry, carries no supplemental proof.
+    pub attempt_proofs: Option<BTreeMap<String, AttemptProof>>,
 }
 
 impl InboxManifest {
@@ -79,8 +91,16 @@ impl InboxManifest {
 impl Document for InboxManifest {
     const KIND: &'static str = "inbox_submission";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        if self.attempt_proofs.is_some() { PROOF_SUBMISSION_GENERATION } else { FIRST_SUBMISSION_GENERATION }
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
+        // Version 1 never reads `attempt_proofs`, so the member there is an
+        // unknown field.
+        let proofs = fields.schema_version() != Some(u64::from(FIRST_SUBMISSION_GENERATION));
         let repository_id = fields.required("repository_id", positive)?;
         let reference = fields.required("tested_ref", string)?;
         let head = ObjectId(fields.required("head", git_object)?);
@@ -89,7 +109,10 @@ impl Document for InboxManifest {
         let collections = fields.required("collections", |value, pointer| array(value, pointer, MemberRef::read))?;
         let cells = fields.required("cells", |value, pointer| array(value, pointer, InboxCell::read))?;
         let attachments = fields.required("attachments", |value, pointer| array(value, pointer, MemberRef::read))?;
-        Some(Self { source: SourceContext { repository_id, reference, head, tree }, environment, collections, cells, attachments })
+        let attempt_proofs = if proofs { Some(fields.required("attempt_proofs", read_proofs)?) } else { None };
+        Some(Self {
+            source: SourceContext { repository_id, reference, head, tree }, environment, collections, cells, attachments, attempt_proofs,
+        })
     }
 
     fn body(&self) -> Object {
@@ -102,6 +125,10 @@ impl Document for InboxManifest {
             .insert("collections", Json::Array(self.collections.iter().map(MemberRef::to_json).collect()))
             .insert("cells", Json::Array(self.cells.iter().map(InboxCell::to_json).collect()))
             .insert("attachments", Json::Array(self.attachments.iter().map(MemberRef::to_json).collect()));
+        if let Some(proofs) = &self.attempt_proofs {
+            let proofs: Object = proofs.iter().map(|(id, proof)| (id.clone(), proof.to_json())).collect();
+            object.insert("attempt_proofs", proofs);
+        }
         object
     }
 
@@ -147,6 +174,15 @@ impl Document for InboxManifest {
         }
         let total = self.collections.iter().chain(&self.attachments).fold(0_u64, |total, member| total.saturating_add(member.bytes));
         require(total <= ARCHIVE_LIMIT, "/attachments", "exceeds the aggregate payload size bound");
+        // A read map already passed these rules; a built one has not.
+        for (id, proof) in self.attempt_proofs.iter().flatten() {
+            let at = child_pointer("/attempt_proofs", id);
+            if lower_hex(id, 64) {
+                problems.extend(proof.problems(&at));
+            } else {
+                problems.push(Problem::new("invalid-field", &at, "is not an observation ID (64 lowercase hex digits)".to_owned()));
+            }
+        }
         problems
     }
 }

@@ -49,6 +49,11 @@ on:
         type: boolean
         required: false
         default: false
+      evidence-proof:
+        description: "Passed through to `_package-ci.yml`: `legacy` (the default) or `attempt-proof`, which `ci.yml` sets from its scope job's activation decision."
+        type: string
+        required: false
+        default: legacy
 
 env:
   # The repository tracks no rustc wrapper; cleared explicitly so a stray
@@ -102,6 +107,7 @@ jobs:
       lint-rows: ${{ toJSON(fromJSON(inputs.rows).lint) }}
       wsl-rows: ${{ toJSON(fromJSON(inputs.rows).wsl) }}
       measure-compiler-work: ${{ inputs.measure-compiler-work }}
+      evidence-proof: ${{ inputs.evidence-proof }}
     secrets: inherit
 
   # This area's accepted policy gaps, published the moment the area starts

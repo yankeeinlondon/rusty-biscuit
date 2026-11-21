@@ -15,8 +15,10 @@
 #
 # Sync model: the local tree — tracked changes and untracked, non-ignored files
 # alike — is committed locally as one throwaway commit over the nearest base the
-# remote can fetch (origin/<current-branch> if pushed, else origin/main), and
-# that commit object is shipped as a `git bundle`. Every host checks out that
+# remote can fetch (origin/<current-branch> if pushed, else origin/main, or
+# HEAD itself when that remote ref already contains it), and that commit
+# object is shipped as a `git bundle`. A clean checkout of a fetchable HEAD
+# therefore ships nothing and tests HEAD itself, the commit its capture binds. Every host checks out that
 # exact revision, clean. The developer's branch, index, and stash stack are
 # untouched, and no push is required. See "THE TESTED REVISION" below for why a
 # patch applied over the base cannot serve here.
@@ -67,11 +69,33 @@
 # CI's, and `_wsl-ci.yml` is where it is proven; what this proves is the
 # archive contract and relocation on a real WSL2 guest.
 #
-# Cargo build flags (--features, --all-features, --no-default-features) cannot
-# be honored in archive mode: the plan's declared feature arguments ARE the
-# archive's, and overriding them would change the build key the run reports.
-# Passing one therefore selects the older native path (`cargo nextest run`) for
-# every host, which is announced and publishes no receipt.
+# Execution mode. `--mode native|archive` applies to every selected leg, and is
+# checked against what each leg's transport supports before any host is
+# contacted (exit 2 for an unknown or unsupported mode):
+#
+#   (no --mode)     archive on every host, as above. A Cargo build flag
+#                   (--features, --all-features, --no-default-features)
+#                   instead selects the older native path (`cargo nextest
+#                   run`) for every host: the plan's declared feature
+#                   arguments ARE the archive's, so an override would change
+#                   the build key. That path is announced, captures nothing,
+#                   and publishes nothing.
+#   --mode archive  the archive sequence above, wherever it is supported. A
+#                   Cargo build flag is a usage error (exit 2).
+#   --mode native   the repository's native recipes (`just _expected_manifest`
+#                   and `just _test`, with the plan's feature arguments) in the
+#                   standing clone itself, natively on every host: PowerShell
+#                   and the Windows toolchain on native Windows, never a WSL
+#                   process. WSL2 is an archive-only environment, so its
+#                   native leg is always smoke. Feature flags are passed
+#                   through, and the leg is smoke unless they are exactly the
+#                   plan's.
+#
+# A test filter never makes a run qualify unless it is the planner's own
+# narrowing: `BISCUIT_TEST_NARROW` (a planned cell's `test_filter`) is
+# forwarded to every leg like the L1 recipe reads it, and the capture records
+# it as the run's filter. Forwarded nextest arguments are recorded as a filter
+# no plan names, so a run that uses them is smoke.
 #
 # The remote run never reads the developer's `~/.config`. On the WSL guest
 # that directory is a CIFS mount of the Synology NAS, and when the NAS is down
@@ -83,30 +107,52 @@
 # sets the UTF-8 locale hosted CI runs with (`LANG=C.UTF-8`, `LC_ALL` unset),
 # since a `LANG=C` host selects ASCII glyph fallbacks in terminal output.
 #
-# A finished `--os wsl` or `--os windows` archive-mode leg becomes a published
-# `rig` observation for that leg's own environment (`wsl2-ubuntu` or
-# `windows-latest`) the moment the leg ends, before the next leg starts, so
-# proof from an earlier leg survives a later failure or interruption. Each host
-# builds the expected-test manifest (`just _expected_manifest`) before the
-# tests, exactly as CI's producers do, and keeps its staging directory until
-# this script has fetched it. The judging runs HERE, over the fetched files,
-# because the native Windows rig has no usable `python3`: `completion.py` must
-# find every expected test reported, and the observation is recorded by the
-# publisher the evidence authority names (`evidence_client.py authority`, read
-# per leg): `notes` runs `observation_notes.py publish-receipt --kind rig`,
-# `r2` runs `evidence-client publish-receipt --kind rig` to submit public Git proof
-# minus `--remote` plus `--repo .` (the checkout whose `completion.py`
-# certifies the leg), and `paused` runs the same command, which keeps the leg as
-# a local pending bundle (exit 4) and uploads nothing. That directory
-# (`$BISCUIT_CI_EVIDENCE_DIR`, default
+# Capture. Every archive or `--mode native` leg records the facts of its run
+# AT THE REMOTE, before teardown: the host builds the tested revision's own
+# `evidence-client` and runs `capture begin` twice in the checkout the tests
+# read, once before the tests and once after them. Each call writes a session
+# (`session.json` and the plan copy) that binds the plan, the cell, the mode,
+# the filter and feature override, the retry predecessor, and the checkout's
+# HEAD/tree/index/tracked/untracked/ignored checks, and records the host's own
+# Sniff classification (OS, WSL2, architecture); its ID is printed as a
+# `cross-check-capture-before:` / `-after:` marker. The remote also prints its
+# Rust version and flags, the archive verdict and SHA-256 once `ci-build`
+# verified it, and copies the verified build manifest. All of it travels with
+# the staged reports. A client that cannot be built, or a capture that fails,
+# never stops the tests; the leg is then reported as capturing nothing.
+#
+# A finished leg is offered for publication the moment it ends, before the
+# next leg starts, so proof from an earlier leg survives a later failure or
+# interruption. Each host builds the expected-test manifest (`just
+# _expected_manifest`) before the tests, exactly as CI's producers do, and
+# keeps its staging directory until this script has fetched it. The judging
+# runs HERE, over the fetched files, because the native Windows rig has no
+# usable `python3`: `completion.py` must find every expected test reported,
+# and the publisher the evidence authority names (from `evidence_client.py
+# activation`, read once per run) decides:
+#
+#   `r2`/`paused`  `evidence-client publish-receipt --kind rig --repo .` (the
+#                  checkout whose `completion.py` certifies the leg) judges the
+#                  leg by its captured facts alone, for whichever environment
+#                  it ran: the before session must be reusable, the after
+#                  session unchanged and clean, the archive verified. `r2`
+#                  submits public Git proof; `paused` keeps the leg as a local
+#                  pending bundle (exit 4) and uploads nothing. The activation
+#                  picks the plan generation and `--proof-writes`; when it
+#                  refuses writes, no leg is offered to the client at all.
+#   `notes`        the frozen legacy path: `observation_notes.py
+#                  publish-receipt --kind rig`, for archive-mode `wsl` and
+#                  `windows` legs only, from the tree/dirty/filter markers.
+#
+# The proof directory (`$BISCUIT_CI_EVIDENCE_DIR`, default
 # `~/.rusty-biscuit/ci-evidence/<head>/<environment>/<package>-L1-<run id>/`) is
-# the observation's `report_dir`. A completed failure is published as a failing observation;
-# an incomplete or interrupted leg publishes nothing. Every run that does not
-# qualify — a tree that is not the outgoing head's, a dirty remote, a filter, a
-# native-mode run, a failed manifest — prints the reason and publishes nothing:
-# this script ships the developer's LOCAL tree, uncommitted work included, so
-# most of its runs test something no head names. A qualifying observation
-# records the build key and realized digest the remote actually ran.
+# the observation's `report_dir`. A completed failure is published as a failing
+# observation; an incomplete or interrupted leg publishes nothing. Every run
+# that does not qualify — a tree that is not the outgoing head's, a dirty or
+# changed remote checkout, an unplanned filter or feature set, a native WSL2
+# run, a missing capture, a failed manifest — prints the reason and publishes
+# nothing: this script ships the developer's LOCAL tree, uncommitted work
+# included, so most of its runs test something no head names.
 #
 # Exit status: 0 only when every selected leg passed; 75 from a host means its
 # rig lock is held (reported as BUSY, nothing ran); an interrupt (Ctrl-C, TERM)
@@ -124,7 +170,7 @@
 # caches are warm, until the pruning rules above retire them.
 #
 # Usage:
-#   scripts/cross-check.sh [--os linux|windows|wsl|macos|all] <package> [nextest args...]
+#   scripts/cross-check.sh [--os linux|windows|wsl|macos|all] [--mode native|archive] <package> [nextest args...]
 set -euo pipefail
 
 LOCK_WAIT_SECS=1800
@@ -157,19 +203,29 @@ powershell_args() {
     done
 }
 
-# The OSes whose finished legs are recorded as `rig` observations: WSL2 and
-# native Windows. Linux and macOS legs prove nothing for the nightly's cells.
-is_rig() {
-    [[ "$1" == "wsl" || "$1" == "windows" ]]
+# The modes each leg's transport can execute, and the environments that run
+# only a verified archive (a native leg there is smoke). Mirrors
+# `.github/ci/environments.json`'s `archive_only`.
+declare -a MODES=([linux]="archive native" [windows]="archive native" [wsl]="archive native" [macos]="archive native")
+declare -a ARCHIVE_ONLY=([linux]=0 [windows]=0 [wsl]=1 [macos]=0)
+
+# The legacy `notes` publisher's own contract: it records archive-mode WSL2
+# and native-Windows legs only, from the tree/dirty/filter markers. Every other
+# authority judges a leg by its captured facts instead.
+notes_records() {
+    [[ "${mode}" == "archive" ]] && [[ "$1" == "wsl" || "$1" == "windows" ]]
 }
 
 os_sel="all"
+mode_sel=""
 package=""
 extra_args=()
 while (($# > 0)); do
     case "$1" in
         --os) shift; os_sel="${1:?--os needs linux|windows|wsl|macos|all}" ;;
         --os=*) os_sel="${1#--os=}" ;;
+        --mode) shift; mode_sel="${1:?--mode needs native|archive}" ;;
+        --mode=*) mode_sel="${1#--mode=}" ;;
         --host | --host=*)
             echo "cross-check: --host was renamed to --os (linux|windows|wsl|macos|all)" >&2
             exit 2
@@ -195,13 +251,29 @@ if [[ -z "${package}" ]]; then
     echo "cross-check: a package name is required (e.g. 'just cross-check biscuit-file')" >&2
     exit 2
 fi
+case "${mode_sel}" in
+    "" | native | archive) ;;
+    *)
+        echo "cross-check: unknown --mode '${mode_sel}' (native|archive)" >&2
+        exit 2
+        ;;
+esac
 select_hosts cross-check "${os_sel}"
+if [[ -n "${mode_sel}" ]]; then
+    for os in "${ORDER[@]}"; do
+        [[ -n "${want[${os}]:-}" ]] || continue
+        if [[ " ${MODES[${os}]} " != *" ${mode_sel} "* ]]; then
+            echo "cross-check: --mode ${mode_sel} is not supported by the ${os} transport (it runs: ${MODES[${os}]})" >&2
+            exit 2
+        fi
+    done
+fi
 
-# Cargo build flags are what decides the mode. In archive mode the plan's
-# declared feature arguments are already baked into the archive and honoring an
-# override here would change the build key the run reports, so a caller who
-# passes one gets the native path for every host instead — announced, and never
-# publishable as evidence.
+# Without an explicit mode, Cargo build flags decide it. In archive mode the
+# plan's declared feature arguments are already baked into the archive and
+# honoring an override here would change the build key the run reports, so a
+# caller who passes one gets the older native path for every host instead —
+# announced, uncaptured, and never publishable as evidence.
 build_flags=()
 run_args=()
 take_next=0
@@ -213,9 +285,18 @@ for arg in ${extra_args[@]+"${extra_args[@]}"}; do
         *) run_args+=("${arg}") ;;
     esac
 done
+# `captured` legs run under `capture begin` and can be published; only the
+# implicit build-flag fallback is neither.
 mode="archive"
-if ((${#build_flags[@]} > 0)); then
+captured=1
+if [[ "${mode_sel}" == "archive" ]] && ((${#build_flags[@]} > 0)); then
+    echo "cross-check: --mode archive runs the archive's own features; ${build_flags[*]} needs --mode native" >&2
+    exit 2
+elif [[ -n "${mode_sel}" ]]; then
+    mode="${mode_sel}"
+elif ((${#build_flags[@]} > 0)); then
     mode="native"
+    captured=0
 fi
 
 # Forwarded verbatim into each remote script, so it is validated here rather
@@ -224,6 +305,23 @@ required_backends="${BISCUIT_TEST_REQUIRED_BACKENDS:-}"
 if [[ -n "${required_backends}" && ! "${required_backends}" =~ ^[A-Za-z0-9_,-]+$ ]]; then
     echo "cross-check: BISCUIT_TEST_REQUIRED_BACKENDS must be comma-separated backend names, got: ${required_backends}" >&2
     exit 2
+fi
+
+# A planner-narrowed filter, forwarded the way the L1 recipe reads it. It is a
+# nextest filterset, quoted per shell when the remote script is generated; a
+# line break could not survive either quoting, so it is refused.
+narrow="${BISCUIT_TEST_NARROW:-}"
+if [[ "${narrow}" == *$'\n'* || "${narrow}" == *$'\r'* ]]; then
+    echo "cross-check: BISCUIT_TEST_NARROW must be one line" >&2
+    exit 2
+fi
+# What the capture records as the run's filter: the narrowing, or the
+# forwarded nextest arguments, which no plan names.
+capture_filter=""
+if ((${#run_args[@]} > 0)); then
+    capture_filter="nextest arguments: ${run_args[*]}"
+elif [[ -n "${narrow}" ]]; then
+    capture_filter="${narrow}"
 fi
 
 # `_storage_preflight` refuses a Windows host below its Cargo-target floor. An
@@ -245,6 +343,12 @@ else
     base_ref="origin/main"
 fi
 base_sha="$(git rev-parse "${base_ref}")"
+# HEAD itself is the nearest fetchable base when the remote ref already holds
+# it, so a clean checkout tests HEAD, not a synthetic commit with HEAD's tree.
+if [[ "$(git rev-parse HEAD)" != "${base_sha}" ]] && git merge-base --is-ancestor HEAD "${base_sha}" 2> /dev/null; then
+    base_ref="HEAD"
+    base_sha="$(git rev-parse HEAD)"
+fi
 
 # Per-run identity: names the shipped files on the host (unique, so two runs
 # can stage concurrently before one of them wins the lock) and labels the lock.
@@ -319,14 +423,68 @@ plan_file="${work_dir}/cross-check-${run_id}-plan.json"
 declare -a BUILD_KEY=("" "" "" "")
 declare -a BUILD_ARTIFACT=("" "" "" "")
 declare -a RETRY_OF=("" "" "" "")
-# Each rig leg's evidence authority, read when the leg starts.
+# Each captured leg's evidence authority: the run's one activation reading.
 declare -a AUTHORITY=("" "" "" "")
-if [[ "${mode}" == "archive" ]]; then
+# What a `--mode native` leg passes to the native recipes: the override, or
+# the plan's declared feature arguments for the package.
+feature_args=()
+# The activation (`evidence_client.py activation`) is read once per run,
+# before the plan, so the authority, the plan generation, and the proof writes
+# every leg uses come from one canonical main commit. An unreadable decision
+# is `paused`, as an unreadable authority always was.
+EVIDENCE_AUTHORITY="paused"
+PROOF_WRITES="legacy"
+EVIDENCE_WRITES="true"
+PLAN_GENERATION="8"
+ACTIVATION_SUMMARY="legacy (client-unavailable): the activation decision could not be read"
+generation_args=()
+if ((captured)); then
+    activation_json="$(python3 scripts/ci/evidence_client.py activation 2> /dev/null)" || activation_json=""
+    activation_fields="$(ACTIVATION_JSON="${activation_json}" python3 -c '
+import json, os
+try:
+    d = json.loads(os.environ["ACTIVATION_JSON"])
+    summary = "%s (%s): %s" % (d["state"], d["reason"], " ".join(d["detail"].split()))
+    print("\t".join((d["authority"], d["proof_writes"], "true" if d["writes"] else "false",
+                     str(d["plan_generation"]), summary)))
+except Exception:
+    pass
+' 2> /dev/null)" || activation_fields=""
+    if [[ -n "${activation_fields}" ]]; then
+        IFS=$'\t' read -r EVIDENCE_AUTHORITY PROOF_WRITES EVIDENCE_WRITES PLAN_GENERATION ACTIVATION_SUMMARY \
+            <<< "${activation_fields}"
+    fi
+    echo "evidence generations: ${ACTIVATION_SUMMARY}"
+    # The planner's default generation is passed as no flag at all.
+    [[ "${PLAN_GENERATION}" != "8" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
     if ! python3 scripts/ci/affected_scope.py --all --resolved-plan \
+        "${generation_args[@]+"${generation_args[@]}"}" \
         --base "${base_sha}" --head "${tested_revision}" > "${plan_file}"; then
         echo "cross-check: the resolved plan could not be calculated; nothing can name a build key" >&2
         exit 2
     fi
+fi
+if [[ "${mode}" == "native" ]] && ((captured)); then
+    if ((${#build_flags[@]} > 0)); then
+        feature_args=("${build_flags[@]}")
+    else
+        if [[ "$(jq --arg p "${package}" '[.packages[] | select(.package == $p)] | length' "${plan_file}")" != 1 ]]; then
+            echo "cross-check: the plan names no single package ${package}, so it plans no feature arguments for it" >&2
+            exit 2
+        fi
+        planned_features="$(jq -r --arg p "${package}" '.packages[] | select(.package == $p) | .test_args // ""' "${plan_file}")"
+        read -r -a feature_args <<< "${planned_features}"
+    fi
+    echo "mode: native — the native recipes with ${feature_args[*]:-the default features}:"
+    for os in "${ORDER[@]}"; do
+        [[ -n "${want[${os}]:-}" ]] || continue
+        if ((ARCHIVE_ONLY[${os}])); then
+            printf '  %-8s smoke: %s runs only a verified archive\n' "${os}" "${ENVIRONMENT[${os}]}"
+        else
+            printf '  %-8s native %s\n' "${os}" "${ENVIRONMENT[${os}]}"
+        fi
+    done
+elif [[ "${mode}" == "archive" ]]; then
     for os in "${ORDER[@]}"; do
         [[ -n "${want[${os}]:-}" ]] || continue
         producer="${PRODUCER[${os}]}"
@@ -335,8 +493,8 @@ if [[ "${mode}" == "archive" ]]; then
              | if length == 1 then .[0] else "" end' "${plan_file}")"
         if [[ -z "${key}" ]]; then
             echo "cross-check: the plan resolves no single ${producer} build for ${package}," >&2
-            echo "  so ${os} cannot run an archive it can name. Re-run with a build flag" >&2
-            echo "  (e.g. --all-features) to take the native path deliberately." >&2
+            echo "  so ${os} cannot run an archive it can name. Re-run with --mode native" >&2
+            echo "  to take the native path deliberately." >&2
             exit 2
         fi
         BUILD_KEY[${os}]="${key}"
@@ -394,6 +552,7 @@ unset LC_ALL
 export LANG=C.UTF-8
 ${required_backends:+export BISCUIT_TEST_REQUIRED_BACKENDS='${required_backends}'}
 ${min_free_gib:+export BISCUIT_BUILD_MIN_FREE_GIB='${min_free_gib}'}
+${narrow:+export BISCUIT_TEST_NARROW=$(printf '%q' "${narrow}")}
 lock="\$base/.cross-check.lock"
 bundle="\$base/cross-check-${run_id}.bundle"
 plan="\$base/cross-check-${run_id}-plan.json"
@@ -444,6 +603,103 @@ cargo nextest run -p '${package}' --no-fail-fast $(shell_args ${extra_args[@]+"$
 EOF
 }
 
+# `capture begin`'s arguments for one leg, apart from the checkout and the
+# staging directory, which only the remote knows.
+capture_args() {
+    local os="$1"
+    local -a args=(--cell "${package}/${ENVIRONMENT[${os}]}/L1" --mode "${mode}"
+        --isolation disposable-checkout --output target)
+    [[ -n "${capture_filter}" ]] && args+=(--filter "${capture_filter}")
+    ((${#build_flags[@]} > 0)) && args+=(--features "${build_flags[*]}")
+    [[ -n "${RETRY_OF[${os}]}" ]] && args+=(--retry-of "${RETRY_OF[${os}]}")
+    printf '%s\n' "${args[@]}"
+}
+
+# The Unix capture helpers every captured leg shares. `capture_tool` builds
+# the tested revision's own `evidence-client` (before an archive leg hides the
+# producer's target dir); `capture before|after` runs `capture begin` in the
+# checkout the tests read and prints the session ID as a marker;
+# `capture_stage` puts the sessions and the verified build manifest beside
+# the staged reports. None of them can fail the leg: a capture that does not
+# happen is reported, and the leg publishes nothing.
+unix_capture() {
+    local os="$1" checkout="$2" arg
+    local -a args=()
+    while IFS= read -r arg; do args+=("${arg}"); done < <(capture_args "${os}")
+    cat <<EOF
+cap="\$base/cross-check-${run_id}-capture"
+rm -rf "\$cap"
+mkdir -p "\$cap/tools"
+capture_tool() {
+    if cargo build --release -p evidence-client-cli --bin evidence-client; then
+        cp "\$repo/target/release/evidence-client" "\$cap/tools/"
+    else
+        echo "cross-check: the capture client could not be built; this leg captures nothing" >&2
+    fi
+}
+capture() {
+    local printed
+    if [ -x "\$cap/tools/evidence-client" ] && printed="\$("\$cap/tools/evidence-client" capture begin \\
+        --plan "\$plan" --checkout ${checkout} --staging "\$cap/\$1" $(shell_args "${args[@]}"))"; then
+        echo "cross-check-capture-\$1: \$(printf '%s\n' "\$printed" | jq -r '.session')"
+    else
+        echo "cross-check-capture-\$1: unavailable"
+    fi
+}
+capture_stage() {
+    [ -d "\$reports_out" ] || return 0
+    mkdir -p "\$reports_out/capture"
+    for entry in before after build-manifest.json; do
+        if [ -e "\$cap/\$entry" ]; then cp -R "\$cap/\$entry" "\$reports_out/capture/"; fi
+    done
+}
+echo "cross-check-rust: \$(rustc -V | awk '{print \$2}')"
+echo "cross-check-rustflags: \${RUSTFLAGS:-}"
+EOF
+}
+
+# `--mode native`: the repository's native recipes in the standing clone, which
+# is the checkout the capture checks. Everything ignored except the declared
+# `target/` is removed first, so no leftover of an earlier run is an input.
+unix_run_native_captured() {
+    local os="$1" environment="${ENVIRONMENT[$1]}"
+    local -a recipe_args=(${feature_args[@]+"${feature_args[@]}"} ${run_args[@]+"${run_args[@]}"})
+    cat <<EOF
+consume="\$base/cross-check-${run_id}-consume"
+reports="\$consume/reports"
+reports_out="\$base/cross-check-${run_id}-reports"
+rm -rf "\$consume" "\$reports_out"
+mkdir -p "\$reports"
+extra_cleanup() { rm -rf "\$consume" "\$cap"; }
+git clean -fdxq -e /target
+echo "cross-check-tree: \$(git rev-parse HEAD^{tree})"
+echo "cross-check-dirty: \$(git status --porcelain | wc -l | tr -d ' ')"
+export NEXTEST_PROFILE="\${NEXTEST_PROFILE:-ci}"
+started=\$(date +%s)
+capture_tool
+export BISCUIT_JUNIT_STAGE_DIR="\$reports"
+export BISCUIT_CI_ENVIRONMENT='${environment}'
+capture before
+set +e
+just _expected_manifest L1 '${package}' $(shell_args ${recipe_args[@]+"${recipe_args[@]}"})
+manifest_code=\$?
+set -e
+echo "cross-check-manifest-exit: \$manifest_code"
+set +e
+just _test '${package}' --no-fail-fast $(shell_args ${recipe_args[@]+"${recipe_args[@]}"})
+run_code=\$?
+set -e
+echo "cross-check-exit: \$run_code"
+echo "cross-check-duration: \$(( \$(date +%s) - started ))"
+capture after
+if [ -d "\$reports" ]; then
+    cp -R "\$reports" "\$reports_out"
+fi
+capture_stage
+exit \$run_code
+EOF
+}
+
 # The producer/consumer sequence, identical on linux, wsl, and macos. Only the
 # planned key, its producer, and the consuming environment differ, and all three
 # come from the plan shipped with this script.
@@ -470,7 +726,7 @@ extra_cleanup() {
     git worktree remove --force "\$src" > /dev/null 2>&1 || true
     git worktree prune > /dev/null 2>&1 || true
     if [ -d target.hold ]; then rm -rf target; mv target.hold target; fi
-    rm -rf "\$consume" "\$out"
+    rm -rf "\$consume" "\$out" "\$cap"
 }
 # What the remote actually tested. Printed rather than assumed: an observation
 # for this run is only publishable when this tree IS the outgoing head's tree
@@ -485,6 +741,7 @@ started=\$(date +%s)
 cargo build --release --manifest-path scripts/Cargo.toml \\
     --no-default-features --features build-tools --bin ci-build
 tool="\$repo/target/release/ci-build"
+capture_tool
 
 # 2. One record, named by the plan. \`produce\` refuses a key this toolchain is
 #    not the planned host for, before it compiles anything.
@@ -515,6 +772,10 @@ manifest="\$consume/build/${artifact}.manifest.json"
 archive_file="\$consume/build/\$(jq -r '.archive.file' "\$manifest")"
 echo "cross-check-key: \$(jq -r '.key' "\$manifest")"
 echo "cross-check-digest: \$(jq -r '.digest' "\$manifest")"
+# Reached only past the verifier: \`set -e\` ends the run on a rejection.
+echo "cross-check-archive-verdict: verified"
+echo "cross-check-archive-sha256: \$({ sha256sum "\$archive_file" 2> /dev/null || shasum -a 256 "\$archive_file"; } | awk '{print \$1}')"
+cp "\$manifest" "\$cap/build-manifest.json"
 
 # 7. The bindings CI's consumer steps export. \`cargo-nextest nextest\` is the
 #    standalone driver: a consumer that reached \`cargo\` would be compiling.
@@ -533,6 +794,8 @@ fi
 # 8. What the tier is expected to run, listed the way CI's producers list it,
 #    BEFORE the tests. A failure here must not stop the tests (a smoke run is
 #    still useful); it is reported, and publication declines for that reason.
+#    The capture binds the consumer checkout first.
+capture before
 set +e
 just _expected_manifest L1 '${package}' \\
     --archive-file "\$archive_file" --workspace-remap "\$src" $(shell_args ${run_args[@]+"${run_args[@]}"})
@@ -548,12 +811,14 @@ run_code=\$?
 set -e
 echo "cross-check-exit: \$run_code"
 echo "cross-check-duration: \$(( \$(date +%s) - started ))"
-# The whole staging directory (manifest.jsonl, L1/<package>.xml, expected-L1.json):
-# the orchestrating host judges it. Absent staging is reported by the host as a
-# run that produced no report, never invented here.
+capture after
+# The whole staging directory (manifest.jsonl, L1/<package>.xml, expected-L1.json)
+# and the capture beside it: the orchestrating host judges it. Absent staging is
+# reported by the host as a run that produced no report, never invented here.
 if [ -d "\$reports" ]; then
     cp -R "\$reports" "\$reports_out"
 fi
+capture_stage
 exit \$run_code
 EOF
 }
@@ -564,13 +829,23 @@ run_unix() {
     local base="${CLONE_DIR[${os}]}"
     local remote_script
     remote_script="$(printf '%q' "${base}/cross-check-${run_id}.sh")"
+    # The checkout the tests read: the archive consumer's, or the clone itself.
+    local checkout='"$repo"'
+    [[ "${mode}" == "archive" ]] && checkout='"$src"'
     {
         unix_prelude "${base}"
-        if [[ "${mode}" == "archive" ]]; then unix_run_archive "${os}"; else unix_run_native; fi
+        if ((captured)); then unix_capture "${os}" "${checkout}"; fi
+        if [[ "${mode}" == "archive" ]]; then
+            unix_run_archive "${os}"
+        elif ((captured)); then
+            unix_run_native_captured "${os}"
+        else
+            unix_run_native
+        fi
     } > "${script}"
     local -a ship=("${script}")
     [[ -n "${bundle_file}" ]] && ship+=("${bundle_file}")
-    [[ "${mode}" == "archive" ]] && ship+=("${plan_file}")
+    ((captured)) && ship+=("${plan_file}")
     # Checked explicitly: `set -e` does not fire inside a function invoked as a
     # condition, so an unchecked upload failure becomes a green verdict for a
     # leg that ran nothing.
@@ -587,27 +862,24 @@ run_unix() {
     # skill recorded on 2026-09-15; diagnosed 2026-09-22). `bash -lc` does not
     # do this, and the inner shell inherits the exported PATH.
     #
-    # Every rig leg's output is teed so its `cross-check-*:` markers can be read
+    # Every leg's output is teed so its `cross-check-*:` markers can be read
     # afterwards without hiding the run from the terminal. `set -e` is off
     # around the pipeline so a failing remote still reaches PIPESTATUS.
-    if is_rig "${os}"; then
-        local status=0
-        set +e
-        "${SSH[@]}" "${host}" "bash -lc 'bash \"\$0\"' ${remote_script}" \
-            2>&1 | tee "${work_dir}/${os}.log"
-        status="${PIPESTATUS[0]}"
-        set -e
-        return "${status}"
-    fi
-    "${SSH[@]}" "${host}" "bash -lc 'bash \"\$0\"' ${remote_script}"
+    local status=0
+    set +e
+    "${SSH[@]}" "${host}" "bash -lc 'bash \"\$0\"' ${remote_script}" \
+        2>&1 | tee "${work_dir}/${os}.log"
+    status="${PIPESTATUS[0]}"
+    set -e
+    return "${status}"
 }
 
 # Remove this run's staged reports directory from a host. A shared rig would
-# otherwise accumulate one per run forever, so every archive-mode leg drops it
+# otherwise accumulate one per run forever, so every captured leg drops it
 # once the orchestrating host has fetched (or declined to fetch) it.
 discard_remote_reports() {
     local os="$1"
-    [[ "${mode}" == "archive" ]] || return 0
+    ((captured)) || return 0
     if [[ "${os}" == "windows" ]]; then
         "${SSH[@]}" "${HOST[windows]}" "Remove-Item -Recurse -Force $(powershell_quote "${CLONE_DIR[windows]}\\cross-check-${run_id}-reports") -ErrorAction SilentlyContinue" \
             > /dev/null 2>&1 || true
@@ -617,18 +889,24 @@ discard_remote_reports() {
     fi
 }
 
-# Turn one finished rig leg into a published `rig` observation for that leg's
-# own environment, or print why it cannot be one.
+# Turn one finished captured leg into a published `rig` observation for that
+# leg's own environment, or print why it cannot be one.
 #
 # "Qualifying" is the publisher's decision (`publish-receipt --kind rig`, from
-# `observation_notes.py` or `evidence-client` per the authority), not this
-# script's: exact outgoing tree, clean remote worktree, unfiltered
-# run, a real expected-test manifest, and a `completion.py` verdict over the
-# fetched staging directory. Anything else prints the reason and publishes
-# nothing (spec section 3.8). A native-mode run never gets here.
+# `evidence-client` or, under `notes`, `observation_notes.py`), not this
+# script's: the client judges the captured facts (a reusable before session,
+# an unchanged after session, a verified archive), the legacy publisher the
+# tree/dirty/filter markers; both need a real expected-test manifest and a
+# `completion.py` verdict over the fetched staging directory. Anything else
+# prints the reason and publishes nothing (spec section 3.8). The uncaptured
+# build-flag fallback never gets here.
 publish_rig_observation() {
     local os="$1" environment="${ENVIRONMENT[$1]}"
     local raw="${work_dir}/${os}.log" log="${work_dir}/${os}.clean.log"
+    if [[ "${AUTHORITY[${os}]}" != "notes" && "${EVIDENCE_WRITES}" != "true" ]]; then
+        echo "cross-check: publishing no ${environment} observation - evidence writes are refused: ${ACTIVATION_SUMMARY}"
+        return 0
+    fi
     if [[ ! -f "${raw}" ]]; then
         echo "cross-check: publishing no ${environment} observation - the leg produced no output"
         return 0
@@ -646,6 +924,15 @@ publish_rig_observation() {
     # that named a key nothing verified would be a claim rather than evidence.
     build_key="$(marker key)"
     build_digest="$(marker digest)"
+    local -a captured_facts=()
+    local fact flag
+    for fact in capture-before:--capture-session capture-after:--capture-after rust:--rust \
+        archive-verdict:--archive-verdict archive-sha256:--archive-sha256; do
+        flag="${fact#*:}"
+        fact="$(marker "${fact%%:*}")"
+        [[ -n "${fact}" && "${fact}" != "unavailable" ]] && captured_facts+=("${flag}" "${fact}")
+    done
+    captured_facts+=(--rustflags "$(marker rustflags)")
     if [[ -z "${exit_code}" ]]; then
         echo "cross-check: publishing no ${environment} observation - the run never reached its tests (no cross-check-exit marker)"
         return 0
@@ -672,30 +959,41 @@ publish_rig_observation() {
         return 0
     fi
     local -a extra=()
-    [[ -n "${run_args[*]:-}" ]] && extra+=(--run-filters "${run_args[*]}")
-    [[ "${dirty:-1}" != "0" ]] && extra+=(--remote-dirty)
     [[ -n "${build_key}" ]] && extra+=(--build-key "${build_key}")
     [[ -n "${build_digest}" ]] && extra+=(--build-digest "${build_digest}")
     [[ -n "${RETRY_OF[${os}]}" ]] && extra+=(--retry-of "${RETRY_OF[${os}]}")
     # The work directory is deleted when this script exits, so the proof the
     # observation cites is retained in the durable evidence directory the
     # pre-push hook also uses; the publisher creates the per-run directory.
-    local status=0 rig_label="WSL2"
+    local status=0 rig_label
     local evidence_dir="${BISCUIT_CI_EVIDENCE_DIR:-${HOME}/.rusty-biscuit/ci-evidence}"
-    [[ "${os}" == "windows" ]] && rig_label="native Windows"
+    case "${os}" in
+        windows) rig_label="native Windows" ;;
+        wsl) rig_label="WSL2" ;;
+        linux) rig_label="Linux" ;;
+        macos) rig_label="macOS" ;;
+    esac
+    local reports="${fetch}/cross-check-${run_id}-reports"
     local -a receipt=(
         --plan "${plan_file}" --package "${package}" --environment "${environment}"
-        --reports-dir "${fetch}/cross-check-${run_id}-reports"
+        --reports-dir "${reports}"
         --evidence-dir "${evidence_dir}"
         --run-id "${run_id}" --head "${head_sha}" --base "${merge_base}"
-        --tested-tree "${tested_tree:-}"
         --exit-code "${exit_code}" --duration "${duration:-0}"
-        --host-label "${rig_label} (${HOST[${os}]}, cross-check archive mode)"
+        --host-label "${rig_label} (${HOST[${os}]}, cross-check ${mode} mode)"
     )
     if [[ "${AUTHORITY[${os}]}" == "notes" ]]; then
+        local -a legacy=(--tested-tree "${tested_tree:-}")
+        [[ -n "${run_args[*]:-}" ]] && legacy+=(--run-filters "${run_args[*]}")
+        [[ "${dirty:-1}" != "0" ]] && legacy+=(--remote-dirty)
         python3 scripts/ci/observation_notes.py publish-receipt --kind rig \
-            "${receipt[@]}" --remote origin "${extra[@]+"${extra[@]}"}" || status=$?
+            "${receipt[@]}" --remote origin "${legacy[@]}" "${extra[@]+"${extra[@]}"}" || status=$?
     else
+        [[ -d "${reports}/capture" ]] && receipt+=(--capture "${reports}/capture")
+        receipt+=("${captured_facts[@]}")
+        # `legacy` is the client's default and is passed as no flag, which a
+        # client older than `--proof-writes` also accepts.
+        [[ "${PROOF_WRITES}" != "legacy" ]] && receipt+=(--proof-writes "${PROOF_WRITES}")
         # `r2` uploads; `paused` (or an unreadable authority) makes the client
         # keep the leg as a pending bundle and exit 4, so nothing reaches a
         # remote and the proof outlives this script's work directory.
@@ -737,6 +1035,7 @@ windows_run_archive() {
     # dir of its own. Never exercised until 2026-09-22, because the storage
     # preflight refused this leg before it could reach the tool.
     \$tool = "\$repo\\target\\release\\ci-build.exe"
+    Invoke-CaptureTool
 
     & \$tool produce --plan \$plan --producer '${producer}' --key '${key}' --out-dir \$out
     if (\$LASTEXITCODE -ne 0) { \$script:code = \$LASTEXITCODE; return }
@@ -763,6 +1062,10 @@ windows_run_archive() {
     \$parsed = (Get-Content \$manifest -Raw | ConvertFrom-Json)
     Write-Host "cross-check-key: \$(\$parsed.key)"
     Write-Host "cross-check-digest: \$(\$parsed.digest)"
+    # Reached only past the verifier, which returns on a rejection.
+    Write-Host "cross-check-archive-verdict: verified"
+    Write-Host "cross-check-archive-sha256: \$((Get-FileHash -Algorithm SHA256 "\$consume\\build\\\$archiveName").Hash.ToLower())"
+    Copy-Item \$manifest "\$cap\\build-manifest.json" -Force
 
     \$env:BISCUIT_NEXTEST_BIN = 'cargo-nextest nextest'
     \$env:BISCUIT_JUNIT_WORKSPACE_ROOT = \$nativeSrc
@@ -776,7 +1079,9 @@ windows_run_archive() {
 
     # What the tier is expected to run, listed the way CI's producers list it,
     # BEFORE the tests. A failure here must not stop the tests; it is reported,
-    # and publication declines for that reason.
+    # and publication declines for that reason. The capture binds the consumer
+    # checkout first.
+    Invoke-Capture before \$src
     just _expected_manifest L1 '${package}' --archive-file \$archiveFile --workspace-remap \$nativeSrc $(powershell_args ${run_args[@]+"${run_args[@]}"})
     Write-Host "cross-check-manifest-exit: \$LASTEXITCODE"
 
@@ -784,11 +1089,91 @@ windows_run_archive() {
     \$runCode = \$LASTEXITCODE
     Write-Host "cross-check-exit: \$runCode"
     Write-Host "cross-check-duration: \$([int][double]::Parse((Get-Date -UFormat %s)) - \$started)"
-    # The whole staging directory, for the orchestrating host to fetch and judge.
+    Invoke-Capture after \$src
+    # The whole staging directory and the capture beside it, for the
+    # orchestrating host to fetch and judge.
     if (Test-Path \$reports) {
         Copy-Item \$reports \$reportsOut -Recurse -Force
     }
+    Save-Capture
     \$script:code = \$runCode
+EOF
+}
+
+# `--mode native` on native Windows: the native recipes in the standing clone,
+# under PowerShell and the Windows toolchain, never a WSL process. Everything
+# ignored except the declared `target\` is removed first, so no leftover of an
+# earlier run is an input.
+windows_run_native_captured() {
+    local environment="${ENVIRONMENT[windows]}"
+    local -a recipe_args=(${feature_args[@]+"${feature_args[@]}"} ${run_args[@]+"${run_args[@]}"})
+    cat <<EOF
+    \$env:NEXTEST_PROFILE = \$(if (\$env:NEXTEST_PROFILE) { \$env:NEXTEST_PROFILE } else { 'ci' })
+    \$started = [int][double]::Parse((Get-Date -UFormat %s))
+    git clean -fdxq -e /target
+    if (\$LASTEXITCODE -ne 0) { \$script:code = \$LASTEXITCODE; return }
+    Write-Host "cross-check-tree: \$(git rev-parse 'HEAD^{tree}')"
+    Write-Host "cross-check-dirty: \$((git status --porcelain | Measure-Object -Line).Lines)"
+    Invoke-CaptureTool
+    New-Item -ItemType Directory -Force -Path \$reports | Out-Null
+    \$env:BISCUIT_JUNIT_STAGE_DIR = (just _native_path \$reports | Select-Object -Last 1)
+    \$env:BISCUIT_CI_ENVIRONMENT = '${environment}'
+    Invoke-Capture before \$repo
+    just _expected_manifest L1 '${package}' $(powershell_args ${recipe_args[@]+"${recipe_args[@]}"})
+    Write-Host "cross-check-manifest-exit: \$LASTEXITCODE"
+    just _test '${package}' --no-fail-fast $(powershell_args ${recipe_args[@]+"${recipe_args[@]}"})
+    \$runCode = \$LASTEXITCODE
+    Write-Host "cross-check-exit: \$runCode"
+    Write-Host "cross-check-duration: \$([int][double]::Parse((Get-Date -UFormat %s)) - \$started)"
+    Invoke-Capture after \$repo
+    if (Test-Path \$reports) {
+        Copy-Item \$reports \$reportsOut -Recurse -Force
+    }
+    Save-Capture
+    \$script:code = \$runCode
+EOF
+}
+
+# The PowerShell twin of `unix_capture`: build the tested revision's own
+# client, run `capture begin` before and after the tests, and stage the
+# sessions and the verified build manifest beside the reports. A capture that
+# does not happen is reported as `unavailable` and never fails the leg.
+windows_capture() {
+    local arg
+    local -a args=()
+    while IFS= read -r arg; do args+=("${arg}"); done < <(capture_args windows)
+    cat <<EOF
+\$cap = "\$base\\cross-check-${run_id}-capture"
+\$client = "\$cap\\tools\\evidence-client.exe"
+function Invoke-CaptureTool {
+    New-Item -ItemType Directory -Force -Path "\$cap\\tools" | Out-Null
+    cargo build --release -p evidence-client-cli --bin evidence-client
+    if (\$LASTEXITCODE -eq 0) {
+        Copy-Item "\$repo\\target\\release\\evidence-client.exe" "\$cap\\tools\\" -Force
+    } else {
+        Write-Host "cross-check: the capture client could not be built; this leg captures nothing"
+    }
+    Write-Host "cross-check-rust: \$((rustc -V).Split(' ')[1])"
+    Write-Host "cross-check-rustflags: \$env:RUSTFLAGS"
+}
+function Invoke-Capture([string]\$Phase, [string]\$Checkout) {
+    \$printed = \$null
+    if (Test-Path \$client) {
+        \$printed = & \$client capture begin --plan \$plan --checkout \$Checkout --staging "\$cap\\\$Phase" $(powershell_args "${args[@]}") | Select-Object -Last 1
+    }
+    if (\$printed -and \$LASTEXITCODE -eq 0) {
+        Write-Host "cross-check-capture-\${Phase}: \$((\$printed | ConvertFrom-Json).session)"
+    } else {
+        Write-Host "cross-check-capture-\${Phase}: unavailable"
+    }
+}
+function Save-Capture {
+    if (-not (Test-Path \$reportsOut)) { return }
+    New-Item -ItemType Directory -Force -Path "\$reportsOut\\capture" | Out-Null
+    foreach (\$entry in 'before', 'after', 'build-manifest.json') {
+        if (Test-Path "\$cap\\\$entry") { Copy-Item "\$cap\\\$entry" "\$reportsOut\\capture\\" -Recurse -Force }
+    }
+}
 EOF
 }
 
@@ -804,11 +1189,15 @@ run_windows() {
     local script="${work_dir}/cross-check-${run_id}.ps1"
     local base="${CLONE_DIR[windows]}"
     local windows_body
+    local windows_capture_functions=""
     if [[ "${mode}" == "archive" ]]; then
         windows_body="$(windows_run_archive)"
+    elif ((captured)); then
+        windows_body="$(windows_run_native_captured)"
     else
         windows_body="$(windows_run_native)"
     fi
+    ((captured)) && windows_capture_functions="$(windows_capture)"
     # The remote shell is Windows PowerShell 5: no '&&', and a native
     # command's failure does not fail the session, so every step checks
     # \$LASTEXITCODE and the lock is released in `finally`.
@@ -825,6 +1214,7 @@ run_windows() {
 \$repo = "\$base\\rusty-biscuit"
 ${required_backends:+\$env:BISCUIT_TEST_REQUIRED_BACKENDS = '${required_backends}'}
 ${min_free_gib:+\$env:BISCUIT_BUILD_MIN_FREE_GIB = '${min_free_gib}'}
+${narrow:+\$env:BISCUIT_TEST_NARROW = $(powershell_args "${narrow}")}
 \$lock = "\$base\\.cross-check.lock"
 \$bundle = "\$base\\cross-check-${run_id}.bundle"
 \$plan = "\$base\\cross-check-${run_id}-plan.json"
@@ -834,6 +1224,8 @@ ${min_free_gib:+\$env:BISCUIT_BUILD_MIN_FREE_GIB = '${min_free_gib}'}
 \$reports = "\$consume\\reports"
 \$reportsOut = "\$base\\cross-check-${run_id}-reports"
 \$self = "\$base\\cross-check-${run_id}.ps1"
+\$cap = \$null
+${windows_capture_functions}
 Remove-Item -Recurse -Force \$reportsOut -ErrorAction SilentlyContinue
 \$waited = 0
 while (\$true) {
@@ -893,13 +1285,14 @@ finally {
         Move-Item "\$repo\\target.hold" "\$repo\\target" -ErrorAction SilentlyContinue
     }
     Remove-Item -Recurse -Force \$consume, \$out -ErrorAction SilentlyContinue
+    if (\$cap) { Remove-Item -Recurse -Force \$cap -ErrorAction SilentlyContinue }
     Remove-Item -Recurse -Force \$lock, \$bundle, \$plan, \$self -ErrorAction SilentlyContinue
 }
 exit \$script:code
 EOF
     local -a ship=("${script}")
     [[ -n "${bundle_file}" ]] && ship+=("${bundle_file}")
-    [[ "${mode}" == "archive" ]] && ship+=("${plan_file}")
+    ((captured)) && ship+=("${plan_file}")
     # Checked explicitly, not left to `set -e`: this function is called as
     # `if run_windows; then`, and bash suppresses `set -e` inside a function
     # whose invocation is a condition. An unchecked failure here therefore ran
@@ -973,23 +1366,30 @@ for os in "${ORDER[@]}"; do
     echo
     if [[ "${mode}" == "archive" ]]; then
         echo "== ${os} (${HOST[${os}]}, archive ${BUILD_KEY[${os}]} from ${PRODUCER[${os}]}) =="
+    elif ((captured && ARCHIVE_ONLY[${os}])); then
+        echo "== ${os} (${HOST[${os}]}, native, smoke: ${ENVIRONMENT[${os}]} runs only a verified archive) =="
     else
         echo "== ${os} (${HOST[${os}]}, native) =="
     fi
     # A leg retries only an observation that exists before it starts; naming one
     # after the run would let a delayed publication pose as its predecessor. The
-    # authority is read once per leg, here, so the predecessor and the
-    # publication come from the same path.
-    if [[ "${mode}" == "archive" ]] && is_rig "${os}"; then
-        AUTHORITY[${os}]="$(python3 scripts/ci/evidence_client.py authority 2> /dev/null)" \
-            || AUTHORITY[${os}]="paused"
+    # predecessor and the publication both follow the run's one activation
+    # reading, so they come from the same path; a leg that may write nothing
+    # names no predecessor.
+    if ((captured)); then
+        AUTHORITY[${os}]="${EVIDENCE_AUTHORITY}"
         case "${AUTHORITY[${os}]}" in
             notes)
-                RETRY_OF[${os}]="$(python3 scripts/ci/observation_notes.py retry-predecessor \
-                    --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" 2> /dev/null || true)"
+                RETRY_OF[${os}]=""
+                if notes_records "${os}"; then
+                    RETRY_OF[${os}]="$(python3 scripts/ci/observation_notes.py retry-predecessor \
+                        --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" 2> /dev/null || true)"
+                fi
                 ;;
             r2)
-                RETRY_OF[${os}]="$(python3 scripts/ci/evidence_client.py exec -- retry-predecessor \
+                RETRY_OF[${os}]=""
+                [[ "${EVIDENCE_WRITES}" == "true" ]] \
+                    && RETRY_OF[${os}]="$(python3 scripts/ci/evidence_client.py exec -- retry-predecessor \
                     --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" --repo . \
                     2> /dev/null || true)"
                 ;;
@@ -1019,7 +1419,8 @@ for os in "${ORDER[@]}"; do
     esac
     # The leg is recorded the moment it finishes, before the next one starts. A
     # lock-busy or unreachable rig ran nothing, so there is nothing to record.
-    if [[ "${mode}" == "archive" ]] && is_rig "${os}" && [[ "${leg_status}" != 75 && "${leg_status}" != 255 ]]; then
+    if ((captured)) && [[ "${leg_status}" != 75 && "${leg_status}" != 255 ]] \
+        && { [[ "${AUTHORITY[${os}]}" != "notes" ]] || notes_records "${os}"; }; then
         publish_rig_observation "${os}" || true
     fi
     discard_remote_reports "${os}"

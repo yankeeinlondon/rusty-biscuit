@@ -25,22 +25,30 @@ use async_trait::async_trait;
 use crate::canonical::{Json, Object, canonical, identity, load_strict, observation_identity};
 use crate::client::EvidenceClient;
 use crate::contracts::{
-    ArtifactRef, COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, CommandObservation, CommandObservationBody, CommandRun,
-    Companion, ENVIRONMENTS, Invocation, MEMBER_LIMIT, validate_collection, validate_completion_record,
-    validate_observation,
+    ArchiveProof, ArtifactRef, AttemptProof, COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, CommandObservation,
+    CommandObservationBody, CommandRun, Companion, ENVIRONMENTS, Invocation, MEMBER_LIMIT, OriginalContext, ProofSubject,
+    Selection, SupplementalRef, Tools,
+    merge_proof, read_proofs, subject_problems, validate_collection, validate_completion_record, validate_observation,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, RepositoryContext, Scope};
 use crate::pending::{AppendResult, PendingStore, SourceContext};
-use crate::qualification::Plan;
+use crate::qualification::{Plan, ProofFile};
+use crate::recording::capture::{
+    self, ActualBuild, AttemptOutcome, CheckoutInspector, CommandCapture, CompanionOutcome, FinishRequest, ProofWrites,
+};
 use crate::recording::staged::{
     RECORDABLE_GATES, cell_identity, combine, proven_backends, receipt_cell, staged_records,
 };
 use crate::recording::{CommandEvidence, NativeFiles, RecordingRequest, record_with_commands};
 
-/// The envelope generation `hosted_observations.ENVELOPE_VERSION`.
+/// The envelope generation written by default:
+/// `hosted_observations.ENVELOPE_VERSION`.
 pub const ENVELOPE_VERSION: u64 = 1;
+/// The envelope generation that carries `attempt_proofs`. Read with
+/// [`ENVELOPE_VERSION`]; written only through [`EnvelopeGeneration::V2`].
+pub const PROOF_ENVELOPE_VERSION: u64 = 2;
 /// Largest envelope, and largest member of an observation artifact.
 pub const ENVELOPE_LIMIT: usize = 1024 * 1024;
 /// Largest artifact archive downloaded.
@@ -63,6 +71,8 @@ pub const PLAN_ARTIFACT: &str = "ci-resolved-plan";
 pub const PLAN_MEMBER: &str = "resolved-plan.json";
 pub const COMPLETION_FILE: &str = "completion.json";
 pub const STATUS_FILE: &str = "status.json";
+/// The one member of [`attempt_proof_artifact`].
+pub const ATTEMPT_PROOF_FILE: &str = "attempt-proof.json";
 
 /// `completion.JUNIT_DIRECTORY`.
 pub fn junit_artifact(package: &str, gate: &str, environment: &str) -> String {
@@ -85,6 +95,15 @@ pub fn status_artifact(package: &str, gate: &str, environment: &str) -> String {
     } else {
         format!("status-{package}-{gate}-{environment}")
     }
+}
+
+/// A lint or check cell's attempt proof. It is its own artifact because it
+/// needs the completion record, which is written after the status is
+/// uploaded, and the status artifact is uploaded even when no completion
+/// record is. Import assembles the command observation, so the proof is
+/// keyed by the cell's artifact rather than by an observation ID.
+pub fn attempt_proof_artifact(package: &str, gate: &str, environment: &str) -> String {
+    format!("attempt-proof-{package}-{gate}-{environment}")
 }
 
 pub fn expected_member(gate: &str) -> String {
@@ -123,6 +142,9 @@ pub struct EmitRequest<'a> {
     pub cell: &'a str,
     pub stage: &'a Path,
     pub completion: Option<&'a Path>,
+    /// The cell's producer status (`status.json`), which a version-2 proof
+    /// may cite for its companion outcomes.
+    pub status: Option<&'a Path>,
     /// The gate step's outcome: `success` or `failure` record; anything
     /// else refuses.
     pub gate_outcome: &'a str,
@@ -203,9 +225,52 @@ fn expected_manifest(stage: &Path, gate: &str) -> Result<Option<(Object, String)
     }))
 }
 
+/// The envelope generation [`build_envelope_with`] writes.
+#[derive(Debug, Clone, Copy)]
+pub enum EnvelopeGeneration<'a> {
+    /// [`ENVELOPE_VERSION`], byte-identical to `hosted_observations.py`.
+    V1,
+    /// [`PROOF_ENVELOPE_VERSION`], with the attempt proof of the envelope's
+    /// observation, if there is one.
+    V2 { attempt_proof: Option<&'a AttemptProof> },
+}
+
+/// The ID of the envelope's observation as a collection of its own: the
+/// original collection a hosted attempt proof names until import collects
+/// the run. A producer cannot know the run's collection, which import
+/// assembles from every envelope of the environment.
+pub fn envelope_collection_id(environment: &str, head: &str, tree: &str, observation: &Json) -> String {
+    identity(&envelope_collection(environment, head, tree, observation))
+}
+
+/// The canonical version-3 collection of `observation` alone, whose
+/// identity is [`envelope_collection_id`].
+fn envelope_collection(environment: &str, head: &str, tree: &str, observation: &Json) -> String {
+    let mut collection = Object::new();
+    collection
+        .insert("schema_version", Json::uint(COLLECTION_SCHEMA_VERSION))
+        .insert("environment", Json::string(environment))
+        .insert("head", Json::string(head))
+        .insert("tree", Json::string(tree))
+        .insert("observations", Json::Array(vec![observation.clone()]));
+    canonical(&Json::Object(collection))
+}
+
+/// The artifact and member a hosted proof reference names
+/// (`{artifact}/{member}`): a top-level member of the cell's own junit
+/// artifact, or its completion record or producer status.
+fn proof_member<'a>(name: &'a str, package: &str, gate: &str, environment: &str) -> Option<(String, &'a str)> {
+    let (artifact, member) = name.split_once('/')?;
+    let safe = !member.is_empty() && !member.contains(['/', '\\']) && !member.starts_with('.');
+    let own = artifact == junit_artifact(package, gate, environment)
+        || (artifact == completion_artifact(package, gate, environment) && member == COMPLETION_FILE)
+        || (artifact == status_artifact(package, gate, environment) && member == STATUS_FILE);
+    (safe && own).then(|| (artifact.to_owned(), member))
+}
+
 /// `hosted_observations.build_observation`: the canonical envelope bytes
 /// (with the trailing newline `write_atomic` adds) for one finished hosted
-/// cell.
+/// cell, at [`ENVELOPE_VERSION`].
 ///
 /// # Errors
 ///
@@ -216,6 +281,22 @@ fn expected_manifest(stage: &Path, gate: &str) -> Result<Option<(Object, String)
 /// listing, a failure the report cannot attribute, and an observation the
 /// contract would reject.
 pub async fn build_envelope(request: &EmitRequest<'_>, git: &dyn GitObjects) -> Result<Vec<u8>, EvidenceError> {
+    build_envelope_with(request, git, EnvelopeGeneration::V1).await
+}
+
+/// [`build_envelope`] at `generation`. A version-2 proof must name the
+/// envelope's cell, head, and tested tree, select tests with a nextest
+/// version, and cite only members of the cell's junit (`stage`) or
+/// completion artifact whose bytes match. Its original collection is set to
+/// [`envelope_collection_id`].
+///
+/// # Errors
+///
+/// As [`build_envelope`], and `InvalidInput` for a proof that does not
+/// supplement this envelope's observation.
+pub async fn build_envelope_with(
+    request: &EmitRequest<'_>, git: &dyn GitObjects, generation: EnvelopeGeneration<'_>,
+) -> Result<Vec<u8>, EvidenceError> {
     let plan_value = load_strict(request.plan, crate::qualification::PLAN_SIZE_LIMIT)
         .map_err(|problem| refused(format!("the resolved plan is invalid: {problem}")))?;
     let plan = Plan::from_value(&plan_value, "the resolved plan")?;
@@ -379,13 +460,64 @@ pub async fn build_envelope(request: &EmitRequest<'_>, git: &dyn GitObjects) -> 
     }
     let mut envelope = Object::new();
     envelope
-        .insert("schema_version", Json::uint(ENVELOPE_VERSION))
         .insert("environment", Json::string(environment))
-        .insert("head", Json::string(head))
-        .insert("observation", observation);
+        .insert("head", Json::string(head));
+    match generation {
+        EnvelopeGeneration::V1 => {
+            envelope.insert("schema_version", Json::uint(ENVELOPE_VERSION));
+        }
+        EnvelopeGeneration::V2 { attempt_proof } => {
+            let mut proofs = Object::new();
+            if let Some(proof) = attempt_proof {
+                let proof = emitted_proof(request, git, &key, &head_id, &observation, proof).await?;
+                let id = observation.as_object().and_then(|object| text_of(object, "observation_id")).expect("identified");
+                proofs.insert(id, proof.to_json());
+            }
+            envelope.insert("schema_version", Json::uint(PROOF_ENVELOPE_VERSION)).insert("attempt_proofs", proofs);
+        }
+    }
+    envelope.insert("observation", observation);
     let mut text = canonical(&Json::Object(envelope));
     text.push('\n');
     Ok(text.into_bytes())
+}
+
+/// `proof` bound to the envelope collection of `observation`, after checking
+/// it supplements that observation and cites bytes the producer uploads.
+async fn emitted_proof(
+    request: &EmitRequest<'_>, git: &dyn GitObjects, key: &CellKey, head: &ObjectId, observation: &Json,
+    proof: &AttemptProof,
+) -> Result<AttemptProof, EvidenceError> {
+    let tree = git.commit_tree(head).await?.ok_or_else(|| refused(format!("the head {} has no tree here", head.0)))?;
+    let collection = envelope_collection_id(&key.environment, &head.0, &tree.0, observation);
+    let mut proof = proof.clone();
+    proof.binding.original = OriginalContext::Collection(collection.clone());
+    let id = observation.as_object().and_then(|object| text_of(object, "observation_id")).expect("identified");
+    let subject = ProofSubject::Test { cell: key, collections: vec![(&collection, &head.0, &tree.0)] };
+    if let Some(problem) = subject_problems("/attempt_proofs", id, &proof, &subject).first() {
+        return Err(refused(format!("the attempt proof does not supplement this observation: {problem}")));
+    }
+    for reference in &proof.coverage.references {
+        let Some((artifact, member)) = proof_member(&reference.name, &key.package, &key.gate, &key.environment) else {
+            return Err(refused(format!("the attempt proof cites {}, which is not a member of this cell's artifacts", reference.name)));
+        };
+        let path = if artifact == junit_artifact(&key.package, &key.gate, &key.environment) {
+            Some(request.stage.join(member))
+        } else if member == STATUS_FILE {
+            request.status.map(Path::to_path_buf)
+        } else {
+            request.completion.map(Path::to_path_buf)
+        };
+        let bytes = path.map(|path| read_file(&path, MEMBER_LIMIT)).transpose()?.flatten();
+        if !bytes.is_some_and(|bytes| supplied(reference, &bytes)) {
+            return Err(refused(format!("the attempt proof cites {}, whose bytes are absent or differ", reference.name)));
+        }
+    }
+    Ok(proof)
+}
+
+fn supplied(reference: &SupplementalRef, bytes: &[u8]) -> bool {
+    bytes.len() as u64 == reference.bytes && biscuit_hash::sha256_hash_bytes(bytes) == reference.sha256
 }
 
 /// `observation_notes.with_identity`: `body` carrying the ID of its own
@@ -398,6 +530,286 @@ pub fn with_identity(body: &Object) -> Json {
         observation.insert(&key.to_string_lossy(), value.clone());
     }
     Json::Object(observation)
+}
+
+// --- capture -----------------------------------------------------------------
+
+/// What a hosted producer's capture knows beyond the cell's artifacts: the
+/// session `capture begin` bound before the gate ran, and the facts of the
+/// attempt as it actually ran. See `evidence-client/docs/hosted.md`.
+#[derive(Debug, Clone)]
+pub struct HostedCapture {
+    /// The staging directory `capture begin` created; a capture is
+    /// finished once, so it serves one cell.
+    pub staging: PathBuf,
+    pub session: String,
+    pub tools: Tools,
+    pub build: ActualBuild,
+    /// Required for an archive session: the archive the attempt consumed
+    /// and its verification's verdict.
+    pub archive: Option<ArchiveProof>,
+}
+
+/// A finished hosted capture: the proof of its attempt, if one could be
+/// recorded, and what capture found.
+#[derive(Debug, Clone)]
+pub struct Captured {
+    pub proof: Option<AttemptProof>,
+    /// Why the attempt (or one of its companion activities) has no proof.
+    pub unproved: Vec<String>,
+    /// What the after inspection found wrong with the checkout.
+    pub after_failures: Vec<String>,
+}
+
+/// One `hosted command-proof` request: a finished lint or check cell.
+#[derive(Debug, Clone)]
+pub struct CommandProofRequest<'a> {
+    pub plan: &'a [u8],
+    /// `package/environment/gate`.
+    pub cell: &'a str,
+    /// The cell's producer status, exactly as it is uploaded.
+    pub status: &'a Path,
+    /// The cell's completion record, which a passing command needs.
+    pub completion: Option<&'a Path>,
+    /// The exact argv of the gate command.
+    pub argv: Vec<String>,
+    pub run: &'a RunContext,
+    pub checkout: &'a ObjectId,
+}
+
+/// The canonical bytes of `proof`, as [`ATTEMPT_PROOF_FILE`] holds it.
+pub fn proof_document(proof: &AttemptProof) -> Vec<u8> {
+    let mut text = canonical(&proof.to_json());
+    text.push('\n');
+    text.into_bytes()
+}
+
+/// Each planned companion of `key` whose outcome the producer status
+/// records (`companion_suites.py`'s records, as the status step embeds
+/// them), citing that status member. A companion the status does not
+/// record gets no activity, so it stays unproved.
+fn companion_outcomes(plan: &Plan, key: &CellKey, status: Option<&[u8]>) -> Vec<CompanionOutcome> {
+    let Some(planned) = plan.cell(key) else { return Vec::new() };
+    let recorded = status
+        .and_then(|bytes| load_strict(bytes, MEMBER_LIMIT).ok())
+        .and_then(|value| value.as_object().and_then(|object| object.get("companions")).and_then(Json::as_object).cloned());
+    let Some(recorded) = recorded else { return Vec::new() };
+    let report = format!("{}/{STATUS_FILE}", status_artifact(&key.package, &key.gate, &key.environment));
+    let mut outcomes = Vec::new();
+    for companion in &planned.companions {
+        let outcome = recorded.get(&companion.name).and_then(Json::as_object).and_then(|entry| text_of(entry, "outcome"));
+        if let Some(outcome) = outcome {
+            outcomes.push(CompanionOutcome {
+                package: key.package.clone(),
+                gate: key.gate.clone(),
+                name: companion.name.clone(),
+                outcome: if outcome == "success" { "pass" } else { "fail" }.to_owned(),
+                reports: vec![report.clone()],
+            });
+        }
+    }
+    outcomes.sort_by(|left, right| left.name.cmp(&right.name));
+    outcomes.dedup_by(|left, right| left.name == right.name);
+    outcomes
+}
+
+/// Writes `bytes` at `relative` under `root`, creating directories.
+fn place(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), EvidenceError> {
+    write_files(root, &BTreeMap::from([(relative.to_owned(), bytes.to_vec())]))
+}
+
+/// Finishes `capture` over a run root holding exactly the bytes the cell
+/// uploads, under the names its proof cites. The pending bundle recording
+/// stages is private to the capture and discarded: a hosted producer holds
+/// no credential, and its artifacts are what protected import records.
+#[allow(clippy::too_many_arguments)]
+async fn finish_hosted(
+    capture: &HostedCapture,
+    collection: Option<Vec<u8>>,
+    commands: Vec<CommandCapture>,
+    run_root: PathBuf,
+    outcome: AttemptOutcome,
+    companions: Vec<CompanionOutcome>,
+    git: &dyn GitObjects,
+    inspector: &dyn CheckoutInspector,
+) -> Result<capture::Finished, EvidenceError> {
+    let context = RepositoryContext::rusty_biscuit();
+    let pending = PendingStore::open(&capture.staging.join("hosted-pending"), &context)?;
+    let request = FinishRequest {
+        staging: capture.staging.clone(),
+        session: capture.session.clone(),
+        context,
+        // Only the discarded private bundle is recorded under this scope.
+        scope: Scope::Main,
+        reference: format!("refs/heads/{MAIN_BRANCH}"),
+        collection,
+        commands,
+        run_root,
+        outcome,
+        tools: capture.tools.clone(),
+        build: capture.build.clone(),
+        archive: capture.archive.clone(),
+        companions,
+        writes: ProofWrites::Legacy,
+    };
+    capture::finish(&request, inspector, git, &NativeFiles, &pending).await
+}
+
+/// The attempt proof of the cell `request` emits, from its capture: the
+/// observation [`build_envelope`] writes, recorded through the shared
+/// capture as a collection of its own, with the expected listing renamed to
+/// the cell's junit member and companions citing its status. Pass the
+/// proof to [`build_envelope_with`] as [`EnvelopeGeneration::V2`]. A failed
+/// gate yields a retained failing proof; capture records why an attempt has
+/// none.
+///
+/// # Errors
+///
+/// As [`build_envelope`], and as [`capture::finish`] for a session that
+/// does not bind this cell, head, and tree.
+pub async fn captured_test_proof(
+    request: &EmitRequest<'_>,
+    git: &dyn GitObjects,
+    capture: &HostedCapture,
+    inspector: &dyn CheckoutInspector,
+) -> Result<Captured, EvidenceError> {
+    let envelope = build_envelope(request, git).await?;
+    let envelope = load_strict(&envelope, ENVELOPE_LIMIT).map_err(|problem| refused(format!("the envelope: {problem}")))?;
+    let envelope = envelope.as_object().expect("an envelope is an object");
+    let environment = text_of(envelope, "environment").expect("an envelope names its environment").to_owned();
+    let head = ObjectId(text_of(envelope, "head").expect("an envelope names its head").to_owned());
+    let observation = envelope.get("observation").expect("an envelope holds its observation").clone();
+    let object = observation.as_object().expect("an observation is an object");
+    let id = text_of(object, "observation_id").expect("identified").to_owned();
+    let cell = object.get("cell").and_then(Json::as_object).expect("a valid observation has a cell");
+    let key = CellKey {
+        package: text_of(cell, "package").unwrap_or_default().to_owned(),
+        environment: environment.clone(),
+        gate: text_of(cell, "gate").unwrap_or_default().to_owned(),
+    };
+    let tree = git.commit_tree(&head).await?.ok_or_else(|| refused(format!("the head {} has no tree here", head.0)))?;
+    let plan = Plan::from_value(
+        &load_strict(request.plan, crate::qualification::PLAN_SIZE_LIMIT).map_err(|problem| refused(problem.to_string()))?,
+        "the resolved plan",
+    )?;
+
+    let run_root = capture.staging.join("hosted-run");
+    for report in object.get("reports").and_then(Json::as_array).unwrap_or_default() {
+        let path = report.as_object().and_then(|report| text_of(report, "path")).unwrap_or_default();
+        let bytes = read_file(&request.stage.join(path), MEMBER_LIMIT)?.ok_or_else(|| refused(format!("{path} is not readable")))?;
+        place(&run_root, path, &bytes)?;
+    }
+    let listing = ProofFile::ExpectedListing.name(&key.package, &key.gate);
+    if let Some(bytes) = read_file(&request.stage.join(expected_member(&key.gate)), MEMBER_LIMIT)? {
+        place(&run_root, &listing, &bytes)?;
+    }
+    if let Some(bytes) = request.completion.map(|path| read_file(path, MEMBER_LIMIT)).transpose()?.flatten() {
+        place(&run_root, &ProofFile::CompletionRecord.name(&key.package, &key.gate), &bytes)?;
+    }
+    let status = request.status.map(|path| read_file(path, MEMBER_LIMIT)).transpose()?.flatten();
+    if let Some(bytes) = &status {
+        place(&run_root, &format!("{}/{STATUS_FILE}", status_artifact(&key.package, &key.gate, &key.environment)), bytes)?;
+    }
+    let outcome = if request.gate_outcome == "success" { AttemptOutcome::Completed } else { AttemptOutcome::Failed };
+    let collection = envelope_collection(&environment, &head.0, &tree.0, &observation).into_bytes();
+    let companions = companion_outcomes(&plan, &key, status.as_deref());
+    let mut finished =
+        finish_hosted(capture, Some(collection), Vec::new(), run_root, outcome, companions, git, inspector).await?;
+    let hosted_listing = format!("{}/{}", junit_artifact(&key.package, &key.gate, &key.environment), expected_member(&key.gate));
+    let proof = finished.proofs.remove(&id).map(|mut proof| {
+        if let Selection::Tests { listing: named, .. } = &mut proof.coverage.selection
+            && *named == listing
+        {
+            named.clone_from(&hosted_listing);
+        }
+        for reference in &mut proof.coverage.references {
+            if reference.name == listing {
+                reference.name.clone_from(&hosted_listing);
+            }
+        }
+        proof.coverage.references.sort_by(|left, right| left.name.cmp(&right.name));
+        proof
+    });
+    Ok(Captured { proof, unproved: finished.unproved, after_failures: finished.after_failures })
+}
+
+/// The attempt proof of a finished lint or check cell, from its capture:
+/// the command observation import will assemble from the cell's status and
+/// completion record, recorded through the shared capture. Write it with
+/// [`proof_document`] as the [`ATTEMPT_PROOF_FILE`] of the cell's
+/// [`attempt_proof_artifact`]. A failed command yields a retained failing
+/// proof.
+///
+/// # Errors
+///
+/// `InvalidInput` for an invalid plan, an unplanned or non-command cell, a
+/// checkout that is not the plan's head, an unreadable status, or a status
+/// that records neither a success nor a failure; as [`capture::finish`]
+/// for a session that does not bind this cell.
+pub async fn captured_command_proof(
+    request: &CommandProofRequest<'_>,
+    git: &dyn GitObjects,
+    capture: &HostedCapture,
+    inspector: &dyn CheckoutInspector,
+) -> Result<Captured, EvidenceError> {
+    let plan_value = load_strict(request.plan, crate::qualification::PLAN_SIZE_LIMIT)
+        .map_err(|problem| refused(format!("the resolved plan is invalid: {problem}")))?;
+    let plan = Plan::from_value(&plan_value, "the resolved plan")?;
+    let parts: Vec<&str> = request.cell.rsplitn(3, '/').collect();
+    let [gate, environment, package] = parts.as_slice() else {
+        return Err(refused(format!("'{}' is not package/environment/gate", request.cell)));
+    };
+    let key = CellKey { package: (*package).to_owned(), environment: (*environment).to_owned(), gate: (*gate).to_owned() };
+    let Some(planned) = plan.cell(&key) else {
+        return Err(refused(format!("{} is not a cell of the resolved plan", request.cell)));
+    };
+    if !matches!(key.gate.as_str(), "lint" | "check") {
+        return Err(refused(format!("{} is not a lint or check cell", request.cell)));
+    }
+    let head = plan_value.as_object().and_then(|plan| text_of(plan, "head")).unwrap_or_default().to_owned();
+    if request.checkout.0 != head {
+        return Err(refused(format!("the checkout is {}, the plan tested {head}", request.checkout.0)));
+    }
+    let head = ObjectId(head);
+    let tree = git.commit_tree(&head).await?.ok_or_else(|| refused(format!("the head {} has no tree here", head.0)))?;
+    let status_name = status_artifact(&key.package, &key.gate, &key.environment);
+    let status = read_file(request.status, MEMBER_LIMIT)?
+        .ok_or_else(|| refused(format!("{} is not readable", request.status.display())))?;
+    let Some(outcome) = status_outcome(&status, &format!("{status_name}/{STATUS_FILE}")).map_err(refused)? else {
+        return Err(refused(format!("{} records neither a success nor a failure; unfinished work earns no proof", request.cell)));
+    };
+    let completion_name = completion_artifact(&key.package, &key.gate, &key.environment);
+    let completion = request.completion.map(|path| read_file(path, MEMBER_LIMIT)).transpose()?.flatten();
+    let run = CommandRun { workflow: request.run.workflow.clone(), run_id: request.run.run_id.clone(), attempt: request.run.attempt };
+    let context = RepositoryContext::rusty_biscuit();
+    let body = command_body(
+        git,
+        &context,
+        &plan,
+        planned,
+        &head.0,
+        &tree.0,
+        run,
+        outcome,
+        artifact_ref(&status_name, STATUS_FILE, &status),
+        completion.as_deref().map(|bytes| artifact_ref(&completion_name, COMPLETION_FILE, bytes)),
+    )
+    .await?;
+    let observation = CommandObservation::new(body).map_err(|error| error.into_input_error("the command observation"))?;
+    let run_root = capture.staging.join("hosted-run");
+    place(&run_root, &format!("{status_name}/{STATUS_FILE}"), &status)?;
+    if let Some(bytes) = &completion {
+        place(&run_root, &format!("{completion_name}/{COMPLETION_FILE}"), bytes)?;
+    }
+    let commands = vec![CommandCapture { observation: observation.canonical().into_bytes(), argv: request.argv.clone() }];
+    let attempt = if outcome == "pass" { AttemptOutcome::Completed } else { AttemptOutcome::Failed };
+    let companions = companion_outcomes(&plan, &key, Some(&status));
+    let mut finished = finish_hosted(capture, None, commands, run_root, attempt, companions, git, inspector).await?;
+    Ok(Captured {
+        proof: finished.proofs.remove(observation.id()),
+        unproved: finished.unproved,
+        after_failures: finished.after_failures,
+    })
 }
 
 // --- GitHub facts ------------------------------------------------------------
@@ -755,6 +1167,13 @@ pub struct ValidatedGroup {
     /// and their proof documents under the names recording resolves.
     pub files: BTreeMap<String, Vec<u8>>,
     pub commands: Vec<CommandEvidence>,
+    /// Attempt proofs by observation ID: version-2 envelopes' test proofs,
+    /// bound to [`Self::collection`] as their original collection, and the
+    /// command proofs of [`attempt_proof_artifact`]s, bound to the run.
+    pub attempt_proofs: BTreeMap<String, AttemptProof>,
+    /// The bytes those proofs cite, by reference name, each checked against
+    /// the run's artifact member it names.
+    pub proof_members: BTreeMap<String, Vec<u8>>,
 }
 
 /// A run's validated evidence. Nothing here has been written.
@@ -866,23 +1285,43 @@ struct Binding<'a> {
     run: &'a RunFacts,
     /// [`Collected::head`].
     head: &'a str,
+    /// [`Collected::tree`].
+    tree: &'a str,
     plan_value: &'a Json,
     plan: &'a Plan,
 }
 
 impl Binding<'_> {
-    fn envelope(&self, document: &Json) -> Result<(String, Json), String> {
+    /// The envelope's environment, observation, and (version 2) attempt
+    /// proofs.
+    fn envelope(&self, document: &Json) -> Result<(String, Json, BTreeMap<String, AttemptProof>), String> {
         let Some(envelope) = document.as_object() else {
             return Err("not an observation envelope".to_owned());
         };
-        let keys: BTreeSet<String> = envelope.iter().map(|(key, _)| key.to_string_lossy()).collect();
-        let wanted: BTreeSet<String> = ["schema_version", "environment", "head", "observation"].map(str::to_owned).into();
-        if keys != wanted {
+        let Some(version) = envelope.get("schema_version") else {
             return Err("not an observation envelope".to_owned());
+        };
+        let proofs = match version.as_number().and_then(|number| number.integer_text()) {
+            Some("1") => false,
+            Some("2") => true,
+            _ => {
+                return Err(format!(
+                    "envelope version {} is not {ENVELOPE_VERSION} or {PROOF_ENVELOPE_VERSION}",
+                    canonical(version)
+                ));
+            }
+        };
+        let keys: BTreeSet<String> = envelope.iter().map(|(key, _)| key.to_string_lossy()).collect();
+        let mut wanted: BTreeSet<String> = ["schema_version", "environment", "head", "observation"].map(str::to_owned).into();
+        if proofs {
+            wanted.insert("attempt_proofs".to_owned());
         }
-        let version = envelope.get("schema_version").expect("checked above");
-        if version.as_number().and_then(|number| number.integer_text()) != Some("1") {
-            return Err(format!("envelope version {} is not {ENVELOPE_VERSION}", canonical(version)));
+        if keys != wanted {
+            return Err(if proofs {
+                "not a version-2 observation envelope: it needs exactly attempt_proofs besides the version-1 fields".to_owned()
+            } else {
+                "not an observation envelope".to_owned()
+            });
         }
         let environment = envelope.get("environment").and_then(Json::as_str).unwrap_or_default();
         if !ENVIRONMENTS.contains(&environment) {
@@ -926,7 +1365,23 @@ impl Binding<'_> {
         if self.plan.cell(&key).is_none() {
             return Err(format!("{}/{}/{} is not a cell of the run's plan", key.package, key.environment, key.gate));
         }
-        Ok((environment.to_owned(), observation.clone()))
+        let mut attempt_proofs = BTreeMap::new();
+        if let Some(map) = envelope.get("attempt_proofs") {
+            attempt_proofs = read_proofs(map, "/attempt_proofs").map_err(|problems| problems[0].to_string())?;
+            let id = text_of(observation_object, "observation_id").expect("a valid observation has an ID");
+            let collection = envelope_collection_id(environment, self.head, self.tree, observation);
+            for (key_id, proof) in &attempt_proofs {
+                let subject = if key_id == id {
+                    ProofSubject::Test { cell: &key, collections: vec![(&collection, self.head, self.tree)] }
+                } else {
+                    ProofSubject::Orphan
+                };
+                if let Some(problem) = subject_problems("/attempt_proofs", key_id, proof, &subject).first() {
+                    return Err(problem.to_string());
+                }
+            }
+        }
+        Ok((environment.to_owned(), observation.clone(), attempt_proofs))
     }
 }
 
@@ -1059,7 +1514,7 @@ pub async fn collect_run(
     let (head, tree) = (collected.head.clone(), collected.tree.clone());
     collected.plan_bytes = Some(canonical(&plan_value).into_bytes());
     let plan = Plan::from_value(&plan_value, PLAN_ARTIFACT).expect("plan_of validated it");
-    let binding = Binding { run: &run, head: &head, plan_value: &plan_value, plan: &plan };
+    let binding = Binding { run: &run, head: &head, tree: &tree.0, plan_value: &plan_value, plan: &plan };
 
     let mut groups: BTreeMap<String, ValidatedGroup> = BTreeMap::new();
     let mut observations: BTreeMap<String, Vec<Json>> = BTreeMap::new();
@@ -1072,14 +1527,22 @@ pub async fn collect_run(
     for name in observation_names {
         match observations_of(&mut archives, &binding, &name).await {
             Ok(found) => {
-                for (environment, observation, files) in found {
+                for FoundObservation { environment, observation, files, proofs, proof_members } in found {
                     let group = groups.entry(environment.clone()).or_insert_with(|| empty_group(&environment));
                     let id = observation.as_object().and_then(|object| text_of(object, "observation_id")).unwrap_or_default().to_owned();
-                    let conflict = files.iter().any(|(path, bytes)| group.files.get(path).is_some_and(|held| held != bytes));
+                    let conflict = files.iter().chain(&proof_members)
+                        .any(|(path, bytes)| group.files.get(path).or(group.proof_members.get(path)).is_some_and(|held| held != bytes));
                     if conflict {
                         collected.rejected.push(format!("{name}: cites a file another observation of the run cites with other bytes"));
                         continue;
                     }
+                    let mut merged = group.attempt_proofs.clone();
+                    if proofs.into_iter().any(|(id, proof)| merge_proof(&mut merged, id, proof).is_err()) {
+                        collected.rejected.push(format!("{name}: holds an attempt proof of {id} that differs from another envelope's"));
+                        continue;
+                    }
+                    group.attempt_proofs = merged;
+                    group.proof_members.extend(proof_members);
                     if !group.observation_ids.contains(&id) {
                         group.observation_ids.push(id);
                         group.files.extend(files);
@@ -1093,11 +1556,23 @@ pub async fn collect_run(
 
     for planned in plan.cells().iter().filter(|planned| matches!(planned.cell.gate.as_str(), "lint" | "check")) {
         match command_of(&mut archives, &binding, git, context, &tree, planned).await {
-            Ok(Some(evidence)) => groups
-                .entry(planned.cell.environment.clone())
-                .or_insert_with(|| empty_group(&planned.cell.environment))
-                .commands
-                .push(evidence),
+            Ok(Some((evidence, proof))) => {
+                let group = groups
+                    .entry(planned.cell.environment.clone())
+                    .or_insert_with(|| empty_group(&planned.cell.environment));
+                if let Some((proof, members)) = proof {
+                    let conflict = members.iter().any(|(name, bytes)| group.proof_members.get(name).is_some_and(|held| held != bytes));
+                    if conflict || merge_proof(&mut group.attempt_proofs, evidence.observation.id().to_owned(), proof).is_err() {
+                        collected.rejected.push(format!(
+                            "{}: its attempt proof conflicts with another of the run",
+                            attempt_proof_artifact(&planned.cell.package, &planned.cell.gate, &planned.cell.environment)
+                        ));
+                        continue;
+                    }
+                    group.proof_members.extend(members);
+                }
+                group.commands.push(evidence);
+            }
             Ok(None) => {}
             Err(reason) => collected.rejected.push(reason),
         }
@@ -1118,7 +1593,17 @@ pub async fn collect_run(
             collected.rejected.push(format!("the {environment} observations of the run do not form a valid collection: {problem}"));
             continue;
         }
-        group.collection = canonical(&document).into_bytes();
+        let text = canonical(&document);
+        // Import assembles the original collection, so each test proof is
+        // bound to it here; the envelope could name only its own
+        // observation. A command proof keeps its run.
+        let collection = identity(&text);
+        for proof in group.attempt_proofs.values_mut() {
+            if matches!(proof.binding.original, OriginalContext::Collection(_)) {
+                proof.binding.original = OriginalContext::Collection(collection.clone());
+            }
+        }
+        group.collection = text.into_bytes();
         group.observation_ids.sort();
         collected.groups.push(group);
     }
@@ -1134,6 +1619,8 @@ fn empty_group(environment: &str) -> ValidatedGroup {
         observation_ids: Vec::new(),
         files: BTreeMap::new(),
         commands: Vec::new(),
+        attempt_proofs: BTreeMap::new(),
+        proof_members: BTreeMap::new(),
     }
 }
 
@@ -1261,7 +1748,15 @@ async fn tested_head(
     }
 }
 
-type FoundObservation = (String, Json, BTreeMap<String, Vec<u8>>);
+/// One envelope's environment, observation, the files it cites, its attempt
+/// proof (version 2), and the artifact members that proof cites.
+struct FoundObservation {
+    environment: String,
+    observation: Json,
+    files: BTreeMap<String, Vec<u8>>,
+    proofs: BTreeMap<String, AttemptProof>,
+    proof_members: BTreeMap<String, Vec<u8>>,
+}
 
 /// Every envelope of one observation artifact, each bound to its
 /// artifact's name and with every report and proof digest checked against
@@ -1275,7 +1770,7 @@ async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, nam
             return Err(format!("{place}: is not a top-level envelope file"));
         }
         let document = load_strict(bytes, ENVELOPE_LIMIT).map_err(|problem| format!("{place}: unreadable: {problem}"))?;
-        let (environment, observation) = binding.envelope(&document).map_err(|reason| format!("{place}: {reason}"))?;
+        let (environment, observation, proofs) = binding.envelope(&document).map_err(|reason| format!("{place}: {reason}"))?;
         let object = observation.as_object().expect("validated");
         let cell = object.get("cell").and_then(Json::as_object).expect("validated");
         let (package, gate) = (text_of(cell, "package").unwrap_or_default(), text_of(cell, "gate").unwrap_or_default());
@@ -1326,59 +1821,46 @@ async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, nam
                 }
             }
         }
-        found.push((environment, observation, files));
+        let mut proof_members = BTreeMap::new();
+        for reference in proofs.values().flat_map(|proof| &proof.coverage.references) {
+            let Some((artifact, member)) = proof_member(&reference.name, package, gate, &environment) else {
+                return Err(format!("{place}: its attempt proof cites {}, which is not a member of this cell's artifacts", reference.name));
+            };
+            let held = archives
+                .members(&artifact, MEMBER_LIMIT)
+                .await
+                .map_err(|reason| format!("{place}: {reason}"))?
+                .and_then(|members| members.get(member).cloned());
+            match held {
+                Some(bytes) if supplied(reference, &bytes) => {
+                    proof_members.insert(reference.name.clone(), bytes);
+                }
+                _ => return Err(format!("{place}: {} is absent or differs from the attempt proof", reference.name)),
+            }
+        }
+        found.push(FoundObservation { environment, observation, files, proofs, proof_members });
     }
     Ok(found)
 }
 
-/// The command observation of one planned lint or check cell from the
-/// run's `status-*` and `completion-*` artifacts. `Ok(None)` when the run
-/// recorded no status for it (the cell was not executed), or the status
-/// is neither a success nor a failure (cancelled work proves nothing).
-async fn command_of(
-    archives: &mut Archives<'_>,
-    binding: &Binding<'_>,
+/// The command observation body of `planned`, citing `status` and
+/// `completion`: what import records, and what a producer's capture proves
+/// before its completion record exists.
+#[allow(clippy::too_many_arguments)]
+async fn command_body(
     git: &dyn GitObjects,
     context: &RepositoryContext,
-    tree: &ObjectId,
+    plan: &Plan,
     planned: &crate::qualification::PlannedCell,
-) -> Result<Option<CommandEvidence>, String> {
+    head: &str,
+    tree: &str,
+    run: CommandRun,
+    outcome: &str,
+    status: ArtifactRef,
+    completion: Option<ArtifactRef>,
+) -> Result<CommandObservationBody, EvidenceError> {
     let cell = &planned.cell;
-    let status_name = status_artifact(&cell.package, &cell.gate, &cell.environment);
-    let Some(status_members) = archives.members(&status_name, MEMBER_LIMIT).await? else {
-        return Ok(None);
-    };
-    let status = status_members
-        .get(STATUS_FILE)
-        .cloned()
-        .ok_or_else(|| format!("{status_name}: holds no {STATUS_FILE}"))?;
-    let result = load_strict(&status, MEMBER_LIMIT)
-        .map_err(|problem| format!("{status_name}/{STATUS_FILE}: {problem}"))?
-        .as_object()
-        .and_then(|object| text_of(object, "result").map(str::to_owned))
-        .ok_or_else(|| format!("{status_name}/{STATUS_FILE}: result must be a string"))?;
-    let outcome = match result.as_str() {
-        "success" => "pass",
-        "failure" => "fail",
-        _ => return Ok(None),
-    };
-    let completion_name = completion_artifact(&cell.package, &cell.gate, &cell.environment);
-    let completion = archives
-        .members(&completion_name, MEMBER_LIMIT)
-        .await?
-        .map(|members| {
-            members.get(COMPLETION_FILE).cloned().ok_or_else(|| format!("{completion_name}: holds no {COMPLETION_FILE}"))
-        })
-        .transpose()?;
-    let head = ObjectId(binding.head.to_owned());
-    let gate_input_identity = cell_identity(git, binding.plan, &head, &cell.package, &cell.gate)
-        .await
-        .map_err(|error| format!("{status_name}: {error}"))?;
-    let reference = |artifact: &str, member: &str, bytes: &[u8]| ArtifactRef {
-        reference: format!("{artifact}/{member}"),
-        sha256: biscuit_hash::sha256_hash_bytes(bytes),
-        bytes: bytes.len() as u64,
-    };
+    let gate_input_identity = cell_identity(git, plan, &ObjectId(head.to_owned()), &cell.package, &cell.gate).await?;
     let sorted = |items: &[String]| {
         let set: BTreeSet<String> = items.iter().cloned().collect();
         set.into_iter().collect::<Vec<_>>()
@@ -1390,12 +1872,12 @@ async fn command_of(
         .collect();
     companions.sort();
     companions.dedup();
-    let body = CommandObservationBody {
+    Ok(CommandObservationBody {
         repository_id: context.repository_id,
         environment: cell.environment.clone(),
-        head: binding.head.to_owned(),
-        tree: tree.0.clone(),
-        run: CommandRun { workflow: WORKFLOW_PATH.to_owned(), run_id: binding.run.id.to_string(), attempt: binding.run.attempt },
+        head: head.to_owned(),
+        tree: tree.to_owned(),
+        run,
         package: cell.package.clone(),
         gate: cell.gate.clone(),
         gate_input_identity,
@@ -1406,16 +1888,140 @@ async fn command_of(
             companions,
         },
         outcome: outcome.to_owned(),
-        status: reference(&status_name, STATUS_FILE, &status),
-        completion: completion.as_deref().map(|bytes| reference(&completion_name, COMPLETION_FILE, bytes)),
+        status,
+        completion,
         retry_of: None,
+    })
+}
+
+fn artifact_ref(artifact: &str, member: &str, bytes: &[u8]) -> ArtifactRef {
+    ArtifactRef {
+        reference: format!("{artifact}/{member}"),
+        sha256: biscuit_hash::sha256_hash_bytes(bytes),
+        bytes: bytes.len() as u64,
+    }
+}
+
+/// `pass` or `fail` for a producer status `result`; `None` for anything
+/// else (cancelled work proves nothing).
+fn status_outcome(status: &[u8], source: &str) -> Result<Option<&'static str>, String> {
+    let result = load_strict(status, MEMBER_LIMIT)
+        .map_err(|problem| format!("{source}: {problem}"))?
+        .as_object()
+        .and_then(|object| text_of(object, "result").map(str::to_owned))
+        .ok_or_else(|| format!("{source}: result must be a string"))?;
+    Ok(match result.as_str() {
+        "success" => Some("pass"),
+        "failure" => Some("fail"),
+        _ => None,
+    })
+}
+
+/// A planned lint or check cell's command evidence, and the attempt proof
+/// its status artifact carries with the members that proof cites.
+type CommandFound = (CommandEvidence, Option<(AttemptProof, BTreeMap<String, Vec<u8>>)>);
+
+/// The command observation of one planned lint or check cell from the
+/// run's `status-*` and `completion-*` artifacts. `Ok(None)` when the run
+/// recorded no status for it (the cell was not executed), or the status
+/// is neither a success nor a failure (cancelled work proves nothing). The
+/// cell's [`attempt_proof_artifact`], when the run has one, supplies that
+/// observation's attempt proof, which must supplement it and cite only this
+/// cell's members with their exact bytes; otherwise the cell is rejected.
+async fn command_of(
+    archives: &mut Archives<'_>,
+    binding: &Binding<'_>,
+    git: &dyn GitObjects,
+    context: &RepositoryContext,
+    tree: &ObjectId,
+    planned: &crate::qualification::PlannedCell,
+) -> Result<Option<CommandFound>, String> {
+    let cell = &planned.cell;
+    let status_name = status_artifact(&cell.package, &cell.gate, &cell.environment);
+    let Some(status_members) = archives.members(&status_name, MEMBER_LIMIT).await? else {
+        return Ok(None);
     };
+    let status = status_members
+        .get(STATUS_FILE)
+        .cloned()
+        .ok_or_else(|| format!("{status_name}: holds no {STATUS_FILE}"))?;
+    let Some(outcome) = status_outcome(&status, &format!("{status_name}/{STATUS_FILE}"))? else {
+        return Ok(None);
+    };
+    let completion_name = completion_artifact(&cell.package, &cell.gate, &cell.environment);
+    let completion = archives
+        .members(&completion_name, MEMBER_LIMIT)
+        .await?
+        .map(|members| {
+            members.get(COMPLETION_FILE).cloned().ok_or_else(|| format!("{completion_name}: holds no {COMPLETION_FILE}"))
+        })
+        .transpose()?;
+    let run = CommandRun { workflow: WORKFLOW_PATH.to_owned(), run_id: binding.run.id.to_string(), attempt: binding.run.attempt };
+    let body = command_body(
+        git,
+        context,
+        binding.plan,
+        planned,
+        binding.head,
+        &tree.0,
+        run,
+        outcome,
+        artifact_ref(&status_name, STATUS_FILE, &status),
+        completion.as_deref().map(|bytes| artifact_ref(&completion_name, COMPLETION_FILE, bytes)),
+    )
+    .await
+    .map_err(|error| format!("{status_name}: {error}"))?;
     let observation = CommandObservation::new(body).map_err(|error| format!("{status_name}: {}", error.into_input_error("the command observation")))?;
     let problems = crate::contracts::command_artifact_problems(&observation, &status, completion.as_deref());
     if let Some(problem) = problems.first() {
         return Err(format!("{status_name}: {problem}"));
     }
-    Ok(Some(CommandEvidence { observation, status, completion }))
+    let proof_name = attempt_proof_artifact(&cell.package, &cell.gate, &cell.environment);
+    let proof_bytes = archives
+        .members(&proof_name, MEMBER_LIMIT)
+        .await?
+        .map(|members| members.get(ATTEMPT_PROOF_FILE).cloned().ok_or_else(|| format!("{proof_name}: holds no {ATTEMPT_PROOF_FILE}")))
+        .transpose()?;
+    let proof = match proof_bytes {
+        None => None,
+        Some(bytes) => Some(command_proof(archives, &observation, &bytes, &proof_name).await?),
+    };
+    Ok(Some((CommandEvidence { observation, status, completion }, proof)))
+}
+
+/// The attempt proof `bytes` of a proof artifact, checked against the
+/// command observation import assembled, and the members it cites.
+async fn command_proof(
+    archives: &mut Archives<'_>,
+    observation: &CommandObservation,
+    bytes: &[u8],
+    artifact: &str,
+) -> Result<(AttemptProof, BTreeMap<String, Vec<u8>>), String> {
+    let place = format!("{artifact}/{ATTEMPT_PROOF_FILE}");
+    let value = load_strict(bytes, MEMBER_LIMIT).map_err(|problem| format!("{place}: unreadable: {problem}"))?;
+    let proof = AttemptProof::read(&value, "").map_err(|problems| format!("{place}: {}", problems[0]))?;
+    if let Some(problem) = subject_problems("/attempt_proofs", observation.id(), &proof, &ProofSubject::Command(observation)).first() {
+        return Err(format!("{place}: {problem}"));
+    }
+    let body = observation.body();
+    let mut members = BTreeMap::new();
+    for reference in &proof.coverage.references {
+        let Some((artifact, member)) = proof_member(&reference.name, &body.package, &body.gate, &body.environment) else {
+            return Err(format!("{place}: cites {}, which is not a member of this cell's artifacts", reference.name));
+        };
+        let held = archives
+            .members(&artifact, MEMBER_LIMIT)
+            .await
+            .map_err(|reason| format!("{place}: {reason}"))?
+            .and_then(|members| members.get(member).cloned());
+        match held {
+            Some(bytes) if supplied(reference, &bytes) => {
+                members.insert(reference.name.clone(), bytes);
+            }
+            _ => return Err(format!("{place}: {} is absent or differs from the attempt proof", reference.name)),
+        }
+    }
+    Ok((proof, members))
 }
 
 /// What publishing one validated group did.
@@ -1431,7 +2037,11 @@ pub struct GroupOutcome {
 
 /// Records each group of `collected` under its scope and appends it
 /// through `client`. Files are written under `scratch` (one directory per
-/// run, attempt, and environment) only to be read back by recording.
+/// run, attempt, and environment) only to be read back by recording. A
+/// group with attempt proofs is staged as version-2 cell records holding
+/// the proofs of the observations each retains, with an
+/// `attempt-proof-member` attachment per cited member; a group without any
+/// stages exactly what it did before proofs existed.
 pub async fn publish_collected(
     collected: &Collected,
     client: &EvidenceClient,
@@ -1444,7 +2054,9 @@ pub async fn publish_collected(
         return outcomes;
     };
     for group in &collected.groups {
-        let run_root = scratch.join(format!("{}-{}", collected.run.id, collected.run.attempt)).join(&group.environment);
+        let attempt = scratch.join(format!("{}-{}", collected.run.id, collected.run.attempt));
+        let run_root = attempt.join(&group.environment);
+        let proof_store = attempt.join(format!("{}.pending", group.environment));
         let result = async {
             write_files(&run_root, &group.files)?;
             let request = RecordingRequest {
@@ -1460,11 +2072,21 @@ pub async fn publish_collected(
                 collection: group.collection.clone(),
                 run_root: run_root.clone(),
             };
-            let recorded = record_with_commands(&request, &group.commands, git, &NativeFiles, pending).await?;
-            client.append(&recorded.bundle).await
+            let bundle = if group.attempt_proofs.is_empty() {
+                record_with_commands(&request, &group.commands, git, &NativeFiles, pending).await?.bundle
+            } else {
+                // Recorded first as version 1 in a private store, then
+                // rewritten with the proofs, as a capture stages them.
+                let staging = PendingStore::open(&proof_store, client.context())?;
+                let staged = record_with_commands(&request, &group.commands, git, &NativeFiles, &staging).await?;
+                let (manifest, members) = capture::upgraded(&staged.bundle, &group.attempt_proofs, &group.proof_members, false)?;
+                pending.stage(manifest, &members)?
+            };
+            client.append(&bundle).await
         }
         .await;
         let _ = std::fs::remove_dir_all(&run_root);
+        let _ = std::fs::remove_dir_all(&proof_store);
         outcomes.push(GroupOutcome {
             environment: group.environment.clone(),
             observation_ids: group.observation_ids.clone(),

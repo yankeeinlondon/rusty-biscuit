@@ -77,9 +77,20 @@
 # reusable, so it runs as always. This is how a clean-checkout push runs only
 # the cells prior passing evidence does not already cover: the hook feeds the
 # reviewed, evidence-overlaid plan of the outgoing head, then records a receipt
-# for the cells that actually ran against that same plan and base. A dirty
-# checkout or an RUSTY_BISCUIT_PRE_PUSH_AREAS override keeps the working-tree
-# replan below, which is wider feedback and never published as evidence.
+# for the cells that actually ran against that same plan and base. The hook
+# starts that run in a private detached worktree of the outgoing head, never in
+# the developer checkout, and binds it with a capture before launch
+# (`evidence-client/docs/recording.md#capturing-a-run`). A dirty checkout or an
+# RUSTY_BISCUIT_PRE_PUSH_AREAS override keeps the working-tree replan below,
+# which is wider feedback (smoke) and never published as evidence.
+#
+# Evidence is recorded only by the hook. A run started by hand, with or
+# without selectors or `--plan-in`, is smoke: it reads this checkout, says so,
+# and records nothing. When the hook names a reports directory
+# (`BISCUIT_CI_REPORTS_OUT`), the recipe also writes `build-facts.json` there:
+# the rustc release and host target, the nextest version, RUSTFLAGS, the Cargo
+# profile its test tiers build (`test`), and the linker (`default`: Cargo's
+# own choice), read in the checkout the gates run in, for the capture.
 #
 # Gate execution uses a report-producing local Nextest profile and runs rustc
 # unwrapped. Where a rustc wrapper is in effect (`kache-host.sh wrapper`), it
@@ -484,6 +495,9 @@ ci-local *args="":
         echo "No package test is required: the resolved plan schedules no package cell."
     fi
     echo "Gates   : $([[ ${run_lint} == 1 ]] && printf 'lint ')$([[ ${run_check} == 1 ]] && printf 'check ')$([[ ${run_test} == 1 ]] && printf 'L1 ')$([[ ${run_l2} == 1 ]] && printf 'L2')"
+    if [[ -z "${BISCUIT_CI_REPORTS_OUT:-}" ]]; then
+        echo "Evidence: none (smoke): a standalone run reads this checkout and records nothing; the pre-push hook records a run of its reviewed plan from a private worktree"
+    fi
     echo "------------------------------------------------"
     if (( dry_run == 1 )); then
         while IFS= read -r package; do
@@ -586,6 +600,20 @@ ci-local *args="":
             echo "ci-local: unsupported host reported by sniff." >&2
             exit 2
         fi
+    fi
+
+    # The capture's build facts (see the header). Best-effort: a fact that
+    # cannot be read is left empty, and the hook then stages no bundle.
+    if [[ -n "${BISCUIT_CI_REPORTS_OUT:-}" ]] && command -v jq > /dev/null 2>&1; then
+        rustc_facts="$(rustc -vV 2>/dev/null | tr -d '\r' || true)"
+        nextest_version="$(cargo nextest --version 2>/dev/null | tr -d '\r' | sed -n '1p' || true)"
+        jq -n \
+            --arg rust "$(sed -n 's/^release: //p' <<< "${rustc_facts}")" \
+            --arg target "$(sed -n 's/^host: //p' <<< "${rustc_facts}")" \
+            --arg nextest "${nextest_version}" \
+            --arg rustflags "${RUSTFLAGS:-}" \
+            '{rust: $rust, target: $target, nextest: $nextest, rustflags: $rustflags, profile: "test", linker: "default"}' \
+            > "${reports_dir}/build-facts.json" || rm -f "${reports_dir}/build-facts.json"
     fi
 
     # Every tier below runs in this process tree against one target directory,

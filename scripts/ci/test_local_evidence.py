@@ -351,6 +351,21 @@ class ScopeReceiptTests(RepositoryFixture):
         _, reason = verify_scope(self.base, self.head)
         self.assertTrue(reason.startswith("scope-schema:"), reason)
 
+    def test_a_receipt_of_another_plan_generation_is_scope_schema(self) -> None:
+        # The run's activation decision names the plan generation; a receipt
+        # the hook planned under another decision must be recalculated.
+        self.add_scope_note(self.receipt())
+        document, reason = verify_scope(self.base, self.head, plan_generation=schema.REPORTING_PLAN_SCHEMA_VERSION)
+        self.assertIsNone(document)
+        self.assertTrue(reason.startswith("scope-schema:"), reason)
+        self.assertIn("this run plans version 9", reason)
+        newer = json.loads(self.receipt())
+        newer["plan_schema_version"] = schema.REPORTING_PLAN_SCHEMA_VERSION
+        self.add_scope_note(schema.canonical(newer))
+        _, reason = verify_scope(self.base, self.head)
+        self.assertTrue(reason.startswith("scope-schema:"), reason)
+        self.assertIn("this run plans version 8", reason)
+
     def test_a_malformed_note_is_scope_malformed(self) -> None:
         self.add_scope_note("{not json")
         _, reason = verify_scope(self.base, self.head)
@@ -408,6 +423,11 @@ class ScopeReceiptTests(RepositoryFixture):
         self.assertEqual(0, hit.returncode, hit.stderr)
         self.assertEqual(schema.canonical(self.plan), Path("plan-out.json").read_text(encoding="utf-8"))
         self.assertEqual(schema.canonical(legacy_scope_document(self.plan)), Path("scope-out.json").read_text(encoding="utf-8"))
+        Path("plan-out.json").unlink()
+        newer = run("scope-verify", "--base", self.base, "--head", self.head, "--plan-generation", "9", *outputs)
+        self.assertEqual(3, newer.returncode, newer.stderr)
+        self.assertTrue(Path("reason.txt").read_text(encoding="utf-8").startswith("scope-schema:"))
+        self.assertFalse(Path("plan-out.json").exists())
 
 
 class OrchestrationExclusionTests(unittest.TestCase):

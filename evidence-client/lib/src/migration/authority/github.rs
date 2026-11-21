@@ -58,6 +58,9 @@ impl GitHubMain {
             }
         };
         let mut response = request.send().await.map_err(transport)?;
+        if response.status() == StatusCode::NOT_FOUND {
+            return Err(MainFileError::Missing(format!("GitHub GET {path}: HTTP {}", response.status())));
+        }
         if response.status() != StatusCode::OK {
             return Err(invalid(&format!("HTTP {}", response.status())));
         }
@@ -107,7 +110,12 @@ impl MainAuthority for GitHubMain {
         &self, repository: &RepositoryContext, commit: &ObjectId, path: &str,
     ) -> Result<Vec<u8>, MainFileError> {
         let invalid = || MainFileError::Invalid(format!("GitHub {path} at {}: invalid pinned file metadata or content", commit.0));
-        if path != super::AUTHORITY_PATH || commit.to_raw().is_none() {
+        let limit = match path {
+            super::AUTHORITY_PATH => CutoverState::MAX_BYTES,
+            crate::activation::PIN_PATH => crate::activation::PIN_MAX_BYTES,
+            _ => return Err(invalid()),
+        };
+        if commit.to_raw().is_none() {
             return Err(invalid());
         }
         let file = self.get(&format!("/repos/{}/contents/{path}?ref={}", repository.full_name, commit.0)).await?;
@@ -117,7 +125,7 @@ impl MainAuthority for GitHubMain {
             return Err(invalid());
         }
         let size = value(&file, "size").and_then(Json::as_u64)
-            .filter(|size| *size <= CutoverState::MAX_BYTES as u64).ok_or_else(invalid)?;
+            .filter(|size| *size <= limit as u64).ok_or_else(invalid)?;
         let content: Vec<u8> = text(&file, "content").ok_or_else(invalid)?.bytes()
             .filter(|byte| *byte != b'\n' && *byte != b'\r').collect();
         let bytes = base64::engine::general_purpose::STANDARD.decode(&content).map_err(|_| invalid())?;

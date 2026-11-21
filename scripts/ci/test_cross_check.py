@@ -95,8 +95,9 @@ elif command == 'bash -ls':
 
 #: A stand-in `evidence-client` (named by `BISCUIT_EVIDENCE_CLIENT`): it logs
 #: each argv to `CROSS_CHECK_CLIENT_LOG` and answers from
-#: `CROSS_CHECK_CLIENT` (`{authority, predecessor, publish_exit}`); an
-#: `authority` of `garbage` prints an unreadable reading.
+#: `CROSS_CHECK_CLIENT` (`{authority, activation, predecessor, publish_exit}`,
+#: where `activation` is the decision's state, `legacy` by default); an
+#: `authority` of `garbage` prints an unreadable reading and decision.
 CLIENT_STUB = """#!/usr/bin/env python3
 import json, os, sys
 with open(os.environ['CROSS_CHECK_CLIENT_LOG'], 'a', encoding='utf-8') as log:
@@ -108,6 +109,18 @@ if sys.argv[1:3] == ['operator', 'cutover']:
     else:
         print(json.dumps({'authority': answers['authority'], 'kind': 'cutover_reading', 'schema_version': 1, 'repository_id': 1131837348,
                           'reason': 'fixture', 'source': 'canonical_main', 'commit': 'a'*40, 'state': answers['authority']}))
+elif sys.argv[1:2] == ['activation']:
+    if answers['authority'] == 'garbage':
+        print('not a decision')
+    else:
+        state = answers.get('activation', 'legacy')
+        active, refused = state == 'active', state == 'refused'
+        reason = {'active': 'enabled', 'refused': 'runtime-not-capable'}.get(
+            state, 'pin-not-capable' if answers['authority'] == 'r2' else 'authority-' + answers['authority'])
+        print(json.dumps({'state': state, 'reason': reason, 'detail': 'fixture decision',
+                          'authority': answers['authority'], 'plan_generation': 9 if active else 8,
+                          'proof_writes': 'attempt-proof' if active else 'legacy',
+                          'envelope_version': 2 if active else 1, 'credit': not refused, 'writes': not refused}))
 elif sys.argv[1:2] == ['retry-predecessor']:
     print(answers.get('predecessor', ''))
 elif sys.argv[1:2] == ['publish-receipt']:
@@ -267,8 +280,11 @@ def planner_stub(package: str, delegate: bool = False) -> str:
     # archive to `plan.head`, so a fixture whose plan named a fixed revision
     # could not tell a correct orchestration from a broken one.
     body = (
-        "import sys\n"
+        "import json, os, sys\n"
         "argv = sys.argv[1:]\n"
+        "if os.environ.get('CROSS_CHECK_PLANNER_LOG'):\n"
+        "    with open(os.environ['CROSS_CHECK_PLANNER_LOG'], 'a', encoding='utf-8') as log:\n"
+        "        log.write(json.dumps(argv) + '\\n')\n"
         f"head = argv[argv.index('--head') + 1] if '--head' in argv else {HEAD_PLACEHOLDER!r}\n"
         f"print({schema.canonical(plan)!r}.replace({HEAD_PLACEHOLDER!r}, head))\n"
     )
@@ -310,6 +326,7 @@ class CrossCheckHarness(unittest.TestCase):
         remote_runs: dict[str, dict] | None = None,
         fetch_dirs: dict[str, Path] | None = None,
         client: dict | None = None,
+        env: dict[str, str] | None = None,
     ) -> dict:
         """Run the script for one OS and return everything it shipped.
 
@@ -332,6 +349,7 @@ class CrossCheckHarness(unittest.TestCase):
         `--os` value (default: `os_name`). `client` configures evidence storage
         and installs `CLIENT_STUB` as the binary, answering as it says; without
         it every storage variable is removed, so the authority is `notes`.
+        `env` adds the caller's own variables, such as `BISCUIT_TEST_NARROW`.
         """
         with tempfile.TemporaryDirectory(prefix="cross-check-") as temporary:
             root = Path(temporary)
@@ -423,6 +441,7 @@ class CrossCheckHarness(unittest.TestCase):
             for variable in tuple(name for name in environment if name.startswith("EVIDENCE_R2_")) + (evidence_client.BINARY_VARIABLE,):
                 environment.pop(variable, None)
             client_log = root / "client.jsonl"
+            planner_log = root / "planner.jsonl"
             stub = bin_dir / "evidence-client"
             stub.write_text(CLIENT_STUB, encoding="utf-8")
             stub.chmod(0o755)
@@ -431,7 +450,10 @@ class CrossCheckHarness(unittest.TestCase):
                 "EVIDENCE_R2_READ_BUCKET": "fixture",
                 "CROSS_CHECK_CLIENT": json.dumps(client if client is not None else {"authority": "notes"}),
                 "CROSS_CHECK_CLIENT_LOG": str(client_log),
+                "CROSS_CHECK_PLANNER_LOG": str(planner_log),
             })
+            environment.pop("BISCUIT_TEST_NARROW", None)
+            environment.update(env or {})
             for other, (variable, name) in HOSTS.items():
                 environment[variable] = name
                 if other not in (declared or (os_name,)):
@@ -499,6 +521,10 @@ class CrossCheckHarness(unittest.TestCase):
                 "client_calls": [
                     json.loads(line)
                     for line in (client_log.read_text().splitlines() if client_log.is_file() else [])
+                ],
+                "planner_calls": [
+                    json.loads(line)
+                    for line in (planner_log.read_text().splitlines() if planner_log.is_file() else [])
                 ],
             }
             if replay:
@@ -754,6 +780,116 @@ class CrossCheckShipTests(CrossCheckHarness):
         self.assertIn("exit $script:code", remote)
         self.assertNotIn("return $LASTEXITCODE", remote)
 
+    # -- mode selection -----------------------------------------------------
+
+    def assertNothingContacted(self, run: dict) -> None:
+        self.assertEqual(2, run["returncode"], run["stdout"] + run["stderr"])
+        # `ssh -G` only resolves the local client's options; it reaches no host.
+        contacted = [call for call in run["calls"] if call["argv"][:1] != ["-G"]]
+        self.assertEqual([], contacted, "no host may be contacted")
+        self.assertEqual("", run["remote"])
+
+    def test_without_a_mode_every_leg_runs_and_captures_the_archive(self) -> None:
+        for os_name in ("linux", "windows", "wsl", "macos"):
+            with self.subTest(os=os_name):
+                run = self.ship(os_name)
+                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                self.assertIn("mode: archive", run["stdout"])
+                self.assertIn("capture begin", run["remote"])
+                self.assertIn("ci-build", run["remote"])
+                self.assertNotEqual("", run["plan"])
+
+    def test_an_explicit_archive_mode_is_the_default_sequence(self) -> None:
+        for os_name in ("wsl", "windows"):
+            with self.subTest(os=os_name):
+                default, explicit = self.ship(os_name), self.ship(os_name, "--mode", "archive")
+                self.assertEqual(0, explicit["returncode"], explicit["stdout"] + explicit["stderr"])
+                self.assertIn("mode: archive", explicit["stdout"])
+                steps = lambda text: [line for line in text.splitlines()
+                                      if re.search(r"capture|produce --plan|_ci_build_verify|just _test|--mode", line)
+                                      and "cross-check-" not in line]
+                self.assertEqual(steps(default["remote"]), steps(explicit["remote"]))
+
+    def test_the_archive_leg_captures_its_facts_around_the_verified_tier(self) -> None:
+        remote = self.ship("wsl")["remote"]
+        # The client is the tested revision's own, built before the producer's
+        # target dir is hidden.
+        self.assertLess(remote.index("capture_tool\n"), remote.index("mv target target.hold"))
+        self.assertIn("cargo build --release -p evidence-client-cli --bin evidence-client", remote)
+        # Bound after the verifier, before the listing; checked again after the tier.
+        verify = remote.index("just _ci_build_verify")
+        self.assertLess(verify, remote.index("echo \"cross-check-archive-verdict: verified\""))
+        self.assertLess(verify, remote.index("\ncapture before\n"))
+        self.assertLess(remote.index("\ncapture before\n"), remote.index("just _expected_manifest"))
+        self.assertLess(remote.index("just _test "), remote.index("\ncapture after\n"))
+        self.assertIn('--checkout "$src"', remote)
+        self.assertIn("--mode archive --isolation disposable-checkout --output target", remote)
+        self.assertIn("--cell alpha/wsl2-ubuntu/L1", remote)
+        # The facts travel with the reports, and the capture leaves with the leg.
+        self.assertLess(remote.index('cp -R "$reports" "$reports_out"'), remote.index("\ncapture_stage\n"))
+        self.assertIn('rm -rf "$consume" "$out" "$cap"', remote)
+
+    def test_an_explicit_native_windows_leg_runs_the_native_recipes_in_powershell(self) -> None:
+        run = self.ship("windows", "--mode", "native")
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertIn("mode: native", run["stdout"])
+        self.assertIn("windows  native windows-latest", run["stdout"])
+        remote = run["remote"]
+        self.assertNotIn("produce --plan", remote)
+        self.assertNotIn("wsl", remote.lower().replace("windows", ""))
+        self.assertIn(f"just _test '{PACKAGE}' --no-fail-fast", remote)
+        self.assertIn(f"just _expected_manifest L1 '{PACKAGE}'", remote)
+        self.assertIn("$env:BISCUIT_CI_ENVIRONMENT = 'windows-latest'", remote)
+        self.assertLess(remote.index("Invoke-Capture before $repo"), remote.index("just _expected_manifest"))
+        self.assertLess(remote.index("just _test "), remote.index("Invoke-Capture after $repo"))
+        self.assertIn("'--mode' 'native'", remote)
+        self.assertIn("evidence-client.exe", remote)
+        self.assertNotEqual("", run["plan"], "a captured native leg binds the plan")
+        self.assertPowerShellExitIsNotTheFunctionsOutput(remote)
+
+    def test_an_explicit_native_leg_without_a_flag_builds_the_plans_features(self) -> None:
+        remote = self.ship("linux", "--mode", "native")["remote"]
+        self.assertIn(f"just _test '{PACKAGE}' --no-fail-fast \n", remote.replace(" \n", "\n").replace("--no-fail-fast\n", "--no-fail-fast \n"))
+        self.assertNotIn("--features", remote)
+        flagged = self.ship("linux", "--mode", "native", "--features", "extra")["remote"]
+        self.assertIn(f"just _test '{PACKAGE}' --no-fail-fast --features extra", flagged)
+        self.assertIn("--features --features\\ extra", flagged, "the override is captured for its judgment")
+
+    def test_an_explicit_wsl2_archive_leg_runs_the_archive(self) -> None:
+        run = self.ship("wsl", "--mode", "archive")
+        self.assertIn('"$tool" produce', run["remote"])
+        self.assertIn(f"{self.expected_key('wsl')} produced on ubuntu-latest", run["stdout"])
+
+    def test_a_native_wsl2_leg_is_announced_and_captured_as_smoke(self) -> None:
+        run = self.ship("wsl", "--mode", "native")
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertIn("wsl      smoke: wsl2-ubuntu runs only a verified archive", run["stdout"])
+        self.assertIn("(build-win, native, smoke: wsl2-ubuntu runs only a verified archive)", run["stdout"])
+        self.assertIn("--mode native", run["remote"])
+        self.assertNotIn("produce --plan", run["remote"])
+
+    def test_unknown_and_unsupported_modes_are_refused_before_any_leg(self) -> None:
+        unknown = self.ship("wsl", "--mode", "remote")
+        self.assertNothingContacted(unknown)
+        self.assertIn("unknown --mode 'remote' (native|archive)", unknown["stderr"])
+        flagged = self.ship("windows", "--mode", "archive", "--features", "extra")
+        self.assertNothingContacted(flagged)
+        self.assertIn("--mode archive runs the archive's own features", flagged["stderr"])
+        missing = self.ship("wsl", "--mode")
+        self.assertNotEqual(0, missing["returncode"])
+        self.assertNotIn("== wsl", missing["stdout"])
+
+    def test_only_the_planners_narrowing_is_captured_as_the_runs_filter(self) -> None:
+        narrow = "test(=reads_the_fixture)"
+        remote = self.ship("wsl", env={"BISCUIT_TEST_NARROW": narrow})["remote"]
+        self.assertIn("export BISCUIT_TEST_NARROW=test\\(=reads_the_fixture\\)", remote)
+        self.assertIn("--filter test\\(=reads_the_fixture\\)", remote)
+        forwarded = self.ship("wsl", "level2_", env={"BISCUIT_TEST_NARROW": narrow})["remote"]
+        self.assertIn("--filter nextest\\ arguments:\\ level2_", forwarded)
+        windows = self.ship("windows", env={"BISCUIT_TEST_NARROW": narrow})["remote"]
+        self.assertIn(f"$env:BISCUIT_TEST_NARROW = '{narrow}'", windows)
+        self.assertNothingContacted(self.ship("wsl", env={"BISCUIT_TEST_NARROW": "a\nb"}))
+
     # -- the native escape hatch -------------------------------------------
 
     def test_a_build_flag_selects_the_native_path_and_ships_no_plan(self) -> None:
@@ -769,7 +905,7 @@ class CrossCheckShipTests(CrossCheckHarness):
         self.assertIn(
             f"cargo nextest run -p '{PACKAGE}' --no-fail-fast", run["remote"]
         )
-        self.assertNotIn("ci-build produce", run["remote"])
+        self.assertNotIn("produce --plan", run["remote"])
         self.assertEqual("", run["plan"], "a native run ships no plan")
         # No archive, so no verified verifier to bind.
         self.assertNotIn("BISCUIT_CI_BUILD_BIN", run["remote"])
@@ -1078,14 +1214,26 @@ class RigPublicationRunTests(CrossCheckHarness):
     exercised by `just cross-check` on the real hosts.
     """
 
-    ENVIRONMENT = {"wsl": "wsl2-ubuntu", "windows": "windows-latest"}
+    ENVIRONMENT = {"wsl": "wsl2-ubuntu", "windows": "windows-latest", "linux": "ubuntu-latest", "macos": "macos-latest"}
 
-    def markers(self, *, exit_code: int = 0, manifest: int = 0, dirty: int = 0, tree: str = "{TREE}") -> str:
+    BEFORE, AFTER = "b" * 64, "a" * 64
+
+    def markers(self, *, exit_code: int = 0, manifest: int = 0, dirty: int = 0, tree: str = "{TREE}",
+                before: str | None = BEFORE, after: str | None = AFTER) -> str:
+        captured = "".join(
+            f"cross-check-capture-{phase}: {session}\n"
+            for phase, session in (("before", before), ("after", after)) if session is not None
+        )
         return (
+            "cross-check-rust: 1.97.1\n"
+            "cross-check-rustflags: \n"
             f"cross-check-tree: {tree}\n"
             f"cross-check-dirty: {dirty}\n"
             "cross-check-key: 0f1e2d3c4b5a6978\n"
             "cross-check-digest: 9a8b7c6d5e4f3021\n"
+            "cross-check-archive-verdict: verified\n"
+            f"cross-check-archive-sha256: {'5' * 64}\n"
+            f"{captured}"
             f"cross-check-manifest-exit: {manifest}\n"
             f"cross-check-exit: {exit_code}\n"
             "cross-check-duration: 12\n"
@@ -1220,6 +1368,14 @@ class RigPublicationRunTests(CrossCheckHarness):
         self.assertEqual("wsl2-ubuntu", publish[publish.index("--environment") + 1])
         self.assertEqual("obs-9", publish[publish.index("--retry-of") + 1])
         self.assertNotIn("--remote", publish, "the client owns its transport")
+        # The client judges the leg by its captured facts, never by markers.
+        for flag, value in (("--capture-session", self.BEFORE), ("--capture-after", self.AFTER),
+                            ("--rust", "1.97.1"), ("--archive-verdict", "verified"),
+                            ("--archive-sha256", "5" * 64)):
+            self.assertEqual(value, publish[publish.index(flag) + 1], flag)
+        for legacy in ("--tested-tree", "--remote-dirty", "--run-filters"):
+            self.assertNotIn(legacy, publish)
+        self.assertIn("cross-check archive mode", publish[publish.index("--host-label") + 1])
         self.assertIn("--evidence-dir", publish)
         self.assertEqual(".", publish[publish.index("--repo") + 1], "the checkout certifies the leg")
         order = [call[0] for call in run["client_calls"]]
@@ -1257,6 +1413,66 @@ class RigPublicationRunTests(CrossCheckHarness):
                 self.assertNotIn("publisher failed", run["stdout"], "exit 4 is the client's own report")
                 for name, note in run["notes"].items():
                     self.assertIsNone(note, f"a paused leg must write no {name} note")
+
+    def test_an_incomplete_remote_capture_passes_no_fact_it_did_not_record(self) -> None:
+        for before, after in ((None, None), ("unavailable", AFTER_ := "a" * 64), (self.BEFORE, "unavailable")):
+            with self.subTest(before=before, after=after):
+                run = self.leg("windows", output=self.markers(before=before, after=after),
+                               client={"authority": "r2", "publish_exit": 3})
+                (publish,) = self.client_calls(run, "publish-receipt")
+                self.assertEqual(before not in (None, "unavailable"), "--capture-session" in publish)
+                self.assertEqual(after not in (None, "unavailable"), "--capture-after" in publish)
+                self.assertNotIn("unavailable", publish)
+        del AFTER_
+
+    def test_every_captured_leg_is_offered_to_the_client_on_every_os(self) -> None:
+        for os_name, environment in (("linux", "ubuntu-latest"), ("macos", "macos-latest")):
+            with self.subTest(os=os_name):
+                run = self.leg(os_name, client={"authority": "r2"}, reports={"manifest": False})
+                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                calls = self.client_calls(run, "publish-receipt")
+                self.assertEqual(1, len(calls), run["stdout"] + run["stderr"])
+                (publish,) = calls
+                self.assertEqual(environment, publish[publish.index("--environment") + 1])
+
+    # -- the activation picks the generations, or refuses writes -----------------
+
+    def planner_generation(self, run: dict) -> list[str]:
+        (planner,) = run["planner_calls"]
+        at = planner.index("--plan-generation") if "--plan-generation" in planner else None
+        return [] if at is None else planner[at:at + 2]
+
+    def test_the_activation_is_read_once_per_run_and_announced(self) -> None:
+        run = self.leg("wsl", client={"authority": "r2"})
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertEqual(1, len(self.client_calls(run, "activation")), run["client_calls"])
+        self.assertEqual([], self.client_calls(run, "operator"), "the authority comes with the activation")
+        self.assertIn("evidence generations: legacy (pin-not-capable): fixture decision", run["stdout"])
+
+    def test_a_legacy_activation_keeps_the_planner_and_publisher_arguments(self) -> None:
+        run = self.leg("wsl", client={"authority": "r2", "activation": "legacy"})
+        self.assertEqual([], self.planner_generation(run))
+        (publish,) = self.client_calls(run, "publish-receipt")
+        self.assertNotIn("--proof-writes", publish, "a client older than the flag still publishes")
+
+    def test_an_active_activation_plans_generation_9_and_writes_attempt_proofs(self) -> None:
+        run = self.leg("wsl", client={"authority": "r2", "activation": "active", "predecessor": "obs-9"})
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertEqual(["--plan-generation", "9"], self.planner_generation(run))
+        (publish,) = self.client_calls(run, "publish-receipt")
+        self.assertEqual("attempt-proof", publish[publish.index("--proof-writes") + 1])
+        self.assertEqual("obs-9", publish[publish.index("--retry-of") + 1])
+
+    def test_a_refused_activation_publishes_nothing_and_leaves_the_leg_passing(self) -> None:
+        run = self.leg("wsl", client={"authority": "r2", "activation": "refused", "predecessor": "obs-9"})
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertEqual([], self.planner_generation(run))
+        self.assertIn("publishing no wsl2-ubuntu observation - evidence writes are refused: "
+                      "refused (runtime-not-capable): fixture decision", run["stdout"])
+        self.assertEqual([], self.client_calls(run, "publish-receipt"))
+        self.assertEqual([], self.client_calls(run, "retry-predecessor"))
+        for name, note in run["notes"].items():
+            self.assertIsNone(note, f"a refused leg must write no {name} note")
 
     def test_a_configured_notes_authority_keeps_the_python_publisher(self) -> None:
         run = self.leg("wsl", client={"authority": "notes"})
@@ -1470,12 +1686,17 @@ class RigPublicationContractTests(unittest.TestCase):
         self.assertLess(loop.index("retry-predecessor"), loop.index("run_unix"))
         self.assertIn('--retry-of "${RETRY_OF[${os}]}"', self.function_body("publish_rig_observation"))
 
-    def test_both_rig_oses_are_recorded_and_no_other(self) -> None:
-        body = self.function_body("is_rig")
+    def test_only_the_legacy_notes_publisher_names_its_rig_oses(self) -> None:
+        body = self.function_body("notes_records")
+        self.assertIn('"${mode}" == "archive"', body)
         self.assertIn('"$1" == "wsl"', body)
         self.assertIn('"$1" == "windows"', body)
         self.assertNotIn("linux", body)
         self.assertNotIn("macos", body)
+        self.assertNotIn("is_rig", self.text())
+        loop = self.text()[self.text().index('for os in "${ORDER[@]}"; do\n    [[ -n "${want[${os}]:-}" && -z'):]
+        publish = loop[loop.rindex("if ((captured))", 0, loop.index("publish_rig_observation")):loop.index("publish_rig_observation")]
+        self.assertIn('[[ "${AUTHORITY[${os}]}" != "notes" ]] || notes_records', publish)
 
     def test_interrupts_are_trapped_and_leave_a_nonzero_exit(self) -> None:
         text = self.text()

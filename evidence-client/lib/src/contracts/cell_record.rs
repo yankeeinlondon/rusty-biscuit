@@ -1042,83 +1042,120 @@ impl CellRecord {
                 "is only part of a version-2 cell record",
             ));
         }
-        let cell = &self.header.cell;
         for (id, proof) in &self.attempt_proofs {
-            let at = child_pointer("/attempt_proofs", id);
-            if !is_sha256(id) {
-                problems.push(problem(
-                    "invalid-field",
-                    &at,
-                    "is not an observation ID (64 lowercase hex digits)",
-                ));
-                continue;
-            }
-            problems.extend(proof.problems(&at));
-            let binding = &proof.binding;
-            let tested = self.groups.iter().filter(|group| {
-                group.observations.iter().any(|observation| observation.id() == id)
-            });
+            let collections: Vec<(&str, &str, &str)> = self
+                .groups
+                .iter()
+                .filter(|group| group.observations.iter().any(|observation| observation.id() == id))
+                .map(|group| (group.collection_id.as_str(), group.head.as_str(), group.tree.as_str()))
+                .collect();
             let commanded = self
                 .command_groups
                 .iter()
                 .flat_map(CommandGroup::observations)
                 .find(|observation| observation.id() == id);
-            let mut tested = tested.peekable();
-            let selection = matches!(proof.coverage.selection, Selection::Tests { .. });
-            let disagreement: Option<(&[&str], &str)> = if tested.peek().is_some() {
-                let bound = tested.any(|group| {
-                    binding.original == OriginalContext::Collection(group.collection_id.clone())
-                        && binding.head == group.head
-                        && binding.tree == group.tree
-                });
-                if binding.cell != *cell || !bound {
-                    Some((&["binding"], "does not name the cell, original collection, head, and tree of the observation it is keyed by"))
-                } else if !selection {
-                    Some((&["coverage", "selection"], "must select tests: the observation is a test observation"))
-                } else if proof.execution.tools.nextest.is_none() {
-                    Some((&["execution", "tools", "nextest"], "is required on the proof of a test observation"))
-                } else {
-                    None
-                }
-            } else if let Some(observation) = commanded {
-                let body = observation.body();
-                let bound = binding.original == OriginalContext::Run(body.run.clone())
-                    && binding.head == body.head
-                    && binding.tree == body.tree
-                    && (&binding.cell.package, &binding.cell.environment, &binding.cell.gate)
-                        == (&body.package, &body.environment, &body.gate);
-                match &proof.coverage.selection {
-                    _ if !bound => Some((&["binding"][..], "does not name the cell, original run, head, and tree of the observation it is keyed by")),
-                    Selection::Command { target_kinds, .. } if *target_kinds != body.invocation.target_kinds => Some((
-                        &["coverage", "selection", "target_kinds"],
-                        "are not the target kinds of the command observation's invocation",
-                    )),
-                    Selection::Command { .. } => None,
-                    Selection::Tests { .. } => Some((
-                        &["coverage", "selection"],
-                        "must select a command: a command observation carries no test listing",
-                    )),
-                }
-            } else {
-                problems.push(problem(
-                    "invalid-field",
-                    &at,
-                    "supplements an observation the record does not retain",
-                ));
-                continue;
+            let subject = match commanded {
+                _ if !collections.is_empty() => ProofSubject::Test { cell: &self.header.cell, collections },
+                Some(observation) => ProofSubject::Command(observation),
+                None => ProofSubject::Orphan,
             };
-            if let Some((path, detail)) = disagreement {
-                let pointer = path.iter().fold(at.clone(), |pointer, name| child_pointer(&pointer, name));
-                problems.push(problem("invalid-field", &pointer, detail));
-            }
+            problems.extend(subject_problems("/attempt_proofs", id, proof, &subject));
         }
         problems
     }
 }
 
+/// The observation an attempt proof is keyed by, as the document holding
+/// both sees it. Every holder of `attempt_proofs` (cell record v2, inbox
+/// submission v2, hosted envelope v2) checks its map through
+/// [`subject_problems`].
+pub(crate) enum ProofSubject<'a> {
+    /// A test observation of `cell`, held by original collections with these
+    /// `(collection ID, head, tree)`.
+    Test {
+        cell: &'a CellKey,
+        collections: Vec<(&'a str, &'a str, &'a str)>,
+    },
+    Command(&'a CommandObservation),
+    /// The holder has no observation with the key.
+    Orphan,
+}
+
+/// The problems of `proof`, keyed by `id` in the map at `map_pointer`: a
+/// malformed ID, the proof's own rules, and any disagreement with the
+/// observation it supplements.
+pub(crate) fn subject_problems(
+    map_pointer: &str,
+    id: &str,
+    proof: &AttemptProof,
+    subject: &ProofSubject<'_>,
+) -> Vec<Problem> {
+    let at = child_pointer(map_pointer, id);
+    if !is_sha256(id) {
+        return vec![problem(
+            "invalid-field",
+            &at,
+            "is not an observation ID (64 lowercase hex digits)",
+        )];
+    }
+    let mut problems = proof.problems(&at);
+    let binding = &proof.binding;
+    let disagreement: Option<(&[&str], &str)> = match subject {
+        ProofSubject::Test { cell, collections } => {
+            let bound = collections.iter().any(|(collection_id, head, tree)| {
+                binding.original == OriginalContext::Collection((*collection_id).to_owned())
+                    && binding.head == *head
+                    && binding.tree == *tree
+            });
+            if binding.cell != **cell || !bound {
+                Some((&["binding"], "does not name the cell, original collection, head, and tree of the observation it is keyed by"))
+            } else if !matches!(proof.coverage.selection, Selection::Tests { .. }) {
+                Some((&["coverage", "selection"], "must select tests: the observation is a test observation"))
+            } else if proof.execution.tools.nextest.is_none() {
+                Some((&["execution", "tools", "nextest"], "is required on the proof of a test observation"))
+            } else {
+                None
+            }
+        }
+        ProofSubject::Command(observation) => {
+            let body = observation.body();
+            let bound = binding.original == OriginalContext::Run(body.run.clone())
+                && binding.head == body.head
+                && binding.tree == body.tree
+                && (&binding.cell.package, &binding.cell.environment, &binding.cell.gate)
+                    == (&body.package, &body.environment, &body.gate);
+            match &proof.coverage.selection {
+                _ if !bound => Some((&["binding"][..], "does not name the cell, original run, head, and tree of the observation it is keyed by")),
+                Selection::Command { target_kinds, .. } if *target_kinds != body.invocation.target_kinds => Some((
+                    &["coverage", "selection", "target_kinds"],
+                    "are not the target kinds of the command observation's invocation",
+                )),
+                Selection::Command { .. } => None,
+                Selection::Tests { .. } => Some((
+                    &["coverage", "selection"],
+                    "must select a command: a command observation carries no test listing",
+                )),
+            }
+        }
+        ProofSubject::Orphan => {
+            problems.push(problem(
+                "invalid-field",
+                &at,
+                "supplements an observation the record does not retain",
+            ));
+            None
+        }
+    };
+    if let Some((path, detail)) = disagreement {
+        let pointer = path.iter().fold(at, |pointer, name| child_pointer(&pointer, name));
+        problems.push(problem("invalid-field", &pointer, detail));
+    }
+    problems
+}
+
 /// Adds `proof` under `id`: an equal proof collapses, a different one is an
 /// `integrity` problem.
-fn merge_proof(
+pub(crate) fn merge_proof(
     proofs: &mut BTreeMap<String, AttemptProof>,
     id: String,
     proof: AttemptProof,
@@ -1138,7 +1175,7 @@ fn merge_proof(
 }
 
 /// The `attempt_proofs` member: an object keyed by observation ID.
-fn read_proofs(value: &Json, pointer: &str) -> Result<BTreeMap<String, AttemptProof>, Vec<Problem>> {
+pub(crate) fn read_proofs(value: &Json, pointer: &str) -> Result<BTreeMap<String, AttemptProof>, Vec<Problem>> {
     let Some(object) = value.as_object() else {
         return Err(vec![problem(
             "invalid-field",

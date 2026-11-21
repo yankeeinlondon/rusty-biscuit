@@ -3,10 +3,12 @@
 //! `Cargo.toml` sets `autotests = false`, so a file in this directory that is
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
+mod activation;
 mod advisory;
 mod anchors;
 mod append;
 mod attempt_proofs;
+mod capture;
 mod client_seams;
 mod common;
 mod cutover;

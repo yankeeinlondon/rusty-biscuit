@@ -102,6 +102,9 @@ impl AuthorityReading {
 pub enum MainFileError {
     Disconnected(String),
     Invalid(String),
+    /// The path does not exist at the commit. A missing authority file is
+    /// as invalid as a malformed one; a missing pin means main pins nothing.
+    Missing(String),
 }
 
 #[async_trait]
@@ -212,7 +215,7 @@ pub async fn read_authority(
             }
             AuthorityReading::unavailable(repository, reason)
         }
-        Err(MainFileError::Invalid(reason)) => {
+        Err(MainFileError::Invalid(reason) | MainFileError::Missing(reason)) => {
             let mut reading = AuthorityReading::unavailable(repository, reason);
             reading.commit = commit;
             reading
@@ -223,6 +226,17 @@ pub async fn read_authority(
 /// Resolve canonical main using the credentials available to this caller.
 pub async fn github_authority(env: impl Fn(&str) -> Option<String>, home: Option<&Path>) -> AuthorityReading {
     let repository = RepositoryContext::rusty_biscuit();
+    match github_main(env, home) {
+        Ok((forge, cache)) => read_authority(&forge, &repository, cache.as_ref()).await,
+        Err(reason) => AuthorityReading::unavailable(&repository, reason),
+    }
+}
+
+/// The GitHub reader and, off Actions, the host cache: Actions always
+/// requires a live reading.
+pub(crate) fn github_main(
+    env: impl Fn(&str) -> Option<String>, home: Option<&Path>,
+) -> Result<(GitHubMain, Option<AuthorityCache>), String> {
     let hosted = env("GITHUB_ACTIONS").as_deref() == Some("true");
     let nonempty = |name| env(name).filter(|token| !token.is_empty());
     let token = if hosted {
@@ -232,9 +246,9 @@ pub async fn github_authority(env: impl Fn(&str) -> Option<String>, home: Option
     };
     let cache = if hosted { None } else { home.map(AuthorityCache::under) };
     match GitHubMain::new(token) {
-        Ok(forge) => read_authority(&forge, &repository, cache.as_ref()).await,
-        Err(MainFileError::Disconnected(reason) | MainFileError::Invalid(reason)) => {
-            AuthorityReading::unavailable(&repository, reason)
+        Ok(forge) => Ok((forge, cache)),
+        Err(MainFileError::Disconnected(reason) | MainFileError::Invalid(reason) | MainFileError::Missing(reason)) => {
+            Err(reason)
         }
     }
 }

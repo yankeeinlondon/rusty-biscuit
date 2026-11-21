@@ -209,6 +209,7 @@ companion-suites = [
     "test_hosted_observations.py",
     "test_local_evidence.py",
     "test_publish_gaps.py",
+    "test_release_path.py",
     "test_resolved_plan.py",
     "test_reuse_validation.py",
     "test_runner_loss.py",

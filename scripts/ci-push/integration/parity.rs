@@ -857,8 +857,13 @@ fn the_gates_are_started_as_the_direct_recipe_runs_start_them() {
     run.assert_exit(0);
     let (gate, prefix_file) = fixture.gate_start();
     assert_eq!(gate["argv"], json!(["pre-push"]), "{gate:#}");
+    // A run of the reviewed plan starts in a private worktree of the pushed
+    // head, never in the developer checkout.
+    let cwd = Path::new(gate["cwd"].as_str().unwrap());
+    assert!(!same_path(cwd, &fixture.repo), "{gate:#}");
+    let worktree = cwd.parent().and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned());
     assert!(
-        same_path(Path::new(gate["cwd"].as_str().unwrap()), &fixture.repo),
+        worktree.is_some_and(|name| name.starts_with(repo_deps::ci_push::worktree::NAME_PREFIX)),
         "{gate:#}"
     );
     let variable = |name: &str| -> PathBuf {

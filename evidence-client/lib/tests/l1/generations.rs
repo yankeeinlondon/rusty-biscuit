@@ -55,10 +55,13 @@ fn results_generation_matches_ci_rollup() {
 
 #[test]
 fn introduced_documents_advertise_their_current_generations_and_names_are_unique() {
-    // `cell_record` 2 is a read capability: writers keep version 1 until a
-    // record carries attempt proofs.
-    const SECOND_GENERATION: &[&str] =
-        &["cell_index", "main_pointer", "sweep_manifest", "sweep_pointer", "release_manifest", "cell_record"];
+    // `cell_record`, `inbox_submission`, and `hosted_observation_envelope`
+    // 2 are read capabilities: writers keep version 1 until a document
+    // carries attempt proofs.
+    const SECOND_GENERATION: &[&str] = &[
+        "cell_index", "main_pointer", "sweep_manifest", "sweep_pointer", "release_manifest", "cell_record",
+        "inbox_submission", "hosted_observation_envelope",
+    ];
     for generation in INTRODUCED {
         let expected = if SECOND_GENERATION.contains(&generation.kind) { 2 } else { 1 };
         assert_eq!(generation.version, expected, "{}", generation.kind);

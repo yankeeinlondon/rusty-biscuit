@@ -1,20 +1,23 @@
 //! The evidence bucket, through the `evidence-client` library: the evidence
-//! authority, read once per push, and the in-process evaluation, recording,
-//! and publication the `r2` path makes.
+//! authority and the activation decided with it, read once per push, and the
+//! in-process evaluation, recording, and publication the `r2` path makes.
 //!
 //! The library is async; this is the one blocking facade around it, a
 //! current-thread runtime that lives for one push. The authority decides
 //! which path every later step takes (`evidence-client/docs/cutover.md`):
 //! `notes` keeps the Python Git-note helpers, `paused` reuses and uploads
-//! nothing, and `r2` uses only the library.
+//! nothing, and `r2` uses only the library. Under `r2` the activation
+//! (`evidence-client/docs/cutover.md#activate-the-attempt-proof-generations`)
+//! selects the generations written, or refuses credit and new writes.
 
 use std::path::Path;
 use std::sync::Arc;
 
-use evidence_client::git_inputs::ObjectId;
+use evidence_client::activation::{Activation, Capabilities, PinReading, decide};
 use evidence_client::migration::AuthorityReading;
-use evidence_client::pending::PendingStore;
-use evidence_client::recording::{self, NativeFiles, Recorded, RecordingRequest};
+use evidence_client::pending::{PendingBundle, PendingStore};
+use evidence_client::recording::NativeFiles;
+use evidence_client::recording::capture::{self, FinishRequest, Finished};
 use evidence_client::{
     EvidenceError, GitObjects, ObjectStore, RepositoryContext, VerificationRequest, VerificationResult,
 };
@@ -35,6 +38,7 @@ pub enum EvidenceStore {
 /// objects every library call of the push shares.
 pub(super) struct Bucket {
     reading: AuthorityReading,
+    activation: Activation,
     /// `None` only when no runtime could be started.
     runtime: Option<tokio::runtime::Runtime>,
     /// `None` unless a usable store is configured; a `paused` push without
@@ -50,30 +54,36 @@ pub(super) fn context() -> RepositoryContext {
 }
 
 impl Bucket {
-    /// Read authority once and retain the separate optional storage capability.
+    /// Read authority and activation once and retain the separate optional
+    /// storage capability.
     pub(super) fn read(session: &mut dyn PushSession) -> Self {
         match tokio::runtime::Builder::new_current_thread().enable_all().build() {
             Ok(runtime) => {
-                let reading = session.evidence_authority(&runtime);
+                let (reading, activation) = session.evidence_activation(&runtime);
                 let store = if reading.authority == Authority::R2 {
                     let _entered = runtime.enter();
                     session.evidence_store()
                 } else {
                     EvidenceStore::Unconfigured
                 };
-                Self { reading, runtime: Some(runtime), store, git: None }
+                Self { reading, activation, runtime: Some(runtime), store, git: None }
             }
-            Err(error) => Self {
-                reading: AuthorityReading::unavailable(&context(), format!("the evidence client's runtime could not start: {error}")),
-                runtime: None,
-                store: EvidenceStore::Unconfigured,
-                git: None,
-            },
+            Err(error) => {
+                let reading = AuthorityReading::unavailable(
+                    &context(), format!("the evidence client's runtime could not start: {error}"),
+                );
+                let activation = decide(reading.authority, &PinReading::Unread, &Capabilities::runtime());
+                Self { reading, activation, runtime: None, store: EvidenceStore::Unconfigured, git: None }
+            }
         }
     }
 
     pub(super) fn authority(&self) -> Authority {
         self.reading.authority
+    }
+
+    pub(super) fn activation(&self) -> &Activation {
+        &self.activation
     }
 
     /// Where the reading came from, for the messages that explain it.
@@ -90,35 +100,26 @@ impl Bucket {
         session.evaluate_evidence(self.runtime()?, git.as_ref(), &self.store, request)
     }
 
-    /// `commit`'s root tree in the developer checkout.
-    pub(super) fn commit_tree(
+    /// Finishes the captured run `request` names, staging it as a pending
+    /// bundle under `evidence_dir`; nothing is sent, and no store is needed.
+    pub(super) fn finish(
         &mut self,
         session: &mut dyn PushSession,
-        commit: &ObjectId,
-    ) -> Result<Option<ObjectId>, EvidenceError> {
-        let git = self.git(session)?;
-        self.runtime()?.block_on(git.commit_tree(commit))
-    }
-
-    /// Stages `request` as a pending bundle under `evidence_dir`; nothing is
-    /// sent, and no store is needed.
-    pub(super) fn record(
-        &mut self,
-        session: &mut dyn PushSession,
-        request: &RecordingRequest,
+        request: &FinishRequest,
         evidence_dir: &Path,
-    ) -> Result<Recorded, EvidenceError> {
+    ) -> Result<Finished, EvidenceError> {
         let git = self.git(session)?;
         let pending = PendingStore::open(evidence_dir, &context())?;
+        let inspector = session.checkout_inspector();
         self.runtime()?
-            .block_on(recording::record(request, git.as_ref(), &NativeFiles, &pending))
+            .block_on(capture::finish(request, inspector, git.as_ref(), &NativeFiles, &pending))
     }
 
     /// Submit the public proof named by the staged bundle.
     pub(super) fn publish(
-        &self, session: &mut dyn PushSession, remote: &str, recorded: &Recorded,
+        &self, session: &mut dyn PushSession, remote: &str, bundle: &PendingBundle,
     ) -> Result<String, EvidenceError> {
-        session.submit_evidence(self.runtime()?, remote, &recorded.bundle)
+        session.submit_evidence(self.runtime()?, remote, bundle)
     }
 
     fn runtime(&self) -> Result<&tokio::runtime::Runtime, EvidenceError> {

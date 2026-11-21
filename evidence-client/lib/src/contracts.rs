@@ -57,6 +57,7 @@ pub use attempt_proof::{
 pub use cell_record::{
     CellRecord, CellRecordHeader, CollectionGroup, FIRST_GENERATION, PROOF_GENERATION,
 };
+pub(crate) use cell_record::{ProofSubject, merge_proof, read_proofs, subject_problems};
 pub use command::{
     ArtifactRef, COMMAND_GATES, CommandGroup, CommandObservation, CommandObservationBody,
     CommandRun, Companion, Invocation, command_artifact_problems,
@@ -218,9 +219,11 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "inventory_page",
         version: 1,
     },
+    // Read at 1 and 2; a submission is written at 1 unless its records
+    // carry attempt proofs.
     Generation {
         kind: "inbox_submission",
-        version: 1,
+        version: 2,
     },
     Generation {
         kind: "inbox_ingestion",
@@ -261,6 +264,11 @@ pub const INTRODUCED: &[Generation] = &[
     Generation {
         kind: "command_observation",
         version: 1,
+    },
+    // Read at 1 and 2; `hosted emit` writes 1 unless asked for 2.
+    Generation {
+        kind: "hosted_observation_envelope",
+        version: 2,
     },
     Generation {
         kind: "decision",

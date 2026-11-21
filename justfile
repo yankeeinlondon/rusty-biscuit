@@ -162,14 +162,17 @@ pre-push *selectors="":
     @just ci-local --l2 {{ selectors }}
 
 # run one package's L1 suite on the standing build-host clones (real Linux,
-# native Windows, WSL2 in CI's nextest-archive mode, and macOS) against the
-# LOCAL tree — no commit or push needed. Hosts come from BUILD_LINUX,
+# native Windows, WSL2, and macOS) against the LOCAL tree — no commit or push
+# needed. `--mode archive` (the default) runs CI's verified nextest archive;
+# `--mode native` runs the native recipes on the host (always smoke on WSL2,
+# which CI runs only from an archive). A `--features` override implies native
+# and is refused with `--mode archive`. Hosts come from BUILD_LINUX,
 # BUILD_WIN, BUILD_WSL, and BUILD_MACOS (SSH destinations); an unset variable
 # means that host is not available here. `--os all` (the default) runs every
 # declared OS except the local one. Runs on a host queue behind a per-host
 # lock. The expected pre-push step for changes touching path semantics,
 # process spawning, or terminal behavior, which the local L1 cannot exercise.
-# Usage: just cross-check <package> [--os linux|windows|wsl|macos|all] [nextest args]
+# Usage: just cross-check <package> [--os linux|windows|wsl|macos|all] [--mode native|archive] [nextest args]
 cross-check *args:
     @./scripts/cross-check.sh {{ args }}
 

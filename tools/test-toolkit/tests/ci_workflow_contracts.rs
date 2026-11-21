@@ -1059,6 +1059,112 @@ fn the_build_owner_runs_the_schematic_fresh_output_guard_before_archiving() {
     );
 }
 
+/// The guard is selected by the owner's `fresh_output_guard` flag, which the
+/// planner derives from the selection before reuse. The reuse-pruned
+/// `.builds[]` drops the schematic-gen record once its tests are reused, so a
+/// guard keyed on it would silently stop running.
+#[test]
+fn the_fresh_output_guard_keys_off_the_owner_flag_not_the_pruned_builds() {
+    let build = job_block("ci.yml", "  build:");
+    let all = steps(&build);
+    let slice = step_with_id(&all, "slice").expect("the owner resolves its scope row");
+    let resolve = step_script(slice);
+    assert!(
+        resolve.contains("ci-artifacts/ci-scope/scope.json")
+            && resolve.contains(r#"echo "has_builds=$(jq -r '.builds | length > 0' <<<"$owner")""#)
+            && resolve.contains("then .fresh_output_guard else"),
+        "the owner's flags come from its own scope.json row: {resolve}"
+    );
+    let guard = step_with_id(&all, "fresh_output").expect("the owner runs the guard step");
+    assert!(
+        guard.contains("FRESH_OUTPUT_GUARD: ${{ steps.slice.outputs.fresh_output_guard }}")
+            && !guard.contains(".builds[]")
+            && !guard.contains("resolved-plan.json"),
+        "the guard must read the owner's flag, never the pruned plan builds: {guard}"
+    );
+    assert!(
+        !guard.contains("        if:") && !guard.contains("continue-on-error"),
+        "the guard runs on every owner and a failure fails the job: {guard}"
+    );
+    let script = step_script(guard);
+    let fetch = script
+        .find("cargo fetch --manifest-path schematic/schema/Cargo.toml")
+        .expect("the guard prepares its offline build");
+    let run = script
+        .find("just -f schematic/justfile test-fresh-output")
+        .expect("the guard runs the canonical recipe");
+    assert!(fetch < run, "the offline preparation precedes the guard: {script}");
+    assert_eq!(1, build.matches("just -f schematic/justfile test-fresh-output").count());
+
+    let report = step_named(&all, "Keep the fresh-output guard report")
+        .expect("the guard's report is kept");
+    assert!(
+        report.contains("if: ${{ always() && steps.fresh_output.outputs.ran == 'true' }}")
+            && report.contains("name: fresh-output-schematic-gen-${{ matrix.build }}")
+            && report.contains("if-no-files-found: error")
+            && !report.contains("has_builds"),
+        "a guard that ran keeps its report, guard-only owner or not, even when it failed: {report}"
+    );
+
+    let scope = job_block("ci.yml", "  scope:");
+    assert!(
+        scope.contains(r#"echo "has_build_owners=$(jq -r '.build_owners | length > 0' <<<"$scope_json")""#)
+            && scope.contains("has_build_owners: ${{ steps.scope.outputs.has_build_owners }}")
+            && !scope.contains("has_builds"),
+        "the owner job is scheduled by its owner rows, which include guard-only owners"
+    );
+}
+
+/// A guard-only owner sets up what the guard needs and nothing an archive
+/// needs: archive transport, the producer tool, production, and publication
+/// are gated on the owner holding records.
+#[test]
+fn archive_steps_are_gated_on_the_owner_holding_records() {
+    let build = job_block("ci.yml", "  build:");
+    let all = steps(&build);
+    let gated = |step: &String| step.contains("steps.slice.outputs.has_builds == 'true'");
+    let find = |needle: &str| {
+        all.iter()
+            .find(|step| step.contains(needle))
+            .unwrap_or_else(|| panic!("the build owner must have a step containing `{needle}`"))
+    };
+    for needle in [
+        "uses: actions/setup-node@",
+        "npm ci --prefix scripts/ci/artifacts",
+        "--bin ci-build",
+        "produceOwner(owner.hostedOptions())",
+        "finalizeOwner(hostedOptions())",
+        "--label before-publication",
+        "--label after-publication",
+    ] {
+        let step = find(needle);
+        assert!(gated(step), "`{needle}` is archive-only work: {step}");
+    }
+    for needle in [
+        "uses: actions/checkout@",
+        "name: ci-scope",
+        "name: ci-resolved-plan",
+        "uses: extractions/setup-just@",
+        "just _ensure-native-libs",
+        "run: rustup show",
+        "uses: taiki-e/install-action@nextest",
+        "just -f schematic/justfile test-fresh-output",
+        "name: fresh-output-schematic-gen-",
+        "name: build-diagnostics-",
+    ] {
+        let step = find(needle);
+        assert!(!gated(step), "a guard-only owner still needs `{needle}`: {step}");
+    }
+    // The cache is restored for the guard and saved only by an owner whose
+    // tree holds the producer tool and its records' compiles.
+    let cache = find("uses: Swatinem/rust-cache@v2");
+    assert!(
+        !cache.contains("        if:")
+            && cache.contains("save-if: ${{ steps.slice.outputs.has_builds == 'true' }}"),
+        "{cache}"
+    );
+}
+
 /// The executable text of one `case` branch of the gate step's script, with
 /// `#` comments removed.
 ///
@@ -3551,13 +3657,19 @@ fn only_recovery_and_diagnostic_steps_ignore_errors() {
         "Report compiler work".to_owned(),
         "Upload the compiler-work measurement".to_owned(),
     ];
+    // The proof-mode capture is advisory the same way: a client that cannot
+    // be set up or a capture that cannot begin records no proof, and never
+    // changes the verdict the gate decided.
+    let capture = vec!["Set up the evidence client".to_owned(), "Begin this cell's attempt capture".to_owned()];
     // `check` and `lint` are measured too, from Phase 5: each is its own
-    // compile configuration, and the same advisory pair carries it.
+    // compile configuration, and the same advisory pair carries it. Their
+    // attempt-proof recorder is advisory; its upload is not.
     for header in ["  check:", "  lint:"] {
         assert_eq!(
             normalized("_package-ci.yml", header),
-            measurement,
-            "_package-ci.yml: `{}` may hide the measurement steps and nothing else",
+            [capture.clone(), measurement.clone(), vec!["Record this cell's attempt proof".to_owned()]].concat(),
+            "_package-ci.yml: `{}` may hide the capture, the measurement steps, and the proof recorder, \
+             and nothing else",
             header.trim()
         );
     }
@@ -3571,12 +3683,16 @@ fn only_recovery_and_diagnostic_steps_ignore_errors() {
         normalized("_package-ci.yml", "  test:"),
         [
             vec!["Download this cell's build status".to_owned()],
+            capture,
             measurement.clone(),
-            vec!["Record this cell's observation".to_owned()],
+            vec![
+                "Record this cell's observation".to_owned(),
+                "Record this cell's observation with its attempt proof".to_owned(),
+            ],
         ]
         .concat(),
-        "_package-ci.yml: `test` may hide the build-status download, the measurement steps, \
-         and the observation recorder only"
+        "_package-ci.yml: `test` may hide the build-status download, the capture, the measurement \
+         steps, and the two observation recorders only"
     );
     // `ci.yml`'s build owner hides nothing: a failed produce, a failed upload,
     // and a lost runner must all reach the fold and the dependent cells.
@@ -3594,13 +3710,16 @@ fn only_recovery_and_diagnostic_steps_ignore_errors() {
             "Download this cell's build status",
             "Provision the WSL2 guest",
             "Census the Windows host before extraction",
+            "Install the evidence client in the guest",
+            "Begin this cell's attempt capture in the guest",
             "Collect guest diagnostics",
             "Collect host diagnostics",
             "Record this cell's observation",
+            "Record this cell's observation in the guest",
         ],
         "_wsl-ci.yml: `wsl` may ignore only the build-status download, the first \
-         provisioning attempt, diagnostics, and the observation recorder — never \
-         tests, staging, or upload"
+         provisioning attempt, diagnostics, the proof-mode capture, and the two \
+         observation recorders — never tests, staging, or upload"
     );
     // The audit tool's own exit 2 is normalized so its enforcement step can
     // explain a coverage block; `package-ci` is a `uses:` job with no steps.
@@ -7728,10 +7847,10 @@ fn the_build_owner_expands_one_leg_per_producer() {
         "the owner must wait for the plan that resolved its records"
     );
     assert!(
-        build.contains("needs.scope.outputs.has_builds == 'true'"),
-        "an all-reused plan resolves no record and must schedule no owner — and a \
-         SKIPPED scope job leaves the outputs empty, which an emptiness test \
-         against `'[]'` would read as `there are builds`"
+        build.contains("needs.scope.outputs.has_build_owners == 'true'"),
+        "a plan with no record and no fresh-output guard must schedule no owner — and \
+         a SKIPPED scope job leaves the outputs empty, which an emptiness test \
+         against `'[]'` would read as `there are owners`"
     );
     assert!(
         build.contains("fail-fast: false"),
@@ -7781,7 +7900,7 @@ fn every_build_publishes_a_keyed_artifact_and_a_status_for_any_outcome() {
     let build_steps = steps(&build);
     let publish = step_named(&build_steps, "Publish package builds and statuses")
         .expect("the owner must publish every package's archive and status");
-    assert!(publish.contains("if: ${{ always() }}"));
+    assert!(publish.contains("if: ${{ always() && steps.slice.outputs.has_builds == 'true' }}"));
     assert!(
         publish.contains("scripts/ci/artifacts/publish.cjs")
             && publish.contains("finalizeOwner(hostedOptions())")
@@ -7793,8 +7912,12 @@ fn every_build_publishes_a_keyed_artifact_and_a_status_for_any_outcome() {
     // it turns the job green again.
     let produce = step_with_id(&build_steps, "produce").expect("the owner produces its records");
     assert!(
-        !produce.contains("if:") && !produce.contains("continue-on-error"),
-        "production must not run after a failed guard or hide its own failure: {produce}"
+        produce.contains("        if: steps.slice.outputs.has_builds == 'true'\n")
+            && !["always()", "failure()", "cancelled()", "continue-on-error"]
+                .iter()
+                .any(|escape| produce.contains(escape)),
+        "production runs only for actual records, keeps the implicit success() so a \
+         failed guard skips it, and hides no failure of its own: {produce}"
     );
     assert!(
         produce.contains("core.setFailed(") && publish.contains("core.setFailed("),
@@ -9562,7 +9685,15 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
     const EXPECTED: &[(&str, &[&str])] = &[
         (
             "_area-ci.yml",
-            &["tested-revision", "area", "slug", "rows", "accepted-gaps", "measure-compiler-work"],
+            &[
+                "tested-revision",
+                "area",
+                "slug",
+                "rows",
+                "accepted-gaps",
+                "measure-compiler-work",
+                "evidence-proof",
+            ],
         ),
         (
             "_package-ci.yml",
@@ -9573,9 +9704,10 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
                 "lint-rows",
                 "wsl-rows",
                 "measure-compiler-work",
+                "evidence-proof",
             ],
         ),
-        ("_wsl-ci.yml", &["tested-revision", "row", "distribution"]),
+        ("_wsl-ci.yml", &["tested-revision", "row", "distribution", "evidence-proof"]),
     ];
     for (file, expected) in EXPECTED {
         assert_eq!(
@@ -9989,20 +10121,29 @@ fn each_event_proves_its_environments() {
 // --- hosted cells are recorded as durable observations ------------------------
 
 /// The producer jobs that finish a hosted cell, as `(file, job header, the
-/// step id of the gate command, the artifact name the upload uses)`.
-fn observation_producers() -> [(&'static str, &'static str, &'static str, &'static str); 2] {
+/// step id of the gate command, the artifact name the upload uses, the
+/// proof-mode recorder's step name, the step id that says the client is
+/// available)`. An empty id means the job-level `BISCUIT_EVIDENCE_CLIENT`
+/// the setup action exports.
+type ObservationProducer = (&'static str, &'static str, &'static str, &'static str, &'static str, &'static str);
+
+fn observation_producers() -> [ObservationProducer; 2] {
     [
         (
             "_package-ci.yml",
             "  test:",
             "gate",
             "observation-${{ matrix.package }}-${{ matrix.gate }}-${{ matrix.environment }}",
+            "Record this cell's observation with its attempt proof",
+            "",
         ),
         (
             "_wsl-ci.yml",
             "  wsl:",
             "l1",
             "observation-${{ steps.cell.outputs.package }}-${{ steps.cell.outputs.gate }}-wsl2-ubuntu",
+            "Record this cell's observation in the guest",
+            "guest_client",
         ),
     ]
 }
@@ -10010,7 +10151,7 @@ fn observation_producers() -> [(&'static str, &'static str, &'static str, &'stat
 #[test]
 fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
     let guard = "if: ${{ !cancelled() }}";
-    for (file, header, gate_id, artifact) in observation_producers() {
+    for (file, header, gate_id, artifact, proof_name, client_id) in observation_producers() {
         let job = job_block(file, header);
         let all = steps(&job);
         let names: Vec<String> = all.iter().map(|step| step_name(step)).collect();
@@ -10022,28 +10163,54 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
         };
         let completion = position("Upload this cell's completion record");
         let record = position("Record this cell's observation");
+        let proof = position(proof_name);
         let upload = position("Upload this cell's observation");
         assert!(
-            completion < record && record + 1 == upload && upload + 1 == all.len(),
-            "{file}: the observation is recorded after the completion record is uploaded, uploaded \
-             straight after, and is the job's last step"
+            completion < record && record + 1 == proof && proof + 1 == upload && upload + 1 == all.len(),
+            "{file}: the observation is recorded after the completion record is uploaded, by the \
+             legacy recorder or the proof-mode one, uploaded straight after, and is the job's last step"
         );
 
-        let recorder = executable_lines(&all[record]);
+        // The two recorders' guards are complements over the same two facts,
+        // so exactly one records the cell: the default (`legacy`) and a proof
+        // mode whose client could not be set up keep the Python emitter.
+        let available = if client_id.is_empty() {
+            ("env.BISCUIT_EVIDENCE_CLIENT == ''".to_owned(), "env.BISCUIT_EVIDENCE_CLIENT != ''".to_owned())
+        } else {
+            (format!("steps.{client_id}.outcome != 'success'"), format!("steps.{client_id}.outcome == 'success'"))
+        };
+        let legacy_guard = format!("if: ${{{{ !cancelled() && (inputs.evidence-proof != 'attempt-proof' || {}) }}}}", available.0);
+        let proof_guard = format!("if: ${{{{ !cancelled() && inputs.evidence-proof == 'attempt-proof' && {} }}}}", available.1);
+        for (index, step_guard, emitter) in [
+            (record, &legacy_guard, "scripts/ci/hosted_observations.py emit"),
+            (proof, &proof_guard, "hosted emit"),
+        ] {
+            let recorder = executable_lines(&all[index]);
+            assert!(
+                recorder.contains(step_guard.as_str()) && recorder.contains("continue-on-error: true"),
+                "{file}: `{}` runs on `!cancelled()` (a failed gate records its honest failure, \
+                 a cancelled job records nothing), on every event, under its half of the \
+                 `evidence-proof` guard, and never changes the verdict",
+                names[index]
+            );
+            assert!(
+                recorder.contains(emitter)
+                    && recorder.contains(&format!("steps.{gate_id}.outcome"))
+                    && recorder.contains("--completion"),
+                "{file}: `{}` must emit from the gate's own outcome and the completion record",
+                names[index]
+            );
+            assert!(
+                !recorder.contains("success()") && !recorder.contains("always()"),
+                "{file}: neither a green-only nor a cancel-proof guard"
+            );
+        }
+        let proof_recorder = executable_lines(&all[proof]);
         assert!(
-            recorder.contains(guard) && recorder.contains("continue-on-error: true"),
-            "{file}: the recorder runs on `!cancelled()` (a failed gate records its honest failure, \
-             a cancelled job records nothing), on every event, and never changes the verdict"
-        );
-        assert!(
-            recorder.contains("scripts/ci/hosted_observations.py emit")
-                && recorder.contains(&format!("steps.{gate_id}.outcome"))
-                && recorder.contains("--completion"),
-            "{file}: the recorder must emit from the gate's own outcome and the completion record"
-        );
-        assert!(
-            !recorder.contains("success()") && !recorder.contains("always()"),
-            "{file}: neither a green-only nor a cancel-proof guard"
+            proof_recorder.contains("--envelope-version 2")
+                && proof_recorder.contains("--status")
+                && !proof_recorder.contains("hosted_observations.py"),
+            "{file}: the proof-mode recorder writes a version 2 envelope that cites the status"
         );
 
         // A name the cell contract supplies is empty when the contract never
@@ -10104,6 +10271,97 @@ fn the_observation_recorder_changes_nothing_a_pull_request_can_reach() {
         jobs_containing("_area-ci.yml", "checks: write"),
         "accepted-gaps stays the sole `checks: write` owner"
     );
+}
+
+/// Every attempt-proof step is dormant unless the caller passes
+/// `evidence-proof: attempt-proof`, never changes a verdict, and holds no
+/// credential: the run's read-only token reaches only the guest's release
+/// download, and no bucket secret reaches any of them.
+#[test]
+fn the_attempt_proof_capture_is_dormant_and_credential_free() {
+    let proof_mode = "inputs.evidence-proof == 'attempt-proof'";
+    let captured = "steps.capture.outcome == 'success'";
+    let mut seen = 0;
+    for file in ["_package-ci.yml", "_wsl-ci.yml"] {
+        let source = workflow(file);
+        assert!(
+            source.contains("      evidence-proof:\n") && source.contains("        default: legacy\n"),
+            "{file}: `evidence-proof` defaults to `legacy`, so a caller that passes nothing records v1 as before"
+        );
+        for job in jobs(&source) {
+            for step in steps(&job) {
+                let text = executable_lines(&step);
+                let proof_step = ["setup-evidence-client", "capture begin", "hosted emit", "hosted command-proof", "name: attempt-proof-"]
+                    .iter()
+                    .any(|needle| text.contains(needle));
+                if !proof_step {
+                    continue;
+                }
+                seen += 1;
+                let name = step_name(&step);
+                assert!(
+                    text.contains(proof_mode) || text.contains(captured),
+                    "{file}: `{name}` runs only in proof mode (or after a capture that only proof mode begins)"
+                );
+                assert!(
+                    text.contains("continue-on-error: true") || text.contains("uses: actions/upload-artifact@v6"),
+                    "{file}: `{name}` never changes the cell's verdict"
+                );
+                assert!(!text.contains("secrets."), "{file}: `{name}` must hold no secret");
+                assert!(
+                    !text.contains("github.token") || name == "Install the evidence client in the guest",
+                    "{file}: `{name}` must hold no token; only the guest's release download reads one"
+                );
+            }
+        }
+    }
+    assert!(seen >= 12, "the proof-mode steps went missing ({seen} found)");
+}
+
+/// A check or lint cell's attempt proof is recorded after its completion
+/// record, on `!cancelled()` so a failed gate keeps a failing proof, and
+/// uploaded under the exact name `hosted ingest` reads.
+#[test]
+fn every_command_cell_uploads_its_attempt_proof_after_its_completion_record() {
+    let library = read("evidence-client/lib/src/hosted.rs");
+    assert!(
+        library.contains(r#"format!("attempt-proof-{package}-{gate}-{environment}")"#),
+        "ingestion reads `attempt-proof-<package>-<gate>-<environment>`"
+    );
+    for gate in ["check", "lint"] {
+        let job = job_block("_package-ci.yml", &format!("  {gate}:"));
+        let all = steps(&job);
+        let names: Vec<String> = all.iter().map(|step| step_name(step)).collect();
+        let position = |name: &str| {
+            names.iter().position(|candidate| candidate == name).unwrap_or_else(|| panic!("`{gate}` must carry `{name}`"))
+        };
+        let begin = position("Begin this cell's attempt capture");
+        let completion = position("Upload this cell's completion record");
+        let record = position("Record this cell's attempt proof");
+        let upload = position("Upload this cell's attempt proof");
+        assert!(
+            begin < completion && completion + 1 == record && record + 1 == upload && upload + 1 == all.len(),
+            "`{gate}`: the capture begins before the gate, and its proof is recorded after the \
+             completion record and uploaded as the job's last step"
+        );
+        let guard = "if: ${{ !cancelled() && steps.capture.outcome == 'success' }}";
+        let recorder = executable_lines(&all[record]);
+        assert!(
+            recorder.contains(guard)
+                && recorder.contains("evidence-client hosted command-proof")
+                && recorder.contains("steps.completion.outcome")
+                && recorder.contains("--status"),
+            "`{gate}`: the proof cites the status, and the completion record only when it was written"
+        );
+        let uploader = executable_lines(&all[upload]);
+        assert!(
+            uploader.contains(guard)
+                && uploader.contains(&format!("name: attempt-proof-${{{{ matrix.package }}}}-{gate}-${{{{ matrix.environment }}}}"))
+                && uploader.contains("retention-days: 90")
+                && uploader.contains("if-no-files-found: ignore"),
+            "`{gate}`: the proof uploads under the name ingestion reads, and a refused proof uploads nothing"
+        );
+    }
 }
 
 #[test]
@@ -10231,7 +10489,7 @@ fn the_observation_artifact_prefix_is_the_one_the_publisher_collects() {
             && python.contains(r#"f"observation-{package}-{gate}-{environment}""#),
         "the publisher collects `observation-*` and the module derives names the workflows upload"
     );
-    for (file, _, _, artifact) in observation_producers() {
+    for (file, _, _, artifact, _, _) in observation_producers() {
         assert!(
             workflow(file).contains(&format!("name: {artifact}")),
             "{file}: the uploaded name must follow `observation-<package>-<gate>-<environment>`"
@@ -11907,4 +12165,256 @@ fn maintenance_certifies_every_closed_pull_request_on_every_page() {
         "{}",
         run.context
     );
+}
+
+// --- The scope job's activation read and the advisory evidence report --------
+
+/// The scope job's steps, with the one that decides activation and the one
+/// that plans located by name.
+fn scope_steps() -> (Vec<String>, usize, usize) {
+    let scope = steps(&named_job("ci.yml", "scope"));
+    let position = |name: &str| {
+        scope
+            .iter()
+            .position(|step| step_name(step) == name)
+            .unwrap_or_else(|| panic!("the scope job must have the `{name}` step"))
+    };
+    let activation = position("Decide the evidence generations");
+    let plan = position("Calculate package and area scope");
+    (scope, activation, plan)
+}
+
+/// Rule 15: the activation decision is read once per run, from main's pin,
+/// after the client is installed and before anything plans or verifies.
+#[test]
+fn the_scope_job_decides_activation_once_before_planning() {
+    let (scope, activation, plan) = scope_steps();
+    let setup = scope
+        .iter()
+        .position(|step| step_name(step) == "Set up the evidence client")
+        .expect("the scope job installs the client on r2");
+    assert!(setup < activation && activation < plan, "client setup, then activation, then planning");
+    let step = &scope[activation];
+    assert!(step.contains("\n        id: activation\n") && step.contains("continue-on-error: true"));
+    let run = executable_lines(step);
+    assert!(
+        run.contains("git show 'origin/main:.github/ci/evidence-client-pin.json'")
+            && run.contains(r#"--authority "$AUTHORITY" "${pin_args[@]}" --github-output "$GITHUB_OUTPUT""#),
+        "the decision reads main's pin, never the head's, and publishes step outputs:\n{run}"
+    );
+    // Once per job that resolves a plan: `promote` plans before `scope` exists
+    // and makes the same decision itself.
+    let reads = |text: &str| text.matches("evidence_client.py activation").count() + text.matches("evidence-client activation").count();
+    assert_eq!(1, reads(&executable_lines(&named_job("ci.yml", "scope"))), "the scope job reads the decision once");
+    assert_eq!(1, reads(&executable_lines(&named_job("ci.yml", "promote"))), "promotion reads the decision once");
+    assert_eq!(2, reads(&executable_lines(&workflow("ci.yml"))), "no other ci.yml job reads the decision");
+    let job = named_job("ci.yml", "scope");
+    for output in [
+        "plan_generation",
+        "evidence_credit",
+        "evidence_writes",
+        "activation_state",
+        "activation_reason",
+    ] {
+        assert!(
+            job.contains(&format!("      {output}: ${{{{ steps.activation.outputs.{output} }}}}\n")),
+            "the scope job publishes `{output}` from the activation step"
+        );
+    }
+    assert!(job.contains("      evidence_proof: ${{ steps.activation.outputs.evidence_proof || 'legacy' }}\n"));
+    let calculate = &scope[plan];
+    assert!(
+        calculate.contains("| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread})"),
+        "the scope summary shows the decision"
+    );
+}
+
+/// Generation 9 reaches the planner, the receipt check, and the overlay only
+/// through the activation output; otherwise no flag is passed at all.
+#[test]
+fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
+    let (scope, _, plan) = scope_steps();
+    let calculate = executable_lines(&scope[plan]);
+    assert!(calculate.contains("PLAN_GENERATION: ${{ steps.activation.outputs.plan_generation }}"));
+    assert_eq!(
+        1,
+        calculate.matches("--plan-generation").count(),
+        "the flag is spelled once, in the activation-guarded assignment:\n{calculate}"
+    );
+    assert!(calculate.contains(
+        "if [[ \"${PLAN_GENERATION:-}\" == \"9\" ]]; then\n            generation_args=(--plan-generation 9)\n          fi"
+    ));
+    for reader in [
+        r#"scope_args=(--repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
+        r#"--event "$EVENT_NAME" "${generation_args[@]}""#,
+        r#"--apply-to resolved-plan.json "${generation_args[@]}""#,
+    ] {
+        assert!(calculate.contains(reader), "`{reader}` must take the activation's generation");
+    }
+    let receipt = calculate.find("local_evidence.py scope-verify").expect("the receipt check");
+    assert!(
+        calculate[receipt..].find(r#""${generation_args[@]}""#).unwrap() < calculate[receipt..].find("--plan-out").unwrap(),
+        "scope-verify is told the generation"
+    );
+}
+
+/// The promotion plan is resolved before the scope job runs, so `promote`
+/// makes the same activation decision itself and takes the generation only
+/// from it; an empty output plans the previous generation.
+#[test]
+fn the_promotion_plan_takes_its_generation_from_the_activation() {
+    let promote = steps(&named_job("ci.yml", "promote"));
+    let position = |name: &str| {
+        promote
+            .iter()
+            .position(|step| step_name(step) == name)
+            .unwrap_or_else(|| panic!("the promote job must have the `{name}` step"))
+    };
+    let decide = position("Decide the evidence generations");
+    let plan = position("Promote merged pull requests' evidence into main");
+    assert!(decide < plan, "the decision precedes the promotion plan");
+    let activation = executable_lines(&promote[decide]);
+    assert!(activation.contains("id: activation") && activation.contains("continue-on-error: true"));
+    assert!(activation.contains(
+        "python3 scripts/ci/evidence_client.py activation \\\n            --authority r2 \"${pin_args[@]}\" --github-output \"$GITHUB_OUTPUT\""
+    ));
+    assert!(activation.contains("git show 'origin/main:.github/ci/evidence-client-pin.json'"));
+    let promotion = executable_lines(&promote[plan]);
+    assert!(promotion.contains("PLAN_GENERATION: ${{ steps.activation.outputs.plan_generation }}"));
+    assert_eq!(1, promotion.matches("--plan-generation").count(), "{promotion}");
+    assert!(promotion.contains(
+        "if [[ \"${PLAN_GENERATION:-}\" == \"9\" ]]; then\n            generation_args=(--plan-generation 9)\n          fi"
+    ));
+    assert!(promotion.contains(r#"python3 scripts/ci/affected_scope.py --all --resolved-plan "${generation_args[@]}""#));
+}
+
+/// A refused activation credits nothing: no verifier runs, and the existing
+/// conservative path (nothing reused, a warning) reports why.
+#[test]
+fn refused_evidence_credit_runs_no_verifier() {
+    let (scope, _, plan) = scope_steps();
+    let calculate = executable_lines(&scope[plan]);
+    let guard = calculate
+        .find("if [[ \"${EVIDENCE_CREDIT:-}\" != \"true\" ]]; then\n              :\n            elif [[ \"$AUTHORITY\" == \"r2\" ]]; then")
+        .expect("the credit refusal is the verifier chain's first branch");
+    for verifier in ["evidence-client verify", "local_evidence.py verify --cells"] {
+        assert!(guard < calculate.find(verifier).unwrap(), "`{verifier}` is behind the credit guard");
+    }
+    assert!(calculate.contains(r#"evidence_failure="evidence credit refused: ${ACTIVATION_REASON:-activation-unread}""#));
+    assert!(calculate.contains("EVIDENCE_CREDIT: ${{ steps.activation.outputs.evidence_credit }}"));
+}
+
+/// The advisory rides on the r2 verification of a generation 9 plan, is
+/// uploaded by its own best-effort step, and only dispatch cells of the plan
+/// can reach the overlay.
+#[test]
+fn the_evidence_advisory_is_a_separate_best_effort_upload() {
+    let (scope, _, plan) = scope_steps();
+    let calculate = executable_lines(&scope[plan]);
+    assert!(calculate.contains(
+        "if jq -e '.schema_version == 9' resolved-plan.json >/dev/null 2>&1; then\n                advisory_args=(--advisory evidence-advisory.json)"
+    ));
+    assert!(
+        calculate.contains("dispatch-acceptances \\\n                  --decision evidence-decision.json --plan resolved-plan.json")
+            && !calculate.contains("jq '.accepted'"),
+        "the overlay takes the plan's dispatch cells, never the raw accepted list"
+    );
+    assert!(calculate.contains(r#"echo "advisory_unavailable=${advisory_unavailable}""#));
+    for code in ["authority-${AUTHORITY}", "full-run", "credit-refused", "plan-generation-", "verifier-failed"] {
+        assert!(calculate.contains(&format!("advisory_unavailable=\"{code}")), "the scope job names `{code}`");
+    }
+    let upload = scope
+        .iter()
+        .find(|step| step_name(step) == "Upload the evidence advisory")
+        .expect("the advisory has its own upload step");
+    for setting in [
+        "continue-on-error: true",
+        "name: ci-evidence-advisory",
+        "path: evidence-advisory.json",
+        "if-no-files-found: ignore",
+        "retention-days: 3",
+    ] {
+        assert!(upload.contains(setting), "the advisory upload must set `{setting}`:\n{upload}");
+    }
+    assert!(!upload.contains("        if:"), "the upload runs whenever the scope step did");
+}
+
+/// `evidence-proof` flows from the scope job's activation output through every
+/// level of the reusable chain, and each level defaults to `legacy`.
+#[test]
+fn the_activation_evidence_proof_reaches_every_producer_workflow() {
+    assert!(named_job("ci.yml", "area-ci").contains("      evidence-proof: ${{ needs.scope.outputs.evidence_proof }}\n"));
+    for (file, caller) in [("_area-ci.yml", "package-ci"), ("_package-ci.yml", "wsl2")] {
+        assert!(
+            named_job(file, caller).contains("      evidence-proof: ${{ inputs.evidence-proof }}\n"),
+            "{file} `{caller}` forwards its evidence-proof input"
+        );
+    }
+    for file in ["_area-ci.yml", "_package-ci.yml", "_wsl-ci.yml"] {
+        let source = workflow(file);
+        let inputs = source.split_once("\njobs:\n").unwrap().0;
+        let declaration: String = inputs
+            .split_once("\n      evidence-proof:\n")
+            .unwrap_or_else(|| panic!("{file} declares an evidence-proof input"))
+            .1
+            .lines()
+            .take_while(|line| line.starts_with("        "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            declaration.contains("required: false") && declaration.contains("default: legacy"),
+            "{file}'s evidence-proof defaults to legacy:\n{declaration}"
+        );
+    }
+}
+
+/// Rule 11: the advisory report reads the advisory and both PR source heads
+/// with read-only permissions and no secret, and nothing waits on it.
+#[test]
+fn the_advisory_report_reads_the_advisory_and_pr_heads_without_any_write() {
+    let report = named_job("ci.yml", "ci-reporting");
+    assert_eq!(
+        vec![
+            ("contents".to_owned(), "read".to_owned()),
+            ("pull-requests".to_owned(), "read".to_owned()),
+        ],
+        job_permissions(&report)
+    );
+    let executable = executable_lines(&report);
+    assert!(!executable.contains("secrets.") && !executable.contains(": write"), "the report holds no secret or write");
+    let report_steps = steps(&report);
+    let download = report_steps
+        .iter()
+        .find(|step| step_name(step) == "Download the evidence advisory")
+        .expect("the report downloads the advisory");
+    assert!(download.contains("continue-on-error: true") && download.contains("name: ci-evidence-advisory"));
+    let render = report_steps
+        .iter()
+        .find(|step| step_name(step) == "Render the run report")
+        .expect("the report renders");
+    for flag in [
+        "--evidence-advisory ci-artifacts/ci-evidence-advisory/evidence-advisory.json",
+        r#"--evidence-authority "$AUTHORITY""#,
+        r#"--evidence-unavailable "$ADVISORY_UNAVAILABLE""#,
+        r#"--pr-admitted-head "$ADMITTED_HEAD" --pr-live-head "$live""#,
+        r#""${evidence[@]}""#,
+    ] {
+        assert!(render.contains(flag), "the report passes `{flag}`:\n{render}");
+    }
+    for source in [
+        "ADMITTED_HEAD: ${{ github.event.pull_request.head.sha }}",
+        "ADVISORY_UNAVAILABLE: ${{ needs.scope.outputs.advisory_unavailable }}",
+        r#"live="$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq .head.sha 2>/dev/null)" || live="""#,
+        r#"[[ "$live" =~ ^[0-9a-f]{40}$ ]] || live=unreadable"#,
+    ] {
+        assert!(render.contains(source), "the report reads `{source}`");
+    }
+    for block in jobs(&workflow("ci.yml")) {
+        let needs: String = executable_lines(&block)
+            .lines()
+            .skip_while(|line| !line.starts_with("    needs:"))
+            .take_while(|line| line.starts_with("    needs:") || line.starts_with("      - "))
+            .collect();
+        assert!(!needs.contains("ci-reporting"), "`{}` must not wait on the advisory report", job_id(&block));
+    }
 }

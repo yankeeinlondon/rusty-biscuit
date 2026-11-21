@@ -10,6 +10,7 @@
 //! See `evidence-client/docs/overview.md` for the module map and the order in
 //! which the operations become available.
 
+pub mod activation;
 pub mod anchors;
 pub mod canonical;
 pub mod client;

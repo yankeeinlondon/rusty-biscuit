@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{Json, Object, Problem, load_strict};
 use crate::contracts::{
-    COLLECTION_SIZE_LIMIT, CommandObservation, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, Observation,
-    ProofCell,
+    AttemptProof, COLLECTION_SIZE_LIMIT, CommandObservation, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, Observation,
+    ProofCell, ProofSubject, Selection, subject_problems,
 };
 use crate::error::EvidenceError;
 use crate::keys::{CellKey, InputDescriptor};
@@ -19,11 +19,12 @@ use super::{attachment_path, collection_path, invalid};
 
 pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<u8>>) -> Result<(), EvidenceError> {
     let mut proof = ProofMembers {
-        members, used: BTreeSet::new(),
+        members, used: BTreeSet::new(), current: BTreeSet::new(),
     };
     let mut bound = BTreeSet::new();
     let mut observations = BTreeSet::new();
     let mut commands = BTreeMap::new();
+    let mut subjects = Subjects::default();
     for member in &manifest.collections {
         let path = collection_path(&member.sha256);
         let bytes = &members[&path];
@@ -43,6 +44,7 @@ pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<
                 return Err(invalid(format!("{path}: command observation has the wrong context or an unexpected test listing")));
             }
             proof.command(&command)?;
+            subjects.cited.insert(command.id().to_owned(), std::mem::take(&mut proof.current));
             commands.insert(command.id().to_owned(), command);
             continue;
         }
@@ -65,7 +67,12 @@ pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<
                 return Err(invalid(format!("{path}: observation metadata contains a private or malformed field")));
             }
             proof.observation(manifest, observation, &candidates)?;
+            subjects.cited.insert(observation.id().to_owned(), std::mem::take(&mut proof.current));
+            subjects.tests.insert(observation.id().to_owned(), (cell, collection.collection_id().to_owned()));
         }
+    }
+    if let Some(proofs) = &manifest.attempt_proofs {
+        attempt_proofs(manifest, members, proofs, &subjects, &commands)?;
     }
     for command in commands.values() {
         let body = command.body();
@@ -175,6 +182,8 @@ fn public_features(features: &str) -> bool {
 struct ProofMembers<'a> {
     members: &'a BTreeMap<String, Vec<u8>>,
     used: BTreeSet<String>,
+    /// The digests the observation being checked cites.
+    current: BTreeSet<String>,
 }
 
 impl<'a> ProofMembers<'a> {
@@ -185,6 +194,7 @@ impl<'a> ProofMembers<'a> {
         let member = self.members.get(&attachment_path(digest))
             .ok_or_else(|| invalid(format!("the original proof member {digest} is absent")))?;
         self.used.insert(digest.to_owned());
+        self.current.insert(digest.to_owned());
         Ok(member)
     }
 
@@ -295,6 +305,101 @@ impl<'a> ProofMembers<'a> {
         }
         Ok(())
     }
+}
+
+/// What each original observation of the submission is and cites.
+#[derive(Default)]
+struct Subjects {
+    /// Test observation ID to its cell and original collection ID.
+    tests: BTreeMap<String, (CellKey, String)>,
+    /// Observation ID to the member digests its own public proof cites.
+    cited: BTreeMap<String, BTreeSet<String>>,
+}
+
+/// A version-2 submission's proofs: each is keyed by an observation of the
+/// submission and agrees with it through the cell record's own validator,
+/// names a planned cell and the tested source, cites only bytes that
+/// observation already carries under its public projection, and holds no
+/// private value. Any failure refuses the whole submission.
+fn attempt_proofs(
+    manifest: &InboxManifest, members: &BTreeMap<String, Vec<u8>>, proofs: &BTreeMap<String, AttemptProof>,
+    subjects: &Subjects, commands: &BTreeMap<String, CommandObservation>,
+) -> Result<(), EvidenceError> {
+    let source = &manifest.source;
+    for (id, proof) in proofs {
+        let subject = match (subjects.tests.get(id), commands.get(id)) {
+            (Some((cell, collection)), _) => ProofSubject::Test {
+                cell, collections: vec![(collection.as_str(), source.head.0.as_str(), source.tree.0.as_str())],
+            },
+            (None, Some(command)) => ProofSubject::Command(command),
+            (None, None) => ProofSubject::Orphan,
+        };
+        let problems = subject_problems("/attempt_proofs", id, proof, &subject);
+        if !problems.is_empty() {
+            return Err(invalid_problems("manifest.json", &problems));
+        }
+        let binding = &proof.binding;
+        if !manifest.cells.iter().any(|cell| cell.cell == binding.cell)
+            || (binding.head.as_str(), binding.tree.as_str()) != (source.head.0.as_str(), source.tree.0.as_str())
+        {
+            return Err(invalid(format!("manifest.json: the attempt proof of {id} names an unplanned cell or another source")));
+        }
+        let cited = subjects.cited.get(id).expect("a bound observation was checked");
+        for reference in &proof.coverage.references {
+            let held = members.get(&attachment_path(&reference.sha256)).map(Vec::len);
+            if !cited.contains(&reference.sha256) || held != Some(reference.bytes as usize) {
+                return Err(invalid(format!(
+                    "manifest.json: the attempt proof of {id} cites {}, which is not a member its observation carries with that digest and size",
+                    reference.name
+                )));
+            }
+        }
+        if !public_proof(proof) {
+            return Err(invalid(format!(
+                "manifest.json: the attempt proof of {id} holds a value outside its public projection; a new proof run is required"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Whether every free-form value of `proof` is a public token: no path, home
+/// directory, variable expansion, or variable assignment can appear. Digests,
+/// enums, and the binding are already checked against the submission.
+fn public_proof(proof: &AttemptProof) -> bool {
+    let execution = &proof.execution;
+    let coverage = &proof.coverage;
+    let platform = [&execution.platform.architecture, &execution.platform.target, &execution.build.profile, &execution.build.linker];
+    let tools = std::iter::once(&execution.tools.rust).chain(&execution.tools.nextest)
+        .chain(execution.tools.others.iter().flat_map(|tool| [&tool.name, &tool.version]));
+    let selection: Vec<&String> = match &coverage.selection {
+        Selection::Tests { filter, listing } => {
+            if filter.as_deref().is_some_and(|filter| !public_filter(filter)) {
+                return false;
+            }
+            vec![listing]
+        }
+        Selection::Command { argv, target_kinds } => argv.iter().chain(target_kinds).collect(),
+    };
+    let archive = execution.archive.as_ref().map(|archive| &archive.build_key);
+    platform.into_iter().chain(tools).chain(&execution.build.flags).chain(selection).chain(archive)
+        .all(|value| public_token(value))
+        && execution.build.features.iter().all(|feature| public_features(feature))
+        && coverage.backends.iter().all(|backend| fixed_name(backend))
+        && coverage.companions.iter().all(|companion| {
+            fixed_name(&companion.name) && companion.references.iter().all(|name| relative_name(name))
+        })
+        && coverage.references.iter().all(|reference| relative_name(&reference.name))
+}
+
+/// Printable ASCII without path separators, a home marker, variable
+/// expansion, quoting, or a leading `NAME=` assignment.
+fn public_token(value: &str) -> bool {
+    let assignment = value.split_once('=').is_some_and(|(name, _)| {
+        !name.is_empty() && name.bytes().all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'_')
+    });
+    !value.is_empty() && value.len() <= 256 && !assignment
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b" ._+-:,@=()".contains(&byte))
 }
 
 fn located(path: &str, problem: &Problem) -> EvidenceError {

@@ -1157,19 +1157,27 @@ def record_scope(plan_path: str, scope_path: str, base: str, head: str) -> str:
 
 
 def verify_scope(
-    base: str, head: str, event: str | None = None
+    base: str,
+    head: str,
+    event: str | None = None,
+    plan_generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
 ) -> tuple[dict[str, Any] | None, str]:
     """The scope receipt that binds exactly `{base, head, head tree}`, or why not.
 
     Read from the event head only — scope binds to an exact head, so an older
     commit's note can never stand in. Checked in R3's order: schema, head,
-    tree, base, event, then structure. Every miss fails safe: the caller
-    calculates scope itself.
+    tree, base, event, plan generation, then structure. Every miss fails safe:
+    the caller calculates scope itself.
 
     `event` is the GitHub event the caller is running for. A receipt's plan
     schedules the environments of the event it was planned for, so a plan for
     another event — or for none — cannot stand in and misses as
     `scope-event-mismatch`.
+
+    `plan_generation` is the resolved-plan version the caller's activation
+    decision requires (the planner's default unless it says otherwise). A
+    receipt carrying another generation's plan misses as `scope-schema`, so a
+    hook that planned under a different decision never reaches dispatch.
 
     ## Returns
 
@@ -1218,6 +1226,12 @@ def verify_scope(
                 f"scope-event-mismatch: the scope note on {head_sha[:9]} was planned "
                 f"for event {planned_event!r}, this run is {event!r}"
             )
+    carried = document.get("plan_schema_version")
+    if not schema.is_version(carried, plan_generation):
+        return None, (
+            f"scope-schema: the scope note on {head_sha[:9]} carries a version {carried!r} "
+            f"plan, this run plans version {plan_generation}"
+        )
     problems = schema.validate_scope_receipt(document)
     if problems:
         return None, problems[0]
@@ -1877,6 +1891,15 @@ def parse_args() -> argparse.Namespace:
         choices=affected_scope.EVENT_NAMES,
         help="the GitHub event this run is for; a receipt planned for another misses",
     )
+    scope_verifier.add_argument(
+        "--plan-generation",
+        type=int,
+        choices=schema.READABLE_PLAN_SCHEMA_VERSIONS,
+        default=schema.RESOLVED_PLAN_SCHEMA_VERSION,
+        metavar="VERSION",
+        help="the resolved-plan version this run plans (default "
+        f"{schema.RESOLVED_PLAN_SCHEMA_VERSION}); a receipt carrying another misses",
+    )
 
     verifier = subparsers.add_parser("verify")
     verifier.add_argument("--scope", help="legacy scope document (version-1 path)")
@@ -1926,7 +1949,7 @@ def main() -> None:
         print(record_scope(args.plan, args.scope, args.base, args.head))
         return
     if args.command == "scope-verify":
-        receipt, reason = verify_scope(args.base, args.head, args.event)
+        receipt, reason = verify_scope(args.base, args.head, args.event, args.plan_generation)
         if receipt is None:
             if args.reason_out:
                 Path(args.reason_out).write_text(reason + "\n", encoding="utf-8")

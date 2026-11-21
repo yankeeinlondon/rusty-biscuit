@@ -8,7 +8,7 @@ use evidence_client::canonical::{Json, canonical};
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::recording::main_retry_predecessor;
 use evidence_client::recording::staged::{
-    ReceiptContext, ReceiptHost, RigRun, cross_check_rejection, junit_counts, record_cells, rig_receipt, staged_records,
+    ReceiptContext, ReceiptHost, RigRun, junit_counts, record_cells, rig_receipt, staged_records,
 };
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
 use serde_json::{Value, json};
@@ -179,16 +179,6 @@ fn a_receipt_refuses_an_unretained_report_and_a_run_that_staged_nothing() {
 }
 
 // --- rig legs ------------------------------------------------------------------
-
-#[test]
-fn a_rig_run_is_rejected_for_another_tree_a_dirty_remote_or_a_filter() {
-    let tree = "c".repeat(40);
-    assert_eq!(cross_check_rejection(&tree, &tree, false, " "), None);
-    assert!(cross_check_rejection("", &tree, false, "").expect("rejected").contains("<unknown> is not this head's tree"));
-    assert!(cross_check_rejection(&"d".repeat(40), &tree, false, "").expect("rejected").contains("ddddddddd is not this head's tree ccccccccc"));
-    assert!(cross_check_rejection(&tree, &tree, true, "").expect("rejected").contains("worktree was dirty"));
-    assert!(cross_check_rejection(&tree, &tree, false, "-E test(x)").expect("rejected").contains("narrowed by '-E test(x)'"));
-}
 
 fn rig(environment: &str, package: &str, report: &Path) -> Result<Json, EvidenceError> {
     let value = lossless(&plan_value(None));

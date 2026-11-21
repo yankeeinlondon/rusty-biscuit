@@ -221,6 +221,180 @@ class VerifyTests(FakeBinary):
         self.assertEqual(7, raised.exception.exit_code)
 
 
+ACTIVE = {"state": "active", "reason": "enabled", "detail": "enabled", "authority": "r2",
+          "plan_generation": 9, "proof_writes": "attempt-proof", "envelope_version": 2,
+          "credit": True, "writes": True}
+REFUSED = {**ACTIVE, "state": "refused", "reason": "runtime-not-capable", "plan_generation": 8,
+           "proof_writes": "legacy", "envelope_version": 1, "credit": False, "writes": False}
+
+
+class ActivationTests(FakeBinary):
+    def activation(self, **kwargs) -> dict:
+        return evidence_client.activation(env=self.env, **kwargs)
+
+    def assert_fallback(self, decided: dict, authority: str = "paused") -> None:
+        self.assertEqual({"state": "legacy", "reason": "client-unavailable", "authority": authority,
+                          "plan_generation": 8, "proof_writes": "legacy", "envelope_version": 1,
+                          "credit": True, "writes": True},
+                         {key: value for key, value in decided.items() if key != "detail"})
+        self.assertTrue(decided["detail"])
+
+    def test_a_valid_decision_passes_through(self) -> None:
+        for document in (ACTIVE, REFUSED):
+            with self.subTest(document["state"]):
+                self.answer(json.dumps(document))
+                self.assertEqual(document, self.activation())
+        self.assertEqual([["activation"], ["activation"]], self.calls())
+
+    def test_an_offline_authority_and_pin_are_passed_through(self) -> None:
+        self.answer(json.dumps(ACTIVE))
+        self.activation(authority="r2", pin="pin.json")
+        (call,) = self.calls()
+        self.assertEqual(["activation", "--authority", "r2", "--pin"], call[:4])
+        self.assertTrue(Path(call[4]).is_absolute(), call)
+
+    def test_an_invalid_decision_falls_back_to_the_previous_generations(self) -> None:
+        cases = {
+            "extra key": {**ACTIVE, "kind": "activation"},
+            "missing key": {key: value for key, value in ACTIVE.items() if key != "writes"},
+            "unknown state": {**ACTIVE, "state": "enabled"},
+            "unknown authority": {**ACTIVE, "authority": "git"},
+            "empty reason": {**ACTIVE, "reason": ""},
+            "detail not a string": {**ACTIVE, "detail": None},
+            "quoted generation": {**ACTIVE, "plan_generation": "9"},
+            "boolean generation": {**REFUSED, "envelope_version": True},
+            "float generation": {**ACTIVE, "plan_generation": 9.0},
+            "credit not a boolean": {**ACTIVE, "credit": 1},
+            "active on the old plan": {**ACTIVE, "plan_generation": 8},
+            "refused with writes": {**REFUSED, "writes": True},
+            "unknown proof writes": {**ACTIVE, "proof_writes": "attempt_proof"},
+            "not an object": ["active"],
+        }
+        for name, document in cases.items():
+            with self.subTest(name):
+                self.answer(json.dumps(document))
+                self.assert_fallback(self.activation())
+        self.answer("{}{}")
+        self.assert_fallback(self.activation(authority="r2"), authority="r2")
+
+    def test_an_older_client_or_a_missing_binary_falls_back(self) -> None:
+        self.answer("", exit_code=2, stderr="error: unrecognized subcommand 'activation'")
+        decided = self.activation()
+        self.assert_fallback(decided)
+        self.assertIn("unrecognized subcommand", decided["detail"])
+        self.env[evidence_client.BINARY_VARIABLE] = str(self.directory / "absent")
+        decided = self.activation(authority="notes")
+        self.assert_fallback(decided, authority="notes")
+        self.assertIn("could not be started", decided["detail"])
+
+
+LEGACY = {**ACTIVE, "state": "legacy", "reason": "pin-not-capable", "plan_generation": 8,
+          "proof_writes": "legacy", "envelope_version": 1}
+
+
+class ScopeActivationTests(FakeBinary):
+    """The scope job's activation step, through `activation --github-output`.
+
+    Each case is a deployment the plan names; the fake client answers what the
+    real one decides there, and the assertions are on the outputs the
+    workflow reads and on whether a client was launched at all.
+    """
+
+    def project(self, authority: str, *, pin: bool = False) -> dict[str, str]:
+        outputs = self.directory / "github-output"
+        outputs.write_text("earlier=kept\n", encoding="utf-8")
+        argv = ["activation", "--authority", authority, "--github-output", str(outputs)]
+        if pin:
+            argv += ["--pin", str(self.directory / "main-pin.json")]
+        stdout = io.StringIO()
+        with unittest.mock.patch.dict(os.environ, self.env, clear=True), redirect_stdout(stdout):
+            self.assertEqual(0, evidence_client.main(argv))
+        lines = outputs.read_text(encoding="utf-8").splitlines()
+        self.assertEqual("earlier=kept", lines[0], "the step's other outputs are appended to, never replaced")
+        projected = dict(line.split("=", 1) for line in lines[1:])
+        self.assertEqual(json.loads(stdout.getvalue())["state"], projected["activation_state"])
+        return projected
+
+    def expect(self, projected: dict[str, str], state: str, reason: str, *, generation: str = "8",
+               proof: str = "legacy", credit: str = "true") -> None:
+        self.assertEqual(
+            {"plan_generation": generation, "evidence_proof": proof, "evidence_credit": credit,
+             "evidence_writes": credit, "activation_state": state, "activation_reason": reason},
+            {key: value for key, value in projected.items() if key != "activation_detail"},
+        )
+        self.assertTrue(projected["activation_detail"])
+        self.assertNotIn("\n", projected["activation_detail"])
+
+    def test_the_older_pin_and_authority_stay_legacy_without_a_client(self) -> None:
+        self.env[evidence_client.BINARY_VARIABLE] = str(self.directory / "absent")
+        self.expect(self.project("notes"), "legacy", "authority-notes")
+        self.assertEqual([], self.calls())
+
+    def test_staged_readers_with_legacy_writes_follow_the_pin(self) -> None:
+        self.answer(json.dumps(LEGACY))
+        self.expect(self.project("r2", pin=True), "legacy", "pin-not-capable")
+        (call,) = self.calls()
+        self.assertEqual(["activation", "--authority", "r2", "--pin"], call[:4])
+
+    def test_an_active_deployment_plans_generation_9_and_writes_attempt_proofs(self) -> None:
+        self.answer(json.dumps(ACTIVE))
+        self.expect(self.project("r2", pin=True), "active", "enabled", generation="9", proof="attempt-proof")
+
+    def test_a_client_missing_an_enabled_generation_reuses_and_writes_nothing(self) -> None:
+        self.answer(json.dumps(REFUSED))
+        self.expect(self.project("r2", pin=True), "refused", "runtime-not-capable", credit="false")
+
+    def test_a_client_predating_the_command_falls_back_to_legacy(self) -> None:
+        self.answer("", exit_code=2, stderr="error: unrecognized subcommand 'activation'\n  usage")
+        projected = self.project("r2", pin=True)
+        self.expect(projected, "legacy", "client-unavailable")
+        self.assertIn("unrecognized subcommand", projected["activation_detail"])
+
+    def test_a_rollback_to_paused_stays_legacy_without_a_client(self) -> None:
+        self.answer(json.dumps(ACTIVE))
+        self.expect(self.project("paused"), "legacy", "authority-paused")
+        self.assertEqual([], self.calls())
+
+    def test_the_workflow_form_needs_an_authority(self) -> None:
+        with self.assertRaises(SystemExit) as raised, redirect_stderr(io.StringIO()):
+            evidence_client.main(["activation", "--github-output", str(self.directory / "out")])
+        self.assertEqual(2, raised.exception.code)
+        self.assertFalse((self.directory / "out").exists())
+
+
+class DispatchAcceptanceTests(unittest.TestCase):
+    PLAN = {"cells": [{"package": "alpha", "environment": "macos-latest", "gate": "L1"},
+                      {"package": "beta", "environment": "wsl2-ubuntu", "gate": "L1"}]}
+
+    def test_only_the_plans_dispatch_cells_reach_the_overlay(self) -> None:
+        deferred = {"package": "alpha", "environment": "windows-latest", "gate": "L1", "origin": "local"}
+        decision = {**DECISION, "accepted": [*DECISION["accepted"], deferred]}
+        self.assertEqual(DECISION["accepted"], evidence_client.dispatch_acceptances(decision, self.PLAN))
+
+    def test_a_document_without_its_cells_raises(self) -> None:
+        for decision, plan in (({**DECISION, "kind": "advisory"}, self.PLAN), (DECISION, {}),
+                               ({**DECISION, "accepted": None}, self.PLAN)):
+            with self.subTest(decision=decision.get("kind"), plan=plan):
+                with self.assertRaises(EvidenceClientError):
+                    evidence_client.dispatch_acceptances(decision, plan)
+
+    def test_the_command_prints_the_overlay_or_exits_unavailable(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            decision, plan = Path(directory, "decision.json"), Path(directory, "plan.json")
+            decision.write_text(json.dumps(DECISION), encoding="utf-8")
+            plan.write_text(json.dumps(self.PLAN), encoding="utf-8")
+            argv = ["dispatch-acceptances", "--decision", str(decision), "--plan", str(plan)]
+            stdout = io.StringIO()
+            with redirect_stdout(stdout):
+                self.assertEqual(0, evidence_client.main(argv))
+            self.assertEqual(DECISION["accepted"], json.loads(stdout.getvalue()))
+            decision.write_text("{}{}", encoding="utf-8")
+            stdout = io.StringIO()
+            with redirect_stdout(stdout), redirect_stderr(io.StringIO()):
+                self.assertEqual(evidence_client.EXIT_UNAVAILABLE, evidence_client.main(argv))
+            self.assertEqual("", stdout.getvalue())
+
+
 class CommandLineTests(FakeBinary):
     def main(self, *argv: str) -> tuple[int, str, str]:
         stdout, stderr = io.StringIO(), io.StringIO()
@@ -239,6 +413,14 @@ class CommandLineTests(FakeBinary):
         code, stdout, stderr = self.main("authority")
         self.assertEqual((0, "paused\n"), (code, stdout))
         self.assertIn("authority paused", stderr)
+
+    def test_activation_prints_the_decision_and_needs_an_authority_for_a_pin(self) -> None:
+        self.answer(json.dumps(ACTIVE))
+        code, stdout, _ = self.main("activation", "--authority", "r2")
+        self.assertEqual((0, ACTIVE), (code, json.loads(stdout)))
+        with self.assertRaises(SystemExit) as raised:
+            self.main("activation", "--pin", "pin.json")
+        self.assertEqual(2, raised.exception.code)
 
     def test_verify_prints_the_accepted_cells_and_writes_the_rejections(self) -> None:
         self.answer(json.dumps(DECISION))

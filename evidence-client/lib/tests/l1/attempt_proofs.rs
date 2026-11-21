@@ -154,6 +154,12 @@ pub(crate) fn proven(record: &CellRecord, ids: &[&str]) -> CellRecord {
     with_proofs(record, ids.iter().map(|id| ((*id).to_owned(), proof_of(record, id))).collect())
 }
 
+/// A valid test-observation proof of the frozen record, for a transport
+/// test to rebind to its own observation.
+pub(crate) fn sample_proof() -> AttemptProof {
+    proof_of(&test_v1(), PASS)
+}
+
 fn test_v1() -> CellRecord {
     CellRecord::load(TEST_RECORD).expect("the frozen test record")
 }

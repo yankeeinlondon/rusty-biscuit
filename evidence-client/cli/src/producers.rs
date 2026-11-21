@@ -15,8 +15,8 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand, ValueEnum};
 use evidence_client::canonical::{Json, Object, canonical, load_strict};
 use evidence_client::contracts::{
-    AdapterOptions, COLLECTION_SCHEMA_VERSION, COMPLETIONS, ENVIRONMENTS, HostReportReader, MEMBER_LIMIT, ProofCell,
-    adapt_receipt_with, validate_collection,
+    AdapterOptions, ArchiveProof, ArchiveVerdict, COLLECTION_SCHEMA_VERSION, COMPLETIONS, ENVIRONMENTS, ExecutionMode,
+    HostReportReader, MEMBER_LIMIT, ProofCell, Tools, adapt_receipt_with, validate_collection,
 };
 use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId};
 use evidence_client::hosted::with_identity;
@@ -24,6 +24,10 @@ use evidence_client::keys::branch_digest;
 use evidence_client::migration::{Authority, not_authoritative};
 use evidence_client::pending::{self, PendingStore, SourceContext};
 use evidence_client::qualification::{PLAN_SIZE_LIMIT, Plan};
+use evidence_client::recording::capture::{
+    self, ActualBuild, AttemptOutcome, CheckoutFacts, CheckoutInspector, FinishRequest, ProofWrites, Session,
+    SessionDocument, SmokeCode,
+};
 use evidence_client::recording::staged::{self, CROSS_CHECK_HOSTS, ReceiptContext, ReceiptHost, RigRun};
 use evidence_client::recording::{self, NativeFiles, RecordingRequest, TestOutcome, public_staging};
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
@@ -39,7 +43,7 @@ pub enum Command {
     /// Stage a finished run as a pending bundle.
     RecordCells(RecordCellsArgs),
     /// Record and publish a hook or rig run (exit 0 published, 3 nothing recorded, 4 retained locally).
-    PublishReceipt(PublishReceiptArgs),
+    PublishReceipt(Box<PublishReceiptArgs>),
     /// Print the observation a retry of a cell supersedes, or an empty line.
     RetryPredecessor(RetryPredecessorArgs),
 }
@@ -112,12 +116,31 @@ pub struct PublishReceiptArgs {
     run_id: Option<String>,
     #[arg(long)]
     base: Option<String>,
-    #[arg(long, default_value = "")]
-    tested_tree: String,
+    /// Kind rig: the fetched capture directory, holding the `before` and
+    /// `after` sessions `capture begin` wrote at the remote.
+    #[arg(long, value_name = "DIR")]
+    capture: Option<PathBuf>,
+    /// Kind rig: the session ID the remote printed before its tests.
+    #[arg(long, value_name = "ID")]
+    capture_session: Option<String>,
+    /// Kind rig: the session ID the remote printed after its tests.
+    #[arg(long, value_name = "ID")]
+    capture_after: Option<String>,
+    /// Kind rig: the remote's Rust toolchain version.
     #[arg(long)]
-    remote_dirty: bool,
+    rust: Option<String>,
+    /// Kind rig: the remote's effective compiler flags of a native run.
     #[arg(long, default_value = "", allow_hyphen_values = true)]
-    run_filters: String,
+    rustflags: String,
+    /// Kind rig: the archive verdict the remote recorded past `ci-build`'s verifier.
+    #[arg(long, value_enum)]
+    archive_verdict: Option<crate::capture::VerdictArg>,
+    /// Kind rig: the SHA-256 of the archive the remote consumed.
+    #[arg(long)]
+    archive_sha256: Option<String>,
+    /// Kind rig: which cell-record generation to stage.
+    #[arg(long, value_enum, default_value_t = crate::capture::WritesArg::Legacy)]
+    proof_writes: crate::capture::WritesArg,
     #[arg(long, allow_negative_numbers = true)]
     exit_code: Option<i64>,
     #[arg(long, default_value_t = 0)]
@@ -165,7 +188,7 @@ pub fn dispatch(command: &Command) -> ExitCode {
     }
 }
 
-fn failed(error: &EvidenceError) -> ExitCode {
+pub(crate) fn failed(error: &EvidenceError) -> ExitCode {
     let _ = writeln!(std::io::stderr(), "error: {error}");
     ExitCode::from(error.exit_code() as u8)
 }
@@ -256,7 +279,7 @@ fn hook_features(plan: &Json) -> Vec<(String, String)> {
         .collect()
 }
 
-fn pending_store(context: &RepositoryContext) -> Result<PendingStore, EvidenceError> {
+pub(crate) fn pending_store(context: &RepositoryContext) -> Result<PendingStore, EvidenceError> {
     let directory = pending::evidence_dir(env, home().as_deref())?;
     PendingStore::open(&directory, context)
 }
@@ -288,13 +311,7 @@ async fn recorded(args: &RecordCellsArgs) -> Result<recording::Recorded, Evidenc
         ));
     }
     let report_dir = absolute_dir(&args.report_dir, "--report-dir")?;
-    let branch = match &args.branch {
-        Some(branch) => match branch.strip_prefix("refs/heads/") {
-            Some(name) if !name.is_empty() => Some((branch.clone(), name.to_owned())),
-            _ => return Err(invalid(format!("--branch {branch} is not a full refs/heads/<name> ref"))),
-        },
-        None => None,
-    };
+    let branch = branch_of(args.branch.as_deref())?;
     let (plan_value, plan) = plan_of(&args.plan)?;
     let prior = if args.prior_receipt.is_empty() {
         None
@@ -306,28 +323,7 @@ async fn recorded(args: &RecordCellsArgs) -> Result<recording::Recorded, Evidenc
     let tree = rev_parse(&args.repo, &head.0, "tree")?;
     let git = GixObjects::open(&args.repo)?;
 
-    let (scope, reference) = match (&branch, args.pull_request) {
-        (Some((reference, name)), _) => {
-            (Scope::Branch { digest: branch_digest(context.repository_id, name) }, reference.clone())
-        }
-        (None, Some(number)) => {
-            let github = GitHubActions::from_env(&context.full_name, env)?;
-            let label = format!("/pulls/{number}");
-            let facts = evidence_client::hosted::PullFacts::parse(&github.get(&label).await?, &label)
-                .map_err(EvidenceError::Unavailable)?;
-            if facts.number != number
-                || facts.head_repository_id != context.repository_id
-                || facts.base_repository_id != context.repository_id
-            {
-                return Err(invalid(format!(
-                    "pull request #{number} is not a same-repository pull request of {}",
-                    context.full_name
-                )));
-            }
-            (Scope::PullRequest(number), format!("refs/heads/{}", facts.head_ref))
-        }
-        (None, None) => unreachable!("clap requires --pull-request or --branch"),
-    };
+    let (scope, reference) = recording_scope(&context, branch, args.pull_request).await?;
 
     let (os, kernel) = host_description();
     let receipt_context = ReceiptContext {
@@ -370,6 +366,49 @@ async fn recorded(args: &RecordCellsArgs) -> Result<recording::Recorded, Evidenc
         public_staging::save_listings(recorded.bundle.path(), listings)?;
     }
     Ok(recorded)
+}
+
+/// `--branch REF` as its full ref and branch name, validated before
+/// anything is read.
+pub(crate) fn branch_of(branch: Option<&str>) -> Result<Option<(String, String)>, EvidenceError> {
+    match branch {
+        Some(branch) => match branch.strip_prefix("refs/heads/") {
+            Some(name) if !name.is_empty() => Ok(Some((branch.to_owned(), name.to_owned()))),
+            _ => Err(invalid(format!("--branch {branch} is not a full refs/heads/<name> ref"))),
+        },
+        None => Ok(None),
+    }
+}
+
+/// The scope and source ref a run records under: a branch, or a
+/// same-repository pull request verified on GitHub.
+pub(crate) async fn recording_scope(
+    context: &RepositoryContext,
+    branch: Option<(String, String)>,
+    pull_request: Option<u64>,
+) -> Result<(Scope, String), EvidenceError> {
+    match (branch, pull_request) {
+        (Some((reference, name)), _) => {
+            Ok((Scope::Branch { digest: branch_digest(context.repository_id, &name) }, reference))
+        }
+        (None, Some(number)) => {
+            let github = GitHubActions::from_env(&context.full_name, env)?;
+            let label = format!("/pulls/{number}");
+            let facts = evidence_client::hosted::PullFacts::parse(&github.get(&label).await?, &label)
+                .map_err(EvidenceError::Unavailable)?;
+            if facts.number != number
+                || facts.head_repository_id != context.repository_id
+                || facts.base_repository_id != context.repository_id
+            {
+                return Err(invalid(format!(
+                    "pull request #{number} is not a same-repository pull request of {}",
+                    context.full_name
+                )));
+            }
+            Ok((Scope::PullRequest(number), format!("refs/heads/{}", facts.head_ref)))
+        }
+        (None, None) => Err(invalid("a recording needs --pull-request N or --branch REF")),
+    }
 }
 
 // --- publish-receipt ---------------------------------------------------------
@@ -556,27 +595,177 @@ impl From<Declined> for Rig {
 
 type Published = Result<(String, ObjectId), (String, String)>;
 
-/// `observation_notes.publish_rig_cell`. The outer `Ok` is the recorded
-/// outcome: published (`Ok`) or retained locally (`Err` with the reason).
+/// A rig leg's captured facts, judged before anything is read from the
+/// authority: the session bound before the tests, re-read by its ID.
+struct Captured {
+    staging: PathBuf,
+    session: String,
+    document: SessionDocument,
+}
+
+fn short(text: &str) -> &str {
+    text.get(..9).unwrap_or(text)
+}
+
+/// The facts a rig leg's remote capture recorded, in place of trusting the
+/// leg's producer: a before session that can earn reuse for exactly this
+/// cell, head, tree, and plan, and an after session of the same capture whose
+/// checks still pass. Every refusal is the reason the leg publishes nothing.
+fn captured_facts(
+    args: &PublishReceiptArgs,
+    inputs: &RigInputs<'_>,
+    cell: &CellKey,
+    head: &ObjectId,
+    tree: &ObjectId,
+) -> Result<Captured, Declined> {
+    let (Some(directory), Some(session)) = (&args.capture, &args.capture_session) else {
+        return Err(Declined(
+            "the remote captured no facts before its tests (no capture session), so nothing says where and how it ran".to_owned(),
+        ));
+    };
+    let unusable = |what: &str, error: EvidenceError| Declined(format!("the remote's {what} capture is unusable: {}", Declined::from(error).0));
+    let before = Session::open(&directory.join("before"), session).map_err(|error| unusable("before", error))?;
+    let Some(after_id) = &args.capture_after else {
+        return Err(Declined(
+            "the remote recorded no facts after its tests (no after session), so nothing says its checkout was unchanged".to_owned(),
+        ));
+    };
+    let after = Session::open(&directory.join("after"), after_id).map_err(|error| unusable("after", error))?;
+    let (document, later) = (before.document(), after.document());
+
+    let spell = |cell: &CellKey| format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+    if document.cells != [cell.clone()] {
+        let selected: Vec<String> = document.cells.iter().map(spell).collect();
+        return Err(Declined(format!("the remote captured {}, not {}", selected.join(", "), spell(cell))));
+    }
+    let plan = std::fs::read(inputs.plan).map_err(|error| Declined(format!("{}: {error}", inputs.plan.display())))?;
+    if pending::MemberRef::of(&plan).sha256 != document.plan_sha256 {
+        return Err(Declined("the remote captured its run under another plan than the one this leg shipped".to_owned()));
+    }
+    if document.head != head.0 || document.tree != tree.0 {
+        return Err(Declined(format!(
+            "the remote tested tree {} is not this head's tree {}; a patched or older tree is not evidence for this head",
+            short(&document.tree),
+            short(&tree.0)
+        )));
+    }
+    let same_capture = (&later.plan_sha256, &later.head, &later.tree, &later.cells, later.mode, &later.filter)
+        == (&document.plan_sha256, &document.head, &document.tree, &document.cells, document.mode, &document.filter)
+        && (&later.features, &later.predecessors, later.isolation, &later.checkout, &later.outputs, &later.host)
+            == (&document.features, &document.predecessors, document.isolation, &document.checkout, &document.outputs, &document.host);
+    if !same_capture {
+        return Err(Declined("the remote's after session is not of the same capture as its before session".to_owned()));
+    }
+    if !document.smoke.is_empty() {
+        let reasons: Vec<String> = document.smoke.iter().map(ToString::to_string).collect();
+        return Err(Declined(format!("the run was smoke and proves nothing: {}", reasons.join("; "))));
+    }
+    if !later.before.all_pass() {
+        let changed: Vec<String> = later
+            .smoke
+            .iter()
+            .filter(|reason| reason.code == SmokeCode::DirtyCheckout)
+            .map(|reason| reason.detail.clone())
+            .collect();
+        return Err(Declined(format!("the remote checkout changed during the run: {}", changed.join("; "))));
+    }
+    if document.mode == ExecutionMode::Archive
+        && (!matches!(args.archive_verdict, Some(crate::capture::VerdictArg::Verified))
+            || args.build_key.is_empty()
+            || args.build_digest.is_empty()
+            || args.archive_sha256.is_none())
+    {
+        return Err(Declined(
+            "the remote recorded no verified archive (verdict, build key, digest, and SHA-256), so the archive it ran is unknown".to_owned(),
+        ));
+    }
+    Ok(Captured { staging: before.staging().to_path_buf(), session: session.clone(), document: document.clone() })
+}
+
+/// The checkout facts `finish` re-inspects, as the remote's after session
+/// recorded them. [`captured_facts`] admits only an after session whose six
+/// checks all passed at the bound head and tree, so a clean checkout at that
+/// head is exactly what the remote saw; the remote checkout itself is gone.
+struct UnchangedCheckout {
+    head: ObjectId,
+    tree: ObjectId,
+}
+
+impl CheckoutInspector for UnchangedCheckout {
+    fn inspect(&self, _checkout: &Path, _expected_head: &ObjectId) -> Result<CheckoutFacts, EvidenceError> {
+        Ok(CheckoutFacts {
+            head: Some(self.head.clone()),
+            tree: Some(self.tree.clone()),
+            expected_tree: Some(self.tree.clone()),
+            linked: true,
+            ..CheckoutFacts::default()
+        })
+    }
+}
+
+/// The build settings the leg actually used: the verified archive's own
+/// identity in archive mode; in native mode the remote's flags, the test
+/// profile, no `--config`, and the target's default linker driver.
+fn actual_build(captured: &Captured, directory: &Path, args: &PublishReceiptArgs, target: &str) -> Result<ActualBuild, Declined> {
+    if captured.document.mode == ExecutionMode::Native {
+        let linker = if target.ends_with("-windows-msvc") { "link.exe" } else { "cc" };
+        return Ok(ActualBuild {
+            target: target.to_owned(),
+            profile: "test".to_owned(),
+            flags: args.rustflags.split_whitespace().map(str::to_owned).collect(),
+            config_sha256: capture::cargo_config_identity(&Json::Array(Vec::new())).map_err(Declined::from)?,
+            linker: linker.to_owned(),
+        });
+    }
+    let path = directory.join("build-manifest.json");
+    let unusable = |problem: String| Declined(format!("the verified build manifest {}: {problem}", path.display()));
+    let bytes = std::fs::read(&path).map_err(|error| unusable(error.to_string()))?;
+    let manifest = load_strict(&bytes, MEMBER_LIMIT).map_err(|problem| unusable(problem.to_string()))?;
+    let member = |object: Option<&Json>, name: &str| object.and_then(Json::as_object).and_then(|object| object.get(name)).cloned();
+    let text = |object: Option<&Json>, name: &str| member(object, name).and_then(|value| value.as_str().map(str::to_owned));
+    if text(Some(&manifest), "key").as_deref() != Some(args.build_key.as_str())
+        || text(Some(&manifest), "digest").as_deref() != Some(args.build_digest.as_str())
+    {
+        return Err(unusable(format!("is not the build {} the remote verified", args.build_key)));
+    }
+    let identity = member(Some(&manifest), "identity");
+    let field = |name: &str| text(identity.as_ref(), name).ok_or_else(|| unusable(format!("names no identity.{name}")));
+    let config = member(identity.as_ref(), "cargo_config").ok_or_else(|| unusable("names no identity.cargo_config".to_owned()))?;
+    Ok(ActualBuild {
+        target: field("target")?,
+        profile: field("profile")?,
+        flags: field("rustflags")?.split_whitespace().map(str::to_owned).collect(),
+        config_sha256: capture::cargo_config_identity(&config).map_err(Declined::from)?,
+        linker: field("linker")?,
+    })
+}
+
+/// `observation_notes.publish_rig_cell`, judged by the leg's captured facts.
+/// The outer `Ok` is the recorded outcome: published (`Ok`) or retained
+/// locally (`Err` with the reason).
 async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Published, Rig> {
     let environment = args.environment.as_str();
     let package = inputs.package;
     let gate = "L1";
     let context = RepositoryContext::rusty_biscuit();
-    if !CROSS_CHECK_HOSTS.iter().any(|(name, _, _)| *name == environment) {
+    let writes = match args.proof_writes {
+        crate::capture::WritesArg::Legacy => ProofWrites::Legacy,
+        crate::capture::WritesArg::AttemptProof => ProofWrites::AttemptProof,
+    };
+    // A version-1 record carries no proof of where it ran, and its readers
+    // have only ever credited rig records of these two environments.
+    if writes == ProofWrites::Legacy && !CROSS_CHECK_HOSTS.iter().any(|(name, _, _)| *name == environment) {
         return Err(Declined(format!(
-            "{environment} is not a rig environment; a WSL2 result is never filed as native Windows, nor the reverse"
+            "{environment} is not a rig environment for a version-1 record; a WSL2 result is never filed as native Windows, nor the reverse"
         ))
         .into());
     }
     let head = rev_parse(&args.repo, &args.head, "commit").map_err(Declined::from)?;
     let tree = rev_parse(&args.repo, &head.0, "tree").map_err(Declined::from)?;
     let base = rev_parse(&args.repo, inputs.base, "commit").map_err(Declined::from)?;
-    if let Some(refusal) = staged::cross_check_rejection(&args.tested_tree, &tree.0, args.remote_dirty, &args.run_filters) {
-        return Err(Declined(refusal).into());
-    }
-    let (plan_value, plan) = plan_of(inputs.plan).map_err(|error| Declined(format!("the resolved plan is invalid: {error}")))?;
     let cell = CellKey { package: package.to_owned(), environment: environment.to_owned(), gate: gate.to_owned() };
+    let captured = captured_facts(args, inputs, &cell, &head, &tree)?;
+    let (plan_value, plan) = plan_of(inputs.plan).map_err(|error| Declined(format!("the resolved plan is invalid: {error}")))?;
     let Some(planned) = plan.cell(&cell) else {
         return Err(Declined(format!(
             "the resolved plan has no {package}/{environment}/{gate} cell for this head, so the run proves nothing the plan asked for"
@@ -598,6 +787,9 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     if !report_source.is_file() {
         return Err(Declined("the remote run produced no JUnit report".to_owned()).into());
     }
+    let Some(rust) = args.rust.clone().filter(|rust| !rust.trim().is_empty()) else {
+        return Err(Declined("the remote recorded no Rust toolchain version".to_owned()).into());
+    };
 
     let reading = authority().await.map_err(Rig::Refused)?;
     if reading.authority == Authority::Notes {
@@ -609,36 +801,54 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     // A run ID names one run: replacing its directory never touches the
     // documents another run's digests depend on.
     let _ = std::fs::remove_dir_all(&retained);
-    let staged = async {
+    let finished = async {
         std::fs::create_dir_all(&retained).map_err(|error| Declined(format!("{}: {error}", retained.display())))?;
-        stage_rig(args, inputs, &RigStage { plan_value: &plan_value, plan: &plan, planned, git: &git, head: &head, base: &base, tree: &tree, retained: &retained }).await
+        let stage = RigStage { plan_value: &plan_value, plan: &plan, planned, git: &git, head: &head, base: &base, tree: &tree, retained: &retained };
+        let staged = stage_rig(args, inputs, &stage, captured.document.filter.as_deref()).await?;
+        let Some(nextest) = staged.nextest.clone() else {
+            return Err(Declined("the expected manifest names no nextest version, so the run's tools are unknown".to_owned()));
+        };
+        let directory = args.capture.as_deref().expect("captured_facts checked the capture directory");
+        let build = actual_build(&captured, directory, args, &staged.target)?;
+        let archive = (captured.document.mode == ExecutionMode::Archive).then(|| ArchiveProof {
+            verdict: ArchiveVerdict::Verified,
+            build_key: args.build_key.clone(),
+            archive_sha256: args.archive_sha256.clone().unwrap_or_default(),
+        });
+        let public = retained.join("public");
+        let request = FinishRequest {
+            staging: captured.staging.clone(),
+            session: captured.session.clone(),
+            context: context.clone(),
+            scope: Scope::Main,
+            reference: "refs/heads/main".to_owned(),
+            collection: Some(staged.collection),
+            commands: Vec::new(),
+            run_root: if public.is_dir() { public } else { retained.clone() },
+            outcome: AttemptOutcome::Completed,
+            tools: Tools { rust, nextest: Some(nextest), others: Vec::new() },
+            build,
+            archive,
+            companions: Vec::new(),
+            writes,
+        };
+        let inspector = UnchangedCheckout { head: head.clone(), tree: tree.clone() };
+        let pending = pending_store(&context).map_err(Declined::from)?;
+        let finished = capture::finish(&request, &inspector, &git, &NativeFiles, &pending).await.map_err(Declined::from)?;
+        Ok((finished, staged.outcome))
     }
     .await;
-    let (collection, outcome) = staged?;
-    let public = retained.join("public");
-    let request = RecordingRequest {
-        context: context.clone(),
-        scope: Scope::Main,
-        source: SourceContext { repository_id: context.repository_id, reference: "refs/heads/main".to_owned(), head: head.clone(), tree },
-        plan,
-        collection,
-        run_root: if public.is_dir() { public } else { retained.clone() },
-    };
-    let recorded = match pending_store(&context) {
-        Ok(pending) => recording::record(&request, &git, &NativeFiles, &pending).await,
-        Err(error) => Err(error),
-    };
-    let recorded = match recorded {
-        Ok(recorded) => recorded,
-        Err(error) => {
+    let (finished, outcome) = match finished {
+        Ok(finished) => finished,
+        Err(declined) => {
             let _ = std::fs::remove_dir_all(&retained);
-            return Err(Declined::from(error).into());
+            return Err(declined.into());
         }
     };
     if reading.authority == Authority::Paused {
         return Ok(Err((outcome, not_authoritative(&reading, "publish-receipt").to_string())));
     }
-    Ok(match submit_once(&args.repo, &recorded.bundle).await {
+    Ok(match submit_once(&args.repo, &finished.bundle).await {
         Ok(()) => Ok((outcome, head)),
         Err(reason) => Err((outcome, reason)),
     })
@@ -655,9 +865,26 @@ struct RigStage<'a> {
     retained: &'a Path,
 }
 
+/// A staged rig leg: the collection, the cell's outcome, and what the
+/// remote's expected manifest says ran it.
+struct RigStaged {
+    collection: Vec<u8>,
+    outcome: String,
+    nextest: Option<String>,
+    target: String,
+}
+
 /// `observation_notes.record_rig_cell` from the copy into the proof
-/// directory on: the collection bytes and the cell's outcome.
-async fn stage_rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>, stage: &RigStage<'_>) -> Result<(Vec<u8>, String), Declined> {
+/// directory on. `filter` is the captured run's filter, which only a
+/// reusable capture of the planner's narrowing reaches here with; each
+/// observation records it as the cell's `test_filter`, as a narrowed hook
+/// cell does, so the record never claims the whole tier.
+async fn stage_rig(
+    args: &PublishReceiptArgs,
+    inputs: &RigInputs<'_>,
+    stage: &RigStage<'_>,
+    filter: Option<&str>,
+) -> Result<RigStaged, Declined> {
     let (package, gate, environment) = (inputs.package, "L1", args.environment.as_str());
     let copy = |from: &Path, to: &Path| {
         std::fs::copy(from, to).map(|_| ()).map_err(|error| Declined(format!("{}: {error}", from.display())))
@@ -794,12 +1021,19 @@ async fn stage_rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>, stage: &Ri
         .and_then(Json::as_array)
         .unwrap_or_default()
         .to_vec();
-    if let Some(retry) = &args.retry_of {
+    if args.retry_of.is_some() || filter.is_some() {
         observations = observations
             .iter()
             .map(|observation| {
                 let mut body = observation.as_object().cloned().unwrap_or_default();
-                body.insert("retry_of", Json::string(retry));
+                if let Some(retry) = &args.retry_of {
+                    body.insert("retry_of", Json::string(retry));
+                }
+                if let Some(filter) = filter {
+                    let mut cell = body.get("cell").and_then(Json::as_object).cloned().unwrap_or_default();
+                    cell.insert("test_filter", Json::string(filter));
+                    body.insert("cell", Json::Object(cell));
+                }
                 with_identity(&body)
             })
             .collect();
@@ -813,7 +1047,12 @@ async fn stage_rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>, stage: &Ri
         .and_then(Json::as_str)
         .unwrap_or("fail")
         .to_owned();
-    Ok((collection_of(environment, stage.head, stage.tree, observations)?, outcome))
+    Ok(RigStaged {
+        collection: collection_of(environment, stage.head, stage.tree, observations)?,
+        outcome,
+        nextest: nonempty("nextest_version").map(str::to_owned),
+        target,
+    })
 }
 
 /// `observation_notes.collection_of`, as canonical bytes.

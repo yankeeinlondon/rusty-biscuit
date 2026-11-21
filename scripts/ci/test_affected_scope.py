@@ -4569,6 +4569,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "test_local_evidence.py": "repo-deps",
         "test_permission_scope.py": "repo-deps",
         "test_publish_gaps.py": "repo-deps",
+        "test_release_path.py": "repo-deps",
         "test_resolved_plan.py": "repo-deps",
         "test_reuse_validation.py": "repo-deps",
         "test_runner_loss.py": "repo-deps",

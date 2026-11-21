@@ -3,6 +3,8 @@
 //! `evidence-client/docs/cli.md`.
 
 mod actions;
+mod activation;
+mod capture;
 mod forge;
 mod hosted;
 mod inbox;
@@ -32,10 +34,16 @@ struct Cli {
 enum Command {
     /// Print, as JSON, the document generations this binary reads and writes.
     Compatibility,
+    /// Print, as JSON, whether canonical main's authority and pin enable the
+    /// attempt-proof generations for this binary. Exit 0 for any decision.
+    Activation(activation::ActivationArgs),
     #[command(flatten)]
     Readers(readers::Command),
     #[command(flatten)]
     Producers(producers::Command),
+    /// Bind a run before launch and record it with its attempt proofs after.
+    #[command(subcommand)]
+    Capture(capture::Command),
     /// A hosted cell's evidence artifact and its protected import.
     #[command(subcommand)]
     Hosted(hosted::Command),
@@ -73,8 +81,10 @@ fn main() -> ExitCode {
             println!("{}", compatibility_document());
             ExitCode::SUCCESS
         }
+        Command::Activation(args) => activation::dispatch(&args),
         Command::Readers(command) => readers::dispatch(&command),
         Command::Producers(command) => producers::dispatch(&command),
+        Command::Capture(command) => capture::dispatch(&command),
         Command::Hosted(command) => hosted::dispatch(&command),
         Command::Inbox(command) => inbox::dispatch(&command),
 

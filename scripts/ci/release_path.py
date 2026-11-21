@@ -1413,6 +1413,24 @@ class EvidenceClientRunner:
         ) + "\n")
         return _one_of(document.get("verdict"), "release readiness.verdict", ("ready", "not-ready", "nothing-to-release")) == "ready"
 
+    def plan_generation(self) -> int:
+        """The resolved-plan generation canonical main's activation selects
+        for this trusted client (`evidence-client activation`).
+
+        Only an `active` decision selects 9. A client that cannot answer (it
+        predates `activation`, is absent, or prints no decision) cannot
+        advertise the attempt-proof generations, so the planner keeps the
+        previous generation, as `evidence_client.py activation` decides.
+        """
+        try:
+            result = self.runner.run([self.executable, "activation"], cwd=self.repo, env=self.env)
+            decision = load_json(result.stdout, source="evidence-client activation") if result.returncode == 0 else None
+        except (OSError, ReleasePathError):
+            decision = None
+        if isinstance(decision, dict) and decision.get("state") == "active" and decision.get("plan_generation") == 9:
+            return 9
+        return 8
+
     def require_live_r2(self, head: str) -> None:
         where = "evidence-client operator cutover"
         result = self.runner.run([self.executable, "operator", "cutover", "--output", "json"],
@@ -2511,12 +2529,15 @@ def _recovery_request(runner: Runner, repo: Path, forge: GitHubForge,
     return next(iter(pending.values()), None)
 
 
-def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str) -> dict[str, Any]:
+def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str, generation: int = 8) -> dict[str, Any]:
+    """Main's trusted planner over `checkout`, at the plan `generation` the
+    activation selects; the planner's default is passed as no flag at all."""
     clean = {key: value for key, value in _git_env().items() if not (
         key.startswith(("EVIDENCE_R2_", "GIT_CONFIG_", "RELEASE_APP_"))
         or key in {"GITHUB_TOKEN", "GH_TOKEN", "GIT_TOKEN", "ZAI_API_KEY"})}
+    selected = [] if generation == 8 else ["--plan-generation", str(generation)]
     command = [sys.executable, str(source / "scripts/ci/affected_scope.py"), "--repo", str(checkout),
-               "--resolved-plan", *argv]
+               "--resolved-plan", *selected, *argv]
     result = runner.run(command, cwd=source, env=clean)
     if result.returncode != 0:
         raise ReleasePathError("affected scope", result.stderr.strip() or f"exit {result.returncode}")
@@ -2524,7 +2545,8 @@ def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str) -> di
 
 
 def _compare_plan(runner: Runner, repo: Path, forge: GitHubForge, client: EvidenceClientRunner,
-                  head: str, login: str, guard: str, directory: Path) -> tuple[dict[str, Any], Path | None]:
+                  head: str, login: str, guard: str, directory: Path,
+                  generation: int = 8) -> tuple[dict[str, Any], Path | None]:
     comparison = compare_release(runner, repo, forge, client, "push", head, None, login)
     if comparison["outcome"] != "verified":
         return comparison, None
@@ -2534,12 +2556,12 @@ def _compare_plan(runner: Runner, repo: Path, forge: GitHubForge, client: Eviden
     _write_report(compare_file, comparison)
     plan = _run_planner(runner, source, repo, "--event", "push", "--base", comparison["base"],
                         "--head", head, "--release-comparison", str(compare_file),
-                        "--release-guard", guard, "--plan-out", str(accepted_plan))
+                        "--release-guard", guard, "--plan-out", str(accepted_plan), generation=generation)
     verdict = req_object(plan, "release_comparison")
     return verdict, accepted_plan
 
 
-def _ready_plan(runner: Runner, repo: Path, work: Path, head: str) -> None:
+def _ready_plan(runner: Runner, repo: Path, work: Path, head: str, generation: int = 8) -> None:
     source = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="release-plan-") as temporary:
         checkout = Path(temporary) / "checkout"
@@ -2547,7 +2569,7 @@ def _ready_plan(runner: Runner, repo: Path, work: Path, head: str) -> None:
         _git(runner, checkout, "checkout", "--quiet", "--detach", head)
         _run_planner(runner, source, checkout, "--head", head,
                      "--release-packages-file", str(work / "packages.json"),
-                     "--plan-out", str(work / "release-plan.json"))
+                     "--plan-out", str(work / "release-plan.json"), generation=generation)
 
 
 def _command_admit(args: argparse.Namespace, env: dict[str, str], runner: Runner) -> int:
@@ -2558,16 +2580,19 @@ def _command_admit(args: argparse.Namespace, env: dict[str, str], runner: Runner
     client = EvidenceClientRunner(runner, args.evidence_client, repo=repo, env=env)
     if forge.main_tip() != head:
         raise ReleasePathError("release admission", "main moved before admission")
+    # One activation reading decides every plan this admission resolves.
+    generation = client.plan_generation()
     recovery = _recovery_request(runner, repo, forge, client, _config_at(runner, repo, head).enabled)
     if recovery is not None:
         _write_report(work / "request.json", recovery)
         names = [item["package"] for item in recovery["candidates"]]
         _write_report(work / "packages.json", {"kind": "release_packages", "schema_version": 1, "packages": names})
-        _ready_plan(runner, repo, work, recovery["head"])
+        _ready_plan(runner, repo, work, recovery["head"], generation)
         _write_report(work / "admission.json", {"mode": "recover", "head": recovery["head"]})
         return 0
 
-    result, _ = _compare_plan(runner, repo, forge, client, head, _bot_login(env), args.release_guard, work)
+    result, _ = _compare_plan(runner, repo, forge, client, head, _bot_login(env), args.release_guard, work,
+                              generation)
     if result["outcome"] == "ordinary":
         _write_report(work / "admission.json", {"mode": "draft", "head": head})
         return 0
@@ -2578,7 +2603,7 @@ def _command_admit(args: argparse.Namespace, env: dict[str, str], runner: Runner
     candidates = _accepted_request(forge, head, result["verdict"])
     _write_report(work / "request.json", release_request(head, candidates))
     _write_report(work / "packages.json", release_packages(candidates))
-    _ready_plan(runner, repo, work, result["base"])
+    _ready_plan(runner, repo, work, result["base"], generation)
     _write_report(work / "admission.json", {"mode": "publish", "head": head})
     return 0
 
@@ -2660,7 +2685,7 @@ def _command_publish(args: argparse.Namespace, env: dict[str, str], runner: Runn
                 if forge.main_tip() != head_sha:
                     raise ReleasePathError("release authorization", "main moved before the accepted comparison")
                 compared, accepted = _compare_plan(runner, repo, forge, client, head_sha, login,
-                                                   args.release_guard, Path(temporary))
+                                                   args.release_guard, Path(temporary), client.plan_generation())
                 if compared["outcome"] != "conforming" or accepted is None:
                     raise ReleasePathError("release authorization", "accepted comparison is no longer conforming")
                 checked = _accepted_request(forge, head_sha, compared["verdict"])

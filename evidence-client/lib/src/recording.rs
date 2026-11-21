@@ -8,6 +8,7 @@
 //! failure stays visible and a pass without bytes is recorded but can never
 //! prove. See `evidence-client/docs/recording.md`.
 
+pub mod capture;
 pub mod staged;
 pub mod public_staging;
 

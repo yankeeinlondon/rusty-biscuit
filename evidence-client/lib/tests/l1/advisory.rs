@@ -237,3 +237,22 @@ fn only_a_version_9_evaluation_of_the_bound_head_is_written() {
     assert!(matches!(advisory_document(&result(), &v8, binding()), Err(EvidenceError::InvalidInput(_))));
     let _: Json = advisory_document(&result(), &plan(), binding()).expect("the control writes");
 }
+
+/// `ci-rollup summarize` reads advisories with its own loader; both readers
+/// accept this one shared fixture, bound to the plan bytes it names, so their
+/// contracts cannot drift apart.
+#[test]
+fn the_shared_rollup_fixture_reads_against_its_plan() {
+    const PLAN: &[u8] = include_bytes!("../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json");
+    const FIXTURE: &[u8] =
+        include_bytes!("../../../../scripts/ci/fixtures/ci-evidence-advisory/advisory-v9-reporting.json");
+    let bound = AdvisoryBinding { plan_sha256: biscuit_hash::sha256_hash_bytes(PLAN), head: ObjectId(HEAD.to_owned()) };
+    let advisory = Advisory::from_bytes(FIXTURE, SOURCE, &plan(), &bound).expect("the shared fixture reads");
+    let outcomes: Vec<Outcome> = advisory.outcomes.iter().map(|outcome| outcome.outcome).collect();
+    for expected in
+        [Outcome::Passed, Outcome::Failed, Outcome::Conflict, Outcome::Unproved, Outcome::Unavailable, Outcome::AcceptedGap]
+    {
+        assert!(outcomes.contains(&expected), "the fixture exercises {expected:?}");
+    }
+    assert_eq!(advisory.availability.inbox, SourceState::Unavailable(SourceOutage::ReadFailed));
+}
