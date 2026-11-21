@@ -5,14 +5,125 @@ created: 2026-11-15
 
 # Caller ledger: CI evidence producers and readers (Phase 1 freeze)
 
-This ledger is the frozen inventory of every concrete production caller that Phase 5 (Waves 8 and 9) and Phase 8 (Wave 14) must migrate or delete. It records what each caller does with evidence today, how its callers observe it (exit codes and machine-read stdout/stderr), which tests own it, which responsibilities must survive the migration, and which `evidence-client` command or library call replaces it.
+The current baseline and forward routes appear below. The original November 15
+caller inventory follows them as an archive. Its replacement proposals, file
+presence claims, phase numbers and line numbers describe that earlier checkout.
 
-Scope rules used to build it:
+## Starting baseline
 
-- A caller is any production file that reads or writes `refs/notes/ci-local/*`, calls `local_evidence.py`, `observation_notes.py`, `hosted_observations.py`, `reuse_validation.py`, `evidence_index.py`, or `seed.py`, calls `tools/evidence-store/`, or is named by the plan as a Phase 5 owner (release and distribution authorization included).
-- Line references are `path:line` against the working tree on 2026-11-15 (branch `feat/fuzz-infra-release`).
-- "Replacement" uses only the fixed CLI surface from the plan's Phase 5 paragraph, or "retained in Python" / "retained in Rust (ci-push)" where the plan keeps the responsibility outside the client.
-- Test files, fixtures, docs, and `features/`/`fixes/` specs are listed as owners, not as callers.
+- Branch `feat/fuzz-infra-release`, HEAD `66c1714808b6d9db89629803eb08a0ac21a7256b`,
+  tree `f79431a0810c248143e668c0b44e82304e4ad37f`. The worktree already had
+  Claudine, runner, workspace configuration and planning edits. The evidence
+  client, fixture corpora and schema files matched HEAD at entry.
+- Canonical repository `yankeeinlondon/rusty-biscuit` (ID `1131837348`).
+  No per-environment or scope-note refs were present locally at entry, so
+  this checkout supplies no new live note receipt or proof of remote absence.
+- The workspace already includes `evidence-client` and `evidence-client-cli`.
+  Public CLI groups include `compatibility`, `verify`, `inspect`, `record-cells`,
+  `publish-receipt`, `retry-predecessor`, `retry-upload`, `scope-record`,
+  `scope-verify`, `hosted`, `reuse`, `anchors`, `retention`, `release`, `plan`,
+  `operator`, notes import/export and promotion. The root `just release-ready`
+  and Python launcher already exist.
+- The launcher and Rust client currently select authority through the optional
+  R2 control object, with notes used when the store is absent or unconfigured.
+  The authority is `notes` here. The forward source is
+  `.github/ci/evidence-authority.json` from the canonical main commit, with an
+  owner-restricted last-success local cache used only on transport outage.
+- Notes currently supply per-environment observations and whole-run reuse.
+  The staged R2 route also permits client-side writes from local producers.
+  The forward R2 route uses create-only Git inbox submissions from hosts,
+  joint inbox/durable reads for planning, and protected Actions ingestion,
+  promotion and acknowledgment. Scope notes remain a separate Git route.
+
+### Forward routes and removal owners
+
+| Archived entries / current caller | Forward route and implementation owner | Verification target |
+| --- | --- | --- |
+| 1–5. Hook, dispatcher, ci-push, review, evidence, host and bucket | **Read main authority**, **Qualify inbox candidates**. Producer staging and create-only push through Git, preserving gate exit precedence and scope notes. **Consolidate Python callers** owns retirement of the fallback publication path. | Hook dispatcher/parity/orchestration, exact-ref replay and ordinary push result |
+| 6–9. Local Just, root Just, cross-check and seed | **Qualify inbox candidates** routes rig and local recording through the same inbox submitter; **Consolidate Python callers** moves local inspection/history while keeping launcher and scope-note behavior. Staged legacy registry and command removal belongs to **Stage exact retirement**. | `test_ci_local`, `test_cross_check`, `test_seed`, `test_evidence_index` and saved-bundle replay |
+| 10–11. Python launcher and canonical planner | **Read main authority**, **Qualify inbox candidates**, **Connect admitted planning**. Thin bootstrap/pin launcher and one planner combine candidates, guard verdict, anchors and inherited blockers. **Consolidate Python callers** owns removing legacy imports; scope projection and dispatcher stay. | Scope, resolved-plan, constraint, authority and workflow contracts |
+| 12–13. `ci-rollup.rs` and `ci-plan-render.rs` | **Qualify inbox candidates** emits inbox ref/commit and durable revision locators. **Connect admitted planning** wires the same plan generation into both renderers. **Consolidate Python callers** owns staged removal of obsolete note locator paths; historical fixtures stay. | `ci-rollup-tests.rs`, `ci-plan-tests.rs` and identical locator facts in both outputs |
+| 14–15. Local evidence and observation-note Python | **Encode public inbox** and **Qualify inbox candidates** stage proof without changing original IDs. **Rehearse authority switch** owns original-byte migration and isolated export; **Consolidate Python callers** owns staged deletion with scope/whole-run behavior already ported. Historical and scope refs are retained. | Parity, differential, retain-before-submit, scope, and migration restart tests |
+| 16. Hosted observation Python | **Encode public inbox**, **Connect protected ingestion** and **Connect admitted planning** keep hosted artifacts and protected archive validation; **Consolidate Python callers** owns staged deletion. | Hosted emit parity, completion and mismatched-archive/run refusal |
+| 17. Whole-run reuse, legacy anchor and certification callers | **Port audit fallback** and **Connect admitted planning** preserve whole-run identity and historical WSL2 audit context; only durable certification advances R2 anchors. **Consolidate Python callers** owns staging Python deletion. | `test_reuse_validation`, `test_evidence_reuse`, anchor and legacy audit pagination cases |
+| 18–19. Evidence index, schemas and mirrors | **Qualify inbox candidates** wires inspection; **Consolidate Python callers** owns staged index removal and retains shared schema, plan and scope projection. Generation writers and mirrors move with their implementing tasks. | Inspector, schema changelog, plan/rollup/archive-guard and strict document checks |
+| 20–21. Release path and distribution | Phase 3 owns draft proposal, guard and authorization; **Connect admitted planning** wires accepted Release PR publication. **Package bootstrap path** preserves first-client bootstrap and version-pin verification. Distribution requires the selected authorization and actual publication result; historical proposal recovery remains explicit. | Release guard and reconciliation, distribution and bootstrap/proof contracts |
+| 22–25. CI, area audit, package and WSL2 workflows | **Connect protected ingestion**, **Port audit fallback** and **Connect admitted planning** own trusted ingestion, one admitted post-merge queue, audit/certification, manual re-check and fork isolation. The same task removes the live nightly; historical schedule readers survive. | Workflow contracts, runner loss, WSL2 archive, recovery and completion suites |
+| 26. release-plz workflow | Phase 3 keeps the dry run and pinned release-plz calculation and replaces the old proposal/publication seam. **Connect admitted planning** wires the protected publisher. | Release calculation, draft lifecycle and workflow contracts |
+| 27. Demo workflow and Worker/D1 tool | **Stage exact retirement** owns the isolated removal patch and protects other resources; **Consolidate Python callers** coordinates capture-parity dependencies so both patches compose. | Legacy vitest suites, fake inventory, zero references and patch application |
+| 28. Previously missing wiring | Ingest workflow, launcher and release-ready recipe exist. **Connect admitted planning** owns their final integration and protected re-check; **Prepare protected operations** owns cutover; **Stage exact retirement** owns the retirement dispatch. | Workflow, installer, authority and operator rehearsal |
+| Bootstrap action/pin and operator commands | **Package bootstrap path** owns version/asset verification. **Prepare protected operations** owns `operator` and protected maintenance/cutover; **Read main authority** replaces the R2 control route. | Installer/pin tests, authority cache matrix, protected runtime acceptance and hermetic rehearsal |
+| Durable indexes and blob readers | **Decouple revision keys** keeps v1 reads, moves writers to v2 and protects concurrent append/cleanup; Phase 3 binds publication to verified snapshots. | Frozen v1 contracts, scripted-clock races and release pin tests |
+
+### Fixture pins
+
+Each tree ID names the complete fixture directory at the starting tree. Use the
+original captured files and their expected outcomes as the regression controls.
+
+| Fixture directory under `evidence-client/tests/fixtures/` | Git tree ID | Regression control |
+| --- | --- | --- |
+| `hosted/emit` | `b7f255d54d7bad6f7877a76309b8fc69deec03a0` | Hosted pass/fail envelopes and producer inputs |
+| `hosted-cell` | `d228bfd05f13c79e7258a646cae0c896f42b53df` | Hosted completion, listing, JUnit and observation bytes |
+| `parity` | `d0b3ab406e45297a890593c3810ea3f41305a71e` | Hook, rig, seed and hosted v3 controls, canonical bytes and both receipt adapters |
+| `qualification` | `2e71b82622e3a85f2ab6f8eaef10b84ede95bed3` | Historical decisions and recorded Git inputs |
+| `differential` | `4c3ea8a0fe3b43e63a908a9555fa48c989d8a88e` | Legacy note replay, inputs, divergence classifications and comparison report |
+| `release-plan` | `e30ee2049b32035d5e05f081b1c50f3728031422` | Current resolved-plan generation |
+| `retention` | `de234fbe38d1fece7ad4ac4c53de932f5df39bfc` | Current sweep and retention behavior |
+| `robustness` | `2ceee363544ca17ad39970a9ba8d9e2048d7afe6` | Current strict document controls and negative inputs |
+
+The parity corpus contains `v-control-hook.json`, `v-control-rig.json`,
+`v-control-seed.json`, `collection-hosted-{pass,fail}.json`,
+`v-receipt-control.json`, and `adapter-v1-receipt.json`. Its manifest
+selects the acceptance and refusal cases used by the L1 parity tests.
+
+### Eligible historical receipts
+
+| Receipt recorded in the existing log | Scope that carries forward |
+| --- | --- |
+| Original Phase 6 native runs: macOS 458/458; Linux and WSL2 411/411 library and 47/47 CLI each | Unchanged client contracts and execution paths on the named environment. Linux and WSL2 excluded the live R2 check. |
+| Original Phase 6 workflow 244/244, distribution 499/499, installer 35/35, planner registry 13/13 | Unchanged workflow, distribution, installer and registry assertions. The WSL2 installer receipt also used a toolchain-free PATH. |
+| Original Phase 7 final macOS L1 491 passed, one skipped, zero slow; lint and tier audit passed; differential 12/12 and selected ci-push 87/87 | Unchanged local contracts, migration/differential cases and direct ci-push integration. |
+
+These checks are historical regression evidence for their recorded inputs,
+subject to cell identity and environment checks for any CI reuse. The Windows
+attempts that hit storage preflight, the skipped live R2 test and the blocked
+activation/retirement attempts supply no passing receipt. A new interface,
+changed fixture or protected live operation needs its own proof.
+
+### Bootstrap and retirement inventory
+
+| Boundary | Files or identities at the starting tree |
+| --- | --- |
+| Bootstrap | `.github/workflows/evidence-client-bootstrap.yml`, `.github/workflows/distribute-binaries.yml`, `.github/actions/setup-evidence-client/{action.yml,install.py}`, `scripts/ci/{evidence_client.py,evidence_client_pin.py}` and `evidence-client/docs/operations.md`. Reserved one-time tag `evidence-client-cli-v0.1.0`. No tracked `.github/ci/evidence-client-pin.json` or `evidence-authority.json`. |
+| Current protected and local operations | `.github/workflows/{evidence-ingest,evidence-maintenance,evidence-monitoring,release-publication}.yml`, `evidence-client/cli/src/{operator,migration,maintenance,hosted,producers,readers}.rs` and `evidence-client/lib/src/{operator,migration,retention}.rs` and their submodules. |
+| Source retirement | `.github/workflows/evidence-store-demo.yml`, `tools/evidence-store/` (including Wrangler config, migration files, capture/provision/deploy/operator/recovery/ingest CLIs and tests), root `just evidence-store`, and repository variable `EVIDENCE_STORE_ENDPOINT`. Preserve any archival proof consumed before the staged deletions. |
+| Legacy resources | Worker, D1 and R2 bucket named `evidence-store-development`. The committed Wrangler D1 ID is `960d8e9e-7a45-4823-bff5-5436c46889a8`. Rate-limit namespaces 1001, 1002 and 1003 are attached to the Worker. Account token IDs are intentionally deferred to verified inventory. |
+| Reported absent at the November 19 inventory | Worker, D1 and bucket `evidence-store-restore-test`. Wrangler carries a zero D1 ID placeholder. Reverify absence in the rehearsal; a placeholder is no deletion candidate. |
+| Protect | Production bucket `rusty-biscuit-evidence`, unrelated D1 `rusty-biscuit`, historical and scope notes, and every unrelated credential. The private `yankeeinlondon/evidence-store-acceptance` repository (ID `1454439808`) is an author-side archive after zero references. |
+
+The development resource names and D1 ID are committed fixture inputs for
+retirement tests. The protected live inventory must confirm actual identity
+and exclusive token ownership before any mutation.
+
+Keep these byte attributes when moving the legacy inputs:
+
+| Historical path | Git attribute | Stored bytes |
+| --- | --- | --- |
+| `{tools/evidence-store,evidence-client}/tests/fixtures/hosted-cell/**` | `-text` | CRLF in `completion/completion.json`, `junit/expected-L1.json` and `observation/observation.json`; LF in `junit/L1/queue.xml` |
+| `evidence-client/tests/fixtures/parity/{loader-trailing-whitespace.json,loader-whitespace-only.txt}` | `-text` | Preserve raw whitespace and line endings |
+| `evidence-client/tests/fixtures/differential/objects.pack` | `binary` | Raw Git pack bytes, with text/diff/merge unset |
+
+### Acceptance checklist
+
+- Host submission, early reuse, failed ingest recovery and acknowledgment → **Encode public inbox**, **Verify inbox provenance**, **Qualify inbox candidates**, **Connect protected ingestion**.
+- Fork-safe all-OS post-merge residual work, known failures, promotion and recovery → **Port audit fallback**, **Connect admitted planning**.
+- Idempotent writes, CAS ordering, grace, pinned citations and two-sweep orphan removal → **Decouple revision keys**.
+- Four-environment release readiness at H, exact guard verdict, author acceptance, publication at A and partial recovery → Phase 3 and **Connect admitted planning**.
+- Consistent authority, protected operations, note migration, rollback and staged cleanup → **Read main authority**, **Package bootstrap path**, **Prepare protected operations**, **Rehearse authority switch**, **Consolidate Python callers**.
+- Exact retirement, Free-plan limits and live conditional semantics → **Stage exact retirement**, **Prepare protected operations**, then production rollout after review.
+- Offline regressions and implementation evidence → **Verify affected scope** and **Close implementation record**.
+
+## Historical caller inventory (November 15)
 
 ## Entries
 

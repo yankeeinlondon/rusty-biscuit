@@ -307,6 +307,7 @@ rulings:
       least 24 hours across two sweeps, the same grace rule as blobs.
       Everything else in cleanup-coordination stands. The bucket holds
       no evidence yet, so no migration is needed.
+os_failing: windows
 ---
 
 # Evidence in R2, computed by hosts and CI
