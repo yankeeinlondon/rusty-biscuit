@@ -22,6 +22,7 @@
 mod adapter;
 mod anchor_envelope;
 mod attachment;
+mod attempt_proof;
 mod cell_record;
 mod command;
 mod cutover_state;
@@ -42,12 +43,20 @@ pub use promotion_boundary::*;
 pub use release_manifest::*;
 pub use adapter::{
     AdaptedReceipt, AdapterOptions, HostReportReader, ReportReadFailure, ReportReader,
-    adapt_receipt, adapt_receipt_with,
+    UNRETAINED_REPORT_SHA256, adapt_receipt, adapt_receipt_retaining, adapt_receipt_with,
 };
 pub use attachment::{
     Attachment, AttachmentManifest, Availability, BlobRef, ReferenceKind, blob_key,
 };
-pub use cell_record::{CellRecord, CellRecordHeader, CollectionGroup};
+pub use attempt_proof::{
+    ATTEMPT_PROOF_KIND, ArchiveProof, ArchiveVerdict, AttemptProof, BuildSettings, CheckOutcome,
+    CheckoutChecks, CheckoutProof, CompanionActivity, CoverageProof, ExecutionMode, ExecutionProof,
+    Isolation, OPERATING_SYSTEMS, OriginalContext, Platform, ProofBinding, Selection, SupplementalRef,
+    ToolVersion, Tools,
+};
+pub use cell_record::{
+    CellRecord, CellRecordHeader, CollectionGroup, FIRST_GENERATION, PROOF_GENERATION,
+};
 pub use command::{
     ArtifactRef, COMMAND_GATES, CommandGroup, CommandObservation, CommandObservationBody,
     CommandRun, Companion, Invocation, command_artifact_problems,
@@ -80,6 +89,17 @@ pub struct Generation {
     pub kind: &'static str,
     pub version: u32,
 }
+
+/// The plan generation the planner writes
+/// (`schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
+pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 8;
+
+/// The plan generation that carries the reporting facts
+/// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`). The highest this client
+/// reads, so it is the `resolved-plan` generation [`EXISTING`] advertises: a
+/// pin that advertises it can read every plan the planner may be switched to
+/// write.
+pub const REPORTING_PLAN_SCHEMA_VERSION: u32 = 9;
 
 /// Existing generations, unchanged by the move to R2.
 pub const EXISTING: &[Generation] = &[
@@ -114,7 +134,7 @@ pub const EXISTING: &[Generation] = &[
     },
     Generation {
         kind: "resolved-plan",
-        version: 8,
+        version: REPORTING_PLAN_SCHEMA_VERSION,
     },
     Generation {
         kind: "results",
@@ -126,8 +146,14 @@ pub const EXISTING: &[Generation] = &[
 /// `schema_version`, and a reader refuses an unknown version before reading
 /// any other field.
 pub const INTRODUCED: &[Generation] = &[
+    // Read at 1 and 2; new records are still written at 1 unless they carry
+    // attempt proofs.
     Generation {
         kind: "cell_record",
+        version: 2,
+    },
+    Generation {
+        kind: "attempt_proof",
         version: 1,
     },
     Generation {

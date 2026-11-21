@@ -109,6 +109,7 @@ fn plan_value() -> Value {
 
 fn plan_at(head: &str) -> Value {
     json!({
+        "schema_version": 8,
         "head": head,
         "base": "a".repeat(40),
         "packages": [{"package": "alpha"}],
@@ -727,7 +728,7 @@ fn historical_schedule_context_requires_its_committed_policy_and_no_certificatio
             MainHistory::reachable().is_ancestor(ancestor, head).await
         }
         async fn tree_entry(&self, _: &ObjectId, path: &str) -> Result<Option<TreeEntry>, EvidenceError> {
-            assert_eq!(path, ".github/ci/environments.json");
+            assert_eq!(path, evidence_client::anchors::ENVIRONMENTS_PATH);
             Ok(self.policy.then(|| TreeEntry { id: ObjectId(TREE.to_owned()), mode: "100644".to_owned(), kind: "blob".to_owned() }))
         }
         async fn tree(&self, _: &ObjectId) -> Result<Option<Vec<RawTreeEntry>>, EvidenceError> { Ok(None) }

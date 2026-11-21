@@ -41,7 +41,7 @@ fn read(forge: &Forge, cache: Option<&AuthorityCache>) -> evidence_client::migra
 
 #[test]
 fn a_pull_request_cannot_select_its_own_authority() {
-    let main = Forge { commit: MAIN, file: Ok(include_bytes!("../../../../.github/ci/evidence-authority.json").to_vec()) };
+    let main = Forge { commit: MAIN, file: Ok(state("notes")) };
     let pr = Forge { commit: NEWER, file: Ok(state("r2")) };
     assert_eq!(read(&pr, None).authority, Authority::R2);
     let reading = read(&main, None);

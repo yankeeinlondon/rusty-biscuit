@@ -175,6 +175,7 @@ pub(crate) enum Method {
     Get,
     Post,
     Put,
+    Delete,
 }
 
 impl Method {
@@ -183,6 +184,7 @@ impl Method {
             Self::Get => "GET",
             Self::Post => "POST",
             Self::Put => "PUT",
+            Self::Delete => "DELETE",
         }
     }
 }
@@ -198,6 +200,7 @@ impl Cloudflare {
             .tls_backend_preconfigured(tls_config()?)
             .https_only(!loopback(&options.base))
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(options.retry.timeout)
             .read_timeout(options.retry.timeout)
             .build()
@@ -212,7 +215,7 @@ impl Cloudflare {
         })
     }
 
-    /// Writes sent so far (each `POST` or `PUT` but the analytics query).
+    /// Writes sent so far, excluding the analytics query.
     pub fn writes(&self) -> u64 {
         self.writes.load(Ordering::Relaxed)
     }
@@ -243,6 +246,7 @@ impl Cloudflare {
                 Method::Get => self.http.get(&url),
                 Method::Post => self.http.post(&url),
                 Method::Put => self.http.put(&url),
+                Method::Delete => self.http.delete(&url),
             }
             .bearer_auth(&self.credentials.token)
             .header("Accept", "application/json")

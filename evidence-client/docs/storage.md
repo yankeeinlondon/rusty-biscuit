@@ -198,6 +198,34 @@ Rules worth knowing:
 - **Blobs written before a failure stay.** They are content-addressed and
   harmless; blob collection removes those no record cites.
 
+### Cell-record generations
+
+A cell record is version 1 or version 2 (see
+[contracts.md](contracts.md#cell-record-generations)). An append merges at the
+higher of the two generations, so a version-1 record that loses the index race
+to a version-2 record is merged into it and the other writer's attempt proofs
+survive. The blobs an attempt proof cites are written and checked like any
+other cited blob.
+
+`append_record_within` appends as a writer that reads cell records only up to a
+given generation, as an older client would. `append_record` uses the highest
+generation this client reads.
+
+```rust,ignore
+use evidence_client::storage::append::append_record_within;
+
+// A writer limited to version 1, as a client of that generation behaves.
+let result = append_record_within(&store, &keys, &scope, &inputs, &record, &bundle, &clock, 1).await;
+```
+
+| What the writer meets | Result | Index |
+|---|---|---|
+| its own record is past its generation | `InvalidInput`, before any read or write | untouched |
+| the indexed revision is past its generation | `IncompatibleVersion` (exit 6) | untouched |
+| a later generation is indexed while it is between read and write (412, then a reread) | `IncompatibleVersion` | names the later record |
+
+A limited writer therefore never replaces a record it cannot read.
+
 ## Reading with limits
 
 `ObjectStore::get(key, limit)` returns a streamed `ObjectBody`. Read it

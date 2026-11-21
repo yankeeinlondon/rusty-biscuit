@@ -180,7 +180,11 @@ mod tests {
                 .no_proxy().timeout(Duration::from_secs(2)).build().unwrap();
             let forge = GitHubMain { client, endpoint, token: None };
             let reading = super::super::read_authority(&forge, &repository, None).await;
-            assert_eq!(reading.authority, super::super::Authority::Notes, "{reading:?}");
+            // The shipped document, whatever state main has committed: an
+            // authority-only PR changes this file and nothing else.
+            let shipped = CutoverState::load(bytes).unwrap();
+            assert_eq!(reading.authority.as_str(), shipped.state, "{reading:?}");
+            assert!(matches!(reading.source, super::super::AuthoritySource::CanonicalMain(_)), "{reading:?}");
             assert_eq!(reading.commit, Some(ObjectId(commit)));
             mock.await.unwrap();
         });

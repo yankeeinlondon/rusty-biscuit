@@ -171,7 +171,10 @@ P3 (alpha v1, beta v3) ──rebase──> M3 (alpha v2, beta v3)
 
 Promoted groups keep their original collection ID, head, tree, observations,
 and retry links byte for byte. Promotion never writes an observation, so it
-never claims a test ran at the merge commit.
+never claims a test ran at the merge commit. A promoted observation's attempt
+proof, with the attachments of the bytes it cites, moves with it unchanged: a
+proof names no storage scope. The copy keeps the source record's generation
+(see [contracts.md](contracts.md#cell-record-generations)).
 
 ### 6. Copies merge into main through the append protocol
 

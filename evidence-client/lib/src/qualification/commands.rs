@@ -1,33 +1,46 @@
-//! Command proofs: the readiness-only resolution of `lint` and `check`
-//! command observations (plan rule 27).
+//! Command proofs: the resolution of `lint` and `check` command
+//! observations under an explicit [`CommandPolicy`].
 //!
-//! This path is new; nothing in the note era proved a lint or check from
-//! durable evidence. It exists for release readiness. Normal execution
-//! reuse never reads it: [`super::decide`] ignores command groups, so lint
-//! still executes when scheduled, a check that compiles unchanged
-//! dependents still executes, and the check-covered-by-L1 substitution is
-//! the only way evidence stands in for a check.
+//! [`CommandPolicy::Release`] is release readiness (plan rule 27): it reads
+//! no attempt proof, and a check that compiles dependents is accepted only
+//! from the exact admitted head with the exact dependent list.
+//! [`CommandPolicy::Scheduling`] lets a version-9 plan's scheduled lint or
+//! check be satisfied: a pass must also carry an attempt proof of a native
+//! run on the planned environment with the planned invocation, tools, build
+//! settings, target kinds, and every companion activity. Scheduling never
+//! credits a check that compiles dependents; [`super::decide`] executes it.
 //!
-//! A command observation qualifies for a plan cell when it is the same cell
-//! and environment, its planned invocation (target kinds, dependents,
-//! companions) is exactly the plan cell's, and its committed inputs are
-//! equivalent to the head's. A check that compiles dependents is accepted
-//! only from the exact admitted head. A pass additionally needs its
+//! Under either policy a command observation qualifies for a plan cell when
+//! it is the same cell and environment, its planned invocation (target
+//! kinds, dependents, companions) is exactly the plan cell's, and its
+//! committed inputs are those of the head: the same tree, or equal gate
+//! input identities at the recorded and requested heads. A pass needs its
 //! original `status.json` and completion record, verified against the
 //! observation's digests and bound to its cell and run; a failure stays
-//! visible without them. Attempts are ordered exactly as test observations
-//! are: a retry link within one run's context, or strict Git ancestry.
+//! visible without them or any proof. Attempts are ordered exactly as test
+//! observations are: a retry link within one run's context, or strict Git
+//! ancestry.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::canonical::python::head as prefix;
-use crate::contracts::{CommandGroup, CommandObservation, command_artifact_problems};
+use crate::contracts::{AttemptProof, CommandGroup, CommandObservation, SupplementalRef, command_artifact_problems};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::keys::CellKey;
 
 use super::CellState;
+use super::execution::{Expectation, command_refusal};
 use super::plan::{Plan, PlannedCell};
+
+/// Which question a command resolution answers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandPolicy {
+    /// May scheduled work be skipped? Needs captured execution proof.
+    Scheduling,
+    /// Does release readiness hold? Exact-head dependent checks, no proof.
+    Release,
+}
 
 /// The original artifact bytes a caller retrieved for one command
 /// observation (by its ID); `None` when unavailable.
@@ -35,6 +48,10 @@ use super::plan::{Plan, PlannedCell};
 pub struct CommandArtifacts {
     pub status: Option<Vec<u8>>,
     pub completion: Option<Vec<u8>>,
+    /// The observation's attempt proof, if its record carries one.
+    pub proof: Option<AttemptProof>,
+    /// Retrieved bytes of the proof's members, by member name.
+    pub supplemental: BTreeMap<String, Vec<u8>>,
 }
 
 /// The readiness decision for one lint or check cell.
@@ -47,9 +64,13 @@ pub struct CommandDecision {
     pub reasons: Vec<String>,
     /// The command observation the acceptance cites.
     pub observation: Option<String>,
+    /// Whether a surviving failure (or a conflict) blocks the cell, as
+    /// opposed to no qualifying evidence.
+    pub failed: bool,
+    pub conflict: bool,
 }
 
-/// Resolves `cell`'s command proofs among `groups` at `head`.
+/// Resolves `cell`'s command proofs among `groups` at `head` under `policy`.
 ///
 /// # Errors
 ///
@@ -62,6 +83,7 @@ pub async fn resolve_command_proofs(
     groups: &[CommandGroup],
     artifacts: &BTreeMap<String, CommandArtifacts>,
     git: &dyn GitObjects,
+    policy: CommandPolicy,
 ) -> Result<CommandDecision, EvidenceError> {
     let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
     let Some(planned) = plan.cell(cell) else {
@@ -103,6 +125,13 @@ pub async fn resolve_command_proofs(
             continue;
         }
         if !planned.dependents.is_empty() {
+            if policy == CommandPolicy::Scheduling {
+                reasons.push(format!(
+                    "not-reusable: {label} command observation {id12} compiled unchanged dependents, \
+                     whose consumer inputs no recorded run binds; it executes"
+                ));
+                continue;
+            }
             if body.head != head.0 {
                 reasons.push(format!(
                     "gate-inputs-changed: {label} command observation {id12} compiled its \
@@ -158,6 +187,25 @@ pub async fn resolve_command_proofs(
                 ));
                 continue;
             }
+            if policy == CommandPolicy::Scheduling {
+                let expectation = Expectation {
+                    plan,
+                    planned,
+                    ran_on: &cell.environment,
+                    label: format!("{label} command observation {id12}"),
+                };
+                let supplied = supplied.cloned().unwrap_or_default();
+                let available = |reference: &SupplementalRef| {
+                    supplied.supplemental.get(&reference.name).is_some_and(|bytes| {
+                        bytes.len() as u64 == reference.bytes
+                            && biscuit_hash::sha256_hash_bytes(bytes) == reference.sha256
+                    })
+                };
+                if let Some(refusal) = command_refusal(supplied.proof.as_ref(), &expectation, &available) {
+                    reasons.push(refusal);
+                    continue;
+                }
+            }
         } else {
             reasons.push(format!(
                 "failed-cell: {label} command observation {id12} failed; failing evidence is \
@@ -167,11 +215,13 @@ pub async fn resolve_command_proofs(
         qualifying.push(observation);
     }
 
-    let decision = |state, reasons, observation| CommandDecision {
+    let decision = |state, reasons, observation, failed, conflict| CommandDecision {
         cell: cell.clone(),
         state,
         reasons,
         observation,
+        failed,
+        conflict,
     };
     if qualifying.is_empty() {
         let state = if considered == 0 {
@@ -179,7 +229,7 @@ pub async fn resolve_command_proofs(
         } else {
             CellState::Rejected
         };
-        return Ok(decision(state, reasons, None));
+        return Ok(decision(state, reasons, None, false, false));
     }
     let mut ancestry: HashMap<(String, String), bool> = HashMap::new();
     let mut survivors = Vec::new();
@@ -202,15 +252,17 @@ pub async fn resolve_command_proofs(
             "conflicting-evidence: {label} has both passing and failing command evidence for \
              the same inputs and nothing orders them"
         ));
-        return Ok(decision(CellState::Rejected, reasons, None));
+        return Ok(decision(CellState::Rejected, reasons, None, false, true));
     }
     if outcomes.contains("fail") {
-        return Ok(decision(CellState::Rejected, reasons, None));
+        return Ok(decision(CellState::Rejected, reasons, None, true, false));
     }
     Ok(decision(
         CellState::Accepted,
         reasons,
         Some(survivors[0].id().to_owned()),
+        false,
+        false,
     ))
 }
 

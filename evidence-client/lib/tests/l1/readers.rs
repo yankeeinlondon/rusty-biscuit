@@ -327,6 +327,57 @@ fn a_note_in_a_fanned_out_notes_tree_is_found() {
     assert!(matches!(verify(&repo, &base, &head, None), ScopeVerification::Hit(_)));
 }
 
+#[test]
+fn a_current_path_replays_only_a_generation_that_states_what_it_needs() {
+    use evidence_client::scope::{CurrentScope, PlanNeed, current_scope};
+    let repo = Repo::new();
+    let base = repo.commit("base");
+    for (generation, dispatch, reporting) in [(7, false, false), (8, true, false), (9, true, true)] {
+        let head = repo.commit(&format!("head {generation}"));
+        let mut plan = scope_plan(&base, &head, None);
+        plan.insert("schema_version", Json::uint(generation));
+        if generation == 9 {
+            plan.insert("environments", Json::Array(Vec::new()));
+            for name in ["reporting_environments", "reporting_requirements", "fresh_output_guards"] {
+                plan.insert(name, Json::Array(Vec::new()));
+            }
+        }
+        let receipt = record(&repo, &plan, &projection(&["alpha"]), &base, &head).expect("recorded");
+        repo.git(&["notes", "--ref", SCOPE_NOTES_REF, "add", "-m", &receipt, &head]);
+        for (need, serves) in [(PlanNeed::Dispatch, dispatch), (PlanNeed::Reporting, reporting)] {
+            match current_scope(verify(&repo, &base, &head, None), need) {
+                CurrentScope::Replay(receipt) => {
+                    assert!(serves, "{generation} {need:?}");
+                    assert_eq!(receipt.plan_generation(), generation);
+                }
+                CurrentScope::Recalculate { generation: carried, reason } => {
+                    assert!(!serves, "{generation} {need:?}");
+                    assert_eq!(carried, generation);
+                    assert!(reason.starts_with(&format!("scope-schema: scope receipt carries a version {generation} plan")), "{reason}");
+                }
+                CurrentScope::Miss(reason) => panic!("{generation} {need:?}: {reason}"),
+            }
+        }
+    }
+    let head = repo.commit("unnoted");
+    assert!(matches!(current_scope(verify(&repo, &base, &head, None), PlanNeed::Dispatch), CurrentScope::Miss(_)));
+}
+
+#[test]
+fn a_receipt_refuses_a_plan_whose_arrays_disagree_with_its_generation() {
+    let repo = Repo::new();
+    let base = repo.commit("base");
+    let head = repo.commit("head");
+    let mut older = scope_plan(&base, &head, None);
+    older.insert("schema_version", Json::uint(8)).insert("fresh_output_guards", Json::Array(Vec::new()));
+    let refused = record(&repo, &older, &projection(&["alpha"]), &base, &head).expect_err("refused");
+    assert!(refused.to_string().contains("carries 'fresh_output_guards', which only version 9 defines"), "{refused}");
+    let mut newer = scope_plan(&base, &head, None);
+    newer.insert("schema_version", Json::uint(9));
+    let refused = record(&repo, &newer, &projection(&["alpha"]), &base, &head).expect_err("refused");
+    assert!(refused.to_string().contains("missing required field 'reporting_environments'"), "{refused}");
+}
+
 fn mktree(repo: &Repo, listing: &str) -> String {
     use std::io::Write as _;
     let mut child = Command::new("git")
@@ -735,7 +786,7 @@ fn alpha(gate: &str) -> CellKey {
 
 fn decided() -> (VerificationRequest, VerificationResult) {
     let plan = Plan::from_bytes(
-        br#"{"cells":[{"package":"alpha","environment":"macos-latest","gate":"L1","reusable":true},{"package":"alpha","environment":"macos-latest","gate":"L2","reusable":true}]}"#,
+        br#"{"schema_version":8,"cells":[{"package":"alpha","environment":"macos-latest","gate":"L1","reusable":true},{"package":"alpha","environment":"macos-latest","gate":"L2","reusable":true}]}"#,
         "plan.json",
     )
     .expect("plan");
@@ -770,6 +821,7 @@ fn decided() -> (VerificationRequest, VerificationResult) {
             origin: "local".to_owned(),
             legacy: false,
             test_filter: None,
+            execution: None,
         }],
         rejections: vec!["newer-failure: alpha/macos-latest/L2 failed".to_owned(), "stale: \u{e9}".to_owned()],
         blocked: BTreeMap::from([(alpha("L2"), "a newer failure".to_owned())]),
@@ -779,6 +831,7 @@ fn decided() -> (VerificationRequest, VerificationResult) {
             ConsultedVersion { key: ObjectKey("rb/prs/12/alpha/x".to_owned()), etag: None },
         ],
         rounds: 1,
+        ..VerificationResult::default()
     };
     (request, result)
 }

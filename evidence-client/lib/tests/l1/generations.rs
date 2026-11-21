@@ -31,10 +31,20 @@ fn existing_generations_match_schema_py() {
         ("certification", "CERTIFICATION_SCHEMA_VERSION"),
         ("expected-listing", "EXPECTED_MANIFEST_SCHEMA_VERSION"),
         ("completion", "COMPLETION_RECORD_SCHEMA_VERSION"),
-        ("resolved-plan", "RESOLVED_PLAN_SCHEMA_VERSION"),
+        // The highest generation read, which is not the one written.
+        ("resolved-plan", "REPORTING_PLAN_SCHEMA_VERSION"),
     ] {
         assert_eq!(version(kind), assigned(schema, constant), "{kind} vs schema.py::{constant}");
     }
+}
+
+#[test]
+fn the_plan_generation_written_and_the_generation_read_match_schema_py() {
+    let schema = include_str!("../../../../scripts/ci/schema.py");
+    assert_eq!(contracts::RESOLVED_PLAN_SCHEMA_VERSION, assigned(schema, "RESOLVED_PLAN_SCHEMA_VERSION"));
+    assert_eq!(contracts::REPORTING_PLAN_SCHEMA_VERSION, assigned(schema, "REPORTING_PLAN_SCHEMA_VERSION"));
+    assert_eq!(version("resolved-plan"), contracts::REPORTING_PLAN_SCHEMA_VERSION);
+    const { assert!(contracts::RESOLVED_PLAN_SCHEMA_VERSION < contracts::REPORTING_PLAN_SCHEMA_VERSION) };
 }
 
 #[test]
@@ -45,9 +55,12 @@ fn results_generation_matches_ci_rollup() {
 
 #[test]
 fn introduced_documents_advertise_their_current_generations_and_names_are_unique() {
-    const REVISION_V2: &[&str] = &["cell_index", "main_pointer", "sweep_manifest", "sweep_pointer", "release_manifest"];
+    // `cell_record` 2 is a read capability: writers keep version 1 until a
+    // record carries attempt proofs.
+    const SECOND_GENERATION: &[&str] =
+        &["cell_index", "main_pointer", "sweep_manifest", "sweep_pointer", "release_manifest", "cell_record"];
     for generation in INTRODUCED {
-        let expected = if REVISION_V2.contains(&generation.kind) { 2 } else { 1 };
+        let expected = if SECOND_GENERATION.contains(&generation.kind) { 2 } else { 1 };
         assert_eq!(generation.version, expected, "{}", generation.kind);
     }
     let mut kinds: Vec<_> = EXISTING.iter().chain(INTRODUCED).map(|generation| generation.kind).collect();

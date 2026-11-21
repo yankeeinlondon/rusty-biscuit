@@ -27,7 +27,7 @@ Some background terms (see [Storage](storage.md) for the store itself):
 ```rust
 use evidence_client::retention::RetentionRequest;
 
-// The daily maintenance sweep over every scope.
+// The maintenance sweep over every scope.
 let certificate = client
     .certify_retention(&RetentionRequest::sweep(context.clone()))
     .await?;
@@ -127,6 +127,9 @@ flowchart TD
 3. **Compact.** Each record is rewritten to what it keeps, stored as a new
    revision with a fresh UUIDv4 attempt key, and the index is moved to it with a conditional
    write (see [Compaction and concurrent appends](#compaction-and-concurrent-appends)).
+   A kept observation keeps its attempt proof and the attachments of the bytes
+   that proof cites; a dropped one loses both. The compacted record keeps its
+   generation, even when no proof is left.
    Compaction never deletes bytes, so it still runs when something else
    blocks deletion.
 4. **Classify orphans.** A revision no index names is deletable only when
@@ -322,3 +325,20 @@ creates and checks that rule (see [Operations](operations.md#provision-the-bucke
 
 - **A reader for legacy receipts:** until one exists, any object under
   `rb/legacy/` cancels deletion.
+
+## Follow a write during a sweep
+
+```mermaid
+flowchart LR
+    Blob[Append stores proof blob] --> Revision[Append stores immutable revision]
+    Revision --> CAS[Append replaces index with exact ETag]
+    CAS --> Live[New citation becomes live]
+    CAS --> Retry[Changed ETag makes append reread and retry]
+    Scan[Sweep scans all live references] --> Mark[First complete unreferenced sweep]
+    Mark --> Recheck[Next complete sweep checks references again]
+    Recheck --> Keep[Keep if cited]
+    Recheck --> Prune[Conditionally prune if still unreferenced]
+```
+
+A report that disappeared before a reader could verify it leaves the cell
+scheduled. A sweep must complete before it contributes to garbage collection.

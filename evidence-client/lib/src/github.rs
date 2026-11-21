@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use crate::inbox;
 use crate::GitObjects;
 use crate::provenance::{DiscoveryBudget, ProvenanceOutcome, verify_submission};
-use crate::qualification::{InboxReader, InboxRound, VerifiedInbox};
+use crate::qualification::{InboxReader, InboxRefVersion, InboxRound, InboxSnapshot, SourceOutage, VerifiedInbox};
 use std::process::{Command, Stdio};
 use std::time::Duration;
 
@@ -711,12 +711,18 @@ impl Discovery<'_> {
                 Ok(page) => page,
                 Err(error) => {
                     result.diagnostics.push(format!("inbox-unavailable: {error}"));
+                    result.unavailable = Some(SourceOutage::ReadFailed);
                     break;
                 }
             };
             for candidate in page.entries {
+                result.snapshot.insert(InboxRefVersion {
+                    reference: candidate.reference.clone(),
+                    commit: candidate.commit.clone(),
+                });
                 if let Err(error) = budget.charge_ref() {
                     result.diagnostics.push(format!("inbox-unavailable: {error}"));
+                    result.unavailable = Some(SourceOutage::ReadFailed);
                     return result;
                 }
                 let diagnostic = match self.verify(&candidate, budget).await {
@@ -742,11 +748,39 @@ impl Discovery<'_> {
             let Some(next) = page.next else { break };
             if !seen.insert(next.clone()) {
                 result.diagnostics.push("inbox-unavailable: pagination did not advance".to_owned());
+                result.unavailable = Some(SourceOutage::ReadFailed);
                 break;
             }
             cursor = Some(next);
         }
         result
+    }
+
+    /// Every listed inbox ref and its commit, bounded like discovery.
+    pub async fn relist(&self) -> InboxSnapshot {
+        let mut listed = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut cursor = None;
+        loop {
+            let page = match self.forge.inbox_refs(cursor.as_deref()).await {
+                Ok(page) => page,
+                Err(error) => return InboxSnapshot::Unavailable(error.to_string()),
+            };
+            for entry in page.entries {
+                listed.insert(InboxRefVersion { reference: entry.reference, commit: entry.commit });
+            }
+            if listed.len() > crate::provenance::INBOX_REF_LIMIT {
+                return InboxSnapshot::Unavailable(format!(
+                    "the inbox lists more than {} refs",
+                    crate::provenance::INBOX_REF_LIMIT
+                ));
+            }
+            let Some(next) = page.next else { return InboxSnapshot::Listed(listed) };
+            if !seen.insert(next.clone()) {
+                return InboxSnapshot::Unavailable("pagination did not advance".to_owned());
+            }
+            cursor = Some(next);
+        }
     }
 }
 
@@ -754,6 +788,10 @@ impl Discovery<'_> {
 impl InboxReader for Discovery<'_> {
     async fn discover(&self, budget: &mut DiscoveryBudget) -> InboxRound {
         self.visit(None, budget).await
+    }
+
+    async fn snapshot(&self, _: &mut DiscoveryBudget) -> Option<InboxSnapshot> {
+        Some(self.relist().await)
     }
 }
 

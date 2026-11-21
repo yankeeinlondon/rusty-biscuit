@@ -1,6 +1,5 @@
 //! `operator`: the evidence authority, bucket provisioning, account usage,
-//! and the capacity inventory. Cutover writes and retirement are not here
-//! yet. The protocol is in `evidence-client/docs/cli.md`; the tasks are in
+//! capacity inventory, and legacy Worker retirement. The protocol is in `evidence-client/docs/cli.md`; the tasks are in
 //! `evidence-client/docs/operations.md`.
 
 use std::path::PathBuf;
@@ -12,6 +11,7 @@ use evidence_client::EvidenceError;
 use evidence_client::canonical::{Json, Object, canonical};
 use evidence_client::operator::cloudflare::{ApiOptions, Cloudflare, Management, api_base};
 use evidence_client::operator::journal::{Entry, Journal, journal_path};
+use evidence_client::operator::retirement;
 use evidence_client::operator::provision::{Mode, ProvisionReport, ProvisionRequest, State, preflight, provision};
 use evidence_client::operator::usage::{UsageReport, UsageState, usage};
 use evidence_client::operator::{BUCKET, inventory};
@@ -48,6 +48,44 @@ pub enum Command {
         #[command(flatten)]
         output: OutputArgs,
     },
+    /// Inventory, verify, or retire the exact legacy Worker store.
+    #[command(subcommand)]
+    RetireWorkerStore(RetirementCommand),
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RetirementCommand {
+    /// Inventory the legacy targets and resources that must survive.
+    Inventory {
+        #[command(flatten)]
+        args: RetirementArgs,
+    },
+    /// Check the current resources against a protected inventory.
+    Verify {
+        #[command(flatten)]
+        args: RetirementArgs,
+        #[arg(long)]
+        inventory: PathBuf,
+    },
+    /// Apply the protected inventory and journal each deletion.
+    Apply {
+        #[command(flatten)]
+        args: RetirementArgs,
+        #[arg(long)]
+        inventory: PathBuf,
+        /// Append-only journal uploaded with the protected workflow's receipt.
+        #[arg(long)]
+        journal: PathBuf,
+    },
+}
+
+#[derive(Args, Debug)]
+pub struct RetirementArgs {
+    /// Full SHA admitted by the protected retirement workflow.
+    #[arg(long)]
+    expected_main: String,
+    #[command(flatten)]
+    output: OutputArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -128,7 +166,39 @@ pub fn dispatch(command: &Command) -> ExitCode {
         }
         Command::Usage { journal, output } => run(output, usage_command(journal)),
         Command::Inventory { journal, output } => run(output, inventory_command(journal)),
+        Command::RetireWorkerStore(command) => match command {
+            RetirementCommand::Inventory { args } => run(&args.output, retire(args, None, None)),
+            RetirementCommand::Verify { args, inventory } => run(&args.output, retire(args, Some(inventory), None)),
+            RetirementCommand::Apply { args, inventory, journal } => run(&args.output, retire(args, Some(inventory), Some(journal))),
+        },
     }
+}
+
+async fn retire(
+    args: &RetirementArgs,
+    inventory: Option<&PathBuf>,
+    journal: Option<&PathBuf>,
+) -> Result<(Rendered, u8), EvidenceError> {
+    let expected = inventory.map(|path| {
+        let bytes = crate::support::read(path)?;
+        retirement::Inventory::parse(&bytes)
+            .map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", path.display())))
+    }).transpose()?;
+    let token = env("CLOUDFLARE_RETIREMENT_API_TOKEN").filter(|token| !token.is_empty())
+        .ok_or_else(|| EvidenceError::InvalidInput("CLOUDFLARE_RETIREMENT_API_TOKEN is required".to_owned()))?;
+    let credentials = Management::from_env(|name| {
+        if name == "CLOUDFLARE_API_TOKEN" { Some(token.clone()) } else { env(name) }
+    })?;
+    let options = ApiOptions { base: api_base(env)?, ..ApiOptions::default() };
+    let api = Cloudflare::new(credentials, options)?;
+    let head = &args.expected_main;
+    let result = match (expected.as_ref(), journal) {
+        (Some(expected), Some(path)) => retirement::apply(&api, head, expected, path, now()?).await?,
+        (Some(expected), None) => retirement::verify_inventory(&api, head, expected).await?,
+        (None, _) => retirement::inventory(&api, head).await?,
+    };
+    let data = parse(&canonical(&result.to_json()))?;
+    Ok((Rendered { data, prose: vec![heading("Legacy Worker store retirement".to_owned())] }, 0))
 }
 
 fn home() -> Result<PathBuf, EvidenceError> {

@@ -140,8 +140,8 @@ are **planned**.
 
 ```sh
 evidence-client verify --plan plan.json --base <sha> --head <sha> \
-  [--rejections rejected.json] [--repo .] [--pull-request N | --branch refs/heads/<name>] \
-  --output json
+  [--rejections rejected.json] [--advisory advisory.json] [--repo .] \
+  [--pull-request N | --branch refs/heads/<name>] --output json
 ```
 
 `verify` decides every cell of the plan at `--head` against stored
@@ -160,11 +160,18 @@ the decision is a human table. `--cells` is accepted for callers of
   longer bounds what is read.
 - **`--rejections FILE`** is written only for a completed evaluation, with
   the bytes the Python wrote (`json.dumps(rejections, indent=0)`).
+- **`--advisory FILE`** also writes the
+  [`ci-evidence-advisory`](contracts.md#ci-evidence-advisory) document of the
+  same evaluation: one typed outcome per requirement of the plan. It needs a
+  version 9 plan (exit 2 otherwise, before the authority is read) and is
+  written only for a completed evaluation. If it cannot be written, a
+  `warning: advisory-unavailable: …` line goes to stderr and the exit code
+  is unchanged.
 
 Stdout is one `decision` document, version 1:
 
 ```json
-{"accepted":[…],"base":"<sha>|null","blocked":[{"environment":"macos-latest","gate":"L1","package":"sniff","reason":"…"}],
+{"accepted":[…],"accepted_policy":"decided","base":"<sha>|null","blocked":[{"environment":"macos-latest","gate":"L1","package":"sniff","reason":"…"}],
  "cells":[{"blocker":null,"candidates":["<observation id>"],"environment":"macos-latest","evidence":{…},
            "gate":"L1","package":"sniff","reasons":[],"state":"accepted"}],
  "consulted":[{"etag":"\"…\"","key":"rb/main/…"}],"head":"<sha>","kind":"decision",
@@ -176,7 +183,8 @@ Stdout is one `decision` document, version 1:
 | Member | Meaning |
 | --- | --- |
 | `cells` | one entry per plan cell, in plan order. `state` is `accepted`, `missing`, `rejected`, or `unavailable`; only `accepted` lets work be skipped, and its `evidence` is the entry the planner applies |
-| `accepted` | exactly the array `verify --cells` printed: every resolved cell's accepted entry, before plan policy |
+| `accepted_policy` | `decided` for a version 9 plan, `resolved` before it |
+| `accepted` | under `resolved`, exactly the array `verify --cells` printed: every resolved cell's accepted entry, before plan policy. Under `decided`, the evidence of every `accepted` cell in plan order, after plan policy: a check covered by its L1 says `covered_by: "L1"`, and a lint or check proved by its own command says `covered_by: "command"` and `completion: "complete"`, with no test counts |
 | `rejections` | exactly the list the Python wrote to `--rejections` |
 | `blocked` | `blocking_evidence`'s map as a list, for `affected_scope.inherited_blockers` |
 | `consulted` | every index and legacy key read and the ETag seen (`null` for absent) |
@@ -231,7 +239,10 @@ Git only and no evidence authority. Neither takes `--output`.
   JSON object, or the receipt does not validate; nothing is printed then.
 - **`scope-verify`** on a hit writes the carried plan to `--plan-out` and
   its scope projection to `--scope-out` (canonical JSON, no newline) and
-  exits 0 with nothing on stdout. On a miss it writes the coded reason and a
+  exits 0 with nothing on stdout. A receipt carrying a version 7 plan is a
+  miss, so the current planner calculates scope; version 8 and 9 plans
+  replay. On a miss the command
+  writes the coded reason and a
   newline to `--reason-out`, prints `scope-verify: <reason>` on stderr, and
   exits 3. An unknown `--event` is exit 2.
 
@@ -532,3 +543,18 @@ page:
   result that is `alert` or `unavailable` still prints its document.
 - **`CLOUDFLARE_API_BASE_URL`** overrides the API base: any `https://` URL,
   or `http://` to a loopback address (tests).
+
+### `operator retire-worker-store`
+
+- `inventory --expected-main SHA --output json` produces the redacted v1
+  inventory for the protected workflow.
+- `verify --expected-main SHA --inventory FILE --output json` rereads the
+  exact targets against that inventory.
+- `apply --expected-main SHA --inventory FILE --journal FILE --output json`
+  checks the identities again, deletes the eligible resources, and reports
+  the surviving resources. It appends a journal entry before each deletion.
+
+The commands read the short-lived `CLOUDFLARE_RETIREMENT_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`. Use the
+[protected retirement workflow](retirement.md) for inventory and apply so
+the run can prove their source commit, prerequisites, and receipt chain.

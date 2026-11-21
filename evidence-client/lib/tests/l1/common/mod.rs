@@ -34,6 +34,36 @@ pub fn ready<F: Future>(future: F) -> F::Output {
     })
 }
 
+/// A pared-down plan sample tagged with the generation it stands for.
+///
+/// Qualification samples (and the shared Python corpus) carry only the
+/// fields qualification reads, with no `schema_version`. The production reader
+/// refuses an unversioned plan, so a fixture builder tags its sample as the
+/// version-8 plan it abbreviates before handing it over; an explicit version
+/// is left alone.
+pub fn plan_sample(mut plan: Value) -> Value {
+    if let Some(root) = plan.as_object_mut() {
+        root.entry("schema_version").or_insert_with(|| Value::from(8));
+    }
+    plan
+}
+
+/// [`plan_sample`] over serialized bytes, inserted as text so a duplicate
+/// key or trailing content the sample exists to exercise survives. Bytes
+/// that do not parse as an unversioned object pass through unchanged.
+pub fn plan_sample_bytes(bytes: &[u8]) -> Vec<u8> {
+    let unversioned = serde_json::from_slice::<Value>(bytes)
+        .ok()
+        .and_then(|plan| plan.as_object().map(|root| !root.contains_key("schema_version")))
+        .unwrap_or(false);
+    let Some(open) = bytes.iter().position(|byte| *byte == b'{').filter(|_| unversioned) else {
+        return bytes.to_vec();
+    };
+    let empty = bytes[open + 1..].iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'}');
+    let tag: &[u8] = if empty { br#""schema_version":8"# } else { br#""schema_version":8,"# };
+    [&bytes[..=open], tag, &bytes[open + 1..]].concat()
+}
+
 pub fn json(path: &Path) -> Value {
     let text = std::fs::read(path).unwrap_or_else(|error| panic!("{}: {error}", path.display()));
     serde_json::from_slice(&text).unwrap_or_else(|error| panic!("{}: {error}", path.display()))

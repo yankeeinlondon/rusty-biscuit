@@ -15,9 +15,9 @@ The area has two packages:
 The library is being built in stages. Evaluation, recording and replay,
 the R2 transport, promotion, coverage anchors, retention, release
 readiness and authorization, hosted ingestion, scope receipts, local
-inspection, and the evidence authority are built; every caller stays on the
-Git-note path until the authority is switched to R2. See [the overview](docs/overview.md)
-for what exists and what is planned.
+inspection, and the evidence authority are implemented. Read the current
+authority before planning or publishing. The protected cutover guide covers
+the transition from Git notes to R2.
 
 ## Install
 
@@ -29,7 +29,7 @@ just install          # from this directory
 
 ```sh
 $ evidence-client compatibility
-{"client_version":"0.1.0","existing":{"collection":3,...},"introduced":{"cell_record":1,...},"kind":"compatibility","schema_version":1}
+{"client_version":"0.1.0","existing":{"collection":3,...},"introduced":{"cell_record":2,...},"kind":"compatibility","schema_version":1}
 $ evidence-client operator cutover --output json
 {"authority":"notes","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"cutover_reading","reason":"Bootstrap and migration staging","repository_id":1131837348,"schema_version":1,"source":"canonical_main"}
 ```
@@ -74,3 +74,5 @@ acknowledge the exact inbox ref. See the
 - [Operations](docs/operations.md): provisioning the bucket, its lifecycle rule and
   tokens, usage monitoring, and the capacity inventory
 - [Dependencies](docs/dependencies.md)
+
+- [Retirement](docs/retirement.md) explains how to inventory and retire the legacy Worker.

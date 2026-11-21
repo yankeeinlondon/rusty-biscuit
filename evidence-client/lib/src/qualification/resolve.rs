@@ -16,14 +16,15 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use crate::canonical::python::{head as prefix, repr, repr_list, repr_string, str_of};
 use crate::canonical::{Json, JsonString, Object, load_strict};
 use crate::contracts::{
-    MEMBER_LIMIT, Observation, ParsedCollection, ReportReference,
-    validate_receipt,
+    AttemptProof, ExecutionMode, MEMBER_LIMIT, Observation, ParsedCollection, ReportReference,
+    SupplementalRef, validate_receipt,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, Unproved, gate_input_identity};
 use crate::keys::CellKey;
 
-use super::plan::Plan;
+use super::execution::{Expectation, test_refusal};
+use super::plan::{Plan, PlanGeneration};
 
 const NOTES_PREFIX: &str = "refs/notes/ci-local";
 /// `schema.UNRECORDED_MEASUREMENT`.
@@ -71,6 +72,9 @@ pub struct Candidate {
     /// The requested cells the caller found this document under, so a
     /// document-level problem reaches their decisions. Empty for a scan.
     pub found_for: Vec<CellKey>,
+    /// Attempt proofs of the document's observations, by observation ID.
+    /// An observation without one is judged by its own fields alone.
+    pub proofs: BTreeMap<String, AttemptProof>,
 }
 
 /// The proof document an observation's `proof` digest names.
@@ -124,6 +128,12 @@ pub trait Availability: Sync {
     /// `Unchecked` skips the proof check entirely, as the note era did for
     /// a producer whose proof it could not reach.
     fn proof(&self, observation: &Observation, file: ProofFile) -> Retained;
+    /// The bytes an attempt proof cites. Without an answer a proof-bearing
+    /// pass is refused, never credited.
+    fn supplemental(&self, observation: &Observation, reference: &SupplementalRef) -> Retained {
+        let _ = (observation, reference);
+        Retained::Unretained { holder: "the evidence store".to_owned() }
+    }
 }
 
 /// One problem string, and the cells whose decisions it concerns.
@@ -146,6 +156,9 @@ pub struct AcceptedEvidence {
     pub origin: String,
     pub legacy: bool,
     pub test_filter: Option<String>,
+    /// How the credited attempt executed, from its attempt proof; `None`
+    /// for an attempt without one.
+    pub execution: Option<ExecutionMode>,
 }
 
 /// Everything the resolver decided, before plan policy (reusability, the
@@ -162,6 +175,10 @@ pub struct Resolution {
     pub known_failures: BTreeMap<CellKey, Object>,
     /// Identifiers of the candidates each cell considered, newest first.
     pub considered: BTreeMap<CellKey, Vec<String>>,
+    /// The blocked cells whose survivors are unordered passes and failures.
+    pub conflicts: BTreeSet<CellKey>,
+    /// The blocked cells whose survivors all failed.
+    pub failures: BTreeSet<CellKey>,
 }
 
 struct Entry {
@@ -177,6 +194,7 @@ struct Entry {
     legacy: bool,
     identifier: String,
     retries: BTreeSet<String>,
+    proof: Option<AttemptProof>,
 }
 
 impl Entry {
@@ -278,6 +296,7 @@ pub async fn resolve(
                 head,
                 &label,
                 git,
+                availability,
                 &mut identities,
             )
             .await?;
@@ -340,6 +359,7 @@ pub async fn resolve(
                 ),
                 cells: vec![key.clone()],
             });
+            resolution.conflicts.insert(key.clone());
             resolution.blocked.insert(
                 key,
                 "passing and failing results for its inputs that nothing orders".to_owned(),
@@ -360,6 +380,7 @@ pub async fn resolve(
                 evidence.insert("reason", reason.as_str());
                 resolution.known_failures.insert(key.clone(), evidence);
             }
+            resolution.failures.insert(key.clone());
             resolution.blocked.insert(key, reason);
             continue;
         }
@@ -372,6 +393,7 @@ pub async fn resolve(
             origin: origin.clone(),
             legacy: entry.legacy,
             test_filter: entry.test_filter().map(str::to_owned),
+            execution: entry.proof.as_ref().map(|proof| proof.execution.mode),
         });
     }
     resolution.rejections = rejections;
@@ -527,6 +549,7 @@ impl Reader<'_> {
                     host: object.get("host").cloned(),
                     legacy: false,
                     retries: BTreeSet::new(),
+                    proof: None,
                 }
             })
             .collect())
@@ -581,6 +604,7 @@ impl Reader<'_> {
                     host: None,
                     legacy: true,
                     retries: BTreeSet::new(),
+                    proof: None,
                 }
             })
             .collect()
@@ -680,6 +704,7 @@ impl Reader<'_> {
                 host: None,
                 legacy: false,
                 retries,
+                proof: candidate.proofs.get(observation.id()).cloned(),
             });
         }
         Ok(entries)
@@ -854,6 +879,7 @@ async fn qualification(
     head: &ObjectId,
     label: &str,
     git: &dyn GitObjects,
+    availability: &dyn Availability,
     identities: &mut HashMap<(ObjectId, Vec<String>, String), InputIdentity>,
 ) -> Result<(String, Option<String>), EvidenceError> {
     let commit9 = prefix(&entry.commit.0, 9);
@@ -916,7 +942,50 @@ async fn qualification(
     {
         return Ok((origin.to_owned(), Some(refusal)));
     }
+    if let Some(observation) = &entry.observation
+        && entry.text("outcome") == "pass"
+        && let Some(refusal) = execution_refusal(entry, observation, key, plan, label, availability)
+    {
+        return Ok((origin.to_owned(), Some(refusal)));
+    }
     Ok((origin.to_owned(), None))
+}
+
+/// Why a passing observation's execution does not prove `key`, or `None`.
+///
+/// With an attempt proof, the proof is compared with the plan
+/// ([`test_refusal`]). Without one the observation keeps its earlier
+/// standing, except that a version-9 cell owing companion suites needs
+/// proof of them, which no observation field carries.
+fn execution_refusal(
+    entry: &Entry,
+    observation: &Observation,
+    key: &CellKey,
+    plan: &Plan,
+    label: &str,
+    availability: &dyn Availability,
+) -> Option<String> {
+    let planned = plan.cell(key)?;
+    let described = format!("{label} observation {}", prefix(observation.id(), 12));
+    let Some(proof) = &entry.proof else {
+        if plan.generation() == PlanGeneration::V9 && !planned.companions.is_empty() {
+            let names: Vec<&str> = planned.companions.iter().map(|companion| companion.name.as_str()).collect();
+            return Some(format!(
+                "execution-companions: {described} carries no attempt proof of companion suite(s) {}",
+                repr_list(&names)
+            ));
+        }
+        return None;
+    };
+    let expectation = Expectation { plan, planned, ran_on: &entry.environment, label: described };
+    let available = |reference: &SupplementalRef| match availability.supplemental(observation, reference) {
+        Retained::Bytes(bytes) => {
+            bytes.len() as u64 == reference.bytes && biscuit_hash::sha256_hash_bytes(&bytes) == reference.sha256
+        }
+        Retained::Verified => true,
+        Retained::Unchecked | Retained::Unretained { .. } | Retained::Unretrievable => false,
+    };
+    test_refusal(proof, &expectation, &available)
 }
 
 async fn cached_identity(

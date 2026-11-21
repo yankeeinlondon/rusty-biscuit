@@ -157,8 +157,22 @@ flowchart TD
 | Note generation | Becomes |
 | --- | --- |
 | version 3 collection | one bundle per note; every observation keeps its ID and canonical bytes |
-| version 2 receipt | adapted to a collection exactly once; the adapted observations are journaled and never re-adapted |
+| version 2 receipt | adapted to a collection exactly once; the adapted observations are journaled and never re-adapted (see below for a cell whose report is gone) |
 | version 1 receipt | the note's bytes, unchanged, as `rb/legacy/<environment>/<tree>.json` (an exact-tree record) |
+
+A version-2 receipt names each cell's report by path only, so the
+adapter reads the report to record its digest. When a completed cell's
+report is no longer on the host, the cell is still adapted and imported:
+its outcome, counts, and failed tests are kept exactly, and its report
+reference carries a digest of 64 zeros and a length of 0, which no bytes
+can match. That cell is journaled `unavailable`. A failure stays visible
+to verification, and a pass can never qualify. The other cells of the same
+receipt are imported with their reports as usual, and a receipt whose
+reports are all present adapts to exactly the observation IDs it always
+did. For example, a receipt with a passing `alpha` whose report is present
+and a failing `beta` whose report expired imports `alpha` as `imported`
+with its report bytes and `beta` as `unavailable`; verification then
+rejects `beta` for its failure.
 
 For each cell (`{package, environment, gate}`, and the test filter when
 one is present) the import keeps the newest result, the newest pass, and
@@ -185,7 +199,7 @@ exactly one disposition, with a written justification.
 | `imported` | written, or about to be written, by the journal write it names |
 | `duplicate` | the same note blob on the same commit, or the same observation ID, was already decided in another note |
 | `rejected` | not importable: not on `main`, malformed, another environment's or commit's, or its commit or blob is gone |
-| `unavailable` | imported for its history, but a report or proof byte could not be retrieved, so it can never qualify as a pass; a version-2 receipt whose report cannot be read is not adapted and is journaled `unavailable` |
+| `unavailable` | imported for its history, but a report or proof byte could not be retrieved, so it can never qualify as a pass |
 | `superseded-not-imported` | a newer observation of the same lane supersedes it |
 
 ### The journal
@@ -261,3 +275,10 @@ the target does not hold the commit, the existing note is not a version-3
 collection or is another environment's, or an observation ID already in
 the note has different content. Without a journal there is nothing to roll
 back (exit 7).
+
+## Retire the legacy service
+
+Complete the protected recovery and preserve its receipt before applying the
+staged notes cleanup. Retire the demonstration Worker separately using the
+[retirement workflow](retirement.md). The old Git references remain available
+for explicit export, rollback and historical inspection.

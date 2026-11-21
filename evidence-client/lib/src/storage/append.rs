@@ -4,7 +4,8 @@
 //! at a fresh attempt key), then the cell index
 //! (create, or replace by ETag after rereading and merging), and finally a
 //! check that every cited blob still exists, restoring any missing one from
-//! the caller's retained bytes. Main's `latest.json` pointer is not written
+//! the caller's retained bytes. A merged revision keeps the higher of the
+//! two cell-record generations. Main's `latest.json` pointer is not written
 //! here: advancing it needs ancestry. See `evidence-client/docs/storage.md`.
 
 use std::collections::BTreeMap;
@@ -17,7 +18,7 @@ use tokio::time::{Instant, timeout_at};
 use crate::client::{Clock, SystemClock};
 use crate::contracts::{
     Availability, BlobRef, CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, Document, DocumentError,
-    MEMBER_LIMIT, RECORD_SIZE_LIMIT,
+    FIRST_GENERATION, MEMBER_LIMIT, RECORD_SIZE_LIMIT,
 };
 use crate::error::EvidenceError;
 use crate::keys::{CellKey, InputDescriptor, Keys, Scope};
@@ -141,6 +142,37 @@ pub async fn append_record_with_clock(
     blobs: &dyn BlobSource,
     clock: &dyn Clock,
 ) -> Result<AppendReceipt, EvidenceError> {
+    let highest = crate::contracts::generation(CellRecord::KIND).map_or(FIRST_GENERATION, |found| found.version);
+    append_record_within(store, keys, scope, inputs, record, blobs, clock, highest).await
+}
+
+/// Appends as a writer that reads and writes cell records only up to
+/// `generation`, as a client of that generation would. An indexed revision
+/// of a later generation, read first or after a lost index race, is refused
+/// and never replaced; a merge never lowers the indexed generation.
+///
+/// # Errors
+///
+/// As [`append_record`]; `InvalidInput` when `record` is past `generation`;
+/// `IncompatibleVersion` when the indexed revision is, with the index left
+/// as it was.
+#[allow(clippy::too_many_arguments)]
+pub async fn append_record_within(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    scope: &Scope,
+    inputs: &InputDescriptor,
+    record: &CellRecord,
+    blobs: &dyn BlobSource,
+    clock: &dyn Clock,
+    generation: u32,
+) -> Result<AppendReceipt, EvidenceError> {
+    if record.generation() > generation {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the record is cell_record version {}; this writer writes at most version {generation}",
+            record.generation()
+        )));
+    }
     let header = record.header();
     let scope_text = scope.label();
     let inputs_text = inputs.segments()?.join("/");
@@ -159,6 +191,7 @@ pub async fn append_record_with_clock(
         cell,
         inputs,
         index_key: &index_key,
+        generation,
     };
 
     let incoming = cited_blobs(record);
@@ -295,6 +328,8 @@ struct Target<'a> {
     cell: &'a CellKey,
     inputs: &'a InputDescriptor,
     index_key: &'a ObjectKey,
+    /// The highest cell-record generation this writer reads.
+    generation: u32,
 }
 
 impl Target<'_> {
@@ -347,6 +382,13 @@ impl Target<'_> {
         let content = body.bytes().await?;
         let record = index.verify_record(&content, self.keys.repository_id, self.scope, self.cell, self.inputs)
             .map_err(|error| error.into_stored_error(&revision.0))?;
+        if record.generation() > self.generation {
+            return Err(EvidenceError::IncompatibleVersion {
+                kind: CellRecord::KIND.to_owned(),
+                found: record.generation().to_string(),
+                supported: self.generation.to_string(),
+            });
+        }
         Ok(Some(Current {
             etag,
             revision,

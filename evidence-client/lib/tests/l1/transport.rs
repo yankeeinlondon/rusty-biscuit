@@ -481,7 +481,7 @@ impl LocalBytes for Quiet {
 #[test]
 fn evaluation_through_the_real_adapter_never_lists() {
     let context = RepositoryContext::rusty_biscuit();
-    let plan = json!({"cells": [
+    let plan = json!({"schema_version": 8, "cells": [
         {"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true},
         {"package": "beta", "environment": "ubuntu-latest", "gate": "L1", "reusable": true, "test_filter": "test(beta::fast)"},
     ]});

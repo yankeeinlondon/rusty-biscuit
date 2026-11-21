@@ -21,10 +21,13 @@ use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::{InputDescriptor, Keys};
 use evidence_client::storage::ObjectKey;
 use evidence_client::storage::r2::{R2Options, R2Settings, R2Store};
-use evidence_client::storage::append::{APPEND_ROUNDS, AppendOutcome, AppendReceipt, BlobSource, append_record, append_record_with_clock};
-use evidence_client::{CellKey, Clock, EvidenceError, RepositoryContext, Scope};
+use evidence_client::storage::append::{
+    APPEND_ROUNDS, AppendOutcome, AppendReceipt, BlobSource, append_record, append_record_with_clock, append_record_within,
+};
+use evidence_client::{CellKey, Clock, EvidenceError, RepositoryContext, Scope, SystemClock};
 use serde_json::{Value, json};
 
+use crate::attempt_proofs::{LISTING, listing_blob, proven};
 use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::ready;
 use crate::common::s3_fake::{Reply, S3Fake};
@@ -173,9 +176,10 @@ impl Retained {
         Self::reads(u32::MAX)
     }
 
-    /// Both report contents, each readable `reads` times.
+    /// Both report contents and the attempt-proof listing, each readable
+    /// `reads` times.
     fn reads(reads: u32) -> Self {
-        let blobs = [REPORT, OTHER].map(|content| (sha256(content.as_bytes()), (Bytes::from(content), reads)));
+        let blobs = [REPORT, OTHER, LISTING].map(|content| (sha256(content.as_bytes()), (Bytes::from(content), reads)));
         Self(Mutex::new(BTreeMap::from(blobs)))
     }
 
@@ -740,4 +744,108 @@ fn an_index_naming_an_absent_revision_is_malformed() {
     let error = append(&store, &record(&[collection("fail", "two")])).expect_err("dangling");
 
     assert!(matches!(&error, EvidenceError::Malformed { reason, .. } if reason.contains("absent")), "{error}");
+}
+
+// --- Cell-record generations -----------------------------------------------------------
+
+/// `record` at version 2, proving its first observation.
+fn proven_first(record: &CellRecord) -> CellRecord {
+    let id = record.groups()[0].observations()[0].id().to_owned();
+    proven(record, &[id.as_str()])
+}
+
+fn append_as(store: &MemoryStore, record: &CellRecord, generation: u32) -> Result<AppendReceipt, EvidenceError> {
+    ready(append_record_within(store, &keys(), &Scope::Main, &inputs(), record, &Retained::all(), &SystemClock, generation))
+}
+
+#[test]
+fn a_v1_append_that_loses_the_race_to_a_v2_record_keeps_its_proof() {
+    let store = MemoryStore::new();
+    let first = record(&[collection("pass", "one")]);
+    let theirs = proven_first(&record(&[collection("fail", "theirs")]));
+    let ours = record(&[collection("fail", "ours")]);
+    publish(&store, &first);
+    let raced = first.merge(&theirs).expect("mergeable");
+    assert_eq!(raced.generation(), 2);
+    let (revision, text, index) = published(&raced);
+    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
+        objects.insert(&revision, text.clone());
+        objects.insert(INDEX, index.clone());
+        None
+    });
+
+    let receipt = append(&store, &ours).expect("appended");
+
+    assert_eq!((receipt.outcome, receipt.rounds), (AppendOutcome::Merged, 2));
+    let now = indexed(&store);
+    assert_eq!(now.generation(), 2, "the merge keeps the higher generation");
+    assert_eq!(now.attempt_proofs(), theirs.attempt_proofs(), "the other writer's proof survives");
+    assert_eq!(observation_count(&now), 3);
+    assert!(store.bytes(&keys().blob(&listing_blob().sha256).expect("blob key").0).is_some(), "the proof's member blob is stored");
+}
+
+#[test]
+fn a_v1_only_writer_refuses_an_indexed_v2_record_and_leaves_it() {
+    let store = MemoryStore::new();
+    let existing = proven_first(&record(&[collection("pass", "one")]));
+    publish(&store, &existing);
+    let index = store.bytes(INDEX);
+
+    let error = append_as(&store, &record(&[collection("fail", "ours")]), 1).expect_err("refused");
+
+    assert!(
+        matches!(&error, EvidenceError::IncompatibleVersion { kind, found, supported } if (kind.as_str(), found.as_str(), supported.as_str()) == ("cell_record", "2", "1")),
+        "{error}"
+    );
+    assert_eq!(store.bytes(INDEX), index);
+    assert_eq!(writes(&store, REVISIONS), 0, "nothing is written past the blobs");
+    assert_eq!(indexed(&store), existing);
+}
+
+#[test]
+fn a_v1_only_writer_refuses_a_v2_record_installed_by_a_lost_race() {
+    let store = MemoryStore::new();
+    let first = record(&[collection("pass", "one")]);
+    publish(&store, &first);
+    let raced = first.merge(&proven_first(&record(&[collection("fail", "theirs")]))).expect("mergeable");
+    let (revision, text, index) = published(&raced);
+    store.hook(Op::PutMatch, INDEX, 1, move |objects| {
+        objects.insert(&revision, text.clone());
+        objects.insert(INDEX, index.clone());
+        None
+    });
+
+    let error = append_as(&store, &record(&[collection("fail", "ours")]), 1).expect_err("refused after the reread");
+
+    assert!(matches!(error, EvidenceError::IncompatibleVersion { .. }), "{error}");
+    assert_eq!(indexed(&store), raced, "the version-2 record is never replaced");
+    assert_eq!(store.count(Op::PutMatch), 1, "the lost race was the only index write");
+}
+
+#[test]
+fn a_v1_only_writer_refuses_to_write_a_v2_record() {
+    let store = MemoryStore::new();
+
+    let error = append_as(&store, &proven_first(&record(&[collection("pass", "one")])), 1).expect_err("refused");
+
+    assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
+    assert!(store.calls().is_empty(), "nothing is read or written");
+}
+
+#[test]
+fn a_v2_merge_over_the_revision_limit_keeps_the_existing_record() {
+    let store = MemoryStore::new();
+    let first = record(&[big_collection("one", 60)]);
+    let second = proven_first(&record(&[big_collection("two", 60)]));
+    assert!(canonical(&second).len() < RECORD_SIZE_LIMIT);
+    append(&store, &first).expect("first");
+    let index = store.bytes(INDEX);
+    let revisions = writes(&store, REVISIONS);
+
+    let error = append(&store, &second).expect_err("too large");
+
+    assert!(matches!(&error, EvidenceError::RecordFull { reason, .. } if reason.contains("record-too-large")), "{error}");
+    assert_eq!(store.bytes(INDEX), index, "the existing record stays indexed");
+    assert_eq!(writes(&store, REVISIONS), revisions);
+    assert_eq!(indexed(&store).generation(), 1);
 }

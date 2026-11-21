@@ -11,6 +11,10 @@ use crate::reuse::ActionsApi;
 
 use super::{EnvironmentPolicy, JOBS_MAX_PAGES, JOBS_PAGE_SIZE, WORKFLOW_PATH, legacy_audits_passed};
 
+/// The environment table a historical run is read against, at that run's
+/// own revision.
+pub const ENVIRONMENTS_PATH: &str = ".github/ci/environments.json";
+
 /// Historical run whose own policy and audits can explain its scope.
 #[derive(Debug)]
 pub struct HistoricalAnchor {
@@ -50,14 +54,14 @@ pub async fn historical_anchors(
             if revision.to_raw().is_none() || git.is_ancestor(&revision, head).await? != Some(true) {
                 continue;
             }
-            let Some(entry) = git.tree_entry(&revision, ".github/ci/environments.json").await? else {
+            let Some(entry) = git.tree_entry(&revision, ENVIRONMENTS_PATH).await? else {
                 continue;
             };
             if !entry.mode.starts_with("100") {
                 continue;
             }
             let Some(bytes) = git.blob(&entry.id).await? else { continue };
-            let then = EnvironmentPolicy::table(&bytes, &format!("{}:.github/ci/environments.json", revision.0))?;
+            let then = EnvironmentPolicy::table(&bytes, &format!("{}:{ENVIRONMENTS_PATH}", revision.0))?;
             let scheduled: Vec<_> = then.into_iter().filter(EnvironmentPolicy::is_scheduled).map(|row| row.name).collect();
             let artifact_list = list_artifacts(artifacts, run.id).await.map_err(EvidenceError::Unavailable)?;
             if artifact_list.iter().any(|artifact| has_certification(artifact, &scheduled))

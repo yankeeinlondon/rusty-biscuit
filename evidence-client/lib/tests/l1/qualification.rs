@@ -29,7 +29,7 @@ use evidence_client::contracts::{
 };
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::qualification::{
-    Availability, Candidate, CandidateDocument, CellState, CommandArtifacts, Plan, ProofFile,
+    Availability, Candidate, CandidateDocument, CellState, CommandArtifacts, CommandPolicy, Plan, ProofFile,
     Retained, Source, VerificationRequest, VerificationResult, decide, merge_observations,
     observation_refusal, resolve_command_proofs, retry_predecessor,
 };
@@ -289,6 +289,7 @@ impl World {
                     source: Source::Note,
                     document: CandidateDocument::Text(text),
                     found_for: Vec::new(),
+                    proofs: BTreeMap::new(),
                 });
             }
         }
@@ -452,11 +453,11 @@ fn replay_resolution(corpus: &mut Corpus, case: &Value) -> Result<(), String> {
         "local_evidence.verify_cells" => {
             let path = arguments["plan_path"].as_str().expect("plan path");
             match world.read_placeholder(corpus, path) {
-                Some(bytes) => Plan::from_bytes(&bytes, path).map_err(|error| error.to_string()),
+                Some(bytes) => Plan::from_bytes(&crate::common::plan_sample_bytes(&bytes), path).map_err(|error| error.to_string()),
                 None => Err("the plan file is absent".to_owned()),
             }
         }
-        _ => Plan::from_value(&lossless(&corpus.value(&arguments["plan"])), "plan").map_err(|error| error.to_string()),
+        _ => Plan::from_value(&lossless(&crate::common::plan_sample(corpus.value(&arguments["plan"]))), "plan").map_err(|error| error.to_string()),
     };
     let raised = case.get("raised");
     let expected = case.get("result").map(|result| corpus.value(result));
@@ -624,7 +625,7 @@ fn observation_refusal_replays() {
     let cases = corpus.cases("local_evidence._observation_refusal");
     for case in &cases {
         let arguments = &case["arguments"];
-        let plan = Plan::from_value(&lossless(&corpus.value(&arguments["plan"])), "plan").expect("plan");
+        let plan = Plan::from_value(&lossless(&crate::common::plan_sample(corpus.value(&arguments["plan"]))), "plan").expect("plan");
         let key: Vec<&str> = tuple(&arguments["key"]).iter().map(|part| part.as_str().expect("part")).collect();
         let key = CellKey { package: key[0].into(), environment: key[1].into(), gate: key[2].into() };
         let (observation, (ours_id, recorded_id)) =
@@ -740,7 +741,7 @@ impl Scenario {
     }
 
     fn decide(&self, plan: &Value, candidates: &[Candidate]) -> VerificationResult {
-        let plan = Plan::from_value(&lossless(plan), "plan").expect("a valid plan");
+        let plan = Plan::from_value(&lossless(&crate::common::plan_sample(plan.clone())), "plan").expect("a valid plan");
         let request = VerificationRequest::every_cell(context(), Scope::Main, self.head.clone(), plan).expect("request");
         let availability = NoteAvailability {
             world: &self.world,
@@ -1006,7 +1007,7 @@ fn new_a_report_byte_count_past_u64_matches_no_bytes() {
             candidate.document = CandidateDocument::Text(render(&collection));
         }
     }
-    let plan = Plan::from_value(&lossless(&scenario.plan), "plan").expect("a valid plan");
+    let plan = Plan::from_value(&lossless(&crate::common::plan_sample(scenario.plan.clone())), "plan").expect("a valid plan");
     let request = VerificationRequest::every_cell(context(), Scope::Main, scenario.head.clone(), plan).expect("request");
     let result = ready(decide(&request, &candidates, &scenario.world.repository, &EmptyReports)).expect("decides");
     let decided = decision(&result, &cell);
@@ -1079,13 +1080,17 @@ fn command_plan(edit: impl FnOnce(&mut Value)) -> Plan {
         ],
     });
     edit(&mut plan);
-    Plan::from_value(&lossless(&plan), "plan").expect("a valid plan")
+    Plan::from_value(&lossless(&crate::common::plan_sample(plan)), "plan").expect("a valid plan")
 }
 
 fn proven(observation: &CommandObservation) -> BTreeMap<String, CommandArtifacts> {
     BTreeMap::from([(
         observation.id().to_owned(),
-        CommandArtifacts { status: Some(STATUS.as_bytes().to_vec()), completion: Some(completion_record().into_bytes()) },
+        CommandArtifacts {
+            status: Some(STATUS.as_bytes().to_vec()),
+            completion: Some(completion_record().into_bytes()),
+            ..CommandArtifacts::default()
+        },
     )])
 }
 
@@ -1099,7 +1104,8 @@ fn command_decision(
     let supplied = artifacts(&observation);
     let groups = [CommandGroup::new(vec![observation]).expect("a group")];
     let cell = key("alpha", "ubuntu-latest", "check");
-    ready(resolve_command_proofs(plan, &ObjectId(head.repeat(40)), &cell, &groups, &supplied, &commits())).expect("resolves")
+    ready(resolve_command_proofs(plan, &ObjectId(head.repeat(40)), &cell, &groups, &supplied, &commits(), CommandPolicy::Release))
+        .expect("resolves")
 }
 
 fn reason_codes(reasons: &[String]) -> Vec<&str> {
@@ -1177,7 +1183,15 @@ fn new_rule_27_proves_only_lint_and_check_cells_of_the_plan() {
     let plan = command_plan(|_| {});
     let groups: [CommandGroup; 0] = [];
     for cell in [key("alpha", "ubuntu-latest", "L1"), key("alpha", "macos-latest", "check")] {
-        let error = ready(resolve_command_proofs(&plan, &ObjectId("b".repeat(40)), &cell, &groups, &BTreeMap::new(), &commits()))
+        let error = ready(resolve_command_proofs(
+            &plan,
+            &ObjectId("b".repeat(40)),
+            &cell,
+            &groups,
+            &BTreeMap::new(),
+            &commits(),
+            CommandPolicy::Release,
+        ))
             .expect_err("refused");
         assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error:?}");
     }
@@ -1188,6 +1202,7 @@ fn new_rule_27_proves_only_lint_and_check_cells_of_the_plan() {
         &groups,
         &BTreeMap::new(),
         &commits(),
+        CommandPolicy::Release,
     ))
     .expect("resolves");
     assert_eq!(none.state, CellState::Missing);
@@ -1208,7 +1223,67 @@ fn new_rule_27_command_evidence_never_makes_lint_or_a_dependent_check_reusable()
     }
 }
 
-struct NoteAvailabilityNone;
+fn scheduled(
+    plan: &Plan,
+    body: CommandObservationBody,
+    proof: Option<evidence_client::contracts::AttemptProof>,
+    policy: CommandPolicy,
+) -> evidence_client::qualification::CommandDecision {
+    let status = if body.invocation.dependents.is_empty() { STATUS.replace(r#"["beta"]"#, "[]") } else { STATUS.to_owned() };
+    let mut body = body;
+    body.status = artifact("status-alpha-check-ubuntu-latest/status.json", &status);
+    let observation = CommandObservation::new(body).expect("a valid command observation");
+    let mut supplied = proven(&observation);
+    supplied.values_mut().for_each(|artifacts| {
+        artifacts.proof = proof.clone();
+        artifacts.status = Some(status.clone().into_bytes());
+    });
+    let groups = [CommandGroup::new(vec![observation]).expect("a group")];
+    let cell = key("alpha", "ubuntu-latest", "check");
+    ready(resolve_command_proofs(plan, &ObjectId("b".repeat(40)), &cell, &groups, &supplied, &commits(), policy))
+        .expect("resolves")
+}
+
+#[test]
+fn scheduling_needs_a_qualifying_native_proof_and_release_keeps_exact_head_dependent_checks() {
+    let target = key("alpha", "ubuntu-latest", "check");
+    let independent = command_plan(|plan| {
+        plan["cells"][0]["dependents"] = serde_json::json!([]);
+        plan["environments"] = crate::execution::environments();
+    });
+    let body = || {
+        let mut body = command_body("pass");
+        body.invocation.dependents = Vec::new();
+        body
+    };
+    let proof = crate::execution::command_proof(&target, &["lib", "test"]);
+
+    let decided = scheduled(&independent, body(), Some(proof.clone()), CommandPolicy::Scheduling);
+    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
+    let decided = scheduled(&independent, body(), None, CommandPolicy::Scheduling);
+    assert_eq!(reason_codes(&decided.reasons), ["execution-unproved"], "{decided:?}");
+    let mut archived = proof.clone();
+    archived.execution.mode = evidence_client::contracts::ExecutionMode::Archive;
+    let decided = scheduled(&independent, body(), Some(archived), CommandPolicy::Scheduling);
+    assert_eq!(reason_codes(&decided.reasons), ["execution-mode"], "{decided:?}");
+    let mut narrower = proof.clone();
+    narrower.coverage.selection = evidence_client::contracts::Selection::Command {
+        argv: vec!["just".to_owned(), "check".to_owned()],
+        target_kinds: vec!["lib".to_owned()],
+    };
+    let decided = scheduled(&independent, body(), Some(narrower), CommandPolicy::Scheduling);
+    assert_eq!(reason_codes(&decided.reasons), ["execution-target-kinds"], "{decided:?}");
+    let decided = scheduled(&independent, body(), None, CommandPolicy::Release);
+    assert_eq!(decided.state, CellState::Accepted, "release readiness needs no attempt proof: {decided:?}");
+
+    let dependents = command_plan(|plan| plan["environments"] = crate::execution::environments());
+    let decided = scheduled(&dependents, command_body("pass"), Some(proof), CommandPolicy::Scheduling);
+    assert_eq!(reason_codes(&decided.reasons), ["not-reusable"], "{decided:?}");
+    let decided = scheduled(&dependents, command_body("pass"), None, CommandPolicy::Release);
+    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
+}
+
+pub(crate) struct NoteAvailabilityNone;
 
 impl Availability for NoteAvailabilityNone {
     fn report(&self, _: &Observation, _: &ReportReference) -> Retained {
@@ -1225,6 +1300,7 @@ impl Availability for NoteAvailabilityNone {
 
 fn valid_plan() -> Value {
     serde_json::json!({
+        "schema_version": 8,
         "packages": [{"package": "alpha", "input_paths": ["alpha/"]}],
         "cells": [{
             "package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true,
@@ -1329,7 +1405,7 @@ fn robustness_plan_bytes_are_bounded_and_strictly_loaded() {
     for bytes in [&b"{\"cells\": [], \"cells\": []}"[..], b"{\"cells\": []} trailing", b"", b"\xff"] {
         assert!(matches!(Plan::from_bytes(bytes, "plan.json"), Err(EvidenceError::InvalidInput(_))), "{bytes:?}");
     }
-    Plan::from_bytes(br#"{"cells": []}"#, "plan.json").expect("a minimal plan");
+    Plan::from_bytes(br#"{"schema_version": 8, "cells": []}"#, "plan.json").expect("a minimal plan");
 }
 
 #[test]

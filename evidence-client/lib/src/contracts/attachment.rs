@@ -29,6 +29,9 @@ pub enum ReferenceKind {
     CommandStatus,
     /// A command observation's original completion record.
     CommandCompletion,
+    /// A byte reference of the observation's attempt proof in a version-2
+    /// cell record; `original_reference` is the reference's name.
+    AttemptProofMember,
 }
 
 const REFERENCE_KINDS: &[&str] = &[
@@ -37,6 +40,7 @@ const REFERENCE_KINDS: &[&str] = &[
     "completion-record",
     "command-status",
     "command-completion",
+    "attempt-proof-member",
 ];
 
 impl ReferenceKind {
@@ -47,6 +51,7 @@ impl ReferenceKind {
             Self::CompletionRecord => "completion-record",
             Self::CommandStatus => "command-status",
             Self::CommandCompletion => "command-completion",
+            Self::AttemptProofMember => "attempt-proof-member",
         }
     }
 
@@ -57,6 +62,7 @@ impl ReferenceKind {
             "completion-record" => Self::CompletionRecord,
             "command-status" => Self::CommandStatus,
             "command-completion" => Self::CommandCompletion,
+            "attempt-proof-member" => Self::AttemptProofMember,
             _ => return None,
         })
     }
@@ -353,6 +359,14 @@ impl Document for AttachmentManifest {
                     "invalid-field",
                     &format!("/attachments/{index}/observation_id"),
                     "must be a hex identity string",
+                ));
+            }
+            // Version 1 predates attempt proofs; older readers refuse the kind.
+            if attachment.reference_kind == ReferenceKind::AttemptProofMember {
+                problems.push(problem(
+                    "invalid-field",
+                    &format!("/attachments/{index}/reference_kind"),
+                    "is attempt-proof-member, which only a version-2 cell record binds",
                 ));
             }
         }

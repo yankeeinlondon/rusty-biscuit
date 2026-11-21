@@ -235,7 +235,7 @@ fn plan(filter: &str) -> Plan {
     let plan = json!({"cells": [
         {"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true, "test_filter": filter},
     ]});
-    Plan::from_value(&lossless(&plan), "plan.json").expect("a valid plan")
+    Plan::from_value(&lossless(&crate::common::plan_sample(plan)), "plan.json").expect("a valid plan")
 }
 
 /// A plan of one full-tier `alpha` L1 cell per environment.
@@ -244,7 +244,7 @@ fn plan_in(environments: &[&str]) -> Plan {
         .iter()
         .map(|environment| json!({"package": "alpha", "environment": environment, "gate": "L1", "reusable": true}))
         .collect();
-    Plan::from_value(&lossless(&json!({"cells": cells})), "plan.json").expect("a valid plan")
+    Plan::from_value(&lossless(&json!({"schema_version": 8, "cells": cells})), "plan.json").expect("a valid plan")
 }
 
 fn lossless(value: &Value) -> Json {
@@ -440,7 +440,7 @@ fn sibling_plan(filter: &str) -> Plan {
         {"package": "beta", "environment": "macos-latest", "gate": "L1", "reusable": true, "test_filter": filter},
         {"package": "beta", "environment": "macos-latest", "gate": "L2", "reusable": true},
     ]});
-    Plan::from_value(&lossless(&plan), "plan.json").expect("a valid plan")
+    Plan::from_value(&lossless(&crate::common::plan_sample(plan)), "plan.json").expect("a valid plan")
 }
 
 fn beta(gate: &str) -> CellKey {

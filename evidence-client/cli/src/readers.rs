@@ -11,8 +11,9 @@ use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId};
 use evidence_client::inspection::{self, PendingRun, Run};
 use evidence_client::keys::branch_digest;
 use evidence_client::qualification::{
-    DecisionBinding, InboxReader, InboxRound, Plan, VerificationRequest, VerificationResult, decision_document, evaluate_sources, input_descriptors,
-    rejections_file_text,
+    AdvisoryBinding, DecisionBinding, InboxReader, InboxRound, Plan, PlanGeneration, SourceOutage, SourceState,
+    VerificationRequest, VerificationResult, advisory_document, decision_document, evaluate_sources,
+    input_descriptors, rejections_file_text,
 };
 use evidence_client::scope::{self, EVENTS, ScopeVerification};
 use evidence_client::{CellKey, EvidenceError, Forge, RepositoryContext, Scope};
@@ -68,6 +69,11 @@ pub struct VerifyArgs {
     /// Compare staged main evidence during a paused cutover, without inbox reuse.
     #[arg(long, conflicts_with_all = ["pull_request", "branch"])]
     migration_comparison: bool,
+    /// Also write the `ci-evidence-advisory` document of the same
+    /// evaluation here (a version-9 plan only). Failing to write it is a
+    /// warning; the decision and exit status do not change.
+    #[arg(long, value_name = "FILE", conflicts_with = "migration_comparison")]
+    advisory: Option<PathBuf>,
     #[command(flatten)]
     output: OutputArgs,
 }
@@ -185,6 +191,13 @@ async fn verify(args: &VerifyArgs) -> Result<(Rendered, u8), EvidenceError> {
         (None, None) => Scope::Main,
     };
     let plan = Plan::from_bytes(&plan_bytes, &args.plan.display().to_string())?;
+    if args.advisory.is_some() && plan.generation() != PlanGeneration::V9 {
+        return Err(EvidenceError::InvalidInput(format!(
+            "{}: --advisory needs a version 9 plan, which states its reporting requirements; this is version {}",
+            args.plan.display(),
+            plan.generation().number()
+        )));
+    }
     let request = VerificationRequest::every_cell(context.clone(), scope, head.clone(), plan)?;
     let git = GixObjects::open(&args.repo)?;
     let tree = head_tree(&git, &head).await?;
@@ -212,7 +225,18 @@ async fn verify(args: &VerifyArgs) -> Result<(Rendered, u8), EvidenceError> {
             .map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", path.display())))?;
     }
     let plan_text = String::from_utf8_lossy(&plan_bytes);
-    let binding = DecisionBinding { plan_sha256: evidence_client::canonical::identity(&plan_text), base, tree };
+    let plan_sha256 = evidence_client::canonical::identity(&plan_text);
+    if let Some(path) = &args.advisory {
+        let binding = AdvisoryBinding { plan_sha256: plan_sha256.clone(), head: head.clone() };
+        let written = advisory_document(&result, request.plan(), binding).and_then(|document| {
+            std::fs::write(path, format!("{}\n", canonical(&document)))
+                .map_err(|error| EvidenceError::Unavailable(format!("{}: {error}", path.display())))
+        });
+        if let Err(error) = written {
+            let _ = writeln!(std::io::stderr(), "warning: advisory-unavailable: {error}");
+        }
+    }
+    let binding = DecisionBinding { plan_sha256, base, tree };
     let document = decision_document(&context, &request, &result, &binding);
     Ok((Rendered { data: parse(&canonical(&document))?, prose: decision_prose(&result) }, 0))
 }
@@ -245,6 +269,7 @@ async fn verify_authoritative(
     let mut result = evaluate_sources(context, git, scope_forge, storage, request, Some(reader)).await?;
     if let Err(error) = configured {
         result.rejections.push(format!("durable-evidence-unavailable: {error}"));
+        result.availability.durable = SourceState::Unavailable(SourceOutage::ReadFailed);
     }
     Ok(result)
 }
@@ -254,7 +279,11 @@ struct UnavailableInbox(String);
 #[async_trait::async_trait]
 impl InboxReader for UnavailableInbox {
     async fn discover(&self, _: &mut evidence_client::provenance::DiscoveryBudget) -> InboxRound {
-        InboxRound { diagnostics: vec![self.0.clone()], ..InboxRound::default() }
+        InboxRound {
+            diagnostics: vec![self.0.clone()],
+            unavailable: Some(SourceOutage::NotConfigured),
+            ..InboxRound::default()
+        }
     }
 }
 
@@ -410,14 +439,16 @@ fn scope_verify(args: &ScopeVerifyArgs) -> ExitCode {
         Ok(verification) => verification,
         Err(error) => return refuse(&error),
     };
-    match verification {
-        ScopeVerification::Hit(receipt) => {
+    // The workflow replays the dispatch view only; a historical generation
+    // misses and the planner resolves the plan afresh.
+    match scope::current_scope(verification, scope::PlanNeed::Dispatch) {
+        scope::CurrentScope::Replay(receipt) => {
             match write_file(&args.plan_out, &receipt.plan_text()).and_then(|()| write_file(&args.scope_out, &receipt.scope_text())) {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => refuse(&error),
             }
         }
-        ScopeVerification::Miss(reason) => {
+        scope::CurrentScope::Recalculate { reason, .. } | scope::CurrentScope::Miss(reason) => {
             if let Some(path) = &args.reason_out
                 && let Err(error) = write_file(path, &format!("{reason}\n"))
             {

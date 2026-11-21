@@ -25,7 +25,8 @@ fn compatibility_prints_the_library_generation_table() {
         }
     }
     assert_eq!(document["existing"]["collection"], 3);
-    assert_eq!(document["existing"]["resolved-plan"], 8);
+    // The highest plan generation read; the planner still writes 8.
+    assert_eq!(document["existing"]["resolved-plan"], 9);
 }
 
 #[test]

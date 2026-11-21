@@ -7,8 +7,10 @@
 //! requested cell. `EvidenceClient::evaluate` finds the candidates with R2
 //! point lookups and calls it. See `evidence-client/docs/qualification.md`.
 
+mod advisory;
 mod commands;
 mod decision;
+mod execution;
 mod inbox;
 
 mod lineage;
@@ -20,22 +22,28 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::python::repr_string;
 use crate::canonical::{Json, JsonString, Object};
+use crate::contracts::{CommandGroup, ExecutionMode};
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, RepositoryContext, Scope};
 use crate::storage::{ETag, ObjectKey};
 
-pub use commands::{CommandArtifacts, CommandDecision, resolve_command_proofs};
+pub use advisory::{ADVISORY_KIND, ADVISORY_SCHEMA_VERSION, Advisory, AdvisoryBinding, advisory_document};
+pub use commands::{CommandArtifacts, CommandDecision, CommandPolicy, resolve_command_proofs};
 pub use decision::{
     DECISION_SCHEMA_VERSION, DecisionBinding, accepted_json, accepted_text, blocked_json, decision_document,
     rejections_file_text, rejections_json,
 };
-pub use inbox::{InboxReader, InboxRound, VerifiedInbox, persist_inbox};
+pub use inbox::{InboxReader, InboxRefVersion, InboxRound, InboxSnapshot, VerifiedInbox, persist_inbox};
 
 pub use lineage::{merge_observations, retry_predecessor};
 pub use lookup::{FRESHNESS_ROUNDS, evaluate_sources, input_descriptors};
 pub(crate) use lookup::evaluate;
-pub use plan::{PLAN_SIZE_LIMIT, Plan, PlannedBuild, PlannedCell, PlannedCompanion};
+pub use plan::{PLAN_SIZE_LIMIT, Plan, PlanGeneration, PlannedBuild, PlannedCell, PlannedCompanion, ReportingFacts};
+pub use plan::environment::ExecutionContract;
+pub use plan::reporting::{
+    Coverage, CoverageGap, CoverageMode, FreshOutputGuard, Reporting, ReportingEnvironment, Requirement,
+};
 pub use resolve::{
     AcceptedEvidence, Availability, Candidate, CandidateDocument, ProofFile, Rejection,
     Resolution, Retained, Source, UNRECORDED_MEASUREMENT, observation_refusal, resolve,
@@ -155,6 +163,20 @@ impl VerificationRequest {
         &self.cells
     }
 
+    /// The request qualification evaluates: for a version-9 plan, the
+    /// requested cells followed by every requirement no dispatch cell
+    /// covers, so reporting shares the dispatch evaluation's freshness
+    /// window; otherwise the request itself.
+    pub(crate) fn evaluation(&self) -> Self {
+        if self.plan.generation() != PlanGeneration::V9 {
+            return self.clone();
+        }
+        let plan = self.plan.evaluation_plan();
+        let mut cells = self.cells.clone();
+        cells.extend(plan.cells().iter().filter(|planned| planned.reporting_only).map(|planned| planned.cell.clone()));
+        Self { plan, cells, ..self.clone() }
+    }
+
     /// The cells resolution reads: the requested ones, plus the plan's L1
     /// cell beside each requested `check`, which may stand in for it.
     pub fn resolved_cells(&self) -> BTreeSet<CellKey> {
@@ -211,6 +233,108 @@ pub struct ConsultedVersion {
     pub etag: Option<ETag>,
 }
 
+/// One inbox ref an evaluation read, at the commit it named.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ConsultedInboxRef {
+    pub reference: String,
+    pub commit: ObjectId,
+}
+
+/// Why a source contributed nothing an evaluation could rely on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SourceOutage {
+    /// The reader holds no credential or reader for it.
+    NotConfigured,
+    /// A read failed.
+    ReadFailed,
+    /// Its versions changed in every freshness round.
+    ChangedEveryRound,
+}
+
+impl SourceOutage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotConfigured => "not-configured",
+            Self::ReadFailed => "read-failed",
+            Self::ChangedEveryRound => "changed-every-round",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::NotConfigured, Self::ReadFailed, Self::ChangedEveryRound]
+            .into_iter()
+            .find(|outage| outage.as_str() == text)
+    }
+}
+
+/// Whether a source was read in full in the returned round.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SourceState {
+    #[default]
+    Available,
+    Unavailable(SourceOutage),
+}
+
+/// Availability per source, reported separately from cell outcomes so an
+/// outage stays visible beside known failures.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SourceAvailability {
+    /// The R2 evidence bucket.
+    pub durable: SourceState,
+    /// The Git inbox of open submissions.
+    pub inbox: SourceState,
+}
+
+/// A requirement's typed outcome, decided from the same checked evaluation
+/// as reuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Outcome {
+    /// Qualifying passing evidence, contradicted by nothing.
+    Passed,
+    /// A qualifying failure no qualifying retry or descendant supersedes.
+    Failed,
+    /// Unordered passing and failing results.
+    Conflict,
+    /// No evidence that proves the requirement.
+    Unproved,
+    /// Evidence could not be read, or never stopped changing.
+    Unavailable,
+    /// A governed capability gap with no failure or conflict against it.
+    AcceptedGap,
+}
+
+impl Outcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Passed => "passed",
+            Self::Failed => "failed",
+            Self::Conflict => "conflict",
+            Self::Unproved => "unproved",
+            Self::Unavailable => "unavailable",
+            Self::AcceptedGap => "accepted-gap",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Passed, Self::Failed, Self::Conflict, Self::Unproved, Self::Unavailable, Self::AcceptedGap]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == text)
+    }
+}
+
+/// One requirement's outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CellOutcome {
+    pub cell: CellKey,
+    /// A dispatch cell of the plan; `false` for a version-9 requirement the
+    /// event does not dispatch, which is advisory only.
+    pub dispatch: bool,
+    pub outcome: Outcome,
+    /// The code of the reason behind a non-passing outcome (`failed-cell`,
+    /// `gate-inputs-changed`, …), never prose.
+    pub reason: Option<String>,
+}
+
 /// Exactly one decision per requested cell, in request order, plus the
 /// projections callers consume.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -232,6 +356,29 @@ pub struct VerificationResult {
     /// Evaluation rounds run; more than one means evidence changed while it
     /// was read.
     pub rounds: u32,
+    /// The head evaluated; `None` only for a result built by hand.
+    pub head: Option<ObjectId>,
+    /// The reader scope evaluated; `None` only for a result built by hand.
+    pub scope: Option<Scope>,
+    /// Every inbox ref of the snapshot the returned round read and
+    /// rechecked, sorted.
+    pub consulted_inbox: Vec<ConsultedInboxRef>,
+    pub availability: SourceAvailability,
+    /// One outcome per requested cell, in request order, then one per
+    /// version-9 requirement no dispatch cell covers, in requirement order.
+    pub outcomes: Vec<CellOutcome>,
+    /// Cells a surviving failure blocks.
+    pub failures: BTreeSet<CellKey>,
+    /// Cells unordered passing and failing results block.
+    pub conflicts: BTreeSet<CellKey>,
+    /// Cells a record that exists and does not validate concerns.
+    pub unreadable: BTreeSet<CellKey>,
+    /// `true` when [`Self::accepted_evidence`]'s projection for callers is
+    /// the final per-cell acceptance (a version-9 plan, whose lint and check
+    /// cells and check-by-L1 substitution are decided here); `false` when it
+    /// is the resolution's entries, to which the planner applies its own
+    /// cell policy.
+    pub decided_acceptance: bool,
 }
 
 impl VerificationResult {
@@ -250,6 +397,19 @@ impl VerificationResult {
     }
 }
 
+/// Command observations a caller found for the requested lint and check
+/// cells, with the bytes and proofs each acceptance rests on.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CommandCandidates {
+    /// By the requested cell they were found for.
+    pub groups: BTreeMap<CellKey, Vec<CommandGroup>>,
+    /// By observation ID.
+    pub artifacts: BTreeMap<String, CommandArtifacts>,
+    /// Where each observation was read (`r2:<index key>#<id>` or
+    /// `inbox:<ref>@<commit>#<id>`), and its record revision, by ID.
+    pub locators: BTreeMap<String, (String, Option<String>)>,
+}
+
 /// Decides every requested cell among `candidates`.
 ///
 /// Resolution is the frozen note-era rule set ([`resolve`]); the plan's
@@ -257,7 +417,8 @@ impl VerificationResult {
 /// (lint, a check compiling unchanged dependents, a cell running companion
 /// suites) is never accepted; a `check` cell is accepted only through the
 /// package's passing per-cell L1 on the same environment; a narrowed cell
-/// only through evidence of the same filter.
+/// only through evidence of the same filter. A version-9 plan's lint and
+/// check cells are decided here instead ([`decide_with`]).
 ///
 /// # Errors
 ///
@@ -268,44 +429,337 @@ pub async fn decide(
     git: &dyn GitObjects,
     availability: &dyn Availability,
 ) -> Result<VerificationResult, EvidenceError> {
-    let wanted = request.resolved_cells();
-    let resolution = resolve(
-        request.plan(),
-        request.head(),
-        &wanted,
-        candidates,
-        git,
-        availability,
-    )
-    .await?;
-    Ok(project(request, resolution))
+    decide_with(request, candidates, &CommandCandidates::default(), git, availability).await
+}
+
+/// [`decide`] with command candidates.
+///
+/// For a version-9 plan every requested lint and check cell is decided in
+/// Rust under [`CommandPolicy::Scheduling`]: a direct, fully proven command
+/// pass is accepted; a check falls back to its package's passing, per-cell,
+/// whole-tier L1 on the same environment only when that L1 compiled
+/// natively and no direct check failure or conflict survives; a check that
+/// compiles dependents and any cell owing the `archive-path-guard`
+/// companion always execute. Every version-9 requirement no dispatch cell
+/// covers is decided too, and reported only in
+/// [`VerificationResult::outcomes`].
+///
+/// # Errors
+///
+/// As [`resolve`].
+pub async fn decide_with(
+    request: &VerificationRequest,
+    candidates: &[Candidate],
+    commands: &CommandCandidates,
+    git: &dyn GitObjects,
+    availability: &dyn Availability,
+) -> Result<VerificationResult, EvidenceError> {
+    let evaluation = request.evaluation();
+    let result = decide_evaluation(&evaluation, candidates, commands, git, availability).await?;
+    Ok(finish(request, &evaluation, result))
+}
+
+/// Decisions for every cell of an evaluation request, before [`finish`].
+pub(crate) async fn decide_evaluation(
+    evaluation: &VerificationRequest,
+    candidates: &[Candidate],
+    commands: &CommandCandidates,
+    git: &dyn GitObjects,
+    availability: &dyn Availability,
+) -> Result<VerificationResult, EvidenceError> {
+    let wanted = evaluation.resolved_cells();
+    let resolution = resolve(evaluation.plan(), evaluation.head(), &wanted, candidates, git, availability).await?;
+    let mut decided = BTreeMap::new();
+    if evaluation.plan().generation() == PlanGeneration::V9 {
+        for cell in evaluation.cells().iter().filter(|cell| cell.gate == "lint" || cell.gate == "check") {
+            let groups = commands.groups.get(cell).map_or(&[][..], Vec::as_slice);
+            let decision = resolve_command_proofs(
+                evaluation.plan(),
+                evaluation.head(),
+                cell,
+                groups,
+                &commands.artifacts,
+                git,
+                CommandPolicy::Scheduling,
+            )
+            .await?;
+            decided.insert(cell.clone(), decision);
+        }
+    }
+    let tree = git.commit_tree(evaluation.head()).await?;
+    Ok(project_commands(evaluation, resolution, &Commands { decided, candidates: commands, tree }))
 }
 
 /// The per-cell decisions `resolution` implies for `request`.
 pub fn project(request: &VerificationRequest, resolution: Resolution) -> VerificationResult {
-    let decisions = request
+    let commands = Commands { decided: BTreeMap::new(), candidates: &CommandCandidates::default(), tree: None };
+    let result = project_commands(request, resolution, &commands);
+    finish(request, request, result)
+}
+
+struct Commands<'a> {
+    decided: BTreeMap<CellKey, CommandDecision>,
+    candidates: &'a CommandCandidates,
+    tree: Option<ObjectId>,
+}
+
+fn project_commands(request: &VerificationRequest, resolution: Resolution, commands: &Commands<'_>) -> VerificationResult {
+    let decisions: Vec<CellDecision> = request
         .cells()
         .iter()
-        .map(|cell| decision(request, cell, &resolution))
+        .map(|cell| match commands.decided.get(cell) {
+            Some(command) => command_decision(request, cell, &resolution, command, commands),
+            None => decision(request, cell, &resolution),
+        })
         .collect();
+    let mut rejections: Vec<String> = resolution.rejections.iter().map(|rejection| rejection.message.clone()).collect();
+    let mut blocked = resolution.blocked;
+    let mut failures = resolution.failures;
+    let mut conflicts = resolution.conflicts;
+    for (cell, command) in &commands.decided {
+        rejections.extend(command.reasons.iter().filter(|reason| !rejections.contains(reason)).cloned().collect::<Vec<_>>());
+        if command.failed || command.conflict {
+            let reason = if command.conflict {
+                conflicts.insert(cell.clone());
+                "passing and failing command results for its inputs that nothing orders"
+            } else {
+                failures.insert(cell.clone());
+                "a qualifying command failure that no passing retry supersedes"
+            };
+            blocked.insert(cell.clone(), reason.to_owned());
+        }
+    }
     VerificationResult {
         decisions,
-        rejections: resolution
-            .rejections
-            .iter()
-            .map(|rejection| rejection.message.clone())
-            .collect(),
+        rejections,
         accepted_evidence: resolution.accepted,
-        blocked: resolution.blocked,
+        blocked,
         known_failures: resolution.known_failures,
         policy_digest: crate::git_inputs::policy_digest().to_owned(),
-        consulted: Vec::new(),
-        rounds: 0,
+        failures,
+        conflicts,
+        decided_acceptance: request.plan().generation() == PlanGeneration::V9,
+        ..VerificationResult::default()
     }
+}
+
+/// Binds `result`, decided for `evaluation`, to `request`: classifies every
+/// evaluated cell's [`Outcome`], then keeps only the requested cells in the
+/// dispatch projections (decisions, accepted entries, blockers, known
+/// failures).
+pub(crate) fn finish(request: &VerificationRequest, evaluation: &VerificationRequest, mut result: VerificationResult) -> VerificationResult {
+    result.head = Some(request.head().clone());
+    result.scope = Some(request.scope().clone());
+    result.outcomes = result
+        .decisions
+        .iter()
+        .map(|decision| classify(evaluation.plan(), decision, &result))
+        .collect();
+    let requested: BTreeSet<&CellKey> = request.cells().iter().collect();
+    let advisory: BTreeSet<CellKey> = evaluation
+        .cells()
+        .iter()
+        .filter(|cell| !requested.contains(cell))
+        .cloned()
+        .collect();
+    result.decisions.retain(|decision| !advisory.contains(&decision.cell));
+    result.accepted_evidence.retain(|accepted| !advisory.contains(&accepted.cell));
+    result.blocked.retain(|cell, _| !advisory.contains(cell));
+    result.known_failures.retain(|cell, _| !advisory.contains(cell));
+    result
+}
+
+/// The code a reason begins with, when it is a well-formed code.
+fn code(reason: &str) -> Option<String> {
+    let (code, _) = reason.split_once(':')?;
+    let valid = !code.is_empty()
+        && code.len() <= 64
+        && code.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-');
+    valid.then(|| code.to_owned())
+}
+
+fn classify(plan: &Plan, decision: &CellDecision, result: &VerificationResult) -> CellOutcome {
+    let cell = &decision.cell;
+    let dispatch = plan.cell(cell).is_some_and(|planned| !planned.reporting_only);
+    let outcome = |outcome: Outcome, reason: Option<String>| CellOutcome { cell: cell.clone(), dispatch, outcome, reason };
+    if decision.state == CellState::Accepted {
+        return outcome(Outcome::Passed, None);
+    }
+    if result.failures.contains(cell) {
+        return outcome(Outcome::Failed, Some("failed-cell".to_owned()));
+    }
+    if result.conflicts.contains(cell) {
+        return outcome(Outcome::Conflict, Some("conflicting-evidence".to_owned()));
+    }
+    if decision.state == CellState::Unavailable || result.unreadable.contains(cell) {
+        let reason = decision.blocker.as_deref().and_then(code).unwrap_or_else(|| "evidence-unavailable".to_owned());
+        return outcome(Outcome::Unavailable, Some(reason));
+    }
+    if plan.requirement(cell).is_some_and(Requirement::accepted_gap) {
+        return outcome(Outcome::AcceptedGap, Some("accepted-gap".to_owned()));
+    }
+    let reason = decision.reasons.iter().rev().find_map(|reason| code(reason)).unwrap_or_else(|| "no-evidence".to_owned());
+    outcome(Outcome::Unproved, Some(reason))
 }
 
 fn label(cell: &CellKey) -> String {
     format!("{}/{}/{}", cell.package, cell.environment, cell.gate)
+}
+
+/// Whether the cell owes a companion activity no recorded evidence can stand
+/// in for (the archive-path scan of the plan's selected files).
+fn owes_archive_path_guard(planned: &PlannedCell) -> bool {
+    planned.companions.iter().any(|companion| companion.name == ARCHIVE_PATH_GUARD)
+}
+
+/// The companion that scans the plan's selected archive paths.
+const ARCHIVE_PATH_GUARD: &str = "archive-path-guard";
+
+/// A version-9 lint or check cell, decided from its direct command
+/// resolution and, for a check, its L1.
+fn command_decision(
+    request: &VerificationRequest,
+    cell: &CellKey,
+    resolution: &Resolution,
+    command: &CommandDecision,
+    commands: &Commands<'_>,
+) -> CellDecision {
+    let planned = request.plan().cell(cell).expect("a request names only plan cells");
+    let label = label(cell);
+    let mut reasons = command.reasons.clone();
+    let blocker = (command.failed || command.conflict).then(|| {
+        if command.conflict {
+            "passing and failing command results for its inputs that nothing orders".to_owned()
+        } else {
+            "a qualifying command failure that no passing retry supersedes".to_owned()
+        }
+    });
+    let candidates: Vec<String> = commands
+        .candidates
+        .groups
+        .get(cell)
+        .into_iter()
+        .flatten()
+        .flat_map(|group| group.observations().iter().map(|observation| observation.id().to_owned()))
+        .collect();
+    let refuse = |mut reasons: Vec<String>, reason: Option<String>, blocker: Option<String>| {
+        reasons.extend(reason);
+        let state = if blocker.is_some() { CellState::Rejected } else { CellState::Missing };
+        CellDecision { cell: cell.clone(), state, reasons, evidence: None, blocker, candidates: candidates.clone() }
+    };
+    if owes_archive_path_guard(planned) {
+        return refuse(
+            reasons,
+            Some(format!(
+                "not-reusable: {label} owes the {ARCHIVE_PATH_GUARD} companion, which no recorded run proves for the plan's selected files; it executes"
+            )),
+            blocker,
+        );
+    }
+    if cell.gate == "check" && !planned.dependents.is_empty() {
+        return refuse(
+            reasons,
+            Some(format!(
+                "not-reusable: {label} also compiles unchanged dependent(s) {}, which no recorded run builds; it executes",
+                planned.dependents.join(", ")
+            )),
+            blocker,
+        );
+    }
+    if blocker.is_some() {
+        return refuse(reasons, None, blocker);
+    }
+    if command.state == CellState::Accepted
+        && let Some(observation) = &command.observation
+    {
+        return CellDecision {
+            cell: cell.clone(),
+            state: CellState::Accepted,
+            reasons,
+            evidence: Some(command_evidence(cell, observation, commands)),
+            blocker: None,
+            candidates,
+        };
+    }
+    if cell.gate == "lint" {
+        return refuse(reasons, Some(format!("missing-receipt: {label} has no qualifying passing command evidence")), None);
+    }
+    let l1 = CellKey { gate: "L1".to_owned(), ..cell.clone() };
+    let Some(l1_evidence) = resolution.accepted.iter().find(|accepted| accepted.cell == l1 && accepted.test_filter.is_none())
+    else {
+        reasons.push(format!(
+            "check-not-covered: {label} has no passing per-cell L1 on {} to stand in for it",
+            cell.environment
+        ));
+        return refuse(reasons, None, None);
+    };
+    if l1_evidence.legacy {
+        reasons.push(format!(
+            "check-not-covered: {label} is covered only by a version-1 receipt, which proves no particular package was built"
+        ));
+        return refuse(reasons, None, None);
+    }
+    let archive_only = request.plan().execution_contract(&cell.environment).is_ok_and(|contract| contract.archive_only);
+    let native = match l1_evidence.execution {
+        Some(mode) => mode == ExecutionMode::Native,
+        None => !archive_only,
+    };
+    if !native {
+        reasons.push(format!(
+            "check-not-covered: {label}'s passing L1 ran from an archive, which compiled nothing on {}",
+            cell.environment
+        ));
+        return refuse(reasons, None, None);
+    }
+    CellDecision {
+        cell: cell.clone(),
+        state: CellState::Accepted,
+        reasons,
+        evidence: Some(check_evidence(cell, l1_evidence)),
+        blocker: None,
+        candidates: l1_candidates(resolution, &l1),
+    }
+}
+
+/// A direct command acceptance: linked to its observation, with no test
+/// counts.
+fn command_evidence(cell: &CellKey, observation: &str, commands: &Commands<'_>) -> Object {
+    let body = commands
+        .candidates
+        .groups
+        .get(cell)
+        .into_iter()
+        .flatten()
+        .flat_map(CommandGroup::observations)
+        .find(|candidate| candidate.id() == observation)
+        .map(|candidate| candidate.body().clone());
+    let exact = body.as_ref().zip(commands.tree.as_ref()).is_some_and(|(body, tree)| body.tree == tree.0);
+    let mut linked = Object::new();
+    if let Some((reference, revision)) = commands.candidates.locators.get(observation) {
+        linked.insert("ref", Json::string(reference));
+        if let Some(revision) = revision {
+            linked.insert("revision", Json::string(revision));
+        }
+    }
+    if let Some(body) = &body {
+        linked.insert("commit", Json::string(&body.head));
+    }
+    linked.insert("observation", Json::string(observation));
+    let mut evidence = Object::new();
+    evidence
+        .insert("package", Json::string(&cell.package))
+        .insert("environment", Json::string(&cell.environment))
+        .insert("gate", Json::string(&cell.gate))
+        .insert("origin", if exact { "local" } else { "prior-local" })
+        .insert("outcome", "pass")
+        .insert("completion", "complete")
+        .insert("covered_by", "command")
+        .insert(
+            "measurements",
+            Json::string(&format!("{} command passed on {}; no test counts", cell.gate, cell.environment)),
+        )
+        .insert("evidence", Json::Object(linked));
+    evidence
 }
 
 fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resolution) -> CellDecision {
@@ -392,6 +846,15 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
         };
     }
 
+    if request.plan().generation() == PlanGeneration::V9 && owes_archive_path_guard(planned) {
+        let state = if blocker.is_some() { CellState::Rejected } else { CellState::Missing };
+        return refuse(
+            format!(
+                "not-reusable: {label} owes the {ARCHIVE_PATH_GUARD} companion, which no recorded run proves for the plan's selected files; it executes"
+            ),
+            state,
+        );
+    }
     if !planned.reusable {
         let state = if blocker.is_some() {
             CellState::Rejected

@@ -204,7 +204,8 @@ otherwise).
 
 | Kind | Bound | Holds |
 |---|---|---|
-| `cell_record` | 262,144 bytes | everything stored for one cell under one scope and input key |
+| `cell_record` | 262,144 bytes | everything stored for one cell under one scope and input key (versions 1 and 2) |
+| `attempt_proof` | inside its record | what one attempt established beyond its original observation |
 | `command_observation` | inside its record | one hosted `lint` or `check` command run |
 | `cell_index` | 1 MiB | the current revision of a cell record |
 | `main_pointer` | 1 MiB | the revision that proves a cell for one `main` commit |
@@ -247,11 +248,124 @@ A record also checks that its contents are bound to its header:
 A record that would pass 262,144 bytes is an error (`document-too-large`). It
 is never split.
 
+### Cell record generations
+
+A cell record is version 1 or version 2. The only difference is that version 2
+has a required `attempt_proofs` member, described in
+[Attempt proofs](#attempt-proofs). The client reads both and keeps each value
+at the generation it was read or built with:
+
+| Built or changed by | Generation of the result |
+|---|---|
+| `CellRecord::new` | 1, byte for byte the same as before version 2 existed |
+| `CellRecord::with_attempt_proofs` | 2, even with no proofs |
+| `a.merge(&b)` | the higher of the two |
+| `record.retain(..)`, `record.with_header(..)` | unchanged, even when no proof is left |
+
+```rust
+use evidence_client::contracts::CellRecord;
+
+let v1 = CellRecord::new(header.clone(), groups.clone(), vec![], attachments.clone())?;
+assert_eq!(v1.generation(), 1);
+let v2 = CellRecord::with_attempt_proofs(header, groups, vec![], attachments, proofs)?;
+assert_eq!(v1.merge(&v2)?.generation(), 2);
+```
+
+A version-1 record carrying `attempt_proofs` is refused (`unknown-field`), even
+when the member is `{}` or `null`. A version-2 record without it is refused
+(`missing-field`). A version is an integer: `"2"`, `2.0`, and `3` are all
+`DocumentError::Incompatible`.
+
+A generation is never lowered, not even by compaction that leaves the map empty.
+A client that reads only version 1 refuses a version-2 record instead of
+reading it, so it can never replace one with a record it understands. The
+append path enforces this for every writer; see
+[storage.md](storage.md#cell-record-generations).
+
+### Attempt proofs
+
+An attempt proof records what one attempt established beyond its original
+observation: the checkout it ran in, the platform, tools, and build settings it
+ran with, and what it covered. The observation itself is never rewritten.
+Instead, the proof is stored in its record's `attempt_proofs`, keyed by the
+observation's ID:
+
+```json
+{
+  "attempt_proofs": {
+    "c56631dd…": {
+      "kind": "attempt_proof",
+      "schema_version": 1,
+      "binding": {"cell": {…}, "head": "…", "tree": "…", "original": {"collection_id": "…"}},
+      "checkout": {"isolation": "private-snapshot", "before": {…}, "after": {…}},
+      "execution": {"mode": "native", "platform": {…}, "tools": {…}, "build": {…}},
+      "coverage": {"selection": {"kind": "tests", "listing": "expected-listing.txt"},
+                   "backends": [], "companions": [], "references": [{"name": "expected-listing.txt", "sha256": "…", "bytes": 36}]}
+    }
+  }
+}
+```
+
+An empty map, or an observation with no entry, means that attempt has no
+supplemental proof. Failures and imported originals are stored this way.
+`record.attempt_proof(id)` returns the proof, if there is one.
+
+These rules apply to every key and proof:
+
+- **Keys.** A key is a 64-digit lowercase hex ID of a test or command
+  observation the record retains. A malformed key or one for an observation the
+  record does not hold is `invalid-field` at `/attempt_proofs/<key>`.
+- **Binding.** The binding repeats the observation's cell, head, tree, and
+  original context: `original.collection_id` for a test observation, or
+  `original.run` (workflow, run ID, attempt) for a command observation. Exactly
+  one of the two is present. A binding that disagrees with the observation it
+  is keyed by is `invalid-field` at `…/binding`. The binding never names a
+  storage scope, so promotion moves a proof unchanged.
+- **Checkout.** `isolation` is `private-snapshot`, `disposable-checkout`, or
+  `shared`. `before` and `after` each give `pass`, `fail`, or `unchecked` for
+  `head`, `tree`, `index`, `tracked`, `untracked`, and `ignored`. A failed or
+  unchecked result, or a shared checkout, is valid and kept as metadata, but
+  `proof.checkout.admits_pass()` is false: such an attempt cannot prove a pass.
+- **Execution.** `mode` is `native` or `archive`. `archive`, holding the
+  verdict, build key, and archive digest, is required in archive mode and
+  refused in native mode. `platform.wsl2` can be true only when `platform.os` is
+  `linux`. A test observation's proof must name `tools.nextest`.
+  `tools.others` is sorted by name and never names `rust` or `nextest`.
+- **Coverage.** A test observation's `selection` is `kind: tests`, with the
+  name of the reference holding the expected test listing and an optional
+  `filter`. A command observation's is `kind: command`, with the exact `argv`
+  and the invocation's `target_kinds`; it never carries a test listing.
+  `backends` and `companions` are required lists, and an empty list asserts
+  that none was exercised.
+- **Strings.** No identity string may be empty: argv members, platform and tool
+  names, digests, and reference names. Every unordered list is sorted and
+  unique.
+
+`references` lists the bytes a proof cites by name, digest, and length. Each is
+bound like any other reference: the record must hold exactly one attachment
+with `reference_kind: "attempt-proof-member"`, the observation's ID,
+`original_reference` equal to the name, and `original_digest` equal to the
+digest. A standalone `attachment_manifest` refuses that kind. Because the
+bytes are ordinary attachments, `proof_blobs(id)` includes them. Retention
+keeps them, a release pins them, and a pass whose proof bytes are unavailable
+cannot be proved. `supplemental_blobs(id)` returns only the proof's blobs.
+
+Two records holding the same proof for one ID merge into one. Two different
+proofs for one ID are an `integrity` failure.
+
+How a proof is compared with the plan when a pass is qualified is in
+[Execution qualification](qualification.md#execution-qualification). Two
+encodings matter there: `build.features` is the sorted feature list of the
+plan's argument (`[]` for none, `["--all-features"]` for all), and
+`build.config_sha256` is the SHA-256 identity of the canonical JSON of the
+environment's `cargo_config` list (for an empty list, the identity of `[]`).
+
 ### Attachments
 
 An observation's references are never rewritten, because rewriting them would
-change its ID. These references are report paths, proof digests, and a
-command's status and completion artifacts. Instead, each reference gets an
+change its ID. These references are report paths, proof digests, a
+command's status and completion artifacts, and the bytes an attempt proof
+cites. Instead, each reference gets an
 `Attachment`. The attachment either names a content-addressed blob
 (`blobs/sha256/<sha256>`) or records that the bytes are **unavailable**, with
 a reason, for example a host report directory that no longer exists. An
@@ -317,3 +431,44 @@ ID and one branch lifetime's creation activity. It records the verified
 repository, actor and rule facts alongside the exact ref and commit. The writer
 checks each cell's durable proof before recording the receipt and reads the
 receipt back before acknowledgment. See [Public evidence inbox](inbox.md).
+
+## ci-evidence-advisory
+
+The advisory document (`kind: "ci-evidence-advisory"`, `schema_version: 1`)
+says what one evaluation found for every requirement of a version-9 plan.
+`evidence-client verify --advisory FILE` writes it, and
+`qualification::Advisory::from_bytes` reads it back. It is built only from
+the validated result, and every reason is a code, so no error text, path,
+or credential can reach it.
+
+```json
+{"kind":"ci-evidence-advisory","schema_version":1,
+ "plan_sha256":"<sha256 of the plan bytes>","head":"<sha>","scope":"main","rounds":1,
+ "sources":{"durable":{"state":"available","reason":null},
+            "inbox":{"state":"unavailable","reason":"read-failed"}},
+ "consulted":{"indexes":[{"key":"rb/main/…","etag":"\"v1\""},{"key":"rb/main/…","etag":null}],
+              "inbox":[{"ref":"refs/…","commit":"<sha>"}]},
+ "outcomes":[{"package":"alpha","environment":"ubuntu-latest","gate":"L1","dispatch":true,
+              "outcome":"unproved","reason":"no-evidence"}]}
+```
+
+The reader is strict: the document is loaded as strict JSON, every field
+shown is required, and no other field is admitted, at any level. Each
+problem is reported at its JSON pointer with the code `invalid-advisory`.
+
+| Field | Rule |
+| --- | --- |
+| `plan_sha256`, `head` | 64 and 40 lowercase hex digits, equal to the plan bytes and head the reader is bound to |
+| `scope` | `main`, `prs/<number>`, or `branches/<64 hex digits>` |
+| `rounds` | an integer from 0 to 3 |
+| `sources.durable`, `sources.inbox` | `state` `available` with `reason: null`, or `unavailable` with `not-configured`, `read-failed`, or `changed-every-round` |
+| `consulted.indexes` | a list, possibly empty, sorted and unique by `key`; `etag` is a string, or `null` for an index that was absent (never omitted) |
+| `consulted.inbox` | a list, possibly empty, sorted and unique by `ref`, each `{ref, commit}` |
+| `outcomes` | exactly one entry per requirement: the plan's dispatch cells in plan order, then its other reporting requirements in requirement order; none missing, unexpected, or repeated |
+| `outcomes[].dispatch` | whether the plan dispatches the cell |
+| `outcomes[].outcome` | `passed`, `failed`, `conflict`, `unproved`, `unavailable`, or `accepted-gap` |
+| `outcomes[].reason` | `null` for `passed`; otherwise a code of lowercase letters, digits, and hyphens |
+
+Refs, keys, and ETags are refused unless they are plain spellings, so the
+writer refuses a result that would carry anything else. A version 7 or 8
+plan states no requirements, so it has no advisory.

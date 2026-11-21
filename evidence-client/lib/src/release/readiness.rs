@@ -19,7 +19,7 @@ use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, Keys, RepositoryContext, Scope};
 use crate::qualification::{
-    CellDecision, CellState, CommandArtifacts, FRESHNESS_ROUNDS, VerificationRequest,
+    CellDecision, CellState, CommandArtifacts, CommandPolicy, FRESHNESS_ROUNDS, VerificationRequest,
     VerificationResult, input_descriptors, resolve_command_proofs,
 };
 use crate::storage::{ETag, ObjectKey, ObjectStore};
@@ -422,7 +422,9 @@ impl Reader<'_> {
                 }
             }
         }
-        let proof = resolve_command_proofs(plan, head, key, &groups, &artifacts, services.git.as_ref()).await?;
+        let proof =
+            resolve_command_proofs(plan, head, key, &groups, &artifacts, services.git.as_ref(), CommandPolicy::Release)
+                .await?;
         let mut reasons: Vec<String> = if key.gate == "check" { decision.reasons.clone() } else { Vec::new() };
         reasons.extend(proof.reasons.iter().cloned());
         let Some(observation) = proof.observation.as_deref().filter(|_| proof.state == CellState::Accepted) else {
@@ -450,13 +452,21 @@ impl Reader<'_> {
             ));
         };
         // An accepted proof read both artifacts; without them nothing could be pinned.
-        let Some(blobs) = artifact_blobs.remove(observation) else {
+        let Some(mut blobs) = artifact_blobs.remove(observation) else {
             return Ok(cell(
                 key,
                 ReleaseCellState::Unavailable,
                 vec![format!("record-unavailable: the artifacts proving {observation} could not be read again")],
             ));
         };
+        let Some(supplemental) = snapshot.record.supplemental_blobs(observation) else {
+            return Ok(cell(
+                key,
+                ReleaseCellState::Unavailable,
+                vec![format!("record-unavailable: the attempt proof of {observation} cites bytes that are unavailable")],
+            ));
+        };
+        blobs.extend(supplemental.into_iter().cloned());
         Ok(passed(key, reasons, observation, index, snapshot, blobs))
     }
 

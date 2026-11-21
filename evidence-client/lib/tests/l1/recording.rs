@@ -99,7 +99,7 @@ pub fn lossless(value: &Value) -> Json {
 }
 
 pub fn plan(value: Value) -> Plan {
-    Plan::from_value(&lossless(&value), "plan.json").expect("a valid plan")
+    Plan::from_value(&lossless(&crate::common::plan_sample(value)), "plan.json").expect("a valid plan")
 }
 
 /// A plan of reusable `L1` cells on [`ENVIRONMENT`], with no closures.

@@ -7,6 +7,7 @@
 //!
 //! | Field | Rule |
 //! | --- | --- |
+//! | `schema_version` | the integer 7, 8, or 9 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
 //! | `packages` | absent (no closures) or a list of objects |
 //! | `packages[].package` | string |
 //! | `packages[].input_paths` | absent or `[]`: no closure (exact tree only); otherwise a list of strings; `null` is invalid |
@@ -19,8 +20,14 @@
 //! | `cells[].build` | absent or a string |
 //! | `cells[].companions` | absent or a list of objects with a string `name` |
 //! | `builds[]` | absent or a list of `{key: string, identity: {features?: string}}` |
+//! | `environments[]`, `reporting_environments[]` | not validated here; [`environment`] derives each record's execution contract, and a record it cannot read yields no contract |
 //!
 //! A `{package, environment, gate}` key may appear once among `cells`.
+//!
+//! Version 9 also carries the reporting arrays, read by [`reporting`] and
+//! exposed through [`Plan::reporting`]; a version 7 or 8 plan carrying any of
+//! them, or a `packages[].reporting_only`, is refused. An older generation's
+//! reporting facts are [`ReportingFacts::Unknown`], never an empty selection.
 
 use std::collections::BTreeSet;
 
@@ -31,6 +38,12 @@ use crate::contracts::{ENVIRONMENTS, GATES};
 use crate::error::EvidenceError;
 use crate::git_inputs::{PackageClosure, cell_input_paths};
 use crate::keys::CellKey;
+
+pub mod environment;
+pub mod reporting;
+
+use environment::ExecutionContract;
+use reporting::{Reporting, Requirement};
 
 /// The largest plan document read. Resolved plans are not new control
 /// documents, and a full-workspace plan is several hundred KiB.
@@ -60,6 +73,12 @@ pub struct PlannedCell {
     pub target_kinds: Vec<String>,
     pub dependents: Vec<String>,
     pub companions: Vec<PlannedCompanion>,
+    /// A version-9 plan's requirement features for the cell, which outlive
+    /// a pruned build record; `None` before version 9.
+    pub requirement_features: Option<String>,
+    /// Carried only as a version-9 reporting requirement: evaluated for the
+    /// advisory, never dispatched or accepted for dispatch.
+    pub reporting_only: bool,
 }
 
 /// One build record: its key and the feature arguments it was keyed on.
@@ -69,12 +88,52 @@ pub struct PlannedBuild {
     pub features: String,
 }
 
+/// A resolved-plan generation this reader accepts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PlanGeneration {
+    /// Historical: read for stored plans and hosted recovery.
+    V7,
+    /// What the planner writes.
+    V8,
+    /// Version 8 plus the reporting arrays.
+    V9,
+}
+
+impl PlanGeneration {
+    pub fn number(self) -> u32 {
+        match self {
+            Self::V7 => 7,
+            Self::V8 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
+            Self::V9 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
+        }
+    }
+
+    fn of(number: u64) -> Option<Self> {
+        [Self::V7, Self::V8, Self::V9]
+            .into_iter()
+            .find(|generation| u64::from(generation.number()) == number)
+    }
+}
+
+/// What a plan says about pre-reuse requirements and fresh-output guards.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportingFacts<'a> {
+    /// A version 7 or 8 plan states neither. A consumer runs every guard its
+    /// plan could need and reports no requirement as satisfied or absent.
+    Unknown { generation: PlanGeneration },
+    /// A version 9 plan's statement; each list may be empty.
+    Known(&'a Reporting),
+}
+
 /// The validated facts of a resolved plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Plan {
+    generation: PlanGeneration,
     packages: Vec<PackageClosure>,
     cells: Vec<PlannedCell>,
     builds: Vec<PlannedBuild>,
+    reporting: Option<Reporting>,
+    contracts: std::collections::BTreeMap<String, Result<ExecutionContract, String>>,
 }
 
 impl Plan {
@@ -104,6 +163,21 @@ impl Plan {
         }
     }
 
+    pub fn generation(&self) -> PlanGeneration {
+        self.generation
+    }
+
+    /// The pre-reuse requirements and guard selection, separate from the
+    /// dispatch [`cells`](Self::cells).
+    pub fn reporting(&self) -> ReportingFacts<'_> {
+        match &self.reporting {
+            Some(reporting) => ReportingFacts::Known(reporting),
+            None => ReportingFacts::Unknown {
+                generation: self.generation,
+            },
+        }
+    }
+
     pub fn packages(&self) -> &[PackageClosure] {
         &self.packages
     }
@@ -121,13 +195,69 @@ impl Plan {
     }
 
     /// `local_evidence._planned_features`: the features of the build the
-    /// cell names, or `""`.
-    pub fn planned_features(&self, planned: &PlannedCell) -> &str {
+    /// cell names, or `""`. A version-9 cell's requirement features take
+    /// precedence, because a reused cell's build record is pruned.
+    pub fn planned_features<'a>(&'a self, planned: &'a PlannedCell) -> &'a str {
+        if let Some(features) = &planned.requirement_features {
+            return features;
+        }
         planned
             .build
             .as_deref()
             .and_then(|key| self.builds.iter().find(|build| build.key == key))
             .map_or("", |build| build.features.as_str())
+    }
+
+    /// The version-9 requirement row of `cell`, if the plan states one.
+    pub fn requirement(&self, cell: &CellKey) -> Option<&Requirement> {
+        self.reporting.as_ref()?.requirements().iter().find(|row| &row.cell == cell)
+    }
+
+    /// The execution contract of `environment`; `Err` says why the plan
+    /// establishes none (including an environment it carries no record for).
+    pub fn execution_contract(&self, environment: &str) -> Result<&ExecutionContract, String> {
+        match self.contracts.get(environment) {
+            Some(Ok(contract)) => Ok(contract),
+            Some(Err(reason)) => Err(reason.clone()),
+            None => Err(format!("the plan carries no {environment} environment record")),
+        }
+    }
+
+    /// The plan qualification evaluates: for version 9, the dispatch cells
+    /// plus a [`PlannedCell::reporting_only`] cell for every requirement no
+    /// dispatch cell covers; otherwise the plan itself.
+    pub(crate) fn evaluation_plan(&self) -> Plan {
+        let mut plan = self.clone();
+        let Some(reporting) = &self.reporting else {
+            return plan;
+        };
+        for row in reporting.requirements() {
+            if plan.cell(&row.cell).is_some() {
+                continue;
+            }
+            let coverage = &row.coverage;
+            let dependents = coverage.dependents.clone().unwrap_or_default();
+            plan.cells.push(PlannedCell {
+                cell: row.cell.clone(),
+                test_filter: coverage.test_filter.clone(),
+                backends: coverage.backends.clone().unwrap_or_default(),
+                build: None,
+                reusable: row.cell.gate != "lint" && coverage.companions.is_empty() && dependents.is_empty(),
+                target_kinds: coverage.target_kinds.clone(),
+                dependents,
+                // A requirement names companions only; the record identity a
+                // command observation binds is unknown, so a reporting-only
+                // command cell with companions stays unproved.
+                companions: coverage
+                    .companions
+                    .iter()
+                    .map(|name| PlannedCompanion { name: name.clone(), identity: String::new() })
+                    .collect(),
+                requirement_features: Some(coverage.features.clone()),
+                reporting_only: true,
+            });
+        }
+        plan
     }
 
     /// `local_evidence.cell_input_paths`: `None` means exact tree only.
@@ -154,6 +284,10 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
         problem(problems, "", "the resolved plan must be a JSON object");
         return None;
     };
+    // Version before shape: another generation usually differs in both.
+    let generation = read_generation(root, problems)?;
+    // Absent is "none"; an invalid list leaves its problems, so the plan is
+    // refused whatever the default here.
     let packages = optional_list(root, "", "packages", problems, read_package).unwrap_or_default();
     let cells = required_list(root, "", "cells", problems, read_cell);
     let builds = optional_list(root, "", "builds", problems, read_build).unwrap_or_default();
@@ -168,11 +302,48 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
             );
         }
     }
+    let mut cells = cells;
+    let reporting = match generation {
+        PlanGeneration::V9 => {
+            let reporting = reporting::read(root, &cells, problems)?;
+            for planned in &mut cells {
+                planned.requirement_features = reporting
+                    .requirements()
+                    .iter()
+                    .find(|row| row.cell == planned.cell)
+                    .map(|row| row.coverage.features.clone());
+            }
+            Some(reporting)
+        }
+        older => {
+            reporting::refuse_in_older(root, older.number(), problems);
+            None
+        }
+    };
     Some(Plan {
+        generation,
         packages,
         cells,
         builds,
+        reporting,
+        contracts: environment::read(root),
     })
+}
+
+fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGeneration> {
+    let readable = "7, 8, or 9";
+    let detail = match root.get("schema_version") {
+        None => format!("is required; this reader reads versions {readable}"),
+        Some(value) => match value.as_u64() {
+            Some(number) => match PlanGeneration::of(number) {
+                Some(generation) => return Some(generation),
+                None => format!("is {number}; this reader reads versions {readable}"),
+            },
+            None => format!("must be the integer {readable}"),
+        },
+    };
+    problem(problems, "/schema_version", &detail);
+    None
 }
 
 type Reader<T> = fn(&Object, &str, &mut Vec<Problem>) -> Option<T>;
@@ -358,6 +529,8 @@ fn read_cell(object: &Object, pointer: &str, problems: &mut Vec<Problem>) -> Opt
         target_kinds: target_kinds?,
         dependents: dependents?,
         companions: companions?,
+        requirement_features: None,
+        reporting_only: false,
     })
 }
 

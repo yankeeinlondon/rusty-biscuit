@@ -36,6 +36,7 @@ use evidence_client::{
 };
 use serde_json::{Value, json};
 
+use crate::attempt_proofs::{LISTING, listing_blob, proven};
 use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::{Commits, ready};
 
@@ -169,7 +170,7 @@ impl World {
             .iter()
             .map(|environment| json!({"package": "alpha", "environment": environment, "gate": "L1", "reusable": true}))
             .collect();
-        let plan = Plan::from_value(&lossless(&json!({"cells": cells})), "plan.json").expect("a plan");
+        let plan = Plan::from_value(&lossless(&json!({"schema_version": 8, "cells": cells})), "plan.json").expect("a plan");
         let request = VerificationRequest::every_cell(context(), Scope::Main, ObjectId(head.to_owned()), plan)
             .expect("a request");
         ready(self.client.evaluate(&request)).expect("evaluates")
@@ -1360,4 +1361,31 @@ fn the_certification_report_lists_every_scenario_and_each_one_exists() {
     let unlisted: Vec<&&str> =
         defined.iter().filter(|name| name.starts_with("scenario_") && !listed.contains(**name)).collect();
     assert!(unlisted.is_empty(), "scenario tests missing from the report: {unlisted:?}");
+}
+
+#[test]
+fn a_sweep_compacts_a_version_2_record_and_keeps_its_proof_and_member_blob() {
+    let world = world();
+    let (first, p0) = single("macos-latest", &commit(1), T1, "pass", "run-p0");
+    let (second, p1) = single("macos-latest", &commit(2), T1, "pass", "run-p1");
+    append(&world.store, &Scope::Main, "macos-latest", T1, &[&first]);
+    let v2 = proven(&record(&Scope::Main, "macos-latest", T1, &[&second]), &[p1.as_str()]);
+    let mut blobs = Reports::of(&[&second]);
+    blobs.0.insert(listing_blob().sha256, Bytes::from(LISTING));
+    ready(append_record(world.store.as_ref(), &world.keys, &Scope::Main, &inputs(T1), &v2, &blobs)).expect("appends");
+
+    let certificate = world.sweep_at(T0);
+
+    assert_eq!(certificate.compacted.len(), 1, "{certificate:?}");
+    let compacted = world.indexed_record(&Scope::Main, "macos-latest", T1);
+    assert_eq!(compacted.observation_ids(), BTreeSet::from([p1.as_str()]), "{p0} is superseded");
+    assert_eq!(compacted.generation(), 2, "compaction keeps the generation");
+    assert_eq!(compacted.attempt_proof(&p1), v2.attempt_proof(&p1));
+    for day in [1, 16, 17] {
+        world.sweep_at(T0 + day * DAY);
+    }
+    assert!(!world.has(&world.blob("run-p0")), "the superseded pass's report is deleted");
+    let member = world.keys.blob(&listing_blob().sha256).expect("blob key").0;
+    assert!(world.has(&member), "a blob the retained proof cites is kept");
+    assert_eq!(world.indexed_record(&Scope::Main, "macos-latest", T1).attempt_proof(&p1), v2.attempt_proof(&p1));
 }

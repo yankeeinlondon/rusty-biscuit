@@ -63,8 +63,8 @@ impl Fixture {
 
     fn run(&self, args: &[&str]) -> Output {
         let mut command = Command::new(biscuit_test_harness::bin_exe!("evidence-client"));
-        command.env("HTTPS_PROXY", "http://127.0.0.1:0")
-            .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "");
+        command.env("HTTPS_PROXY", crate::common::offline_proxy())
+            .env("https_proxy", crate::common::offline_proxy()).env("NO_PROXY", "").env("no_proxy", "");
         command
             .current_dir(&self.repo)
             .env("HOME", self.dir.path())
@@ -81,7 +81,7 @@ impl Fixture {
     /// A plan of one `alpha/macos-latest/L1` cell that the receipt checks accept.
     fn plan(&self) -> String {
         let mut plan = serde_json::json!({
-            "schema_version": 7, "base": self.base, "head": self.head,
+            "schema_version": 8, "base": self.base, "head": self.head,
             "packages": [{"package": "alpha"}], "builds": [],
             "cells": [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true}],
         });
@@ -149,6 +149,32 @@ fn verify_with_unavailable_authority_exits_7_and_writes_no_rejections() {
 }
 
 #[test]
+fn verify_advisory_needs_a_version_9_plan_before_reading_the_authority() {
+    let fixture = Fixture::new();
+    let advisory = fixture.path("advisory.json");
+    let target = advisory.display().to_string();
+    let plan = fixture.file("plan.json", &fixture.plan());
+    let output = fixture.run(&[
+        "verify", "--plan", &plan, "--base", &fixture.base, "--head", &fixture.head, "--advisory", &target, "--output", "json",
+    ]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(!advisory.exists());
+
+    let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+    ))
+    .expect("JSON");
+    reporting["base"] = fixture.base.clone().into();
+    reporting["head"] = fixture.head.clone().into();
+    let plan = fixture.file("plan.json", &reporting.to_string());
+    let output = fixture.run(&[
+        "verify", "--plan", &plan, "--base", &fixture.base, "--head", &fixture.head, "--advisory", &target, "--output", "json",
+    ]);
+    assert_eq!(output.status.code(), Some(7), "the control passes input validation: {}", stderr(&output));
+    assert!(!advisory.exists(), "no evaluation, no advisory");
+}
+
+#[test]
 fn inputs_prints_each_cells_keys_without_storage() {
     let fixture = Fixture::new();
     let plan = fixture.file("plan.json", &fixture.plan());
@@ -208,6 +234,80 @@ fn a_recorded_scope_receipt_misses_until_noted_then_writes_both_documents() {
     let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan_out).expect("plan-out")).expect("JSON");
     assert_eq!(written, receipt["plan"]);
     assert!(std::fs::read(&scope_out).expect("scope-out").starts_with(b"{\"area_rows\":null,"));
+}
+
+#[test]
+fn a_version_9_plan_is_read_and_a_mislabeled_one_refused_at_its_location() {
+    let fixture = Fixture::new();
+    let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+    ))
+    .expect("JSON");
+    let plan = fixture.file("plan.json", &reporting.to_string());
+    let output = fixture.run(&["inputs", "--plan", &plan, "--head", &fixture.head, "--output", "json"]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+
+    reporting.as_object_mut().unwrap().remove("fresh_output_guards");
+    let plan = fixture.file("plan.json", &reporting.to_string());
+    let output = fixture.run(&["inputs", "--plan", &plan, "--head", &fixture.head, "--output", "json"]);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(output.stdout.is_empty());
+    assert!(stderr(&output).contains(&format!("{plan}: /fresh_output_guards: invalid-plan: ")), "{}", stderr(&output));
+}
+
+#[test]
+fn scope_verify_replays_a_version_9_receipt() {
+    let fixture = Fixture::new();
+    let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+    ))
+    .expect("JSON");
+    reporting["base"] = fixture.base.clone().into();
+    reporting["head"] = fixture.head.clone().into();
+    let plan = fixture.file("plan.json", &reporting.to_string());
+    let mut projection: serde_json::Value = serde_json::from_str(&projection()).unwrap();
+    // The reporting-only package holds no dispatch work, so no projection names it.
+    projection["packages"] = serde_json::json!(["alpha", "gamma", "schematic-gen"]);
+    let scope = fixture.file("scope.json", &projection.to_string());
+    let recorded = fixture.run(&["scope-record", "--plan", &plan, "--scope", &scope, "--base", &fixture.base, "--head", &fixture.head]);
+    assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
+    let receipt = String::from_utf8(recorded.stdout).unwrap();
+    fixture.git(&["notes", "--ref", "refs/notes/ci-local/scope", "add", "-m", receipt.trim_end(), &fixture.head]);
+    let plan_out = fixture.path("plan-out.json");
+    let output = fixture.run(&[
+        "scope-verify", "--base", &fixture.base, "--head", &fixture.head, "--event", "pull_request",
+        "--plan-out", plan_out.to_str().unwrap(), "--scope-out", fixture.path("scope-out.json").to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan_out).unwrap()).unwrap();
+    assert_eq!(written["schema_version"], 9);
+}
+
+#[test]
+fn scope_verify_leaves_an_old_plan_for_the_current_planner_to_recalculate() {
+    let fixture = Fixture::new();
+    let mut old_plan: serde_json::Value = serde_json::from_str(&fixture.plan()).unwrap();
+    old_plan["schema_version"] = serde_json::json!(7);
+    let plan = fixture.file("plan.json", &old_plan.to_string());
+    let scope = fixture.file("scope.json", &projection());
+    let recorded = fixture.run(&[
+        "scope-record", "--plan", &plan, "--scope", &scope, "--base", &fixture.base, "--head", &fixture.head,
+    ]);
+    assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
+    let receipt = String::from_utf8(recorded.stdout).unwrap();
+    fixture.git(&["notes", "--ref", "refs/notes/ci-local/scope", "add", "-m", receipt.trim_end(), &fixture.head]);
+
+    let plan_out = fixture.path("plan-out.json");
+    let scope_out = fixture.path("scope-out.json");
+    let reason = fixture.path("reason.txt");
+    let output = fixture.run(&[
+        "scope-verify", "--base", &fixture.base, "--head", &fixture.head,
+        "--plan-out", plan_out.to_str().unwrap(), "--scope-out", scope_out.to_str().unwrap(),
+        "--reason-out", reason.to_str().unwrap(),
+    ]);
+    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
+    assert!(!plan_out.exists() && !scope_out.exists());
+    assert!(std::fs::read_to_string(reason).unwrap().contains("version 7 plan"));
 }
 
 #[test]

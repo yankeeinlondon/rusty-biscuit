@@ -29,6 +29,7 @@ use evidence_client::{
 };
 use serde_json::{Value, json};
 
+use crate::attempt_proofs::{LISTING, listing_blob, proven};
 use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::{Commits, ready};
 
@@ -207,7 +208,7 @@ fn l1_everywhere(package: &str) -> Vec<Value> {
 }
 
 fn plan(cells: Vec<Value>) -> Vec<u8> {
-    json!({"cells": cells}).to_string().into_bytes()
+    json!({"schema_version": 8, "cells": cells}).to_string().into_bytes()
 }
 
 fn alpha() -> ReleaseCandidate {
@@ -300,6 +301,13 @@ fn store_record(world: &World, cell: &CellKey, inputs: &InputDescriptor, record:
 /// Publishes `outcomes` (one collection each) as main's L1 record of
 /// `package` on `environment`, with the report blob.
 fn publish_l1(world: &World, package: &str, environment: &str, outcomes: &[&str]) -> ObjectKey {
+    let record = l1_record(package, environment, outcomes);
+    world.store.insert(&world.keys.blob(&sha256(REPORT.as_bytes())).expect("blob").0, REPORT.as_bytes().to_vec());
+    store_record(world, &key(package, environment, "L1"), &tree(), &record)
+}
+
+/// Main's L1 record of `package` on `environment`: one collection per outcome.
+fn l1_record(package: &str, environment: &str, outcomes: &[&str]) -> CellRecord {
     let cell = key(package, environment, "L1");
     let mut groups = Vec::new();
     let mut attachments = Vec::new();
@@ -320,9 +328,7 @@ fn publish_l1(world: &World, package: &str, environment: &str, outcomes: &[&str]
             });
         }
     }
-    let record = CellRecord::new(header(&cell, &tree()), groups, Vec::new(), attachments).expect("a valid record");
-    world.store.insert(&world.keys.blob(&sha256(REPORT.as_bytes())).expect("blob").0, REPORT.as_bytes().to_vec());
-    store_record(world, &cell, &tree(), &record)
+    CellRecord::new(header(&cell, &tree()), groups, Vec::new(), attachments).expect("a valid record")
 }
 
 fn publish_passes(world: &World, package: &str) {
@@ -338,6 +344,12 @@ fn artifact(reference: &str, content: &str) -> ArtifactRef {
 /// Publishes a passing `gate` command observation of `package` on Linux,
 /// recorded at `head` with `dependents` compiled, with both artifacts.
 fn publish_command(world: &World, package: &str, gate: &str, dependents: &[&str], head: &str) {
+    let record = command_record(world, package, gate, dependents, head);
+    store_record(world, &key(package, "ubuntu-latest", gate), &tree(), &record);
+}
+
+/// The record [`publish_command`] stores, with both artifact blobs stored.
+fn command_record(world: &World, package: &str, gate: &str, dependents: &[&str], head: &str) -> CellRecord {
     let dependents: Vec<String> = dependents.iter().map(|name| (*name).to_owned()).collect();
     let mut status = json!({"package": package, "job": gate, "environment": "ubuntu-latest", "result": "success"});
     if gate == "check" {
@@ -385,8 +397,7 @@ fn publish_command(world: &World, package: &str, gate: &str, dependents: &[&str]
     }
     let cell = key(package, "ubuntu-latest", gate);
     let groups = vec![CommandGroup::new(vec![observation]).expect("a group")];
-    let record = CellRecord::new(header(&cell, &tree()), Vec::new(), groups, attachments).expect("a valid record");
-    store_record(world, &cell, &tree(), &record);
+    CellRecord::new(header(&cell, &tree()), Vec::new(), groups, attachments).expect("a valid record")
 }
 
 fn readiness(world: &World, request: &ReleaseRequest) -> evidence_client::release::ReadinessReport {
@@ -990,7 +1001,7 @@ fn the_distribution_proof_binds_the_manifest_head_to_the_tag_and_its_release() {
 
 fn reviewed_request() -> ReleaseRequest {
     let scope = json!({
-        "head": HEAD, "release_scope": {"packages": ["alpha"]},
+        "schema_version": 8, "head": HEAD, "release_scope": {"packages": ["alpha"]},
         "cells": l1_everywhere("alpha"),
     });
     let comparison = json!({
@@ -1125,4 +1136,53 @@ fn strict_publication_refuses_unreviewed_or_stale_requests_before_the_executor()
     assert_eq!(stale.authorization.outcome, AuthorizationOutcome::MainAdvanced);
     assert!(executor.tags().is_empty());
     assert_eq!(writes(&world), 0);
+}
+
+#[test]
+fn authorization_pins_the_blobs_an_attempt_proof_cites() {
+    let world = world();
+    publish_passes(&world, "alpha");
+    publish_passes(&world, "beta");
+    let source = l1_record("alpha", "macos-latest", &["pass"]);
+    let pass = source.groups()[0].observations()[0].id().to_owned();
+    let proof = crate::execution::qualifying(&source, &pass);
+    store_record(&world, &key("alpha", "macos-latest", "L1"), &tree(), &crate::attempt_proofs::with_proofs(&source, vec![(pass, proof)]));
+    world.store.insert(&world.keys.blob(&listing_blob().sha256).expect("blob").0, LISTING.as_bytes().to_vec());
+    let mut cells = l1_everywhere("alpha");
+    cells.extend(l1_everywhere("beta"));
+    // A proof is qualified against the plan's environment records.
+    let plan = json!({"schema_version": 8, "cells": cells, "environments": crate::execution::environments()});
+    let scope = request(vec![alpha(), beta()], plan.to_string().into_bytes());
+
+    let authorized = ready(world.client.authorize_release(&scope)).expect("authorizes");
+
+    assert_eq!(authorized.outcome, AuthorizationOutcome::Authorized(AuthorizationBasis::Fresh), "{authorized:?}");
+    let (_, prepared) = manifest(&world, "alpha-v1.0.0").expect("alpha's manifest");
+    let citations = ready(manifest_citations(world.store.as_ref(), world.client.context(), &prepared))
+        .expect("reads")
+        .expect("every pin page verifies");
+    let mut expected = vec![sha256(REPORT.as_bytes()), listing_blob().sha256];
+    expected.sort();
+    assert_eq!(citations.blobs.iter().cloned().collect::<Vec<_>>(), expected, "the proof's member blob is pinned");
+}
+
+#[test]
+fn a_proven_command_pass_pins_the_blobs_its_attempt_proof_cites() {
+    let world = world();
+    publish_passes(&world, "alpha");
+    let source = command_record(&world, "alpha", "lint", &[], HEAD);
+    let id = source.command_groups()[0].observations()[0].id().to_owned();
+    let lint = key("alpha", "ubuntu-latest", "lint");
+    store_record(&world, &lint, &tree(), &proven(&source, &[id.as_str()]));
+    world.store.insert(&world.keys.blob(&listing_blob().sha256).expect("blob").0, LISTING.as_bytes().to_vec());
+    let mut cells = l1_everywhere("alpha");
+    cells.push(json!({"package": "alpha", "environment": "ubuntu-latest", "gate": "lint", "reusable": false}));
+
+    let report = readiness(&world, &request(vec![alpha()], plan(cells)));
+
+    assert_eq!(state(&report, &lint), ReleaseCellState::Pass, "{report:?}");
+    let decided = report.cells.iter().find(|decided| decided.cell == lint).expect("lint");
+    let blobs = &decided.evidence.as_ref().expect("evidence").blobs;
+    assert_eq!(blobs.len(), 3, "status, completion, and the proof's listing: {blobs:?}");
+    assert!(blobs.iter().any(|blob| blob.sha256 == listing_blob().sha256));
 }

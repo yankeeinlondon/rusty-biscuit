@@ -40,6 +40,7 @@ use evidence_client::{
 };
 use serde_json::{Value, json};
 
+use crate::attempt_proofs::{LISTING, listing_blob, proven};
 use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::ready;
 
@@ -279,6 +280,7 @@ fn world_with(pulls: Vec<PullRequestFacts>, per_page: usize, failing_page: Optio
 /// `alpha` and `beta` L1 on macOS, each with its own directory as closure.
 fn plan_bytes() -> Vec<u8> {
     json!({
+        "schema_version": 8,
         "packages": [
             {"package": "alpha", "input_paths": ["alpha"]},
             {"package": "beta", "input_paths": ["beta"]},
@@ -414,7 +416,12 @@ fn record(scope: &Scope, package: &str, inputs: &InputDescriptor, collections: &
 /// Stores `collections` as `package`'s record in `scope` under `inputs`,
 /// as a writer leaves it: blob, revision, index.
 fn publish(world: &World, scope: &Scope, package: &str, inputs: &InputDescriptor, collections: &[Vec<u8>]) {
-    let record = record(scope, package, inputs, collections);
+    store_record(world, scope, package, inputs, &record(scope, package, inputs, collections));
+}
+
+/// Stores `record` as `package`'s record in `scope` under `inputs`, with
+/// the report blob.
+fn store_record(world: &World, scope: &Scope, package: &str, inputs: &InputDescriptor, record: &CellRecord) {
     let text = record.to_canonical().expect("canonical");
     let digest = sha256(text.as_bytes());
     let revision = keys().revision(scope, &cell(package), inputs, &digest).expect("revision key");
@@ -919,4 +926,40 @@ fn a_late_same_repository_import_replays_a_completed_merge_boundary() {
     ready(world.client.reconcile_late(&Scope::PullRequest(2), &ObjectId(id(P2)), "refs/heads/feature-2")).unwrap();
     assert!(main_record(&world, "alpha", &descriptor).is_some());
     assert_eq!(stored_boundary(&world, M3).unwrap(), before);
+}
+
+#[test]
+fn promotion_moves_an_attempt_proof_to_main_byte_for_byte() {
+    let world = world(vec![merged(1, P1, M1, "refs/heads/feature-1")]);
+    record_history(&world);
+    let collections = [retried(&world, "alpha", P1, "pr1")];
+    let proven_at = |scope: &Scope, inputs: &InputDescriptor| {
+        let source = record(scope, "alpha", inputs, &collections);
+        let rerun = source.groups()[0]
+            .observations()
+            .iter()
+            .find(|observation| observation.outcome() == "pass")
+            .expect("the rerun")
+            .id()
+            .to_owned();
+        proven(&source, &[rerun.as_str()])
+    };
+    for inputs in descriptors(&world, "alpha", P1) {
+        store_record(&world, &Scope::PullRequest(1), "alpha", &inputs, &proven_at(&Scope::PullRequest(1), &inputs));
+    }
+    world.store.insert(&keys().blob(&listing_blob().sha256).expect("blob key").0, LISTING);
+
+    promote(&world, M1).expect("promotion completes");
+
+    let proofs = |record: &CellRecord| -> serde_json::Value {
+        serde_json::from_str::<serde_json::Value>(&record.to_canonical().expect("canonical")).expect("JSON")["attempt_proofs"].clone()
+    };
+    for inputs in descriptors(&world, "alpha", M1) {
+        let main = main_record(&world, "alpha", &inputs).expect("promoted");
+        let source = proven_at(&Scope::PullRequest(1), &inputs);
+        assert_eq!(main.header().scope, "main");
+        assert_eq!(main.generation(), 2);
+        assert_eq!(proofs(&main), proofs(&source), "the proof moves without being rewritten");
+        assert!(!proofs(&main).as_object().expect("a map").is_empty());
+    }
 }

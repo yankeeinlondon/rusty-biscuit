@@ -16,25 +16,56 @@ use crate::provenance::{DiscoveryBudget, VerifiedProvenance};
 use crate::recording::CollectionRecords;
 use crate::storage::ObjectStore;
 
-use super::ProofFile;
+use super::{ProofFile, SourceOutage};
 
 pub struct VerifiedInbox {
     pub provenance: VerifiedProvenance,
     pub submission: ValidatedSubmission,
 }
 
+/// One inbox ref at the commit it named when listed.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct InboxRefVersion {
+    pub reference: String,
+    pub commit: ObjectId,
+}
+
+/// A relisting of the eligible inbox refs, without verifying them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InboxSnapshot {
+    Listed(BTreeSet<InboxRefVersion>),
+    /// The listing could not be completed; the reason is prose.
+    Unavailable(String),
+}
+
+/// One discovery round's result. The default is a complete, empty listing.
 #[derive(Default)]
 pub struct InboxRound {
     pub verified: Vec<VerifiedInbox>,
     pub diagnostics: Vec<String>,
     pub refused: Vec<(VerifiedProvenance, String)>,
     pub changed: bool,
+    /// Every ref the round listed, whatever its verification outcome. The
+    /// evaluator compares it with [`InboxReader::snapshot`] before its last
+    /// index check.
+    pub snapshot: BTreeSet<InboxRefVersion>,
+    /// Set when the round could not list or read the inbox in full; a
+    /// [`SourceOutage::NotConfigured`] reader consulted no inbox at all.
+    pub unavailable: Option<SourceOutage>,
 }
 
 /// Discovers and attributes inbox candidates before durable point reads.
 #[async_trait]
 pub trait InboxReader: Sync {
     async fn discover(&self, budget: &mut DiscoveryBudget) -> InboxRound;
+
+    /// Relists the eligible refs and their commits, so an evaluation can see
+    /// an addition, removal, or move after it discovered them. `None` when
+    /// the reader cannot relist; its discovered round then stands alone.
+    async fn snapshot(&self, budget: &mut DiscoveryBudget) -> Option<InboxSnapshot> {
+        let _ = budget;
+        None
+    }
 }
 
 impl VerifiedInbox {
@@ -288,6 +319,7 @@ pub async fn persist_inbox(
             || record.attachments().iter().any(|attachment| {
                 attachment.proof().is_some() && !stored.attachments().contains(attachment)
             })
+            || record.attempt_proofs().iter().any(|(id, proof)| stored.attempt_proof(id) != Some(proof))
         {
             return Err(EvidenceError::Integrity("inbox observations or proof disappeared after append".to_owned()));
         }

@@ -1,5 +1,5 @@
-//! Cell records (`cell_record` version 1): everything stored for one cell at
-//! one input key, as immutable revisions.
+//! Cell records (`cell_record` versions 1 and 2): everything stored for one
+//! cell at one input key, as immutable revisions.
 //!
 //! A record never becomes a version-3 collection. It keeps each original
 //! collection as a [`CollectionGroup`] with that collection's ID, digest,
@@ -8,6 +8,12 @@
 //! two collections into one retry graph. Command observations of `lint` and
 //! `check` gates are kept in [`CommandGroup`]s by original run. Every
 //! reference any retained observation cites has exactly one [`Attachment`].
+//!
+//! Version 2 adds the required `attempt_proofs` map: an [`AttemptProof`] per
+//! original observation ID that has one. An empty map, or an ID without an
+//! entry, carries no supplemental proof. Version 1 never holds the map and
+//! stays the generation written by [`CellRecord::new`]; a value keeps the
+//! generation it was read or built with.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -15,6 +21,7 @@ use crate::canonical::{Json, Object, Problem, child_pointer, index_pointer};
 use crate::keys::CellKey;
 
 use super::attachment::{Attachment, BlobRef, ReferenceKind, merge_attachments, order_problems};
+use super::attempt_proof::{AttemptProof, OriginalContext, Selection};
 use super::command::{COMMAND_GATES, CommandGroup, CommandObservation};
 use super::document::{
     Document, DocumentError, Fields, RECORD_SIZE_LIMIT, array, count, git_object, nested, one_of,
@@ -359,16 +366,26 @@ enum Length {
 /// One immutable revision of a cell's evidence at one input key.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellRecord {
+    /// The wire `schema_version`: [`FIRST_GENERATION`] or [`PROOF_GENERATION`].
+    generation: u32,
     header: CellRecordHeader,
     groups: Vec<CollectionGroup>,
     command_groups: Vec<CommandGroup>,
     attachments: Vec<Attachment>,
+    /// Empty in version 1.
+    attempt_proofs: BTreeMap<String, AttemptProof>,
 }
 
+/// The cell-record generation without attempt proofs.
+pub const FIRST_GENERATION: u32 = 1;
+/// The cell-record generation that carries `attempt_proofs`.
+pub const PROOF_GENERATION: u32 = 2;
+
 impl CellRecord {
-    /// A record from parts in any order. Groups of one original collection
-    /// merge; identical observations and attachments collapse; an available
-    /// attachment supersedes an unavailable one for the same reference.
+    /// A version-1 record from parts in any order. Groups of one original
+    /// collection merge; identical observations and attachments collapse; an
+    /// available attachment supersedes an unavailable one for the same
+    /// reference.
     ///
     /// # Errors
     ///
@@ -380,6 +397,54 @@ impl CellRecord {
         groups: Vec<CollectionGroup>,
         command_groups: Vec<CommandGroup>,
         attachments: Vec<Attachment>,
+    ) -> Result<Self, DocumentError> {
+        Self::assemble(
+            FIRST_GENERATION,
+            header,
+            groups,
+            command_groups,
+            attachments,
+            BTreeMap::new(),
+        )
+    }
+
+    /// A version-2 record: as [`Self::new`], with `proofs` keyed by the
+    /// original observation ID each supplements. `attachments` must bind
+    /// every proof reference. An empty `proofs` is a valid version-2 record
+    /// with no supplemental proof.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`]; an `integrity` problem for two different proofs of
+    /// one ID; any proof or binding problem.
+    pub fn with_attempt_proofs(
+        header: CellRecordHeader,
+        groups: Vec<CollectionGroup>,
+        command_groups: Vec<CommandGroup>,
+        attachments: Vec<Attachment>,
+        proofs: Vec<(String, AttemptProof)>,
+    ) -> Result<Self, DocumentError> {
+        let mut merged = BTreeMap::new();
+        for (id, proof) in proofs {
+            merge_proof(&mut merged, id, proof).map_err(DocumentError::Invalid)?;
+        }
+        Self::assemble(
+            PROOF_GENERATION,
+            header,
+            groups,
+            command_groups,
+            attachments,
+            merged,
+        )
+    }
+
+    fn assemble(
+        generation: u32,
+        header: CellRecordHeader,
+        groups: Vec<CollectionGroup>,
+        command_groups: Vec<CommandGroup>,
+        attachments: Vec<Attachment>,
+        attempt_proofs: BTreeMap<String, AttemptProof>,
     ) -> Result<Self, DocumentError> {
         let mut merged_groups: Vec<CollectionGroup> = Vec::with_capacity(groups.len());
         let mut sorted = groups;
@@ -406,21 +471,25 @@ impl CellRecord {
         let attachments =
             merge_attachments(attachments, "/attachments").map_err(DocumentError::Invalid)?;
         let record = Self {
+            generation,
             header,
             groups: merged_groups,
             command_groups: merged_commands,
             attachments,
+            attempt_proofs,
         };
         record.to_canonical()?;
         Ok(record)
     }
 
     /// The union of two revisions of the same cell and inputs, as an append
-    /// produces it.
+    /// produces it, at the higher of their generations. Equal proofs of one
+    /// ID collapse.
     ///
     /// # Errors
     ///
-    /// Different headers, or as [`Self::new`].
+    /// Different headers, an `integrity` problem for different proofs of one
+    /// ID, or as [`Self::new`].
     pub fn merge(&self, other: &Self) -> Result<Self, DocumentError> {
         if self.header != other.header {
             return Err(DocumentError::one(
@@ -429,7 +498,12 @@ impl CellRecord {
                 "merges records of different repositories, scopes, cells, or inputs",
             ));
         }
-        Self::new(
+        let mut proofs = self.attempt_proofs.clone();
+        for (id, proof) in &other.attempt_proofs {
+            merge_proof(&mut proofs, id.clone(), proof.clone()).map_err(DocumentError::Invalid)?;
+        }
+        Self::assemble(
+            self.generation.max(other.generation),
             self.header.clone(),
             self.groups.iter().chain(&other.groups).cloned().collect(),
             self.command_groups
@@ -442,13 +516,14 @@ impl CellRecord {
                 .chain(&other.attachments)
                 .cloned()
                 .collect(),
+            proofs,
         )
     }
 
     /// The record holding only the observations (original and command) whose
-    /// IDs are in `retained`, with their attachments. A group or run left
-    /// without observations is dropped, so a record compacted to nothing has
-    /// no groups and stays a valid, empty record.
+    /// IDs are in `retained`, with their attachments and attempt proofs. A
+    /// group or run left without observations is dropped, so a record
+    /// compacted to nothing has no groups and stays a valid, empty record.
     ///
     /// # Errors
     ///
@@ -479,7 +554,55 @@ impl CellRecord {
             .filter(|attachment| retained.contains(attachment.observation_id.as_str()))
             .cloned()
             .collect();
-        Self::new(self.header.clone(), groups, command_groups, attachments)
+        let proofs = self
+            .attempt_proofs
+            .iter()
+            .filter(|(id, _)| retained.contains(id.as_str()))
+            .map(|(id, proof)| (id.clone(), proof.clone()))
+            .collect();
+        // Never downgraded, even when no proof survives: a version-1 writer
+        // must keep refusing this record rather than replace it with one it
+        // can read.
+        Self::assemble(
+            self.generation,
+            self.header.clone(),
+            groups,
+            command_groups,
+            attachments,
+            proofs,
+        )
+    }
+
+    /// The same record under another header (promotion's move to `main`).
+    /// Attempt proofs carry no scope, so they move unchanged.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::new`], for a header the record's observations do not fit.
+    pub fn with_header(&self, header: CellRecordHeader) -> Result<Self, DocumentError> {
+        Self::assemble(
+            self.generation,
+            header,
+            self.groups.clone(),
+            self.command_groups.clone(),
+            self.attachments.clone(),
+            self.attempt_proofs.clone(),
+        )
+    }
+
+    /// The wire generation: [`FIRST_GENERATION`] or [`PROOF_GENERATION`].
+    pub fn generation(&self) -> u32 {
+        self.generation
+    }
+
+    /// The supplemental proof of one observation, when the record holds one.
+    pub fn attempt_proof(&self, observation_id: &str) -> Option<&AttemptProof> {
+        self.attempt_proofs.get(observation_id)
+    }
+
+    /// Every attempt proof, by observation ID.
+    pub fn attempt_proofs(&self) -> &BTreeMap<String, AttemptProof> {
+        &self.attempt_proofs
     }
 
     /// Every observation ID the record holds, original and command.
@@ -524,10 +647,10 @@ impl CellRecord {
             .filter(move |attachment| attachment.observation_id == observation_id)
     }
 
-    /// The blobs a pass by `observation_id` rests on, when every one of its
-    /// references is available and bound to its original digest; `None`
-    /// otherwise. A failure's metadata stays readable either way; only a
-    /// pass needs this.
+    /// The blobs a pass by `observation_id` rests on, attempt-proof members
+    /// included, when every one of its references is available and bound to
+    /// its original digest; `None` otherwise. A failure's metadata stays
+    /// readable either way; only a pass needs this.
     pub fn proof_blobs(&self, observation_id: &str) -> Option<Vec<&BlobRef>> {
         let attachments: Vec<&Attachment> = self
             .attachments
@@ -538,6 +661,20 @@ impl CellRecord {
             return None;
         }
         attachments.into_iter().map(Attachment::proof).collect()
+    }
+
+    /// The blobs `observation_id`'s attempt proof cites: `Some` (empty
+    /// without a proof) when every one is available and bound, `None`
+    /// otherwise.
+    pub fn supplemental_blobs(&self, observation_id: &str) -> Option<Vec<&BlobRef>> {
+        self.attachments
+            .iter()
+            .filter(|attachment| {
+                attachment.observation_id == observation_id
+                    && attachment.reference_kind == ReferenceKind::AttemptProofMember
+            })
+            .map(Attachment::proof)
+            .collect()
     }
 
     fn input_problems(&self) -> Vec<Problem> {
@@ -817,6 +954,17 @@ impl CellRecord {
                 }
             }
         }
+        for (id, proof) in &self.attempt_proofs {
+            for reference in &proof.coverage.references {
+                references.push(Reference {
+                    id,
+                    kind: ReferenceKind::AttemptProofMember,
+                    reference: Some(&reference.name),
+                    digest: &reference.sha256,
+                    bytes: Length::Exact(reference.bytes),
+                });
+            }
+        }
         (references, unnamed)
     }
 
@@ -881,13 +1029,172 @@ impl CellRecord {
         }
         problems
     }
+
+    /// Each proof's own rules, and its binding to the observation it is
+    /// keyed by: that observation is retained, and the proof repeats its
+    /// original context, cell, head, and tree and is of its kind.
+    fn proof_problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if self.generation == FIRST_GENERATION && !self.attempt_proofs.is_empty() {
+            problems.push(problem(
+                "invalid-field",
+                "/attempt_proofs",
+                "is only part of a version-2 cell record",
+            ));
+        }
+        let cell = &self.header.cell;
+        for (id, proof) in &self.attempt_proofs {
+            let at = child_pointer("/attempt_proofs", id);
+            if !is_sha256(id) {
+                problems.push(problem(
+                    "invalid-field",
+                    &at,
+                    "is not an observation ID (64 lowercase hex digits)",
+                ));
+                continue;
+            }
+            problems.extend(proof.problems(&at));
+            let binding = &proof.binding;
+            let tested = self.groups.iter().filter(|group| {
+                group.observations.iter().any(|observation| observation.id() == id)
+            });
+            let commanded = self
+                .command_groups
+                .iter()
+                .flat_map(CommandGroup::observations)
+                .find(|observation| observation.id() == id);
+            let mut tested = tested.peekable();
+            let selection = matches!(proof.coverage.selection, Selection::Tests { .. });
+            let disagreement: Option<(&[&str], &str)> = if tested.peek().is_some() {
+                let bound = tested.any(|group| {
+                    binding.original == OriginalContext::Collection(group.collection_id.clone())
+                        && binding.head == group.head
+                        && binding.tree == group.tree
+                });
+                if binding.cell != *cell || !bound {
+                    Some((&["binding"], "does not name the cell, original collection, head, and tree of the observation it is keyed by"))
+                } else if !selection {
+                    Some((&["coverage", "selection"], "must select tests: the observation is a test observation"))
+                } else if proof.execution.tools.nextest.is_none() {
+                    Some((&["execution", "tools", "nextest"], "is required on the proof of a test observation"))
+                } else {
+                    None
+                }
+            } else if let Some(observation) = commanded {
+                let body = observation.body();
+                let bound = binding.original == OriginalContext::Run(body.run.clone())
+                    && binding.head == body.head
+                    && binding.tree == body.tree
+                    && (&binding.cell.package, &binding.cell.environment, &binding.cell.gate)
+                        == (&body.package, &body.environment, &body.gate);
+                match &proof.coverage.selection {
+                    _ if !bound => Some((&["binding"][..], "does not name the cell, original run, head, and tree of the observation it is keyed by")),
+                    Selection::Command { target_kinds, .. } if *target_kinds != body.invocation.target_kinds => Some((
+                        &["coverage", "selection", "target_kinds"],
+                        "are not the target kinds of the command observation's invocation",
+                    )),
+                    Selection::Command { .. } => None,
+                    Selection::Tests { .. } => Some((
+                        &["coverage", "selection"],
+                        "must select a command: a command observation carries no test listing",
+                    )),
+                }
+            } else {
+                problems.push(problem(
+                    "invalid-field",
+                    &at,
+                    "supplements an observation the record does not retain",
+                ));
+                continue;
+            };
+            if let Some((path, detail)) = disagreement {
+                let pointer = path.iter().fold(at.clone(), |pointer, name| child_pointer(&pointer, name));
+                problems.push(problem("invalid-field", &pointer, detail));
+            }
+        }
+        problems
+    }
+}
+
+/// Adds `proof` under `id`: an equal proof collapses, a different one is an
+/// `integrity` problem.
+fn merge_proof(
+    proofs: &mut BTreeMap<String, AttemptProof>,
+    id: String,
+    proof: AttemptProof,
+) -> Result<(), Vec<Problem>> {
+    match proofs.get(&id) {
+        Some(existing) if *existing != proof => Err(vec![problem(
+            "integrity",
+            &child_pointer("/attempt_proofs", &id),
+            "holds two different attempt proofs for one observation",
+        )]),
+        Some(_) => Ok(()),
+        None => {
+            proofs.insert(id, proof);
+            Ok(())
+        }
+    }
+}
+
+/// The `attempt_proofs` member: an object keyed by observation ID.
+fn read_proofs(value: &Json, pointer: &str) -> Result<BTreeMap<String, AttemptProof>, Vec<Problem>> {
+    let Some(object) = value.as_object() else {
+        return Err(vec![problem(
+            "invalid-field",
+            pointer,
+            "must be an object of attempt proofs keyed by observation ID",
+        )]);
+    };
+    let mut proofs = BTreeMap::new();
+    let mut problems = Vec::new();
+    for (key, entry) in object.sorted() {
+        let name = key.to_string_lossy();
+        let at = child_pointer(pointer, &name);
+        let id = key.as_str().filter(|id| is_sha256(id));
+        let read = AttemptProof::read(entry, &at);
+        match (id, read) {
+            (Some(id), Ok(proof)) => {
+                proofs.insert(id.to_owned(), proof);
+            }
+            (id, read) => {
+                if id.is_none() {
+                    problems.push(problem(
+                        "invalid-field",
+                        &at,
+                        "is not an observation ID (64 lowercase hex digits)",
+                    ));
+                }
+                if let Err(found) = read {
+                    problems.extend(found);
+                }
+            }
+        }
+    }
+    if problems.is_empty() {
+        Ok(proofs)
+    } else {
+        Err(problems)
+    }
 }
 
 impl Document for CellRecord {
     const KIND: &'static str = "cell_record";
     const MAX_BYTES: usize = RECORD_SIZE_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        self.generation
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
+        // The header admitted only a known generation. Version 1 never reads
+        // `attempt_proofs`, so the member there is an unknown field.
+        let generation = if fields.schema_version() == Some(u64::from(FIRST_GENERATION)) {
+            FIRST_GENERATION
+        } else {
+            PROOF_GENERATION
+        };
         let repository_id = fields.required("repository_id", positive);
         let scope = fields.required("scope", string);
         let cell = fields.required("cell", |value, pointer| {
@@ -912,7 +1219,13 @@ impl Document for CellRecord {
         let attachments = fields.required("attachments", |value, pointer| {
             array(value, pointer, Attachment::read)
         });
+        let attempt_proofs = if generation == PROOF_GENERATION {
+            fields.required("attempt_proofs", read_proofs)
+        } else {
+            Some(BTreeMap::new())
+        };
         Some(Self {
+            generation,
             header: CellRecordHeader {
                 repository_id: repository_id?,
                 scope: scope?,
@@ -922,6 +1235,7 @@ impl Document for CellRecord {
             groups: groups?,
             command_groups: command_groups?,
             attachments: attachments?,
+            attempt_proofs: attempt_proofs?,
         })
     }
 
@@ -954,6 +1268,14 @@ impl Document for CellRecord {
                 "attachments",
                 Json::Array(self.attachments.iter().map(Attachment::to_json).collect()),
             );
+        if self.generation >= PROOF_GENERATION {
+            let proofs: Object = self
+                .attempt_proofs
+                .iter()
+                .map(|(id, proof)| (id.clone(), proof.to_json()))
+                .collect();
+            object.insert("attempt_proofs", proofs);
+        }
         object
     }
 
@@ -991,6 +1313,7 @@ impl Document for CellRecord {
         }
         problems.extend(self.input_problems());
         problems.extend(self.command_problems());
+        problems.extend(self.proof_problems());
         problems.extend(self.attachment_problems());
         problems
     }

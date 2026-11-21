@@ -10,14 +10,14 @@ use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use async_trait::async_trait;
 use evidence_client::canonical::{canonical, load_strict, observation_identity};
 use evidence_client::contracts::{
     Availability, CellRecord, Document, DocumentError, HostReportReader, MigrationJournal, ReportReadFailure,
-    ReportReader, adapt_receipt,
+    ReportReader, UNRETAINED_REPORT_SHA256, adapt_receipt, adapt_receipt_retaining,
 };
 use evidence_client::git_inputs::{GixObjects, ObjectId};
 use evidence_client::keys::{InputDescriptor, Keys};
@@ -58,6 +58,9 @@ struct Fixture {
     _temp: tempfile::TempDir,
     root: PathBuf,
     repo: PathBuf,
+    /// Each [`Fixture::commit`]'s tree, so [`Fixture::tree`] starts no `git`
+    /// for it (a start costs 25-47 ms on native Windows).
+    trees: Mutex<BTreeMap<String, String>>,
 }
 
 fn git_in(repo: &Path, args: &[&str], input: Option<&[u8]>) -> String {
@@ -97,7 +100,7 @@ impl Fixture {
         let root = temp.path().to_path_buf();
         let repo = root.join("repo");
         init(&repo);
-        Self { _temp: temp, root, repo }
+        Self { _temp: temp, root, repo, trees: Mutex::default() }
     }
 
     fn git(&self, args: &[&str], input: Option<&[u8]>) -> String {
@@ -112,10 +115,15 @@ impl Fixture {
         if let Some(parent) = parent {
             args.extend(["-p", parent]);
         }
-        self.git(&args, None)
+        let commit = self.git(&args, None);
+        self.trees.lock().expect("tree cache").insert(commit.clone(), tree);
+        commit
     }
 
     fn tree(&self, commit: &str) -> String {
+        if let Some(tree) = self.trees.lock().expect("tree cache").get(commit) {
+            return tree.clone();
+        }
         self.git(&["rev-parse", &format!("{commit}^{{tree}}")], None)
     }
 
@@ -229,7 +237,7 @@ fn plan() -> (Plan, String) {
         .iter()
         .map(|package| json!({"package": package, "environment": LINUX, "gate": "L1", "reusable": true}))
         .collect();
-    let value = json!({ "cells": cells });
+    let value = json!({ "schema_version": 8, "cells": cells });
     let text = value.to_string();
     (Plan::from_bytes(text.as_bytes(), "plan.json").expect("plan"), biscuit_hash::sha256_hash_bytes(text.as_bytes()))
 }
@@ -467,6 +475,151 @@ fn import_journals_missing_report_bytes_as_unavailable_and_keeps_failure_history
     let result = ready(client(&fixture, store).evaluate(&verification)).expect("evaluates");
     assert_ne!(result.decisions[0].state, CellState::Accepted, "a pass without its bytes never qualifies");
     assert_eq!(result.decisions[1].state, CellState::Rejected, "the imported failure stays visible");
+}
+
+/// A version-2 receipt on one commit with an `L1` cell per `(package,
+/// outcome, retained)`, imported with only the retained reports on disk.
+struct V2Import {
+    fixture: Fixture,
+    commit: String,
+    store: Arc<MemoryStore>,
+    outcome: ImportOutcome,
+    /// Each cell's adapted observation ID, by package.
+    ids: BTreeMap<String, String>,
+}
+
+fn import_v2(cells: &[(&str, &str, bool)]) -> V2Import {
+    let fixture = Fixture::new();
+    let commit = fixture.commit(None, "a");
+    let retained: Vec<(String, Vec<u8>)> = cells
+        .iter()
+        .filter(|(_, _, kept)| *kept)
+        .map(|(package, _, _)| (format!("{package}-L1.xml"), report(package)))
+        .collect();
+    let files: Vec<(&str, &[u8])> = retained.iter().map(|(name, bytes)| (name.as_str(), bytes.as_slice())).collect();
+    let dir = fixture.reports("a", &files);
+    let cell_values: Vec<Value> = cells.iter().map(|(package, outcome, _)| cell(package, outcome)).collect();
+    let document = receipt(2, LINUX, &commit, &fixture.tree(&commit), &dir, &cell_values);
+    fixture.note(&local(LINUX), &commit, document.to_string().as_bytes());
+    let adapted = adapt_receipt_retaining(&lossless(&document), &HostReportReader::new("/nonexistent-home")).expect("adapts");
+    let ids = adapted
+        .collection
+        .as_object()
+        .and_then(|collection| collection.get("observations"))
+        .and_then(evidence_client::canonical::Json::as_array)
+        .expect("observations")
+        .iter()
+        .map(|observation| {
+            let observation = observation.as_object().expect("observation");
+            let package = observation.get("cell").and_then(|cell| cell.as_object()?.get("package")?.as_str()).expect("package");
+            (package.to_owned(), observation.get("observation_id").and_then(|id| id.as_str()).expect("id").to_owned())
+        })
+        .collect();
+    let store = Arc::new(MemoryStore::new());
+    let outcome = import(&fixture, &commit, &store);
+    V2Import { fixture, commit, store, outcome, ids }
+}
+
+impl V2Import {
+    fn record(&self, package: &str) -> &evidence_client::contracts::JournalRecord {
+        let id = &self.ids[package];
+        self.outcome.journal.records.iter().find(|record| &record.id == id).unwrap_or_else(|| panic!("no record of {package}"))
+    }
+
+    fn evaluate(&self, packages: &[&str]) -> Vec<CellState> {
+        let (plan, _) = plan();
+        let cells = packages.iter().map(|package| cell_key(package, LINUX)).collect();
+        let verification =
+            VerificationRequest::new(RepositoryContext::rusty_biscuit(), Scope::Main, ObjectId(self.commit.clone()), plan, cells)
+                .expect("request");
+        let result = ready(client(&self.fixture, self.store.clone()).evaluate(&verification)).expect("evaluates");
+        result.decisions.iter().map(|decision| decision.state).collect()
+    }
+
+    /// Asserts `package`'s cell is in the bucket with `outcome`, its report
+    /// attachment available exactly when `proved`.
+    fn assert_retained(&self, package: &str, outcome: &str, proved: bool) {
+        let expected = if proved { "imported" } else { "unavailable" };
+        let journaled = self.record(package);
+        assert_eq!((journaled.disposition.as_str(), journaled.outcome.as_deref()), (expected, Some(outcome)), "{package}");
+        assert!(journaled.write.is_some(), "{package} is written for its history");
+        let record = record_at(&self.store, package, LINUX, &self.fixture.tree(&self.commit));
+        let observation = &record.groups()[0].observations()[0];
+        assert_eq!((observation.id(), observation.outcome()), (self.ids[package].as_str(), outcome));
+        let attachments = record.attachments();
+        assert_eq!(attachments.len(), 1, "{package}");
+        assert_eq!(matches!(attachments[0].availability, Availability::Available(_)), proved, "{package}: {attachments:?}");
+        if !proved {
+            assert_eq!(attachments[0].original_digest, UNRETAINED_REPORT_SHA256);
+            assert!(journaled.justification.contains("can never qualify as a pass"), "{}", journaled.justification);
+        }
+    }
+
+    fn assert_reconciled_with_writes(&self) {
+        assert_eq!(self.outcome.journal.state, "reconciled");
+        assert!(!self.outcome.journal.writes.is_empty(), "the receipt's cells are written");
+        assert!(writes(&self.store) > 1, "cell writes, not only the journal");
+    }
+}
+
+#[test]
+fn import_keeps_a_version_2_failure_whose_report_is_gone() {
+    let imported = import_v2(&[("beta", "fail", false)]);
+
+    imported.assert_reconciled_with_writes();
+    imported.assert_retained("beta", "fail", false);
+    assert_eq!(imported.evaluate(&["beta"]), [CellState::Rejected], "the failure stays visible");
+}
+
+#[test]
+fn import_keeps_a_version_2_pass_whose_report_is_gone_unproved() {
+    let imported = import_v2(&[("alpha", "pass", false)]);
+
+    imported.assert_reconciled_with_writes();
+    imported.assert_retained("alpha", "pass", false);
+    assert_ne!(imported.evaluate(&["alpha"])[0], CellState::Accepted, "a pass without its report never qualifies");
+}
+
+macro_rules! mixed_version_2_receipt {
+    ($($name:ident: pass retained $pass:literal, fail retained $fail:literal;)+) => {$(
+        #[test]
+        fn $name() {
+            let imported = import_v2(&[("alpha", "pass", $pass), ("beta", "fail", $fail)]);
+
+            imported.assert_reconciled_with_writes();
+            imported.assert_retained("alpha", "pass", $pass);
+            imported.assert_retained("beta", "fail", $fail);
+            let states = imported.evaluate(&["alpha", "beta"]);
+            assert_eq!(states[0] == CellState::Accepted, $pass, "only a retained pass can qualify: {states:?}");
+            assert_eq!(states[1], CellState::Rejected, "the failure stays visible");
+        }
+    )+};
+}
+
+mixed_version_2_receipt! {
+    import_keeps_a_mixed_version_2_receipts_failure_when_the_pass_report_is_gone: pass retained false, fail retained true;
+    import_keeps_a_mixed_version_2_receipts_pass_proof_when_the_failure_report_is_gone: pass retained true, fail retained false;
+}
+
+#[test]
+fn retaining_adaptation_of_a_fully_readable_receipt_is_the_strict_adaptation() {
+    let fixture = Fixture::new();
+    let a = fixture.commit(None, "a");
+    let (alpha, beta) = (report("alpha"), report("beta"));
+    let dir = fixture.reports("a", &[("alpha-L1.xml", &alpha), ("beta-L1.xml", &beta)]);
+    let document = lossless(&receipt(2, LINUX, &a, &fixture.tree(&a), &dir, &[cell("alpha", "pass"), cell("beta", "fail")]));
+    let reader = HostReportReader::new("/nonexistent-home");
+
+    let strict = adapt_receipt(&document, &reader).expect("adapts");
+    let retaining = adapt_receipt_retaining(&document, &reader).expect("adapts");
+
+    assert_eq!(retaining, strict, "identical bytes and observation IDs");
+    std::fs::remove_file(Path::new(&dir).join("beta-L1.xml")).expect("remove report");
+    let codes: Vec<String> = adapt_receipt(&document, &reader).expect_err("strict refuses").iter().map(|problem| problem.code.clone()).collect();
+    assert_eq!(codes, ["report-unavailable"], "the strict adapter is unchanged");
+    let partial = adapt_receipt_retaining(&document, &reader).expect("retains");
+    let kept = partial.observation_ids.iter().filter(|id| strict.observation_ids.contains(id)).count();
+    assert_eq!((partial.observation_ids.len(), kept), (2, 1), "the readable cell keeps its ID");
 }
 
 #[test]
@@ -932,6 +1085,14 @@ fn journal_refuses_each_broken_invariant_at_its_location() {
             "invalid-field",
         ),
         (|v| drop(v["records"][0].as_object_mut().map(|o| o.remove("write"))), "/records/0/write", "missing-field"),
+        (
+            |v| {
+                v["records"][0]["disposition"] = json!("unavailable");
+                v["records"][0].as_object_mut().map(|o| o.remove("write"));
+            },
+            "/records/0/write",
+            "missing-field",
+        ),
         (|v| v["records"][0]["disposition"] = json!("rejected"), "/records/0/write", "invalid-field"),
         (|v| v["records"][0]["write"] = json!("a".repeat(64)), "/records/0/write", "invalid-field"),
         (|v| v["writes"][0]["kind"] = json!("legacy"), "/writes/0/targets", "invalid-field"),

@@ -362,10 +362,12 @@ impl Document for MigrationJournal {
                 ));
             }
             match (record.disposition.as_str(), &record.write) {
-                ("imported", None) => problems.push(problem(
+                // An unavailable record without a write would be history the
+                // import lost, which a reconciled journal must never hold.
+                ("imported" | "unavailable", None) => problems.push(problem(
                     "missing-field",
                     &at("records", index, "write"),
-                    "is required: an imported record names the write that carries it",
+                    "is required: an imported or unavailable record names the write that carries it",
                 )),
                 ("duplicate" | "rejected" | "superseded-not-imported", Some(_)) => problems.push(problem(
                     "invalid-field",

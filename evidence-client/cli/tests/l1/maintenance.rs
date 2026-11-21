@@ -49,7 +49,7 @@ impl Fixture {
         std::fs::create_dir_all(repo.join(".github/ci")).expect("repo dirs");
         git(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join(".github/ci/environments.json"), TABLE).expect("table");
-        std::fs::write(dir.path().join("plan.json"), format!(r#"{{"head":"{HEAD}","cells":[]}}"#)).expect("plan");
+        std::fs::write(dir.path().join("plan.json"), format!(r#"{{"schema_version":8,"head":"{HEAD}","cells":[]}}"#)).expect("plan");
         Self { dir }
     }
 
@@ -63,8 +63,8 @@ impl Fixture {
 
     fn command(&self) -> Command {
         let mut command = Command::new(biscuit_test_harness::bin_exe!("evidence-client"));
-        command.env("HTTPS_PROXY", "http://127.0.0.1:0")
-            .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "");
+        command.env("HTTPS_PROXY", crate::common::offline_proxy())
+            .env("https_proxy", crate::common::offline_proxy()).env("NO_PROXY", "").env("no_proxy", "");
         command
             .current_dir(self.dir.path())
             .env("HOME", self.dir.path())

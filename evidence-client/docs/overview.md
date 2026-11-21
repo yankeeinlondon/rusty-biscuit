@@ -151,4 +151,4 @@ documents introduced for R2 storage all start at version 1.
 | `reuse` | whole-run validation artifacts and the bounded reuse wait ([anchors.md](anchors.md)) | built |
 | `inspection` | read-only views for `just ci-evidence` ([inspection.md](inspection.md)) | built |
 | `migration` | the evidence authority every caller reads, the resumable import of Git-note evidence with its journal, and the rollback export ([cutover.md](cutover.md)) | built |
-| `operator` | reading the evidence authority (`evidence-client operator cutover`, [cli.md](cli.md)); bucket, lifecycle, and token provisioning, account usage, the capacity inventory, and the operations journal ([operations.md](operations.md)); cutover writes and retirement (**planned**) | partial |
+| `operator` | reading the evidence authority (`evidence-client operator cutover`, [cli.md](cli.md)); bucket, lifecycle, and token provisioning, account usage, the capacity inventory, and the operations journal ([operations.md](operations.md)); [exact retirement](retirement.md) and protected cutover | partial |

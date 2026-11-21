@@ -420,7 +420,7 @@ fn decision_request(head: ObjectId, filter: Option<&str>) -> evidence_client::Ve
     if let Some(filter) = filter {
         cell["test_filter"] = json!(filter);
     }
-    let plan = evidence_client::qualification::Plan::from_bytes(json!({"cells":[cell]}).to_string().as_bytes(), "plan").unwrap();
+    let plan = evidence_client::qualification::Plan::from_bytes(json!({"schema_version": 8, "cells":[cell]}).to_string().as_bytes(), "plan").unwrap();
     evidence_client::VerificationRequest::every_cell(repository, scope, head, plan).unwrap()
 }
 
@@ -565,4 +565,292 @@ fn inbox_acknowledgment_waits_for_durable_hook_listing_bytes() {
     assert!(!store.keys().iter().any(|key| key.contains("/inbox/ingested/")));
     assert!(!write().unwrap().is_empty());
     assert!(store.bytes(&listing_key.0).is_some());
+}
+
+/// Scripted discovery rounds and the relisting that follows each one.
+struct Relisting {
+    rounds: Mutex<std::collections::VecDeque<evidence_client::qualification::InboxRound>>,
+    relists: Mutex<std::collections::VecDeque<evidence_client::qualification::InboxSnapshot>>,
+}
+
+#[async_trait]
+impl evidence_client::qualification::InboxReader for Relisting {
+    async fn discover(
+        &self, budget: &mut evidence_client::provenance::DiscoveryBudget,
+    ) -> evidence_client::qualification::InboxRound {
+        budget.charge_ref().unwrap();
+        self.rounds.lock().unwrap().pop_front().expect("a scripted discovery round")
+    }
+
+    async fn snapshot(
+        &self, _: &mut evidence_client::provenance::DiscoveryBudget,
+    ) -> Option<evidence_client::qualification::InboxSnapshot> {
+        Some(self.relists.lock().unwrap().pop_front().expect("a scripted relisting"))
+    }
+}
+
+fn version(submission: &evidence_client::inbox::ValidatedSubmission, commit: &ObjectId) -> evidence_client::qualification::InboxRefVersion {
+    evidence_client::qualification::InboxRefVersion { reference: submission.reference().to_owned(), commit: commit.clone() }
+}
+
+fn listed(versions: &[&evidence_client::qualification::InboxRefVersion]) -> evidence_client::qualification::InboxSnapshot {
+    evidence_client::qualification::InboxSnapshot::Listed(versions.iter().map(|version| (*version).clone()).collect())
+}
+
+fn round(
+    submissions: &[&evidence_client::inbox::ValidatedSubmission],
+    versions: &[&evidence_client::qualification::InboxRefVersion],
+) -> evidence_client::qualification::InboxRound {
+    evidence_client::qualification::InboxRound {
+        verified: submissions.iter().map(|submission| crate::provenance::verify_fixture_inbox((*submission).clone())).collect(),
+        snapshot: versions.iter().map(|version| (*version).clone()).collect(),
+        ..Default::default()
+    }
+}
+
+/// A passing and a failing submission of the same cell at the same head.
+fn pass_and_failure() -> (Fixture, evidence_client::inbox::ValidatedSubmission, evidence_client::inbox::ValidatedSubmission) {
+    let mut fixture = Fixture::new();
+    let expected = include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json");
+    fixture.add_proof(include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"), expected);
+    let pass = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    fixture.members.clear();
+    let mut listing: Value = serde_json::from_slice(expected).unwrap();
+    listing["packages"]["queue"]["tests"] = json!(["queue::worker::failure"]);
+    let report = fixture.add_proof(
+        br#"<testsuite name="queue" tests="1" failures="1"><testcase name="worker::failure"><failure/></testcase></testsuite>"#,
+        listing.to_string().as_bytes(),
+    );
+    let mut item = observation(&Observed::new("queue", "fail", &report));
+    item["producer"]["host"] = json!({"os":"Windows","kernel":"public-inbox","report_dir":"reports"});
+    item["cell"]["counts"] = json!({"total":1,"passed":0,"failed":1,"skipped":0,"errored":0});
+    item["cell"]["failed_tests"] = json!(["queue::worker::failure"]);
+    fixture.replace_collection(item);
+    let failure = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    (fixture, pass, failure)
+}
+
+fn evaluate_with(
+    fixture: &Fixture, store: &crate::common::memory::MemoryStore, inbox: &Relisting,
+) -> evidence_client::VerificationResult {
+    let request = decision_request(fixture.manifest.source.head.clone(), None);
+    let forge = SourceForge { branch: Some(fixture.manifest.source.head.clone()) };
+    ready(evidence_client::qualification::evaluate_sources(
+        request.context(), &fixture.git, &forge, Some(store as &dyn evidence_client::ObjectStore), &request, Some(inbox),
+    )).unwrap()
+}
+
+fn outcome(result: &evidence_client::VerificationResult) -> (evidence_client::qualification::Outcome, Option<&str>) {
+    assert_eq!(result.outcomes.len(), 1, "{result:?}");
+    (result.outcomes[0].outcome, result.outcomes[0].reason.as_deref())
+}
+
+#[test]
+fn an_inbox_failure_added_during_evaluation_is_read_before_the_pass_is_credited() {
+    use evidence_client::qualification::Outcome;
+    let (fixture, pass, failure) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let (first, second) = (version(&pass, &head), version(&failure, &head));
+    let inbox = Relisting {
+        rounds: Mutex::new([round(&[&pass], &[&first]), round(&[&pass, &failure], &[&first, &second])].into()),
+        relists: Mutex::new([listed(&[&first, &second]), listed(&[&first, &second])].into()),
+    };
+    let result = evaluate_with(&fixture, &crate::common::memory::MemoryStore::new(), &inbox);
+    assert_eq!(result.rounds, 2);
+    assert_eq!(result.accepted().count(), 0, "{result:?}");
+    assert!(matches!(outcome(&result).0, Outcome::Failed | Outcome::Conflict), "{:?}", result.outcomes);
+    assert_eq!(result.consulted_inbox.len(), 2);
+}
+
+#[test]
+fn an_inbox_ref_removed_after_ingestion_is_credited_from_the_durable_copy() {
+    use evidence_client::qualification::{Outcome, persist_inbox};
+    let (fixture, pass, _) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let store = crate::common::memory::MemoryStore::new();
+    let request = decision_request(head.clone(), None);
+    ready(persist_inbox(request.context(), &store, request.scope(), &crate::provenance::verify_fixture_inbox(pass.clone()))).unwrap();
+    let listed_ref = version(&pass, &head);
+    let inbox = Relisting {
+        rounds: Mutex::new([round(&[&pass], &[&listed_ref]), round(&[], &[])].into()),
+        relists: Mutex::new([listed(&[]), listed(&[])].into()),
+    };
+    let result = evaluate_with(&fixture, &store, &inbox);
+    assert_eq!(result.rounds, 2);
+    assert_eq!(outcome(&result), (Outcome::Passed, None));
+    assert!(result.consulted_inbox.is_empty());
+    assert!(canonical(&evidence_client::qualification::accepted_json(&result)).contains("revision"));
+}
+
+#[test]
+fn an_attempt_in_both_the_inbox_and_the_bucket_is_one_candidate() {
+    use evidence_client::qualification::{Outcome, persist_inbox};
+    let (fixture, pass, _) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let store = crate::common::memory::MemoryStore::new();
+    let request = decision_request(head.clone(), None);
+    ready(persist_inbox(request.context(), &store, request.scope(), &crate::provenance::verify_fixture_inbox(pass.clone()))).unwrap();
+    let listed_ref = version(&pass, &head);
+    let inbox = Relisting {
+        rounds: Mutex::new([round(&[&pass], &[&listed_ref])].into()),
+        relists: Mutex::new([listed(&[&listed_ref])].into()),
+    };
+    let result = evaluate_with(&fixture, &store, &inbox);
+    assert_eq!(result.rounds, 1);
+    assert_eq!(outcome(&result), (Outcome::Passed, None));
+    assert_eq!(result.accepted_evidence.len(), 1);
+    assert_eq!(result.decisions[0].candidates.len(), 1, "{:?}", result.decisions[0]);
+}
+
+#[test]
+fn an_inbox_ref_that_moves_during_evaluation_is_read_again_at_its_new_commit() {
+    use evidence_client::qualification::Outcome;
+    let (fixture, pass, _) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let before = version(&pass, &head);
+    let after = version(&pass, &ObjectId("b".repeat(40)));
+    let inbox = Relisting {
+        rounds: Mutex::new([round(&[&pass], &[&before]), round(&[&pass], &[&after])].into()),
+        relists: Mutex::new([listed(&[&after]), listed(&[&after])].into()),
+    };
+    let result = evaluate_with(&fixture, &crate::common::memory::MemoryStore::new(), &inbox);
+    assert_eq!(result.rounds, 2);
+    assert_eq!(outcome(&result).0, Outcome::Passed, "{result:?}");
+    assert_eq!(result.consulted_inbox[0].commit, after.commit);
+}
+
+#[test]
+fn an_inbox_that_changes_every_round_leaves_the_cell_unavailable() {
+    use evidence_client::qualification::{FRESHNESS_ROUNDS, Outcome, SourceOutage, SourceState};
+    let (fixture, pass, _) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let listed_ref = version(&pass, &head);
+    let rounds = FRESHNESS_ROUNDS as usize;
+    let inbox = Relisting {
+        rounds: Mutex::new(std::iter::repeat_with(|| round(&[&pass], &[&listed_ref])).take(rounds).collect()),
+        relists: Mutex::new(std::iter::repeat_with(|| listed(&[])).take(rounds).collect()),
+    };
+    let result = evaluate_with(&fixture, &crate::common::memory::MemoryStore::new(), &inbox);
+    assert_eq!(result.rounds, FRESHNESS_ROUNDS);
+    assert_eq!(result.accepted().count(), 0);
+    assert_eq!(outcome(&result), (Outcome::Unavailable, Some("freshness-exhausted")));
+    assert_eq!(result.availability.inbox, SourceState::Unavailable(SourceOutage::ChangedEveryRound));
+}
+
+#[test]
+fn an_unreadable_inbox_keeps_a_stable_durable_failure_without_its_proof() {
+    use evidence_client::qualification::{InboxRound, Outcome, SourceOutage, SourceState, persist_inbox};
+    let (fixture, _, failure) = pass_and_failure();
+    let store = crate::common::memory::MemoryStore::new();
+    let request = decision_request(fixture.manifest.source.head.clone(), None);
+    ready(persist_inbox(request.context(), &store, request.scope(), &crate::provenance::verify_fixture_inbox(failure))).unwrap();
+    let unreadable = || InboxRound { unavailable: Some(SourceOutage::ReadFailed), ..InboxRound::default() };
+    let inbox = Relisting {
+        rounds: Mutex::new(std::iter::repeat_with(unreadable).take(evidence_client::qualification::FRESHNESS_ROUNDS as usize).collect()),
+        relists: Mutex::new(Default::default()),
+    };
+    let result = evaluate_with(&fixture, &store, &inbox);
+    assert_eq!(result.accepted().count(), 0);
+    assert_eq!(outcome(&result).0, Outcome::Failed, "{result:?}");
+    assert_eq!(result.availability.inbox, SourceState::Unavailable(SourceOutage::ReadFailed));
+    assert_eq!(result.availability.durable, SourceState::Available);
+}
+
+/// The version-9 fixture plan at `head`, read as a verification request.
+fn v9_request(head: &ObjectId, edit: impl FnOnce(&mut Value)) -> (evidence_client::VerificationRequest, evidence_client::qualification::Plan) {
+    let mut plan: Value = serde_json::from_str(include_str!(
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+    )).unwrap();
+    plan["head"] = json!(head.0);
+    edit(&mut plan);
+    let read = |bytes: &[u8]| evidence_client::qualification::Plan::from_bytes(bytes, "plan.json").unwrap();
+    let bytes = plan.to_string().into_bytes();
+    let request = evidence_client::VerificationRequest::every_cell(
+        RepositoryContext::rusty_biscuit(), evidence_client::Scope::Main, head.clone(), read(&bytes),
+    ).unwrap();
+    (request, read(&bytes))
+}
+
+#[test]
+fn a_version_9_plan_gets_one_typed_outcome_per_requirement_while_its_sources_change() {
+    use evidence_client::qualification::{Outcome, Requirement, evaluate_sources};
+    let (fixture, pass, failure) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let (request, plan) = v9_request(&head, |_| {});
+    let (first, second) = (version(&pass, &head), version(&failure, &head));
+    let inbox = Relisting {
+        rounds: Mutex::new([round(&[&pass], &[&first]), round(&[&pass, &failure], &[&first, &second])].into()),
+        relists: Mutex::new([listed(&[&first, &second]), listed(&[&first, &second])].into()),
+    };
+    let forge = SourceForge { branch: Some(head.clone()) };
+    let store = crate::common::memory::MemoryStore::new();
+    let result = ready(evaluate_sources(
+        request.context(), &fixture.git, &forge, Some(&store as &dyn evidence_client::ObjectStore), &request, Some(&inbox),
+    )).unwrap();
+    assert_eq!(result.rounds, 2);
+
+    let evidence_client::qualification::ReportingFacts::Known(reporting) = plan.reporting() else {
+        panic!("version 9 carries reporting facts");
+    };
+    let mut wanted: Vec<(String, String, String)> = reporting
+        .requirements()
+        .iter()
+        .map(|Requirement { cell, .. }| (cell.package.clone(), cell.environment.clone(), cell.gate.clone()))
+        .collect();
+    for planned in plan.cells() {
+        let key = (planned.cell.package.clone(), planned.cell.environment.clone(), planned.cell.gate.clone());
+        if !wanted.contains(&key) {
+            wanted.push(key);
+        }
+    }
+    let mut got: Vec<(String, String, String)> = result
+        .outcomes
+        .iter()
+        .map(|outcome| (outcome.cell.package.clone(), outcome.cell.environment.clone(), outcome.cell.gate.clone()))
+        .collect();
+    wanted.sort();
+    got.sort();
+    assert_eq!(got, wanted, "exactly one outcome per requirement and dispatch cell");
+    for outcome in &result.outcomes {
+        assert_eq!(outcome.dispatch, plan.cell(&outcome.cell).is_some(), "{outcome:?}");
+        assert_ne!(outcome.outcome, Outcome::Passed, "nothing in either source proves {outcome:?}");
+    }
+    let gap = result.outcomes.iter().find(|outcome| outcome.cell.package == "gamma" && outcome.cell.environment == "macos-latest").unwrap();
+    assert_eq!((gap.outcome, gap.reason.as_deref()), (Outcome::AcceptedGap, Some("accepted-gap")));
+    let lint = result.outcomes.iter().find(|outcome| outcome.cell.gate == "lint").unwrap();
+    assert_eq!((lint.outcome, lint.reason.as_deref()), (Outcome::Unproved, Some("not-reusable")), "an archive-path scan always runs");
+    assert!(result.accepted_evidence.is_empty());
+    assert!(
+        result.decisions.iter().all(|decision| plan.cell(&decision.cell).is_some()),
+        "a reporting-only requirement never becomes a dispatch decision"
+    );
+}
+
+#[test]
+fn a_version_9_check_that_compiles_dependents_is_never_reused() {
+    use evidence_client::qualification::{Outcome, evaluate_sources};
+    let (fixture, _, _) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let (request, _) = v9_request(&head, |plan| {
+        for list in ["cells", "reporting_requirements"] {
+            for row in plan[list].as_array_mut().unwrap() {
+                if row["package"] == "alpha" && row["environment"] == "ubuntu-latest" && row["gate"] == "check" {
+                    let dependents = if list == "cells" { &mut row["dependents"] } else { &mut row["coverage"]["dependents"] };
+                    *dependents = json!(["beta"]);
+                }
+            }
+        }
+    });
+    let inbox = Relisting { rounds: Mutex::new([round(&[], &[])].into()), relists: Mutex::new([listed(&[])].into()) };
+    let forge = SourceForge { branch: Some(head) };
+    let store = crate::common::memory::MemoryStore::new();
+    let result = ready(evaluate_sources(
+        request.context(), &fixture.git, &forge, Some(&store as &dyn evidence_client::ObjectStore), &request, Some(&inbox),
+    )).unwrap();
+    let check = result
+        .outcomes
+        .iter()
+        .find(|outcome| outcome.cell.environment == "ubuntu-latest" && outcome.cell.gate == "check")
+        .unwrap();
+    assert_eq!((check.outcome, check.reason.as_deref(), check.dispatch), (Outcome::Unproved, Some("not-reusable"), true));
 }

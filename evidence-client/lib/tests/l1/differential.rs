@@ -122,9 +122,14 @@ fn rebuild(fixture: &Fixture) -> Repository {
     git(&path, &["init", "-q"], None);
     let pack = std::fs::read(fixture.root.join("objects.pack")).expect("objects.pack");
     git(&path, &["index-pack", "--stdin"], Some(&pack));
-    for (reference, oid) in fixture.manifest["refs"].as_object().expect("refs") {
-        git(&path, &["update-ref", reference, oid.as_str().expect("oid")], None);
-    }
+    // One process for every ref: a `git` start costs about 40 ms on Windows.
+    let updates: String = fixture.manifest["refs"]
+        .as_object()
+        .expect("refs")
+        .iter()
+        .map(|(reference, oid)| format!("update {reference} {}\n", oid.as_str().expect("oid")))
+        .collect();
+    git(&path, &["update-ref", "--stdin"], Some(updates.as_bytes()));
     let boundary: String = fixture.manifest["window"]["boundary"]
         .as_array()
         .expect("boundary")

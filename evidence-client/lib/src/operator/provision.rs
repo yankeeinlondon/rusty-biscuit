@@ -265,12 +265,12 @@ struct Groups {
 }
 
 #[derive(Debug, Clone)]
-struct Token {
-    id: String,
-    name: String,
-    status: String,
+pub(super) struct Token {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) status: String,
     /// `(effect, resources canonical with the account as {account}, group IDs)`.
-    policies: Vec<(String, String, BTreeSet<String>)>,
+    pub(super) policies: Vec<(String, String, BTreeSet<String>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -616,7 +616,7 @@ fn bucket_findings(name: &str, bucket: Option<&Bucket>) -> Vec<Finding> {
 
 // --- Tokens --------------------------------------------------------------------
 
-async fn permission_group_id(api: &Cloudflare, name: &str) -> Result<String, EvidenceError> {
+pub(super) async fn permission_group_id(api: &Cloudflare, name: &str) -> Result<String, EvidenceError> {
     let path = format!("/accounts/{{account}}/tokens/permission_groups?name={}", name.replace(' ', "%20"));
     let result = required(api.v4(Method::Get, &path, None, false).await?);
     let source = format!("GET {path}");
@@ -636,9 +636,16 @@ async fn permission_group_id(api: &Cloudflare, name: &str) -> Result<String, Evi
 }
 
 /// Verify the account-owned management token and its account-scoped policy.
-/// Token details prove account-token read access. The policy and a separate
-/// analytics query establish the capabilities an author apply needs.
 pub async fn preflight(api: &Cloudflare, now: u64) -> Result<String, EvidenceError> {
+    account_grants(api, &[STORAGE_WRITE, ACCOUNT_TOKENS_WRITE, ANALYTICS_READ]).await?;
+    let usage = super::usage::usage(api, now).await;
+    if usage.state == super::usage::UsageState::Unavailable {
+        return Err(EvidenceError::Unavailable("management token could not prove Account Analytics Read".to_owned()));
+    }
+    Ok(crate::canonical::identity(api.credentials().account_id()))
+}
+
+pub(super) async fn account_grants(api: &Cloudflare, capabilities: &[&str]) -> Result<String, EvidenceError> {
     let verify_path = "/accounts/{account}/tokens/verify";
     let verified = required(api.v4(Method::Get, verify_path, None, false).await?);
     let at = At::new(api, verify_path);
@@ -666,18 +673,14 @@ pub async fn preflight(api: &Cloudflare, now: u64) -> Result<String, EvidenceErr
         .filter(|(effect, _, _)| effect == "allow")
         .flat_map(|(_, _, ids)| ids.iter())
         .collect();
-    for name in [STORAGE_WRITE, ACCOUNT_TOKENS_WRITE, ANALYTICS_READ] {
+    for &name in capabilities {
         let group = permission_group_id(api, name).await?;
         let denied = actual.policies.iter().any(|(effect, _, ids)| effect != "allow" && ids.contains(&group));
         if denied || !grants.contains(&group) {
-            return Err(EvidenceError::Unavailable(format!("management token lacks a verified account grant for {name}")));
+            return Err(EvidenceError::Unavailable(format!("token lacks a verified account grant for {name}")));
         }
     }
-    let usage = super::usage::usage(api, now).await;
-    if usage.state == super::usage::UsageState::Unavailable {
-        return Err(EvidenceError::Unavailable("management token could not prove Account Analytics Read".to_owned()));
-    }
-    Ok(crate::canonical::identity(api.credentials().account_id()))
+    Ok(id)
 }
 
 async fn read_groups(api: &Cloudflare) -> Result<Groups, EvidenceError> {
@@ -688,7 +691,7 @@ async fn read_groups(api: &Cloudflare) -> Result<Groups, EvidenceError> {
     })
 }
 
-async fn read_tokens(api: &Cloudflare) -> Result<Vec<Token>, EvidenceError> {
+pub(super) async fn read_tokens(api: &Cloudflare) -> Result<Vec<Token>, EvidenceError> {
     let mut tokens = Vec::new();
     for page in 1..=TOKEN_PAGE_BOUND {
         let path = format!("/accounts/{{account}}/tokens?page={page}&per_page={TOKEN_PAGE_SIZE}");
@@ -770,7 +773,7 @@ fn scope(bucket: &str, groups: &Groups, role: TokenRole) -> (String, BTreeSet<St
     (canonical(&Json::Object(resources)), ids.into_iter().collect())
 }
 
-fn bucket_resource(account: &str, bucket: &str) -> String {
+pub(super) fn bucket_resource(account: &str, bucket: &str) -> String {
     format!("com.cloudflare.edge.r2.bucket.{account}_default_{bucket}")
 }
 

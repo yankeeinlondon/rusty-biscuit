@@ -16,7 +16,7 @@ use crate::canonical::{Json, Object};
 use crate::client::Services;
 use crate::contracts::{
     CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, Document, DocumentError, ENVIRONMENTS,
-    MEMBER_LIMIT, Observation, RECORD_SIZE_LIMIT, ReferenceKind, ReportReference,
+    MEMBER_LIMIT, Observation, RECORD_SIZE_LIMIT, ReferenceKind, ReportReference, SupplementalRef,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
@@ -25,11 +25,12 @@ use crate::provenance::DiscoveryBudget;
 use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
 use crate::storage::{ETag, ObjectBody, ObjectKey, ObjectStore};
 
-use super::inbox::{InboxReader, VerifiedInbox, parsed, references};
-use super::plan::{Plan, PlannedCell};
+use super::inbox::{InboxReader, InboxSnapshot, VerifiedInbox, parsed, references};
+use super::plan::{Plan, PlanGeneration, PlannedCell};
 use super::{
-    Availability, Candidate, CandidateDocument, CellState, ConsultedVersion, ProofFile, Retained,
-    Source, VerificationRequest, VerificationResult, decide,
+    Availability, Candidate, CandidateDocument, CellState, CommandArtifacts, CommandCandidates,
+    ConsultedInboxRef, ConsultedVersion, ProofFile, Retained, Source, SourceAvailability, SourceOutage,
+    SourceState, VerificationRequest, VerificationResult, decide_evaluation, finish,
 };
 
 /// Evaluation rounds before a result that keeps changing is unavailable.
@@ -47,7 +48,29 @@ pub(crate) async fn evaluate(
 }
 
 /// Evaluate attributed inbox and durable candidates through the same
-/// resolver. A missing durable capability leaves passes unproved.
+/// resolver, in one freshness transaction per round:
+///
+/// 1. discover the complete eligible inbox snapshot (refs at their commits)
+///    and verify its candidates;
+/// 2. read every index (and legacy key) the request needs, recording each
+///    version or absence;
+/// 3. decide the combined candidates, original context established before
+///    duplicates merge;
+/// 4. relist the inbox and compare it with the snapshot of step 1;
+/// 5. recheck every consulted version.
+///
+/// A change in step 4 or 5 runs another round, at most
+/// [`FRESHNESS_ROUNDS`]. Reuse and reporting read the same returned round.
+///
+/// Without an inbox reader (anchors and release readiness, which require
+/// durable evidence) churn in every round is an
+/// [`EvidenceError::Unavailable`], as is any durable read failure. With
+/// one, churn makes every cell unavailable and a durable outage makes every
+/// cell no failure blocks unavailable; verified inbox failures stay visible
+/// either way. A missing durable capability leaves passes unproved. An inbox
+/// that could not be listed in full makes every cell no failure blocks
+/// unavailable; an inbox the reader is not configured for is reported, and
+/// durable evidence alone is decided.
 pub async fn evaluate_sources(
     context: &RepositoryContext,
     git: &dyn GitObjects,
@@ -65,12 +88,21 @@ pub async fn evaluate_sources(
             context.repository_id
         )));
     }
+    let not_configured = SourceState::Unavailable(SourceOutage::NotConfigured);
+    let mut availability = SourceAvailability {
+        durable: if store.is_some() { SourceState::Available } else { not_configured },
+        inbox: if inbox.is_some() { SourceState::Available } else { not_configured },
+    };
     if request.cells().is_empty() {
         return Ok(VerificationResult {
             policy_digest: crate::git_inputs::policy_digest().to_owned(),
+            head: Some(request.head().clone()),
+            scope: Some(request.scope().clone()),
+            availability,
             ..VerificationResult::default()
         });
     }
+    let evaluation = request.evaluation();
     let head = request.head();
     let Some(head_tree) = git.commit_tree(head).await? else {
         return Err(EvidenceError::InvalidInput(format!(
@@ -79,23 +111,28 @@ pub async fn evaluate_sources(
         )));
     };
     let scopes = reader_scopes(forge, context, request.scope()).await?;
-    let lookups = lookups(git, request, &head_tree).await?;
+    let lookups = lookups(git, &evaluation, &head_tree).await?;
+    let commands = evaluation.plan().generation() == PlanGeneration::V9;
     let mut reader = store.map(|store| Reader {
-        store, keys: Keys::new(context), context, blobs: HashMap::new(),
+        store, keys: Keys::new(context), context, blobs: HashMap::new(), commands,
     });
     let mut budget = DiscoveryBudget::default();
     for round in 1..=FRESHNESS_ROUNDS {
         if let Some(reader) = &mut reader {
             reader.blobs.clear();
         }
+        let last = round == FRESHNESS_ROUNDS;
         let mut pending = Found::default();
         let mut diagnostics = Vec::new();
         let mut changed = false;
+        let mut snapshot = BTreeSet::new();
         if let Some(inbox) = inbox {
             budget.begin_round()?;
             let batch = inbox.discover(&mut budget).await;
             changed = batch.changed;
             diagnostics = batch.diagnostics;
+            snapshot = batch.snapshot;
+            availability.inbox = batch.unavailable.map_or(SourceState::Available, SourceState::Unavailable);
             for candidate in batch.verified {
                 match candidate.eligible(context, forge, git, &scopes, head).await {
                     Ok(true) => pending.add_inbox(&candidate, &lookups)?,
@@ -103,7 +140,14 @@ pub async fn evaluate_sources(
                     Err(error) => diagnostics.push(format!("inbox-unavailable: {}: {error}", candidate.submission.reference())),
                 }
             }
+            if availability.inbox == SourceState::Unavailable(SourceOutage::ReadFailed) && !last {
+                continue;
+            }
         }
+        let consulted_inbox: Vec<ConsultedInboxRef> = snapshot
+            .iter()
+            .map(|version| ConsultedInboxRef { reference: version.reference.clone(), commit: version.commit.clone() })
+            .collect();
         let mut found = Found::default();
         let durable = async {
             let reader = reader.as_mut().ok_or_else(|| EvidenceError::Unavailable("no bucket reader is configured".to_owned()))?;
@@ -118,11 +162,15 @@ pub async fn evaluate_sources(
             if inbox.is_none() {
                 return Err(error);
             }
-            if changed && round < FRESHNESS_ROUNDS {
+            if changed && !last {
                 continue;
             }
+            if store.is_some() {
+                availability.durable = SourceState::Unavailable(SourceOutage::ReadFailed);
+            }
             diagnostics.push(format!("durable-evidence-unavailable: {error}"));
-            return without_durable(request, git, pending, diagnostics, round).await;
+            let result = without_durable(&evaluation, git, pending, diagnostics, round).await?;
+            return Ok(conclude(request, &evaluation, result, availability, consulted_inbox));
         }
         found.candidates.append(&mut pending.candidates);
         for (key, proof) in pending.retained {
@@ -130,8 +178,8 @@ pub async fn evaluate_sources(
         }
         rank(&mut found.candidates, git).await?;
         merge_duplicates(&mut found.candidates);
-        let availability = found.availability();
-        let mut result = decide(request, &found.candidates, git, &availability).await?;
+        let mut result =
+            decide_evaluation(&evaluation, &found.candidates, &found.commands, git, &found.availability()).await?;
 
         // Version-1 receipts: exact tree, whole environment, pass-only, and
         // read only for environments modern evidence left without a pass.
@@ -140,7 +188,7 @@ pub async fn evaluate_sources(
             .iter()
             .filter(|decision| decision.state != CellState::Accepted)
             .filter(|decision| {
-                request
+                evaluation
                     .plan()
                     .cell(&decision.cell)
                     .is_some_and(|planned| planned.test_filter.is_none())
@@ -150,49 +198,121 @@ pub async fn evaluate_sources(
         let reader = reader.as_mut().expect("durable reads established");
         let mut legacy_found = false;
         for environment in environments {
-            match reader.read_legacy(environment, &head_tree, request, &mut found).await {
+            match reader.read_legacy(environment, &head_tree, &evaluation, &mut found).await {
                 Ok(read) => legacy_found |= read,
                 Err(error) if inbox.is_none() => return Err(error),
                 Err(error) => {
+                    availability.durable = SourceState::Unavailable(SourceOutage::ReadFailed);
                     diagnostics.push(format!("durable-evidence-unavailable: {error}"));
-                    return without_durable(request, git, found, diagnostics, round).await;
+                    let result = without_durable(&evaluation, git, found, diagnostics, round).await?;
+                    return Ok(conclude(request, &evaluation, result, availability, consulted_inbox));
                 }
             }
         }
         if legacy_found {
             rank(&mut found.candidates, git).await?;
             merge_duplicates(&mut found.candidates);
-            let availability = found.availability();
-            result = decide(request, &found.candidates, git, &availability).await?;
+            result =
+                decide_evaluation(&evaluation, &found.candidates, &found.commands, git, &found.availability()).await?;
         }
         apply_integrity(&mut result, &found.integrity);
 
+        if let Some(inbox) = inbox
+            && availability.inbox == SourceState::Available
+        {
+            match inbox.snapshot(&mut budget).await {
+                None => {}
+                Some(InboxSnapshot::Listed(now)) => changed |= now != snapshot,
+                Some(InboxSnapshot::Unavailable(reason)) => {
+                    diagnostics.push(format!("inbox-unavailable: the inbox could not be relisted: {reason}"));
+                    availability.inbox = SourceState::Unavailable(SourceOutage::ReadFailed);
+                    if !last {
+                        continue;
+                    }
+                }
+            }
+        }
         let unchanged = match reader.unchanged(&found.consulted).await {
             Ok(unchanged) => unchanged,
             Err(error) if inbox.is_none() => return Err(error),
             Err(error) => {
+                availability.durable = SourceState::Unavailable(SourceOutage::ReadFailed);
                 diagnostics.push(format!("durable-evidence-unavailable: {error}"));
-                return without_durable(request, git, found, diagnostics, round).await;
+                let result = without_durable(&evaluation, git, found, diagnostics, round).await?;
+                return Ok(conclude(request, &evaluation, result, availability, consulted_inbox));
             }
         };
-        if unchanged && (!changed || round == FRESHNESS_ROUNDS) {
-            result.rejections.extend(diagnostics);
-            result.consulted = found
-                .consulted
-                .into_iter()
-                .map(|(key, etag)| ConsultedVersion { key, etag })
-                .collect();
-            result.rounds = round;
-            return Ok(result);
+        let stable = unchanged && !changed;
+        if !stable && !last {
+            continue;
         }
+        if !stable && inbox.is_none() {
+            break;
+        }
+        result.rejections.extend(diagnostics);
+        result.consulted = found
+            .consulted
+            .into_iter()
+            .map(|(key, etag)| ConsultedVersion { key, etag })
+            .collect();
+        result.rounds = round;
+        if !stable {
+            let reason = format!(
+                "freshness-exhausted: evidence changed while it was read in each of {FRESHNESS_ROUNDS} evaluation rounds"
+            );
+            if !unchanged {
+                availability.durable = SourceState::Unavailable(SourceOutage::ChangedEveryRound);
+            }
+            if changed {
+                availability.inbox = SourceState::Unavailable(SourceOutage::ChangedEveryRound);
+            }
+            unavailable(&mut result, &reason, false);
+        } else if availability.inbox == SourceState::Unavailable(SourceOutage::ReadFailed) {
+            let reason = "inbox-unavailable: the inbox could not be read in full, so a failure in it may be hidden".to_owned();
+            unavailable(&mut result, &reason, true);
+        }
+        return Ok(conclude(request, &evaluation, result, availability, consulted_inbox));
     }
     Err(EvidenceError::Unavailable(format!(
         "evidence changed while it was read in each of {FRESHNESS_ROUNDS} evaluation rounds"
     )))
 }
 
+/// Marks unavailable every decision `keep_blocked` does not exempt: with it,
+/// cells a stable finding already blocks keep that finding.
+fn unavailable(result: &mut VerificationResult, reason: &str, keep_blocked: bool) {
+    result.rejections.push(reason.to_owned());
+    result.accepted_evidence.clear();
+    for decision in &mut result.decisions {
+        if keep_blocked && decision.blocker.is_some() {
+            continue;
+        }
+        decision.state = CellState::Unavailable;
+        decision.evidence = None;
+        decision.blocker = Some(reason.to_owned());
+        result.blocked.insert(decision.cell.clone(), reason.to_owned());
+    }
+    if !keep_blocked {
+        result.failures.clear();
+        result.conflicts.clear();
+        result.known_failures.clear();
+    }
+}
+
+fn conclude(
+    request: &VerificationRequest,
+    evaluation: &VerificationRequest,
+    mut result: VerificationResult,
+    availability: SourceAvailability,
+    consulted_inbox: Vec<ConsultedInboxRef>,
+) -> VerificationResult {
+    result.availability = availability;
+    result.consulted_inbox = consulted_inbox;
+    finish(request, evaluation, result)
+}
+
 async fn without_durable(
-    request: &VerificationRequest, git: &dyn GitObjects, mut found: Found, diagnostics: Vec<String>, round: u32,
+    evaluation: &VerificationRequest, git: &dyn GitObjects, mut found: Found, diagnostics: Vec<String>, round: u32,
 ) -> Result<VerificationResult, EvidenceError> {
     found.candidates.retain_mut(|candidate| {
         if let Source::Inbox { durable_ordering, .. } = &mut candidate.source {
@@ -206,7 +326,8 @@ async fn without_durable(
     // Missing durable ordering cannot prove a pending pass or allow it to
     // supersede verified failures. Failures do not depend on retained bytes.
     found.retained.clear();
-    let mut result = decide(request, &found.candidates, git, &found.availability()).await?;
+    let mut result =
+        decide_evaluation(evaluation, &found.candidates, &CommandCandidates::default(), git, &found.availability()).await?;
     let reason = diagnostics.last().expect("durable availability diagnostic").clone();
     result.rejections.extend(diagnostics);
     for decision in &mut result.decisions {
@@ -352,6 +473,8 @@ struct Found {
     consulted: BTreeMap<ObjectKey, Option<ETag>>,
     /// Records that exist and do not validate, by the cells they concern.
     integrity: Vec<(Vec<CellKey>, String)>,
+    /// Command observations of a version-9 plan's lint and check cells.
+    commands: CommandCandidates,
 }
 
 impl Found {
@@ -396,6 +519,7 @@ impl Found {
                     environment: manifest.environment.clone(), commit: manifest.source.head.clone(), rank: 0,
                     source: Source::Inbox { reference: submission.reference().to_owned(), commit: submission.commit().clone(), durable_ordering: true },
                     document: CandidateDocument::Value(Json::Object(document)), found_for: targets.into_iter().collect(),
+                    proofs: BTreeMap::new(),
                 });
             }
         }
@@ -449,6 +573,10 @@ impl Availability for StoredAvailability<'_> {
         };
         self.get(observation.id(), kind, "")
     }
+
+    fn supplemental(&self, observation: &Observation, reference: &SupplementalRef) -> Retained {
+        self.get(observation.id(), ReferenceKind::AttemptProofMember, &reference.name)
+    }
 }
 
 struct Reader<'a> {
@@ -458,6 +586,8 @@ struct Reader<'a> {
     /// Blobs read and verified in this evaluation, by SHA-256; `None` when
     /// absent. Never kept beyond one evaluation.
     blobs: HashMap<String, Option<Vec<u8>>>,
+    /// Whether command groups are read (a version-9 plan's lint and check).
+    commands: bool,
 }
 
 /// A body read to its end, refused once it passes its limit.
@@ -546,6 +676,9 @@ impl Reader<'_> {
         };
         let header = record.header();
         self.attach(&record, found).await?;
+        if self.commands {
+            self.read_commands(&record, &key, &expected, lookup, found).await?;
+        }
         for group in record.groups() {
             let mut collection = Object::new();
             collection
@@ -563,6 +696,13 @@ impl Reader<'_> {
                             .collect(),
                     ),
                 );
+            let proofs = group
+                .observations()
+                .iter()
+                .filter_map(|observation| {
+                    record.attempt_proof(observation.id()).map(|proof| (observation.id().to_owned(), proof.clone()))
+                })
+                .collect();
             found.candidates.push(Candidate {
                 environment: header.cell.environment.clone(),
                 commit: ObjectId(group.head().to_owned()),
@@ -573,6 +713,7 @@ impl Reader<'_> {
                 },
                 document: CandidateDocument::Value(Json::Object(collection)),
                 found_for: lookup.found_for.clone(),
+                proofs,
             });
         }
         Ok(())
@@ -589,7 +730,7 @@ impl Reader<'_> {
                 }
                 for attachment in record.attachments_of(observation.id()) {
                     let reference = match attachment.reference_kind {
-                        ReferenceKind::Report => attachment.original_reference.clone(),
+                        ReferenceKind::Report | ReferenceKind::AttemptProofMember => attachment.original_reference.clone(),
                         ReferenceKind::ExpectedListing | ReferenceKind::CompletionRecord => String::new(),
                         ReferenceKind::CommandStatus | ReferenceKind::CommandCompletion => continue,
                     };
@@ -609,6 +750,58 @@ impl Reader<'_> {
                         retained,
                     );
                 }
+            }
+        }
+        Ok(())
+    }
+
+    /// Collects the record's command groups for the lint and check cells
+    /// the lookup serves, with the status, completion, proof, and proof
+    /// members of each complete pass. A failure needs none of them.
+    async fn read_commands(
+        &mut self,
+        record: &CellRecord,
+        key: &ObjectKey,
+        revision: &ObjectKey,
+        lookup: &Lookup,
+        found: &mut Found,
+    ) -> Result<(), EvidenceError> {
+        let cells: Vec<&CellKey> =
+            lookup.found_for.iter().filter(|cell| cell.gate == "lint" || cell.gate == "check").collect();
+        if cells.is_empty() {
+            return Ok(());
+        }
+        for group in record.command_groups() {
+            for cell in &cells {
+                let groups = found.commands.groups.entry((*cell).clone()).or_default();
+                if !groups.contains(group) {
+                    groups.push(group.clone());
+                }
+            }
+            for observation in group.observations() {
+                let id = observation.id();
+                found
+                    .commands
+                    .locators
+                    .entry(id.to_owned())
+                    .or_insert_with(|| (format!("r2:{}#{id}", key.0), Some(revision.0.clone())));
+                if observation.body().outcome != "pass" || found.commands.artifacts.contains_key(id) {
+                    continue;
+                }
+                let mut artifacts = CommandArtifacts { proof: record.attempt_proof(id).cloned(), ..CommandArtifacts::default() };
+                for attachment in record.attachments_of(id) {
+                    let Some(blob) = attachment.proof() else { continue };
+                    let Some(bytes) = self.blob(&blob.sha256).await? else { continue };
+                    match attachment.reference_kind {
+                        ReferenceKind::CommandStatus => artifacts.status = Some(bytes),
+                        ReferenceKind::CommandCompletion => artifacts.completion = Some(bytes),
+                        ReferenceKind::AttemptProofMember => {
+                            artifacts.supplemental.insert(attachment.original_reference.clone(), bytes);
+                        }
+                        ReferenceKind::Report | ReferenceKind::ExpectedListing | ReferenceKind::CompletionRecord => {}
+                    }
+                }
+                found.commands.artifacts.insert(id.to_owned(), artifacts);
             }
         }
         Ok(())
@@ -672,6 +865,7 @@ impl Reader<'_> {
             source: Source::Legacy { key: key.0.clone() },
             document: CandidateDocument::Text(text),
             found_for,
+            proofs: BTreeMap::new(),
         });
         Ok(true)
     }
@@ -741,6 +935,9 @@ fn merge_duplicates(candidates: &mut Vec<Candidate>) {
                         other.found_for.push(cell);
                     }
                 }
+                for (id, proof) in candidate.proofs {
+                    other.proofs.entry(id).or_insert(proof);
+                }
             }
             None => kept.push(candidate),
         }
@@ -755,6 +952,11 @@ fn apply_integrity(result: &mut VerificationResult, integrity: &[(Vec<CellKey>, 
         result.rejections.push(reason.clone());
         result.accepted_evidence.retain(|accepted| !cells.contains(&accepted.cell));
         result.known_failures.retain(|cell, _| !cells.contains(cell));
+        for cell in cells {
+            result.failures.remove(cell);
+            result.conflicts.remove(cell);
+            result.unreadable.insert(cell.clone());
+        }
         for decision in &mut result.decisions {
             let l1 = CellKey {
                 gate: "L1".to_owned(),

@@ -20,8 +20,12 @@ use crate::qualification::{PLAN_SIZE_LIMIT, Plan};
 pub const SCOPE_NOTES_REF: &str = "refs/notes/ci-local/scope";
 /// `schema.SCOPE_RECEIPT_SCHEMA_VERSION`.
 pub const SCOPE_RECEIPT_SCHEMA_VERSION: u64 = 1;
-/// `schema.RESOLVED_PLAN_SCHEMA_VERSION`: the plan generation a receipt may carry.
-pub const RESOLVED_PLAN_SCHEMA_VERSION: u64 = 7;
+/// The plan generation the planner writes.
+pub const RESOLVED_PLAN_SCHEMA_VERSION: u64 = crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION as u64;
+/// The plan generation that carries the reporting facts.
+pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = crate::contracts::REPORTING_PLAN_SCHEMA_VERSION as u64;
+
+const HISTORICAL_PLAN_SCHEMA_VERSION: u64 = 7;
 /// `schema.SCOPE_REJECTIONS`: the code every miss reason begins with.
 pub const SCOPE_REJECTIONS: &[&str] = &[
     "scope-missing",
@@ -104,6 +108,15 @@ const RESOLVED_PLAN_FIELDS: Fields = &[
     ("producing_environments", false),
     ("coverage_anchors", false),
     ("release_scope", false),
+    ("release_comparison", false),
+];
+
+/// `schema.REPORTING_PLAN_FIELDS`: required in a version-9 plan, refused in
+/// any other.
+const REPORTING_PLAN_FIELDS: Fields = &[
+    ("reporting_environments", true),
+    ("reporting_requirements", true),
+    ("fresh_output_guards", true),
 ];
 
 /// Revision names to object IDs, as `git rev-parse --verify` answers them.
@@ -127,6 +140,12 @@ pub struct ScopeReceipt {
 }
 
 impl ScopeReceipt {
+    /// The generation checked against the current planner before replay.
+    pub fn plan_generation(&self) -> u64 {
+        self.document.get("plan_schema_version").and_then(Json::as_u64)
+            .expect("a verified receipt carries its plan generation")
+    }
+
     /// The `--plan-out` bytes: the carried plan's canonical JSON.
     pub fn plan_text(&self) -> String {
         canonical(self.document.get("plan").expect("a verified receipt carries a plan"))
@@ -156,6 +175,52 @@ pub enum ScopeVerification {
     Hit(ScopeReceipt),
     /// The reason, beginning with a code from [`SCOPE_REJECTIONS`].
     Miss(String),
+}
+
+/// What a current execution path reads from a replayed plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlanNeed {
+    /// The dispatch view: a version 8 or 9 plan serves.
+    Dispatch,
+    /// The pre-reuse requirements or guard selection: only version 9 states
+    /// them.
+    Reporting,
+}
+
+/// Whether a current execution path may replay a verified receipt.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CurrentScope {
+    Replay(ScopeReceipt),
+    /// A valid receipt whose plan generation cannot serve the path: a
+    /// `scope-schema` miss, after which the caller resolves a fresh canonical
+    /// plan from the admitted inputs. Never answered from the old plan.
+    Recalculate { generation: u64, reason: String },
+    /// Any other miss, beginning with a code from [`SCOPE_REJECTIONS`].
+    Miss(String),
+}
+
+/// Admits `verification` for a current path needing `need`.
+pub fn current_scope(verification: ScopeVerification, need: PlanNeed) -> CurrentScope {
+    let receipt = match verification {
+        ScopeVerification::Hit(receipt) => receipt,
+        ScopeVerification::Miss(reason) => return CurrentScope::Miss(reason),
+    };
+    let generation = receipt.plan_generation();
+    let serves = match need {
+        PlanNeed::Dispatch => matches!(generation, RESOLVED_PLAN_SCHEMA_VERSION | REPORTING_PLAN_SCHEMA_VERSION),
+        PlanNeed::Reporting => generation == REPORTING_PLAN_SCHEMA_VERSION,
+    };
+    if serves {
+        return CurrentScope::Replay(receipt);
+    }
+    let reads = match need {
+        PlanNeed::Dispatch => format!("{RESOLVED_PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION}"),
+        PlanNeed::Reporting => format!("{REPORTING_PLAN_SCHEMA_VERSION} for its reporting facts"),
+    };
+    CurrentScope::Recalculate {
+        generation,
+        reason: format!("scope-schema: scope receipt carries a version {generation} plan, this tool reads {reads}"),
+    }
 }
 
 /// The scope receipt for one committed `base..head`, as canonical text
@@ -297,9 +362,14 @@ pub fn validate_scope_receipt(document: &Json) -> Vec<String> {
             repr(Some(field("schema_version")))
         )];
     }
-    if !equals_int(Some(field("plan_schema_version")), RESOLVED_PLAN_SCHEMA_VERSION) {
+    let generation = field("plan_schema_version").as_u64();
+    if !matches!(
+        generation,
+        Some(RESOLVED_PLAN_SCHEMA_VERSION | REPORTING_PLAN_SCHEMA_VERSION | HISTORICAL_PLAN_SCHEMA_VERSION)
+    ) {
         return vec![format!(
-            "scope-schema: scope receipt carries a version {} plan, this tool reads {RESOLVED_PLAN_SCHEMA_VERSION}",
+            "scope-schema: scope receipt carries a version {} plan, this tool reads \
+             {RESOLVED_PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION}",
             repr(Some(field("plan_schema_version")))
         )];
     }
@@ -310,7 +380,7 @@ pub fn validate_scope_receipt(document: &Json) -> Vec<String> {
         );
     }
     let plan = field("plan");
-    if let Some(problem) = plan_problems(plan).into_iter().next() {
+    if let Some(problem) = plan_problems(plan, generation.expect("a supported generation")).into_iter().next() {
         problems.push(format!("scope-malformed: the carried plan is invalid: {problem}"));
         return problems;
     }
@@ -334,11 +404,15 @@ pub fn validate_scope_receipt(document: &Json) -> Vec<String> {
         }
     }
     if problems.is_empty() {
+        // A reporting-only package holds no dispatch work, so no projection names it.
         let planned: Vec<Json> = plan
             .get("packages")
             .and_then(Json::as_array)
             .unwrap_or(&[])
             .iter()
+            .filter(|entry| {
+                entry.as_object().and_then(|entry| entry.get("reporting_only")).and_then(Json::as_bool) != Some(true)
+            })
             .map(|entry| entry.as_object().and_then(|entry| entry.get("package")).cloned().unwrap_or(Json::Null))
             .collect();
         if !python_equal(scope.get("packages"), Some(&Json::Array(planned))) {
@@ -353,16 +427,39 @@ pub fn validate_scope_receipt(document: &Json) -> Vec<String> {
 
 /// The ported head of `schema.validate_resolved_plan`, then the
 /// qualification reading of the plan.
-fn plan_problems(plan: &Json) -> Vec<String> {
+fn plan_problems(plan: &Json, generation: u64) -> Vec<String> {
     if let Some(version) = plan.as_object().and_then(|plan| plan.get("schema_version"))
-        && !equals_int(Some(version), RESOLVED_PLAN_SCHEMA_VERSION)
+        && !equals_int(Some(version), generation)
     {
         return vec![format!(
-            "unknown-schema-version: resolved plan is version {}, this tool writes {RESOLVED_PLAN_SCHEMA_VERSION}",
+            "unknown-schema-version: resolved plan is version {}, the receipt declares generation {generation}",
             repr(Some(version))
         )];
     }
-    let mut problems = keys("resolved plan", Some(plan), RESOLVED_PLAN_FIELDS, "malformed-receipt");
+    let reporting = generation == REPORTING_PLAN_SCHEMA_VERSION;
+    if let Some(object) = plan.as_object()
+        && !reporting
+    {
+        let carried: Vec<String> = REPORTING_PLAN_FIELDS
+            .iter()
+            .filter(|(name, _)| object.contains(name))
+            .map(|(name, _)| format!("'{name}'"))
+            .collect();
+        if !carried.is_empty() {
+            return vec![format!(
+                "malformed-receipt: resolved plan version {} carries {}, which only version \
+                 {REPORTING_PLAN_SCHEMA_VERSION} defines",
+                repr(object.get("schema_version")),
+                carried.join(", ")
+            )];
+        }
+    }
+    let fields: Vec<(&str, bool)> = RESOLVED_PLAN_FIELDS
+        .iter()
+        .chain(if reporting { REPORTING_PLAN_FIELDS } else { &[] })
+        .copied()
+        .collect();
+    let mut problems = keys("resolved plan", Some(plan), &fields, "malformed-receipt");
     if !problems.is_empty() {
         return problems;
     }
@@ -440,7 +537,7 @@ fn python_equal(left: Option<&Json>, right: Option<&Json>) -> bool {
 }
 
 /// `schema._keys`.
-fn keys(where_: &str, value: Option<&Json>, fields: Fields, code: &str) -> Vec<String> {
+fn keys(where_: &str, value: Option<&Json>, fields: &[(&str, bool)], code: &str) -> Vec<String> {
     let Some(object) = value.and_then(Json::as_object) else {
         return vec![format!("{code}: {where_} must be an object")];
     };

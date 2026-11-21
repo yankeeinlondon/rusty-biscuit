@@ -30,7 +30,7 @@ spaces), version 1:
 | --- | --- |
 | `schema_version` | `1` |
 | `base`, `head`, `tree` | the exact comparison base, head, and head tree, as full commit and tree IDs |
-| `plan_schema_version` | the carried plan's version; `7` is read |
+| `plan_schema_version` | the carried plan's version, which must equal the plan's own `schema_version`; `8` and `9` are current, and `7` is read for historical replay |
 | `plan` | the resolved plan, exactly as written to `--plan-out` |
 | `scope` | the plan's legacy scope projection; it must carry every projection member and name the plan's packages |
 
@@ -96,3 +96,22 @@ plan and scope projection that `scope-verify` writes to `--plan-out` and
   valid, and a refusal's text after `the carried plan is invalid:` differs.
 - **Strict JSON.** A note or projection with a duplicate key or a
   non-finite number is malformed here; Python's `json.loads` accepted it.
+
+`current_scope(verification, need)` decides whether a hit can be replayed
+for what the caller needs:
+
+| Need | Replays | Recalculates (a `scope-schema` miss) |
+| --- | --- | --- |
+| `PlanNeed::Dispatch` | version 8 and 9 plans | version 7 |
+| `PlanNeed::Reporting` | version 9 plans | versions 7 and 8, whose reporting facts are unknown |
+
+For example, a reporting reader handed a version 8 receipt misses with:
+
+```text
+scope-schema: scope receipt carries a version 8 plan, this tool reads 9 for its reporting facts
+```
+
+`scope-verify` asks for `Dispatch`, so the workflow replays version 8 and 9
+receipts. An older plan on the scope ref leaves both output files unwritten
+and the planner recalculates scope from the exact tree. The library can still
+read version 7 receipts for historical replay.

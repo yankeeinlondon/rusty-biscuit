@@ -182,7 +182,7 @@ fn plan_bytes(head: u8, cells: &[PlanCell<'_>], anchor: Value) -> Vec<u8> {
             json!({"package": package, "environment": ENV, "gate": gate, "execution": execution, "state": state, "reusable": reusable})
         })
         .collect();
-    json!({"head": commit(head), "cells": cells, "coverage_anchors": [anchor]}).to_string().into_bytes()
+    json!({"schema_version": 8, "head": commit(head), "cells": cells, "coverage_anchors": [anchor]}).to_string().into_bytes()
 }
 
 /// The certification `head`'s run earns over `plan`.
@@ -619,7 +619,7 @@ fn an_inherited_cell_with_a_later_failure_or_conflict_is_reopened() {
         .iter()
         .map(|package| json!({"package": package, "environment": ENV, "gate": "L1", "reusable": true}))
         .collect();
-    let candidates = Plan::from_value(&lossless(&json!({"cells": candidates})), "candidates.json").expect("a plan");
+    let candidates = Plan::from_value(&lossless(&json!({"schema_version": 8, "cells": candidates})), "candidates.json").expect("a plan");
     let all = cells(&[("alpha", "L1"), ("beta", "L1"), ("gamma", "L1"), ("delta", "L1")]);
     let request = CoverageRequest {
         environment: ENV.to_owned(),
@@ -909,7 +909,7 @@ fn frozen_certification_matrix_edits_never_anchor() {
         .filter(|case| case_name(case).starts_with("NightlyAnchorTests.test_certification_input_matrix_every_edit_loses_the_anchor"))
         .collect();
     assert_eq!(cases.len(), 84);
-    let plan = br#"{"cells":[]}"#;
+    let plan = br#"{"cells":[],"schema_version":8}"#;
     let plan_identity = identity(&canonical(&load_strict(plan, 1024).expect("plan")));
     let plan_sha256 = sha256(plan);
     let (anchor, current) = ("2".repeat(40), "3".repeat(40));

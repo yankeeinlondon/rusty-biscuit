@@ -16,7 +16,7 @@ use crate::canonical::{Json, load_strict};
 use crate::contracts::{
     Attachment, CellIndex, CONTROL_DOCUMENT_LIMIT, COLLECTION_SIZE_LIMIT, Document, JournalRecord,
     JournalWrite, MEMBER_LIMIT, MigrationJournal, NoteRef, Observation, ParsedCollection, PendingEntry,
-    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt, parse_collection, parse_receipt,
+    RECORD_SIZE_LIMIT, ReportReader, WriteAcknowledgment, adapt_receipt_retaining, parse_collection, parse_receipt,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
@@ -775,15 +775,16 @@ impl Planner<'_> {
                     Ok(receipt) => receipt,
                     Err(problems) => return Ok(Read::Settled(whole(&source, generation, "rejected", joined(&problems)))),
                 };
-                let adapted = match adapt_receipt(&receipt, self.sources.reports) {
+                // A cell whose report is gone is adapted too, citing a digest
+                // no bytes match: its retrieval below journals it
+                // `unavailable`, kept for its history and never a pass.
+                let adapted = match adapt_receipt_retaining(&receipt, self.sources.reports) {
                     Ok(adapted) => adapted,
                     Err(problems) => {
-                        let unavailable = problems.iter().any(|problem| problem.code == "report-unavailable");
-                        let disposition = if unavailable { "unavailable" } else { "rejected" };
                         return Ok(Read::Settled(whole(
                             &source,
                             generation,
-                            disposition,
+                            "rejected",
                             format!("the receipt cannot be adapted to a collection: {}", joined(&problems)),
                         )));
                     }

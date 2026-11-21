@@ -778,13 +778,7 @@ impl Promoter<'_> {
                 cell: lookup.cell.clone(),
                 inputs: inputs.clone(),
             };
-            let main = CellRecord::new(
-                header,
-                kept.groups().to_vec(),
-                kept.command_groups().to_vec(),
-                kept.attachments().to_vec(),
-            )
-            .map_err(|error| error.into_stored_error(&revision.0))?;
+            let main = kept.with_header(header).map_err(|error| error.into_stored_error(&revision.0))?;
             Some(main)
         };
         let source = PromotionSource {

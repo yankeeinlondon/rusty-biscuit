@@ -86,6 +86,7 @@ pub fn decision_document(
         .insert("rounds", Json::uint(u64::from(result.rounds)))
         .insert("consulted", Json::Array(consulted))
         .insert("cells", Json::Array(cells))
+        .insert("accepted_policy", if result.decided_acceptance { "decided" } else { "resolved" })
         .insert("accepted", accepted_json(result))
         .insert("rejections", rejections_json(result))
         .insert("blocked", blocked_json(result))
@@ -93,10 +94,26 @@ pub fn decision_document(
     Json::Object(document)
 }
 
-/// The array `verify --cells` printed: every resolved cell's accepted entry,
-/// in key order. Plan policy is not applied here (it was not in the Python
-/// either); [`VerificationResult::decisions`] is what lets work be skipped.
+/// The accepted-cells array the planner overlays.
+///
+/// Without [`VerificationResult::decided_acceptance`] it is what `verify
+/// --cells` printed: every resolved cell's accepted entry, in key order,
+/// with no plan policy applied (the planner applies its own, including the
+/// check-by-L1 substitution). With it (a version-9 plan), it is the
+/// evidence of every accepted decision, in request order: the final
+/// per-cell answer, including accepted lint and check cells, which the
+/// planner applies as given.
 pub fn accepted_json(result: &VerificationResult) -> Json {
+    if result.decided_acceptance {
+        return Json::Array(
+            result
+                .decisions
+                .iter()
+                .filter(|decision| decision.state == CellState::Accepted)
+                .map(|decision| Json::Object(decision.evidence.clone().expect("an accepted decision carries its evidence")))
+                .collect(),
+        );
+    }
     Json::Array(result.accepted_evidence.iter().map(|accepted| Json::Object(accepted.entry.clone())).collect())
 }
 

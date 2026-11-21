@@ -57,10 +57,22 @@ every index and legacy key read with the version seen; and `rounds`, how
 many evaluation rounds ran.
 
 Only `Accepted` lets a cell be skipped. `Missing` means nothing qualifying
-was found; `Rejected` means evidence exists and was refused. `evaluate`
-never produces a per-cell `Unavailable`: a read it cannot complete fails the
-whole evaluation instead (see [Outcomes](#outcomes)), so no cell can be
-skipped on a partial read.
+was found; `Rejected` means evidence exists and was refused. A reader with
+no inbox never produces a per-cell `Unavailable`: a read it cannot complete
+fails the whole evaluation instead (see [Outcomes](#outcomes)). A reader
+with an inbox (the hook and `verify`) instead returns a result in which
+nothing is accepted and every affected cell is `Unavailable`, so the
+failures it did read stay reportable. Either way no cell is skipped on a
+partial read.
+
+The result also states what the evaluation rested on, for reports:
+
+| Member | Meaning |
+| --- | --- |
+| `head`, `scope` | what was evaluated |
+| `availability` | per source (`durable`, `inbox`): available, or unavailable as `not-configured`, `read-failed`, or `changed-every-round` |
+| `consulted_inbox` | every inbox ref and the commit it named in the last round |
+| `outcomes` | one typed outcome per evaluated cell (see [Typed outcomes](#typed-outcomes)) |
 
 ### What the request validates
 
@@ -91,6 +103,7 @@ fields stays readable.
 | `cells[].backends`, `target_kinds`, `dependents` | absent or a list of strings |
 | `cells[].companions` | absent or a list of objects with a string `name` |
 | `builds` | absent, or a list of `{key: string, identity: {features?: string}}` |
+| `environments`, `reporting_environments` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
 | duplicate cells | a `{package, environment, gate}` key appears once |
 
 The request itself checks that the head is 40 lowercase hex digits, that a
@@ -189,7 +202,8 @@ credits a narrowed cell (`narrowed-mismatch`).
 | a document of a generation this client does not read | `EvidenceError::IncompatibleVersion` (exit 6) |
 | the store refuses the credentials | `EvidenceError::Unauthorized` (exit 7) |
 | the store cannot be reached | `EvidenceError::Unavailable` (exit 7) |
-| a consulted version changes after it was read | the evaluation runs again, at most 3 rounds; then `EvidenceError::Unavailable` |
+| a consulted version or inbox ref changes after it was read | the evaluation runs again, at most 3 rounds; then `EvidenceError::Unavailable`, or, with an inbox, an unavailable result (`freshness-exhausted`) |
+| the inbox cannot be listed in full | nothing is accepted, the durable failures read stay visible, and `availability.inbox` is `read-failed` (`inbox-unavailable`) |
 | a request for another repository, or a head this repository does not hold | `EvidenceError::InvalidInput` (exit 2) before any store call |
 
 **Freshness.** Every index and legacy key read is recorded with its entity
@@ -201,6 +215,32 @@ recheck sees the key appear, and the next round decides with that failure.
 The result's `consulted` lists the versions the returned decisions rest on.
 This is a final version check, not a snapshot of the bucket or a lock: it
 cannot stop a write that lands after `evaluate` returns.
+
+With an inbox, each round is one transaction over both sources:
+
+1. list the inbox refs and the commits they name, and verify them;
+2. read the durable indexes and records;
+3. decide with the candidates of both sources together;
+4. list the inbox refs again, before the last index check: a ref added,
+   removed, or moved since step 1 means the round is not stable;
+5. check every consulted index version.
+
+```mermaid
+flowchart LR
+    list[list inbox refs] --> read[read indexes and records] --> decide[decide both sources]
+    decide --> relist{inbox refs unchanged?}
+    relist -->|yes| check{index versions unchanged?}
+    relist -->|no| again[next round]
+    check -->|yes| done[result]
+    check -->|no| again
+    again -->|3 rounds used| exhausted[unavailable: freshness-exhausted]
+```
+
+For example, a failure pushed to the inbox while the bucket is read makes
+the relisting differ, so the next round reads the failure before any pass
+is credited. A ref removed after its submission was ingested is decided
+from the durable copy in the next round. One attempt found in both sources
+is one candidate.
 
 ## How evaluation decides a cell
 
@@ -227,6 +267,9 @@ For each candidate observation of a cell:
    bytes: its reports and proof files are fetched and their digests checked
    (`observation-report-unavailable`, `observation-proof-missing`).
 
+5. A pass with an attempt proof must have run the way the plan requires
+   (see [Execution qualification](#execution-qualification)).
+
 Among the observations that qualify, a newer one *supersedes* an older one
 only when the older commit is a Git ancestor of the newer, or, on the same
 commit and environment, when the older observation is in the newer's
@@ -240,6 +283,48 @@ supersedes it. A failure in another collection on the same commit is not in
 that retry chain, so it is not superseded, and the cell is rejected as
 `conflicting-evidence`.
 
+### Execution qualification
+
+A recorded pass may carry an *attempt proof*: the checkout isolation, the
+execution mode, platform, tools, and build settings, and the coverage the
+attempt ran. The proof is compared with the plan, never with the producer's
+name. The environment's contract comes from the plan's `environments` and
+`reporting_environments` records (`environments.json` version 3): whether
+it runs only archives (`capabilities.archive_only`), and the build target,
+profile, `rustflags`, `cargo_config`, linker, nextest version, and
+architecture of the record named by its `native_key`. A proof records the
+Cargo configuration as the SHA-256 identity of the canonical JSON of that
+`cargo_config` list.
+
+| Environment | A test cell admits |
+| --- | --- |
+| native-capable (`archive_only: false`) | a compatible native run, or a verified archive of the planned build |
+| archive-only (WSL2) | only a verified, relocated archive of the planned build |
+
+A narrowed cell's exact filter may be proved from any environment, but the
+attempt must still satisfy the contract of the environment it ran on. A
+pass without a proof keeps the standing it had before proofs existed,
+except that a version-9 cell owing companion suites needs a proof of them.
+A failure is never checked: it stays visible whatever its proof says.
+
+Each mismatch has its own code:
+
+| Code | The attempt |
+| --- | --- |
+| `execution-checkout` | ran in a checkout whose isolation or before/after checks do not prove a pass |
+| `execution-contract-unknown` | ran on an environment the plan has no usable record for |
+| `execution-mode` | ran natively where only an archive is admitted, or a test where native compilation is required |
+| `execution-archive` | consumed an archive whose verification failed, or another build than the plan's |
+| `execution-platform` | ran on another OS, WSL classification, architecture, or target |
+| `execution-tools` | records no nextest version, another pinned one, or no version of a planned runner tool |
+| `execution-build` | used another profile, flags, Cargo configuration, or linker |
+| `execution-features` | built other features than the plan's cell |
+| `execution-filter` | selected another filter, or a command where tests were planned |
+| `execution-backends`, `execution-companions` | did not exercise a planned backend or prove a planned companion suite |
+| `execution-target-kinds` | (a command) checked other target kinds |
+| `execution-proof-unavailable` | cites a proof member whose bytes cannot be retrieved |
+| `execution-unproved` | (a scheduled command) carries no attempt proof |
+
 ### The plan's policy
 
 | Cell | Decision |
@@ -249,6 +334,37 @@ that retry chain, so it is not superseded, and the cell is rejected as
 | any other `check` | accepted only through the package's passing, full-tier, modern L1 on the same environment; the entry says `covered_by: L1`. Otherwise `Missing` with `check-not-covered` |
 | a narrowed cell | accepted only through exact-tree evidence of the same filter; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
 | anything else | `Accepted` when the resolver accepted it; `Rejected` when it found evidence and refused it; `Missing` otherwise |
+
+A version-9 plan's lint and check cells are decided here in full, whatever
+their `reusable` flag says:
+
+| Cell | Decision |
+| --- | --- |
+| a lint running `archive-path-guard` (even as its only companion) | `Missing` with `not-reusable`: the scan always runs |
+| a check that compiles dependents | `Missing` with `not-reusable` |
+| a lint or check with a qualifying command failure, or a pass and failure nothing orders | `Rejected`; no L1 substitutes for it |
+| a lint or check with a passing command observation that qualifies for scheduling | `Accepted`; the entry says `covered_by: command` and carries no test counts |
+| any other check | accepted through the package's passing, full-tier L1 on the same environment only when that L1 compiled natively; an L1 that ran from an archive compiled nothing (`check-not-covered`) |
+| any other lint | `Missing` with `missing-receipt` |
+
+### Typed outcomes
+
+Every evaluated cell gets exactly one outcome in `outcomes`. For a
+version-9 plan that is every dispatch cell and every other reporting
+requirement (`dispatch: false`), evaluated in the same window; a
+reporting-only requirement never becomes a decision or an acceptance.
+
+| Outcome | When | Reason |
+| --- | --- | --- |
+| `passed` | the cell is accepted | none |
+| `failed` | a qualifying failure survives | `failed-cell` |
+| `conflict` | a pass and a failure nothing orders | `conflicting-evidence` |
+| `unavailable` | a source could not be read in full, or kept changing | the blocking code, such as `inbox-unavailable` or `freshness-exhausted` |
+| `accepted-gap` | the plan governs the cell as a capability gap | `accepted-gap` |
+| `unproved` | anything else | the last reason's code, or `no-evidence` |
+
+`qualification::advisory_document` writes these outcomes as the
+[`ci-evidence-advisory`](contracts.md#ci-evidence-advisory) document.
 
 ### Reason codes
 
@@ -270,13 +386,19 @@ working.
 | `not-reusable` | the plan says evidence never stands in for this cell |
 | `check-not-covered` | a check has no passing per-cell L1 to stand in for it |
 | `narrowed-mismatch` | the accepted evidence is of another selection: another filter, or narrowed evidence for a full tier |
+| `execution-*` | an attempt proof does not match the plan (see [Execution qualification](#execution-qualification)) |
+| `inbox-unavailable`, `durable-evidence-unavailable` | a source could not be read in full |
+| `freshness-exhausted` | a source changed in every round |
 
 ## Readiness of lint and check commands
 
-Normal reuse never reads command evidence: lint always executes when
-scheduled, and a check that compiles dependents always executes. For
-release readiness, `qualification::resolve_command_proofs` answers whether
-a lint or check command was proven at a head.
+`qualification::resolve_command_proofs` answers whether a lint or check
+command was proven at a head, under one of two policies:
+
+| Policy | Used by | A pass must also |
+| --- | --- | --- |
+| `CommandPolicy::Release` | release readiness | nothing more; a check that compiles dependents proves only the exact head and its exact dependent list |
+| `CommandPolicy::Scheduling` | version-9 reuse | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
 
 A command observation qualifies for a plan cell when all of these hold:
 
@@ -298,7 +420,8 @@ ancestry. The decision is `Accepted` only when every surviving observation
 is a fully proven pass.
 
 ```rust,ignore
-let decision = resolve_command_proofs(&plan, &head, &cell, &command_groups, &artifacts, &git).await?;
+let decision =
+    resolve_command_proofs(&plan, &head, &cell, &command_groups, &artifacts, &git, CommandPolicy::Release).await?;
 ```
 
 ## How this is tested
@@ -317,6 +440,10 @@ in the same suite. `evaluate` is tested against a scripted store that fails
 any listing, and through the production R2 adapter against a loopback S3
 fake, which counts its requests by class and finds no listing for a main,
 pull-request, or branch reader, narrowed or not.
+Execution qualification is tested one contract edit per case against the
+four `environments.json` version-3 records; the inbox transaction against a
+scripted inbox whose relisting adds, removes, or moves refs between rounds;
+and the advisory reader one document edit per refusal.
 
 
 ## Resolve public inbox and durable candidates together

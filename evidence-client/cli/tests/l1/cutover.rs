@@ -16,7 +16,7 @@ fn assert_unavailable_with_endpoint(endpoint: &str) {
     command.args(["operator", "cutover", "--output", "json"])
         .env("HOME", home.path()).env("USERPROFILE", home.path())
         .env("GITHUB_ACTIONS", "true").env("GITHUB_TOKEN", "")
-        .env("HTTPS_PROXY", "http://127.0.0.1:0").env("https_proxy", "http://127.0.0.1:0")
+        .env("HTTPS_PROXY", crate::common::offline_proxy()).env("https_proxy", crate::common::offline_proxy())
         .env("NO_PROXY", "").env("no_proxy", "");
     for name in evidence_client::config::WRITER_VARIABLES.into_iter().chain(evidence_client::config::READER_VARIABLES) {
         command.env(name, "");

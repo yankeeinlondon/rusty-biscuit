@@ -134,19 +134,24 @@ fn read_request(stream: &TcpStream) -> Option<(String, String)> {
 /// `evidence-client operator ...` with a private HOME, no object
 /// credentials, and the management credentials of `credentials`.
 fn operator(home: &Path, base: &str, credentials: bool, args: &[&str]) -> Output {
+    let mut command = operator_command(home, base, credentials, args);
+    command.output().expect("run evidence-client")
+}
+
+fn operator_command(home: &Path, base: &str, credentials: bool, args: &[&str]) -> Command {
     let mut command = Command::new(biscuit_test_harness::bin_exe!("evidence-client"));
     command.arg("operator").args(args).env("HOME", home).env("USERPROFILE", home).env("CLOUDFLARE_API_BASE_URL", base);
     for name in [
         "EVIDENCE_R2_ENDPOINT", "EVIDENCE_R2_BUCKET", "EVIDENCE_R2_ACCESS_KEY_ID", "EVIDENCE_R2_SECRET_ACCESS_KEY",
         "EVIDENCE_R2_READ_ENDPOINT", "EVIDENCE_R2_READ_BUCKET", "EVIDENCE_R2_READ_ACCESS_KEY_ID", "EVIDENCE_R2_READ_SECRET_ACCESS_KEY",
-        "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN",
+        "CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN", "CLOUDFLARE_RETIREMENT_API_TOKEN",
     ] {
         command.env_remove(name);
     }
     if credentials {
         command.env("CLOUDFLARE_ACCOUNT_ID", ACCOUNT).env("CLOUDFLARE_API_TOKEN", TOKEN);
     }
-    command.output().expect("run evidence-client")
+    command
 }
 
 fn analytics(class_a: u64) -> String {
@@ -258,4 +263,39 @@ fn inventory_without_object_credentials_exits_2() {
     let output = operator(home.path(), "https://api.cloudflare.invalid", false, &["inventory", "--output", "json"]);
     assert_eq!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
     assert!(output.stdout.is_empty());
+}
+
+#[test]
+fn retirement_apply_refuses_malformed_inventory_before_network_or_journal() {
+    let fake = Fake::start((200, analytics(1)));
+    let home = tempfile::tempdir().expect("home");
+    let inventory = home.path().join("malformed.json");
+    let journal = home.path().join("retirement.jsonl");
+    std::fs::write(&inventory, r#"{"head":null,"head":"duplicate"}"#).expect("fixture");
+    let output = operator_command(home.path(), &fake.base(), true, &[
+        "retire-worker-store", "apply", "--expected-main", &"a".repeat(40),
+        "--inventory", inventory.to_str().unwrap(), "--journal", journal.to_str().unwrap(),
+        "--output", "json",
+    ])
+    .env("CLOUDFLARE_RETIREMENT_API_TOKEN", "retirement-test-token")
+    .output().expect("run client");
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(error.contains("malformed.json") && error.contains("duplicate"), "{error}");
+    assert!(fake.requests().is_empty());
+    assert!(!journal.exists());
+}
+
+#[test]
+fn retirement_never_uses_the_management_token_as_a_fallback() {
+    let fake = Fake::start((200, analytics(1)));
+    let home = tempfile::tempdir().expect("home");
+    let output = operator(home.path(), &fake.base(), true, &[
+        "retire-worker-store", "inventory", "--expected-main", &"a".repeat(40), "--output", "json",
+    ]);
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("CLOUDFLARE_RETIREMENT_API_TOKEN"));
+    assert!(fake.requests().is_empty());
 }

@@ -50,8 +50,8 @@ impl Host {
     pub fn run(&self, args: &[&str]) -> Output {
         let home = self.path("home");
         let mut command = Command::new(biscuit_test_harness::bin_exe!("evidence-client"));
-        command.env("HTTPS_PROXY", "http://127.0.0.1:0")
-            .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "");
+        command.env("HTTPS_PROXY", crate::common::offline_proxy())
+            .env("https_proxy", crate::common::offline_proxy()).env("NO_PROXY", "").env("no_proxy", "");
         command.args(args).env("HOME", &home).env("USERPROFILE", &home).env("BISCUIT_CI_EVIDENCE_DIR", self.path("evidence"));
         for (name, _) in std::env::vars() {
             if name.starts_with("EVIDENCE_") || name.starts_with("GITHUB_") || name == "GH_TOKEN" {

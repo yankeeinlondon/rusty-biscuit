@@ -347,3 +347,80 @@ fn recipes_reached_through_a_just_module_enter_the_identity() {
     assert_ne!(identity(":11", "L1"), identity(":12", "L1"), "a reached recipe in a module moves the test gates");
     assert_eq!(identity(":11", "lint"), identity(":12", "lint"), "the lint closure does not reach it");
 }
+
+#[test]
+fn a_pass_is_reused_across_docs_only_commits_and_merges_and_refused_when_an_input_moves() {
+    use evidence_client::qualification::{Candidate, CandidateDocument, CommandCandidates, Plan, Source, decide_with};
+    use evidence_client::{CellState, RepositoryContext, Scope, VerificationRequest};
+
+    let justfile = "_test package:\n    cargo nextest run -p {{package}}\n";
+    let stream = [
+        blob(1, "[package]\nname = \"alpha\"\n"),
+        blob(2, "pub fn alpha() {}"),
+        blob(3, "pub fn dep() {}"),
+        blob(4, "# lock v1"),
+        blob(5, justfile),
+        blob(6, "docs"),
+        blob(7, "more docs"),
+        blob(8, "[package]\nname = \"alpha\"\nedition = \"2024\"\n"),
+        blob(9, "# lock v2"),
+        blob(20, &justfile.replace("nextest run", "nextest run --no-capture")),
+        blob(21, "pub fn dep() { todo!() }"),
+        commit(10, None, &[
+            "M 100644 :1 alpha/Cargo.toml", "M 100644 :2 alpha/src/lib.rs", "M 100644 :3 dep/src/lib.rs",
+            "M 100644 :4 Cargo.lock", "M 100644 :5 justfile", "M 100644 :6 docs/guide.md",
+        ]),
+        commit(11, Some(10), &["M 100644 :7 docs/guide.md"]),
+        commit(13, Some(10), &["M 100644 :7 docs/other.md"]),
+        commit(12, Some(11), &["merge :13"]),
+        commit(14, Some(10), &["M 100644 :8 alpha/Cargo.toml"]),
+        commit(15, Some(10), &["M 100644 :9 Cargo.lock"]),
+        commit(16, Some(10), &["M 100644 :20 justfile"]),
+        commit(17, Some(10), &["M 100644 :21 dep/src/lib.rs"]),
+    ]
+    .concat();
+    let fixture = Fixture::new(stream.as_bytes());
+    let objects = fixture.objects();
+    let parents = Fixture::git(&fixture.path).args(["rev-list", "--parents", "-n1", &fixture.commit(":12").0]).output().expect("git");
+    assert_eq!(String::from_utf8_lossy(&parents.stdout).split_whitespace().count(), 3, ":12 is a merge");
+    let tested = fixture.commit(":10");
+    let tested_tree = ready(objects.commit_tree(&tested)).expect("gix reads").expect("a commit");
+    let mut document = crate::execution::collection("ubuntu-latest", "pass", None);
+    document["head"] = tested.0.clone().into();
+    document["tree"] = tested_tree.0.clone().into();
+    let candidate = Candidate {
+        environment: "ubuntu-latest".to_owned(),
+        commit: tested.clone(),
+        rank: 0,
+        source: Source::Record { index_key: "rb/main/alpha/ubuntu-latest/L1/fixture.json".into(), revision: "rev".into() },
+        document: CandidateDocument::Value(
+            evidence_client::canonical::load_strict(document.to_string().as_bytes(), usize::MAX).expect("loads"),
+        ),
+        found_for: Vec::new(),
+        proofs: BTreeMap::new(),
+    };
+    let plan = serde_json::json!({
+        "schema_version": 8,
+        "packages": [{"package": "alpha", "input_paths": ["alpha/", "dep/"]}],
+        "cells": [{"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true}],
+    });
+    let decide = |mark: &str| {
+        let plan = Plan::from_bytes(plan.to_string().as_bytes(), "plan.json").expect("a valid plan");
+        let request = VerificationRequest::every_cell(RepositoryContext::rusty_biscuit(), Scope::Main, fixture.commit(mark), plan)
+            .expect("request");
+        let result = ready(decide_with(
+            &request, std::slice::from_ref(&candidate), &CommandCandidates::default(), &objects, &crate::execution::Bytes,
+        ))
+        .expect("decides");
+        result.decisions.into_iter().next().expect("one decision")
+    };
+    for (mark, change) in [(":11", "a docs-only commit"), (":12", "a merge that preserves the inputs")] {
+        let decision = decide(mark);
+        assert_eq!(decision.state, CellState::Accepted, "{change}: {decision:?}");
+    }
+    for (mark, change) in [(":14", "manifest"), (":15", "lockfile"), (":16", "recipe"), (":17", "dependency")] {
+        let decision = decide(mark);
+        assert_ne!(decision.state, CellState::Accepted, "{change}");
+        assert!(decision.reasons.iter().any(|reason| reason.starts_with("gate-inputs-changed: ")), "{change}: {decision:?}");
+    }
+}

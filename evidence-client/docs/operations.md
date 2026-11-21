@@ -383,7 +383,9 @@ The package's L1 tests point it at a loopback fake. Reads are retried on
 transport errors, 429, and 5xx with an injected delay; writes are sent
 once.
 
-## Planned
+## Retire the legacy Worker
 
-- Writing the evidence authority (`operator` pause and activate) and the
-  retirement of the old evidence store's resources.
+Use the protected [retirement workflow](retirement.md) after cutover and
+recovery. It admits the current main, verifies the release pin and the
+comparison and recovery runs, and checks the current Cloudflare identities
+against a successful inventory before applying it.

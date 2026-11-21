@@ -70,6 +70,7 @@ struct World {
     graphql: Option<(u16, String)>,
     close_before_reply: bool,
     requests: Vec<Request>,
+    retirement: Option<RetirementWorld>,
 }
 
 struct Fake {
@@ -219,6 +220,11 @@ fn answer(world: &mut World, request: &Request) -> (u16, String) {
     let route = format!("{} {}", request.method, request.path.strip_prefix(&account).unwrap_or(&request.path));
     if let Some(reply) = world.overrides.get(&route) {
         return reply.clone();
+    }
+    if let Some(retirement) = &mut world.retirement
+        && let Some(result) = retirement.answer(&route, request)
+    {
+        return result;
     }
     let path = request.path.as_str();
     match (request.method.as_str(), path) {
@@ -1109,4 +1115,229 @@ fn an_unreadable_index_is_reported_not_counted() {
     assert_eq!(report.records, 0);
     assert_eq!(report.unreadable.len(), 1, "{:?}", report.unreadable);
     assert!(report.unreadable[0].contains(&index), "{:?}", report.unreadable);
+}
+
+const RETIRE_HEAD: &str = "0123456789abcdef0123456789abcdef01234567";
+const RETIRE_TOKEN: &str = "11111111111111111111111111111111";
+const EXCLUSIVE: &str = "22222222222222222222222222222222";
+const SHARED: &str = "33333333333333333333333333333333";
+const LEGACY_D1: &str = "960d8e9e-7a45-4823-bff5-5436c46889a8";
+const LEGACY_BUCKET: &str = "/r2/buckets/evidence-store-development";
+const LEGACY_WORKER: &str = "/workers/scripts/evidence-store-development";
+
+struct RetirementWorld {
+    worker: bool,
+    d1: bool,
+    bucket: bool,
+    exclusive: bool,
+    token_rescoped: bool,
+    objects: Vec<&'static str>,
+    fail_d1_once: bool,
+    owner: &'static str,
+}
+
+impl RetirementWorld {
+    fn answer(&mut self, route: &str, request: &Request) -> Option<(u16, String)> {
+        let groups = ["Workers Scripts Write", "D1 Write", "Workers R2 Storage Write", "Account API Tokens Write"];
+        let result = match route {
+            "GET /tokens/verify" => json!({"id": RETIRE_TOKEN, "status": "active"}),
+            "GET /tokens/permission_groups" => {
+                let name = query(request, "name").expect("name");
+                if !groups.contains(&name.as_str()) {
+                    return None;
+                }
+                json!([{"id": name, "name": name}])
+            }
+            route if route == format!("GET /tokens/{RETIRE_TOKEN}") =>
+                token(RETIRE_TOKEN, "retirement", json!({format!("com.cloudflare.api.account.{ACCOUNT}"): "*"}), &groups),
+            "GET /tokens" => {
+                let bucket = format!("com.cloudflare.edge.r2.bucket.{ACCOUNT}_default_evidence-store-development");
+                let mut listed = vec![token(SHARED, "shared", json!({bucket.clone(): "*",
+                    format!("com.cloudflare.edge.r2.bucket.{ACCOUNT}_default_{BUCKET}"): "*"}), &[READ_GROUP])];
+                if self.exclusive {
+                    let scope = if self.token_rescoped {
+                        json!({bucket: "*", format!("com.cloudflare.edge.r2.bucket.{ACCOUNT}_default_{BUCKET}"): "*"})
+                    } else {
+                        json!({bucket: "*"})
+                    };
+                    listed.push(token(EXCLUSIVE, "exclusive", scope, &[READ_GROUP, WRITE_GROUP]));
+                }
+                return Some((200, json!({"success": true, "result": listed,
+                    "result_info": {"count": listed.len(), "total_count": listed.len()}}).to_string()));
+            }
+            "GET /workers/scripts" if self.worker => json!([
+                {"id": "evidence-store-development", "modified_on": "2026-11-12T15:00:00Z"}
+            ]),
+            "GET /workers/scripts" => json!([]),
+            route if route == format!("GET {LEGACY_WORKER}/settings") && self.worker => json!({
+                "bindings": [
+                    {"name": "EVIDENCE_DB", "type": "d1", "database_id": self.owner},
+                    {"name": "EVIDENCE_BUCKET", "type": "r2_bucket", "bucket_name": "evidence-store-development"}
+                ]
+            }),
+            "GET /d1/database" => {
+                let mut databases = vec![json!({"name": "rusty-biscuit", "uuid": "unrelated-database"})];
+                if self.d1 {
+                    databases.push(json!({"name": "evidence-store-development", "uuid": LEGACY_D1}));
+                }
+                json!(databases)
+            }
+            route if route == format!("GET /r2/buckets/{BUCKET}") =>
+                json!({"name": BUCKET, "jurisdiction": "default", "creation_date": "2026-11-15"}),
+            route if route == format!("GET {LEGACY_BUCKET}") && self.bucket =>
+                json!({"name": "evidence-store-development", "jurisdiction": "default", "creation_date": "2026-11-12"}),
+            route if route == format!("GET {LEGACY_BUCKET}/objects") =>
+                self.objects.iter().map(|object| json!({"key": object})).collect::<Vec<_>>().into(),
+            route if route == format!("DELETE {LEGACY_WORKER}") => {
+                self.worker = false;
+                Value::Null
+            }
+            route if route == format!("DELETE /d1/database/{LEGACY_D1}") => {
+                if self.fail_d1_once {
+                    self.fail_d1_once = false;
+                    return Some((502, failure(1)));
+                }
+                self.d1 = false;
+                Value::Null
+            }
+            route if route == format!("DELETE /tokens/{EXCLUSIVE}") => {
+                self.exclusive = false;
+                Value::Null
+            }
+            route if route == format!("DELETE {LEGACY_BUCKET}/objects/reports/old%20result.json") => {
+                self.objects.clear();
+                Value::Null
+            }
+            route if route == format!("DELETE {LEGACY_BUCKET}") => {
+                assert!(self.objects.is_empty(), "bucket must be emptied first");
+                self.bucket = false;
+                Value::Null
+            }
+            _ => return None,
+        };
+        Some((200, envelope(result)))
+    }
+}
+
+fn retirement_world() -> World {
+    World {
+        retirement: Some(RetirementWorld {
+            worker: true,
+            d1: true,
+            bucket: true,
+            exclusive: true,
+            token_rescoped: false,
+            objects: vec!["reports/old result.json"],
+            fail_d1_once: false,
+            owner: LEGACY_D1,
+        }),
+        ..World::default()
+    }
+}
+
+#[test]
+fn retirement_replays_exact_inventory_and_resumes_after_partial_delete() {
+    use evidence_client::canonical::canonical;
+    use evidence_client::operator::retirement::{Inventory, apply, inventory, verify_inventory};
+
+    let fake = Fake::start(retirement_world());
+    let journal = tempfile::tempdir().unwrap();
+    let path = journal.path().join("journal.jsonl");
+    let api = fake.api();
+    let pinned = block(inventory(&api, RETIRE_HEAD)).unwrap();
+    let bytes = canonical(&pinned.to_json());
+    assert_eq!(Inventory::parse(bytes.as_bytes()).unwrap(), pinned);
+    assert!(bytes.contains(EXCLUSIVE));
+    assert!(!bytes.contains(SHARED));
+    assert!(fake.writes().is_empty());
+
+    fake.with(|state| state.retirement.as_mut().unwrap().fail_d1_once = true);
+    assert!(block(apply(&api, RETIRE_HEAD, &pinned, &path, NOW)).is_err());
+    assert_eq!(fake.writes().len(), 2);
+    assert!(std::fs::read_to_string(&path).unwrap().contains("unconfirmed"));
+
+    block(verify_inventory(&api, RETIRE_HEAD, &pinned)).unwrap();
+    let result = block(apply(&api, RETIRE_HEAD, &pinned, &path, NOW)).unwrap();
+    let finished = canonical(&result.to_json());
+    assert_eq!(Inventory::parse(finished.as_bytes()).unwrap(), result);
+    let previous: Value = serde_json::from_str(&bytes).unwrap();
+    let finished: Value = serde_json::from_str(&finished).unwrap();
+    for target in ["worker", "d1", "bucket", "restore_test"] {
+        assert_eq!(finished[target], "absent");
+    }
+    for survivor in ["production_bucket", "unrelated_d1"] {
+        assert_eq!(finished[survivor], previous[survivor]);
+    }
+    let paths: Vec<_> = fake.writes().into_iter().map(|request| request.path).collect();
+    assert_eq!(paths.len(), 6);
+    assert!(paths[4].ends_with("/objects/reports/old%20result.json"));
+    assert!(paths[5].ends_with(LEGACY_BUCKET));
+    assert!(paths.iter().all(|path| !path.ends_with(SHARED) && !path.ends_with(BUCKET)));
+
+    block(apply(&api, RETIRE_HEAD, &pinned, &path, NOW)).unwrap();
+    assert_eq!(fake.writes().len(), 6);
+}
+
+#[test]
+fn retirement_refuses_rebound_worker_before_any_write() {
+    use evidence_client::operator::retirement::{apply, inventory};
+
+    let fake = Fake::start(retirement_world());
+    let api = fake.api();
+    let pinned = block(inventory(&api, RETIRE_HEAD)).unwrap();
+    fake.with(|state| state.retirement.as_mut().unwrap().owner = "unrelated-database");
+    let journal = tempfile::tempdir().unwrap();
+    let path = journal.path().join("journal.jsonl");
+    let error = block(apply(&api, RETIRE_HEAD, &pinned, &path, NOW)).unwrap_err();
+    assert!(error.to_string().contains("/worker"));
+    assert!(fake.writes().is_empty());
+    assert!(!path.exists());
+}
+
+#[test]
+fn retirement_inventory_rejects_invalid_shapes_and_document_boundaries() {
+    use evidence_client::canonical::canonical;
+    use evidence_client::operator::retirement::{Inventory, inventory};
+
+    let fake = Fake::start(retirement_world());
+    let bytes = canonical(&block(inventory(&fake.api(), RETIRE_HEAD)).unwrap().to_json());
+    let baseline: Value = serde_json::from_str(&bytes).unwrap();
+    for (field, invalid) in [
+        ("head", Value::Null), ("head", json!(123)), ("head", json!("")),
+        ("worker", json!("other")), ("d1_id", json!("unrelated-database")),
+        ("production_bucket", json!("absent")), ("schema_version", json!(1.0)),
+        ("exclusive_token_ids", Value::Null), ("exclusive_token_ids", json!(123)),
+        ("exclusive_token_ids", json!([EXCLUSIVE, 1])), ("exclusive_token_ids", json!([1])),
+        ("exclusive_token_ids", json!([EXCLUSIVE, EXCLUSIVE])),
+    ] {
+        let mut changed = baseline.clone();
+        changed[field] = invalid;
+        assert!(Inventory::parse(changed.to_string().as_bytes()).is_err(), "{field}");
+    }
+    let mut omitted = baseline.clone();
+    omitted.as_object_mut().unwrap().remove("exclusive_token_ids");
+    assert!(Inventory::parse(omitted.to_string().as_bytes()).is_err());
+    let mut empty = baseline.clone();
+    empty["exclusive_token_ids"] = json!([]);
+    assert!(Inventory::parse(empty.to_string().as_bytes()).is_ok());
+    assert!(Inventory::parse(format!("{{\"kind\":null,{}", &bytes[1..]).as_bytes()).is_err());
+    assert!(Inventory::parse(format!("{bytes} garbage").as_bytes()).is_err());
+    assert!(fake.writes().is_empty());
+}
+
+
+#[test]
+fn retirement_preserves_a_token_that_gained_another_bucket_after_inventory() {
+    use evidence_client::operator::retirement::{apply, inventory};
+
+    let fake = Fake::start(retirement_world());
+    let api = fake.api();
+    let pinned = block(inventory(&api, RETIRE_HEAD)).unwrap();
+    fake.with(|state| state.retirement.as_mut().unwrap().token_rescoped = true);
+    let journal = tempfile::tempdir().unwrap();
+    let path = journal.path().join("journal.jsonl");
+    let error = block(apply(&api, RETIRE_HEAD, &pinned, &path, NOW)).unwrap_err();
+    assert!(error.to_string().contains("pinned token changed scope"));
+    assert!(fake.writes().is_empty());
+    assert!(!path.exists());
 }

@@ -4,7 +4,9 @@
 //! Pure: report bytes come from an injected [`ReportReader`], so the adapter
 //! never opens a path. Unlike the Python, which raises with the first
 //! problem, a rejection lists every receipt problem (or every unreadable
-//! report), and nothing is produced.
+//! report), and nothing is produced. [`adapt_receipt_retaining`], the note
+//! import's path, instead keeps a cell whose report is gone (see
+//! [`UNRETAINED_REPORT_SHA256`]).
 
 use std::path::{Path, PathBuf};
 
@@ -127,6 +129,15 @@ pub struct AdaptedReceipt {
     pub observation_ids: Vec<String>,
 }
 
+/// The digest an observation adapted by [`adapt_receipt_retaining`] cites
+/// for a completed cell's report that its host no longer retains, with a
+/// length of 0. A version-2 receipt never recorded report digests, so the
+/// real one is unknowable; no bytes hash to this one, so the reference is
+/// always unavailable and the observation can never prove a pass, while
+/// its cell (outcome, counts, failed tests) is kept byte for byte.
+pub const UNRETAINED_REPORT_SHA256: &str =
+    "0000000000000000000000000000000000000000000000000000000000000000";
+
 /// Adapts a version-2 receipt along the hook path.
 ///
 /// # Errors
@@ -141,6 +152,23 @@ pub fn adapt_receipt(
     adapt_receipt_with(receipt, reader, &AdapterOptions::default())
 }
 
+/// [`adapt_receipt`] for a historic receipt: a completed cell whose report
+/// cannot be read is still adapted, citing its report path with
+/// [`UNRETAINED_REPORT_SHA256`], so its failure stays history and its pass
+/// stays unproved. A receipt whose every report is readable adapts to
+/// exactly what [`adapt_receipt`] returns.
+///
+/// # Errors
+///
+/// Every receipt problem; otherwise every problem the resulting collection
+/// would have, located on the receipt.
+pub fn adapt_receipt_retaining(
+    receipt: &Json,
+    reader: &dyn ReportReader,
+) -> Result<AdaptedReceipt, Vec<Problem>> {
+    adapt(receipt, reader, &AdapterOptions::default(), true)
+}
+
 /// [`adapt_receipt`] with `receipt_observations`'s other arguments.
 ///
 /// # Errors
@@ -150,6 +178,15 @@ pub fn adapt_receipt_with(
     receipt: &Json,
     reader: &dyn ReportReader,
     options: &AdapterOptions,
+) -> Result<AdaptedReceipt, Vec<Problem>> {
+    adapt(receipt, reader, options, false)
+}
+
+fn adapt(
+    receipt: &Json,
+    reader: &dyn ReportReader,
+    options: &AdapterOptions,
+    retain_unreadable: bool,
 ) -> Result<AdaptedReceipt, Vec<Problem>> {
     let invalid = validate_receipt(receipt);
     if !invalid.is_empty() {
@@ -185,6 +222,15 @@ pub fn adapt_receipt_with(
                 .and_then(Json::as_str)
                 .unwrap_or_default();
             match reader.read(report_dir, path) {
+                Err(_) if retain_unreadable => {
+                    let mut reference = Object::new();
+                    reference
+                        .insert("path", path)
+                        .insert("sha256", UNRETAINED_REPORT_SHA256)
+                        .insert("bytes", Json::uint(0))
+                        .insert("store", "host-dir");
+                    reports.push(Json::Object(reference));
+                }
                 Err(failure) => {
                     unreadable.push(Problem::new(
                         "report-unavailable",
