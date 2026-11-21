@@ -23,7 +23,8 @@ status: human-in-the-loop
 reviewed: true
 reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-19"
-review_iterations: 0
+review_iterations: 3
+completed: true
 needs_rulings: false
 created: 2026-11-18
 next_spec: 2026-11-13-r2-evidence
@@ -97,6 +98,8 @@ rulings:
       private repository evidence-store-acceptance (read-only,
       reversible). It is not deleted, so retirement needs no delete_repo
       scope.
+implemented: true
+implemented_by: codex/gpt-6.2-sol
 ---
 
 # Evidence pipeline readiness
