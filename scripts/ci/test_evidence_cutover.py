@@ -134,6 +134,42 @@ class CutoverTests(unittest.TestCase):
                 with self.assertRaisesRegex(cutover.Refusal, key):
                     cutover.check_runtime_writer(SETUP)
 
+    def test_acceptance_checks_immutable_setup_before_running_exactly_one_writer_check(self):
+        payload = json.dumps(SETUP).encode()
+        calls = []
+        def command(*args, **kwargs):
+            calls.append(args)
+            if args[:2] == ("git", "show"):
+                return payload
+            if args == ("just", "test-real"):
+                return b"one successful conditional write test"
+            if args[:3] == ("evidence-client", "operator", "inventory"):
+                return b'{"unreadable":[],"total":{"bytes":10},"storage_allowance_bytes":1000}'
+            self.fail(f"unexpected command {args!r}")
+
+        setup_env = {"GITHUB_RUN_ID": "123", "GITHUB_RUN_ATTEMPT": "2"}
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, setup_env), \
+             patch.object(cutover, "admit") as admitted, patch.object(cutover, "git"), \
+             patch.object(cutover, "verify_setup_resources") as resources, \
+             patch.object(cutover, "check_runtime_writer") as writer, patch.object(cutover, "command", command):
+            out = Path(directory) / "cutover"
+            args = ["--operation", "acceptance", "--expected-main", HEAD,
+                    "--setup-receipt-ref", OTHER, "--output", str(out), "--setup-receipt-sha256"]
+            with contextlib.redirect_stderr(io.StringIO()) as error:
+                self.assertEqual(cutover.main([*args, "c" * 64]), 1)
+                self.assertIn("SHA-256 mismatch", error.getvalue())
+            resources.assert_not_called()
+            writer.assert_not_called()
+            self.assertFalse((out / "receipt.json").exists())
+            self.assertEqual(cutover.main([*args, cutover.digest(payload)]), 0)
+            resources.assert_called_once_with(SETUP)
+            writer.assert_called_once_with(SETUP)
+            self.assertEqual(calls.count(("just", "test-real")), 1)
+            self.assertTrue(all(call.args == (HEAD, "notes") for call in admitted.call_args_list))
+            receipt = cutover.source_receipt(out / "receipt.json", "acceptance", 123, 2, HEAD)
+            self.assertEqual(receipt["conditional_write"]["prefix"], "rb/acceptance/123/")
+            self.assertEqual(cutover.read(out / "capacity.json")["projection"]["projected_bytes"], 60)
+
     def test_inventory_pins_plan_bytes_head_and_final_note_refs(self):
         body = json.dumps({"head": HEAD}).encode()
         refs = {"refs/notes/ci-local/ubuntu-latest": OTHER}

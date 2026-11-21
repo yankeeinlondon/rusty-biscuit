@@ -33,7 +33,10 @@ unchanged (`--proven-event pull_request`, `nightly-anchors`,
 `certify-nightly`, `publish-observations`). Under `paused` nothing is reused
 or published and the nightly plans in full. The writer credential is reached
 only through the `evidence-operator` GitHub Environment (default branch only);
-`docs/cicd/evidence-ingestion.md` is the record.
+`docs/cicd/evidence-ingestion.md` is the record. Protected cutover admission
+and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
+[cutover runbook](../../../evidence-client/docs/cutover.md) and
+[bootstrap order](../../../evidence-client/docs/installation.md).
 
 **No job owns a test suite on CI's behalf.** `preflight` is bootstrap
 prerequisites only — checkout, `rustup show`, `just`, nextest, the

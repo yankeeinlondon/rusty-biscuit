@@ -713,6 +713,38 @@ class BuildImagesContractTests(unittest.TestCase):
                                 timeout=30, check=False)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_client_smoke_retains_compatibility_and_rejects_a_failed_query(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target, package = "aarch64-apple-darwin", "evidence-client-cli"
+            platform = root / "uname"
+            platform.write_text("#!/bin/sh\nprintf 'Darwin\\n'\n", encoding="utf-8")
+            platform.chmod(0o755)
+            env = {**os.environ, "PYTHON": sys.executable, "PATH": str(root) + os.pathsep + os.environ["PATH"]}
+            executable = f"{package}-{target}/evidence-client"
+            archive = root / f"{package}-{target}.tar.xz"
+            out = root / "smoke"
+            args = ["bash", os.path.join(HERE, "build.sh"), "smoke", str(archive), package,
+                    target, "evidence-client", str(out)]
+            for failure in (False, True):
+                with self.subTest(failure=failure):
+                    reply = "exit 1" if failure else """printf '{"client_version":"0.1.0"}\\n'"""
+                    script = ("#!/bin/sh\ncase \"$1\" in\n  compatibility) " + reply
+                              + " ;;\n  *) printf 'evidence-client 0.1.0\\n' ;;\nesac\n").encode()
+                    member = tarfile.TarInfo(executable)
+                    member.mode = 0o755
+                    member.size = len(script)
+                    with tarfile.open(archive, "w:xz") as tar:
+                        tar.addfile(member, io.BytesIO(script))
+                    result = subprocess.run(args, env=env, capture_output=True, text=True, timeout=15, check=False)
+                    report = out / "compatibility.json"
+                    if failure:
+                        self.assertNotEqual(result.returncode, 0)
+                        self.assertFalse(report.read_bytes())
+                    else:
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                        self.assertEqual(json.loads(report.read_bytes()), {"client_version": "0.1.0"})
+
 
 if __name__ == "__main__":
     unittest.main()

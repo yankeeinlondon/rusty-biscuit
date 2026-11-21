@@ -82,9 +82,10 @@ jobs:
           set -uo pipefail
           status=0
           evidence-client operator usage --output json > usage.json || status="$?"
-          if [ -s usage.json ]; then
-            jq -r '.state + " — " + .reason' usage.json >> "$GITHUB_STEP_SUMMARY"
+          if ! jq -e 'select(.kind == "operator_usage")' usage.json > /dev/null; then
+            echo '{"kind":"operator_usage","state":"unavailable","reason":"account usage could not be read","meters":null}' > usage.json
           fi
+          jq -r '.state + " — " + .reason' usage.json >> "$GITHUB_STEP_SUMMARY"
           case "$status" in
             0) ;;
             1) echo "::error title=evidence monitoring::R2 usage is at or above 70% of a Free allowance; see the job summary"; exit 1 ;;

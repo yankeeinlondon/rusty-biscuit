@@ -89,9 +89,6 @@ jobs:
 
       # The bootstrap is proved by Git notes, so it runs only while they are
       # authoritative.
-      - name: Set up the pinned authority reader
-        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
-        uses: ./.github/actions/setup-evidence-client
       - name: Require the Git-note authority
         shell: bash
         env:
@@ -102,6 +99,10 @@ jobs:
           EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
         run: |
           set -uo pipefail
+          if [ -e .github/ci/evidence-client-pin.json ]; then
+            echo "::error title=client bootstrap::the pin belongs to the post-publication merge"
+            exit 1
+          fi
           authority="$(python3 scripts/ci/evidence_client.py authority)" || authority=unreadable
           if [ "${authority}" != notes ]; then
             echo "::error title=client bootstrap::the evidence authority is ${authority}; the bootstrap runs only while notes are authoritative"

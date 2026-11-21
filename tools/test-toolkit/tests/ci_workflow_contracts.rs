@@ -11254,6 +11254,11 @@ fn the_client_bootstrap_certifies_from_notes_before_any_tag_is_written() {
             .position(|step| step.contains(needle))
             .unwrap_or_else(|| panic!("`Verify bootstrap evidence` must run `{needle}`"))
     };
+    let authority = position("evidence_client.py authority");
+    assert!(
+        verify[authority].contains("[ -e .github/ci/evidence-client-pin.json ]"),
+        "the first release requires the pre-pin notes path"
+    );
     let check = position("release_path.py bootstrap-check");
     let plan = position("affected_scope.py");
     let notes = position("local_evidence.py verify --cells");
@@ -11419,13 +11424,14 @@ fn the_evidence_writer_credential_is_held_only_by_protected_jobs() {
         holders,
         [
             "ci.yml:promote",
+            "evidence-cutover.yml:operation",
             "evidence-ingest.yml:ingest",
             "evidence-ingest.yml:inbox",
             "evidence-ingest.yml:certify",
             "evidence-maintenance.yml:retention",
             "release-publication.yml:publish",
         ],
-        "only promotion, ingestion, certification, retention, and the release job write evidence"
+        "only promotion, cutover, ingestion, certification, retention, and the release job write evidence"
     );
     let promote = named_job("ci.yml", "promote");
     assert!(
@@ -11652,7 +11658,7 @@ fn ci_gate_folds_no_evidence_publication() {
     }
 }
 
-/// Usage monitoring runs on its own schedule and by dispatch, on the default
+/// Usage monitoring runs by dispatch on the default
 /// branch only, with the metrics token and no object credential, and a red
 /// result never reaches `ci-gate`.
 #[test]
@@ -11689,7 +11695,7 @@ fn evidence_monitoring_is_protected_and_holds_no_object_credential() {
     assert!(!executable_lines(&named_job("ci.yml", "ci-gate")).contains("monitoring"));
 }
 
-/// Retention runs on its own schedule and by dispatch, on the default branch
+/// Retention runs by dispatch on the default branch
 /// only; no pull request event reaches the job that deletes evidence.
 #[test]
 fn evidence_maintenance_is_never_reached_by_a_pull_request() {
@@ -11724,6 +11730,10 @@ fn evidence_maintenance_is_never_reached_by_a_pull_request() {
         "retention reads pull requests and writes only the bucket"
     );
     let body = executable_lines(&retention);
+    assert!(
+        retention.contains("!cancelled() && steps.setup.outcome == 'success'"),
+        "sweep requires successful admission and installation even after certification fails"
+    );
     assert!(
         body.find("evidence-client retention certify").expect("certification")
             < body.find("evidence-client retention sweep").expect("the sweep"),

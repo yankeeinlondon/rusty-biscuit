@@ -1,10 +1,8 @@
 # Installing the client in CI
 
-This page covers how a GitHub Actions job gets the `evidence-client` binary.
-CI never builds the client: it installs one published release, chosen by a
-committed pin file and verified byte for byte before it runs. Read it before
-you add a job that calls the client, change the pin, or debug a failed
-"Set up the evidence client" step.
+GitHub Actions jobs install one published `evidence-client` release, chosen
+by a committed pin and verified byte for byte before it runs. The first
+release uses the trusted source authority reader while the pin is absent.
 
 Some background terms:
 
@@ -196,20 +194,27 @@ records.
 
 ## Pin a newly published release
 
-Generate the pin from the published release's own files, after downloading
-them into an empty directory:
+From the repository root, use the verified bootstrap SHA and distribution
+bundle run ID from steps 1 and 2.
 
 ```sh
 tag=evidence-client-cli-v0.1.0
-gh api "repos/yankeeinlondon/rusty-biscuit/releases/tags/$tag" > release.json
-gh release download "$tag" --pattern distribution-provenance.json --pattern 'evidence-client-cli-*.tar.xz' --pattern 'evidence-client-cli-*.zip'
-gh run download "$bundle_run_id" --name distribution-smoke-aarch64-apple-darwin
+repo=yankeeinlondon/rusty-biscuit
+downloads=$(mktemp -d)
+gh api "repos/$repo/releases/tags/$tag" > "$downloads/release.json"
+gh release download "$tag" --repo "$repo" --dir "$downloads" \
+  --pattern distribution-provenance.json --pattern 'evidence-client-cli-*.tar.xz' --pattern 'evidence-client-cli-*.zip'
+gh run download "$bundle_run_id" --repo "$repo" --dir "$downloads" \
+  --name distribution-smoke-aarch64-apple-darwin
+git fetch origin "refs/tags/$tag:refs/tags/$tag"
 commit=$(git rev-parse "$tag^{commit}")
+test "$commit" = "$bootstrap_sha"
 
 python3 scripts/ci/evidence_client_pin.py generate \
-  --provenance distribution-provenance.json --compatibility compatibility.json \
-  --release release.json --commit "$commit" --archives . --out .github/ci/evidence-client-pin.json
-python3 scripts/ci/evidence_client_pin.py check
+  --provenance "$downloads/distribution-provenance.json" --compatibility "$downloads/compatibility.json" \
+  --release "$downloads/release.json" --commit "$commit" --archives "$downloads" \
+  --out "$downloads/evidence-client-pin.json"
+python3 scripts/ci/evidence_client_pin.py check "$downloads/evidence-client-pin.json"
 ```
 
 `generate` refuses (exit 2, naming the document and field) unless:
