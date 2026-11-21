@@ -2,7 +2,7 @@
 total_phases: 6
 created: 2026-11-26
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -77,6 +77,113 @@ docs_updated_during_phase_1:
 - evidence-client/docs/storage.md
 docs_created_during_phase_1: []
 skills_files_updated_during_phase_1: []
+source_files_during_phase_2:
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/qualification/advisory.rs
+- evidence-client/lib/src/qualification/commands.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/lib/src/qualification/execution.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/plan.rs
+- evidence-client/lib/src/qualification/plan/environment.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/tests/l1/advisory.rs
+- evidence-client/lib/tests/l1/execution.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/input_identity.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/qualification.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/lib/tests/l1/release.rs
+- scripts/ci-push/host.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_resolved_plan.py
+docs_updated_during_phase_2:
+- .github/ci/schemas/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/qualification.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+- .github/workflows/_package-ci.yml
+- .github/workflows/_wsl-ci.yml
+- Cargo.lock
+- evidence-client/cli/Cargo.toml
+- evidence-client/cli/src/capture.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/producers.rs
+- evidence-client/cli/tests/l1/capture.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/producers.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/cell_record.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/inbox_transport.rs
+- evidence-client/lib/src/inbox.rs
+- evidence-client/lib/src/inbox/manifest.rs
+- evidence-client/lib/src/inbox/payload.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/recording.rs
+- evidence-client/lib/src/recording/capture.rs
+- evidence-client/lib/src/recording/capture/checkout.rs
+- evidence-client/lib/src/recording/capture/session.rs
+- evidence-client/lib/src/recording/staged.rs
+- evidence-client/lib/tests/l1/attempt_proofs.rs
+- evidence-client/lib/tests/l1/capture.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/producers.rs
+- just/ci-local.just
+- justfile
+- scripts/ci-push.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/capture.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/parity.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/capture.rs
+- scripts/ci-push/tests/mod.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-push/tests/parity.rs
+- scripts/ci-push/tests/run.rs
+- scripts/ci/seed.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_seed.py
+- scripts/cross-check.sh
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_3:
+- docs/cicd/schema-versions.md
+- docs/topics/ci-cd.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/dependencies.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inbox.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/recording.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/os/build-hosts.md
+- .claude/skills/rust-devops/ci-cd.md
 packages:
 - evidence-client
 - evidence-client-cli
@@ -387,7 +494,7 @@ guard demand survive.
 
 ## Phase 3 — Record reusable attempts
 
-- [ ] **Implement shared capture**
+- [x] **Implement shared capture**
   - Implement Rule 7 using the existing recording, staged report, checkout and completion paths. Make `capture
     begin` print the selected cells, mode and reason for a known smoke path before launch. Make `capture
     finish` validate the exact bound selection and pre/post state, retain failing and incomplete attempts, and
@@ -410,7 +517,7 @@ guard demand survive.
 
 ### Wave 3 — Independent producer adapters
 
-- [ ] **Wire local producers**
+- [x] **Wire local producers**
   - In `just/ci-local.just`, `scripts/ci/local_evidence.py`,
     `scripts/ci-push/{mod,evidence,bucket,worktree}.rs` and the pre-push dispatcher, run reusable selections
     through capture and the prerequisite's staging/submit path. Keep the hook's constraint review and exact
@@ -422,7 +529,7 @@ guard demand survive.
     passing proof. Under notes preserve existing receipts and explicit scope-note behavior. Under paused apply
     the prerequisite retention/publication contract. An evidence submission result never rewrites the test
     exit status.
-- [ ] **Wire remote producers**
+- [x] **Wire remote producers**
   - Own `scripts/cross-check.sh`, its Just usage text, `cli/src/producers.rs` remote adapters and `seed.py`.
     Apply Rules 8 and 13. Capture facts at the remote execution site, before teardown and before returning
     reports. Retain the existing archive verification and remap steps. For a native Windows run use the
@@ -430,7 +537,7 @@ guard demand survive.
   - Add tests for default selection, explicit native Windows, explicit archive WSL2, WSL2 native smoke,
     rejected unsupported modes, narrowly matched filters, incomplete remote reports and a resumed seed with no
     configured bucket.
-- [ ] **Wire hosted producers**
+- [x] **Wire hosted producers**
   - Own `_package-ci.yml`, `_wsl-ci.yml`, `scripts/ci/{completion,hosted_observations,companion_suites}.py`,
     the Rust `hosted` modules' emission and collection wiring, and the producer portions of
     `evidence-ingest.yml`. Apply the same capture in native checkout and relocated WSL2 guest. Capture
@@ -448,7 +555,7 @@ its attempts in both storage paths. Legacy paths still operate under their origi
 
 ### Wave 4 — Independent workflow surfaces
 
-- [ ] **Preserve guard jobs**
+- [x] **Preserve guard jobs**
   - Implement `build_owner_matrix` and `.github/workflows/ci.yml` build-owner changes under Rule 12. Keep
     guard-only runner setup and report upload, and gate archive transport, archive helper setup and archive
     production on actual build rows. Include guard-only producers in existing runner readiness and job
@@ -458,7 +565,7 @@ its attempts in both storage paths. Legacy paths still operate under their origi
     unrelated package and guard failure cases. Prove the archive-path companion remains executable on ordinary
     lint and guard-only lint, and dependent compilation still runs. Keep the subsequent archive-path full-tree
     policy change outside this implementation.
-- [ ] **Render advisory coverage**
+- [x] **Render advisory coverage**
   - Own `ci-rollup summarize` and the reporting portion of `ci.yml`. Add `--evidence-advisory <path>` and
     consume the scope-emitted artifact and same plan. Use one row per planned reporting environment with
     required count and the six outcome counts, plus a separate availability row or column and consulted R2
@@ -473,7 +580,7 @@ its attempts in both storage paths. Legacy paths still operate under their origi
     advisory job is absent from the gate's `needs` and cannot publish gap checks, advance anchors or change
     constraints.
 
-- [ ] **Join scope wiring**
+- [x] **Join scope wiring**
   - After both Wave 4 tasks, integrate `ci.yml` scope outputs, build-owner dispatch, advisory upload/download
     and the capability comparison in Rule 15. The scope job performs the single read, keeps existing
     conservative scheduling on a verifier failure, and publishes the separate advisory artifact on a
