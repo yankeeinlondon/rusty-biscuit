@@ -2,9 +2,86 @@
 total_phases: 6
 created: 2026-11-26
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- .github/ci/schemas/contract.json
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/compatibility.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/cli/tests/l1/migration.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/cli/tests/l1/release.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/attachment.rs
+- evidence-client/lib/src/contracts/attempt_proof.rs
+- evidence-client/lib/src/contracts/cell_record.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/plan.rs
+- evidence-client/lib/src/qualification/plan/reporting.rs
+- evidence-client/lib/src/release/readiness.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/src/storage/append.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/append.rs
+- evidence-client/lib/tests/l1/attempt_proofs.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/evaluate.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/plan_generations.rs
+- evidence-client/lib/tests/l1/promotion.rs
+- evidence-client/lib/tests/l1/qualification.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/lib/tests/l1/recording.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/transport.rs
+- schemas/ci-evidence.yaml
+- scripts/ci-plan-tests.rs
+- scripts/ci-push/documents.rs
+- scripts/ci-push/json.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/tests/documents.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/completion.py
+- scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json
+- scripts/ci/publish_gaps.py
+- scripts/ci/schema.py
+- scripts/ci/test_completion.py
+- scripts/ci/test_publish_gaps.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_schema.py
+- tools/test-toolkit/src/archive_guard.rs
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_1:
+- .github/ci/schemas/README.md
+- docs/cicd/schema-versions.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/scope.md
+- evidence-client/docs/storage.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages:
+- evidence-client
+- evidence-client-cli
+- repo-deps
+- test-toolkit
 ---
 
 # Implement any-host evidence
@@ -226,7 +303,7 @@ gives ordinary pull requests an advisory view of deferred Windows and WSL2 cells
 
 ### Wave 1 — Independent contract readers
 
-- [ ] **Version attempt proof**
+- [x] **Version attempt proof**
   - Own `evidence-client/lib/src/contracts`, `schemas/ci-evidence.yaml` and
     document/append/retention/promotion fixture coverage. Implement Rule 3 and expose typed proof construction
     and lookup from `CellRecord`. Thread stored proof through append, retained snapshots, promotion,
@@ -235,7 +312,7 @@ gives ordinary pull requests an advisory view of deferred Windows and WSL2 cells
     compatibility, v2 round-trip, equal and conflicting duplicate proof, same-ID context disagreement,
     promotion and retention, v1-to-v2 CAS races, record overflow retaining the existing record, and refusal by
     a v1-only writer.
-- [ ] **Version plan readers**
+- [x] **Version plan readers**
   - Own plan validation and compatibility mirrors from Rules 4–5, including Rust qualification and scope
     readers, the Python schema validator, rollup/preview/toolkit readers, hook plan parsing, fixtures and the
     frozen contract. Keep `environment-table` v3, receipt v2 and observation collection v3. Add a Rust typed
@@ -276,7 +353,7 @@ records the results for the other shapes using that validator and for the same s
 
 ### Wave 2 — Independent implementation paths
 
-- [ ] **Resolve candidate evidence**
+- [x] **Resolve candidate evidence**
   - Own `evidence-client/lib/src/qualification`, its CLI verifier output in `cli/src/readers.rs`, and the
     corresponding release/anchor call-site adaptations. Apply Rules 6, 8–11. Keep `input_descriptors` shared
     by writers and readers. Compare committed closure and recipe inputs at original and requested heads with
@@ -294,7 +371,7 @@ records the results for the other shapes using that validator and for the same s
     exhaustion, an unavailable source alongside a stable known failure, a legacy failure with missing proof,
     native versus archive L1 substitution, invalid or cyclic retries and unordered same-commit/divergent
     attempts.
-- [ ] **Project canonical scope**
+- [x] **Project canonical scope**
   - Own `affected_scope.py`, `cell_contract.py` and the Python planner/fixture tests. Separate selection from
     evidence/constraint projection. Project deferred requirements and pre-reuse guard demand under Rules 4, 5,
     9 and 12. Carry the binding information needed to validate execution coverage after a build is pruned.
