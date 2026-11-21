@@ -277,6 +277,14 @@ decisions_for_review:
     Late proof is compared against the latest completed promotion plan after verifying the original merge. The plan requires late data to stay eligible after a boundary completes and leaves the replay comparison point open. Recomputing scope from a newer tip during every ingestion could match a later input change, but would require building a second plan inside the protected workflow. To change the approach, supply the admitted plan explicitly to late reconciliation and keep the same history and input verification.
   - |-
     The protected workflow stores an immutable hosted run audit as supplemental evidence while the separate post-merge report producer is unfinished. The plan calls for retaining failures even when the build produced no report and refers to the separate run-record contract. Waiting for that producer would leave those attempts without durable context. Once it lands, store and validate its named artifacts alongside the supplemental audit or use them in place of it.
+  - |-
+    The runtime acceptance reads the setup receipt from an identified commit on main and checks a separately supplied digest. The plan called for an immutable reference and left its form open. An Actions artifact avoids adding a repository file but expires or can be deleted. To switch, change the acceptance input reader and the setup runbook. The resource checks and write acceptance would stay the same.
+  - |-
+    Interrupted import recovery keeps the staged manifest and its members in the same private bucket, addressed by their content digests. The alternative is to keep runner-local staging or recover proof from an external artifact. Local storage disappears between dispatches and an external artifact can expire or expose the source reports. Switching back would change how import restores bundle bytes and how protected runners persist staging.
+  - |-
+    The setup receipt provides a measured estimate for each named growth class and the cleanup cadence. Runtime acceptance adds those estimates to observed evidence-bucket storage. The account usage job keeps its separate billed usage report. Extrapolating billed usage would require a longer measurement history and can hide one category’s growth in a flat aggregate. A reviewer can replace the projection formula and inputs without changing credential checks or the migration.
+  - |-
+    The protected comparison refuses every unexplained live difference and leaves the documented inbox, missing blob, and promotion changes in independent fixtures. A live allowance list would accept evaluated differences but would need immutable per-cell approvals and could conceal drift. Choosing it would change comparison receipts and the authorization runbook.
 source_files_during_phase_2:
   - .github/ci/evidence-authority.json
   - Cargo.lock
@@ -558,123 +566,37 @@ docs_created_during_phase_4: []
 skills_files_updated_during_phase_4:
   - ".claude/skills/rust-devops/ci-cd.md"
 source_files_during_phase_5:
-  - .github/ci/environments.json
-  - .github/workflows/_package-ci.yml
-  - .github/workflows/_wsl-ci.yml
-  - .github/workflows/ci.yml
   - .github/workflows/distribute-binaries.yml
-  - .github/workflows/evidence-ingest.yml
+  - .github/workflows/evidence-client-bootstrap.yml
+  - .github/workflows/evidence-cutover.yml
   - .github/workflows/evidence-maintenance.yml
-  - .github/workflows/release-plz.yml
-  - .github/workflows/release-publication.yml
-  - Cargo.lock
-  - evidence-client/cli/src/actions.rs
-  - evidence-client/cli/src/forge.rs
-  - evidence-client/cli/src/hosted.rs
-  - evidence-client/cli/src/main.rs
-  - evidence-client/cli/src/maintenance.rs
+  - .github/workflows/evidence-monitoring.yml
+  - evidence-client/cli/src/migration.rs
   - evidence-client/cli/src/operator.rs
-  - evidence-client/cli/src/producers.rs
   - evidence-client/cli/src/readers.rs
-  - evidence-client/cli/src/release.rs
-  - evidence-client/cli/src/reuse_actions.rs
-  - evidence-client/cli/src/support.rs
-  - evidence-client/cli/tests/l1/cutover.rs
-  - evidence-client/cli/tests/l1/hosted.rs
-  - evidence-client/cli/tests/l1/main.rs
-  - evidence-client/cli/tests/l1/maintenance.rs
-  - evidence-client/cli/tests/l1/producers.rs
-  - evidence-client/cli/tests/l1/readers.rs
-  - evidence-client/cli/tests/l1/release.rs
-  - evidence-client/justfile
-  - evidence-client/lib/Cargo.toml
-  - evidence-client/lib/src/anchors.rs
-  - evidence-client/lib/src/anchors/certify.rs
-  - evidence-client/lib/src/contracts.rs
-  - evidence-client/lib/src/contracts/cutover_state.rs
-  - evidence-client/lib/src/error.rs
-  - evidence-client/lib/src/git_inputs/gix_backend.rs
-  - evidence-client/lib/src/hosted.rs
-  - evidence-client/lib/src/inspection.rs
-  - evidence-client/lib/src/keys.rs
-  - evidence-client/lib/src/lib.rs
-  - evidence-client/lib/src/migration.rs
-  - evidence-client/lib/src/qualification/decision.rs
-  - evidence-client/lib/src/qualification/mod.rs
-  - evidence-client/lib/src/recording.rs
-  - evidence-client/lib/src/recording/staged.rs
-  - evidence-client/lib/src/release.rs
-  - evidence-client/lib/src/release/readiness.rs
-  - evidence-client/lib/src/release/reconcile.rs
-  - evidence-client/lib/src/scope.rs
-  - evidence-client/lib/tests/l1/anchors.rs
-  - evidence-client/lib/tests/l1/client_seams.rs
-  - evidence-client/lib/tests/l1/cutover.rs
-  - evidence-client/lib/tests/l1/hosted.rs
-  - evidence-client/lib/tests/l1/main.rs
-  - evidence-client/lib/tests/l1/producers.rs
-  - evidence-client/lib/tests/l1/readers.rs
-  - evidence-client/lib/tests/l1/release.rs
-  - evidence-client/tests/fixtures/hosted/
-  - evidence-client/tests/fixtures/qualification/
-  - just/ci-local.just
-  - scripts/Cargo.toml
-  - scripts/ci-plan-render.rs
-  - scripts/ci-plan-tests.rs
-  - scripts/ci-push/bucket.rs
-  - scripts/ci-push/evidence.rs
-  - scripts/ci-push/host.rs
-  - scripts/ci-push/integration/launcher.rs
-  - scripts/ci-push/integration/push.rs
-  - scripts/ci-push/mod.rs
-  - scripts/ci-push/review.rs
-  - scripts/ci-push/tests/bucket.rs
-  - scripts/ci-push/tests/mod.rs
-  - scripts/ci-push/tests/orchestration.rs
-  - scripts/ci-rollup-tests.rs
-  - scripts/ci-rollup.rs
+  - evidence-client/cli/tests/l1/operator.rs
+  - evidence-client/lib/src/migration/import.rs
+  - evidence-client/lib/src/operator/provision.rs
+  - evidence-client/lib/tests/l1/differential.rs
+  - evidence-client/lib/tests/l1/migration.rs
+  - evidence-client/tests/fixtures/parity_program.py
   - scripts/ci/affected_scope.py
-  - scripts/ci/distribution.py
-  - scripts/ci/evidence_client.py
-  - scripts/ci/release_path.py
-  - scripts/ci/seed.py
+  - scripts/ci/evidence_client_pin.py
+  - scripts/ci/evidence_cutover.py
   - scripts/ci/test_affected_scope.py
-  - scripts/ci/test_ci_local.py
-  - scripts/ci/test_cross_check.py
-  - scripts/ci/test_distribution.py
-  - scripts/ci/test_evidence_client.py
-  - scripts/ci/test_seed.py
-  - scripts/cross-check.sh
+  - scripts/ci/test_evidence_cutover.py
+  - scripts/ci/test_setup_evidence_client.py
+  - scripts/distribution/build.sh
+  - scripts/distribution/test_inspect.py
   - tools/test-toolkit/tests/ci_workflow_contracts.rs
-  - tools/test-toolkit/tests/fixtures/release_path/driver.py
 docs_updated_during_phase_5:
-  - CLAUDE.md
-  - .github/ci/README.md
-  - docs/cicd/release-planning.md
-  - docs/cicd/schema-versions.md
-  - docs/dependencies.md
-  - docs/distribution.md
-  - docs/releases.md
-  - docs/topics/ci-cd.md
   - evidence-client/README.md
-  - evidence-client/docs/anchors.md
-  - evidence-client/docs/dependencies.md
-  - evidence-client/docs/fixtures.md
-  - evidence-client/docs/input-validation.md
-  - evidence-client/docs/overview.md
-  - evidence-client/docs/promotion.md
-  - evidence-client/docs/recording.md
-  - evidence-client/docs/release.md
-  - evidence-client/docs/retention.md
-docs_created_during_phase_5:
-  - docs/cicd/evidence-ingestion.md
   - evidence-client/docs/cli.md
   - evidence-client/docs/cutover.md
-  - evidence-client/docs/hosted.md
-  - evidence-client/docs/inspection.md
-  - evidence-client/docs/scope.md
+  - evidence-client/docs/installation.md
+  - evidence-client/docs/operations.md
+docs_created_during_phase_5: []
 skills_files_updated_during_phase_5:
-  - .claude/skills/rust-devops/SKILL.md
   - .claude/skills/rust-devops/ci-cd.md
 source_files_during_phase_6:
   - .github/actions/setup-dist/action.yml
@@ -734,7 +656,8 @@ skills_files_updated_during_phase_6:
   - .claude/skills/os/windows.md
   - .claude/skills/rust-devops/ci-cd.md
 message_to_agent: |-
-  CI now writes plan v8 and dispatches recheck by default. Keep the bootstrap's exact successful push-run lookup and note proof at the source SHA. Protected inbox acknowledgment uses EVIDENCE_INBOX_ACK_TOKEN only in the deletion job. Install the pinned authority reader when its pin exists and retain the trusted source path for notes bootstrap. The protected run audit retains attempt outcomes independently of the separate ci-admission and ci-post-merge-record producer contract. Phase 5 still owns pin preparation, deployment credentials, and cutover rehearsal.
+  Phase 5 has a protected evidence-cutover dispatch and a separate production bootstrap runbook. Keep the notes readers and publishers reachable until the paused inventory, import and comparison receipts and the R2 activation/recovery receipts exist. Production pin, setup receipt and live checks remain outstanding. The isolated rollback path still needs explicit legacy readers. The import can resume on a fresh runner through private content-addressed staging. Stage cleanup as a patch and preserve the protected receipt contract.
+  The comparison dispatch calls the legacy Python notes verifier while main is paused. Account for that dependency in the staged cleanup patch. The frozen v7 differential inputs use the historical validator in a scoped replay, while the production cutover inventory takes the current plan generation.
 source_files_during_phase_7:
   - Cargo.toml
   - .gitattributes
@@ -784,10 +707,75 @@ source_files_during_phase_9: []
 docs_updated_during_phase_9: []
 docs_created_during_phase_9: []
 skills_files_updated_during_phase_9: []
-phase_attempt:
+completed_phase: 5
+phase_result:
   phase: 5
-  id: 39ebcd53-9a4a-4a23-a4e8-f33a84e3be24
-completed_phase: 4
+  id: "39ebcd53-9a4a-4a23-a4e8-f33a84e3be24"
+  status: complete
+  checks:
+    - command: "git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py"
+      outcome: passed
+      evidence: "change_class=package. packages=['evidence-client', 'repo-deps', 'test-toolkit', 'darkmatter']. Whole worktree includes concurrent work. No gates exempt."
+    - command: "cd evidence-client && just test"
+      outcome: passed
+      evidence: "548 passed, zero slow, one opt-in live R2 test excluded. /tmp/rb-phase5-evidence-test.log"
+    - command: "cd evidence-client && just lint"
+      outcome: passed
+      evidence: "Both evidence-client packages passed Clippy. /tmp/rb-phase5-evidence-lint.log"
+    - command: "NEXTEST_TEST_THREADS=2 CARGO_BUILD_JOBS=2 just test repo-deps"
+      outcome: passed
+      evidence: "940 passed. One real archive case excluded. The sole 5.032-second case cleared in isolation at 4.843 seconds under the load rule."
+    - command: "NEXTEST_TEST_THREADS=1 CARGO_BUILD_JOBS=2 BISCUIT_TEST_NARROW='test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations)' just test repo-deps"
+      outcome: passed
+      evidence: "One passed in 4.843 seconds. Peak observed one-minute load was 13.92 on 10 logical cores."
+    - command: "just _lint repo-deps"
+      outcome: passed
+      evidence: "Clippy passed. /tmp/rb-phase5-repo-deps-lint.log"
+    - command: "NEXTEST_TEST_THREADS=2 CARGO_BUILD_JOBS=2 just test test-toolkit"
+      outcome: passed
+      evidence: "Final run: 585 passed, zero slow, four existing exclusions. /tmp/rb-phase5-toolkit-test-final.log"
+    - command: "just _lint test-toolkit"
+      outcome: passed
+      evidence: "Clippy passed. /tmp/rb-phase5-toolkit-lint.log"
+    - command: "just check-tier-coverage evidence-client scripts tools/test-toolkit"
+      outcome: passed
+      evidence: "Zero stranded tests. /tmp/rb-phase5-tier.log"
+    - command: "just distribution-test"
+      outcome: passed
+      evidence: "501 passed. /tmp/rb-phase5-distribution.log"
+    - command: "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py --counts-out /tmp/rb-phase5-pin-python.json"
+      outcome: passed
+      evidence: "35 passed. The production pin is absent."
+    - command: "python3 scripts/ci/suite_runner.py test_evidence_cutover.py --counts-out /tmp/rb-phase5-cutover-python.json"
+      outcome: passed
+      evidence: "10 passed, including immutable setup, lineage, and the writer dispatch."
+    - command: "cd scripts/ci && python3 -m unittest test_affected_scope.SuiteOwnershipRegistryTests"
+      outcome: passed
+      evidence: "13 passed. The cutover suite belongs to repo-deps."
+    - command: "cargo nextest run --locked -p evidence-client -p evidence-client-cli -E 'test(/^cutover::|^migration::|^differential::|^operator::/)'"
+      outcome: passed
+      evidence: "82 passed. The differential report has 78 classified changes, zero stale expectations, and zero unexplained differences."
+    - command: "cargo nextest run --locked -p evidence-client -E 'test(=migration::export_writes_post_cutover_failures_back_to_notes_in_an_isolated_repository)'"
+      outcome: passed
+      evidence: "Passed in 0.545 seconds with an interruption after the export wrote its note."
+    - command: "cargo nextest run --locked -p test-toolkit --test ci_workflow_contracts -E 'test(=the_client_bootstrap_certifies_from_notes_before_any_tag_is_written)'"
+      outcome: passed
+      evidence: "Passed in 0.013 seconds after restoring the explicitly pre-pin notes path."
+    - command: "python3 -I evidence-client/tests/fixtures/capture_parity.py --check"
+      outcome: passed
+      evidence: "All 297 frozen files match after restoring the historical plan generation."
+    - command: "python3 -B /tmp/rb-phase5-live-python-replay.py"
+      outcome: passed
+      evidence: "Current Python qualification agrees on acceptance and blockers in all ten pinned scenarios via the historical plan validator."
+    - command: "Ruby YAML load and bash -n for the five changed workflows and scripts/distribution/build.sh"
+      outcome: passed
+      evidence: "Five workflow files and 49 Bash steps parsed. The distribution Bash script parsed."
+    - command: "md get plan.md and implementation-log.md phase 5 metadata"
+      outcome: passed
+      evidence: "Both source inventories match and all 23 files exist. The handoff, decisions, and live attempt parsed."
+    - command: "git diff --check"
+      outcome: passed
+      evidence: "No whitespace errors."
 ---
 
 # Implementation Log for 2026-11-13-r2-evidence (9 phases)
@@ -3423,3 +3411,62 @@ The starting worktree contains prior implementation and unrelated changes. Phase
 ### Bootstrap
 
 The 35 installer and generator tests passed. The generator verifies every downloaded archive before replacing its output. The distribution smoke job now captures the binary's compatibility document. The bootstrap runbook separates build, publication, verified installation, and the pin merge. The production pin and live receipts remain outstanding.
+
+### Protected operations
+
+- Added the default-branch-only cutover dispatch. The protected steps check
+  the run, exact admitted SHA, resource identities, lineage, and credential
+  family before effects. Acceptance checks the inherited setup receipt and
+  records the single conditional-write check and capacity projection.
+- Author apply verifies the account-owned management token's scoped policy
+  and Analytics read before it opens a journal. Monitoring reports actual
+  account-wide usage and explicitly unavailable metrics. Retention's sweep
+  requires successful dispatch admission and pinned client installation.
+- The setup receipt, five asset and platform checks, protected live R2
+  conditional-write check, monitoring, retention, and all production cutover
+  operation IDs are outstanding. This phase ran only hermetic acceptance.
+
+### Rehearsal
+
+- Git-backed tests walk notes → paused → R2 → paused → notes. The frozen
+  Python/Rust suite still has zero unexplained mismatches and keeps the inbox,
+  blob availability, and promotion differences in separate fixture files.
+- The fresh-runner test reproduced the loss of staging, then resumed the
+  interrupted private-bucket migration with the same final evidence and
+  unchanged ETags for objects already written. A second regression showed a
+  newer pass with missing proof dropping the earlier qualifying pass. The
+  corrected import retains both source records and qualifies the earlier pass.
+- A moved note ref now refuses a stale inventory without any bucket writes.
+  The refreshed inventory performs only the incremental import. The isolated
+  export fixture demonstrates that an R2-only failure keeps a cell scheduled
+  and survives an export and repeat export without changing source refs.
+- Targeted Rust: 82 passed across cutover, migration, differential, and
+  operator cases. The opt-in production conditional-write test is outside L1.
+- Targeted Python: 10 cutover checks and 35 installer/pin checks passed.
+  Distribution companion: 501 passed, including the archived command's
+  compatibility success and failure inputs.
+- After correcting the bootstrap check, the full toolkit rerun passed all
+  585 L1 assertions with zero slow tests. Its four exclusions were the two
+  live Kache tests and the two ignored nextest timing fixtures. The client
+  gate passed all 548 L1 assertions with zero slow tests, excluding the one
+  real R2 check. Client, repo-deps, and toolkit Clippy gates passed.
+- The tier audit found zero stranded tests. All five workflows parsed as
+  YAML and all 49 Bash steps passed syntax validation before the final
+  pre-pin bootstrap guard, which also passed its exact workflow contract.
+- Supplemental capture exposed a fixture drift from Phase 4's plan v8.
+  The hosted parity generator used the current schema to recapture a
+  historical v7 plan and changed the scope and observation IDs. Pinning
+  that historical input restored all 297 frozen files byte for byte.
+- The optional full legacy regeneration still reports two inherited problems.
+  The qualification generator produced 1,365 cases with drift in 2,712
+  corpus files. The differential generator rejects its frozen v7 plans at
+  the current v8-only plan overlay. Neither generator rewrote the corpus.
+  A focused replay of the current Python qualification path with the
+  historical-plan reader accepted the original plan and proof bytes and
+  matched all ten scenarios. The Rust differential report has 78 classified
+  differences, zero stale expectations, and zero unexplained differences.
+- Production setup, release assets and the pin, installed macOS/Linux/native
+  Windows/WSL2 smoke receipts, and live monitoring, retention, acceptance,
+  migration, and rollback receipts are outstanding. The phase used macOS for
+  its local gates and synthetic archives for platform selection.
+- Scope command `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs python3 scripts/ci/affected_scope.py` reported `change_class: package` and `packages: ["evidence-client", "repo-deps", "test-toolkit", "darkmatter"]`. The root result includes concurrent worktree changes. No owned gates were scope-exempt.

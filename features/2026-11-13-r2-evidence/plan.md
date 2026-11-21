@@ -2,7 +2,7 @@
 kind: plan
 created: 2026-11-19
 status: planned
-phase: 5
+phase: 6
 total_phases: 7
 agent: codex/gpt-6.2-sol
 yolo: true
@@ -312,6 +312,39 @@ docs_updated_during_phase_4:
 docs_created_during_phase_4: []
 skills_files_updated_during_phase_4:
   - ".claude/skills/rust-devops/ci-cd.md"
+source_files_during_phase_5:
+  - .github/workflows/distribute-binaries.yml
+  - .github/workflows/evidence-client-bootstrap.yml
+  - .github/workflows/evidence-cutover.yml
+  - .github/workflows/evidence-maintenance.yml
+  - .github/workflows/evidence-monitoring.yml
+  - evidence-client/cli/src/migration.rs
+  - evidence-client/cli/src/operator.rs
+  - evidence-client/cli/src/readers.rs
+  - evidence-client/cli/tests/l1/operator.rs
+  - evidence-client/lib/src/migration/import.rs
+  - evidence-client/lib/src/operator/provision.rs
+  - evidence-client/lib/tests/l1/differential.rs
+  - evidence-client/lib/tests/l1/migration.rs
+  - evidence-client/tests/fixtures/parity_program.py
+  - scripts/ci/affected_scope.py
+  - scripts/ci/evidence_client_pin.py
+  - scripts/ci/evidence_cutover.py
+  - scripts/ci/test_affected_scope.py
+  - scripts/ci/test_evidence_cutover.py
+  - scripts/ci/test_setup_evidence_client.py
+  - scripts/distribution/build.sh
+  - scripts/distribution/test_inspect.py
+  - tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_5:
+  - evidence-client/README.md
+  - evidence-client/docs/cli.md
+  - evidence-client/docs/cutover.md
+  - evidence-client/docs/installation.md
+  - evidence-client/docs/operations.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+  - .claude/skills/rust-devops/ci-cd.md
 ---
 
 # R2 evidence implementation plan
@@ -446,13 +479,13 @@ The seven phases are the non-interactive implementation and rehearsal sequence. 
   - Own `evidence-client-bootstrap.yml`, `distribute-binaries.yml`, `scripts/ci/evidence_client_pin.py` and `setup-evidence-client/{action.yml,install.py}`. Preserve the existing one-time tag `evidence-client-cli-v0.1.0`, five-target asset scope (Linux/macOS arm64 and x86_64 plus native Windows x86_64 MSVC), and WSL2 use of the installed Linux binary without Cargo.
   - Keep the real pin absent until trusted assets exist. Test with fake assets, checksum and target errors, compatibility/version mismatch, archive member errors and partial setup. Produce a bootstrap runbook ordered by exact merged revision, notes proof, protected build and publication, verified asset download, then separate pin merge. Keep staged workflow steps from requiring a nonexistent pin during notes bootstrap.
 
-- [ ] **Prepare protected operations**
+- [x] **Prepare protected operations**
   - Own `cli/src/operator.rs`, `lib/src/operator/`, `evidence-maintenance.yml`, `evidence-monitoring.yml`, and new `evidence-cutover.yml`. Preserve author-side provisioning inspection and verify the immutable setup receipt in protected runtime acceptance. Define `evidence-cutover.yml` with required `expected-main` and `operation=acceptance|export-rehearsal|inventory|import|compare|export`. Acceptance takes the immutable setup receipt reference and digest. Import and export require `inventory-run-id`. Compare requires `inventory-run-id` and `import-run-id` from the same inventory. Inventory pins admitted head, exact plan, final note refs and source digests without migration writes. Verify required workflow, repository, environment, result, head and lineage of every cited run before an effect. Perform monitoring with the metrics credential and retention with the scoped writer. Scope disposable live test writes to `rb/acceptance/<run-id>/`.
   - Use Rule 17 capabilities to separate author setup from protected operations. Check exact identities and capabilities before journaling or mutation, distinguish configured from proven, and report projected growth and account usage with the 70% alert and explicit unavailable state. Run the single conditional-write acceptance with the protected writer and receipt the create-only write, exact-ETag replacement, stale rejection and cleanup. Keep account-wide metrics separate from per-run diagnostics. Local availability probes remain non-interactive and never reveal credential values.
 
 ### Wave 9 — Prepare and prove migration
 
-- [ ] **Rehearse authority switch**
+- [x] **Rehearse authority switch**
   - Reuse `migration/{import,export,originals}.rs`, the migration journal and differential harness. Prove notes→paused→r2 through Git refs in a fixture. Pause all note publishers, retain artifacts/submissions, drain in-flight writers and freeze final refs, head, plan and proof sources. Import the latest qualifying pass and unresolved failures/conflicts, preserving original observations and retry predecessors. Keep v1 whole-environment, exact-tree and pass-only. Resolve modern failures first. Leave open PR notes historical.
   - Compare Python and Rust on the same pinned inputs and proof bytes. Preserve separate expected-change fixtures for inbox, blob availability and promotion. Journal imports, duplicate/rejected/expired/unavailable proof, retained failure metadata, immutable IDs and final refs. A changed ref/head invalidates the old reconciliation receipt and resumes incremental reconciliation at the new pin. Zero unexplained decision mismatches is required.
   - Resume across interruption before and after activation, reconcile retained sources, show an R2-only failure still blocks qualification, and rehearse rollback/export into isolated notes with post-cutover failures present. The cutover workflow reports the receipt permitting the next authority PR and does not edit main itself.
