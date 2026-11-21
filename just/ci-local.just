@@ -520,6 +520,21 @@ ci-local *args="":
     rm -f "${reports_dir}/interrupted"
     # Just may normalize a recipe's exit status; the marker preserves the
     # incomplete-run decision across the outer recipe and hook processes.
+    stage_public_listing() {
+        local tier="$1" package="$2" out
+        shift 2
+        if [[ "${BISCUIT_CI_STAGE_PUBLIC_PROOF:-}" != "1" || ! "${package}" =~ ^[a-zA-Z0-9_-]+$ ]]; then
+            return 0
+        fi
+        out="${reports_dir}/public-listings/${tier}/${package}.json"
+        mkdir -p "$(dirname "${out}")" || return 0
+        if ! BISCUIT_CI_ENVIRONMENT="${local_environment}" BISCUIT_CI_EXPECTED_OUTPUT="${out}" \
+            just _expected_manifest "${tier}" "${package}" "$@"; then
+            rm -f "${out}"
+            echo "ci-local: no public listing for ${package}/${tier}; private test reports are retained." >&2
+        fi
+    }
+
     abort_if_interrupted() {
         local status="$1"
         # Tier recipes may fold TERM's status into 1 after recording the raw
@@ -738,6 +753,7 @@ ci-local *args="":
         fi
         if (( run_test == 1 )) && [[ " ${gates} " == *" test "* ]] && cell_runs_here "${package}" L1; then
             # shellcheck disable=SC2086
+            stage_public_listing L1 "${package}" ${test_args}
             if just _test "${package}" --no-fail-fast ${test_args}; then
                 passed+=("test ${package}")
             else
@@ -760,6 +776,8 @@ ci-local *args="":
                 narrow_slow=1
             fi
             # shellcheck disable=SC2086
+            BISCUIT_TEST_NARROW="${narrow_filter}" BISCUIT_L1_INCLUDE_SLOW="${narrow_slow}" \
+                stage_public_listing L1 "${package}" ${test_args}
             if BISCUIT_TEST_NARROW="${narrow_filter}" BISCUIT_L1_INCLUDE_SLOW="${narrow_slow}" \
                 just _test "${package}" --no-fail-fast ${test_args}; then
                 passed+=("test-input ${package}${narrow_note}")
@@ -803,6 +821,7 @@ ci-local *args="":
                     # both halves to say a cell was backend-proven.
                     jq -c -n --arg p "${package}" --args '{package: $p, gate: "L2", backends: $ARGS.positional}' \
                         "${required[@]}" >> "${reports_dir}/gate-backends.jsonl"
+                    BISCUIT_TEST_REQUIRED_BACKENDS="${required_csv}" stage_public_listing L2 "${package}" ${test_args}
                     if BISCUIT_L2_THREADS="${l2_threads}" BISCUIT_TEST_REQUIRED_BACKENDS="${required_csv}" just _test_l2 "${package}" ${test_args}; then
                         passed+=("L2 ${package} (${required_csv})")
                     else

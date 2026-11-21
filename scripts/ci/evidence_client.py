@@ -39,13 +39,6 @@ ROOT = Path(__file__).resolve().parents[2]
 #: The path of a prebuilt binary; unset means this worktree's build.
 BINARY_VARIABLE = "BISCUIT_EVIDENCE_CLIENT"
 AUTHORITIES = ("notes", "paused", "r2")
-#: Either credential family configures storage; a partial or invalid family is
-#: still configuration, which the binary then refuses (and reads as `paused`).
-STORAGE_VARIABLES = tuple(
-    f"EVIDENCE_R2_{family}{name}"
-    for family in ("", "READ_")
-    for name in ("ENDPOINT", "BUCKET", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY")
-)
 #: The exit codes `cli.md` defines; anything else is a protocol failure.
 KNOWN_EXITS = frozenset(range(8))
 EXIT_UNAVAILABLE = 7
@@ -77,17 +70,10 @@ def command(env: Mapping[str, str] | None = None, root: Path = ROOT) -> list[str
     binary = env.get(BINARY_VARIABLE)
     if binary:
         return [binary]
+    if (root / ".github" / "ci" / "evidence-client-pin.json").exists():
+        raise EvidenceClientError("the evidence client is pinned; set BISCUIT_EVIDENCE_CLIENT to the verified installation")
     return ["cargo", "run", "--quiet", "--manifest-path", str(root / "Cargo.toml"),
             "-p", "evidence-client-cli", "--"]
-
-
-def is_configured(env: Mapping[str, str] | None = None, home: Path | None = None) -> bool:
-    """Whether any storage configuration exists, as `config::load` looks for it."""
-    env = os.environ if env is None else env
-    if any(name in env for name in STORAGE_VARIABLES):
-        return True
-    home = Path.home() if home is None else home
-    return (home / ".rusty-biscuit" / "evidence-client" / "config.json").exists()
 
 
 def run(
@@ -111,7 +97,7 @@ def run(
     argv = [*command(env, root), *args]
     try:
         completed = subprocess.run(
-            argv, capture_output=True, text=True, env=None if env is None else dict(env),
+            argv, cwd=root, capture_output=True, text=True, env=None if env is None else dict(env),
             check=False,
         )
     except OSError as error:
@@ -142,23 +128,34 @@ def run(
 def read_authority(
     env: Mapping[str, str] | None = None, home: Path | None = None, root: Path = ROOT
 ) -> tuple[str, str]:
-    """`(authority, why)`. Unconfigured is `notes` without launching anything.
-
-    Any failure to launch the binary or to read a well-formed `cutover_reading`
-    is `paused`, as an unreadable control document is (`cutover.md`).
-    """
-    if not is_configured(env, home):
-        return "notes", "no evidence storage is configured"
+    """Return the authority sampled at canonical main, plus its provenance."""
+    if home is not None:
+        env = {**(os.environ if env is None else env), "HOME": str(home), "USERPROFILE": str(home)}
     try:
         document = run(["operator", "cutover", "--output", "json"], env=env, root=root).document
     except EvidenceClientError as error:
         return "paused", str(error)
     if not isinstance(document, dict) or document.get("kind") != "cutover_reading":
         return "paused", "evidence-client operator cutover printed no cutover_reading document"
+    if type(document.get("schema_version")) is not int or document["schema_version"] != 1:
+        return "paused", "evidence-client operator cutover returned an incompatible reading"
+    if type(document.get("repository_id")) is not int or document["repository_id"] != 1131837348:
+        return "paused", "evidence-client operator cutover returned a reading for another repository"
     authority = document.get("authority")
     if authority not in AUTHORITIES:
         return "paused", f"evidence-client operator cutover named an unknown authority {authority!r}"
-    return authority, f"source {document.get('source')}"
+    source = document.get("source")
+    reason = document.get("reason")
+    commit = document.get("commit")
+    if not isinstance(reason, str) or not reason:
+        return "paused", "evidence-client operator cutover did not report a reason"
+    if source in ("canonical_main", "local_cache"):
+        if not isinstance(commit, str) or len(commit) != 40 or any(char not in "0123456789abcdef" for char in commit):
+            return "paused", "evidence-client operator cutover did not identify a full main commit"
+        return authority, f"{source} at {commit}: {reason}"
+    if source == "unavailable" and authority == "paused":
+        return authority, reason
+    return "paused", "evidence-client operator cutover returned inconsistent authority provenance"
 
 
 def authority(
@@ -253,11 +250,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(accepted, separators=(",", ":")))
         return 0
     arguments = args.arguments[1:] if args.arguments[:1] == ["--"] else args.arguments
-    argv_ = [*command(), *arguments]
     try:
+        argv_ = [*command(), *arguments]
         return subprocess.run(argv_, check=False).returncode
-    except OSError as error:
-        print(f"evidence-client could not be started ({argv_[0]}): {error}", file=sys.stderr)
+    except (OSError, EvidenceClientError) as error:
+        print(f"evidence-client could not be started: {error}", file=sys.stderr)
         return EXIT_UNAVAILABLE
 
 

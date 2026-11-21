@@ -38,6 +38,20 @@ PLAN = plan_of(
 HOSTS = {"windows": "build-win", "wsl": "build-wsl"}
 
 
+class PlanSelectionTests(unittest.TestCase):
+    def test_seeding_uses_post_merge_environment_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "plan.json"
+            path.write_text(json.dumps(PLAN), encoding="utf-8")
+            with unittest.mock.patch.object(seed.subprocess, "run") as planner:
+                self.assertEqual(PLAN, seed.resolve_plan(path))
+            args = planner.call_args.args[0]
+            self.assertEqual("push", args[args.index("--event") + 1])
+            table = json.loads((seed.ROOT / ".github/ci/environments.json").read_text(encoding="utf-8"))
+            scheduled = {row["name"] for row in table["environments"] if "push" in row["events"]}
+            self.assertTrue({"windows-latest", "wsl2-ubuntu"} <= scheduled)
+
+
 class Rigs:
     """Stub legs and proof: `outcomes[(package, os)]` is the exit code, and a
     leg listed in `publishes` proves its cells."""
@@ -232,6 +246,7 @@ class SeedRunTests(unittest.TestCase):
         rigs = Rigs(proved={("alpha", "windows-latest", "L1"), ("alpha", "wsl2-ubuntu", "L1")})
         self.directory.joinpath("plan.json").write_text(json.dumps(plan), encoding="utf-8")
         with unittest.mock.patch.object(seed, "pin_revision", return_value=("c" * 40, "d" * 40)), \
+                unittest.mock.patch.object(seed.evidence_client, "authority", return_value="notes"), \
                 unittest.mock.patch.object(seed, "fetch_notes", return_value=[]), \
                 unittest.mock.patch.object(seed, "resolve_plan", side_effect=lambda path: (
                     path.write_text(json.dumps(plan), encoding="utf-8"), plan)[1]), \

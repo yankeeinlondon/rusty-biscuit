@@ -206,8 +206,8 @@ impl Cell {
             );
         }
         if let Some(evidence) = &self.evidence {
-            // A notes ref or an `r2:rb/<index-key>#<observation-id>` locator,
-            // shown as given; the store revision follows when one was named.
+            // The locator includes its source identity. A durable revision
+            // follows the index and observation when one was named.
             let inner = evidence.get("evidence");
             let reference = inner
                 .and_then(|inner| inner.get("ref"))
@@ -222,7 +222,7 @@ impl Cell {
                 _ => reference.to_owned(),
             };
             let measured = evidence
-                .get("measurements")
+                .get("reason").or_else(|| evidence.get("measurements"))
                 .and_then(serde_json::Value::as_str);
             return match measured {
                 Some(measurements) => format!("{source} — {measurements}"),

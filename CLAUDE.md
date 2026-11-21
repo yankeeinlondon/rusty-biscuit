@@ -29,20 +29,15 @@
   `{package, environment, gate}` cell per unit of work. Every consumer reads
   that document; nothing recalculates scope.
 - **Environments are scheduled by event** (`events` in
-  `.github/ci/environments.json`): a pull request proves Linux and macOS; the
-  post-merge run (a push to `main`) proves all four environments, reusing
-  what its pull request proved on the same tree and executing the rest, so
-  Windows and WSL2 failures surface on the merge that caused them; the
-  nightly schedule is recovery for native Windows and WSL2 over what changed
-  since each environment's coverage anchor; and `lint`/`check` run on Linux
-  only. Pushes and the nightly share one post-merge queue that is never
-  cancelled, and each run tests `main`'s tip when it leaves the queue. A push
-  merged before its pull request's CI finished waits for that run instead of
-  repeating it. Windows and WSL2 failures are fixed forward; they never gate
-  a merge. The `ci:all-os` label opts a pull request into every environment,
-  and `workflow_dispatch` runs all four. `just ci-seed` proves Windows and
-  WSL2 cells on the test rigs ahead of CI; a post-merge or nightly run reuses
-  that proof per cell and runs only what no verified observation covers.
+  `.github/ci/environments.json`). Pull requests plan Linux and macOS, with
+  `ci:all-os` opting into all four. Pushes to `main` and a main
+  `workflow_dispatch` in the default `recheck` mode share
+  `ci-post-merge` without cancellation and admit main's tip when they start.
+  That queue plans all four environments with per-environment coverage on
+  R2. Notes-mode pushes can still reuse the exact successful PR validation.
+  Explicit `mode: full` validates the selected revision in full. Windows
+  and WSL2 failures after merge are fixed forward. `just ci-seed` can
+  supply reusable proof before the merge.
 - **Evidence authority.** `python3 scripts/ci/evidence_client.py authority`
   prints `notes`, `paused`, or `r2`. Under `notes` the Git-note path is
   authoritative; `paused` refuses reuse and publication and keeps every

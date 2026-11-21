@@ -2,12 +2,12 @@ name: Evidence ingestion
 
 # The protected half of every Continuous integration run: after a run
 # completes, its hosted evidence is validated and written to the evidence
-# bucket, a post-merge or nightly run's coverage anchors are certified, and
+# bucket, a post-merge or re-check run's coverage anchors are certified, and
 # the release job runs. The flow and its trust rules are in
 # `docs/cicd/evidence-ingestion.md`.
 #
-#   authority -> ingest -> certify (post-merge and nightly runs)
-#                       -> release (post-merge and nightly runs)
+#   authority -> ingest -> certify (post-merge and re-check runs)
+#                       -> release (post-merge and re-check runs)
 #
 # TRUST BOUNDARY. `workflow_run` always executes the DEFAULT BRANCH's copy of
 # this file, whatever the triggering run tested, and every job here checks
@@ -29,7 +29,7 @@ name: Evidence ingestion
 # R2 path (`evidence-client/docs/cutover.md`); on the Git-note path the
 # trusted `publish-observations` job in `ci.yml` publishes notes and this
 # workflow writes nothing. A failed or paused ingestion leaves the run's
-# artifacts in place (90 days), and the nightly's recovery ingests them
+# artifacts in place (90 days), and a main re-check ingests them
 # through the same validator.
 #
 # Not part of `ci-gate`: ingestion and publication never gate a merge. A
@@ -39,6 +39,12 @@ on:
     workflows: ["Continuous integration"]
     types:
       - completed
+  workflow_dispatch:
+    inputs:
+      expected-main:
+        description: Exact current main SHA to admit for recovery.
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -46,7 +52,7 @@ permissions:
 # One ingestion per run; a re-run's attempt queues behind the previous one
 # instead of cancelling it.
 concurrency:
-  group: evidence-ingest-${{ github.event.workflow_run.id }}
+  group: evidence-ingest-${{ github.event.workflow_run.id || github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -55,8 +61,11 @@ jobs:
   authority:
     name: Read the evidence authority
     if: >-
-      github.event.workflow_run.head_repository.full_name == github.repository &&
-      github.event.workflow_run.repository.full_name == github.repository
+      github.repository == 'yankeeinlondon/rusty-biscuit' &&
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' ||
+       github.event_name == 'workflow_run' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -69,10 +78,14 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - name: Set up the pinned authority reader
+        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
+        uses: ./.github/actions/setup-evidence-client
       - name: Read the evidence authority
         id: authority
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
           EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
           EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
@@ -103,6 +116,7 @@ jobs:
     environment: evidence-operator
     permissions:
       actions: read
+      checks: read
       contents: read
       pull-requests: read
     steps:
@@ -123,10 +137,24 @@ jobs:
       # only, never checked out or run, so gate-input identity keys can be
       # computed from it; `main` is fetched again so the tip the validator
       # reads from GitHub is in the object database.
-      - name: Validate and write the run's artifacts
+      - name: Admit protected manual recovery
+        if: github.event_name == 'workflow_dispatch'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ ]]
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+      - name: Validate and write the run's artifacts
+        id: hosted
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           PULL_REQUEST: ${{ github.event.workflow_run.pull_requests[0].number }}
@@ -136,20 +164,96 @@ jobs:
           EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
         run: |
           set -uo pipefail
-          if [[ "$PULL_REQUEST" =~ ^[0-9]+$ ]]; then
+          if [[ "$DISPATCH" == "true" ]]; then
+            git fetch --no-tags origin '+refs/pull/*/head:refs/remotes/origin/pull/*' || exit 1
+          elif [[ "$PULL_REQUEST" =~ ^[0-9]+$ ]]; then
             git fetch --no-tags origin "refs/pull/${PULL_REQUEST}/head" || exit 1
           fi
           git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || exit 1
           status=0
-          evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" \
-            --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --repo . || status=$?
+          if [[ "$DISPATCH" == "true" ]]; then
+            evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" \
+              --recent 20 --expected-main "$EXPECTED_MAIN" --repo . > hosted-ingest.json || status=$?
+          else
+            evidence-client hosted ingest --repository "$GITHUB_REPOSITORY" \
+              --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" --repo . > hosted-ingest.json || status=$?
+          fi
+          cat hosted-ingest.json
           case "$status" in
-            0) ;;
-            1) echo "::notice title=evidence ingestion::run ${RUN_ID} is not an ingestible run; nothing of it was written" ;;
+            0|1) ;;
             *) exit "$status" ;;
           esac
+      - name: Record historical coverage context
+        if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && steps.hosted.outcome != 'skipped' }}
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+          evidence-client anchors historical --repo . > historical-coverage.json
+      - name: Keep the ingestion report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: hosted-ingest-${{ github.run_attempt }}
+          path: |
+            hosted-ingest.json
+            historical-coverage.json
 
-  # A post-merge or nightly run's per-environment coverage, certified only
+  inbox:
+    name: Drain verified inbox refs
+    needs: [authority, ingest]
+    if: >-
+      !cancelled() &&
+      needs.authority.outputs.authority == 'r2' &&
+      (github.event_name == 'workflow_run' || needs.ingest.result != 'skipped')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: evidence-operator
+    concurrency:
+      group: protected-inbox-acknowledgment
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Checkout the default branch
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Set up the evidence client
+        uses: ./.github/actions/setup-evidence-client
+      - name: Drain and acknowledge exact inbox lifetimes
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          DISPATCH: ${{ github.event_name == 'workflow_dispatch' }}
+          EVIDENCE_INBOX_ACK_TOKEN: ${{ secrets.EVIDENCE_INBOX_ACK_TOKEN }}
+          EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
+          EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
+          EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
+          EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          recovery=()
+          if [[ "$DISPATCH" == "true" ]]; then
+            [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+            recovery=(--expected-main "$EXPECTED_MAIN")
+          fi
+          evidence-client inbox ingest --acknowledge "${recovery[@]}" --repo . --output json > inbox-ingest.json
+      - name: Keep the inbox report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: inbox-ingest-${{ github.run_attempt }}
+          path: inbox-ingest.json
+
+  # A post-merge or re-check run's per-environment coverage, certified only
   # after its own evidence is in the bucket: an anchor advances only where
   # every executed or reused cell has qualifying evidence on `main`. Each
   # environment advances on its own certification.
@@ -157,9 +261,10 @@ jobs:
     name: Certify coverage anchors
     needs: [authority, ingest]
     if: >-
+      !cancelled() &&
       needs.authority.outputs.authority == 'r2' &&
       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: evidence-operator
@@ -175,53 +280,43 @@ jobs:
           persist-credentials: false
       - name: Set up the evidence client
         uses: ./.github/actions/setup-evidence-client
-      - name: Download the run's resolved plan
-        uses: actions/download-artifact@v7
-        with:
-          name: ci-resolved-plan
-          path: ci-artifacts/ci-resolved-plan
-          run-id: ${{ github.event.workflow_run.id }}
-          github-token: ${{ github.token }}
-      # The run's `ci-gate` conclusion is read from GitHub. A gate that did
-      # not report is a failure, which certifies nothing. The client reads
-      # the certified run from `GITHUB_RUN_ID`, `GITHUB_RUN_ATTEMPT`, and
-      # `GITHUB_EVENT_NAME`, which Actions sets to THIS workflow's run, so
-      # they are rebound to the completed CI run for that one command.
       - name: Certify and advance each environment's anchor
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.event.workflow_run.id }}
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
-          RUN_EVENT: ${{ github.event.workflow_run.event }}
           EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
           EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
           EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
           EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          gate="$(gh api --paginate \
-            "repos/${GITHUB_REPOSITORY}/actions/runs/${RUN_ID}/attempts/${RUN_ATTEMPT}/jobs?per_page=100" \
-            --jq '.jobs[] | select(.name == "ci-gate") | .conclusion' | tail -n 1)"
-          GITHUB_RUN_ID="$RUN_ID" GITHUB_RUN_ATTEMPT="$RUN_ATTEMPT" GITHUB_EVENT_NAME="$RUN_EVENT" \
-            evidence-client anchors certify \
-              --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
-              --out certifications \
-              --gate-result "${gate:-failure}" \
-              --repo .
+          evidence-client anchors certify --source-run "$RUN_ID" --source-attempt "$RUN_ATTEMPT" \
+            --out certifications --repo .
+      - name: Keep the certification audit
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: coverage-audit-${{ github.run_attempt }}
+          path: certifications
 
-  # Post-merge completion and nightly recovery both reach the one release job.
+  # Post-merge completion and manual recovery both reach the one release job.
   # It runs whatever certification concluded: readiness reads the evidence
   # itself, and reconciling an unfinished publication must not wait for a
   # green anchor.
   release:
-    needs: [authority, ingest, certify]
+    needs: [authority, ingest, inbox, certify]
     if: >-
       !cancelled() &&
       needs.authority.outputs.authority == 'r2' &&
-      github.event.workflow_run.head_branch == github.event.repository.default_branch &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')
+      (github.event_name == 'workflow_dispatch' && needs.ingest.result == 'success' ||
+       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
+       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))
     permissions:
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/release-publication.yml
+    with:
+      expected-main: ${{ inputs.expected-main || '' }}
     secrets: inherit

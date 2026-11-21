@@ -94,7 +94,7 @@
 # find every expected test reported, and the observation is recorded by the
 # publisher the evidence authority names (`evidence_client.py authority`, read
 # per leg): `notes` runs `observation_notes.py publish-receipt --kind rig`,
-# `r2` runs `evidence-client publish-receipt --kind rig` with the same flags
+# `r2` runs `evidence-client publish-receipt --kind rig` to submit public Git proof
 # minus `--remote` plus `--repo .` (the checkout whose `completion.py`
 # certifies the leg), and `paused` runs the same command, which keeps the leg as
 # a local pending bundle (exit 4) and uploads nothing. That directory
@@ -706,7 +706,7 @@ publish_rig_observation() {
     fi
     case "${status}" in
         0 | 4 | 3) ;; # the publisher printed which
-        7) echo "cross-check: publishing no ${environment} observation - the evidence store could not be reached or is not the authority (exit 7)" ;;
+        7) echo "cross-check: publishing no ${environment} observation - canonical evidence authority or inbox capability was unavailable (exit 7)" ;;
         *) echo "cross-check: publishing no ${environment} observation - the publisher failed (exit ${status})" ;;
     esac
 }

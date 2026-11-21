@@ -439,201 +439,68 @@ them rather than skipping.
 
 ### Layer 2 — Dependency-scoped CI
 
-`ci.yml` runs on pull requests, pushes to `main` (the **post-merge run**), a nightly recovery
-schedule, and manual dispatch.
-`validation` first checks whether successful pull-request CI already proves the tree. When work
-remains, `scope` obtains the changed file set from the event's exact base and head SHAs, verifies
-published evidence per cell, and resolves the plan. `preflight` checks bootstrap prerequisites
-and the canonical recipe surface on the selected runners before execution.
+CI runs on pull requests, pushes to `main`, and manual dispatch. Pull
+requests prove Linux and macOS. A main push or re-check plans all four
+environments and can reuse qualifying evidence. The `ci:all-os` label
+also selects all four environments for a pull request on its next push.
 
-**Environments are scheduled by event.** Each record in `.github/ci/environments.json` names the
-GitHub events that schedule it, and the planner plans nothing for an environment the event does
-not schedule (recorded as `deferred_environments`). A pull request proves `ubuntu-latest` and
-`macos-latest`, the latter normally from the pre-push hook's local evidence; a push to `main`
-schedules all four, so a Windows or WSL2 failure surfaces on the merge that caused it; the nightly
-run (08:00 UTC) is recovery for `windows-latest` and `wsl2-ubuntu`, each over the packages that
-changed since that environment's coverage anchor, with `ubuntu-latest` joining cell-less as the
-producer of WSL2's archives; `workflow_dispatch` plans every environment over the full workspace.
-A push to `main` whose pull request validation is reused plans only the environments the pull
-request did not prove: Windows and WSL2. The `ci:all-os` label plans every environment for a pull
-request from its next push.
+To recover a missed run, dispatch **Continuous integration** on `main`
+with the default `recheck` mode. Pushes and re-checks share the
+`ci-post-merge` concurrency group with cancellation disabled. Each
+queued run admits the current main commit when it starts. An explicit
+`full` dispatch runs the full scope at the revision you select.
 
-**The post-merge queue.** Pushes to `main` and the nightly share one concurrency group
-(`ci-post-merge`) with cancellation off, so a merge's Windows and WSL2 work is never cancelled by
-the next merge. GitHub keeps at most one run waiting in a group: when a third run arrives, the
-waiting one is replaced, and its changes are covered by the newer run, which tests `main`'s tip
-when it leaves the queue rather than its own pushed commit. Pull requests still cancel superseded
-runs.
+The committed evidence authority controls planning and publication.
 
-```mermaid
-flowchart LR
-    A[push: merge A] --> Q{post-merge queue}
-    B[push: merge B] --> Q
-    N[nightly recovery] --> Q
-    Q -->|one at a time| R["run at main's tip when it starts"]
-    R --> E[evidence ingestion]
-```
-
-**The evidence authority.** Which evidence store CI reads and writes is one setting,
-read by `python3 scripts/ci/evidence_client.py authority`:
-
-| Authority | Reuse and planning | Publication |
-|---|---|---|
-| `notes` | the Git-note path: `reuse_validation.py`, `local_evidence.py verify`, `nightly-anchors` | `certify-nightly` and `publish-observations` in `ci.yml` |
-| `paused` | nothing is reused; the nightly plans in full | nothing is published; every artifact is kept for recovery |
-| `r2` | `promote`, then `evidence-client anchors read`, then the planner, then `evidence-client verify` | `evidence-ingest.yml` ingests, certifies, and calls the release job |
-
-Under `r2` the push's Linux and macOS cells are reused from the pull request's evidence after
-`promote` copies it into `main`, rather than dropped by `--proven-event`. See
-[Evidence ingestion](../cicd/evidence-ingestion.md).
-
-```mermaid
-flowchart LR
-    PR[pull request] -->|Linux + macOS| Merge[merge to main]
-    Merge -->|same tree already green| Win[push plans Windows + WSL2]
-    Merge -->|PR run still going| Wait[wait up to 90 min, then reuse]
-    Merge -->|tree never tested| Grid[all four environments]
-    Main[main since each anchor] --> Nightly[nightly recovery: Windows + WSL2]
-```
-
-Nightly scope is per environment, not per run. Each scheduled environment is anchored to the
-newest successful nightly on `main` that this head descends from **and** that proved that
-environment, and the planner unions the per-anchor selections once per `{package, environment,
-gate}`. A run proves an environment when it published a **coverage certification** for it — written
-by the `certify-nightly` job only after the final gate passed and every normal audit ran — or, for a
-run from before certifications existed, when its own workflow scheduled the environment and every
-`coverage-audit` job succeeded. So the old WSL2-only history anchors WSL2 and leaves Windows on the
-full gated workspace; once a dual-environment nightly is certified, both share the newer anchor.
-
-```mermaid
-flowchart LR
-    Runs[successful nightlies on main] --> Anchor{proved this environment<br/>and an ancestor?}
-    Anchor -->|certified| Inc[diff since that run]
-    Anchor -->|legacy WSL2-only run| Inc
-    Anchor -->|none| Full[full gated workspace + coded reason]
-    Inc --> Delta[+ cells current policy requires<br/>that the anchor never covered<br/>under the same contract]
-    Delta --> Reopen[+ covered cells that a later<br/>published failure contradicts]
-    Reopen --> Plan[one resolved plan]
-    Full --> Plan
-    Plan --> Verify[verified evidence reused]
-    Verify --> Run[execute the rest, audit, certify]
-```
-
-The plan records each environment's anchor and reason in `coverage_anchors` (reasons:
-`bootstrap-no-run`, `api-failure`, `search-exhausted`, `policy-uncertified`,
-`no-qualifying-ancestor`, `certified-ancestor`, `legacy-wsl2-ancestor`), so a first nightly, an API
-outage, or an exhausted search is visible rather than inferred from silence.
-
-A certification records, for every cell it covers, a **coverage contract**: a digest of what that
-cell must prove beyond its name, such as its Level-2 backends, its test features, its target kinds,
-and its companion suites. The next nightly computes the same digest for every cell current policy
-requires (the plan's `required_cells`) and compares the two:
-
-| The anchor's certification... | The cell is... |
+| Authority | Planning and publication |
 |---|---|
-| covered it with the same contract | inherited (`inherited_cells`) unless the diff reselects it, or later evidence reopens it (below) |
-| covered it with a different contract (a new backend or test feature) | selected (`policy_delta`) |
-| did not cover it (an expired accepted gap, a newly declared gate) | selected (`policy_delta`) |
-| is a legacy run, which recorded no contracts | selected (`policy_delta`) |
+| `notes` | Verify Git-note evidence and retain the bootstrap push-run lookup. A re-check can recover earlier main observations. |
+| `paused` | Schedule unproved work and retain artifacts for recovery. |
+| `r2` | Ingest eligible inbox submissions, promote merged proof, and plan from each environment's own durable anchor. |
 
-For example, a package that adds `wezterm` beside `tmux` to its Level-2 backends changes only its
-manifest, which selects no package by itself; the changed contract is what puts its `L2` cell back
-in the nightly. A selected cell still goes through evidence verification, so a cell already proved
-on a rig (`just ci-seed`) does not execute. `inherited_cells` keep coverage transitive across
-nightlies that execute nothing.
+A plan with a missing or invalid anchor selects full gated scope for that
+environment. A newer qualifying failure reopens an inherited cell. If
+there is a verified unresolved failure, the canonical plan retains the
+cell in the area audit while omitting its producer. Ambiguous or missing
+proof executes. The GitHub gate still folds the blocking job results.
 
-**A later failure reopens an inherited cell.** A certification proves the anchor, not every commit
-since, so before the planner lends a covered cell to the new nightly it asks the evidence verifier
-about it, with the same rules a selected cell gets: a result counts when it describes this head's
-tree or one with the same gate inputs, and a passing retry that names the failure in `retry_of`, or a
-pass on a descendant commit, supersedes it. When the newest qualifying result is a failure, or a pass
-and a failure that nothing orders, the cell is selected and listed in `reopened_cells`, its
-selection reason names the evidence, and it builds, dispatches, and executes like any selected
-cell. The anchor and every other inherited cell stand.
-
-The planner asks the reader the [evidence authority](#the-evidence-authority) names: the notes
-verifier under `notes` (with the hosted artifact probe that `--artifact-repo` builds, which is used
-on this path only), the `blocked` cells of `evidence-client verify` under `r2`, which checks report
-availability itself. Under `paused`, or when the client cannot answer, every inherited cell is
-reopened: an evidence outage adds work and never removes it.
-
-```sh
-just cross-check alpha --os windows   # after a green nightly; the rig run fails and is published
-# next nightly, with nothing changed in alpha (or only docs changed):
-#   windows-latest  reopened_cells: [alpha/L1]   inherited_cells: [beta/L1, ...]
-#   wsl2-ubuntu     reopened_cells: []           inherited_cells: [alpha/L1, beta/L1, ...]
+```mermaid
+flowchart LR
+    PR[Pull request] --> Merge[Merge to main]
+    Merge --> Queue[Post-merge queue]
+    Recheck[Manual recheck] --> Queue
+    Queue --> Admit[Admit current main]
+    Admit --> Recover[Recover proof and promote merged evidence]
+    Recover --> Plan[Resolve per-environment scope]
+    Plan --> Run[Execute missing proof]
 ```
 
-If the reopened cell fails, the gate is red and no certification is written, so the failure stays
-visible to the following nightly too; if it passes, the certification covers it as this run's own
-result. A later passing rig retry (`cross-check.sh` names its predecessor before it runs) restores
-inheritance without a hosted run. The nightly records earlier runs' unpublished hosted observations
-before it plans, so a failure only an artifact holds is seen as well. A legacy anchor therefore selects the whole WSL2 workspace once, and
-seeded evidence decides what actually runs; the first certified nightly ends that. A failed,
-canceled, incomplete, foreign, or non-ancestor run never becomes or moves an anchor. The nightly now
-runs the same evidence verifier as pushes, so notes published from a rig satisfy Windows and WSL2
-cells there. Windows and WSL2 failures are found after merge and fixed forward; they never block a
-merge.
+Use `just ci-seed` to prove eligible Windows and WSL2 cells on test rigs.
+A main run can reuse this proof where the input identities match. See
+[protected ingestion and recovery](../cicd/evidence-ingestion.md).
 
-A pull request merged before its own CI finished would otherwise get the whole grid again. The push
-instead waits, up to 90 minutes, for the pull request's run of the same head. A green finish on the
-same tree is reused; a failure, cancellation, or timeout falls back to the normal grid.
+#### How the planner uses an anchor
 
-**A package that is not built yet runs no tests.** Zero tests fail the completeness check, because
-an empty test list looks exactly like a broken filter, so such a package declares why it has none:
+Each environment's `coverage_anchors` entry names its comparison commit and
+why that commit was selected. It carries the coverage contract for each
+required cell. A change to the eligible backend, target kind, feature set,
+or companion suite can add work even when the ordinary source diff is
+empty. Those cells are listed under `policy_delta`.
 
-```toml
-[package.metadata.ci.tests]
-unimplemented = "not implemented yet, so there are no tests to run"
-```
+When newer evidence contradicts an inherited cell, the planner lists it
+under `reopened_cells`. A main re-check keeps verified unresolved failures
+visible as failed cells. Conflicting results without an ordering leave the
+producer scheduled. Certification reads the final resolved plan and durable
+evidence for the individual environment.
 
-While the package's own source holds no test, the planner gives it no test cell and records
-`unimplemented: {reason, tests_found: false}` on it; lint still compiles every target on Linux.
-The first `#[test]` (or `#[tokio::test]`, `rstest`, `proptest!`, a file under `tests/`) schedules
-its tests normally, and the plan reports `tests_found: true` so the marker can be deleted. Only
-declaring packages are scanned. The field reference is in `.github/ci/README.md`.
+For example, a main re-check can reuse a seeded Windows L1 observation
+when the input identity matches, execute an unproved Windows L2 cell, and
+carry forward unchanged Linux coverage. Each cell appears in its owning
+area's audit. The report needs no separate scope calculation.
 
-**Seeding the nightly from the rigs.** The nightly reuses any verified observation for a cell, so
-the test rigs can prove the Windows and WSL2 cells ahead of it instead of the nightly running them on
-hosted runners. `just ci-seed` does that for the whole workspace at one pinned `main` revision:
-
-```sh
-git switch --detach origin/main      # the checkout must be the pinned revision, clean
-just ci-seed --plan                  # preview: every cell, reused or still owed, and its rig
-just ci-seed                         # prove what is owed on BUILD_WIN and BUILD_WSL
-just ci-seed --os wsl --package ui   # narrow a pass to one environment or package
-```
-
-It resolves the full-workspace nightly plan, asks the nightly's own verifier which cells are already
-proved (by an earlier seed, the pre-push hook, or another host), and runs `just cross-check <package>
---os windows|wsl` for each package still owing a cell. The verifier follows the
-[evidence authority](#the-evidence-authority): under `notes` the seed first fetches the
-`windows-latest` and `wsl2-ubuntu` notes (never overwriting local ones) and verifies in Python;
-under `r2` it fetches no notes and asks `evidence-client verify`; under `paused` it reuses nothing
-and says so: every owed cell runs, each leg is kept as a local pending bundle, and the cells stay
-unproved (the command exits nonzero) until those bundles upload after cutover. Every finished leg publishes its observation
-at once, so stopping a pass loses only the leg in flight; running the command again continues where
-it stopped, because what is owed is always re-derived from published proof, never from the progress
-file (`<evidence dir>/seed/<seed id>/state.json`), which only records attempts and their logs.
-
-A busy rig (another run holds its clone), an unreachable one, an unset `BUILD_WIN`/`BUILD_WSL`, a
-failed run, and a run that published nothing are reported apart, and each leaves its cells owed; the
-command exits nonzero until every requested cell is proved or a governed gap. A pass pinned to an
-older revision keeps its value: the nightly reuses its proof wherever the cell's inputs are unchanged.
-
-The seed proves **Level 1 cells only**, because `just cross-check` runs a package's Level 1 suite and
-nothing else. A pending cell of any other gate (Level 2, browser, and so on) is listed as
-`unsupported`, no leg runs for it (a Level 1 run would not prove it), and the command exits nonzero
-while it remains; the nightly runs that cell on its hosted runner. Today every higher tier on these
-two environments is a governed gap, so a full-workspace pass has no such cell until a higher tier is
-enabled there:
-
-```text
-  reused      alpha/windows-latest/L1   build-win  already proved; not run again
-  unsupported alpha/windows-latest/L2   build-win  the seed runs Level 1 only; this L2 cell stays for the nightly
-```
-
-An optional Windows-risk workflow, running selected Windows cells before a push, is **planned**.
+Historical scheduled runs can still provide audit context. R2 coverage
+depends on a validated certification. A historical audit alone leaves
+covered cells unspecified.
 
 ### Hosted cell observations
 
@@ -641,7 +508,7 @@ A run that fails in one place no longer discards the cells it proved elsewhere. 
 hosted producer, on every event, (a native test job in `_package-ci.yml`, or the WSL2 guest job in `_wsl-ci.yml`)
 records its finished cell as an observation and uploads it before its area or the workflow knows how
 it ended; the step holds no credential, so a pull request's upload is data only. On the Git-note
-path a trusted job then publishes a post-merge or nightly run's observations to the notes refs,
+path a trusted job then publishes a post-merge or re-check run's observations to the notes refs,
 where the normal verifier reads them like any other producer's; on the R2 path
 `evidence-ingest.yml` reads the same artifacts.
 
@@ -655,7 +522,7 @@ flowchart LR
     emit --> obs[upload observation-pkg-gate-env]
     obs --> pub["publish-observations (push and schedule, notes path, contents: write)"]
     pub --> notes["refs/notes/ci-local/ENV"]
-    obs -. "publisher never ran" .-> recover["next nightly: publish --recent"]
+    obs -. "publisher never ran" .-> recover["next recheck: publish --recent"]
     recover --> notes
     notes --> verify["verify_cells + gh_probe"]
     verify -->|"artifact bytes match"| reuse[cell reused]
@@ -678,7 +545,7 @@ What each stage records, and what it refuses:
   its observation upload keeps the artifact, and `publish-observations` still runs (`always()`), so a
   cell that finished is not lost to an unrelated failure or a cancelled sibling.
 - **A run whose publisher never ran** (force-cancelled, a lost runner, the publisher's own time
-  limit) is recovered by the next nightly. Before it verifies evidence, the nightly's `scope` job
+  limit) is recovered by a re-check. Before it verifies evidence, its `scope` job
   runs `hosted_observations.py publish --recent --no-push`: it lists the newest five completed
   scheduled `ci.yml` runs on `main` (whatever their conclusion), collects their `observation-*`
   artifacts, validates them exactly as the publisher does, and records them in its own checkout's
@@ -724,14 +591,14 @@ successful baseline unchanged. Hosted cells that finished keep their proof
 qualifying evidence, executing only unproven cells. A newer qualifying failure will
 prevent an older pass from hiding that cell's failure.
 
-Every nightly cell resolves the same way, whoever produced its proof:
+Every re-check cell resolves the same way, whoever produced its proof:
 
 ```mermaid
 flowchart LR
     Hook[pre-push hook] --> Notes[(observations in<br/>refs/notes/ci-local/*)]
     Rig[just cross-check / just ci-seed] --> Notes
     Hosted[finished hosted cells] --> Notes
-    Scope[nightly scope:<br/>one resolved plan] --> Cell{each cell}
+    Scope[recheck scope:<br/>one resolved plan] --> Cell{each cell}
     Notes --> Cell
     Cell -->|governed gap| Gap[ACCEPTED GAP]
     Cell -->|qualifying pass,<br/>no newer failure| Reuse[reuse]
@@ -740,7 +607,7 @@ flowchart LR
     Gap --> Audit[area audits + ci-gate]
     Reuse --> Audit
     Execute --> Audit
-    Audit -->|all passed| Certify[certify: next nightly's anchor]
+    Audit -->|all passed| Certify[certify: next anchor]
     Audit -->|any failure| Keep[anchor unchanged;<br/>finished cells keep their proof]
 ```
 
@@ -754,18 +621,18 @@ resolves that scope (`--release-packages-file`) and `evidence-client release
 authorize` refuses anything less. The release job runs on the `r2` authority
 only.
 
-`ci.yml` defines exactly 12 top-level jobs: `validation`
+`ci.yml` defines exactly 13 top-level jobs: `validation`
 (admit the head; does successful PR validation cover this tree?), `promote` (R2 path: copy merged
-pull requests' evidence into `main` before planning), `scope` (source the plan), `preflight`
+pull requests' evidence into `main` before planning), `scope` (source the plan), `release-guard` (report its Release PR verdict), `preflight`
 (bootstrap prerequisites per selected OS — no test suite), `build` (the native build owners),
 `area-ci` (one caller identity per selected area), `area-drift` (the planner's areas match
 `sniff`), `permission-scope` (does this change widen the repository's permissions? see
 [Permission-change report](#permission-change-report)), `ci-gate` (the required
 check, a policy-free fold of the other seven blocking jobs),
-`certify-nightly` (Git-note path: publish a successful nightly's coverage certification),
+`certify-nightly` (Git-note path: publish a successful re-check's coverage certification),
 `publish-observations` (Git-note path: publish finished cells' observations), and advisory
-`ci-reporting`. Promotion, certification, and observation publication are outside the merge gate;
-each can fail the run without changing the gate's decision. Every suite belongs to a package, so the plan places it once and
+`ci-reporting`. Promotion, the release guard, certification, and observation publication sit outside the merge gate.
+Each can fail the run without changing the gate's decision. Every suite belongs to a package, so the plan places it once and
 one owner answers for it. Suites run in their package's cells, except the compile-dependent
 Schematic fresh-output guard described under [native build owners](#one-native-owner-compiles-every-tier-consumes).
 
@@ -884,12 +751,13 @@ is what `needs:`, the plan, and the scripts use; the name is only what you see.
 | `validation` | `Check prior pull request validation` | admits the tested head and decides whether a passing pull-request run already proved this tree |
 | `promote` | `Promote merged evidence` | R2 path: copies merged pull requests' evidence into `main` before planning |
 | `scope` | `Choose required work` | computes the one resolved plan |
+| `release-guard` | `Release guard` | reports the release comparison from that plan |
 | `preflight` | `Verify build prerequisites (<runner>)` | checks toolchains and tools per selected OS; runs no tests |
 | `build` | automatic: `build (<producer>)` | prepares test archives (see below) |
 | `area-ci` | automatic: `area-ci (<area directory>)` | one entry per selected package area |
 | `area-drift` | `Verify package area mapping` | the planner's areas match `sniff` |
 | `ci-gate` | `ci-gate` | the required merge check |
-| `certify-nightly` | `Publish nightly coverage evidence (<environment>)` | records a successful nightly's certification |
+| `certify-nightly` | `Publish nightly coverage evidence (<environment>)` | records a successful re-check's certification |
 | `publish-observations` | `Publish test observations` | publishes finished cells' proof |
 | `ci-reporting` | `Report CI results (advisory)` | the run report; never blocks |
 | `_area-ci.yml` `package-ci` | `Run package work` | calls `_package-ci.yml` for the area |

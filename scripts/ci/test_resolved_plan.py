@@ -1596,6 +1596,52 @@ class ChangeInventoryEndToEndTests(PlannerFixture):
         )
         return json.loads(completed.stdout)
 
+    def test_main_failure_decision_removes_only_its_producer_and_round_trips(self) -> None:
+        plan = self.plan("queue/cli/src/main.rs")
+        plan["event"] = "push"
+        plan["head"] = "1" * 40
+        cell = next(cell for cell in plan["cells"] if cell["package"] == "queue-cli"
+                    and cell["gate"] == "L1" and cell["environment"] == "ubuntu-latest")
+        coords = {field: cell[field] for field in ("package", "environment", "gate")}
+        failure = {
+            **coords, "outcome": "fail", "origin": "local", "reason": "verified failing observation",
+            "evidence": {"ref": "r2:rb/main/queue#observed", "observation": "observed", "commit": "1" * 40},
+        }
+        text = schema.canonical(plan)
+        decision = {
+            "kind": "decision", "schema_version": 1, "scope": "main", "head": plan["head"],
+            "plan_sha256": schema.identity(text), "known_failures": [failure],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            carried, evidence, output = (root / name for name in ("plan.json", "decision.json", "applied.json"))
+            carried.write_text(text, encoding="utf-8")
+            evidence.write_text(schema.canonical(decision), encoding="utf-8")
+            failures = affected_scope.read_known_failures(str(evidence), text, plan)
+            self.assertEqual([failure], failures)
+            applied = self.run_planner("--apply-to", str(carried), "--failure-decision", str(evidence), "--plan-out", str(output))
+            self.assertEqual(schema.canonical(applied), output.read_text(encoding="utf-8"))
+            self.assertEqual([], schema.validate_resolved_plan(applied))
+            record = next(cell for cell in applied["cells"] if all(cell[key] == value for key, value in coords.items()))
+            self.assertEqual(("omit", "known-failure"), (record["execution"], record["state"]))
+            self.assertEqual(failure, record["evidence"])
+            self.assertNotIn(("ubuntu-latest", "L1"), producer_contracts(applied, "queue-cli"))
+            self.assertIn(("macos-latest", "L1"), producer_contracts(applied, "queue-cli"))
+            self.assertTrue(any(package["package"] == "queue-cli" and package["gates"] for package in applied["packages"]))
+            reread = self.run_planner("--apply-to", str(output))
+            self.assertEqual(schema.canonical(applied), schema.canonical(reread))
+            for invalid in (None, 1, [], [{"reason": None}], [failure, 1], [failure, failure]):
+                candidate = {**decision, "known_failures": invalid}
+                evidence.write_text(schema.canonical(candidate), encoding="utf-8")
+                if invalid == []:
+                    self.assertEqual([], affected_scope.read_known_failures(str(evidence), text, plan))
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "/known_failures"):
+                        affected_scope.read_known_failures(str(evidence), text, plan)
+            evidence.write_text(schema.canonical({**decision, "plan_sha256": "0" * 64}), encoding="utf-8")
+            with self.assertRaisesRegex(RuntimeError, "this exact main plan"):
+                affected_scope.read_known_failures(str(evidence), text, plan)
+
     def test_the_cli_buckets_the_real_paths_it_was_handed(self) -> None:
         plan = self.run_planner(*self.FILES.values())
         self.assertEqual([], schema.validate_resolved_plan(plan))

@@ -36,9 +36,10 @@ raise SystemExit(int(os.environ.get("FAKE_EXIT", "0")))
 """
 
 
-def reading(authority: str, source: str = "stored") -> str:
-    return json.dumps({"authority": authority, "kind": "cutover_reading", "reason": None,
-                       "source": source, "state": authority})
+def reading(authority: str, source: str = "canonical_main") -> str:
+    return json.dumps({"authority": authority, "kind": "cutover_reading", "reason": "test",
+                       "schema_version": 1, "repository_id": 1131837348,
+                       "source": source, "commit": "a" * 40})
 
 
 DECISION = {
@@ -65,7 +66,7 @@ class FakeBinary(unittest.TestCase):
         binary.chmod(0o755)
         self.env = {
             key: value for key, value in os.environ.items()
-            if key not in evidence_client.STORAGE_VARIABLES and not key.startswith("FAKE_")
+            if not key.startswith("EVIDENCE_R2_") and not key.startswith("FAKE_")
         }
         self.env.update({evidence_client.BINARY_VARIABLE: str(binary), "FAKE_LOG": str(self.log)})
 
@@ -85,21 +86,10 @@ class FakeBinary(unittest.TestCase):
 
 
 class AuthorityTests(FakeBinary):
-    def test_without_storage_configuration_it_is_notes_and_nothing_is_launched(self) -> None:
+    def test_without_storage_configuration_it_uses_canonical_main(self) -> None:
         self.answer(reading("r2"))
-        self.assertEqual("notes", self.authority())
-        self.assertEqual([], self.calls(), "an unconfigured host must not start the binary")
-
-    def test_any_storage_variable_or_the_host_file_counts_as_configuration(self) -> None:
-        for name in ("EVIDENCE_R2_ENDPOINT", "EVIDENCE_R2_READ_SECRET_ACCESS_KEY"):
-            with self.subTest(name):
-                env = {**self.env, name: ""}
-                self.assertTrue(evidence_client.is_configured(env, self.home))
-        self.assertFalse(evidence_client.is_configured(self.env, self.home))
-        config = self.home / ".rusty-biscuit" / "evidence-client" / "config.json"
-        config.parent.mkdir(parents=True)
-        config.write_text("{}", encoding="utf-8")
-        self.assertTrue(evidence_client.is_configured(self.env, self.home))
+        self.assertEqual("r2", self.authority())
+        self.assertEqual(1, len(self.calls()))
 
     def test_a_configured_host_asks_the_binary_for_the_cutover_reading(self) -> None:
         self.configure()
@@ -123,7 +113,11 @@ class AuthorityTests(FakeBinary):
             "not json": "authority: r2",
             "two values": reading("r2") + reading("r2"),
             "wrong kind": json.dumps({"kind": "decision", "authority": "r2"}),
-            "unknown authority": json.dumps({"kind": "cutover_reading", "authority": "git"}),
+            "unknown authority": reading("git"),
+            "quoted repository": json.dumps({**json.loads(reading("r2")), "repository_id": "1131837348"}),
+            "float repository": json.dumps({**json.loads(reading("r2")), "repository_id": 1131837348.0}),
+            "null commit": json.dumps({**json.loads(reading("r2")), "commit": None}),
+            "quoted version": json.dumps({**json.loads(reading("r2")), "schema_version": "1"}),
             "duplicate key": '{"kind":"cutover_reading","authority":"notes","authority":"r2"}',
             "not an object": '["r2"]',
             "empty": "",
@@ -237,6 +231,8 @@ class CommandLineTests(FakeBinary):
         return code, stdout.getvalue(), stderr.getvalue()
 
     def test_authority_prints_one_word(self) -> None:
+        self.answer(reading("notes"))
+
         self.assertEqual((0, "notes\n"), self.main("authority")[:2])
         self.configure()
         self.answer("garbage")

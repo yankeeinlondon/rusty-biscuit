@@ -89,9 +89,13 @@ jobs:
 
       # The bootstrap is proved by Git notes, so it runs only while they are
       # authoritative.
+      - name: Set up the pinned authority reader
+        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
+        uses: ./.github/actions/setup-evidence-client
       - name: Require the Git-note authority
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
           EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
           EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}

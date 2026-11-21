@@ -739,14 +739,14 @@ fn verify_in_bucket(
         Err(EvidenceError::InvalidInput(problem)) => return Err(unverified(problem)),
         Err(error) => {
             flow.say(super::Diagnostic::Advisory(format!(
-                "Evidence could not be read from the bucket ({error}); no cell is reused, so every planned cell of {} is scheduled.",
+                "Evidence could not be read ({error}); no cell is reused, so every planned cell of {} is scheduled.",
                 short(trigger)
             )));
             return write_projections(files, NO_ACCEPTED, NO_REJECTIONS).map_err(&unverified);
         }
     };
     flow.info(format!(
-        "Bucket evidence ({label}) covers {} of the {} planned cell(s) of {}.",
+        "Inbox and durable evidence ({label}) covers {} of the {} planned cell(s) of {}.",
         result.accepted().count(),
         result.decisions.len(),
         short(trigger)

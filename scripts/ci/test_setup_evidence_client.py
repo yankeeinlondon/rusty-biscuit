@@ -526,6 +526,8 @@ class GeneratorTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.archives = {target: f"archive for {target}".encode() for target in install.TARGETS}
+        for target, data in self.archives.items():
+            (self.directory / install.archive_name(install.PACKAGE, target)).write_bytes(data)
         self.provenance = {
             "schema_version": 1, "package": "evidence-client-cli", "command": "evidence-client",
             "version": VERSION, "tag": TAG, "commit": COMMIT,
@@ -618,7 +620,8 @@ class GeneratorTests(unittest.TestCase):
         out = self.directory / "out dir" / "evidence-client-pin.json"
         argv = ["generate", "--provenance", str(self.directory / "provenance.json"),
                 "--compatibility", str(self.directory / "compatibility.json"),
-                "--release", str(self.directory / "release.json"), "--commit", COMMIT, "--out", str(out)]
+                "--release", str(self.directory / "release.json"), "--commit", COMMIT,
+                "--archives", str(self.directory), "--out", str(out)]
         with redirect_stdout(io.StringIO()):
             self.assertEqual(0, evidence_client_pin.main(argv))
             first = out.read_bytes()
@@ -627,6 +630,18 @@ class GeneratorTests(unittest.TestCase):
         self.assertEqual(first, out.read_bytes())
         self.assertTrue(first.endswith(b"}\n"))
         self.assertEqual(first.decode(), evidence_client_pin.render(json.loads(first)))
+        archive = self.directory / install.archive_name(install.PACKAGE, "x86_64-pc-windows-msvc")
+        original = archive.read_bytes()
+        with redirect_stderr(io.StringIO()) as stderr:
+            archive.write_bytes(b"x" * len(original))
+            self.assertEqual(2, evidence_client_pin.main(argv))
+            archive.write_bytes(original[:-1])
+            self.assertEqual(2, evidence_client_pin.main(argv))
+            archive.unlink()
+            self.assertEqual(2, evidence_client_pin.main(argv))
+        for message in ("digest mismatch", "size mismatch", "asset unavailable"):
+            self.assertIn(message, stderr.getvalue())
+        self.assertEqual(first, out.read_bytes())
 
     def test_invalid_input_exits_two(self) -> None:
         (self.directory / "provenance.json").write_bytes(self.provenance_bytes())
@@ -638,7 +653,8 @@ class GeneratorTests(unittest.TestCase):
             code = evidence_client_pin.main([
                 "generate", "--provenance", str(self.directory / "provenance.json"),
                 "--compatibility", str(self.directory / "compatibility.json"),
-                "--release", str(self.directory / "release.json"), "--commit", COMMIT, "--out", str(out)])
+                "--release", str(self.directory / "release.json"), "--commit", COMMIT,
+                "--archives", str(self.directory), "--out", str(out)])
             self.assertEqual(2, evidence_client_pin.main(["check", str(self.directory / "absent.json")]))
         self.assertEqual(2, code)
         self.assertIn("duplicate key 'kind'", stderr.getvalue())

@@ -698,7 +698,8 @@ class CertificationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             plan_path = Path(temp) / "plan.json"
             plan_path.write_text(json.dumps(plan), encoding="utf-8")
-            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2"}
+            env = {"GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "21", "GITHUB_RUN_ATTEMPT": "2",
+                   "GITHUB_EVENT_NAME": "schedule"}
             with patch.dict(os.environ, env), patch(
                 "sys.argv", ["reuse_validation.py", "certify", "--plan", str(plan_path),
                              "--out", temp, "--gate-result", "success"],

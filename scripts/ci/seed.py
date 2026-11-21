@@ -1,17 +1,17 @@
 #!/usr/bin/env python3
-"""Seed the nightly's native Windows and WSL2 evidence on the test rigs.
+"""Seed post-merge Windows and WSL2 evidence on the test rigs.
 
-`just ci-seed` proves the cells a full-workspace nightly would schedule on
+`just ci-seed` proves the cells a full post-merge plan would schedule on
 `windows-latest` and `wsl2-ubuntu` at one pinned `main` revision, using the
-rigs `BUILD_WIN` and `BUILD_WSL` name, so a bootstrap nightly does not have to
+rigs `BUILD_WIN` and `BUILD_WSL` name, so a bootstrap run does not have to
 run the whole workspace on hosted runners.
 
 The pass is resumable by construction rather than by bookkeeping:
 
-1. One plan is resolved: `affected_scope.py --all --event schedule` at the
+1. One plan is resolved: `affected_scope.py --all --event push` at the
    pinned revision, which must be the clean checkout and reachable from
    `origin/main`.
-2. The cells already proved are found by the same verifier the nightly runs,
+2. The cells already proved are found by the same verifier post-merge CI runs,
    with the all-zero bootstrap base, so a cell proved by any earlier pass, the
    pre-push hook, or another host is reused and never run again. Which
    verifier follows the evidence authority (`evidence_client.py authority`):
@@ -27,12 +27,12 @@ The pass is resumable by construction rather than by bookkeeping:
    rerun decides.
 
 Running the command again continues where it stopped. A pass pinned to an
-older revision keeps its proof; the nightly reuses it wherever the cell's
+older revision keeps its proof; post-merge CI reuses it wherever the cell's
 inputs are unchanged and runs the rest.
 
 The rig transport runs a package's Level 1 suite only, so a pending cell of
 any other gate (Level 2, browser, ...) is never run: it is reported as
-`unsupported` and left for the nightly, which schedules it on hosted runners.
+`unsupported` and left for post-merge CI, which schedules it on hosted runners.
 Running Level 1 again would not prove it.
 
 The exit code is 0 only when every requested cell is proved or a governed
@@ -99,8 +99,7 @@ def pin_revision(revision: str, cwd: Path = ROOT, preview: bool = False) -> tupl
     `cross-check.sh` tests the local tree and ships a dirty one as a synthetic
     commit, so the checkout must BE the pinned revision, with nothing on top,
     for its observations to describe that commit. Requiring it on
-    `origin/main` keeps seed proof on commits every later nightly descends
-    from.
+    `origin/main` keeps seed proof on commits the post-merge plan can verify as ancestors.
     """
     commit = git("rev-parse", "--verify", f"{revision}^{{commit}}", cwd=cwd)
     head = git("rev-parse", "HEAD", cwd=cwd)
@@ -123,7 +122,7 @@ def pin_revision(revision: str, cwd: Path = ROOT, preview: bool = False) -> tupl
     elif not on_main:
         raise SeedError(
             f"{commit[:12]} is not reachable from origin/main; seed a revision "
-            "the nightly will descend from (fetch origin first if it is new)"
+            "post-merge CI will descend from (fetch origin first if it is new)"
         )
     return commit, git("rev-parse", f"{commit}^{{tree}}", cwd=cwd)
 
@@ -150,7 +149,7 @@ def fetch_notes(cwd: Path = ROOT) -> list[str]:
 def resolve_plan(path: Path, cwd: Path = ROOT) -> dict[str, Any]:
     subprocess.run(
         [sys.executable, str(ROOT / "scripts/ci/affected_scope.py"), "--all", "--event",
-         "schedule", "--resolved-plan", "--plan-out", str(path)],
+         "push", "--resolved-plan", "--plan-out", str(path)],
         cwd=cwd, check=True, stdout=subprocess.DEVNULL, timeout=600,
     )
     return schema.loads_strict(path.read_text(encoding="utf-8"))
@@ -204,7 +203,7 @@ class Pass:
             elif cell.gate not in SEED_GATES:
                 cell.status, cell.detail = (
                     "unsupported",
-                    f"the seed runs Level 1 only; this {cell.gate} cell stays for the nightly",
+                    f"the seed runs Level 1 only; this {cell.gate} cell stays for post-merge CI",
                 )
 
     def owing(self) -> list[tuple[str, str]]:
@@ -355,7 +354,7 @@ def render(seed: Pass, hosts: dict[str, str | None], out: Any = sys.stdout) -> N
     if by_status.get("unsupported"):
         print(
             f"{by_status['unsupported']} cell(s) need a gate other than Level 1, which the seed "
-            "cannot run; they stay unproved for the nightly",
+            "cannot run; they stay unproved for post-merge CI",
             file=out,
         )
 

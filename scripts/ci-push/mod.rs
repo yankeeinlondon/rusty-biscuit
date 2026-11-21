@@ -149,10 +149,22 @@ pub trait PushSession {
     ) -> Result<Completed, ProcessError>;
     /// This host's CI environment name; `None` when CI has none for its OS.
     fn environment(&mut self) -> Option<String>;
+    /// The canonical main authority, sampled once inside the evidence runtime.
+    fn evidence_authority(&mut self, runtime: &tokio::runtime::Runtime) -> evidence_client::migration::AuthorityReading;
     /// The evidence store this host's configuration names
     /// (`evidence_client::config::load`). Called once per push, inside the
     /// runtime the store's calls run on.
     fn evidence_store(&mut self) -> EvidenceStore;
+    /// Evaluate local evidence with the caller's available inbox and bucket reads.
+    fn evaluate_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, git: &dyn evidence_client::GitObjects,
+        store: &EvidenceStore, request: &evidence_client::VerificationRequest,
+    ) -> Result<evidence_client::VerificationResult, evidence_client::EvidenceError>;
+    /// Submit one validated staged proof bundle through the push's remote.
+    fn submit_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, remote: &str,
+        bundle: &evidence_client::pending::PendingBundle,
+    ) -> Result<String, evidence_client::EvidenceError>;
     /// The developer checkout's committed objects, which evidence is
     /// evaluated and recorded against.
     fn evidence_git(&mut self) -> Result<std::sync::Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError>;
@@ -750,6 +762,10 @@ fn run_gates(
     };
     if let Some(plan) = &plan_in {
         variables.push((process::PLAN_INPUT_VARIABLE.into(), plan.clone().into()));
+    }
+
+    if plan_in.is_some() && flow.bucket.authority() != Authority::Notes {
+        variables.push(("BISCUIT_CI_STAGE_PUBLIC_PROOF".into(), "1".into()));
     }
 
     let completed = flow.session.run_gates(selection, &variables, staging);

@@ -12,10 +12,10 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 
 | Document | Version | Owner (writer and validator) | Mirrors that must move with it |
 |---|---|---|---|
-| [Resolved plan](#resolved-plan) | 7 | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION` | `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, `test_toolkit::archive_guard::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures and `scripts/ci/fixtures/pre-push/affected_scope_stub.py` |
+| [Resolved plan](#resolved-plan) | 8 | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION` | `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, `test_toolkit::archive_guard::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures and `scripts/ci/fixtures/pre-push/affected_scope_stub.py` |
 | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
 | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
-| [Coverage certification](#coverage-certification) | 1 | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `COVERAGE_POLICY_VERSION` | — (read by `reuse_validation.py`; no Rust reader) |
+| [Coverage certification](#coverage-certification) | 1 | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
 | [Scope receipt](#scope-receipt) | 1 | `schema.py::SCOPE_RECEIPT_SCHEMA_VERSION` | — |
 | [Expected-test manifest](#expected-test-manifest) | 2 | `schema.py::EXPECTED_MANIFEST_SCHEMA_VERSION` | `ci-rollup.rs::EXPECTED_MANIFEST_SCHEMA_VERSION` stays **1** on purpose (see below) |
 | [Completion record](#completion-record) | 1 | `schema.py::COMPLETION_RECORD_SCHEMA_VERSION` | `ci-rollup.rs::COMPLETION_RECORD_SCHEMA_VERSION` |
@@ -27,14 +27,52 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Execution constraint record](#execution-constraint-record) | unversioned | `scripts/ci/constraints.py::validate_record` and `scripts/ci-push/documents.rs::parse_constraint_record` | each other: both read `scripts/ci/fixtures/pre-push/constraints/parity.json` and must give its every case the same outcome |
 | [Cell record](#evidence-store-documents) | 1 | `evidence_client::contracts::CellRecord` | `contracts::INTRODUCED` |
 | [Command observation](#evidence-store-documents) | 1 | `evidence_client::contracts::CommandObservation` | `contracts::INTRODUCED` |
-| [Cell index and main pointer](#evidence-store-documents) | 1 | `evidence_client::contracts::{CellIndex, MainPointer}` | `contracts::INTRODUCED` |
+| [Cell index and main pointer](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::{CellIndex, MainPointer}` | `contracts::INTRODUCED` |
 | [Attachment manifest](#evidence-store-documents) | 1 | `evidence_client::contracts::AttachmentManifest` | `contracts::INTRODUCED` |
+| [Cutover state](#planned-evidence-generations) | 1 | `evidence_client::contracts::CutoverState` | `contracts::INTRODUCED` |
+| Committed `cutover_state`, `cutover_reading`, and local `authority_cache` | 1 | `migration::read_authority` and `operator cutover` | `contracts::INTRODUCED` |
+| [Public inbox submission](../../evidence-client/docs/inbox.md) | 1 | `evidence_client::inbox::InboxManifest` | `contracts::INTRODUCED` |
+| Inbox ingestion and refusal | 1 | `evidence_client::provenance::{IngestionReceipt, RefusalReceipt}` | `contracts::INTRODUCED` |
+| Hosted run audit | 1 | `evidence_client::hosted::record_audit` | — |
+| [Sweep manifest and pointer](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::{SweepManifest, SweepPointer}` | `contracts::INTRODUCED` |
+| [Release manifest and authorization](#evidence-store-documents) | Manifest 2 (reads 1), authorization 1 | `evidence_client::contracts::{ReleaseManifest, ReleaseAuthorization}` | `contracts::INTRODUCED` |
 
 `evidence_client::contracts::EXISTING` (`evidence-client/lib/src/contracts.rs`)
 mirrors the resolved plan, receipt, collection, certification, scope receipt,
 expected-test manifest, completion record, and result document versions
 above. Its `generations` tests read the owners' constants and fail when a
 bump leaves it behind, so a bump moves it too.
+
+## Planned evidence generations
+
+Check the current table above when selecting a parser for an existing document.
+The planned shapes below describe the next interfaces. Their writers, readers,
+compatibility declarations and mirrors move together when the corresponding
+behavior lands.
+
+| Document | Current → planned | Required change and compatibility | Writer and validation seams |
+|---|---|---|---|
+| Committed authority and authority reading | `cutover_state` 1 → 1; unversioned `cutover_reading` → 1 | Read the strict state from the full canonical main commit. The reading binds repository, authority source and commit provenance when known; an unavailable reading pauses. Local cache admits only the last validated result on transport outage. The old R2 control location is retired. | `contracts/cutover_state.rs`, migration authority, `operator cutover`, Python launcher and hook |
+
+Keep collection 3, validation receipt 2 and its v1 read adapter, expected
+listing 2, completion 1, and existing JUnit/command proof loaders. Compare new
+public proof with the original fixtures and retain old observation IDs and
+bytes. A modified payload requires a newly produced observation.
+
+Before activation, the immutable setup receipt binds the canonical repository
+and setup commit to the bucket, lifecycle policy, protected environment,
+rulesets, and proven reader capabilities. Storage credentials and authority
+are independent inputs. The protected inbox path records the verified
+creation activity and current actor permission, then deletes only the
+acknowledged ref lifetime under an exact-commit lease.
+
+The admitted main head binds the canonical plan, the attempt artifact
+inventory, and per-environment certification. Known failures remain visible
+even when proof attachments are unavailable. Historical audit-only
+recovery carries context without covered cells. A protected retirement
+inventory binds the exact service resources and exclusive account token IDs
+before any deletion. The bootstrap pin remains tied to the verified asset
+release and compatibility document.
 
 ## Rules for changing a version
 
@@ -65,6 +103,11 @@ bump leaves it behind, so a bump moves it too.
   `contract.json` with `python3 scripts/ci/schema.py`.
 
 ## Resolved plan
+
+Version 8 adds an omitted `known-failure` cell that cites the verified
+observation and its reason. The cell keeps its area audit and cannot certify
+coverage. Current scope receipts require v8. Hosted recovery and stored
+anchors retain access to historical plans.
 
 The document that describes everything one run will do. Field contract:
 [`.github/ci/schemas/README.md`](../../.github/ci/schemas/README.md#resolved-plan).
@@ -280,7 +323,7 @@ absent field. Field contracts: [`schemas/ci-evidence.yaml`](../../schemas/ci-evi
 and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 
 ```json
-{"kind":"cell_index","schema_version":1,"revision":"…/<sha256>.json","sha256":"<sha256>","bytes":4096}
+{"kind":"cell_index","schema_version":2,"revision":"revisions/main/alpha/macos-latest/L1/deadbeef/0123456789ab4def8123456789abcdef.json","sha256":"<sha256>","bytes":4096}
 ```
 
 | Document | Version | Change |
@@ -288,16 +331,21 @@ and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 | `cell_record` | 1 | Introduced. The evidence for one cell under one scope and input binding, at most 262,144 bytes. It keeps each original observation unchanged inside a group that records the whole original collection's identity, and resolves each reference an observation cites through an attachment. A record past the bound is an error; it is never split. |
 | `command_observation` | 1 | Introduced. One run of a `lint` or `check` command in a hosted workflow, identified by the SHA-256 digest of its canonical content, and bound to its original `status.json` and completion record by digest. |
 | `cell_index`, `main_pointer` | 1 | Introduced. Name the current cell record revision, and the revision that proves a cell for one `main` commit, by key, digest, and size. |
+| `cell_index`, `main_pointer` | 2 | A random UUIDv4 identifies each new revision write attempt. SHA-256 and size verify the bytes independently. Version 1 digest keys remain readable. |
 | `attachment_manifest` | 1 | Introduced. A standalone, sorted list of attachments. |
 | `promotion_boundary` | 1 | Introduced. One completed promotion of merged pull-request evidence onto `main`, written create-only at `rb/promotions/<head>.json` after every covered pull request was processed: the previous boundary, the covered pull requests, each requested cell's outcome, and every source record's index version and original producer contexts. |
 | `anchor_envelope` | 1 | Introduced. One environment's certified coverage boundary at `rb/anchors/<environment>.json`: the version-1 coverage certification's exact bytes (unchanged, so it keeps its identity), the content-addressed plan it was decided against, and the observation that qualified each reusable covered cell. Replaced only by a conditional write to an equal or descendant head. |
 | `pending_bundle`, `pending_acknowledgments` | 1 | Introduced. A run retained on the producing host before upload, named by the SHA-256 of its canonical manifest, and the targets already published from it. Local files, never stored in the bucket. |
 | `inventory_page` | 1 | Introduced. One content-addressed page of an inventory list (object keys with the entity tag each had, or none for an absent object), at most 1,048,576 bytes. Retention documents name their lists by page digest, size, and entry count. |
 | `sweep_manifest`, `sweep_pointer` | 1 | Introduced. What one complete maintenance sweep found unindexed and unreferenced, named by its digest, and the replaceable pointer to the last complete sweep. A deletion needs two complete sweeps at least 24 hours apart that agree. |
+| `sweep_manifest`, `sweep_pointer` | 2 | A deletion needs two complete version-2 sweeps at least 24 hours apart that agree on the same unreferenced object version. Both inventories stay paginated. The previous version remains readable as historical evidence. |
 | `retention_certificate` | 1 | Introduced. What one retention request consulted, kept, compacted, sealed, and deleted, and why it deleted nothing when it was cancelled. |
 | `evidence_client_config` | 1 | Introduced. The host's bucket endpoint, bucket, and credentials, in a file only its owner can read. |
 | `release_request` | 1 | Introduced. The input of a release check: the head and the package versions its publication inventory reports, sorted by package; an empty list has nothing to release. A caller file, never stored. |
 | `release_manifest`, `pin` | 1 | Introduced. One prepared release batch, created with identical bytes at `rb/releases/<tag>.json` for every tag before any tag exists: the head, the batch, the stored plan, the consulted versions, and the final check that main's tip was still the head. Its pin pages, under the batch's first tag, name each required cell's exact record snapshot (`rb/releases/<lead tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json`, keyed by the digest of its bytes) and the blobs its pass rests on. |
+| `release_manifest` | 2 | The reviewed release binds H, A, the proposal number, and the content-addressed guard verdict. Its pin pages add the full record revision key. Version 1 remains readable. |
+| `release-proposal`, `release-selector` | 1 | Immutable provenance keyed by pull request number and a conditional selection keyed by the batch lead tag. |
+| Resolved plan `release_comparison` | 7 (optional field) | Carries the trusted review result and the environments that used it. Local scope receipts cannot supply this decision. |
 | `publication_result` | 1 | Introduced. What the forge showed of one authorized tag over time (tagged, then published), at `rb/release-results/<tag>.json`, appended by a conditional write. |
 | `release_readiness`, `release_authorization`, `publication_record` | 1 | Introduced. The JSON the `evidence-client release ready`, `release authorize`, and `release record-result` commands print; never stored. |
 

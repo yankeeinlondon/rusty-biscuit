@@ -1,6 +1,6 @@
 {
   "resolved_plan": {
-    "schema_version": 7,
+    "schema_version": 8,
     "document": {
       "schema_version": true,
       "base": true,
@@ -32,7 +32,8 @@
       "proven_environments": false,
       "producing_environments": false,
       "coverage_anchors": false,
-      "release_scope": false
+      "release_scope": false,
+      "release_comparison": false
     },
     "area": {
       "area": true,
@@ -75,6 +76,7 @@
       "compile_coverage_from": true,
       "selection_reason": true,
       "evidence": false,
+      "failure_reason": false,
       "gap": false,
       "prohibition": false,
       "dependents": false,
@@ -180,6 +182,16 @@
       "packages": true,
       "ineligible_packages": true,
       "environments_without_cells": true
+    },
+    "release_comparison": {
+      "head": true,
+      "outcome": true,
+      "reason": true,
+      "applied_environments": true,
+      "pr": false,
+      "base": false,
+      "verdict": false,
+      "path": false
     }
   },
   "certification": {
@@ -501,7 +513,8 @@
       "pending",
       "reused",
       "accepted-gap",
-      "prohibited"
+      "prohibited",
+      "known-failure"
     ],
     "execution_paths": [
       "rows"

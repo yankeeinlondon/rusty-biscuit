@@ -1387,8 +1387,8 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         "    log.write(json.dumps(['evidence-client', *sys.argv[1:]]) + '\\n')\n"
         "if sys.argv[1:3] == ['operator', 'cutover']:\n"
         "    word = os.environ['TEST_AUTHORITY']\n"
-        "    print(json.dumps({'authority': word, 'kind': 'cutover_reading', 'reason': None,\n"
-        "                      'source': 'stored', 'state': word}))\n"
+        "    print(json.dumps({'authority': word, 'kind': 'cutover_reading', 'reason': 'fixture', 'schema_version': 1, 'repository_id': 1131837348,\n"
+        "                      'source': 'canonical_main', 'commit': 'a'*40}))\n"
         "elif sys.argv[1:2] == ['verify']:\n"
         "    if os.environ.get('TEST_VERIFY_EXIT'):\n"
         "        sys.stderr.write('storage unavailable\\n')\n"
@@ -1434,7 +1434,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
                 "CI_LOCAL_BASE": base,
                 "TEST_CALL_LOG": str(log),
                 "TEST_PLAN": str(plan),
-                "TEST_AUTHORITY": authority or "",
+                "TEST_AUTHORITY": authority or "notes",
                 "TEST_VERIFY_EXIT": verify_exit,
                 "BISCUIT_EVIDENCE_CLIENT": str(client),
             })
@@ -1455,7 +1455,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         result, calls = self.preview(None)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertTrue([c for c in calls if c[:3] == ["local_evidence", "verify", "--cells"]], calls)
-        self.assertEqual([], [c for c in calls if c[0] == "evidence-client"], "nothing is launched")
+        self.assertEqual(1, len([c for c in calls if c[:3] == ["evidence-client", "operator", "cutover"]]))
         self.assertTrue(self.overlaid(calls), calls)
 
     def test_r2_previews_reuse_through_the_client(self) -> None:

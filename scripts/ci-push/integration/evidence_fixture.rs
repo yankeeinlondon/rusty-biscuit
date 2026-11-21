@@ -588,7 +588,9 @@ impl Evidence {
     }
 
     fn ci_push(&self, mode: Option<&str>, url: &str) -> Command {
+        seed_notes_authority(&self.home);
         let mut command = self.command(biscuit_test_harness::bin_exe!("ci-push"));
+        offline_authority(&mut command);
         command.args(["origin", url]).current_dir(&self.repo);
         if let Some(mode) = mode {
             command.env("RUSTY_BISCUIT_PRE_PUSH", mode);
@@ -1652,4 +1654,33 @@ fn push(git: &git2::Repository, refspecs: &[&str]) {
         .unwrap()
         .push(refspecs, None)
         .unwrap();
+}
+
+
+pub(super) fn offline_authority(command: &mut Command) {
+    // Windows rejects destination port zero without retrying a closed port.
+    command.env("HTTPS_PROXY", "http://127.0.0.1:0")
+        .env("https_proxy", "http://127.0.0.1:0").env("NO_PROXY", "").env("no_proxy", "")
+        .env_remove("GITHUB_ACTIONS");
+}
+
+pub(super) fn seed_notes_authority(home: &Path) {
+    use evidence_client::git_inputs::ObjectId;
+    use evidence_client::migration::{Authority, AuthorityCache, MainAuthority, MainFileError, read_authority};
+    use evidence_client::RepositoryContext;
+
+    struct Main;
+    #[async_trait::async_trait]
+    impl MainAuthority for Main {
+        async fn main_commit(&self, _: &RepositoryContext) -> Result<ObjectId, MainFileError> {
+            Ok(ObjectId("a".repeat(40)))
+        }
+        async fn file(&self, _: &RepositoryContext, _: &ObjectId, _: &str) -> Result<Vec<u8>, MainFileError> {
+            Ok(br#"{"kind":"cutover_state","schema_version":1,"state":"notes","reason":"hermetic notes fixture"}"#.to_vec())
+        }
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+    let cache = AuthorityCache::under(home);
+    let reading = runtime.block_on(read_authority(&Main, &RepositoryContext::rusty_biscuit(), Some(&cache)));
+    assert_eq!(reading.authority, Authority::Notes);
 }

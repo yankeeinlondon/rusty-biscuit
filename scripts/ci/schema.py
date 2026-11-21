@@ -118,7 +118,7 @@ from typing import Any
 ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = ROOT / ".github" / "ci" / "schemas" / "contract.json"
 
-RESOLVED_PLAN_SCHEMA_VERSION = 7
+RESOLVED_PLAN_SCHEMA_VERSION = 8
 RECEIPT_SCHEMA_VERSION = 2
 
 #: The observation collection a note under `refs/notes/ci-local/<environment>`
@@ -234,7 +234,7 @@ EXECUTIONS = ("execute", "reuse", "omit")
 ORIGINS = ("ci", "local", "prior-local", "none")
 
 #: The plan-time state of a cell, before any result exists.
-CELL_STATES = ("pending", "reused", "accepted-gap", "prohibited")
+CELL_STATES = ("pending", "reused", "accepted-gap", "prohibited", "known-failure")
 
 #: How an area's work reaches its hosted jobs: one matrix row per executing
 #: cell. The environment-list form (`lists`) is not admitted, because no
@@ -532,6 +532,18 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     #: table that own no cell (`RELEASE_SCOPE_FIELDS`). Optional and absent on
     #: every other plan, so no other plan changes by a byte.
     "release_scope": False,
+    "release_comparison": False,
+}
+
+RELEASE_COMPARISON_FIELDS: dict[str, bool] = {
+    "head": True,
+    "outcome": True,
+    "reason": True,
+    "applied_environments": True,
+    "pr": False,
+    "base": False,
+    "verdict": False,
+    "path": False,
 }
 
 RELEASE_SCOPE_FIELDS: dict[str, bool] = {
@@ -765,6 +777,7 @@ CELL_FIELDS: dict[str, bool] = {
     "compile_coverage_from": True,
     "selection_reason": True,
     "evidence": False,
+    "failure_reason": False,
     "gap": False,
     "prohibition": False,
     #: On a `check` cell only: the package record's `dependent_seam.dependents`,
@@ -1147,6 +1160,7 @@ def contract() -> dict[str, Any]:
             "coverage_anchor": COVERAGE_ANCHOR_FIELDS,
             "coverage_source": COVERAGE_SOURCE_FIELDS,
             "release_scope": RELEASE_SCOPE_FIELDS,
+            "release_comparison": RELEASE_COMPARISON_FIELDS,
         },
         "certification": {
             "schema_version": CERTIFICATION_SCHEMA_VERSION,
@@ -1659,7 +1673,7 @@ def _unimplemented(entry: dict[str, Any]) -> list[str]:
     return problems
 
 
-def validate_resolved_plan(document: Any, today: Any = None) -> list[str]:
+def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool = False) -> list[str]:
     """Every reason `document` is not a valid resolved plan, or an empty list.
 
     `today` is the date an approval's expiry is judged against, defaulting to
@@ -1681,7 +1695,8 @@ def validate_resolved_plan(document: Any, today: Any = None) -> list[str]:
     # that this tool moved on. Guarded on presence because the field check
     # below is what proves the key exists at all.
     if isinstance(document, dict) and "schema_version" in document:
-        if document["schema_version"] != RESOLVED_PLAN_SCHEMA_VERSION:
+        version = document["schema_version"]
+        if not is_version(version, RESOLVED_PLAN_SCHEMA_VERSION) and not (historical and is_version(version, 7)):
             return [
                 f"unknown-schema-version: resolved plan is version "
                 f"{document['schema_version']!r}, this tool writes "
@@ -1850,6 +1865,8 @@ def validate_resolved_plan(document: Any, today: Any = None) -> list[str]:
                     "cell compiles them"
                 )
         problems += _cell_backends(label, entry, package)
+        if is_version(document.get("schema_version"), 7) and (entry.get("state") == "known-failure" or "failure_reason" in entry):
+            problems.append(f"malformed-receipt: {label} uses a v8 failure disposition in a v7 plan")
         problems += _cell_consistency(label, entry)
 
     problems += _build_records(document, packages)
@@ -2010,6 +2027,50 @@ def validate_resolved_plan(document: Any, today: Any = None) -> list[str]:
                         )
     if "release_scope" in document:
         problems += _release_scope(document, packages)
+    if "release_comparison" in document:
+        problems += _release_comparison(document)
+    return problems
+
+
+def _release_comparison(document: dict[str, Any]) -> list[str]:
+    where = "resolved plan release_comparison"
+    value = document["release_comparison"]
+    problems = _keys(where, value, RELEASE_COMPARISON_FIELDS)
+    if problems:
+        return problems
+    declared = document.get("environments")
+    planned = {
+        env["name"] for env in declared
+        if isinstance(env, dict) and isinstance(env.get("name"), str)
+    } if isinstance(declared, list) else set()
+    environments = value["applied_environments"]
+    problems += _str_list(f"{where} applied_environments", environments)
+    outcome = value["outcome"]
+    if outcome not in ("conforming", "rejected", "unavailable"):
+        problems.append(f"malformed-receipt: {where} outcome is invalid")
+    if not isinstance(value["reason"], str) or not value["reason"]:
+        problems.append(f"malformed-receipt: {where} reason must be a nonempty string")
+    if value["head"] != document.get("head"):
+        problems.append(f"malformed-receipt: {where} head differs from the plan")
+    for key in ("base", "head"):
+        if key in value and (not isinstance(value[key], str) or not re.fullmatch(r"[a-f0-9]{40}", value[key])):
+            problems.append(f"malformed-receipt: {where} {key} must be a full lowercase Git SHA")
+    if "pr" in value and (type(value["pr"]) is not int or value["pr"] < 1):
+        problems.append(f"malformed-receipt: {where} pr must be a positive integer")
+    if "path" in value and (not isinstance(value["path"], str) or not value["path"]):
+        problems.append(f"malformed-receipt: {where} path must be nonempty")
+    if not problems and (sorted(set(environments)) != environments or not set(environments) <= planned
+                         or environments and outcome != "conforming"):
+        problems.append(f"malformed-receipt: {where} environments must name applied work in the plan")
+    if outcome == "conforming" and (
+        "base" not in value or "pr" not in value or not isinstance(value.get("verdict"), dict)
+        or value["verdict"].get("outcome") != "conforming"
+        or value["verdict"].get("head") != value["head"]
+        or value["verdict"].get("base") != value["base"]
+    ):
+        problems.append(f"malformed-receipt: {where} does not bind a conforming guard verdict")
+    if "verdict" in value and not isinstance(value["verdict"], dict):
+        problems.append(f"malformed-receipt: {where} verdict must be an object")
     return problems
 
 
@@ -2637,6 +2698,29 @@ def _cell_backends(
     return problems
 
 
+def known_failure_problems(label: str, evidence: Any) -> list[str]:
+    if not isinstance(evidence, dict):
+        return [f"malformed-receipt: {label} known failure evidence must be an object"]
+    problems = []
+    for field in ("package", "environment", "gate", "origin", "reason"):
+        if not isinstance(evidence.get(field), str) or not evidence[field].strip():
+            problems.append(f"malformed-receipt: {label} /{field} must be a nonempty string")
+    if evidence.get("outcome") != "fail" or evidence.get("origin") not in ("local", "prior-local"):
+        problems.append(f"malformed-receipt: {label} must name a verified off-run failure")
+    locator = evidence.get("evidence")
+    if (
+        not isinstance(locator, dict)
+        or not isinstance(locator.get("ref"), str)
+        or not locator["ref"].startswith(("r2:", "inbox:"))
+        or not isinstance(locator.get("observation"), str)
+        or not locator["observation"]
+        or not isinstance(locator.get("commit"), str)
+        or not re.fullmatch(r"[0-9a-f]{40}", locator["commit"])
+    ):
+        problems.append(f"malformed-receipt: {label} /evidence must cite an R2 or inbox observation at a full commit")
+    return problems
+
+
 def _cell_consistency(label: str, entry: dict[str, Any]) -> list[str]:
     """The cross-field rules a reader relies on when acting on a cell."""
     problems: list[str] = []
@@ -2678,6 +2762,17 @@ def _cell_consistency(label: str, entry: dict[str, Any]) -> list[str]:
         problems.append(
             f"malformed-receipt: {label} is in state 'reused' but its execution is {execution!r}"
         )
+    if state == "known-failure":
+        if execution != "omit" or origin not in ("local", "prior-local") or entry.get("reusable") is not True:
+            problems.append(f"malformed-receipt: {label} known failure must omit a reusable cell with an evidence origin")
+        problems += known_failure_problems(label, entry.get("evidence"))
+        evidence = entry.get("evidence")
+        if not isinstance(evidence, dict) or evidence.get("reason") != entry.get("failure_reason"):
+            problems.append(f"malformed-receipt: {label} failure_reason must match its evidence")
+        if isinstance(evidence, dict) and any(evidence.get(field) != entry.get(field) for field in ("package", "environment", "gate", "origin", "test_filter")):
+            problems.append(f"malformed-receipt: {label} known failure evidence names a different cell or filter")
+    elif "failure_reason" in entry:
+        problems.append(f"malformed-receipt: {label} failure_reason requires a known failure")
     runs_nextest = execution == "execute" and entry.get("gate") in BUILD_GATES
     if runs_nextest and not entry.get("profile"):
         problems.append(
@@ -2714,7 +2809,7 @@ def _cell_consistency(label: str, entry: dict[str, Any]) -> list[str]:
                 f"malformed-receipt: {label} carries an empty test_filter, which "
                 "would narrow the tier to nothing"
             )
-        if entry.get("gate") != "L1" or execution not in ("execute", "reuse"):
+        if entry.get("gate") != "L1" or execution not in ("execute", "reuse") and state != "known-failure":
             problems.append(
                 f"malformed-receipt: {label} carries a test_filter, which only an "
                 "L1 cell that runs or reuses a selection has to narrow"

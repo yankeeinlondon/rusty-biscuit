@@ -7,17 +7,19 @@ name: Evidence monitoring
 # the plan or evicts evidence. The rules are in
 # `evidence-client/docs/operations.md`.
 #
-# PROTECTED. It runs on a schedule and by dispatch on the default branch
+# PROTECTED. It runs by dispatch on the default branch
 # only, never on a pull request event, and checks out the default branch.
 # The metrics token (Account Analytics Read, no object access) comes from
 # the `evidence-operator` environment, whose deployment branch policy
 # admits the default branch alone. A failure fails this workflow, never
-# `ci-gate`. Until the evidence client's pin exists, it reports that and
-# does nothing.
+# `ci-gate`. Until the evidence client's pin exists, it reports unavailable.
 on:
-  schedule:
-    - cron: "45 12 * * *" # daily, after evidence maintenance
   workflow_dispatch:
+    inputs:
+      expected-main:
+        description: Exact current main SHA to admit for the operation.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -43,6 +45,16 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - name: Verify protected dispatch admission
+        shell: bash
+        env:
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$GITHUB_SHA" ]]
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
       - name: Look for the evidence client pin
         id: pin
         shell: bash
@@ -52,7 +64,9 @@ jobs:
             echo "present=true" >>"$GITHUB_OUTPUT"
           else
             echo "present=false" >>"$GITHUB_OUTPUT"
-            echo "::notice title=evidence monitoring::.github/ci/evidence-client-pin.json is absent; the evidence client is not published yet, so usage is not checked"
+            echo '{"kind":"operator_usage","state":"unavailable","reason":"evidence client pin is absent","meters":null}' > usage.json
+            echo "::error title=evidence monitoring::the client pin is absent; usage is unavailable"
+            exit 1
           fi
       - name: Set up the evidence client
         if: steps.pin.outputs.present == 'true'
@@ -66,11 +80,21 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
           set -uo pipefail
-          evidence-client operator usage --output markdown | tee -a "$GITHUB_STEP_SUMMARY"
-          status="${PIPESTATUS[0]}"
+          status=0
+          evidence-client operator usage --output json > usage.json || status="$?"
+          if [ -s usage.json ]; then
+            jq -r '.state + " — " + .reason' usage.json >> "$GITHUB_STEP_SUMMARY"
+          fi
           case "$status" in
             0) ;;
             1) echo "::error title=evidence monitoring::R2 usage is at or above 70% of a Free allowance; see the job summary"; exit 1 ;;
             7) echo "::error title=evidence monitoring::R2 usage metrics are unavailable; see the job summary"; exit 1 ;;
             *) echo "::error title=evidence monitoring::evidence-client operator usage exited ${status}"; exit 1 ;;
           esac
+      - name: Keep the usage receipt
+        if: ${{ !cancelled() && hashFiles('usage.json') != '' }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: evidence-usage-${{ github.run_attempt }}
+          path: usage.json
+          if-no-files-found: error

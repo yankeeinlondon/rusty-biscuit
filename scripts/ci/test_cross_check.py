@@ -106,8 +106,8 @@ if sys.argv[1:3] == ['operator', 'cutover']:
     if answers['authority'] == 'garbage':
         print('not a reading')
     else:
-        print(json.dumps({'authority': answers['authority'], 'kind': 'cutover_reading',
-                          'reason': None, 'source': 'stored', 'state': answers['authority']}))
+        print(json.dumps({'authority': answers['authority'], 'kind': 'cutover_reading', 'schema_version': 1, 'repository_id': 1131837348,
+                          'reason': 'fixture', 'source': 'canonical_main', 'commit': 'a'*40, 'state': answers['authority']}))
 elif sys.argv[1:2] == ['retry-predecessor']:
     print(answers.get('predecessor', ''))
 elif sys.argv[1:2] == ['publish-receipt']:
@@ -420,19 +420,18 @@ class CrossCheckHarness(unittest.TestCase):
             }
             # The developer's own layout is not the remote's.
             environment.pop("CODING_DIR", None)
-            for variable in evidence_client.STORAGE_VARIABLES + (evidence_client.BINARY_VARIABLE,):
+            for variable in tuple(name for name in environment if name.startswith("EVIDENCE_R2_")) + (evidence_client.BINARY_VARIABLE,):
                 environment.pop(variable, None)
             client_log = root / "client.jsonl"
-            if client is not None:
-                stub = bin_dir / "evidence-client"
-                stub.write_text(CLIENT_STUB, encoding="utf-8")
-                stub.chmod(0o755)
-                environment.update({
-                    evidence_client.BINARY_VARIABLE: str(stub),
-                    "EVIDENCE_R2_READ_BUCKET": "fixture",
-                    "CROSS_CHECK_CLIENT": json.dumps(client),
-                    "CROSS_CHECK_CLIENT_LOG": str(client_log),
-                })
+            stub = bin_dir / "evidence-client"
+            stub.write_text(CLIENT_STUB, encoding="utf-8")
+            stub.chmod(0o755)
+            environment.update({
+                evidence_client.BINARY_VARIABLE: str(stub),
+                "EVIDENCE_R2_READ_BUCKET": "fixture",
+                "CROSS_CHECK_CLIENT": json.dumps(client if client is not None else {"authority": "notes"}),
+                "CROSS_CHECK_CLIENT_LOG": str(client_log),
+            })
             for other, (variable, name) in HOSTS.items():
                 environment[variable] = name
                 if other not in (declared or (os_name,)):
@@ -1230,7 +1229,7 @@ class RigPublicationRunTests(CrossCheckHarness):
         self.assertEqual([], [r for r in run["remote_refs"] if "ci-local" in r])
 
     def test_under_r2_the_publishers_exits_keep_their_meaning(self) -> None:
-        for code, expected in ((3, None), (4, None), (7, "could not be reached or is not the authority (exit 7)"),
+        for code, expected in ((3, None), (4, None), (7, "canonical evidence authority or inbox capability was unavailable (exit 7)"),
                                (9, "the publisher failed (exit 9)")):
             with self.subTest(code):
                 run = self.leg("windows", client={"authority": "r2", "publish_exit": code})

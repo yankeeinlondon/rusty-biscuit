@@ -1860,6 +1860,22 @@ class GitHubR2ProofTests(unittest.TestCase):
         self.assertEqual(process.calls, [["evidence-client", "release", "distribution-proof", "--tag", self.TAG,
                                           "--repo", str(REPO), "--output", "json"]])
 
+    def test_the_reviewed_proof_cites_the_guard_and_proven_base(self) -> None:
+        document = distribution_proof(self.TAG)
+        reviewed = {"base": "c" * 40, "pr": 6, "guard": {"sha256": "d" * 64, "bytes": 600}}
+        document["proof"]["approval"] = reviewed
+        proof, _ = self.proof(lambda tag: (0, json.dumps(document)))
+        self.assertEqual(proof.as_json(), document["proof"])
+        for bad, location in [
+            (None, ".proof.approval"),
+            ({"base": document["proof"]["head"], "pr": 6, "guard": reviewed["guard"]}, ".proof.approval.base"),
+            ({**reviewed, "pr": True}, ".proof.approval.pr"),
+            ({**reviewed, "guard": {"sha256": "bad", "bytes": 600}}, ".proof.approval.guard"),
+        ]:
+            document["proof"]["approval"] = bad
+            with self.subTest(bad=bad), self.assertRaisesRegex(d.DistributionError, location):
+                self.proof(lambda tag: (0, json.dumps(document)))
+
     def test_an_absent_or_unpublished_tag_is_no_proof(self) -> None:
         for state in ("absent", "unpublished"):
             with self.subTest(state):

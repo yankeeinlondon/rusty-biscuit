@@ -1,5 +1,6 @@
-# Structural description of current CI evidence; runtime validators remain
-# authoritative. See docs/cicd/evidence.md for cross-field and reuse rules.
+# Structural description of current and explicitly planned CI evidence.
+# Runtime validators remain authoritative. See docs/cicd/evidence.md for
+# cross-field and reuse rules.
 kind: schema
 types:
     git_object: string(pattern('^[0-9a-f]{40}$'))
@@ -1056,6 +1057,9 @@ types:
         index_etag: |-
             string(required;not-empty) ->
             The index's entity tag when it was read.
+        revision: |-
+            string(not-empty) ->
+            Full revision object key, present on new pins and independent of the record digest.
         snapshot: |-
             string(required;not-empty) ->
             Key of the exact record bytes, `rb/releases/<lead_tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json`, named by their SHA-256.
@@ -1296,3 +1300,215 @@ types:
         result: |-
             publication_result ->
             The stored result after this call; absent when nothing is recorded.
+
+    cutover_state:
+        # Canonical main location is .github/ci/evidence-authority.json.
+        kind: literal(cutover_state;required)
+        schema_version: literal(1;required)
+        state: enum(notes,paused,r2;required)
+        reason: string(required;not-empty)
+
+    cutover_reading_v1:
+        # Canonical commit provenance is present for live and cached readings.
+        kind: literal(cutover_reading;required)
+        schema_version: literal(1;required)
+        repository_id: number(required;integer;min(1))
+        commit: git_object
+        authority: enum(notes,paused,r2;required)
+        source: enum(canonical_main,local_cache,unavailable;required)
+        reason: string(required;not-empty)
+
+    authority_cache_v1:
+        kind: literal(authority_cache;required)
+        schema_version: literal(1;required)
+        repository_id: number(required;integer;min(1))
+        commit: git_object(required)
+        state: enum(notes,paused,r2;required)
+        reason: string(required;not-empty)
+
+    inbox_cell_v1:
+        cell: cell_key(required)
+        inputs: string(required;not-empty)
+
+    inbox_manifest_cell_v1:
+        cell: cell_key(required)
+        inputs: string(required;not-empty)
+        expected_listing: |-
+            content_ref ->
+            Selected test listing for a hook observation, which cannot cite proof in its original collection.
+
+    inbox_submission_v1:
+        # Canonical manifest bytes name the create-only ref. Validate members against the tested-head commit and manifest before reading payloads.
+        kind: literal(inbox_submission;required)
+        schema_version: literal(1;required)
+        repository_id: number(required;integer;min(1))
+        tested_ref: string(required;not-empty)
+        head: git_object(required)
+        tree: git_object(required)
+        environment: environment(required)
+        collections: content_ref[](required)
+        cells: inbox_manifest_cell_v1[](required;min(1))
+        attachments: content_ref[](required)
+
+    inbox_lifetime_v1:
+        # Planned shared identity for immutable ingestion and refusal acknowledgments.
+        submission: sha256(required)
+        ref: string(required;not-empty)
+        commit: git_object(required)
+        creation_activity_id: number(required;integer;min(1))
+
+    inbox_rule_fact_v1:
+        ruleset_id: number(required;integer;min(1))
+        type: enum(creation,deletion,update;required)
+
+    inbox_attribution_v1:
+        repository_id: number(required;integer;min(1))
+        actor_id: number(required;integer;min(1))
+        created_at: string(required;not-empty)
+        rules: inbox_rule_fact_v1[](required;min(3))
+
+    inbox_ingestion_v1:
+        # Persist only after every cited record and its bytes are discoverable.
+        kind: literal(inbox_ingestion;required)
+        schema_version: literal(1;required)
+        lifetime: inbox_lifetime_v1(required)
+        provenance: inbox_attribution_v1(required)
+        cells: inbox_cell_v1[](required;min(1))
+
+    inbox_refusal_v1:
+        # Permanent refusal requires a definitive reason and the minimum lifetime.
+        kind: literal(inbox_refusal;required)
+        schema_version: literal(1;required)
+        lifetime: inbox_lifetime_v1(required)
+        repository_id: number(required;integer;min(1))
+        refused_at: number(required;integer;min(1))
+        reason: string(required;not-empty)
+
+    revision_attempt_key:
+        string(pattern('/[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}[.]json$'))
+
+    cell_index_v2:
+        # A fresh UUIDv4 identifies a write attempt; the digest independently verifies the bytes.
+        kind: literal(cell_index;required)
+        schema_version: literal(2;required)
+        revision: revision_attempt_key(required)
+        sha256: sha256(required)
+        bytes: count(required;min(1);max(262144))
+
+    main_pointer_v2:
+        # Check the requested scope, cell and inputs against the parsed revision key.
+        kind: literal(main_pointer;required)
+        schema_version: literal(2;required)
+        head: git_object(required)
+        inputs: string(required;not-empty)
+        revision: revision_attempt_key(required)
+        sha256: sha256(required)
+        bytes: count(required;min(1);max(262144))
+
+    sweep_manifest_v2:
+        # Only two complete observations of the same unreferenced version at least 24 hours apart can establish deletion eligibility.
+        kind: literal(sweep_manifest;required)
+        schema_version: literal(2;required)
+        repository_id: number(required;integer;min(1))
+        time: count(required)
+        previous: sha256
+        certificate: sha256(required)
+        unindexed: page_ref[](required)
+        unreferenced: page_ref[](required)
+
+    sweep_pointer_v2:
+        # A version-1 sweep does not establish deletion eligibility.
+        kind: literal(sweep_pointer;required)
+        schema_version: literal(2;required)
+        sweep: sha256(required)
+        bytes: count(required;min(1);max(1048576))
+        time: count(required)
+
+    release_proposal_v1:
+        # Protected provenance at rb/release-proposals/<pr>.json.
+        kind: literal(release-proposal;required)
+        schema_version: literal(1;required)
+        repository_id: number(required;integer;min(1))
+        repository: string(required;not-empty)
+        pr: number(required;integer;min(1))
+        bot_id: number(required;integer;min(1))
+        base: git_object(required)
+        base_tree: git_object(required)
+        initial_head: git_object(required)
+        branch: string(required;not-empty)
+        packages: string[](required;min(1))
+
+    release_selector_v1:
+        kind: literal(release-selector;required)
+        schema_version: literal(1;required)
+        digest: sha256(required)
+
+    release_version_change_v1:
+        name: string(required;not-empty)
+        manifest: string(required;not-empty)
+        changelog: string(required;not-empty)
+        from: string(required;not-empty)
+        to: string(required;not-empty)
+
+    release_guard_violation_v1:
+        path: string(required)
+        code: string(required;not-empty)
+        detail: string(required;not-empty)
+
+    release_guard_verdict_v1:
+        # Exit codes 0 and 1 carry a comparison. Exit 2 carries an error with violations.
+        schema_version: literal(1;required)
+        base: git_object(required)
+        base_tree: git_object(required)
+        head: git_object(required)
+        head_tree: git_object(required)
+        outcome: enum(conforming,rejected;required)
+        packages: release_version_change_v1[](required)
+        paths: string[](required)
+        violations: release_guard_violation_v1[](required)
+
+    release_approval_v2:
+        # H supplies proof. The enclosing manifest's head and tree name A.
+        base: git_object(required)
+        base_tree: git_object(required)
+        pr: number(required;integer;min(1))
+        guard: content_ref(required)
+
+    release_manifest_v2:
+        # Immutable attempt selected by the lead tag's conditional selector.
+        kind: literal(release_manifest;required)
+        schema_version: literal(2;required)
+        repository_id: number(required;integer;min(1))
+        head: git_object(required)
+        tree: git_object(required)
+        approval: release_approval_v2(required)
+        batch: batch_member[](required;min(1))
+        lead_tag: string(required;not-empty)
+        plan: content_ref(required)
+        policy_digest: sha256(required)
+        required_cells: count(required;min(1))
+        pins: page_ref[](required;min(1))
+        consulted: page_ref[](required)
+        authorization: release_authorization_check(required)
+
+    inbox_evidence_locator_v1:
+        # Planned. The locator selects the exact manifest ref and verified commit.
+        ref: string(required;not-empty)
+        commit: git_object(required)
+
+    durable_evidence_locator_v2:
+        # Planned. The exact record key, with independent content integrity.
+        revision: string(required;not-empty)
+        sha256: sha256(required)
+        bytes: count(required;min(1);max(262144))
+
+    release_comparison:
+        # Optional projection in resolved plan v7. Ordinary work retains its original coordinates.
+        head: git_object(required)
+        outcome: enum(conforming,rejected,unavailable;required)
+        reason: string(required;not-empty)
+        applied_environments: string[](required)
+        pr: number(integer;min(1))
+        base: git_object
+        verdict: release_guard_verdict_v1
+        path: string(not-empty)

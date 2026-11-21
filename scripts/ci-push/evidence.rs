@@ -11,8 +11,7 @@
 //!
 //! The evidence authority decides where a validation receipt goes: the
 //! environment's notes ref (`notes`), a pending bundle that is not uploaded
-//! (`paused`), or a pending bundle uploaded to the pushed branch's scope in
-//! the bucket (`r2`). Scope receipts stay on their notes ref in every state.
+//! (`paused`), or a create-only public Git inbox submission (`r2`). Scope receipts stay on their notes ref in every state.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -21,9 +20,9 @@ use evidence_client::contracts::{
     AdapterOptions, COLLECTION_SIZE_LIMIT, HostReportReader, adapt_receipt_with, parse_receipt,
 };
 use evidence_client::keys::{Scope, branch_digest};
-use evidence_client::pending::{BundleStatus, SourceContext};
+use evidence_client::pending::SourceContext;
 use evidence_client::qualification::Plan;
-use evidence_client::recording::RecordingRequest;
+use evidence_client::recording::{RecordingRequest, public_staging};
 use gix::ObjectId;
 use sniff::os::OsType;
 
@@ -237,7 +236,7 @@ pub(super) fn publish_validation(
             environment,
             report_dir,
         };
-        stage_bundle(flow, review, first, receipt, &root);
+        stage_bundle(flow, review, first, receipt, &root, remote_name);
         return true;
     }
 
@@ -318,8 +317,10 @@ struct Receipt<'a> {
 /// The `paused` and `r2` publication: the receipt becomes the version-3
 /// collection `observation_notes.py` would have written, is staged as a
 /// pending bundle in the evidence directory, and, under `r2` only, is
-/// uploaded to the pushed branch's scope.
-fn stage_bundle(flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, receipt: Receipt<'_>, root: &Path) {
+/// submitted to the public Git inbox.
+fn stage_bundle(
+    flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstContext, receipt: Receipt<'_>, root: &Path, remote: &str,
+) {
     let head = short(review.head);
     let Receipt {
         bytes,
@@ -327,7 +328,16 @@ fn stage_bundle(flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstConte
         environment,
         report_dir,
     } = receipt;
-    let recorded = recording_request(flow, review, first, bytes, &report_dir)
+    let projected_dir = report_dir.join("public");
+    let projected = parse_receipt(bytes, COLLECTION_SIZE_LIMIT)
+        .map_err(|problems| problems_text("the receipt", &problems))
+        .and_then(|parsed| public_staging::project_hook(&parsed, &report_dir, &projected_dir).map_err(|error| error.to_string()));
+    let (public, projection_error) = match projected {
+        Ok(public) => (Some(public), None),
+        Err(error) => (None, Some(error)),
+    };
+    let proof = public.as_ref().map(|(receipt, _)| (receipt, projected_dir.as_path()));
+    let recorded = recording_request(flow, review, first, bytes, &report_dir, proof)
         .and_then(|request| flow.bucket.record(&mut *flow.session, &request, root).map_err(|error| error.to_string()));
     let recorded = match recorded {
         Ok(recorded) => recorded,
@@ -338,6 +348,10 @@ fn stage_bundle(flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstConte
             flow.report.outcome.validation = Some(Validation::RecordFailed { report_dir });
             return;
         }
+    };
+    let public_ready = match public {
+        Some((_, listings)) => public_staging::save_listings(recorded.bundle.path(), &listings).map_err(|error| error.to_string()),
+        None => Err(projection_error.expect("a failed projection has a reason")),
     };
     let count = cells.map_or_else(|| "the".to_owned(), |cells| cells.to_string());
     let bundle = recorded.bundle.path().to_path_buf();
@@ -355,50 +369,23 @@ fn stage_bundle(flow: &mut Flow<'_, '_>, review: &PushReview, first: &FirstConte
         });
         return;
     }
-    let published = flow.bucket.publish(&mut *flow.session, &recorded);
-    let validation = match published.map(|outcome| outcome.publication) {
-        Ok(Ok(result)) if result.status == BundleStatus::Published => {
+    let published = public_ready.and_then(|()| {
+        flow.bucket.publish(&mut *flow.session, remote, &recorded).map_err(|error| error.to_string())
+    });
+    let validation = match published {
+        Ok(locator) => {
             flow.info(format!(
-                "Published {count} {environment} cell(s) of evidence for {head} (base {}) to the bucket. Reports retained under {}.",
-                short(first.base),
+                "Submitted {count} {environment} cell(s) of evidence for {head} at {locator}. Reports retained under {}.",
                 report_dir.display()
             ));
-            Validation::Published {
-                environment,
-                cells,
-                report_dir,
-            }
+            Validation::Published { environment, cells, report_dir }
         }
-        // Retained (a target failed) or busy (another replay holds the
-        // bundle): either way the bundle stays pending for a replay.
-        Ok(Ok(result)) => {
-            let failures: Vec<String> = result
-                .targets
-                .iter()
-                .filter_map(|target| match &target.state {
-                    evidence_client::pending::TargetState::Failed(error) => Some(error.to_string()),
-                    _ => None,
-                })
-                .collect();
-            let why = if failures.is_empty() {
-                "another upload holds the bundle".to_owned()
-            } else {
-                failures.join("; ")
-            };
+        Err(error) => {
             flow.say(Diagnostic::Advisory(format!(
-                "Local evidence recorded as pending bundle {} but not uploaded ({why}); CI will retain {environment}.",
+                "Local evidence retained as pending bundle {}. Inbox submission failed ({error}); CI will retain {environment}.",
                 bundle.display()
             )));
-            Validation::RecordedLocally {
-                environment,
-                report_dir,
-            }
-        }
-        Ok(Err(error)) | Err(error) => {
-            flow.say(Diagnostic::Advisory(format!(
-                "No validation receipt for {head}: the pending bundle could not be uploaded. {error}"
-            )));
-            Validation::PublishFailed { report_dir }
+            Validation::RecordedLocally { environment, report_dir }
         }
     };
     flow.report.outcome.validation = Some(validation);
@@ -413,6 +400,7 @@ fn recording_request(
     first: &FirstContext,
     receipt: &[u8],
     report_dir: &Path,
+    proof: Option<(&evidence_client::canonical::Json, &Path)>,
 ) -> Result<RecordingRequest, String> {
     let parsed = parse_receipt(receipt, COLLECTION_SIZE_LIMIT).map_err(|problems| problems_text("the receipt", &problems))?;
     let plan_bytes = std::fs::read(&first.raw_plan)
@@ -424,8 +412,10 @@ fn recording_request(
         ..AdapterOptions::default()
     };
     let home = flow.session.home().unwrap_or_default();
-    let adapted = adapt_receipt_with(&parsed, &HostReportReader::new(home), &options)
-        .map_err(|problems| problems_text("the receipt's collection", &problems))?;
+    let adapted = match proof {
+        Some((receipt, directory)) => adapt_receipt_with(receipt, &public_staging::PublicReports(directory.to_path_buf()), &options),
+        None => adapt_receipt_with(&parsed, &HostReportReader::new(home), &options),
+    }.map_err(|problems| problems_text("the receipt's collection", &problems))?;
     let head = evidence_client::git_inputs::ObjectId(review.head.to_string());
     let tree = flow
         .bucket
@@ -446,7 +436,7 @@ fn recording_request(
         context,
         plan,
         collection: adapted.canonical.into_bytes(),
-        run_root: report_dir.to_path_buf(),
+        run_root: proof.map_or(report_dir, |(_, path)| path).to_path_buf(),
     })
 }
 

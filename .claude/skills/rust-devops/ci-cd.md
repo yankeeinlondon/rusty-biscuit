@@ -7,12 +7,12 @@ repository's CI, pre-push hook, or release automation. The live authorities are
 
 ## The jobs of `ci.yml`
 
-`ci.yml` defines exactly 12 top-level jobs and a contract test pins the set:
-`validation`, `promote`, `scope`, `preflight`, `build`, `area-ci`,
+`ci.yml` defines exactly 13 top-level jobs and a contract test pins the set:
+`validation`, `promote`, `scope`, `release-guard`, `preflight`, `build`, `area-ci`,
 `area-drift`, `permission-scope`, `ci-gate`, `certify-nightly`,
 `publish-observations`, and `ci-reporting`. `ci-gate` folds `validation`,
-`scope`, `preflight`, `build`, `area-ci`, `area-drift`, and
-`permission-scope`. Promotion (R2 path), certification and observation
+`scope`, `preflight`, `build`, `area-ci`, `area-drift`,
+`permission-scope`, and `release-guard`. Promotion (R2 path), certification and observation
 publication (Git-note path) are outside the gate but can fail the run.
 `ci-reporting` is advisory and carries `continue-on-error: true`.
 
@@ -76,57 +76,18 @@ local and hosted runs. Its package policy is deliberately narrow:
   for an environment the event does not schedule, and records it in the
   plan's `deferred_environments`. A pull request proves `ubuntu-latest` and
   `macos-latest` (the latter normally from the hook's local evidence); a push
-  to `main` proves all four; the nightly `schedule` (`0 8 * * *`, sharing the
-  post-merge queue) is recovery for native Windows and WSL2, each over changes
-  since the newest successful ancestor run that proved *that* environment
-  (`reuse_validation.py nightly-anchors`; the plan's `coverage_anchors` records
-  the anchor and a coded reason per environment, and `affected_scope.py
-  --anchors` unions the per-anchor selections), with Linux joining only as
-  WSL2's demanded archive producer. A run proves an environment by a coverage
-  certification (`certify-nightly` job, artifact `ci-coverage-v1-<env>-<head>-<policy16>`,
-  published only after the final gate and every audit passed) or, for a
-  pre-certification run, by its own schedule policy plus all `coverage-audit`
-  jobs succeeding. No qualifying anchor means that environment runs the full
-  gated workspace; current policy also adds cells the anchor never covered,
-  or covered under a different coverage contract (backends, test features,
-  target kinds, companions), as `policy_delta` whatever the diff says. A
-  legacy anchor records no contracts, so it inherits no cell. A covered cell
-  is inherited only while published evidence agrees: the planner runs
-  `local_evidence.blocking_evidence` (the verifier's own resolution, with the
-  `--artifact-repo` probe) over the cells it would lend, and one whose newest
-  qualifying result is a failure, or an unordered pass/fail conflict, is
-  selected and listed in the anchor's `reopened_cells`. Never make the
-  overlay or the certification writer decide inheritance; the plan does. The
-  `scope` job therefore recovers earlier nightlies' observation artifacts
-  before planning. The scheduled run now verifies and
-  reuses notes evidence like a push does;
-  `workflow_dispatch` plans everything. The `ci:all-os` label plans every
-  environment for a pull request and takes effect on the next push; such a
-  run never takes the hook's scope receipt, which is planned for the
-  event's own environments (until 2026-10-06 it did, and the label was
-  silently ignored). A push
-  whose pull request validation is reused plans with `--proven-event
-  pull_request`: the proven environments land in `proven_environments`, so
-  the plan is empty and every downstream job skips. A push merged while its
-  pull request's run is still going waits for it (`reuse_validation.py check
-  --wait-minutes 90`) and falls back to the normal grid if it fails, is
-  canceled, or outlasts the wait. The hook
-  plans `push` for `main` and `pull_request` for every other branch, and
-  `scope-verify --event` refuses a receipt planned for another event
-  (`scope-event-mismatch`). Without `--event`, every environment is planned.
-- `just ci-seed` (`scripts/ci/seed.py`) seeds the nightly: at a clean,
-  pinned `origin/main` checkout it resolves the full-workspace schedule plan,
-  asks `verify_cells` (all-zero base) what is proved, and runs
-  `cross-check.sh <pkg> --os windows|wsl` for each package still owing a
-  cell; each leg publishes its `rig` observation as it ends. Resume is
-  re-derivation from published proof; the state file only records attempts.
-  It seeds Level 1 only (`SEED_GATES`): a pending cell of another gate is
-  `unsupported`, never run via a Level 1 leg, and keeps the exit nonzero.
-  A nightly executes what no verified observation covers. See
-  `docs/topics/ci-cd.md`.
-  Risk-directed pre-push use of that infrastructure remains optional. Do not
-  describe a nightly as a fixed 24-hour diff or treat old WSL2-only nightlies
-  as Windows proof.
+  to `main` proves all four. A main `workflow_dispatch` defaults to
+  `recheck` and shares the non-cancelling `ci-post-merge` queue with pushes.
+  Admission reads main's tip when the job starts. An explicit `full`
+  dispatch plans the selected revision in full. Under R2, protected
+  preplanning ingests the inbox and promotes durable evidence. The canonical
+  v8 plan reads independent anchors and carries an unresolved verified
+  failure as an omitted `known-failure` cell that still fails its audit.
+  Missing or unusable anchors widen scope. Historical scheduled jobs can
+  explain their audit context and grant no durable coverage. The bootstrap
+  still verifies the exact successful push run as well as notes at its SHA.
+  See `docs/cicd/evidence-ingestion.md` and `docs/cicd/schema-versions.md`.
+
 - A package owning changed source receives lint, L1, and its declared higher
   tiers — and `check` when it declares `example` or `bench` targets or has
   unchanged direct reverse dependents. The L1 build already compiles the
@@ -142,7 +103,7 @@ local and hosted runs. Its package policy is deliberately narrow:
   satisfies it, and the cell that compiles unchanged dependents is never
   reusable. That dependents-only cell exists only when the event schedules
   `DEPENDENTS_ENVIRONMENT` (`ubuntu-latest`): a push proven by its pull
-  request, and the nightly (where Linux is a producer only), plan none.
+  request during notes-mode bootstrap plans none.
 - `schema.validate_resolved_plan` refuses (`malformed-receipt:`) any cell
   naming an environment outside the plan's cell-bearing environments: one
   absent from `environments`, or one listed in `producing_environments`.
@@ -424,15 +385,15 @@ changing it:
   helper or recipe must never relaunch `python3` itself; the gates get it as
   `BISCUIT_CI_PYTHON` plus a NUL-separated `BISCUIT_CI_PYTHON_ARGS_FILE`, which
   `just ci-local` honors.
-- **The evidence authority is read once per push** (`scripts/ci-push/bucket.rs`,
-  the one blocking facade around the async `evidence-client` library) and
-  picks the path: `notes` keeps the Python verify/publish helpers byte for
-  byte, `paused` reuses nothing and stages a pending bundle it does not
-  upload, `r2` verifies and publishes in-process to the pushed branch's
-  scope (never `main`). Scope receipts stay on their notes ref in every
-  state. The store and checkout objects come through
-  `PushSession::{evidence_store, evidence_git}`; the in-memory bucket in
-  `scripts/ci-push/tests/bucket.rs` drives all three states.
+- **The hook resolves authority once** in `scripts/ci-push/bucket.rs`.
+  The library reads the committed signal from the exact canonical main
+  SHA. Only a local transport outage allows the owner-restricted cache.
+  In `r2`, the hook verifies inbox and durable candidates together, stages
+  public proof separately from private reports, and submits it through a
+  create-only Git lease before the ordinary push. The existing gate
+  outcome governs that push. Scope receipts use their Git notes ref in
+  each authority state. See [authority](../../../evidence-client/docs/cutover.md)
+  and [inbox](../../../evidence-client/docs/inbox.md).
 - **Review blocks in every mode.** Only an ordinary gate failure passes in
   `warn`; an interruption, a constraint refusal (exit 1), and a review failure
   (exit 2) never do.
@@ -1588,8 +1549,8 @@ are a coarse filter, not the authority.
    tag, and never runs the evidence client; distribution accepts that
    certificate for that tag alone (`docs/distribution.md`). It is retired at
    cutover.
-2. **Writes use only a release App installation token**, minted just before
-   publication and only when the request names a candidate, scoped to this
+2. **Writes use only a release App installation token**, minted before
+   draft maintenance or publication, scoped to this
    repository with contents and pull-requests write. Configuration is
    `RELEASE_APP_ID` (variable), `RELEASE_APP_PRIVATE_KEY` (secret), and
    `RELEASE_APP_BOT_LOGIN` (variable, exact login with `[bot]`). There is never
@@ -1601,25 +1562,18 @@ are a coarse filter, not the authority.
 3. **Distribution** (`distribute-binaries.yml`) passes `--evidence-client` to
    `distribution.py` when the authority is `r2`, with the bucket's read-only
    credential.
-4. **Publication acts only on an evidence-client authorization.**
-   `release_path.py request --head-sha H` computes the candidates
-   (each `release-plz.toml`-enabled package whose `{package}-v{version}` tag
-   at H is absent or already names H; a tag at another commit is skipped)
-   and writes the `release_request` plus the planner's `release_packages`
-   document. `release_path.py publish --request R --plan P
-   --evidence-client EXE` recomputes the candidates at the request's head
-   (a mismatch is refused), runs `evidence-client release authorize`
-   (`EvidenceClientRunner`, injectable), and parses the
-   `release_authorization` strictly: `kind`/`schema_version` first, unknown,
-   duplicate, absent, or null fields refused, repository id 1131837348. It
-   is then cross-checked against Git and the forge before any write: outcome
-   `authorized`, head equal and present, `main_tip` equal to head (absent
-   only for basis `recovery`), the exact candidate tuple and previous tags,
-   each state (`new`/`recover`/`complete`) matching the inventory, and each
-   previous tag (SemVer precedence) still at its authorized commit and an
-   ancestor of head. That ancestry is rechecked immediately before each tag
-   operation, and `evidence-client release record-result --tag` is run and
-   validated after each package. Exit codes other than 0/1 are errors.
+4. **Publication requires a verified Release PR.** `release_path.py admit`
+   recovers started batches first and identifies the next operation. Draft
+   calculation selects packages at H. After the named release plan passes
+   on all four environments, `release_path.py propose` uses live R2 authority,
+   a read of main, and the App to open one draft. Its immutable proposal
+   record is keyed by pull request number. At A the trusted planner checks
+   scoped Cargo, lockfile, and changelog edits with `release-guard`. Its
+   comparison projection is the input of `release authorize --accepted-plan`.
+   The evidence client pins and checks the plan at H and selects an immutable
+   attempt for A. Publication reads exact notes at A and records what the
+   forge shows after each package. The read-only distribution command verifies
+   the selected manifest and recorded Release. See `docs/releases.md`.
 5. **Inventory and recovery**: every candidate's remote tag (peeled) and
    Release is classified before any write: `new`, `recovery` (correct tag,
    no Release), `complete`; a tag at another commit, a Release without its

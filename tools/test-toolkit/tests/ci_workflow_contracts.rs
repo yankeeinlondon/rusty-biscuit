@@ -1466,10 +1466,10 @@ fn release_automation_follows_successful_ci() {
     );
     let release = named_job("evidence-ingest.yml", "release");
     for required in [
-        "needs: [authority, ingest, certify]",
+        "needs: [authority, ingest, inbox, certify]",
         "uses: ./.github/workflows/release-publication.yml",
         "github.event.workflow_run.head_branch == github.event.repository.default_branch",
-        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')",
+        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')",
         "needs.authority.outputs.authority == 'r2'",
     ] {
         assert!(release.contains(required), "the post-merge release must require `{required}`:\n{release}");
@@ -1665,7 +1665,7 @@ fn the_release_tool_is_built_from_verified_source_with_the_in_repo_patch() {
         ("cargo build --locked --release -p release-plz\n", "build against upstream's lockfile"),
         ("RUSTUP_TOOLCHAIN: ${{ steps.toolchain.outputs.channel }}\n", "build with the repository's pinned toolchain"),
         (
-            "hashFiles('.github/actions/setup-release-plz/release-plz-0.4.3-historical-manifest-path.patch')",
+            "hashFiles('.github/actions/setup-release-plz/release-plz-0.4.3-*.patch')",
             "key the cache on the patch",
         ),
         ("${{ steps.pin.outputs.version }}-${{ steps.pin.outputs.source-sha256 }}-patch-", "key the cache on version and source"),
@@ -1850,8 +1850,12 @@ fn the_release_workflow_token_only_reads() {
     for (file, header) in RELEASE_JOBS {
         assert_eq!(
             job_permissions(&job_block(file, header)),
-            [("contents".to_owned(), "read".to_owned())],
-            "{file} `{}` must grant its own token `contents: read` alone",
+            if file == "release-publication.yml" {
+                vec![("contents".to_owned(), "read".to_owned()), ("pull-requests".to_owned(), "read".to_owned())]
+            } else {
+                vec![("contents".to_owned(), "read".to_owned())]
+            },
+            "{file} `{}` grants read permissions for the endpoints it uses",
             header.trim()
         );
     }
@@ -1930,7 +1934,7 @@ fn release_app_tokens_are_minted_after_selection_and_before_release_plz() {
     // `release reconcile` reads the request and its plan, so it follows both
     // and still precedes every GitHub write.
     let request = index("\n        id: request\n");
-    let plan = index("- name: Resolve the release plan\n");
+    let plan = index("- name: Calculate the draft\n");
     let reconcile = index("evidence-client release reconcile");
     let clean = index("- name: Assert clean tracked worktree before ");
     let token = index("uses: actions/create-github-app-token@v2\n");
@@ -1946,10 +1950,12 @@ fn release_app_tokens_are_minted_after_selection_and_before_release_plz() {
         "reconciliation reads the request and plan the job wrote:\n{reconciliation}"
     );
     let mint = &steps[token];
-    assert!(
-        mint.contains("\n        if: steps.request.outputs.candidates != '0'\n"),
-        "the token is minted only when the request names a candidate"
-    );
+    let propose = index("release_path.py propose");
+    assert!(token < propose && steps[propose].contains("steps.request.outputs.mode == 'draft'"));
+    assert!(!steps[plan].contains("steps.app-token.outputs.token"));
+    assert!(steps[request].contains("release_path.py admit"));
+    assert!(steps[invoke].contains("--release-guard"));
+
     let inputs: Vec<(&str, &str)> = mint
         .split_once("\n        with:\n")
         .expect("the token step takes inputs")
@@ -2021,12 +2027,13 @@ fn release_triggers_are_ingestion_and_dispatch() {
             .unwrap_or_else(|| panic!("{file} declares `on:` before `env:`"))
             .0
             .lines()
-            .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+            .filter(|line| line.starts_with("  ") && !line.starts_with("    ") && !line.trim_start().starts_with('#'))
             .map(str::to_owned)
             .collect()
     };
     assert_eq!(triggers("release-plz.yml"), ["  workflow_dispatch:"]);
     assert_eq!(triggers("release-publication.yml"), ["  workflow_call:", "  workflow_dispatch:"]);
+    assert!(workflow("release-publication.yml").contains("expected-main:"));
     for file in ["release-plz.yml", "release-publication.yml"] {
         let source = workflow(file);
         for forbidden in ["pull_request", "ready_for_review", "workflow_run:"] {
@@ -2726,6 +2733,21 @@ fn release_path_bootstraps_the_client_once_without_the_evidence_client() {
     );
 }
 
+const REVIEWED_RELEASE_CASES: &[&str] = &[
+    "protected_draft_is_idempotent_and_checks_main_after_readiness",
+    "declined_release_notes_preserve_the_deterministic_section",
+    "release_comparison_requires_the_live_app_and_record",
+];
+
+#[test]
+fn release_path_stages_and_recovers_reviewed_drafts() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        REVIEWED_RELEASE_CASES,
+    );
+}
+
 #[test]
 fn release_path_case_groups_cover_every_driver_case() {
     let Some(python) = python_interpreter() else {
@@ -2754,6 +2776,7 @@ fn release_path_case_groups_cover_every_driver_case() {
         RELEASE_REMOTE_TAG_CASES,
         RELEASE_DRY_RUN_COMMAND_CASES,
         RELEASE_BOOTSTRAP_CASES,
+        REVIEWED_RELEASE_CASES,
     ]
     .concat()
     .into_iter()
@@ -2767,13 +2790,7 @@ fn release_path_case_groups_cover_every_driver_case() {
 
 #[test]
 fn scheduled_workflows_are_operationally_distinct() {
-    const SCHEDULED: [&str; 5] = [
-        "fuzz-nightly.yml",
-        "sniff-performance.yml",
-        "maintenance-audit.yml",
-        "evidence-maintenance.yml",
-        "evidence-monitoring.yml",
-    ];
+    const SCHEDULED: [&str; 3] = ["fuzz-nightly.yml", "sniff-performance.yml", "maintenance-audit.yml"];
 
     let mut names: Vec<String> = Vec::new();
     let mut crons: Vec<String> = Vec::new();
@@ -4070,7 +4087,7 @@ fn junit_uploads_carry_the_whole_staging_directory_and_its_manifest() {
 
 /// The jobs `ci-gate` folds: every top-level job of `ci.yml` whose failure
 /// must block a merge. The advisory `ci-reporting` is the only job outside it.
-const GATED_JOBS: [&str; 7] = [
+const GATED_JOBS: [&str; 8] = [
     "validation",
     "scope",
     "preflight",
@@ -4086,6 +4103,7 @@ const GATED_JOBS: [&str; 7] = [
     // The permission-change report. A failed checker blocks; a change that
     // may widen is reported on the pull request, never held for an approval.
     "permission-scope",
+    "release-guard",
 ];
 
 /// Spec §5 / OQ3 Option B, proven in
@@ -4185,6 +4203,20 @@ fn every_top_level_job_is_either_folded_by_ci_gate_or_the_advisory_report() {
     let mut gated = GATED_JOBS.map(str::to_owned).to_vec();
     gated.sort_unstable();
     assert_eq!(headers, gated, "every other top-level job must be folded by ci-gate");
+}
+
+#[test]
+fn release_guard_reports_the_trusted_planners_resolved_verdict() {
+    let source = workflow("ci.yml");
+    let scope = job_block("ci.yml", "  scope:");
+    let report = job_block("ci.yml", "  release-guard:");
+    assert!(scope.contains("cargo build --locked -p release-guard -p evidence-client-cli"));
+    assert!(scope.contains("$RUNNER_TEMP/release-trusted/scripts/ci/affected_scope.py"));
+    assert!(report.contains("name: ci-resolved-plan"));
+    assert!(report.contains(".release_comparison.outcome"));
+    assert!(!report.contains("release_path.py") && !report.contains("cargo build"));
+    assert!(job_block("ci.yml", "  ci-gate:").contains("release-guard"));
+    assert!(source.contains(r#"scope_source="CI (trusted release comparison)""#));
 }
 
 #[test]
@@ -4814,7 +4846,7 @@ fn a_conflicted_pr_is_reported_rather_than_silently_unscheduled() {
          branch and needs no merge commit"
     );
     assert!(
-        health.contains("branches-ignore: [main]"),
+        health.contains("branches-ignore: [main, 'evidence/inbox/**']"),
         "a push to a branch with an existing PR must also be covered"
     );
     let steps: String = health
@@ -4858,6 +4890,24 @@ fn pr_health_and_ci_agree_on_which_pull_requests_are_in_scope() {
         None,
         "pr-health must watch the same pull requests as ci.yml"
     );
+    assert!(ci.contains("\n  push:\n    branches: [main]"));
+    assert!(health.contains("branches-ignore: [main, 'evidence/inbox/**']"));
+    assert!(!executable_lines(&health).contains("actions/checkout"));
+}
+
+#[test]
+fn ci_recheck_and_full_dispatch_have_distinct_admission() {
+    let ci = workflow("ci.yml");
+    let triggers = ci.split_once("\non:\n").unwrap().1.split_once("\npermissions:").unwrap().0;
+    assert!(triggers.contains("branches: [main]"));
+    assert!(!triggers.contains("\n  schedule:"));
+    assert!(triggers.contains("default: recheck"));
+    let validation = named_job("ci.yml", "validation");
+    assert!(validation.contains("if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || inputs.mode == 'full'"));
+    let scope = executable_lines(&named_job("ci.yml", "scope"));
+    assert!(scope.contains(r#""$DISPATCH_MODE" == "full""#));
+    let promote = executable_lines(&named_job("ci.yml", "promote"));
+    assert!(promote.find("evidence-client inbox ingest").unwrap() < promote.find("evidence-client promote").unwrap());
 }
 
 // --- AC11/AC4: sharding is gone; areas.json has no readers -------------------
@@ -5607,27 +5657,13 @@ fn archive_guard_registry_entry() -> String {
         .expect("affected_scope.py must register the archive-path-guard suite")
 }
 
-/// `2026-09-19-less-brittle`: a failing guard blocks a merge through the
-/// existing fold and adds nothing to the graph.
-///
-/// The guard is a companion of an ordinary `lint` cell of an ordinary package,
-/// so its failure travels `lint` -> `_package-ci.yml` -> `_area-ci.yml`'s
-/// `package-ci` -> `ci.yml`'s `area-ci` -> `ci-gate`, which folds
-/// `needs.*.result` and applies no policy. The only way that chain breaks is a
-/// seventh top-level job, and [`TARGET_CI_JOBS`] and [`GATED_JOBS`] are exactly
-/// what catches one — hence the length assertions the specification's "keep one
-/// scheduler" decision requires.
+/// The archive-path companion reaches the required check through its lint
+/// cell, package workflow, and area workflow.
 #[test]
 fn a_failing_archive_path_guard_blocks_the_merge_through_the_existing_fold() {
+    assert!(!TARGET_CI_JOBS.contains(&"archive-path-guard"));
     assert_eq!(
-        12,
-        TARGET_CI_JOBS.len(),
-        "the guard must add NO top-level job beyond the nightly's \
-         `certify-nightly` and `publish-observations`, the R2 path's `promote`, \
-         and the permission-change report; ci.yml now declares {TARGET_CI_JOBS:?}"
-    );
-    assert_eq!(
-        7,
+        8,
         GATED_JOBS.len(),
         "the guard reaches ci-gate through `area-ci` and adds nothing to its \
          fold; ci-gate now folds {GATED_JOBS:?}"
@@ -6298,6 +6334,7 @@ const NAMING_CONTRACT: [WorkflowNaming; 4] = [
             ("validation", Some("Check prior pull request validation")),
             ("promote", Some("Promote merged evidence")),
             ("scope", Some("Choose required work")),
+            ("release-guard", Some("Release guard")),
             ("preflight", Some("Verify build prerequisites")),
             ("build", None),
             ("area-ci", None),
@@ -7585,6 +7622,12 @@ fn every_ci_checkout_pins_the_one_revision_the_plan_names() {
         checkouts.len()
     );
     for (file, header, pinned) in &checkouts {
+        if *file == "ci.yml" && header == "validation:" && pinned == "refs/heads/main" {
+            let trusted = steps(&named_job("ci.yml", "validation")).into_iter()
+                .find(|step| step_name(step) == "Checkout trusted authority reader").unwrap();
+            assert!(trusted.contains("path: authority-reader") && trusted.contains("persist-credentials: false"));
+            continue;
+        }
         let allowed: &[&str] = match (*file, header.as_str()) {
             // No plan exists yet. `validation` admits the head (on a post-merge
             // run, `main`'s tip when the run leaves the queue, not the pushed
@@ -8997,10 +9040,11 @@ fn top_level_job_ids(file: &str) -> Vec<String> {
 /// `publish-observations`, which turns post-merge and nightly hosted cell
 /// observations into notes; `promote` (R2 path) copies merged pull requests'
 /// evidence into `main` before a post-merge plan, also outside the fold.
-const TARGET_CI_JOBS: [&str; 12] = [
+const TARGET_CI_JOBS: [&str; 13] = [
     "validation",
     "promote",
     "scope",
+    "release-guard",
     "preflight",
     "build",
     "area-ci",
@@ -9012,7 +9056,7 @@ const TARGET_CI_JOBS: [&str; 12] = [
     "ci-reporting",
 ];
 
-/// AC7: the retired jobs are gone and no new one appeared beside them.
+/// The workflow declares exactly the jobs in its scheduling and reporting contract.
 #[test]
 fn ci_defines_exactly_the_surviving_top_level_jobs() {
     let mut actual = top_level_job_ids("ci.yml");
@@ -9780,11 +9824,11 @@ fn named_job(file: &str, id: &str) -> String {
 }
 
 #[test]
-fn the_nightly_plans_from_per_environment_anchors_and_never_a_single_base() {
+fn the_recheck_plans_from_per_environment_anchors_and_never_a_single_base() {
     let ci = workflow("ci.yml");
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
-        scope.contains("reuse_validation.py nightly-anchors > nightly-anchors.json")
+        scope.contains("reuse_validation.py nightly-anchors --recheck > nightly-anchors.json")
             && scope.contains("--anchors nightly-anchors.json"),
         "the schedule path must resolve anchors and hand them to the planner"
     );
@@ -9797,11 +9841,11 @@ fn the_nightly_plans_from_per_environment_anchors_and_never_a_single_base() {
 }
 
 #[test]
-fn the_evidence_verifier_runs_on_schedule_and_not_on_manual_dispatch() {
+fn the_evidence_verifier_runs_for_recheck_and_skips_full_dispatch() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
     assert!(
-        scope.contains(r#"if [[ "$EVENT_NAME" != "workflow_dispatch" ]]; then"#),
-        "the verifier and overlay must be skipped for workflow_dispatch alone"
+        scope.contains(r#"if [[ "$EVENT_NAME" != "workflow_dispatch" || "$DISPATCH_MODE" != "full" ]]; then"#),
+        "the verifier and overlay run for recheck and skip full dispatch"
     );
     assert!(
         !scope.contains(r#""$EVENT_NAME" != "schedule""#),
@@ -9830,18 +9874,19 @@ fn the_scope_job_reads_contents_and_actions_and_writes_nothing() {
         vec![
             ("contents".to_owned(), "read".to_owned()),
             ("actions".to_owned(), "read".to_owned()),
+            ("pull-requests".to_owned(), "read".to_owned()),
         ],
         job_permissions(&scope),
-        "the scope job needs `actions: read` for anchors and hosted artifacts, and nothing more"
+        "the scope job reads anchors, hosted artifacts and live Release PR facts"
     );
 }
 
 #[test]
-fn the_nightly_certification_is_schedule_only_gated_on_the_final_gate_and_read_only() {
+fn notes_recheck_certification_requires_the_final_gate_and_is_read_only() {
     let certify = named_job("ci.yml", "certify-nightly");
     let body = executable_lines(&certify);
     for required in [
-        "github.event_name == 'schedule'",
+        "(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full')",
         "needs.validation.outputs.authority == 'notes'",
         "needs.ci-gate.result == 'success'",
         "needs.scope.result == 'success'",
@@ -9924,10 +9969,11 @@ fn each_event_proves_its_environments() {
         "the post-merge push proves every environment"
     );
     assert_eq!(
-        vec!["windows-latest", "wsl2-ubuntu"],
-        scheduled_on("schedule"),
-        "the nightly recovers native Windows and WSL2"
+        vec!["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"],
+        scheduled_on("workflow_dispatch"),
+        "a main re-check can recover missing evidence on every environment"
     );
+    assert!(scheduled_on("schedule").is_empty());
     let validation = executable_lines(&named_job("ci.yml", "validation"));
     assert!(
         validation.contains("--wait-minutes 90"),
@@ -10061,7 +10107,7 @@ fn the_observation_publisher_is_a_trusted_post_merge_job_outside_the_gate() {
     let body = executable_lines(&publisher);
     for required in [
         "always()",
-        "(github.event_name == 'push' || github.event_name == 'schedule')",
+        "(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full'))",
         "needs.validation.outputs.authority == 'notes'",
         "needs.scope.result == 'success'",
         "needs: [validation, scope, area-ci]",
@@ -10117,7 +10163,7 @@ fn earlier_nightlies_unpublished_observations_are_recovered_without_a_new_creden
         .find("hosted_observations.py publish")
         .expect("the scope job recovers earlier nightlies' observations");
     let plan = scope
-        .find(r#"python3 scripts/ci/affected_scope.py "${scope_args[@]}""#)
+        .find(r#"python3 "$planner" "${scope_args[@]}""#)
         .expect("the scope job plans");
     let verify = scope
         .find("local_evidence.py verify --cells")
@@ -10131,7 +10177,7 @@ fn earlier_nightlies_unpublished_observations_are_recovered_without_a_new_creden
         "the nightly planner probes hosted artifacts when it checks inherited coverage"
     );
     let guard = scope[..recovery]
-        .rfind(r#"[[ "$EVENT_NAME" == "schedule" && "$AUTHORITY" == "notes" ]]; then"#)
+        .rfind(r#"[[ "$EVENT_NAME" == "workflow_dispatch" && "$AUTHORITY" == "notes" ]]; then"#)
         .expect("recovery is guarded by the nightly event");
     assert!(
         !scope[guard..recovery].lines().any(|line| line.trim() == "fi"),
@@ -10139,7 +10185,7 @@ fn earlier_nightlies_unpublished_observations_are_recovered_without_a_new_creden
     );
     let invocation = &scope[recovery..plan];
     assert!(
-        invocation.contains("--recent --no-push") && !invocation.contains("--run-id"),
+        invocation.contains("--recent --main-recovery --no-push") && !invocation.contains("--run-id"),
         "the scope job recovers the bounded window and pushes nothing"
     );
     assert!(
@@ -11374,6 +11420,7 @@ fn the_evidence_writer_credential_is_held_only_by_protected_jobs() {
         [
             "ci.yml:promote",
             "evidence-ingest.yml:ingest",
+            "evidence-ingest.yml:inbox",
             "evidence-ingest.yml:certify",
             "evidence-maintenance.yml:retention",
             "release-publication.yml:publish",
@@ -11383,7 +11430,7 @@ fn the_evidence_writer_credential_is_held_only_by_protected_jobs() {
     let promote = named_job("ci.yml", "promote");
     assert!(
         job_condition(&promote).contains("needs.validation.outputs.authority == 'r2'")
-            && job_condition(&promote).contains("(github.event_name == 'push' || github.event_name == 'schedule')"),
+            && job_condition(&promote).contains("(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full'))"),
         "promotion runs only on the R2 path and the post-merge queue's events"
     );
 }
@@ -11411,10 +11458,16 @@ fn evidence_ingestion_runs_only_trusted_default_branch_code() {
             r#"    workflows: ["Continuous integration"]"#,
             "    types:",
             "      - completed",
+            "  workflow_dispatch:",
+            "    inputs:",
+            "      expected-main:",
+            "        description: Exact current main SHA to admit for recovery.",
+            "        required: true",
+            "        type: string",
         ]
     );
     assert!(
-        source.contains("\nconcurrency:\n  group: evidence-ingest-${{ github.event.workflow_run.id }}\n  cancel-in-progress: false\n"),
+        source.contains("\nconcurrency:\n  group: evidence-ingest-${{ github.event.workflow_run.id || github.run_id }}\n  cancel-in-progress: false\n"),
         "one ingestion per run, and a re-run's attempt queues instead of cancelling"
     );
     let preamble = source.split_once("\njobs:\n").expect("jobs").0;
@@ -11428,7 +11481,7 @@ fn evidence_ingestion_runs_only_trusted_default_branch_code() {
         "a fork's run is never ingested: {condition}"
     );
     assert!(!holds_the_writer_credential(&authority), "reading the authority needs no writer credential");
-    for id in ["ingest", "certify", "release"] {
+    for id in ["ingest", "inbox", "certify", "release"] {
         let job = named_job(FILE, id);
         assert!(
             (job.contains("\n    needs: authority\n") || job.contains("\n    needs: [authority, "))
@@ -11446,7 +11499,7 @@ fn evidence_ingestion_runs_only_trusted_default_branch_code() {
     assert!(!uses.is_empty(), "{FILE} declares its actions");
     for used in &uses {
         assert!(
-            ["actions/checkout@v5", "actions/download-artifact@v7", "./.github/actions/setup-evidence-client", "./.github/workflows/release-publication.yml"]
+            ["actions/checkout@v5", "actions/upload-artifact@v6", "./.github/actions/setup-evidence-client", "./.github/workflows/release-publication.yml"]
                 .contains(used),
             "{FILE} uses `{used}`; only pinned actions and default-branch definitions may run"
         );
@@ -11490,7 +11543,7 @@ fn post_merge_ingestion_certifies_before_it_releases() {
     );
     let main_post_merge = [
         "github.event.workflow_run.head_branch == github.event.repository.default_branch",
-        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule')",
+        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')",
     ];
     let certify = named_job(FILE, "certify");
     assert!(certify.contains("\n    needs: [authority, ingest]\n"), "certification waits for ingestion");
@@ -11499,21 +11552,33 @@ fn post_merge_ingestion_certifies_before_it_releases() {
     }
     let body = executable_lines(&certify);
     assert!(
-        body.contains("name: ci-resolved-plan")
-            && body.contains("run-id: ${{ github.event.workflow_run.id }}")
-            && body.contains(r#"select(.name == "ci-gate")"#)
-            && body.contains("evidence-client anchors certify")
-            && body.contains(r#"--gate-result "${gate:-failure}""#),
-        "certification reads the run's own plan and `ci-gate` conclusion, and a missing gate is a failure"
+        body.contains("RUN_ID: ${{ github.event.workflow_run.id }}")
+            && body.contains("RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}")
+            && body.contains(r#"evidence-client anchors certify --source-run "$RUN_ID" --source-attempt "$RUN_ATTEMPT""#),
+        "certification validates the run's own plan and exact attempt through the protected client"
     );
     let release = named_job(FILE, "release");
     assert!(
-        release.contains("\n    needs: [authority, ingest, certify]\n") && job_condition(&release).trim_start().starts_with("!cancelled() &&"),
+        release.contains("\n    needs: [authority, ingest, inbox, certify]\n") && job_condition(&release).trim_start().starts_with("!cancelled() &&"),
         "the release job follows certification whatever it concluded"
     );
     for required in main_post_merge {
         assert!(job_condition(&release).contains(required), "release must require `{required}`");
     }
+    let inbox = executable_lines(&named_job(FILE, "inbox"));
+    assert!(inbox.contains("group: protected-inbox-acknowledgment"));
+    assert!(inbox.contains(r#"recovery=(--expected-main "$EXPECTED_MAIN")"#));
+    assert!(inbox.contains("evidence-client inbox ingest --acknowledge"));
+    let mut token_uses = Vec::new();
+    for file in workflow_files() {
+        for block in jobs(&workflow(&file)) {
+            if executable_lines(&block).contains("secrets.EVIDENCE_INBOX_ACK_TOKEN") {
+                token_uses.push(format!("{file}:{}", job_id(&block)));
+            }
+        }
+    }
+    assert_eq!(token_uses, ["evidence-ingest.yml:inbox"]);
+
 }
 
 /// Inside `ci.yml`, the R2 post-merge plan is promote, then anchors, then plan:
@@ -11542,7 +11607,7 @@ fn the_post_merge_run_promotes_before_it_reads_anchors_and_plans() {
     assert!(scope.contains("needs: [validation, promote]"), "the plan waits for promotion");
     let anchors = scope.find("evidence-client anchors read --event \"$EVENT_NAME\"").expect("the R2 plan reads anchors");
     let plan = scope
-        .find(r#"python3 scripts/ci/affected_scope.py "${scope_args[@]}""#)
+        .find(r#"python3 "$planner" "${scope_args[@]}""#)
         .expect("the scope job plans");
     assert!(anchors < plan, "anchors are read before the planner runs");
     assert!(
@@ -11559,7 +11624,7 @@ fn post_merge_work_is_queued_and_never_cancelled() {
     let ci = workflow("ci.yml");
     assert!(
         ci.contains(
-            "\nconcurrency:\n  group: ci-${{ (github.event_name == 'push' || github.event_name == 'schedule') && 'post-merge' || github.ref }}\n  cancel-in-progress: ${{ github.event_name != 'push' && github.event_name != 'schedule' }}\n"
+            "\nconcurrency:\n  group: ci-${{ (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full')) && 'post-merge' || github.ref }}\n  cancel-in-progress: ${{ !(github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full')) }}\n"
         ),
         "push and schedule share the `ci-post-merge` group without cancellation"
     );
@@ -11579,10 +11644,10 @@ fn ci_gate_folds_no_evidence_publication() {
         .collect();
     assert_eq!(
         needs,
-        ["validation", "scope", "preflight", "build", "area-ci", "area-drift", "permission-scope"],
-        "ci-gate's needs are unchanged"
+        ["validation", "scope", "preflight", "build", "area-ci", "area-drift", "permission-scope", "release-guard"],
+        "ci-gate includes the dedicated Release PR guard"
     );
-    for forbidden in ["promote", "publish-observations", "certify", "evidence-client", "release"] {
+    for forbidden in ["promote", "publish-observations", "certify", "evidence-client", "release-publication"] {
         assert!(!gate.contains(forbidden), "ci-gate must not reference `{forbidden}`");
     }
 }
@@ -11604,7 +11669,8 @@ fn evidence_monitoring_is_protected_and_holds_no_object_credential() {
         .map(|line| line.split('#').next().unwrap_or(line).trim_end())
         .filter(|line| !line.trim().is_empty())
         .collect();
-    assert_eq!(triggers, ["  schedule:", r#"    - cron: "45 12 * * *""#, "  workflow_dispatch:"]);
+    assert_eq!(triggers, ["  workflow_dispatch:", "    inputs:", "      expected-main:",
+            "        description: Exact current main SHA to admit for the operation.", "        type: string", "        required: true"]);
     let usage = named_job(FILE, "usage");
     assert!(
         job_condition(&usage)
@@ -11639,7 +11705,8 @@ fn evidence_maintenance_is_never_reached_by_a_pull_request() {
         .map(|line| line.split('#').next().unwrap_or(line).trim_end())
         .filter(|line| !line.trim().is_empty())
         .collect();
-    assert_eq!(triggers, ["  schedule:", r#"    - cron: "15 11 * * *""#, "  workflow_dispatch:"]);
+    assert_eq!(triggers, ["  workflow_dispatch:", "    inputs:", "      expected-main:",
+            "        description: Exact current main SHA to admit for the operation.", "        type: string", "        required: true"]);
     assert!(
         source.contains("\nconcurrency:\n  group: evidence-maintenance\n  cancel-in-progress: false\n"),
         "a second pass waits rather than interrupting a sweep"

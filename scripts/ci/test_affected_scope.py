@@ -3215,9 +3215,9 @@ class PostMergeSchedulingTests(unittest.TestCase):
 
     EVENTS = {
         "ubuntu-latest": ["pull_request", "push", "workflow_dispatch"],
-        "windows-latest": ["push", "schedule", "workflow_dispatch"],
+        "windows-latest": ["push", "workflow_dispatch"],
         "macos-latest": ["pull_request", "push", "workflow_dispatch"],
-        "wsl2-ubuntu": ["push", "schedule", "workflow_dispatch"],
+        "wsl2-ubuntu": ["push", "workflow_dispatch"],
     }
 
     setUp = EventSchedulingTests.setUp
@@ -3250,7 +3250,7 @@ class PostMergeSchedulingTests(unittest.TestCase):
         cases = {
             "pull_request": ["ubuntu-latest", "macos-latest"],
             "push": every,
-            "schedule": ["windows-latest", "wsl2-ubuntu"],
+            "schedule": [],
             "workflow_dispatch": every,
         }
         for event, expected in cases.items():
@@ -3301,8 +3301,8 @@ class PostMergeSchedulingTests(unittest.TestCase):
         self.assertEqual(["ubuntu-latest", "macos-latest"], self.names(plan["environments"]))
         self.assertEqual(
             [
-                {"name": "windows-latest", "events": ["push", "schedule", "workflow_dispatch"]},
-                {"name": "wsl2-ubuntu", "events": ["push", "schedule", "workflow_dispatch"]},
+                {"name": "windows-latest", "events": ["push", "workflow_dispatch"]},
+                {"name": "wsl2-ubuntu", "events": ["push", "workflow_dispatch"]},
             ],
             plan["deferred_environments"],
         )
@@ -3310,13 +3310,17 @@ class PostMergeSchedulingTests(unittest.TestCase):
         self.assertEqual(4, len(labeled["environments"]))
         self.assertNotIn("deferred_environments", labeled)
 
-    def test_the_nightly_recovery_plans_windows_and_wsl2_alone(self) -> None:
-        plan = self.plan(event="schedule")
+    def test_recheck_plans_every_environment_with_one_wsl_archive_owner(self) -> None:
+        plan = self.plan(event="workflow_dispatch")
         self.assertEqual(
-            {"windows-latest", "wsl2-ubuntu"}, {cell["environment"] for cell in plan["cells"]}
+            {"ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu"},
+            {cell["environment"] for cell in plan["cells"]},
         )
+        self.assertNotIn("deferred_environments", plan)
+        wsl_build = next(cell["build"] for cell in plan["cells"] if cell["environment"] == "wsl2-ubuntu")
         self.assertEqual(
-            ["macos-latest"], [entry["name"] for entry in plan["deferred_environments"]]
+            ["ubuntu-latest"],
+            [record["producer"] for record in plan["builds"] if record["key"] == wsl_build],
         )
 
 
@@ -4558,6 +4562,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "test_constraints.py": "repo-deps",
         "test_cross_check.py": "repo-deps",
         "test_evidence_client.py": "repo-deps",
+        "test_evidence_cutover.py": "repo-deps",
         "test_evidence_reuse.py": "repo-deps",
         "test_hosted_observations.py": "repo-deps",
         "test_local_evidence.py": "repo-deps",
@@ -7437,7 +7442,7 @@ class CapacityGuardTests(unittest.TestCase):
             self.assertTrue(out.exists())
             self.assertIn("area_rows", json.loads(accepted.stdout))
 
-    def test_the_real_full_workspace_and_nightly_plans_fit_every_ceiling(self) -> None:
+    def test_the_real_full_workspace_and_recheck_plans_fit_every_ceiling(self) -> None:
         require_tools("cargo", enforced_by=CARGO_ENFORCED_BY)
         metadata = load_metadata(ROOT)
         environments = load_environments(ENVIRONMENTS_CONFIG, today=date.today())
@@ -7447,7 +7452,7 @@ class CapacityGuardTests(unittest.TestCase):
             root=ROOT,
             today=date.today(),
         )
-        for event in (None, "push", "schedule"):
+        for event in (None, "push", "workflow_dispatch"):
             with self.subTest(event=event):
                 plan = calculate_scope(
                     [], ROOT, metadata, environments, policy, True, event=event
@@ -10624,10 +10629,11 @@ class InheritedCoverageEvidenceTests(unittest.TestCase):
         groups = affected_scope.coverage_anchor_groups(
             {"schema_version": 1, "anchors": list(anchors.values())}, head, self.root,
         )
-        plan = calculate_scope(
-            [], self.root, self.metadata, self.table, self.policy,
-            base=self.ZERO, head=head, event="schedule", coverage_groups=groups,
-        )
+        with unittest.mock.patch.object(affected_scope, "evidence_authority", return_value="notes"):
+            plan = calculate_scope(
+                [], self.root, self.metadata, self.table, self.policy,
+                base=self.ZERO, head=head, event="schedule", coverage_groups=groups,
+            )
         self.assertEqual([], schema.validate_resolved_plan(plan))
         return plan
 
@@ -11017,10 +11023,13 @@ class CoverageAnchorTests(unittest.TestCase):
         groups = affected_scope.coverage_anchor_groups(
             document, self.head, self.root, lambda anchor, head, root: (changed.get(anchor, []), [], []),
         )
-        plan = calculate_scope(
-            [], self.root, self.metadata, self.table, self.policy,
-            base="0" * 40, head=self.head, event="schedule", coverage_groups=groups,
-        )
+        # These fixtures stage Git-note evidence in a temporary repository.
+        # A live authority lookup would use the state of an unrelated main.
+        with unittest.mock.patch.object(affected_scope, "evidence_authority", return_value="notes"):
+            plan = calculate_scope(
+                [], self.root, self.metadata, self.table, self.policy,
+                base="0" * 40, head=self.head, event="schedule", coverage_groups=groups,
+            )
         self.assertEqual([], schema.validate_resolved_plan(plan))
         return plan
 
@@ -11762,6 +11771,94 @@ class ReleaseEligibilityTests(unittest.TestCase):
             self.assertEqual([], schema.validate_resolved_plan(printed))
             self.assertEqual([], printed["release_scope"]["packages"])
             self.assertEqual([], printed["cells"])
+
+
+class ReleaseComparisonTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from argparse import Namespace
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve()
+        self.metadata, self.environments, self.policy = release_fixture_workspace(self.root)
+        self.git("init", "-q")
+        self.notes = self.root / "alpha/lib/CHANGELOG.md"
+        self.notes.parent.mkdir(parents=True, exist_ok=True)
+        self.notes.write_text("## [0.1.0]\n\nHistorical notes.\n", encoding="utf-8")
+        self.debt = self.root / "alpha/lib/Cargo.toml"
+        self.debt.write_text("[package]\nname = 'alpha-core'\nversion = '0.1.0'\n", encoding="utf-8")
+        self.anchor = self.commit()
+        self.debt.write_text(self.debt.read_text() + "# policy effect in the earlier range\n", encoding="utf-8")
+        self.base = self.commit()
+        self.debt.write_text(self.debt.read_text().replace("0.1.0", "0.1.1"), encoding="utf-8")
+        self.notes.write_text("## [0.1.1]\n\nReviewed notes.\n\n" + self.notes.read_text(), encoding="utf-8")
+        self.head = self.commit()
+        self.comparison_file = self.root / "comparison.json"
+        self.args = Namespace(release_comparison=str(self.comparison_file), release_guard="guard", head=self.head,
+                              base=self.base, event="push", all=False, files=["alpha/lib/Cargo.toml"],
+                              deleted=[], renamed_from=[])
+        self.verdict = {"outcome": "conforming", "base": self.base, "head": self.head,
+                        "base_tree": self.git("rev-parse", f"{self.base}^{{tree}}"),
+                        "head_tree": self.git("rev-parse", f"{self.head}^{{tree}}"),
+                        "packages": [{"name": "alpha-core", "changelog": "alpha/lib/CHANGELOG.md"}]}
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false",
+             "-c", "core.hooksPath=.git/no-hooks", *args],
+            cwd=self.root, check=True, capture_output=True, text=True,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        ).stdout.strip()
+
+    def commit(self) -> str:
+        self.git("add", "--all")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def compare(self, package_names: list[str]) -> dict:
+        import release_path
+        self.comparison_file.write_text(json.dumps({
+            "schema_version": 1, "reason": "verified", "outcome": "verified", "pr": 8,
+            **{key: self.verdict[key] for key in ("head", "head_tree", "base", "base_tree")},
+            "packages": package_names,
+        }), encoding="utf-8")
+        with unittest.mock.patch.object(release_path, "_guard", return_value=self.verdict):
+            return affected_scope.release_comparison(self.args, self.root, workspace_packages_from(self.metadata), self.policy)
+
+    def test_anchor_debt_keeps_earlier_changes_to_the_same_manifest_and_preserves_full(self) -> None:
+        comparison = self.compare(["alpha-core"])
+        self.assertEqual("conforming", comparison["outcome"])
+        groups = [
+            {"full": False, "environments": ["ubuntu-latest"],
+             "anchors": {"ubuntu-latest": {"anchor": self.anchor}}, "files": ["original"]},
+            {"full": True, "environments": ["windows-latest"], "anchors": {}, "files": []},
+        ]
+        self.assertEqual(["ubuntu-latest"], affected_scope.release_diff(self.args, self.root, comparison, groups))
+        self.assertEqual(["alpha/lib/Cargo.toml"], groups[0]["files"])
+        self.assertEqual([], groups[1]["files"])
+        self.args.all = True
+        self.assertEqual([], affected_scope.release_diff(self.args, self.root, comparison, groups))
+
+    def test_selection_mismatch_preserves_the_original_range(self) -> None:
+        comparison = self.compare(["beta-app"])
+        self.assertEqual("package-selection", comparison["reason"])
+        self.assertEqual([], affected_scope.release_diff(self.args, self.root, comparison, None))
+        self.assertEqual(["alpha/lib/Cargo.toml"], self.args.files)
+
+    def test_committed_consumer_of_changelog_forces_normal_scope(self) -> None:
+        member = next(p for p in self.metadata["packages"] if p["name"] == "alpha-core")
+        source = self.root / "alpha/lib/src/lib.rs"
+        source.parent.mkdir()
+        source.write_text('const NOTES: &str = include_str!("../CHANGELOG.md");\n', encoding="utf-8")
+        member["targets"][0].update(src_path=str(source), name="alpha_core")
+        self.args.head = self.commit()
+        self.verdict["head"] = self.args.head
+        self.verdict["head_tree"] = self.git("rev-parse", "HEAD^{tree}")
+        source.write_text("const WORKTREE_ONLY: &str = \"\";\n", encoding="utf-8")
+        comparison = self.compare(["alpha-core"])
+        self.assertEqual("rejected", comparison["outcome"])
+        self.assertEqual("changelog-input", comparison["reason"])
+        self.assertEqual("alpha/lib/CHANGELOG.md", comparison["path"])
 
 
 if __name__ == "__main__":

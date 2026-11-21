@@ -695,7 +695,7 @@ def collect_run(
 
 
 def recent_scheduled_runs(
-    repository: str, fetch: Fetch = gh_fetch, limit: int = RECOVERY_RUNS
+    repository: str, fetch: Fetch = gh_fetch, limit: int = RECOVERY_RUNS, event: str = "schedule"
 ) -> list[str]:
     """The ids of the newest `limit` completed scheduled `ci.yml` runs on `main`.
 
@@ -708,7 +708,7 @@ def recent_scheduled_runs(
     """
     body = fetch(
         f"repos/{repository}/actions/workflows/{WORKFLOW_FILE}/runs"
-        f"?event=schedule&branch=main&status=completed&per_page={limit}"
+        f"?event={event}&branch=main&status=completed&per_page={limit}"
     )
     try:
         document = json.loads(body)
@@ -720,7 +720,7 @@ def recent_scheduled_runs(
     kept = [
         run for run in runs
         if isinstance(run, dict)
-        and run.get("event") == "schedule"
+        and run.get("event") == event
         and run.get("path") == WORKFLOW_PATH
         and run.get("head_branch") == "main"
         and run.get("status") == "completed"
@@ -739,6 +739,7 @@ def recover_recent(
     repo: Optional[Path] = None,
     fetch: Fetch = gh_fetch,
     limit: int = RECOVERY_RUNS,
+    main_recovery: bool = False,
 ) -> PublishSummary:
     """Publish the observations of every run `recent_scheduled_runs` names.
 
@@ -752,7 +753,12 @@ def recover_recent(
     """
     summary = PublishSummary()
     runs = recent_scheduled_runs(repository, fetch, limit)
-    print(f"hosted_observations: recovering {len(runs)} earlier scheduled run(s): {', '.join(runs) or 'none'}")
+    if main_recovery:
+        runs.extend(recent_scheduled_runs(repository, fetch, limit, "push"))
+        runs.extend(recent_scheduled_runs(repository, fetch, limit, "workflow_dispatch"))
+        runs = sorted(set(runs), key=int, reverse=True)
+
+    print(f"hosted_observations: recovering {len(runs)} earlier main run(s): {', '.join(runs) or 'none'}")
     for run_id in runs:
         with tempfile.TemporaryDirectory(prefix="hosted-observations-") as scratch:
             try:
@@ -851,7 +857,7 @@ def gh_probe(
 def _emit_command(args: argparse.Namespace, fetch: Fetch) -> int:
     try:
         plan = schema.loads_strict(Path(args.plan).read_text(encoding="utf-8"))
-        problems = schema.validate_resolved_plan(plan)
+        problems = schema.validate_resolved_plan(plan, historical=True)
         if problems:
             raise HostedError(f"the resolved plan is invalid: {problems[0]}")
         envelope = build_observation(
@@ -895,7 +901,7 @@ def _publish_command(args: argparse.Namespace, fetch: Fetch) -> int:
     repository = args.repository or os.environ.get("GITHUB_REPOSITORY", "")
     if repository and args.recent and not args.run_id:
         try:
-            return recover_recent(repository, remote=remote, fetch=fetch).exit_status
+            return recover_recent(repository, remote=remote, fetch=fetch, main_recovery=args.main_recovery).exit_status
         except HostedError as error:
             print(f"hosted_observations: cannot list earlier scheduled runs: {error}",
                   file=sys.stderr)
@@ -941,6 +947,7 @@ def main(argv: Optional[list[str]] = None, *, fetch: Fetch = gh_fetch) -> int:
         "--recent", action="store_true",
         help=f"collect the newest {RECOVERY_RUNS} completed scheduled runs' observation artifacts",
     )
+    publish.add_argument("--main-recovery", action="store_true", help="with --recent, include push and dispatch runs on main")
     publish.add_argument("--expect-run-id", help="with --directory, require this run id")
     publish.add_argument("--remote", default="origin")
     publish.add_argument("--no-push", action="store_true")

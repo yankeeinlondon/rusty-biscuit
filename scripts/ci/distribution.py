@@ -806,11 +806,15 @@ class R2Authorization:
     manifest_sha256: str
     manifest_bytes: int
     release_id: int
+    approval: dict[str, Any] | None = None
 
     def as_json(self) -> dict[str, Any]:
-        return {"kind": "r2-authorization", "tag": self.tag, "head": self.head,
+        proof = {"kind": "r2-authorization", "tag": self.tag, "head": self.head,
                 "manifest": {"sha256": self.manifest_sha256, "bytes": self.manifest_bytes},
-                "release_id": self.release_id}
+                 "release_id": self.release_id}
+        if self.approval is not None:
+            proof["approval"] = self.approval
+        return proof
 
 
 DISTRIBUTION_PROOF_STATES = ("proven", "absent", "unpublished", "conflict")
@@ -832,9 +836,9 @@ def parse_distribution_proof(text: str, *, source: str, tag: str) -> tuple[str, 
         return value
 
     try:
-        document = json.loads(text)
-    except ValueError as error:
-        raise fail("", f"is not JSON: {error}") from None
+        document = load_json(text, source=source)
+    except DistributionError as error:
+        raise fail("", f"is not JSON: {error.message.removeprefix('invalid JSON: ')}") from None
     if not isinstance(document, dict) or set(document) != DISTRIBUTION_PROOF_FIELDS:
         raise fail("", f"must be an object with exactly {sorted(DISTRIBUTION_PROOF_FIELDS)}")
     if document["kind"] != "distribution_proof" or document["schema_version"] != 1 or type(document["schema_version"]) is not int:
@@ -854,7 +858,7 @@ def parse_distribution_proof(text: str, *, source: str, tag: str) -> tuple[str, 
         if raw is not None:
             raise fail(".proof", f"must be null when the state is {state!r}")
         return state, None, reasons
-    if not isinstance(raw, dict) or set(raw) != R2_PROOF_FIELDS or raw["kind"] != "r2-authorization":
+    if not isinstance(raw, dict) or set(raw) not in (R2_PROOF_FIELDS, R2_PROOF_FIELDS | {"approval"}) or raw["kind"] != "r2-authorization":
         raise fail(".proof", f"must be an r2-authorization with exactly {sorted(R2_PROOF_FIELDS)}")
     if raw["tag"] != tag:
         raise fail(".proof.tag", f"must be {tag!r}, found {raw['tag']!r}")
@@ -865,8 +869,21 @@ def parse_distribution_proof(text: str, *, source: str, tag: str) -> tuple[str, 
         raise fail(".proof.manifest", "must be exactly {sha256, bytes}")
     if not isinstance(manifest["sha256"], str) or not _HEX64.match(manifest["sha256"]):
         raise fail(".proof.manifest.sha256", f"must be 64 lowercase hex digits, found {manifest['sha256']!r}")
+    approval = None
+    if "approval" in raw:
+        approval = raw["approval"]
+        if not isinstance(approval, dict) or set(approval) != {"base", "pr", "guard"}:
+            raise fail(".proof.approval", "must be exactly {base, pr, guard}")
+        if not isinstance(approval["base"], str) or not _SHA.fullmatch(approval["base"]) or approval["base"] == raw["head"]:
+            raise fail(".proof.approval.base", "must be the distinct proven commit")
+        integer(approval["pr"], ".proof.approval.pr")
+        guard = approval["guard"]
+        if (not isinstance(guard, dict) or set(guard) != {"sha256", "bytes"}
+                or not isinstance(guard["sha256"], str) or not _HEX64.fullmatch(guard["sha256"])):
+            raise fail(".proof.approval.guard", "must carry a full guard verdict digest and size")
+        integer(guard["bytes"], ".proof.approval.guard.bytes")
     proof = R2Authorization(tag, raw["head"], manifest["sha256"], integer(manifest["bytes"], ".proof.manifest.bytes"),
-                            integer(raw["release_id"], ".proof.release_id"))
+                            integer(raw["release_id"], ".proof.release_id"), approval)
     return state, proof, reasons
 
 

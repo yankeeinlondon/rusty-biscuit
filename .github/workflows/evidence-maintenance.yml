@@ -6,16 +6,19 @@ name: Evidence maintenance
 # sweeps at least a day apart both found unreferenced (`retention sweep`).
 # The rules are in `evidence-client/docs/retention.md`.
 #
-# PROTECTED. It runs on a schedule and by dispatch on the default branch
+# PROTECTED. It runs by dispatch on the default branch
 # only, never on a pull request event, and checks out the default branch.
 # The writer credential comes from the `evidence-operator` environment, whose
 # deployment branch policy admits the default branch alone. On the Git-note
 # path, and while the authority is paused, there is nothing to maintain and
 # nothing runs. A failure fails this workflow, never `ci-gate`.
 on:
-  schedule:
-    - cron: "15 11 * * *" # after the 08:00 UTC Continuous integration recovery run
   workflow_dispatch:
+    inputs:
+      expected-main:
+        description: Exact current main SHA to admit for the operation.
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -44,10 +47,24 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
+      - name: Verify protected dispatch admission
+        shell: bash
+        env:
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$GITHUB_SHA" ]]
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
+      - name: Set up the pinned authority reader
+        if: hashFiles('.github/ci/evidence-client-pin.json') != ''
+        uses: ./.github/actions/setup-evidence-client
       - name: Read the evidence authority
         id: authority
         shell: bash
         env:
+          GITHUB_TOKEN: ${{ github.token }}
           EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
           EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
           EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
@@ -81,17 +98,29 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Verify protected dispatch admission
+        shell: bash
+        env:
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" =~ ^[0-9a-f]{40}$ && "$EXPECTED_MAIN" == "$GITHUB_SHA" ]]
+          [[ "$EXPECTED_MAIN" == "$(git rev-parse HEAD)" ]]
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
       - name: Set up the evidence client
+        id: setup
         uses: ./.github/actions/setup-evidence-client
-      # Pull requests closed in the last seven days, so a missed day is
-      # covered by the next one; they are among the hundred most recently
+      # Pull requests closed in the last seven days are among the hundred most recently
       # updated closed ones. Certification is idempotent; a merged pull
       # request whose promotion is not acknowledged yet is refused and
-      # retried here tomorrow.
+      # retried during the next maintenance dispatch.
       - name: Certify recently closed pull requests
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
           EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
           EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
           EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
@@ -104,6 +133,7 @@ jobs:
             --jq ".[] | select(.closed_at != null and .closed_at >= \"${since}\") | .number")"
           failed=""
           for number in ${numbers}; do
+            [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
             evidence-client retention certify --pull-request "${number}" || failed="${failed} #${number}"
           done
           if [ -n "${failed}" ]; then
@@ -112,11 +142,23 @@ jobs:
           fi
       # A sweep that cannot read every listing deletes nothing.
       - name: Sweep released revisions and unreferenced blobs
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
         shell: bash
         env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_TOKEN: ${{ github.token }}
+          EXPECTED_MAIN: ${{ inputs.expected-main }}
           EVIDENCE_R2_ENDPOINT: ${{ secrets.EVIDENCE_R2_ENDPOINT }}
           EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
           EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
           EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
-        run: evidence-client retention sweep
+        run: |
+          set -euo pipefail
+          [[ "$EXPECTED_MAIN" == "$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')" ]]
+          evidence-client retention sweep --output json > retention-sweep.json
+      - name: Keep the retention receipt
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v6
+        with:
+          name: retention-sweep-${{ github.run_attempt }}
+          path: retention-sweep.json

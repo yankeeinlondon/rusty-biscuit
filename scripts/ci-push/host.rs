@@ -251,6 +251,13 @@ impl PushSession for HostSession<'_> {
         ci_environment(&os.os_type, &os.kernel).map(str::to_owned)
     }
 
+    fn evidence_authority(&mut self, runtime: &tokio::runtime::Runtime) -> evidence_client::migration::AuthorityReading {
+        let home = self.home();
+        runtime.block_on(evidence_client::migration::github_authority(
+            |name| std::env::var(name).ok(), home.as_deref(),
+        ))
+    }
+
     fn evidence_store(&mut self) -> EvidenceStore {
         let home = self.home();
         let configured = evidence_client::config::load(|name| std::env::var(name).ok(), home.as_deref())
@@ -260,6 +267,56 @@ impl PushSession for HostSession<'_> {
             Ok(Some(store)) => EvidenceStore::Configured(Arc::new(store)),
             Err(error) => EvidenceStore::Invalid(error.to_string()),
         }
+    }
+
+    fn evaluate_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, git: &dyn evidence_client::GitObjects,
+        store: &EvidenceStore, request: &evidence_client::VerificationRequest,
+    ) -> Result<evidence_client::VerificationResult, evidence_client::EvidenceError> {
+        use evidence_client::github::{Discovery, GitHubForge};
+        use evidence_client::qualification::{InboxReader, InboxRound, evaluate_sources};
+        let context = request.context();
+        let env = |name: &str| std::env::var(name).ok();
+        let forge = GitHubForge::from_env(&context.full_name, env)?;
+        let inbox = GitHubForge::for_inbox(&context.full_name, env);
+        let (discovery, unavailable);
+        let (provider, scoped_forge): (&dyn InboxReader, &dyn evidence_client::Forge) = match &inbox {
+            Ok(forge) => {
+                discovery = Discovery { forge, git, repository_id: context.repository_id };
+                (&discovery, forge)
+            }
+            Err(error) => {
+                struct Unavailable(String);
+                #[async_trait::async_trait]
+                impl InboxReader for Unavailable {
+                    async fn discover(&self, _: &mut evidence_client::provenance::DiscoveryBudget) -> InboxRound {
+                        InboxRound { diagnostics: vec![self.0.clone()], ..InboxRound::default() }
+                    }
+                }
+                unavailable = Unavailable(format!("inbox-unavailable: {error}"));
+                (&unavailable, &forge)
+            }
+        };
+        let storage = match store {
+            EvidenceStore::Configured(store) => Some(store.as_ref()),
+            _ => None,
+        };
+        let mut result = runtime.block_on(evaluate_sources(context, git, scoped_forge, storage, request, Some(provider)))?;
+        if let EvidenceStore::Invalid(problem) = store {
+            result.rejections.push(format!("durable-evidence-unavailable: {problem}"));
+        }
+        Ok(result)
+    }
+
+    fn submit_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, remote: &str,
+        bundle: &evidence_client::pending::PendingBundle,
+    ) -> Result<String, evidence_client::EvidenceError> {
+        let remote = self.url.as_deref().unwrap_or(remote);
+        let (reference, commit) = runtime.block_on(evidence_client::inbox_transport::submit_saved(
+            self.repository.root(), remote, bundle,
+        ))?;
+        Ok(format!("{reference}@{}", commit.0))
     }
 
     fn evidence_git(&mut self) -> Result<Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {

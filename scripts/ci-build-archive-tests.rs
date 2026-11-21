@@ -1474,8 +1474,7 @@ fn which(name: &str) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-#[test]
-fn the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach() {
+fn relocated_archive_runs_tier_without_a_compiler(tier: &str, expected: usize) {
     let dir = Scratch::new("relocate");
     let produced = produce_fixture(dir.path());
 
@@ -1501,48 +1500,61 @@ fn the_archive_runs_every_tier_from_another_checkout_with_no_compiler_in_reach()
     fs::create_dir_all(&extract).expect("creating the extraction directory");
     let archive = produced.out.join(&produced.manifest.archive.file);
 
-    for (tier, expected) in [("L1", 6_usize), ("L2", 1), ("browser", 1)] {
-        let output = Command::new("cargo-nextest")
-            .env("NEXTEST_PROFILE", "default")
-            .arg("nextest")
-            .arg("run")
-            .arg("--archive-file")
-            .arg(&archive)
-            .arg("--workspace-remap")
-            .arg(&checkout)
-            .arg("--extract-to")
-            .arg(&extract)
-            .arg("--extract-overwrite")
-            .arg("-E")
-            .arg(tier_filter(tier))
-            .arg("--no-tests=fail")
-            .env("PATH", &path)
-            .env_remove("RUSTC")
-            .env_remove("CARGO")
-            .current_dir(dir.path())
-            .output()
-            .expect("running the archive");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            output.status.success(),
-            "the {tier} tier must run from the archive:\n{stderr}"
-        );
-        // nextest says "1 test run" and "2 tests run"; match the part that
-        // does not inflect.
-        assert!(
-            stderr.contains(&format!("run: {expected} passed")),
-            "the {tier} tier must run {expected} test(s):\n{stderr}"
-        );
-        assert!(
-            !stderr.contains("Compiling") && !stderr.contains("Finished"),
-            "a consumer must not compile:\n{stderr}"
-        );
-    }
+    let output = Command::new("cargo-nextest")
+        .env("NEXTEST_PROFILE", "default")
+        .arg("nextest")
+        .arg("run")
+        .arg("--archive-file")
+        .arg(&archive)
+        .arg("--workspace-remap")
+        .arg(&checkout)
+        .arg("--extract-to")
+        .arg(&extract)
+        .arg("--extract-overwrite")
+        .arg("-E")
+        .arg(tier_filter(tier))
+        .arg("--no-tests=fail")
+        .env("PATH", &path)
+        .env_remove("RUSTC")
+        .env_remove("CARGO")
+        .current_dir(dir.path())
+        .output()
+        .expect("running the archive");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success(),
+        "the {tier} tier must run from the archive:\n{stderr}"
+    );
+    // nextest says "1 test run" and "2 tests run"; match the part that
+    // does not inflect.
+    assert!(
+        stderr.contains(&format!("run: {expected} passed")),
+        "the {tier} tier must run {expected} test(s):\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Compiling") && !stderr.contains("Finished"),
+        "a consumer must not compile:\n{stderr}"
+    );
 
     // And the producer's target tree stayed hidden throughout, so nothing
     // silently fell back to it.
     assert!(!produced.target.exists());
     assert!(hidden.exists());
+}
+
+#[test]
+fn relocated_archive_runs_l1_without_a_compiler() {
+    relocated_archive_runs_tier_without_a_compiler("L1", 6);
+}
+
+#[test]
+fn relocated_archive_runs_l2_without_a_compiler() {
+    relocated_archive_runs_tier_without_a_compiler("L2", 1);
+}
+
+#[test]
+fn relocated_archive_runs_headless_web_without_a_compiler() {
+    relocated_archive_runs_tier_without_a_compiler("browser", 1);
 }
 
 /// Copy `source` to `destination`, skipping the build outputs a second checkout
@@ -1565,16 +1577,12 @@ fn copy_tree(source: &Path, destination: &Path) {
     }
 }
 
-#[test]
-fn the_canonical_tier_recipes_run_the_fixture_archive_without_rebuilding_it() {
+fn canonical_recipe_runs_the_fixture_archive_without_rebuilding_it(recipe: &str) {
     // Validation checkpoint 3's recipe half: the same three `just` entry points
     // CI calls, in archive mode, over the relocated fixture.
     let dir = Scratch::new("recipes");
-    let produced = produce_fixture(dir.path());
-    let checkout = dir.path().join("second-checkout");
-    copy_tree(&dir.path().join("workspace"), &checkout);
-    fs::rename(&produced.target, dir.path().join("target-hidden"))
-        .expect("hiding the producer target directory");
+    let produced = shared_fixture(dir.path());
+    let checkout = &produced.workspace;
 
     let archive = produced.out.join(&produced.manifest.archive.file);
     let extract = dir.path().join("extracted");
@@ -1589,39 +1597,52 @@ fn the_canonical_tier_recipes_run_the_fixture_archive_without_rebuilding_it() {
     let staging = dir.path().join("junit");
     fs::create_dir_all(&staging).expect("creating the staging directory");
 
-    for recipe in ["_test", "_test_l2", "_test_browser"] {
-        let output = Command::new("just")
-            .arg("--justfile")
-            .arg(repo_root().join("justfile"))
-            .arg("--working-directory")
-            .arg(repo_root())
-            .arg(recipe)
-            .arg("archive-portability")
-            .arg(format!("--archive-file={}", recipe_path(&archive)))
-            .arg(format!("--workspace-remap={}", recipe_path(&checkout)))
-            .arg(format!("--extract-to={}", recipe_path(&extract)))
-            .arg("--extract-overwrite")
-            // The standalone driver, because the consumer has no Cargo.
-            .env("BISCUIT_NEXTEST_BIN", "cargo-nextest nextest")
-            .env("NEXTEST_PROFILE", "default")
-            // JUnit staging asks Cargo where the target directory is when it is
-            // not told; an archive consumer tells it.
-            .env("BISCUIT_JUNIT_TARGET_DIR", &staging)
-            .env("BISCUIT_JUNIT_WORKSPACE_ROOT", &checkout)
-            .env("PATH", &path)
-            .output()
-            .expect("running the canonical recipe");
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success(),
-            "just {recipe} must run the archive:\nstdout:\n{stdout}\nstderr:\n{stderr}"
-        );
-        assert!(
-            !stderr.contains("Compiling"),
-            "just {recipe} must not compile:\n{stderr}"
-        );
-    }
+    let output = Command::new("just")
+        .arg("--justfile")
+        .arg(repo_root().join("justfile"))
+        .arg("--working-directory")
+        .arg(repo_root())
+        .arg(recipe)
+        .arg("archive-portability")
+        .arg(format!("--archive-file={}", recipe_path(&archive)))
+        .arg(format!("--workspace-remap={}", recipe_path(checkout)))
+        .arg(format!("--extract-to={}", recipe_path(&extract)))
+        .arg("--extract-overwrite")
+        // The standalone driver, because the consumer has no Cargo.
+        .env("BISCUIT_NEXTEST_BIN", "cargo-nextest nextest")
+        .env("NEXTEST_PROFILE", "default")
+        // JUnit staging asks Cargo where the target directory is when it is
+        // not told; an archive consumer tells it.
+        .env("BISCUIT_JUNIT_TARGET_DIR", &staging)
+        .env("BISCUIT_JUNIT_WORKSPACE_ROOT", checkout)
+        .env("PATH", &path)
+        .output()
+        .expect("running the canonical recipe");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "just {recipe} must run the archive:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+    );
+    assert!(
+        !stderr.contains("Compiling"),
+        "just {recipe} must not compile:\n{stderr}"
+    );
+}
+
+#[test]
+fn the_canonical_l1_recipe_runs_the_fixture_archive_without_rebuilding_it() {
+    canonical_recipe_runs_the_fixture_archive_without_rebuilding_it("_test");
+}
+
+#[test]
+fn the_canonical_l2_recipe_runs_the_fixture_archive_without_rebuilding_it() {
+    canonical_recipe_runs_the_fixture_archive_without_rebuilding_it("_test_l2");
+}
+
+#[test]
+fn the_canonical_headless_web_recipe_runs_the_fixture_archive_without_rebuilding_it() {
+    canonical_recipe_runs_the_fixture_archive_without_rebuilding_it("_test_browser");
 }
 
 #[test]
@@ -2582,8 +2603,11 @@ fn a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart() {
     let dir = Scratch::new("shared-deps-combined");
     let output = Command::new("cargo")
         .env("NEXTEST_PROFILE", "default")
+        .env("RUSTC_WRAPPER", "")
+        .env("CARGO_BUILD_RUSTC_WRAPPER", "")
         .arg("nextest")
         .arg("run")
+        .arg("--offline")
         .arg("--manifest-path")
         .arg(shared_deps_workspace().join("Cargo.toml"))
         .arg("--workspace")

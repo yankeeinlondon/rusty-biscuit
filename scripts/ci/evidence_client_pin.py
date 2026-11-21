@@ -9,7 +9,8 @@ the published release, never written by hand:
 
     evidence_client_pin.py generate --provenance distribution-provenance.json \\
         --compatibility compatibility.json --release release.json \\
-        --commit <peeled tag commit> --out .github/ci/evidence-client-pin.json
+        --commit <peeled tag commit> --archives <download directory> \
+        --out .github/ci/evidence-client-pin.json
     evidence_client_pin.py check [PIN]
 
 `--provenance` is the Release's downloaded provenance asset, `--compatibility`
@@ -173,6 +174,20 @@ def render(pin: dict[str, Any]) -> str:
     return json.dumps(pin, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def verify_archives(pin: Any, directory: Path) -> None:
+    """Require the corresponding downloads before publishing a candidate pin."""
+    for asset in pin.assets.values():
+        path = directory / asset.name
+        try:
+            size = path.stat().st_size
+            if size != asset.size:
+                raise SetupError("size mismatch", f"{path}: found {size}, expected {asset.size}")
+            if install.file_sha256(path) != asset.sha256:
+                raise SetupError("digest mismatch", f"{path}: SHA-256 differs from the release")
+        except OSError as error:
+            raise SetupError("asset unavailable", f"{path}: {error}") from None
+
+
 def write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=path.parent, prefix=f".{path.name}.",
@@ -189,6 +204,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     generate.add_argument("--compatibility", type=Path, required=True)
     generate.add_argument("--release", type=Path, required=True)
     generate.add_argument("--commit", required=True)
+    generate.add_argument("--archives", type=Path, required=True)
     generate.add_argument("--out", type=Path, required=True)
     check = commands.add_parser("check", help="validate a pin file")
     check.add_argument("pin", type=Path, nargs="?", default=DEFAULT_PIN)
@@ -203,6 +219,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         pin = build_pin(_read(args.provenance), compatibility, release, args.commit,
                         provenance_source=str(args.provenance), compatibility_source=str(args.compatibility),
                         release_source=str(args.release))
+        verify_archives(install.validate_pin(pin, "generated pin"), args.archives)
         write(args.out, render(pin))
     except SetupError as error:
         print(f"evidence_client_pin: {error}", file=sys.stderr)

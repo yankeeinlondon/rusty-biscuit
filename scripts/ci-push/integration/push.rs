@@ -143,7 +143,10 @@ fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewe
     let mut path = vec![gates.bin()];
     path.extend(std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()));
     let url = repository.remote.to_str().unwrap();
-    let mut child = Command::new(biscuit_test_harness::bin_exe!("ci-push"))
+    super::evidence_fixture::seed_notes_authority(&repository.home);
+    let mut command = Command::new(biscuit_test_harness::bin_exe!("ci-push"));
+    super::evidence_fixture::offline_authority(&mut command);
+    let mut child = command
         .args(["origin", url])
         .current_dir(&repository.checkout)
         .env("PATH", std::env::join_paths(path).unwrap())

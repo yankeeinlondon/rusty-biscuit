@@ -2628,13 +2628,13 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         document.update(overrides)
         return document
 
-    def test_version_7_is_the_plans_schema_and_the_receipts_do_not_move(self):
+    def test_version_8_is_the_plans_schema_and_the_receipts_do_not_move(self):
         self.assertEqual(
-            7,
+            8,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "the direct-cell-execution fields (rows, the skip policy, and an "
             "executing L2 cell's backends) reached 6 on their own branch while "
-            "the archive-path guard's scope took 5 on main; 7 names the union",
+            "the archive-path guard's scope first joined in v7; v8 carries failed evidence",
         )
         self.assertEqual([], schema.validate_resolved_plan(self.v5_plan(), today="2026-09-20"))
         # The version-5 plan schema moves alone: validation receipts stay
@@ -2644,11 +2644,11 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(1, schema.LEGACY_RECEIPT_SCHEMA_VERSION)
         self.assertEqual(1, schema.SCOPE_RECEIPT_SCHEMA_VERSION)
         shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(7, shipped["resolved_plan"]["schema_version"])
+        self.assertEqual(8, shipped["resolved_plan"]["schema_version"])
 
     def test_a_version_4_plan_is_refused_by_version_before_field_set(self):
         self.assertEqual(
-            7,
+            8,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "a version-4 refusal only exists once the tool writes a later plan schema",
         )
@@ -2662,7 +2662,7 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(
             [
                 "unknown-schema-version: resolved plan is version 4, this tool "
-                "writes 7"
+                "writes 8"
             ],
             problems,
         )

@@ -89,7 +89,7 @@ nowhere else.
 
 ## `ci.yml`'s jobs
 
-`ci.yml` defines exactly 12 top-level jobs, and a contract test
+`ci.yml` defines exactly 13 top-level jobs, and a contract test
 (`ci_defines_exactly_the_surviving_top_level_jobs`) pins the set:
 
 | job | blocks the merge? | what it is for |
@@ -102,9 +102,10 @@ nowhere else.
 | `area-drift` | yes | checks that the planner's areas match `sniff`; skipped when nothing can move area derivation |
 | `permission-scope` | yes | reports whether the change may widen the repository's committed permissions, using only the base commit's trusted code, as one pull-request comment when it may; compiles the checker only when a permission input changed, and fails only when the checker errors |
 | `ci-gate` | yes — **the required check** | a policy-free fold of the seven above |
-| `promote` | no | R2 path only: copies merged pull requests' evidence into `main` before a post-merge or nightly run plans; holds the writer credential through the `evidence-operator` environment |
-| `certify-nightly` | no | Git-note path only: publishes successful nightly coverage certifications; failure still fails the scheduled run |
-| `publish-observations` | no | Git-note path only: publishes finished post-merge and nightly cells' observations; failure still fails the run |
+| `release-guard` | yes, for Release PRs | reports the verified release comparison from the resolved plan |
+| `promote` | no | R2 path only: copies merged pull requests' evidence into `main` before a post-merge or re-check run plans; holds the writer credential through the `evidence-operator` environment |
+| `certify-nightly` | no | Git-note path only: publishes successful re-check coverage certifications |
+| `publish-observations` | no | Git-note path only: publishes finished post-merge and re-check cells' observations; failure still fails the run |
 | `ci-reporting` | no (`continue-on-error: true`) | renders one reader-facing report of the run |
 
 There is no job that owns a test suite on CI's behalf. Every suite belongs to a
@@ -344,7 +345,7 @@ outside `ci-gate`'s fold) downloads the run's `observation-*` artifacts, drops a
 conventional `junit-<package>-<gate>-<environment>` artifact name. `hosted_observations.gh_probe`
 is the `report_probe` for `verify_cells`: it downloads the producer run's artifact and credits the
 cell only when the cited bytes and proof digests match. A run whose publisher never ran is recovered
-automatically: the nightly's `scope` job runs `hosted_observations.py publish --recent --no-push`
+automatically: a main re-check runs `hosted_observations.py publish --recent --main-recovery --no-push`
 before it plans and verifies (the newest `RECOVERY_RUNS` = 5 completed scheduled `ci.yml` runs on `main`, any
 conclusion; recorded in its own checkout only, with its existing `actions: read`), and
 `publish-observations` runs `publish --recent` with a push from a full-history checkout. Expired
@@ -434,25 +435,12 @@ run it. One exception: an unscheduled environment that **produces** for a
 scheduled archive-only guest stays in the plan's table for its build records
 and its preflight runner, still cell-less, and is listed in
 `producing_environments` as `{name, for}` instead of in `deferred_environments`
-(fixes/2026-09-19-nightly-scope). The shipped policy
-(fixes/2026-09-18-ci-cadence, narrowed 2026-09-19): `ubuntu-latest` on
-`pull_request`, `push`, and `workflow_dispatch`; `macos-latest` the same,
-since the development Mac proves it on every push through the hook;
-`windows-latest` and `wsl2-ubuntu` on `push`, `schedule`, and
-`workflow_dispatch`. So a pull request proves Linux and macOS; the post-merge
-push proves all four, its Linux and macOS cells narrowed by the pull
-request's same-tree proof; and the nightly `schedule` (08:00 UTC, `ci.yml`) is
-recovery for native Windows and WSL2 — each
-over the packages that changed since the newest successful run that proved
-*that* environment (`reuse_validation.py nightly-anchors` on the Git-note
-path, `evidence-client anchors read` on the R2 path; the full gated
-workspace, with a coded reason, when there is none), plus every cell current
-policy requires that the anchor did not certify under the same coverage
-contract, plus every certified cell that later published evidence contradicts
-(an unsuperseded qualifying failure, or an unordered pass and failure; the
-anchor's `reopened_cells`, `.github/ci/schemas/README.md`), with Linux compiling WSL2's
-archives and hosting nothing else. The `ci:all-os` label plans every environment for a pull request; it is
-read from the event payload, so it takes effect on the next push.
+(fixes/2026-09-19-nightly-scope). The current table schedules Linux and macOS on pull requests, and all
+four environments on pushes to `main` and dispatch. A main re-check plans
+from the environment's coverage anchor, with full gated scope as the
+fallback. WSL2 still uses the one Linux archive producer. The
+`ci:all-os` label takes effect on the next push to a pull request.
+See [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md).
 
 `lint` and `check` are single-environment gates hosted on `ubuntu-latest`, so
 a plan that does not carry Linux (a push whose pull request validation proved

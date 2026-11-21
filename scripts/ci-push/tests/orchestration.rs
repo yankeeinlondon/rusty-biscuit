@@ -165,9 +165,12 @@ pub(super) struct Fake {
     /// The evidence store the host is configured for; none by default, so
     /// the Git-note path is authoritative.
     pub(super) store: EvidenceStore,
+    pub(super) authority: evidence_client::migration::AuthorityReading,
     /// `record-cells` prints a valid version-2 receipt of the staged
     /// reports instead of a stub.
     pub(super) valid_receipt: bool,
+    pub(super) inbox_attempts: usize,
+    pub(super) inbox_failure: bool,
     /// Each `--apply-to` run's `(flag, file contents)` of its evidence
     /// inputs, read before the staging directory goes.
     pub(super) applied: Vec<HashMap<String, Vec<u8>>>,
@@ -219,7 +222,10 @@ impl Fake {
             head_unreadable: false,
             status_unreadable: false,
             store: EvidenceStore::Unconfigured,
+            authority: super::bucket::reading("notes"),
             valid_receipt: false,
+            inbox_attempts: 0,
+            inbox_failure: false,
             applied: Vec::new(),
             cancelled: Cell::new(None),
             arguments_seen: Vec::new(),
@@ -497,6 +503,16 @@ impl PushSession for Fake {
         if let Some((name, body)) = gates.report {
             std::fs::write(reports.join(name), body).unwrap();
         }
+        if variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") && self.valid_receipt {
+            let directory = reports.join("public-listings").join("L1");
+            std::fs::create_dir_all(&directory).unwrap();
+            std::fs::write(directory.join("alpha.json"), r#"{
+                "schema_version":2, "environment":"macos-latest", "tier":"L1",
+                "target":"aarch64-apple-darwin", "nextest_version":"cargo-nextest 0.9.100",
+                "from_archive":false, "selection":{"filter":"all()","profile":"default","test_args":""},
+                "packages":{"alpha":{"tests":["alpha::suite::works"],"ignored":[],"excluded":[]}}
+            }"#).unwrap();
+        }
         if gates.manifest {
             std::fs::write(reports.join("manifest.jsonl"), "{\"cell\": \"alpha\"}\n").unwrap();
         }
@@ -528,8 +544,35 @@ impl PushSession for Fake {
         self.environment.map(str::to_owned)
     }
 
+    fn evidence_authority(&mut self, _: &tokio::runtime::Runtime) -> evidence_client::migration::AuthorityReading {
+        self.authority.clone()
+    }
+
     fn evidence_store(&mut self) -> EvidenceStore {
         self.store.clone()
+    }
+
+    fn evaluate_evidence(
+        &mut self, runtime: &tokio::runtime::Runtime, git: &dyn evidence_client::GitObjects,
+        store: &EvidenceStore, request: &evidence_client::VerificationRequest,
+    ) -> Result<evidence_client::VerificationResult, evidence_client::EvidenceError> {
+        let store = match store {
+            EvidenceStore::Configured(store) => store.as_ref(),
+            EvidenceStore::Invalid(problem) => return Err(evidence_client::EvidenceError::Unavailable(problem.clone())),
+            EvidenceStore::Unconfigured => return Err(evidence_client::EvidenceError::Unavailable("no bucket read".to_owned())),
+        };
+        let forge = evidence_client::github::GitHubForge::from_env(&request.context().full_name, |_| None)?;
+        runtime.block_on(evidence_client::qualification::evaluate_sources(request.context(), git, &forge, Some(store), request, None))
+    }
+
+    fn submit_evidence(
+        &mut self, _: &tokio::runtime::Runtime, _: &str, _: &evidence_client::pending::PendingBundle,
+    ) -> Result<String, evidence_client::EvidenceError> {
+        self.inbox_attempts += 1;
+        if self.inbox_failure {
+            return Err(evidence_client::EvidenceError::Unavailable("fixture inbox transport".to_owned()));
+        }
+        Ok("refs/heads/evidence/inbox/fixture".to_owned())
     }
 
     fn evidence_git(

@@ -1822,7 +1822,7 @@ _expected_manifest tier specs *args="":
             | jq -R 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0)) | unique')"
     fi
 
-    out="${stage}/expected-{{ tier }}.json"
+    out="${BISCUIT_CI_EXPECTED_OUTPUT:-${stage}/expected-{{ tier }}.json}"
     jq -s \
         --arg environment "${environment}" \
         --arg tier '{{ tier }}' \

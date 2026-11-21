@@ -90,7 +90,7 @@ const COMPLETION_RECORD_SCHEMA_VERSION: u64 = 1;
 
 /// Version of the resolved execution plan this tool reads
 /// (`scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-const PLAN_SCHEMA_VERSION: u32 = 7;
+const PLAN_SCHEMA_VERSION: u32 = 8;
 
 /// Version of `.github/ci/environments.json`
 /// (`scripts/ci/affected_scope.py::ENVIRONMENTS_SCHEMA_VERSION`). Version 2
@@ -336,9 +336,8 @@ impl fmt::Display for Origin {
 /// `report` records where, so a reviewer can ask for it.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 struct Evidence {
-    /// `refs/notes/ci-local/<environment>`, or the credential-free store
-    /// locator `r2:rb/<index-key>#<observation-id>` (`r2:rb/legacy/...` for an
-    /// imported version-1 receipt).
+    /// A Git notes ref, an inbox ref with its exact commit, or a durable
+    /// R2 record locator.
     #[serde(rename = "ref")]
     reference: String,
     /// The store revision the locator was read at, when the verifier named one.
@@ -1594,6 +1593,8 @@ struct PlanCell {
     #[serde(default)]
     evidence: Option<PlanEvidence>,
     #[serde(default)]
+    failure_reason: Option<String>,
+    #[serde(default)]
     gap: Option<PlanGap>,
     #[serde(default)]
     prohibition: Option<PlanProhibition>,
@@ -1763,7 +1764,7 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
     let Some(evidence) = &cell.evidence else {
         bail!("reused cell {name} carries no evidence record; nothing proves it");
     };
-    if cell.state != "reused" || !cell.origin.is_reused() {
+    if !matches!(cell.state.as_str(), "reused" | "known-failure") || !cell.origin.is_reused() {
         bail!(
             "reused cell {name} is in state `{}` with origin `{}`; a reused result is \
              `reused` and produced off this run",
@@ -1868,7 +1869,14 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             ));
         }
 
-        if cell.execution == "reuse" {
+        if cell.state == "known-failure" && (cell.execution != "omit"
+            || cell.evidence.as_ref().and_then(|evidence| evidence.outcome.as_deref()) != Some("fail")
+            || cell.failure_reason.as_deref().is_none_or(str::is_empty))
+        {
+            bail!("known failure {}/{}/{} needs a failure reason and proof and must omit execution",
+                cell.package, cell.environment, cell.gate);
+        }
+        if cell.execution == "reuse" || cell.state == "known-failure" {
             check_reused_proof(cell)?;
             let evidence = cell.evidence.as_ref();
             let counts = evidence.and_then(|record| record.counts);
@@ -1893,6 +1901,9 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             }
             if link.reference.is_empty() {
                 link.reference = format!("refs/notes/ci-local/{}", cell.environment);
+            }
+            if let Some(reason) = &cell.failure_reason {
+                link.measurements = reason.clone();
             }
             expectation.reused = Some(ReusedResult {
                 origin: evidence
@@ -4142,8 +4153,7 @@ fn render_grid(rollup: &Rollup) -> String {
     if !reused.is_empty() {
         out.push_str(
             "### Reused results\n\nNo test runner started for these cells. Their evidence \
-             is the record that carried the receipt (a Git notes ref or an `r2:` \
-             evidence-store locator); the full report stays on the producing host.\n\n\
+             names its source, including the exact inbox commit or durable revision when available.\n\n\
              | cell | origin | measurements | evidence |\n| --- | --- | --- | --- |\n",
         );
         for cell in reused {

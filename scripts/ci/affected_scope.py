@@ -255,6 +255,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_constraints.py",
             "test_cross_check.py",
             "test_evidence_client.py",
+            "test_evidence_cutover.py",
             "test_evidence_reuse.py",
             "test_hosted_observations.py",
             "test_local_evidence.py",
@@ -2602,7 +2603,7 @@ def is_global_path(raw_file: str) -> bool:
     return normalized in GLOBAL_PATHS or normalized.startswith(GLOBAL_PREFIXES)
 
 
-def diff_against(base_ref: str, path: str) -> str | None:
+def diff_against(base_ref: str, path: str, *, root: Path = ROOT) -> str | None:
     """Unified diff of `path` between `base_ref` and the working tree.
 
     `None` when Git cannot produce it (unknown ref, shallow clone, no Git),
@@ -2614,7 +2615,7 @@ def diff_against(base_ref: str, path: str) -> str | None:
             capture_output=True,
             text=True,
             check=False,
-            cwd=ROOT,
+            cwd=root,
         )
     except OSError:
         return None
@@ -2643,7 +2644,7 @@ def diff_changes_more_than_comments(diff_text: str) -> bool:
     return False
 
 
-def read_at_ref(base_ref: str, path: str) -> str | None:
+def read_at_ref(base_ref: str, path: str, *, root: Path = ROOT) -> str | None:
     """The content of `path` at `base_ref`, or `None` when Git cannot produce
     it (unknown ref, path absent there, no Git) — undecidable, so callers widen.
     """
@@ -2653,7 +2654,7 @@ def read_at_ref(base_ref: str, path: str) -> str | None:
             capture_output=True,
             text=True,
             check=False,
-            cwd=ROOT,
+            cwd=root,
         )
     except OSError:
         return None
@@ -4125,6 +4126,9 @@ def evidence_authority(root: Path) -> str:
     """`notes`, `paused`, or `r2`, read through `evidence_client.py`."""
     import evidence_client  # noqa: PLC0415  (only anchored plans read evidence)
 
+    admitted = os.environ.get("BISCUIT_CI_EVIDENCE_AUTHORITY")
+    if admitted in evidence_client.AUTHORITIES:
+        return admitted
     return evidence_client.authority(root=root)
 
 
@@ -4970,6 +4974,7 @@ def apply_accepted_cells(
     accepted_cells: list[dict[str, Any]] | None,
     evidence_rejections: list[str] | None,
     accepted_environments: list[str] | None = None,
+    known_failures: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The resolved plan with verified evidence applied, selection untouched.
 
@@ -5007,9 +5012,17 @@ def apply_accepted_cells(
         for entry in (accepted_cells or [])
         if entry.get("outcome") == "pass"
     }
+    failures = {
+        (entry["package"], entry["environment"], entry["gate"]): entry for entry in (known_failures or [])
+    }
     whole_environments = whole_environment_evidence(accepted_environments)
     for cell in applied["cells"]:
         if not cell["reusable"] or cell["state"] not in ("pending", "prohibited"):
+            continue
+        failure = failures.get((cell["package"], cell["environment"], cell["gate"]))
+        if failure is not None and failure.get("test_filter") == cell.get("test_filter"):
+            mark_reused(cell, failure)
+            cell.update(execution="omit", state="known-failure", failure_reason=failure["reason"])
             continue
         evidence = cell_evidence(cell, accepted, whole_environments)
         if evidence is not None:
@@ -5487,6 +5500,8 @@ def test_input_references(
     reader: Callable[[str], str | None],
     include_slow: frozenset[str],
     source_inputs: dict[str, frozenset[str]] | None = None,
+    *,
+    documents: Sequence[str] | None = None,
 ) -> list[test_inputs.Reference]:
     """Every place compiled code names one of the changed `paths`.
 
@@ -5517,7 +5532,7 @@ def test_input_references(
     if not candidates:
         return []
     reached = test_inputs.transcluding_documents(
-        candidates, markdown_documents(root, candidates), reader
+        candidates, markdown_documents(root, candidates) if documents is None else documents, reader
     )
     targets = test_inputs.targets_from_metadata(packages.values(), root.resolve().as_posix())
     references: list[test_inputs.Reference] = []
@@ -5954,6 +5969,7 @@ def parse_args() -> argparse.Namespace:
             "environment table, and excludes --all, --constraints, and files"
         ),
     )
+    parser.add_argument("--failure-decision", metavar="FILE", help="apply verified post-merge failures from this exact plan's decision")
     parser.add_argument(
         "--accepted-cells",
         metavar="FILE",
@@ -6022,6 +6038,9 @@ def parse_args() -> argparse.Namespace:
             "only while the evidence authority is `notes`"
         ),
     )
+    parser.add_argument("--repo", type=Path, default=ROOT, help="candidate checkout to plan")
+    parser.add_argument("--release-comparison", help="trusted release comparison document")
+    parser.add_argument("--release-guard", help="trusted release-guard executable")
     parser.add_argument("--base", default=NULL_OID, help="base revision under test")
     parser.add_argument("--head", default=NULL_OID, help="head revision under test")
     parser.add_argument(
@@ -6086,6 +6105,12 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("files", nargs="*", help="changed repository-relative paths")
     args = parser.parse_args(expand_arguments_file(sys.argv[1:]))
+    if bool(args.release_comparison) != bool(args.release_guard):
+        parser.error("--release-comparison and --release-guard require one another")
+    if args.release_comparison and (args.apply_to or args.release_packages_file):
+        parser.error("--release-comparison applies only to a fresh event plan")
+    if args.failure_decision and not args.apply_to:
+        parser.error("--failure-decision requires --apply-to")
     if args.release_packages_file and (
         args.apply_to or args.all or args.files or args.deleted or args.renamed_from
         or args.event or args.all_environments or args.proven_event or args.anchors
@@ -6211,6 +6236,33 @@ def read_accepted_cells(source: str | None) -> list[dict[str, Any]]:
     return document
 
 
+def read_known_failures(source: str | None, plan_text: str, plan: dict[str, Any]) -> list[dict[str, Any]]:
+    if source is None:
+        return []
+    document = schema.loads_strict(Path(source).read_text(encoding="utf-8"))
+    if (
+        not isinstance(document, dict) or document.get("kind") != "decision"
+        or not schema.is_version(document.get("schema_version"), 1)
+        or document.get("scope") != "main" or not isinstance(plan, dict) or document.get("head") != plan.get("head")
+        or document.get("plan_sha256") != schema.identity(plan_text)
+        or plan.get("event") not in ("push", "workflow_dispatch")
+    ):
+        raise RuntimeError(f"{source}: known failures require a decision for this exact main plan")
+    failures = document.get("known_failures")
+    if not isinstance(failures, list):
+        raise RuntimeError(f"{source}: /known_failures must be a list")
+    seen = set()
+    for index, failure in enumerate(failures):
+        problems = schema.known_failure_problems(f"{source} /known_failures/{index}", failure)
+        if problems:
+            raise RuntimeError(problems[0])
+        key = (failure["package"], failure["environment"], failure["gate"])
+        if key in seen:
+            raise RuntimeError(f"{source}: /known_failures/{index} repeats {key}")
+        seen.add(key)
+    return failures
+
+
 def read_prohibitions(directory: str | None) -> dict[str, dict[str, Any]]:
     """The recorded constraints, keyed by the environment each forbids.
 
@@ -6244,8 +6296,122 @@ def read_evidence_rejections(source: str | None) -> list[str]:
     return document
 
 
+def release_comparison(
+    args: argparse.Namespace,
+    root: Path,
+    packages: dict[str, dict[str, Any]],
+    policy: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    """Verify the trusted forge comparison and check candidate changelog inputs."""
+    if args.release_comparison is None:
+        return None
+    import release_path
+
+    result: dict[str, Any] = {
+        "head": args.head, "outcome": "unavailable", "reason": "comparison-unavailable",
+        "applied_environments": [],
+    }
+    try:
+        document = schema.loads_strict(Path(args.release_comparison).read_text(encoding="utf-8"))
+        release_path._exact(document, "release comparison", ("schema_version", "head", "outcome", "reason"),
+                            ("pr", "base", "base_tree", "head_tree", "packages"))
+        if release_path.req_int(document, "schema_version") != 1 or release_path.req_sha(document, "head") != args.head:
+            raise RuntimeError("comparison schema or head mismatch")
+        status = release_path._one_of(document["outcome"], "release comparison.outcome",
+                                     ("ordinary", "unavailable", "verified"))
+        if status == "ordinary":
+            return None
+        if "pr" in document:
+            result["pr"] = release_path._positive(document, "release comparison", "pr")
+        if status == "unavailable":
+            reason = release_path.req_str(document, "reason")
+            if reason in {"record-invalid", "record-missing", "association-mismatch", "stale-base", "tree-mismatch"}:
+                result["reason"] = reason
+            return result
+        if "pr" not in result or args.event not in ("pull_request", "push", "workflow_dispatch"):
+            raise RuntimeError("verified release comparison needs the pull request and supported event")
+        result["base"] = release_path.req_sha(document, "base")
+        if args.event == "pull_request" and result["base"] != args.base:
+            raise RuntimeError("comparison base does not match the pull request plan")
+        verdict = release_path._guard(release_path.Runner(), root, args.release_guard, result["base"], args.head)
+        if any(verdict[key] != release_path.req_sha(document, key) for key in ("base_tree", "head_tree")):
+            raise RuntimeError("guard and forge comparison cite different trees")
+        result["verdict"] = verdict
+        if verdict["outcome"] == "rejected":
+            return {**result, "outcome": "rejected", "reason": "guard-rejected"}
+        if tuple(p["name"] for p in verdict["packages"]) != release_path._strings(document["packages"], "release comparison.packages"):
+            return {**result, "outcome": "rejected", "reason": "package-selection"}
+        paths = [p["changelog"] for p in verdict["packages"]]
+        # The same test-input index as ordinary scope scans the exact committed
+        # candidate, including Markdown transclusion routes.
+        listing = subprocess.run(
+            ["git", "ls-tree", "-rz", "--name-only", args.head], cwd=root, check=True,
+            capture_output=True, timeout=120,
+        ).stdout
+        tracked = {os.fsdecode(path) for path in listing.split(b"\0") if path}
+
+        def committed(path: str) -> str | None:
+            if path not in tracked:
+                return None
+            content = subprocess.run(["git", "show", f"{args.head}:{path}"], cwd=root,
+                                     capture_output=True, check=True, timeout=120).stdout
+            return content.decode("utf-8")
+
+        tops = {path.split("/", 1)[0] for path in paths if "/" in path}
+        documents = sorted(path for path in tracked if path.endswith(".md") and path.split("/", 1)[0] in tops)
+        references = test_input_references(
+            paths, root, packages, committed,
+            frozenset(name for name, record in policy.items() if record.get("l1_include_slow")),
+            declared_source_inputs(policy), documents=documents,
+        )
+        if references:
+            return {**result, "outcome": "rejected", "reason": "changelog-input", "path": references[0].path}
+        return {**result, "outcome": "conforming", "reason": "verified"}
+    except (ValueError, RuntimeError, OSError, release_path.ReleasePathError, subprocess.SubprocessError) as error:
+        print(f"release comparison: {error}", file=sys.stderr)
+        result.pop("verdict", None)
+        return result
+
+
+def release_diff(
+    args: argparse.Namespace, root: Path, verdict: dict[str, Any] | None,
+    groups: list[dict[str, Any]] | None,
+) -> list[str] | None:
+    """Select the debt through H while keeping the admitted commit and anchors."""
+    if verdict is None or verdict["outcome"] != "conforming" or args.all:
+        return []
+    release_base = verdict["base"]
+    if args.event == "pull_request" and groups is None:
+        args.files, args.deleted, args.renamed_from = [], [], []
+        return None
+    if args.event != "push" and not (args.event == "workflow_dispatch" and groups is not None):
+        return []
+    if groups is None:
+        if args.base != NULL_OID and git_is_ancestor(args.base, release_base, root):
+            args.files, args.deleted, args.renamed_from = git_changes(args.base, release_base, root)
+            return None
+        return []
+    applied = []
+    for group in groups:
+        if group["full"]:
+            continue
+        anchor = next(iter(group["anchors"].values()))["anchor"]
+        if git_is_ancestor(anchor, release_base, root):
+            files, deleted, renamed = git_changes(anchor, release_base, root)
+            group.update(files=files, deleted=deleted, renamed_from=renamed)
+            applied.extend(group["environments"])
+    return sorted(applied)
+
+
+def git_is_ancestor(base: str, head: str, root: Path) -> bool:
+    check = subprocess.run(["git", "merge-base", "--is-ancestor", base, head], cwd=root,
+                           capture_output=True, timeout=120)
+    return check.returncode == 0
+
+
 def main() -> None:
     args = parse_args()
+    root = args.repo.resolve()
     release_packages = (
         read_release_packages(args.release_packages_file)
         if args.release_packages_file
@@ -6256,39 +6422,48 @@ def main() -> None:
     if args.apply_to:
         # The carried plan is the selection. Nothing from the checkout is
         # consulted here, so a receipt CI accepted cannot be second-guessed.
+        plan_text = Path(args.apply_to).read_bytes().decode("utf-8")
+        carried = schema.loads_strict(plan_text)
         plan = apply_accepted_cells(
-            schema.loads_strict(Path(args.apply_to).read_text(encoding="utf-8")),
+            carried,
             accepted_cells,
             evidence_rejections,
             accepted_environments=args.accepted_environment,
+            known_failures=read_known_failures(args.failure_decision, plan_text, carried),
         )
     else:
-        environments = load_environments(ENVIRONMENTS_CONFIG)
+        environments = load_environments(root / ".github" / "ci" / "environments.json")
         runner_labels = {environment["runner"] for environment in environments}
-        metadata = load_metadata(ROOT)
-        validate_no_shadow_workspaces(metadata, ROOT)
-        policy = package_ci_policy(workspace_packages(metadata), runner_labels, ROOT)
+        metadata = load_metadata(root)
+        validate_no_shadow_workspaces(metadata, root)
+        policy = package_ci_policy(workspace_packages(metadata), runner_labels, root)
         groups = None
         probe = None
         if args.anchors:
             groups = coverage_anchor_groups(
                 schema.loads_strict(Path(args.anchors).read_text(encoding="utf-8")),
                 args.head,
-                ROOT,
+                root,
             )
             # The probe serves the notes reader only; under `r2` the client
             # owns report availability, and nothing is probed when paused.
-            if args.artifact_repo and evidence_authority(ROOT) == "notes":
+            if args.artifact_repo and evidence_authority(root) == "notes":
                 import hosted_observations  # noqa: PLC0415  (only the nightly reaches the network)
 
                 probe = hosted_observations.gh_probe(args.artifact_repo)
+        if args.release_comparison and not args.anchors and args.base != NULL_OID:
+            args.files, args.deleted, args.renamed_from = git_changes(args.base, args.head, root)
+        comparison = release_comparison(args, root, workspace_packages(metadata), policy)
+        applied = release_diff(args, root, comparison, groups)
         plan = calculate_scope(
             args.files,
-            ROOT,
+            root,
             metadata,
             environments,
             policy,
             args.all,
+            differ=lambda ref, path: diff_against(ref, path, root=root),
+            reader=lambda ref, path: read_at_ref(ref, path, root=root),
             accepted_cells=accepted_cells,
             accepted_environments=args.accepted_environment,
             prohibitions=read_prohibitions(args.constraints),
@@ -6304,9 +6479,13 @@ def main() -> None:
             report_probe=probe,
             release_packages=release_packages,
             release_eligible=(
-                release_eligible_packages(ROOT) if release_packages is not None else frozenset()
+                release_eligible_packages(root) if release_packages is not None else frozenset()
             ),
         )
+        if comparison is not None:
+            planned = {environment["name"] for environment in plan["environments"]}
+            comparison["applied_environments"] = sorted(planned if applied is None else planned.intersection(applied))
+            plan["release_comparison"] = comparison
     if args.plan_out:
         Path(args.plan_out).write_text(schema.canonical(plan), encoding="utf-8")
     # The legacy projection drops `release_scope`, which is the point of the mode.

@@ -4872,8 +4872,11 @@ fn the_shipped_capability_table_names_what_closes_its_l2_gaps() {
             !gap.closes.is_empty(),
             "{environment}'s tmux gap names no closing work"
         );
+        let feature = Path::new(&gap.closes);
+        let name = feature.file_name().expect("the closing feature has a name");
         assert!(
-            root.join(&gap.closes).exists(),
+            root.join("features").join(name).is_dir()
+                || root.join("features/_completed").join(name).is_dir(),
             "{environment}'s tmux gap points at {}, which does not exist",
             gap.closes
         );
@@ -7804,4 +7807,20 @@ fn a_plan_with_coverage_anchors_still_rolls_up() {
     let (rolled, verdict, summary) = audit_plan(&temp, &plan, &[], &[]);
     assert_eq!(0, rolled.unwrap(), "{summary}");
     assert_eq!(Some(0), verdict, "{summary}");
+}
+
+#[test]
+fn an_omitted_known_failure_keeps_the_area_audit_red() {
+    let temp = TempDir::new("known-failure");
+    let mut cell = reused_windows_cell();
+    cell["execution"] = json!("omit");
+    cell["state"] = json!("known-failure");
+    cell["failure_reason"] = json!("an unsuperseded verified failure");
+    cell["evidence"]["outcome"] = json!("fail");
+    cell["evidence"]["evidence"] = json!({"ref": "r2:rb/main/cell#id","revision":"rb/revisions/cell/record.json"});
+    let plan = nightly_plan(vec![cell]);
+    let (rolled, verdict, summary) = audit_plan(&temp, &plan, &[], &[]);
+    assert_eq!(EXIT_BLOCKED, rolled.unwrap(), "{summary}");
+    assert_eq!(Some(EXIT_BLOCKED), verdict, "{summary}");
+    assert!(summary.contains("an unsuperseded verified failure"), "{summary}");
 }

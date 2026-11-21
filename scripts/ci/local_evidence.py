@@ -1208,6 +1208,8 @@ def verify_scope(
                 f"{code}: the scope note on {head_sha[:9]} declares {field} "
                 f"{str(declared)[:9]}, the event's is {expected[:9]}"
             )
+    if isinstance(document.get("plan"), dict) and "release_comparison" in document["plan"]:
+        return None, "scope-malformed: a release comparison must be recalculated by the trusted planner"
     if event is not None:
         plan = document.get("plan")
         planned_event = plan.get("event") if isinstance(plan, dict) else None
