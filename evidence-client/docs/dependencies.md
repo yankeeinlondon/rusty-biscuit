@@ -36,8 +36,10 @@ output), `biscuit-terminal` and `renderable` (path; `--output`/`--width`
 dispatch and the render tree of human output), `async-trait` 0.1 (its
 `GitHubForge` implements the library's `Forge`), `reqwest` 0.13.2 (`http2`,
 `rustls-no-provider`; the forge's GitHub REST client on the library's ring TLS
-configuration), and `tokio` 1 (`rt`, `net`, `time`; a current-thread runtime
-for the async library calls). Its tests add `tempfile` 3 for an empty
+configuration), `sniff` (path; default features; the operating system, WSL2
+runtime, and CPU architecture `capture begin` records as the host's facts),
+and `tokio` 1 (`rt`, `net`, `time`; a current-thread runtime for the async
+library calls). Its tests add `tempfile` 3 for an empty
 repository and `HOME`.
 
 ## Consumers

@@ -123,3 +123,22 @@ In `paused`, CI retains artifact inputs for recovery and grants no reuse. In
 An expired report cannot qualify a result. See
 [ingestion and recovery](evidence-ingestion.md) and the
 [R2 operator guide](../../evidence-client/docs/operations.md).
+
+The local callers also read the activation decision, which says which
+generations they write. Run it to see what a push, a rig leg, or a seed pass
+will do:
+
+```bash
+python3 scripts/ci/evidence_client.py activation
+# {"authority":"r2","credit":true,...,"plan_generation":8,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+```
+
+| State | Pre-push hook, `just cross-check`, `just ci-seed`, release admission |
+| --- | --- |
+| `legacy` | Plan generation 8 and version-1 records: no new flag is passed. |
+| `active` | `--plan-generation 9` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
+| `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The gates' exit status is unchanged. |
+
+Only canonical main's pin can select `active`: building a branch whose client
+advertises the new generations changes nothing until main's pin does. See
+[activating the attempt-proof generations](../../evidence-client/docs/cutover.md#activate-the-attempt-proof-generations).

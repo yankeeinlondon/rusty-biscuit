@@ -25,13 +25,14 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Build archive documents](#build-archive-documents) | 3 (manifest); status, verdict, sidecar 1 | `ci-build-archive.rs` | sidecar: `affected_scope.py::SIDECAR_SCHEMA_VERSION` |
 | [Build key and compiler-work documents](#build-key-and-compiler-work-documents) | 1 | `ci-build.rs` | key: `scripts/ci/build_key.py::KEY_SCHEMA_VERSION` |
 | [Execution constraint record](#execution-constraint-record) | unversioned | `scripts/ci/constraints.py::validate_record` and `scripts/ci-push/documents.rs::parse_constraint_record` | each other: both read `scripts/ci/fixtures/pre-push/constraints/parity.json` and must give its every case the same outcome |
-| [Cell record](#evidence-store-documents) | 1 | `evidence_client::contracts::CellRecord` | `contracts::INTRODUCED` |
+| [Cell record](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::CellRecord` | `contracts::INTRODUCED` |
 | [Command observation](#evidence-store-documents) | 1 | `evidence_client::contracts::CommandObservation` | `contracts::INTRODUCED` |
 | [Cell index and main pointer](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::{CellIndex, MainPointer}` | `contracts::INTRODUCED` |
 | [Attachment manifest](#evidence-store-documents) | 1 | `evidence_client::contracts::AttachmentManifest` | `contracts::INTRODUCED` |
 | [Cutover state](#planned-evidence-generations) | 1 | `evidence_client::contracts::CutoverState` | `contracts::INTRODUCED` |
 | Committed `cutover_state`, `cutover_reading`, and local `authority_cache` | 1 | `migration::read_authority` and `operator cutover` | `contracts::INTRODUCED` |
-| [Public inbox submission](../../evidence-client/docs/inbox.md) | 1 | `evidence_client::inbox::InboxManifest` | `contracts::INTRODUCED` |
+| [Public inbox submission](../../evidence-client/docs/inbox.md) | 2 (reads 1) | `evidence_client::inbox::InboxManifest` | `contracts::INTRODUCED` |
+| [Hosted observation envelope](../../evidence-client/docs/hosted.md#envelope-versions) | 2 (reads 1; `hosted emit` writes 1 unless given `--envelope-version 2`) | `evidence_client::hosted` | `contracts::INTRODUCED` |
 | Inbox ingestion and refusal | 1 | `evidence_client::provenance::{IngestionReceipt, RefusalReceipt}` | `contracts::INTRODUCED` |
 | Hosted run audit | 1 | `evidence_client::hosted::record_audit` | — |
 | [Sweep manifest and pointer](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::{SweepManifest, SweepPointer}` | `contracts::INTRODUCED` |

@@ -353,6 +353,16 @@ cannot be proved. `supplemental_blobs(id)` returns only the proof's blobs.
 Two records holding the same proof for one ID merge into one. Two different
 proofs for one ID are an `integrity` failure.
 
+A proof also travels before it is stored. A public inbox submission at
+version 2 carries its records' proofs in the manifest's `attempt_proofs`
+map ([inbox.md](inbox.md#attempt-proofs-in-a-submission)), and a hosted
+observation envelope at version 2 carries its cell's proof
+([hosted.md](hosted.md#envelope-versions)). A hosted lint or check cell has
+no envelope, so its proof travels in its own `attempt-proof-` artifact
+([hosted.md](hosted.md#a-lint-or-check-cells-proof-hosted-command-proof)).
+The readers still accept version 1, which carries no proof, and all of
+them apply the rules above before anything is stored.
+
 How a proof is compared with the plan when a pass is qualified is in
 [Execution qualification](qualification.md#execution-qualification). Two
 encodings matter there: `build.features` is the sorted feature list of the

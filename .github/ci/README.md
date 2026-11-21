@@ -97,7 +97,7 @@ nowhere else.
 | `validation` | yes | on a `main` push, decides whether successful PR validation covers this tree |
 | `scope` | yes | sources the resolved plan — a matching scope receipt or one selection run — and publishes it |
 | `preflight` | yes | bootstrap prerequisites only, per selected OS. Runs no test suite |
-| `build` | yes | the native build owners; each builds the archives its plan keys name, serially, after running schematic's fresh-output guard when it builds `schematic-gen` |
+| `build` | yes | the native build owners; each builds the archives its plan keys name, serially, after running schematic's fresh-output guard when its owner row selects it (an owner may run the guard alone) |
 | `area-ci` | yes | one caller identity per selected package area; every package gate lives under it |
 | `area-drift` | yes | checks that the planner's areas match `sniff`; skipped when nothing can move area derivation |
 | `permission-scope` | yes | reports whether the change may widen the repository's committed permissions, using only the base commit's trusted code, as one pull-request comment when it may; compiles the checker only when a permission input changed, and fails only when the checker errors |
@@ -117,18 +117,31 @@ fresh-output guard (`just -f schematic/justfile test-fresh-output`, the `slow_`
 tests of `schematic-gen`'s L1 binary) generates client crates and compiles them
 with a child Cargo, which archive consumers do not have. The default L1 filter
 already leaves `slow_` out of every consumer's executed and expected listings,
-so the owner runs the guard before producing the archive, keeps its JUnit
-report as the `fresh-output-schematic-gen-<producer>` artifact, and fails the
-`build` job when a guard test fails. No completion record covers these tests:
-their only accounting is that job's result, which `ci-gate` folds. When CI
-reuses passing evidence instead of building `schematic-gen`, the guard does not
-run in CI.
+so no reused test result can stand in for them. The owner runs the guard
+before producing any archive, keeps its JUnit report as the
+`fresh-output-schematic-gen-<producer>` artifact, and fails the `build` job
+when a guard test fails. No completion record covers these tests: their only
+accounting is that job's result, which `ci-gate` folds. The guard is selected
+before evidence is applied (each `build_owners` row's `fresh_output_guard`), so
+reusing every `schematic-gen` test removes its archive but keeps the guard, on
+an owner that then produces nothing.
 
 `preflight` and `area-ci` are both matrix jobs guarded by a **scalar** plan
 output read before matrix expansion — `preflight_os != '[]'` and
 `has_packages == 'true'`. A run that schedules no OS and no area therefore
 resolves both to `skipped` immediately after `scope`, which is a decision rather
 than a property of GitHub's empty-matrix handling.
+
+`scope` reads the evidence client's activation decision once, before it plans,
+against `main`'s committed client pin. Its outputs `plan_generation`,
+`evidence_proof`, `evidence_credit`, `evidence_writes`, `activation_state`, and
+`activation_reason` carry that one answer: generation 9 is passed to the
+planner, the scope-receipt check, and the overlay only when the decision is
+`active`; `evidence_proof` becomes every producer's `evidence-proof` input
+through `area-ci`; and a refused credit runs no verifier. When it writes an
+evidence advisory, a separate best-effort step uploads it as
+`ci-evidence-advisory`; otherwise `advisory_unavailable` names why. See
+[which evidence generations a run uses](../../docs/topics/ci-cd.md#which-evidence-generations-a-run-uses).
 
 ### `ci-reporting`
 
@@ -158,6 +171,19 @@ companion counts, the Linux-only `ci` lint command duration explicitly labeled
 as such, and each cell's literal `ci` / `local` / `prior-local` origin. A
 measurement it does not have renders as `not recorded` with the reason — never
 as `0`. There is no `cicd` origin, and `check` and `lint` remain CI-origin.
+
+With a version 9 plan, Mode 2 also renders the scope job's
+`ci-evidence-advisory` artifact through `ci-rollup summarize
+--evidence-advisory`: per reporting environment the required count and the
+verifier's six outcome counts, each evidence source's availability, the
+consulted R2 index versions and inbox refs, and the PR source head labeled
+`current`, `stale`, or `unverified` apart from the evaluated checkout. The
+job compares the PR source head from the event payload with the one GitHub
+reports now (`pull-requests: read`, its only permission beyond
+`contents: read`; a failed read is `unreadable`). A missing or invalid
+artifact renders as unavailable with the scope job's reason code (or
+`artifact-missing`) and leaves the rest of the report intact. See
+[Evidence coverage in the run report](../../docs/topics/ci-cd.md#evidence-coverage-in-the-run-report).
 
 Because every area uploads its result slice under `always()`, an area whose
 cells were all reused still produces one; a missing slice means that area never
@@ -854,7 +880,9 @@ An entry that names no `tests` approves any observed skip in its cell.
 Every executing L1, L2, and browser cell names one **build record** in the
 resolved plan. The `build` matrix has one leg per native producer environment,
 derived from `build_owners`; its runner and union of native prerequisites come
-from that projection. An all-reused plan schedules no owner.
+from that projection. An all-reused plan schedules no owner unless it keeps a
+fresh-output guard, and that owner (`builds: []`) runs the guard and skips
+archive transport, the producer tool, production, and publication.
 
 Each owner runs `scripts/ci/artifacts/produce.cjs`, which invokes
 `scripts/ci/produce-owner.sh --key` once per record in `(package, key)` order;

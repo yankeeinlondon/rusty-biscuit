@@ -32,6 +32,8 @@ $ evidence-client compatibility
 {"client_version":"0.1.0","existing":{"collection":3,...},"introduced":{"cell_record":2,...},"kind":"compatibility","schema_version":1}
 $ evidence-client operator cutover --output json
 {"authority":"notes","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"cutover_reading","reason":"Bootstrap and migration staging","repository_id":1131837348,"schema_version":1,"source":"canonical_main"}
+$ evidence-client activation --authority notes
+{"authority":"notes","credit":true,"detail":"the evidence authority is notes, so the previous generations stay in use","envelope_version":1,"plan_generation":8,"proof_writes":"legacy","reason":"authority-notes","state":"legacy","writes":true}
 ```
 
 On GitHub Actions, a main re-check recovers hosted results and drains the

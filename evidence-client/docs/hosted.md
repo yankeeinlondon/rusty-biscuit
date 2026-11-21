@@ -29,8 +29,8 @@ sequenceDiagram
     participant Ingest as protected ingest job
     participant R2 as evidence bucket
     PR->>PR: run the gate, stage JUnit and completion
-    PR->>PR: hosted emit (writes observation.json)
-    PR->>GH: upload observation-, junit-, completion-, status- artifacts
+    PR->>PR: hosted emit (writes observation.json; in proof mode with its attempt proof)
+    PR->>GH: upload observation-, junit-, completion-, status- (and attempt-proof-) artifacts
     GH-->>Ingest: run completed
     Ingest->>GH: read the run, its pull request or main's tip, its commit, its artifacts
     Ingest->>Ingest: check every binding and digest
@@ -71,6 +71,102 @@ A cell earns **no** envelope when:
 `--workflow` takes `GITHUB_WORKFLOW_REF` (`owner/repo/.github/workflows/ci.yml@ref`)
 and records only the path, `.github/workflows/ci.yml`. `--host-os` and
 `--host-kernel` default to this host's description.
+
+### Envelope versions
+
+`hosted emit` writes a **version 1** envelope unless it is given
+`--envelope-version 2`. A **version 2** envelope adds an `attempt_proofs`
+map holding the cell's attempt proof: what the run established beyond its
+observation, such as the clean checkout it ran in, how it executed, and what
+it covered (see [contracts.md](contracts.md#attempt-proofs)). A version-2
+envelope with no proof has an empty map.
+
+The proof comes from a **capture**: `capture begin` binds the cell and the
+checkout before the gate (see [recording.md](recording.md)), and
+`hosted emit` finishes it after the gate, against the same reports,
+completion record, and producer status the job uploads. A capture is
+carried only by a version-2 envelope, so these flags are refused with
+version 1:
+
+```sh
+evidence-client capture begin --plan plan.json --cell alpha/ubuntu-latest/L1 \
+  --mode native --checkout "$PWD" --isolation disposable-checkout \
+  --output target --staging "$RUNNER_TEMP/capture/staging"     # prints {"session": …}
+
+evidence-client hosted emit --envelope-version 2 --plan plan.json \
+  --cell alpha/ubuntu-latest/L1 --stage target/nextest/ci-reports \
+  --completion completion.json --status status.json --gate-outcome success \
+  --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+  --workflow "$GITHUB_WORKFLOW_REF" --out observation.json \
+  --capture-staging "$RUNNER_TEMP/capture/staging" --capture-session "$SESSION" \
+  --rust "$(rustc --version)" --nextest 0.9.100 \
+  --target x86_64-unknown-linux-gnu --profile test --linker cc
+```
+
+An archive run adds `--archive-build-key`, `--archive-sha256`, and
+`--archive-verdict verified|rejected` (all three or none). A gate that
+failed finishes a **failing** proof, which is kept like a passing one. When
+the capture cannot finish (for example the checkout changed), the envelope
+is still written, without a proof, and the reason is printed as a
+`::warning` annotation: the observation is never lost to its proof.
+
+The emitter refuses a proof that does not fit its envelope:
+
+- its binding's cell, head, and tree must be the envelope's. Its original
+  collection is set to `envelope_collection_id(...)`, the identity of the
+  one-observation collection the envelope holds, because the run's own
+  collection does not exist until import;
+- each reference names a top-level file of the cell's `junit-` artifact
+  (`junit-{package}-{gate}-{environment}/{name}`), its completion record
+  (`completion-{package}-{gate}-{environment}/completion.json`), or its
+  producer status (`status-…/status.json`, which is what a companion suite's
+  outcome cites), and the staged bytes must have the recorded digest and
+  size.
+
+The import reads both versions. For a version-2 envelope it checks every
+proof as the emitter did, reads each cited file from the named artifact, and
+then binds the proof to the run's assembled collection. Two envelopes of one
+run that hold the same proof for an observation give one proof; different
+proofs are rejected.
+
+### A lint or check cell's proof: `hosted command-proof`
+
+A lint or check cell writes no envelope, so its proof travels in its own
+artifact, `attempt-proof-{package}-{gate}-{environment}`, holding one
+`attempt-proof.json`. It is a separate artifact because the proof cites the
+completion record, which is written after the status artifact is uploaded.
+
+```sh
+evidence-client hosted command-proof --plan plan.json --cell alpha/ubuntu-latest/lint \
+  --status status.json --completion completion.json \
+  --command-argv '["just","_lint","alpha"]' \
+  --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+  --workflow "$GITHUB_WORKFLOW_REF" --out attempt-proof.json \
+  --capture-staging … --capture-session … --rust … --target … --profile … --linker …
+```
+
+The proof is of the command observation the import will assemble from the
+status (and the completion record, when given; a passing command needs one).
+Without a capture, or when the proof is refused, it writes nothing, removes
+any file at `--out`, and exits 1 with the reason as a `::warning`.
+
+### Proof mode in the workflows
+
+`_package-ci.yml` and `_wsl-ci.yml` take one input, `evidence-proof`:
+
+| Value | What each producer records |
+| --- | --- |
+| `legacy` (default) | exactly what it recorded before: the Python emitter's version 1 envelope, and no capture |
+| `attempt-proof` | the pinned client captures every check, lint, and test cell; a test cell uploads a version 2 envelope, a check or lint cell an `attempt-proof-` artifact |
+
+In proof mode a native cell's capture binds the runner's checkout; a WSL2
+cell installs the pinned **Linux** client inside the guest (no Cargo there)
+and captures the guest's own clone, so its proof describes the machine that
+ran the tests. If the client cannot be set up, the producer falls back to
+the version 1 envelope. Every capture step is advisory: none can change a
+cell's verdict, and none holds a credential. The Git-note publisher
+(`hosted_observations.py publish`) reads only version 1, so proof mode is
+for runs whose evidence authority is `r2`.
 
 ## Importing a run: `hosted ingest`
 
@@ -150,11 +246,14 @@ reported and skipped; the run's other artifacts are still written.
 | the archive is not expired, listed once, and within 512 MiB | `…: has expired and cannot be imported` |
 | the downloaded bytes have GitHub's recorded SHA-256 | `…: the archive's SHA-256 … is not GitHub's recorded digest …` |
 | every member is a plain file with a relative path inside the archive, at most 4096 members, none over the member limit | `…: ../x is not a relative path inside the archive` |
-| the envelope is version 1, of a known environment, at the run's tested head, produced by `hosted` for this run, attempt, and workflow | `…: belongs to another attempt, not 1` |
+| the envelope is version 1 or 2, of a known environment, at the run's tested head, produced by `hosted` for this run, attempt, and workflow | `…: belongs to another attempt, not 1` |
 | the envelope's `scope_identity` and `base` are the run's resolved plan's (`ci-resolved-plan`) | `…: is not bound to the run's resolved plan` |
 | the envelope's cell is a cell of that plan, and the one its artifact name says | `…: … is not the cell its artifact names` |
 | each report the envelope cites is in the matching `junit-` artifact with the recorded digest | `…: differs from the digest the observation recorded` |
 | the expected listing and completion record are the bytes the envelope's proof names | `…: differs from the proof` |
+| a version-2 envelope has exactly the version-2 fields, and each `attempt_proofs` key is its observation's ID with a proof bound to it | `…: not a version-2 observation envelope: it needs exactly attempt_proofs…` |
+| each file a proof references is in the named artifact with the recorded digest and size | `…: is absent or differs from the attempt proof` |
+| a proof of an observation agrees with every other envelope's proof of it | `…: holds an attempt proof of … that differs from another envelope's` |
 
 When GitHub recorded no digest for an archive (older uploads), the digest
 computed here is used and recorded with `verified_by_github: false` in the
@@ -168,10 +267,21 @@ a **command observation**: `success` is a pass, `failure` a fail, and any
 other result (cancelled, skipped) records nothing. The status must name the
 cell's package, job, and environment.
 
+When the run also uploaded the cell's `attempt-proof-` artifact, its proof
+must be of exactly that command observation (this run, attempt, cell, head,
+and tree, with a non-empty argv), and every member it cites must be in the
+named artifact with the recorded digest and size; otherwise the artifact is
+rejected and the command is recorded without a proof.
+
 ### Where accepted evidence goes
 
 Accepted evidence is recorded through the ordinary recording path (see
-`recording.md`), with the run's branch as the source ref, then appended:
+`recording.md`), with the run's branch as the source ref, then appended. A
+run that carried no attempt proof writes exactly the records it always did.
+A run with proofs writes version 2 cell records instead, each citing its
+proof and binding every file the proof references with an
+`attempt-proof-member` attachment, so the qualification reads the same
+records whether the work ran hosted, on a rig, or locally:
 
 | Run | Scope written | Source ref |
 | --- | --- | --- |

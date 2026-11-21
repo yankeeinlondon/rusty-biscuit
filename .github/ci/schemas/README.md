@@ -50,9 +50,12 @@ side keeps its own tests for the wording it produces.
 > same plan — a projection, not a second calculation, so the two documents
 > cannot disagree about what CI will run. It carries the area fan-out
 > (`scheduled_areas`, `area_slugs`, `area_rows`) and the build owner fan-out
-> (`build_owners`). `build_slices`, `build_artifacts`, and `build_runners`
-> retain the package-keyed artifact inventory for diagnostics; they do not
-> determine the job matrix. It carries no per-package environment list: the
+> (`build_owners`): one row per producer that holds a record or runs
+> Schematic's fresh-output guard, as `{environment, runner, packages, builds,
+> native, fresh_output_guard}`, where a guard-only row has empty `packages` and
+> `builds`. `build_slices`, `build_artifacts`, and `build_runners` retain the
+> package-keyed artifact inventory for diagnostics; a guard-only row adds
+> nothing to them, and they do not determine the job matrix. It carries no per-package environment list: the
 > `matrix` and `area_matrix` projections were retired in
 > `2026-09-19-direct-cell-execution`, and `just/ci-local.just` reads the
 > plan's package records and cells instead. The governance metadata of a
@@ -328,7 +331,8 @@ gate}` and is untouched by any of this.
 
 Derivation happens **after** evidence is applied to the cells, so a cell
 satisfied by verified evidence or standing as a governed gap creates no
-consumer demand and an all-reused plan schedules no owner at all. The
+consumer demand and an all-reused plan derives no build record. (Its owner
+projection may still hold a guard-only row; see the `scope.json` note above.) The
 `--apply-to` overlay only *removes* demand — it computes no key, which is what
 keeps the valid-receipt path free of a Rust toolchain. `lint` and `check` cells
 never reference a build: Clippy is another compiler driver and check-only

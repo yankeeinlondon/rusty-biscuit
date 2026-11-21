@@ -46,6 +46,58 @@ The source is `canonical_main`, `local_cache`, or `unavailable`. The
 `commit` is omitted when the main commit could not be resolved. See
 [authority and offline behavior](cutover.md).
 
+## The activation decision
+
+Run `evidence-client activation` to learn which generations this binary
+must plan and write: the previous ones (resolved-plan 8, version-1 cell
+records and hosted envelopes) or the attempt-proof ones (resolved-plan 9,
+version-2 records and envelopes). The decision combines canonical main's
+authority, the trusted pin committed on main, and this binary's own
+generation table; the rule is in
+[activating the attempt-proof generations](cutover.md#activate-the-attempt-proof-generations).
+
+```sh
+evidence-client activation                                  # read canonical main
+evidence-client activation --authority r2 --pin pin.json    # decide offline
+```
+
+- **Without `--authority`** the command reads the authority and
+  `.github/ci/evidence-client-pin.json` from the same main commit, with the
+  credentials and offline cache `operator cutover` uses.
+- **`--authority notes|paused|r2`** decides offline. `--pin FILE` supplies
+  the pin; without it the pin is treated as absent, and an unreadable or
+  malformed file is an invalid pin. `--pin` without `--authority` is a usage
+  error (exit 2, nothing printed).
+- **Output** is always one JSON object on stdout, and the exit code is 0
+  for every decision. There is no `--output` flag.
+
+```json
+{"authority":"r2","credit":true,"detail":"canonical main's authority is r2 and its pin advertises the attempt-proof generations","envelope_version":2,"plan_generation":9,"proof_writes":"attempt-proof","reason":"enabled","state":"active","writes":true}
+{"authority":"r2","credit":true,"detail":"canonical main commits no evidence-client pin","envelope_version":1,"plan_generation":8,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+{"authority":"r2","credit":false,"detail":"canonical main's pin enables the attempt-proof generations and this client does not advertise introduced.attempt_proof 1 (absent)","envelope_version":1,"plan_generation":8,"proof_writes":"legacy","reason":"runtime-not-capable","state":"refused","writes":false}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `state` | `legacy`, `active`, or `refused`. |
+| `reason` | `authority-notes`, `authority-paused`, `pin-absent`, `pin-unread`, `pin-invalid`, `pin-not-capable`, `runtime-not-capable`, or `enabled`. |
+| `detail` | One sentence for a person. It never names a host path or a credential. |
+| `authority` | The authority the decision used. |
+| `plan_generation` | The resolved-plan version to write: 9 when `active`, otherwise 8. |
+| `proof_writes` | The `capture finish --proof-writes` value: `attempt-proof` when `active`, otherwise `legacy`. |
+| `envelope_version` | The `hosted emit --envelope-version` value: 2 when `active`, otherwise 1. |
+| `credit` | `false` only when `refused`: reuse no evidence, so every planned cell executes. |
+| `writes` | `false` only when `refused`: record, submit, and publish nothing new. |
+
+`credit` and `writes` are this decision's restrictions only. A `paused`
+authority still refuses reuse and publication through the
+[order of refusal](#what-every-command-shares) above.
+
+The runtime table is the running binary's own, so the decision is about
+the client that will do the work. An installed client older than this
+command fails with a usage error (exit 2); the launcher below reads that as
+`legacy`.
+
 ## Launchers
 
 `scripts/ci/evidence_client.py` is how Python and shell callers reach the
@@ -59,6 +111,28 @@ one JSON value, and projects the result.
 - **`authority`** prints `notes`, `paused`, or `r2` after running
   `operator cutover --output json`. A launch or protocol failure prints
   `paused`. Storage configuration has no effect on this command.
+- **`activation [--authority A] [--pin F]`** prints the binary's
+  [activation decision](#the-activation-decision) after checking its exact
+  key set, types, and values. When the binary cannot start, exits nonzero
+  (an older client without the command exits 2), or prints anything else,
+  it prints a `legacy` decision with reason `client-unavailable`, the error
+  as `detail`, `credit` and `writes` true, and authority `paused` unless
+  `--authority` named one. A client that predates the command cannot
+  advertise the required generations, and the setup action has verified the
+  installed client against its pin, so the previous path is the one that
+  pin selects.
+  - **`--github-output FILE`** (requires `--authority`) is the CI scope
+    job's form. It also appends the decision to `FILE` as the step outputs
+    `plan_generation`, `evidence_proof` (the `proof_writes` value),
+    `evidence_credit`, `evidence_writes`, `activation_state`,
+    `activation_reason`, and `activation_detail` (folded onto one line).
+    For `notes` or `paused` it launches no binary and prints the `legacy`
+    decision with reason `authority-notes` or `authority-paused`, which is
+    what the binary decides for those authorities whatever the pin says.
+- **`dispatch-acceptances --decision D --plan P`** prints the `accepted`
+  cells of the `verify` decision `D` that are also cells of the resolved
+  plan `P`, the only cells an evidence overlay may mark reused. A missing or
+  malformed document prints its reason on stderr and exits 7.
 - **`verify --plan P --base B --head H [--rejections F] [--repo R]`** runs
   `verify --output json` and prints the decision's `accepted` array, writing
   `rejections` to `F`, exactly as `local_evidence.py verify --cells` did. A
@@ -75,7 +149,8 @@ case "$(python3 scripts/ci/evidence_client.py authority)" in
 esac
 ```
 
-From Python, `evidence_client.authority()`, `run(args, expect=..., data=...)`,
+From Python, `evidence_client.authority()`,
+`activation(authority=..., pin=...)`, `run(args, expect=..., data=...)`,
 and `verify(plan, base, head, repo)` give the same answers;
 `verify` returns `(accepted, rejections, blocked)`, with `blocked` keyed by
 `(package, environment, gate)`.
@@ -98,6 +173,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | Command | Replaces | Reads/writes the bucket | Notes |
 | --- | --- | --- | --- |
 | `compatibility` | — | no | Prints the document-generation table. |
+| `activation` | — | no (reads GitHub) | Prints the [activation decision](#the-activation-decision); exit 0 for any decision, 2 for `--pin` without `--authority`. |
 | `verify` | `local_evidence.py verify --cells` | reads | Decision JSON (below). New: `--repo`, `--pull-request N`, `--branch REF`. |
 | `inputs` | — | no | Each planned cell's input keys at `--head`. |
 | `scope-record` | `local_evidence.py scope-record` | no (Git) | Stdout byte-identical. |
@@ -106,10 +182,13 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `record-cells` | `local_evidence.py record-cells` | no (local) | Stages a pending bundle; see [producers](#record-cells-and-publish-receipt). New: `--pull-request N` or `--branch REF` (one required), `--repo`. |
 | `publish-receipt` | `observation_notes.py publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. New: `--retry-of ID`, `--repo`. |
 | `retry-predecessor` | `observation_notes.py retry-predecessor` | reads | Prints an observation ID or an empty line. New: `--repo`. |
+| `capture begin` | — | no | Binds a run before launch and prints its preflight; see [capture](#capture-begin-and-capture-finish). |
+| `capture finish` | — | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
 | `inbox submit` | — | Git | Replays one locally staged public bundle. |
 | `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
 | `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt. |
-| `hosted emit` | `hosted_observations.py emit` | no | Writes the artifact; exit 0 written, 1 refused. New: `--repo`. |
+| `hosted emit` | `hosted_observations.py emit` | no | Writes the artifact; exit 0 written, 1 refused. New: `--repo`, `--envelope-version 2` with a capture. |
+| `hosted command-proof` | — | no | Writes a lint or check cell's attempt proof; exit 0 written, 1 refused. |
 | `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). |
 | `promote` | — | writes | Protected post-merge only; see [`promote`](#promote). |
 | `anchors read` | `reuse_validation.py nightly-anchors` | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
@@ -269,9 +348,11 @@ evidence-client record-cells --plan plan.json --stage <dir> --base <rev> --head 
 evidence-client publish-receipt --receipt record-cells.json --plan plan.json --head <rev> \
   --environment <env> [--json] [--repo .]
 evidence-client publish-receipt --kind rig --plan plan.json --package <pkg> --reports-dir <dir> \
-  --evidence-dir <abs dir> --run-id <id> --base <rev> --head <rev> --environment wsl2-ubuntu|windows-latest \
-  --exit-code <n> [--duration S] [--tested-tree SHA] [--remote-dirty] [--run-filters TEXT] \
-  [--host-label TEXT] [--build-key SHA --build-digest SHA] [--retry-of ID] [--repo .]
+  --evidence-dir <abs dir> --run-id <id> --base <rev> --head <rev> --environment <env> \
+  --exit-code <n> [--duration S] --capture <dir> --capture-session ID --capture-after ID \
+  --rust VERSION [--rustflags TEXT] [--archive-verdict verified|rejected] [--archive-sha256 SHA] \
+  [--host-label TEXT] [--build-key SHA --build-digest SHA] [--retry-of ID] \
+  [--proof-writes legacy|attempt-proof] [--repo .]
 ```
 
 These record a finished hook run or rig leg; see `recording.md` for the
@@ -293,14 +374,40 @@ receipt they build and the bundle they stage.
   `--environment` must be the bundle's. With `--json` it prints
   `{"attempts":<0|1>,"error":<null|text>,"local":true,"published":<bool>}`.
 - **`publish-receipt --kind rig`** records one rig leg's L1 cell under
-  `main/`. In order it declines (exit 3, `cross-check: publishing no <env>
-  observation - <reason>` on stderr) a non-rig environment, a tested tree
-  other than the head's, a dirty remote, a `--run-filters` narrowing, a plan
-  without the cell, a head that is not an ancestor of `origin/main`, or a
-  missing report; then reads the authority; then copies the report into
-  `<evidence-dir>/<head>/<env>/<pkg>-L1-<run-id>/` and certifies it with the
+  `main/`. The leg is judged by the facts the remote captured, not by which
+  host or producer ran it. The remote runs `capture begin` twice in the
+  checkout its tests read: once right before the tests and once after them.
+  It ships both staging directories under `--capture` (`before/`, `after/`,
+  and, for an archive leg, the verified `build-manifest.json`), and passes
+  the two session IDs as `--capture-session` and `--capture-after`. The
+  remote judges nothing itself, because the native Windows rig has no
+  `python3`. In order, the command declines (exit 3, `cross-check:
+  publishing no <env> observation - <reason>` on stderr):
+  - under `--proof-writes legacy` (the default), an environment other than
+    `wsl2-ubuntu` or `windows-latest`, because a version-1 record carries no
+    proof of where it ran;
+  - a missing or unusable before or after session;
+  - a session for another cell, plan, or tree than this head's, or an after
+    session that does not repeat the before session's bindings;
+  - a smoke capture: a dirty checkout, a filter other than the plan's exact
+    narrowing of the cell, a feature override, a native run on an
+    archive-only environment, or a host that does not match the
+    environment's contract;
+  - a checkout the after session shows changed during the run;
+  - an archive leg without `--archive-verdict verified`, the build key and
+    digest, and `--archive-sha256`;
+  - a plan without the cell, a head that is not an ancestor of
+    `origin/main`, a missing report, or no `--rust`.
+
+  It then reads the authority, copies the report into
+  `<evidence-dir>/<head>/<env>/<pkg>-L1-<run-id>/`, and certifies it with the
   repository's `scripts/ci/completion.py` (run with `python3`, `python` on
-  Windows, or `BISCUIT_PYTHON`). A declined leg leaves no proof directory.
+  Windows, or `BISCUIT_PYTHON`). Finally it finishes the capture as
+  `capture finish` would, so `--proof-writes attempt-proof` stages a
+  version-2 attempt proof. A leg run with the planner's narrowing records
+  that filter as the cell's `test_filter`, so the record proves only that
+  narrowing and never the whole tier. A declined leg leaves no proof
+  directory.
   Success prints `cross-check: published a passing|a FAILING <env>
   observation for <pkg> at <head9>.`; a leg kept locally prints `cross-check:
   recorded … locally; it could not be pushed (<reason>)` on stderr.
@@ -324,6 +431,62 @@ evidence-client retry-predecessor --head <rev> --environment <env> --package <pk
   under the head's exact tree), or an empty line when there is none. Exit 0;
   7 with an empty line when the authority is not `r2` or storage cannot
   answer; 2 with nothing printed when `--head` does not resolve.
+
+### `capture begin` and `capture finish`
+
+```sh
+evidence-client capture begin --plan plan.json --cell <pkg>/<env>/<gate> [--cell ...] \
+  --mode native|archive --checkout <abs dir> --isolation private-snapshot|disposable-checkout|shared \
+  --staging <new abs dir> [--retry-of ID ...] [--filter EXPR] [--features ARGS] [--output PATH ...]
+evidence-client capture finish --staging <dir> --session <id> --run-root <dir> \
+  [--collection FILE] [--command FILE --command-argv JSON ...] --outcome completed|failed|cancelled \
+  --rust V [--nextest V] [--tool NAME=VERSION ...] --target TRIPLE --profile P [--rustflags TEXT] \
+  [--cargo-config JSON] --linker L [--archive-build-key K --archive-sha256 S --archive-verdict verified|rejected] \
+  [--companion <pkg>/<gate>/<name>=pass|fail:REPORT[,REPORT] ...] \
+  (--pull-request N | --branch refs/heads/<name>) [--proof-writes legacy|attempt-proof] [--repo .]
+```
+
+A shell or hosted runner wraps one run in these two commands; the hook calls
+the same library functions. [recording.md](recording.md#capturing-a-run)
+explains what each checks and records. Neither reads the evidence authority
+or the bucket.
+
+- **`capture begin`** validates the selection against the plan, checks the
+  checkout (`HEAD`, tree, index, tracked, untracked, ignored), reads the
+  host's OS, WSL2 status, and architecture with Sniff, and creates
+  `--staging` owner-only with the session in it. Before you launch the run,
+  it prints the preflight on stderr:
+
+  ```text
+  capture: cells alpha/ubuntu-latest/L1
+  capture: mode native
+  capture: reusable
+  ```
+
+  or one `capture: smoke: <code>: <detail>` line per reason in place of
+  `reusable`. Stdout is one line,
+  `{"cells":[…],"mode":"native","reusable":<bool>,"session":"<id>","smoke":[…]}`.
+  A smoke session exits 0: the run goes ahead and is recorded as smoke.
+- **`capture finish`** needs the `session` ID `begin` printed and refuses a
+  session file that changed. `--collection` and the `--command` files are
+  read once; every report they cite is copied into staging before it is
+  recorded. `--nextest` is required with `--collection`; the three
+  `--archive-*` flags are required in archive mode and refused in native
+  mode. `--cargo-config` is the effective Cargo configuration list (default
+  `[]`); the proof records its SHA-256 identity. `--pull-request` and
+  `--branch` choose the scope as for `record-cells`. Diagnostics go to
+  stderr (`capture: after: …`, `capture: unproved: …`); stdout is one line,
+  `{"after":{…},"bundle":"<id>","proof_writes":"legacy|attempt-proof","proofs":[…],"reusable":<bool>,"smoke":[…],"test":"passed|failed|incomplete"}`.
+  `--proof-writes legacy`, the default, stages exactly what recording the
+  same collection without capture stages; `attempt-proof` stages version-2 cell records with the proofs. The
+  staging directory is left in place; delete it when you no longer need it.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | the session was written, or the run was staged (smoke or not) |
+| 2 | invalid flags, a selection the plan does not hold, a changed session, or an observation the session did not bind; nothing new is staged |
+| 7 | Git, the host, GitHub, or the disk could not answer |
+
 ### Inbox commands
 
 ```sh
@@ -343,7 +506,15 @@ writes. Automatic lease deletion after acknowledgment is planned.
 ```sh
 evidence-client hosted emit --plan plan.json --cell <pkg>/<env>/<gate> --stage <dir> \
   [--completion FILE] --gate-outcome <outcome> --run-id <id> --attempt <n> --workflow <ref> \
-  [--host-os TEXT] [--host-kernel TEXT] --out FILE [--repo .]
+  [--host-os TEXT] [--host-kernel TEXT] --out FILE [--repo .] \
+  [--envelope-version 1|2] [--status FILE] [CAPTURE]
+evidence-client hosted command-proof --plan plan.json --cell <pkg>/<env>/<lint|check> \
+  --status FILE [--completion FILE] --command-argv JSON --run-id <id> --attempt <n> \
+  --workflow <ref> --out FILE [--repo .] CAPTURE
+# CAPTURE: --capture-staging DIR --capture-session ID --rust TEXT --target TRIPLE
+#   --profile NAME --linker NAME [--nextest VERSION] [--tool NAME=VERSION]...
+#   [--rustflags TEXT] [--cargo-config JSON] [--archive-build-key KEY
+#   --archive-sha256 HEX --archive-verdict verified|rejected]
 evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N] | --recent N) [--expected-main SHA] [--repo .]
 ```
 
@@ -353,6 +524,16 @@ evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N
   removed, `hosted emit: no observation for <cell>: <reason>` goes to stderr
   and, under GitHub Actions, a `::warning title=no observation recorded::`
   line to stdout.
+  `--envelope-version` defaults to 1, the bytes the Python emitter wrote.
+  A capture (the `CAPTURE` flags, from `capture begin`) is accepted only
+  with version 2, which finishes it into the envelope's attempt proof; a
+  proof that cannot be finished leaves a version 2 envelope without one and
+  a `::warning title=no attempt proof recorded::` line. `--status` is the
+  producer status a proof cites for companion suites.
+- **`hosted command-proof`** writes a lint or check cell's attempt proof,
+  uploaded as `attempt-proof-{package}-{gate}-{environment}`. It needs a
+  capture; a refusal is exit 1 and removes `--out`. See
+  [hosted.md](hosted.md#a-lint-or-check-cells-proof-hosted-command-proof).
 - **`hosted ingest`** validates a run's artifacts against GitHub and writes
   a pull-request run's under `prs/<n>/`, and a `push`, `schedule`, or
   `workflow_dispatch` run of `main` under `main/` when `--repo`'s objects

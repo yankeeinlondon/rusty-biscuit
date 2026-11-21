@@ -104,6 +104,54 @@ proof uses the typed invocation and the matching status fields. Original
 logs stay in local staging. If earlier evidence cites private report bytes,
 those bytes stay local and producing public proof requires a fresh run.
 
+### Attempt proofs in a submission
+
+An **attempt proof** records what one run established beyond its
+observation: the checkout it ran in, the platform and tools, and what it
+covered (see [contracts.md](contracts.md#attempt-proofs)). A submission
+carries the proofs of its observations in the manifest's `attempt_proofs`
+map, keyed by observation ID. The manifest's `schema_version` says whether
+the map is there:
+
+| `schema_version` | `attempt_proofs` | Written when |
+| --- | --- | --- |
+| 1 | absent; the member is refused as an unknown field | the bundle's records are version-1 cell records |
+| 2 | required; `{}` when no observation has a proof | the bundle's records are version-2 cell records |
+
+A producer does not choose the version. It stages version-2 cell records in
+its pending bundle, and preparing the submission gathers their proofs:
+
+```rust
+let submission = evidence_client::inbox::prepare(&git, &bundle).await?;
+// Version 2 when the staged records are version-2 cell records.
+let proofs = submission.manifest().attempt_proofs.as_ref();
+```
+
+Two records with the same proof for one observation give one map entry. Two
+different proofs for one observation stop preparation with an `integrity`
+error.
+
+Both the protected ingestion and the read-only `inbox inspect` path refuse a
+version-2 submission unless every proof passes these checks:
+
+- **It belongs to the submission.** Its key is an observation in the
+  submission, and its binding names that observation's cell, collection,
+  head, and tree. The cell must be one of the manifest's cells, and the head
+  and tree must be the manifest's source.
+- **It cites only public bytes.** Each reference names a digest the
+  observation already cites, at the same size. A proof cannot bring a new
+  file into the inbox.
+- **Its strings are public.** Command arguments, tool names, feature names,
+  and filters may use only letters, digits, and ` ._+-:,@=()`, are at most
+  256 bytes, and cannot start with a `NAME=` assignment. Paths, home
+  directories, and environment values are therefore refused.
+
+When a version-2 submission is ingested, a record that holds a proven
+observation is stored as a version-2 cell record with the proof and its
+cited bytes. A record with no proven observation stays version 1.
+
+### Submitting: submitted and stored
+
 The transport creates one ref with an empty expected value. An ambiguous
 response is reconciled against the canonical manifest and exact commit tree
 already at that ref. The existing value is never overwritten.
@@ -117,3 +165,19 @@ and then checked against both its Git object ID and the manifest's SHA-256.
 A saved bundle retains its first create attempt. If that ref subsequently
 disappears, replay needs its durable lifetime disposition to distinguish a
 successful ingestion from a refusal.
+
+`inbox submit` reports one of two states, in the JSON `state` field and the
+heading:
+
+| State | Meaning |
+| --- | --- |
+| `submitted` | the ref holds this submission: it was created now, or a lost push acknowledgment was reconciled against the same manifest and tree |
+| `stored` | the ref is gone because a verified ingestion receipt shows the submission is already in the evidence store |
+
+```json
+{"state":"submitted","ref":"refs/heads/evidence/inbox/…","commit":"…"}
+```
+
+In Rust, `submit_saved` and `submit_saved_with_recovery` return a
+`SubmitReceipt { reference, commit, state }`. The bundle is never removed by
+submitting, and a retry prepares the same bytes, so it reaches the same ref.

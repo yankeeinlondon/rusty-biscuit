@@ -47,6 +47,81 @@ Rust callers can inject a `MainAuthority` into
 `evidence_client::migration::read_authority`. Python and shell callers can
 run `scripts/ci/evidence_client.py authority` for the selected word.
 
+## Activate the attempt-proof generations
+
+Moving to R2 does not by itself change what producers write. Until
+canonical main enables more, the planner writes resolved-plan 8, captures
+write version-1 cell records, and hosted jobs write version-1 envelopes.
+Readers already accept both generations, so a mixed deployment, where some
+hosts write the old generation and some the new, reads correctly. The
+**activation decision** says which generation a given client must use.
+
+```sh
+evidence-client activation
+python3 scripts/ci/evidence_client.py activation
+```
+
+Main enables the attempt-proof generations when both of these hold at the
+same main commit:
+
+- the authority (above) is `r2`;
+- the committed pin, `.github/ci/evidence-client-pin.json`, carries a
+  compatibility document that advertises `resolved-plan` 9 under `existing`,
+  and `cell_record` 2, `attempt_proof` 1, `inbox_submission` 2, and
+  `hosted_observation_envelope` 2 under `introduced`.
+
+"Advertises" means the table holds that kind at exactly that version. A
+generation number names a contract, so a higher number is not accepted as
+a substitute. The setup action has already verified that the installed
+client matches the pin, so no other switch exists.
+
+```mermaid
+flowchart TD
+    A{Authority is r2?} -->|notes or paused| L[legacy]
+    A -->|r2| P{Pin on main}
+    P -->|absent, or not read from main| L
+    P -->|unreadable or malformed| R[refused]
+    P -->|read| C{Pin advertises every required generation?}
+    C -->|no| L
+    C -->|yes| T{This client advertises them too?}
+    T -->|no| R
+    T -->|yes| G[active]
+```
+
+| State | Plan | Records and envelopes | Evidence credit | New writes |
+| --- | --- | --- | --- | --- |
+| `legacy` | 8 | version 1 | yes | yes |
+| `active` | 9 | version 2 with attempt proofs | yes | yes |
+| `refused` | 8 | version 1 | no: every planned cell executes | no |
+
+Some cases a reader will meet:
+
+- **Before the pin advertises the generations**, a client that can read and
+  write them stays `legacy` (`pin-not-capable`). Building a candidate
+  branch changes only the client's own table, never main's pin, so a
+  producer cannot activate anything by compiling new code.
+- **After main enables them**, a client that lacks or mismatches any
+  required generation is `refused` (`runtime-not-capable`): it must not
+  write a generation the pin has moved past, and it does not trust its own
+  reading of evidence. A pin main commits but the client cannot read is
+  also `refused` (`pin-invalid`), because the client cannot tell whether
+  main enabled the new path.
+- **An offline host** whose authority comes from the local cache does not
+  read the pin and stays `legacy` (`pin-unread`); so does a host that loses
+  its connection between the authority read and the pin read. Its
+  version-1 writes stay readable by every client.
+- **A rollback** pauses the authority with the capable pin still on main.
+  The decision becomes `legacy` (`authority-paused`), and the `paused`
+  authority separately refuses reuse and publication, as it always does.
+- **A launcher whose client predates the command** reads its usage error as
+  `legacy` (`client-unavailable`); see the
+  [launcher](cli.md#launchers).
+
+Rust callers use `evidence_client::activation::read_activation` with an
+injected `MainAuthority`, or `github_activation` with the process
+environment; `decide` is the rule itself. See the
+[command reference](cli.md#the-activation-decision) for the output fields.
+
 ## Rehearse and run the switch
 
 Dispatch **Evidence cutover** on main with `expected-main` set to the full
