@@ -4,11 +4,11 @@ name: merge-triggered-os-runs
 date: 2026-11-06
 status: human-in-the-loop
 depends-on:
-  - 2026-11-13-r2-evidence
-  - 2026-11-06-windows-wsl-test-failures
+- 2026-11-13-r2-evidence
+- 2026-11-06-windows-wsl-test-failures
 related:
-  - 2026-11-18-evidence-pipeline-readiness
-  - 2026-11-06-any-host-evidence
+- 2026-11-18-evidence-pipeline-readiness
+- 2026-11-06-any-host-evidence
 next_spec: 2026-11-06-os-failure-reports
 $schema:
   status: |-
@@ -31,117 +31,57 @@ $schema:
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
 reviewed: true
-reviewed_by: "codex/gpt-6.2-sol"
-reviewed_on: "2026-11-19"
-review_iterations: 0
+reviewed_by: codex/gpt-6.2-sol
+reviewed_on: 2026-11-19
+review_iterations: 1
 needs_rulings: false
 rulings:
-  - id: post-merge-queue
-    decided_by: Ken Snyder
-    decided_on: 2026-11-12
-    decision: >-
-      One shared post-merge queue for Windows and WSL2: at most one active and one pending post-merge run, each OS's results still certified on their own. It keeps the area fan-out and the shared WSL2 archive build without a second scheduler.
-  - id: no-nightly
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      There is no scheduled nightly run. Every merge into main triggers the
-      post-merge run; a manually dispatched re-check of main's current commit
-      replaces the nightly as recovery for a lost run (runner failure or
-      GitHub outage).
-  - id: plan-from-current-evidence
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The post-merge run first reads the current evidence for main's commit
-      and plans only from it; it never waits for another run (the 90-minute
-      wait for a pull request's CI is removed). Any OS with no passing
-      evidence at the commit's inputs is tested. An OS whose evidence already
-      shows a failure is not retested, but the OSes with no evidence are
-      still tested so main has a complete picture of which OSes pass and
-      which fail. Example: a host submits Windows evidence with its branch,
-      the pull request's CI tests Linux and macOS, and after the merge only
-      WSL2 runs. Evidence is matched per package by its inputs, so a package
-      whose inputs changed on main before the merge is retested. Replaces
-      required ruling pr-wait-split.
-  - id: certification-authority-scope
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Per-environment certification (each OS's anchor advances on that
-      OS's own result) is built on the R2 path only. The Git-note path
-      is not changed; with the nightly removed (ruling no-nightly) it
-      certifies nothing until r2's cutover retires it.
-  - id: infra-retry-on-queue
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      On the post-merge queue, ci-infra-retry reruns a run lost to a
-      runner failure only when that run's commit is still main's latest;
-      otherwise the rerun is skipped, and the next post-merge run tests
-      whatever the lost run left without evidence (ruling plan-from-
-      current-evidence). Pull-request runs keep today's behavior: one
-      rerun after a lost runner.
-  - id: post-merge-record-home
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Each post-merge run produces ci-admission and ci-post-merge-record
-      as workflow artifacts of its ci.yml run, and the protected
-      ingestion job copies them into R2 under
-      rb/runs/{run_id}/{attempt}/, where they are never pruned, so any
-      reader can learn from R2 which OSes passed and which failed for
-      main's commit, including failures that have no test record (for
-      example a build failure). 2026-11-06-os-failure-reports owns the
-      R2 record format (its ruling run-record-home).
-  - id: nightly-removal-order
-    decided_by: Claude (delegated by Ken Snyder)
-    decided_on: 2026-11-19
-    decision: >-
-      Already decided by ruling no-nightly: the scheduled trigger is
-      removed with this spec's change, not kept until R2 is active; a
-      manually dispatched re-check of main's tip is the recovery for a
-      lost run.
-  - id: missing-artifact-record
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      When a CI attempt uploads no artifacts (superseded in the queue,
-      runner lost, cancelled, outage), protected ingestion writes a
-      minimal no-artifacts record under rb/runs/{run_id}/{attempt}/ from
-      GitHub's run facts: run and attempt, conclusion, which jobs
-      started, and a reason (superseded, runner-lost, cancelled,
-      unknown). It never counts as passing evidence; the next post-merge
-      run still retests every OS without a pass. os-failure-reports
-      defines the record's format alongside the other run records.
-  - id: recheck-dispatch-mode
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      ci.yml's manual dispatch gains a mode input: recheck (the default)
-      admits main's tip through the post-merge planner and reuses
-      qualifying evidence, running only what is missing or failed; full
-      keeps today's full-workspace, all-environment run with no reuse.
-      No separate re-check workflow.
-  - id: start-latency-target
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      No start-latency target. Each post-merge run measures and records
-      the time from the triggering push to its first Windows/WSL2 job
-      start in its run record; nothing checks it. A target may be set
-      later from measured data.
-  - id: stale-retry-recovery
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Amends infra-retry-on-queue: on the post-merge queue a lost-runner
-      retry runs only when its admitted head is still main's tip. A
-      stale retry is not run and dispatches nothing; the next admission
-      (a later push or a manual re-check) carries the unproved coverage
-      forward. Confirm from GitHub's documentation whether a rerun
-      attempt joins the concurrency group before the plan relies on it.
-implemented: false
+- id: post-merge-queue
+  decided_by: Ken Snyder
+  decided_on: 2026-11-12
+  decision: 'One shared post-merge queue for Windows and WSL2: at most one active and one pending post-merge run, each OS''s results still certified on their own. It keeps the area fan-out and the shared WSL2 archive build without a second scheduler.'
+- id: no-nightly
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: There is no scheduled nightly run. Every merge into main triggers the post-merge run; a manually dispatched re-check of main's current commit replaces the nightly as recovery for a lost run (runner failure or GitHub outage).
+- id: plan-from-current-evidence
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'The post-merge run first reads the current evidence for main''s commit and plans only from it; it never waits for another run (the 90-minute wait for a pull request''s CI is removed). Any OS with no passing evidence at the commit''s inputs is tested. An OS whose evidence already shows a failure is not retested, but the OSes with no evidence are still tested so main has a complete picture of which OSes pass and which fail. Example: a host submits Windows evidence with its branch, the pull request''s CI tests Linux and macOS, and after the merge only WSL2 runs. Evidence is matched per package by its inputs, so a package whose inputs changed on main before the merge is retested. Replaces required ruling pr-wait-split.'
+- id: certification-authority-scope
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Per-environment certification (each OS's anchor advances on that OS's own result) is built on the R2 path only. The Git-note path is not changed; with the nightly removed (ruling no-nightly) it certifies nothing until r2's cutover retires it.
+- id: infra-retry-on-queue
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'On the post-merge queue, ci-infra-retry reruns a run lost to a runner failure only when that run''s commit is still main''s latest; otherwise the rerun is skipped, and the next post-merge run tests whatever the lost run left without evidence (ruling plan-from- current-evidence). Pull-request runs keep today''s behavior: one rerun after a lost runner.'
+- id: post-merge-record-home
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Each post-merge run produces ci-admission and ci-post-merge-record as workflow artifacts of its ci.yml run, and the protected ingestion job copies them into R2 under rb/runs/{run_id}/{attempt}/, where they are never pruned, so any reader can learn from R2 which OSes passed and which failed for main's commit, including failures that have no test record (for example a build failure). 2026-11-06-os-failure-reports owns the R2 record format (its ruling run-record-home).
+- id: nightly-removal-order
+  decided_by: Claude (delegated by Ken Snyder)
+  decided_on: 2026-11-19
+  decision: 'Already decided by ruling no-nightly: the scheduled trigger is removed with this spec''s change, not kept until R2 is active; a manually dispatched re-check of main''s tip is the recovery for a lost run.'
+- id: missing-artifact-record
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'When a CI attempt uploads no artifacts (superseded in the queue, runner lost, cancelled, outage), protected ingestion writes a minimal no-artifacts record under rb/runs/{run_id}/{attempt}/ from GitHub''s run facts: run and attempt, conclusion, which jobs started, and a reason (superseded, runner-lost, cancelled, unknown). It never counts as passing evidence; the next post-merge run still retests every OS without a pass. os-failure-reports defines the record''s format alongside the other run records.'
+- id: recheck-dispatch-mode
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'ci.yml''s manual dispatch gains a mode input: recheck (the default) admits main''s tip through the post-merge planner and reuses qualifying evidence, running only what is missing or failed; full keeps today''s full-workspace, all-environment run with no reuse. No separate re-check workflow.'
+- id: start-latency-target
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: No start-latency target. Each post-merge run measures and records the time from the triggering push to its first Windows/WSL2 job start in its run record; nothing checks it. A target may be set later from measured data.
+- id: stale-retry-recovery
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'Amends infra-retry-on-queue: on the post-merge queue a lost-runner retry runs only when its admitted head is still main''s tip. A stale retry is not run and dispatches nothing; the next admission (a later push or a manual re-check) carries the unproved coverage forward. Confirm from GitHub''s documentation whether a rerun attempt joins the concurrency group before the plan relies on it.'
+implemented: true
+implemented_by: claude/opus
 ---
 
 # Prove Windows and WSL2 right after merge

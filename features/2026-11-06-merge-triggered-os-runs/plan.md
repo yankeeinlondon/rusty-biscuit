@@ -3,9 +3,272 @@ kind: plan
 total_phases: 5
 created: 2026-11-19
 status: planned
-phase: 1
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- evidence-client/lib/src/run_records.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/qualification/commands.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/cli/src/actions.rs
+- evidence-client/lib/tests/l1/run_records.rs
+- evidence-client/lib/tests/l1/common/stub_forge.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/qualification.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/tests/fixtures/run-records/binding-v1.json
+- evidence-client/tests/fixtures/run-records/attempt-jobs-page.json
+- scripts/Cargo.toml
+- scripts/ci-rollup.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/local_evidence.py
+- scripts/ci/post_merge_report.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_schema.py
+- scripts/ci/test_seed.py
+- scripts/ci/test_local_evidence.py
+- scripts/ci/fixtures/run-records/admission-v1.json
+- scripts/ci/fixtures/seed/schedule-windows-wsl2-projection.json
+- .github/ci/schemas/contract.json
+- justfile
+docs_updated_during_phase_1:
+- evidence-client/docs/cli.md
+- evidence-client/docs/qualification.md
+- docs/cicd/schema-versions.md
+- docs/cicd/release-planning.md
+- docs/topics/ci-cd.md
+- .github/ci/schemas/README.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+- .claude/skills/rust-devops/ci-cd.md
+packages:
+- evidence-client
+- evidence-client-cli
+- repo-deps
+- test-toolkit
+source_files_during_phase_2:
+- .github/workflows/ci.yml
+- .github/workflows/_area-ci.yml
+- .github/workflows/_package-ci.yml
+- .github/workflows/_wsl-ci.yml
+- .github/workflows/ci-infra-retry.yml
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/run_records.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- scripts/Cargo.toml
+- scripts/ci/affected_scope.py
+- scripts/ci/artifact_binding.py
+- scripts/ci/artifacts/produce.cjs
+- scripts/ci/artifacts/produce.test.cjs
+- scripts/ci/artifacts/publish.cjs
+- scripts/ci/artifacts/publish.test.cjs
+- scripts/ci/post_merge_report.py
+- scripts/ci/runner_loss.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_artifact_binding.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/test_runner_loss.py
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_2:
+- docs/topics/ci-cd.md
+- .github/ci/README.md
+- evidence-client/docs/hosted.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_3:
+- .github/workflows/ci.yml
+- .github/workflows/evidence-ingest.yml
+- .github/ci/schemas/contract.json
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/certify_attempt.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/replay.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/artifact_binding.py
+- scripts/ci/post_merge_report.py
+- scripts/ci/reuse_validation.py
+- scripts/ci/schema.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/test_schema.py
+- scripts/ci/fixtures/run-records/plan-push-full.json
+- scripts/ci/fixtures/run-records/plan-push-inherited.json
+- scripts/ci/fixtures/run-records/plan-push-mixed.json
+- scripts/ci/fixtures/run-records/post-merge-record-v1.json
+- scripts/ci/fixtures/run-records/slice-mixed-alpha/ci-results-alpha.json
+- scripts/ci/fixtures/run-records/slice-mixed-alpha/coverage-proof.json
+- scripts/ci/fixtures/run-records/replay/accepted-cells.json
+- scripts/ci/fixtures/run-records/replay/resolved-plan.json
+- scripts/ci/fixtures/run-records/replay/post-merge-record-delayed-admission.json
+- scripts/ci/fixtures/run-records/replay/post-merge-record-lost-runner-retry.json
+- scripts/ci/fixtures/run-records/replay/post-merge-record-partial-rerun.json
+- scripts/ci/fixtures/run-records/replay/delayed-admission/
+- scripts/ci/fixtures/run-records/replay/lost-runner-retry/
+- scripts/ci/fixtures/run-records/replay/partial-rerun/
+- scripts/ci/fixtures/run-records/replay/pre-post-race/
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_3:
+- evidence-client/docs/cli.md
+- docs/topics/ci-cd.md
+- .github/ci/README.md
+docs_created_during_phase_3:
+- scripts/ci/fixtures/run-records/replay/README.md
+skills_files_updated_during_phase_3:
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_4:
+- .github/workflows/evidence-store-demo.yml
+docs_updated_during_phase_4:
+- CLAUDE.md
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- docs/topics/ci-cd.md
+- docs/cicd/evidence.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/schema-versions.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/README.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/os/SKILL.md
+- .claude/skills/os/ci-evidence.md
+- .claude/skills/os/ci-runners.md
+- .claude/skills/os/wsl.md
+source_files_during_phase_5:
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/tests/l1/generations.rs
+docs_updated_during_phase_5:
+- .github/ci/schemas/README.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5: []
+source_code:
+- evidence-client/lib/src/run_records.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/qualification/commands.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/decision.rs
+- evidence-client/cli/src/actions.rs
+- evidence-client/lib/tests/l1/run_records.rs
+- evidence-client/lib/tests/l1/common/stub_forge.rs
+- evidence-client/lib/tests/l1/common/mod.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/qualification.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/tests/fixtures/run-records/binding-v1.json
+- evidence-client/tests/fixtures/run-records/attempt-jobs-page.json
+- scripts/Cargo.toml
+- scripts/ci-rollup.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/local_evidence.py
+- scripts/ci/post_merge_report.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_schema.py
+- scripts/ci/test_seed.py
+- scripts/ci/test_local_evidence.py
+- scripts/ci/fixtures/run-records/admission-v1.json
+- scripts/ci/fixtures/seed/schedule-windows-wsl2-projection.json
+- .github/ci/schemas/contract.json
+- justfile
+- .github/workflows/ci.yml
+- .github/workflows/_area-ci.yml
+- .github/workflows/_package-ci.yml
+- .github/workflows/_wsl-ci.yml
+- .github/workflows/ci-infra-retry.yml
+- scripts/ci/artifact_binding.py
+- scripts/ci/artifacts/produce.cjs
+- scripts/ci/artifacts/produce.test.cjs
+- scripts/ci/artifacts/publish.cjs
+- scripts/ci/artifacts/publish.test.cjs
+- scripts/ci/runner_loss.py
+- scripts/ci/test_artifact_binding.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_runner_loss.py
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- .github/workflows/evidence-ingest.yml
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/certify.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/cli/tests/l1/maintenance.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/certify_attempt.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/replay.rs
+- scripts/ci/reuse_validation.py
+- scripts/ci/test_reuse_validation.py
+- scripts/ci/fixtures/run-records/plan-push-full.json
+- scripts/ci/fixtures/run-records/plan-push-inherited.json
+- scripts/ci/fixtures/run-records/plan-push-mixed.json
+- scripts/ci/fixtures/run-records/post-merge-record-v1.json
+- scripts/ci/fixtures/run-records/slice-mixed-alpha/ci-results-alpha.json
+- scripts/ci/fixtures/run-records/slice-mixed-alpha/coverage-proof.json
+- scripts/ci/fixtures/run-records/replay/accepted-cells.json
+- scripts/ci/fixtures/run-records/replay/resolved-plan.json
+- scripts/ci/fixtures/run-records/replay/post-merge-record-delayed-admission.json
+- scripts/ci/fixtures/run-records/replay/post-merge-record-lost-runner-retry.json
+- scripts/ci/fixtures/run-records/replay/post-merge-record-partial-rerun.json
+- scripts/ci/fixtures/run-records/replay/delayed-admission/
+- scripts/ci/fixtures/run-records/replay/lost-runner-retry/
+- scripts/ci/fixtures/run-records/replay/partial-rerun/
+- scripts/ci/fixtures/run-records/replay/pre-post-race/
+- .github/workflows/evidence-store-demo.yml
+documentation:
+- evidence-client/docs/cli.md
+- evidence-client/docs/qualification.md
+- docs/cicd/schema-versions.md
+- docs/cicd/release-planning.md
+- docs/topics/ci-cd.md
+- .github/ci/schemas/README.md
+- .claude/skills/rust-devops/ci-cd.md
+- .github/ci/README.md
+- evidence-client/docs/hosted.md
+- scripts/ci/fixtures/run-records/replay/README.md
+- CLAUDE.md
+- docs/cicd/evidence.md
+- docs/cicd/evidence-ingestion.md
+- evidence-client/docs/anchors.md
+- evidence-client/README.md
+- .claude/skills/os/SKILL.md
+- .claude/skills/os/ci-evidence.md
+- .claude/skills/os/ci-runners.md
+- .claude/skills/os/wsl.md
+implemented: true
+completed_phase: 5
 ---
 
 # Merge-triggered OS runs implementation plan
@@ -65,68 +328,68 @@ Every invalid load-bearing field or invalid document produces a source and field
 
 ### Wave 1
 
-- [ ] **Record contracts**
+- [x] **Record contracts**
   - Add the protected Rust readers, the Python admission reader and fixture cases, with the run and attempt validation from Rules 8–9. Use the existing hosted artifact fetch, archive limits, digest binding and canonical loader. Add a stub forge plus in-memory store for later waves. Record the contract in the Phase 1 implementation log and hand it to Phase 4 for the catalog update. The retry shell consumes the same documented admission fields through a narrow strict reader in `post_merge_report.py`; bind it to GitHub metadata before the POST.
-- [ ] **Resolve dispositions**
+- [x] **Resolve dispositions**
   - Implement the typed failure/conflict projections in the Rust decision and existing note resolver. Cover qualifying failures, mixed survivors, ordered retry, stale/narrowed evidence, and unavailable sources. Use the projections in focused tests before wiring the planner.
-- [ ] **Select seed scope**
+- [x] **Select seed scope**
   - Add the seed selector and synthetic selection/flag tests in `test_seed.py` and `test_affected_scope.py`. Compare package/environment/gate, features/profile and WSL2 owner with a frozen pre-change schedule fixture. Update seed help and the root recipe comment.
 
 ### Sequential integration
 
-- [ ] **Resolve plan states**
+- [x] **Resolve plan states**
   - Apply Rules 6–7 in the planner, schema mirrors and rollup. Assert no producer row for a known failure, a retained audit row, other missing cells on the same OS still dispatched, and no orphan archive demand. Test failed-state rollup for both a test and a command cell and guard the v7 recovery path.
-- [ ] **Emit slice proof**
+- [x] **Emit slice proof**
   - Extend the rollup with the versioned per-cell projection used by certification. Cover missing completion, unexpected evidence, genuine failure, expired gap, files that narrow L1, and exact-skip exceptions with test-toolkit fixtures. Keep the generic slice's existing version and renderer. Coordinate edits to `ci-rollup.rs` sequentially after **Resolve plan states**.
 
 ## Phase 2 — Route scoped execution and recovery
 
 ### Wave 2
 
-- [ ] **Wire scoped lane**
+- [x] **Wire scoped lane**
   - Own `ci.yml`. Implement Rules 1–4 and switch scope to the typed overlay from Phase 1. Remove the schedule from the table in the same change. Update scope and report comments and delete the note-only nightly jobs and outputs. Keep PR/fork and full dispatch behavior and verify permission reporting still runs against the original base on PRs and direct pushes.
-- [ ] **Bind reusable outputs**
+- [x] **Bind reusable outputs**
   - Own the reusable workflows and artifact readers. Thread plan/scope names, upload attempt-bound result/proof slices and validate retained producers as in Rule 9. Expose the common binding and proof manifests from Rules 9 and 11 for the observed reporter and protected reader. Exercise current retention and exact-attempt lookup against the documented GitHub job endpoint. [List jobs for a workflow run attempt](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt) Coordinate `ci.yml` input changes with **Wire scoped lane** through that task, so one agent edits the top-level workflow during this wave.
-- [ ] **Fence runner retries**
+- [x] **Fence runner retries**
   - Own `ci-infra-retry.yml`, `runner_loss.py` and `test_runner_loss.py` and use the Phase 1 admission reader. Exclude the advisory record job by ID/name from retry classification. Test current admitted head with a different trigger SHA, stale head before POST, no trusted admission, non-qualifying failure, and attempt 2. Give **Wire scoped lane** the attempt-2 admission guard and its no-head/no-dispatch fixtures.
 
 ### Workflow checkpoint
 
-- [ ] **Prove queue contracts**
+- [x] **Prove queue contracts**
   - Update `tools/test-toolkit/tests/ci_workflow_contracts.rs` for dispatch modes, same group, no scheduled CI, scoped promotion/anchors ordering, no wait or PR shortcut, and stale retry fencing. Replace tests asserting legacy nightly workflow wiring. Keep historical verifier fixtures. Use three synthetic pushes with one pending replacement and separate manual cancellation, and verify anchor-based scope includes both merges at the admitted tip.
 
 ## Phase 3 — Record and certify each environment
 
 ### Wave 3
 
-- [ ] **Produce run records**
+- [x] **Produce run records**
   - Implement Rule 13 in `scripts/ci/post_merge_report.py` and fixtures. Wire the `post-merge-record` job in `ci.yml` with only contents/actions read, exact-attempt facts, and try-to-report behavior after earlier failures. Cover failures before scope, before build publication, and during tests. Demonstrate source-attempt retention with mixed old and new slices, a zero-work plan, and the observed first Windows/WSL2 start.
-- [ ] **Evaluate environment proof**
+- [x] **Evaluate environment proof**
   - Implement Rules 8–11 in the Rust evidence client and CLI, reusing the validated hosted collection seam and durability checks. Exercise mixed Windows/WSL2 outcomes, two cells within one area, a failed Linux archive with another Linux cell passing, missing/mismatched slices and builds, exact narrowed proof, canceled attempts, unresolved conflicts, pending inbox, and fully covered zero-work plans. Prove that one write error leaves the other environments independently evaluated.
-- [ ] **Protect workflow callers**
+- [x] **Protect workflow callers**
   - Own `evidence-ingest.yml` and the ingestion-specific workflow contracts. Apply Rule 12 and prove default-branch, same-repository and mode routing, attempt validation, invocation after partial ingestion, and the independent release call. Keep writer scopes in `evidence-operator` and keep record jobs outside `ci-gate`. Use the CLI signature in Rule 11.
 
 ### Integration checkpoint
 
-- [ ] **Replay mixed attempts**
+- [x] **Replay mixed attempts**
   - Run an offline fixture through admission, planning, artifact collection, ingestion and anchor writes. Cover a delayed admission whose trigger differs, a lost-runner retry with current head, a push in the pre-POST/admission race, and an explicit partial rerun retaining successful outputs. Assert both artifact schemas and prove a stale result cannot fill a missing current result. Compare actual immutable anchor writes by environment and produce example v1 records for downstream consumer tests.
 
 ## Phase 4 — Update operating documentation
 
 ### Wave 4
 
-- [ ] **Describe recovery**
+- [x] **Describe recovery**
   - Update `AGENTS.md`, `CLAUDE.md`, `.github/ci/README.md`, `docs/topics/ci-cd.md`, `docs/cicd/evidence.md` and the affected rust-devops and OS skill pages. Show how to request a scoped re-check on main, run `mode: full`, seed Level 1, and recover after a superseded or lost attempt. Remove estimates tied to the retired CI schedule from current guidance and keep historical measurements dated. Preserve unrelated maintenance/nightly jobs.
-- [ ] **Document proof contracts**
+- [x] **Document proof contracts**
   - Update `docs/cicd/evidence-ingestion.md`, `docs/cicd/schema-versions.md`, `.github/ci/schemas/README.md`, and `evidence-client/docs/{anchors,cli}.md` (plus the evidence-client README overview where it describes certification). Record version readers, atomicity, historical compatibility, source-attempt provenance, all result classes, how to interpret gaps and zero work, and protected release independence. Include a Mermaid flow from queue to evidence snapshot, fan-out, and independent advancement. State the durable reporting interface and ownership without linking a current docs page to a feature snapshot.
 
 ## Phase 5 — Verify implementation and prepare review
 
 ### Wave 5
 
-- [ ] **Run focused suites**
+- [x] **Run focused suites**
   - Run the changed Python suites with `python3 scripts/ci/test_affected_scope.py`, `test_resolved_plan.py`, `test_schema.py`, `test_evidence_reuse.py`, `test_seed.py`, `test_runner_loss.py`, and the new reporter suite, each from the repo root via its `scripts/ci/` path. Run `cargo nextest run --locked -p test-toolkit --test ci_workflow_contracts` and `cargo nextest run --locked -p repo-deps --bin ci-rollup` from the root. Run `just test` and `just lint` in `evidence-client/`. Run `actionlint` on changed workflows, regenerate/check the contract and run `git diff --check`. Use synthetic Git histories, fixture evidence, and stubbed GitHub/R2 APIs. A full CI dispatch answers none of these branch-level contract questions.
-- [ ] **Audit scope drift**
+- [x] **Audit scope drift**
   - Check plan/schema mirrors, strict loader coverage and every job that reads a scoped plan/slice. Check live `ci.yml` for retired scheduler and receipt callers, and verify `ci-gate` still reads only blocking jobs' results. Check the R2 inbox dependency and production pin against the current checkout and record their observed state alongside the fixture validation results. Record spec departures, including the scoped admission-job rerun, in the implementation log.
-- [ ] **Prepare review evidence**
+- [x] **Prepare review evidence**
   - Include an example plan and reports showing mixed Windows/WSL2 coverage and a retained output. Include test outputs and a post-merge observation recipe. Use the first ordinary scoped run with Windows/WSL2 work to inspect triggering and admitted heads, PR independence, and push/admission/job-start times. Use an ordinary mixed-outcome run to check independent anchors after activation, and the next genuine replaced request to compare GitHub facts with reported state. Record those as post-merge observations of default-branch behavior. Complete the implementation review with the branch-level fixture results.
