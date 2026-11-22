@@ -54,6 +54,10 @@ on:
         type: string
         required: false
         default: legacy
+      evidence-writes:
+        description: "Passed through to `_package-ci.yml`: whether the scope job's activation decision lets producers record evidence. Required, so a caller that forgets it fails at parse rather than recording what a refusal withheld."
+        type: boolean
+        required: true
 
 env:
   # The repository tracks no rustc wrapper; cleared explicitly so a stray
@@ -108,6 +112,7 @@ jobs:
       wsl-rows: ${{ toJSON(fromJSON(inputs.rows).wsl) }}
       measure-compiler-work: ${{ inputs.measure-compiler-work }}
       evidence-proof: ${{ inputs.evidence-proof }}
+      evidence-writes: ${{ inputs.evidence-writes }}
     secrets: inherit
 
   # This area's accepted policy gaps, published the moment the area starts

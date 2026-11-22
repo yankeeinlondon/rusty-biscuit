@@ -106,6 +106,11 @@
 # no identity) and points XDG_CONFIG_HOME at an empty local directory. It also
 # sets the UTF-8 locale hosted CI runs with (`LANG=C.UTF-8`, `LC_ALL` unset),
 # since a `LANG=C` host selects ASCII glyph fallbacks in terminal output.
+# Both preludes (Unix and the Windows PowerShell script) set
+# PYTHONDONTWRITEBYTECODE=1 for the whole run, as the hook does for its gates
+# and the hosted producers do: tests and companion suites run repository
+# Python, and the `__pycache__` it would write is an ignored path outside the
+# declared outputs, which makes the after capture nonreusable.
 #
 # Capture. Every archive or `--mode native` leg records the facts of its run
 # AT THE REMOTE, before teardown: the host builds the tested revision's own
@@ -120,6 +125,19 @@
 # verified it, and copies the verified build manifest. All of it travels with
 # the staged reports. A client that cannot be built, or a capture that fails,
 # never stops the tests; the leg is then reported as capturing nothing.
+#
+# Companion suites. When the plan's cell for a captured Unix leg names
+# companion suites (the registry attaches them to `ubuntu-latest` only, so
+# today only the Linux leg has any), the remote runs them after the Rust
+# tier and before the after capture, through the runner CI uses
+# (`scripts/ci/companion_suites.py --install-node`, which first installs the
+# pnpm workspace with `pnpm install --frozen-lockfile` when a suite needs
+# Node). Their results travel with the staged reports as
+# `companions/<package>-L1.json`, and the publisher records them with the
+# cell's proof. A suite that fails, or a missing tool, leaves the cell
+# recorded but not reusable; it does not fail the leg. The native Windows
+# leg runs none, so a cell there that owed one would stay unproved. Every
+# capture declares the workspace's `node_modules` directories as outputs.
 #
 # A finished leg is offered for publication the moment it ends, before the
 # next leg starts, so proof from an earlier leg survives a later failure or
@@ -140,6 +158,9 @@
 #                  pending bundle (exit 4) and uploads nothing. The activation
 #                  picks the plan generation and `--proof-writes`; when it
 #                  refuses writes, no leg is offered to the client at all.
+#                  The leg's scope follows its head, not this script: `main`
+#                  when `origin/main` reaches it, else the current branch
+#                  (`--branch`), and none for a detached checkout.
 #   `notes`        the frozen legacy path: `observation_notes.py
 #                  publish-receipt --kind rig`, for archive-mode `wsl` and
 #                  `windows` legs only, from the tree/dirty/filter markers.
@@ -356,6 +377,13 @@ calling_host_identity
 run_id="${short_host}-$$-$(date +%s)"
 clone_offset="${origin_host}--${worktree}"
 owner="${USER:-unknown}@${short_host} ${branch} ${base_sha:0:9} started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+# The branch a leg of a head `origin/main` does not reach records under
+# (`publish-receipt --branch`); the client decides the scope from where the
+# head is, and a detached checkout names none.
+branch_scope=()
+if [[ "${branch}" != "HEAD" ]]; then
+    branch_scope=(--branch "refs/heads/${branch}")
+fi
 
 # THE TESTED REVISION
 #
@@ -431,12 +459,12 @@ feature_args=()
 # The activation (`evidence_client.py activation`) is read once per run,
 # before the plan, so the authority, the plan generation, and the proof writes
 # every leg uses come from one canonical main commit. An unreadable decision
-# is `paused`, as an unreadable authority always was.
+# is `paused`, as an unreadable authority always was, and writes nothing.
 EVIDENCE_AUTHORITY="paused"
 PROOF_WRITES="legacy"
-EVIDENCE_WRITES="true"
+EVIDENCE_WRITES="false"
 PLAN_GENERATION="8"
-ACTIVATION_SUMMARY="legacy (client-unavailable): the activation decision could not be read"
+ACTIVATION_SUMMARY="refused (client-unavailable): the activation decision could not be read"
 generation_args=()
 if ((captured)); then
     activation_json="$(python3 scripts/ci/evidence_client.py activation 2> /dev/null)" || activation_json=""
@@ -550,6 +578,10 @@ mkdir -p "\$XDG_CONFIG_HOME"
 # glyph assertions would go red there and nowhere else.
 unset LC_ALL
 export LANG=C.UTF-8
+# No Python bytecode for the whole run: tests and companions run repository
+# Python, and an ignored \`__pycache__\` in the checkout would fail the after
+# capture, as the hook's gates avoid it too.
+export PYTHONDONTWRITEBYTECODE=1
 ${required_backends:+export BISCUIT_TEST_REQUIRED_BACKENDS='${required_backends}'}
 ${min_free_gib:+export BISCUIT_BUILD_MIN_FREE_GIB='${min_free_gib}'}
 ${narrow:+export BISCUIT_TEST_NARROW=$(printf '%q' "${narrow}")}
@@ -603,12 +635,54 @@ cargo nextest run -p '${package}' --no-fail-fast $(shell_args ${extra_args[@]+"$
 EOF
 }
 
+# What `pnpm install` writes in a checkout: the workspace root and every
+# `pnpm-workspace.yaml` member, as the hook and the hosted captures declare
+# them (`repo-deps`'s capture tests and `test_cross_check.py` pin the list
+# to the workspace file).
+NODE_OUTPUTS=(node_modules homelab/server/frontend/node_modules tools/evidence-store/node_modules
+    tools/test-audit/node_modules)
+
+# The companion suites the plan attaches to this leg's L1 cell, as a JSON
+# array, selected as the hook selects them; `[]` for a leg that captures
+# nothing or forwards a filter no plan names, since neither can be reused.
+leg_companions() {
+    local os="$1"
+    if ! ((captured)) || ((${#run_args[@]} > 0)); then
+        echo '[]'
+        return 0
+    fi
+    jq -c --arg p "${package}" --arg e "${ENVIRONMENT[${os}]}" --arg f "${narrow}" '[.cells[]
+        | select(.package == $p and .environment == $e and .gate == "L1" and (.test_filter // "") == $f)
+        | (.companions // [])[] | .name | select(. != "archive-path-guard")] | unique' "${plan_file}"
+}
+
+# The remote fragment that runs a leg's companion suites into the staged
+# reports, after the tier and before the after capture. Their outcome never
+# changes the leg's exit status. The prelude's PYTHONDONTWRITEBYTECODE keeps
+# their bytecode out of the checkout.
+unix_run_companions() {
+    local os="$1" suites
+    suites="$(leg_companions "${os}")"
+    [[ "${suites}" != "[]" ]] || return 0
+    cat <<EOF
+mkdir -p "\$reports/companions"
+set +e
+BISCUIT_FRONTEND_REQUIRED=1 BISCUIT_REQUIRE_CARGO=1 BISCUIT_REQUIRE_JUST=1 \\
+    BISCUIT_REQUIRE_JQ=1 BISCUIT_REQUIRE_BASH=1 python3 scripts/ci/companion_suites.py --suites '${suites}' --environment '${ENVIRONMENT[${os}]}' --gate L1 \\
+    --install-node --out "\$reports/companions/${package}-L1.json"
+echo "cross-check-companions-exit: \$?"
+set -e
+EOF
+}
+
 # `capture begin`'s arguments for one leg, apart from the checkout and the
 # staging directory, which only the remote knows.
 capture_args() {
     local os="$1"
+    local output
     local -a args=(--cell "${package}/${ENVIRONMENT[${os}]}/L1" --mode "${mode}"
         --isolation disposable-checkout --output target)
+    for output in "${NODE_OUTPUTS[@]}"; do args+=(--output "${output}"); done
     [[ -n "${capture_filter}" ]] && args+=(--filter "${capture_filter}")
     ((${#build_flags[@]} > 0)) && args+=(--features "${build_flags[*]}")
     [[ -n "${RETRY_OF[${os}]}" ]] && args+=(--retry-of "${RETRY_OF[${os}]}")
@@ -623,9 +697,10 @@ capture_args() {
 # the staged reports. None of them can fail the leg: a capture that does not
 # happen is reported, and the leg publishes nothing.
 unix_capture() {
-    local os="$1" checkout="$2" arg
+    local os="$1" checkout="$2" arg observe_extra=""
     local -a args=()
     while IFS= read -r arg; do args+=("${arg}"); done < <(capture_args "${os}")
+    [[ "${mode}" == "archive" ]] && observe_extra=" --tools-only"
     cat <<EOF
 cap="\$base/cross-check-${run_id}-capture"
 rm -rf "\$cap"
@@ -645,6 +720,16 @@ capture() {
     else
         echo "cross-check-capture-\$1: unavailable"
     fi
+    # Before the tests, what this host's run of the cell builds with and
+    # which runner tools it has, observed where the tests run.
+    if [ "\$1" = before ]; then
+        if [ -x "\$cap/tools/evidence-client" ] && printed="\$("\$cap/tools/evidence-client" capture observe \\
+            --plan "\$plan" --cell '${package}/${ENVIRONMENT[${os}]}/L1' --checkout ${checkout} --profile test${observe_extra})"; then
+            echo "cross-check-observed: \$printed"
+        else
+            echo "cross-check-observed: unavailable"
+        fi
+    fi
 }
 capture_stage() {
     [ -d "\$reports_out" ] || return 0
@@ -654,7 +739,6 @@ capture_stage() {
     done
 }
 echo "cross-check-rust: \$(rustc -V | awk '{print \$2}')"
-echo "cross-check-rustflags: \${RUSTFLAGS:-}"
 EOF
 }
 
@@ -691,6 +775,9 @@ run_code=\$?
 set -e
 echo "cross-check-exit: \$run_code"
 echo "cross-check-duration: \$(( \$(date +%s) - started ))"
+EOF
+    unix_run_companions "${os}"
+    cat <<EOF
 capture after
 if [ -d "\$reports" ]; then
     cp -R "\$reports" "\$reports_out"
@@ -811,6 +898,10 @@ run_code=\$?
 set -e
 echo "cross-check-exit: \$run_code"
 echo "cross-check-duration: \$(( \$(date +%s) - started ))"
+EOF
+    # 10. The cell's companion suites, in the consumer checkout.
+    unix_run_companions "${os}"
+    cat <<EOF
 capture after
 # The whole staging directory (manifest.jsonl, L1/<package>.xml, expected-L1.json)
 # and the capture beside it: the orchestrating host judges it. Absent staging is
@@ -927,12 +1018,11 @@ publish_rig_observation() {
     local -a captured_facts=()
     local fact flag
     for fact in capture-before:--capture-session capture-after:--capture-after rust:--rust \
-        archive-verdict:--archive-verdict archive-sha256:--archive-sha256; do
+        observed:--observed archive-verdict:--archive-verdict archive-sha256:--archive-sha256; do
         flag="${fact#*:}"
         fact="$(marker "${fact%%:*}")"
         [[ -n "${fact}" && "${fact}" != "unavailable" ]] && captured_facts+=("${flag}" "${fact}")
     done
-    captured_facts+=(--rustflags "$(marker rustflags)")
     if [[ -z "${exit_code}" ]]; then
         echo "cross-check: publishing no ${environment} observation - the run never reached its tests (no cross-check-exit marker)"
         return 0
@@ -990,7 +1080,7 @@ publish_rig_observation() {
             "${receipt[@]}" --remote origin "${legacy[@]}" "${extra[@]+"${extra[@]}"}" || status=$?
     else
         [[ -d "${reports}/capture" ]] && receipt+=(--capture "${reports}/capture")
-        receipt+=("${captured_facts[@]}")
+        receipt+=("${captured_facts[@]}" ${branch_scope[@]+"${branch_scope[@]}"})
         # `legacy` is the client's default and is passed as no flag, which a
         # client older than `--proof-writes` also accepts.
         [[ "${PROOF_WRITES}" != "legacy" ]] && receipt+=(--proof-writes "${PROOF_WRITES}")
@@ -1139,8 +1229,9 @@ EOF
 # sessions and the verified build manifest beside the reports. A capture that
 # does not happen is reported as `unavailable` and never fails the leg.
 windows_capture() {
-    local arg
+    local arg observe_extra=""
     local -a args=()
+    [[ "${mode}" == "archive" ]] && observe_extra=" --tools-only"
     while IFS= read -r arg; do args+=("${arg}"); done < <(capture_args windows)
     cat <<EOF
 \$cap = "\$base\\cross-check-${run_id}-capture"
@@ -1154,7 +1245,6 @@ function Invoke-CaptureTool {
         Write-Host "cross-check: the capture client could not be built; this leg captures nothing"
     }
     Write-Host "cross-check-rust: \$((rustc -V).Split(' ')[1])"
-    Write-Host "cross-check-rustflags: \$env:RUSTFLAGS"
 }
 function Invoke-Capture([string]\$Phase, [string]\$Checkout) {
     \$printed = \$null
@@ -1165,6 +1255,19 @@ function Invoke-Capture([string]\$Phase, [string]\$Checkout) {
         Write-Host "cross-check-capture-\${Phase}: \$((\$printed | ConvertFrom-Json).session)"
     } else {
         Write-Host "cross-check-capture-\${Phase}: unavailable"
+    }
+    # Before the tests, what this host's run of the cell builds with and
+    # which runner tools it has, observed where the tests run.
+    if (\$Phase -eq 'before') {
+        \$observed = \$null
+        if (Test-Path \$client) {
+            \$observed = & \$client capture observe --plan \$plan --cell '${package}/${ENVIRONMENT[windows]}/L1' --checkout \$Checkout --profile test${observe_extra} | Select-Object -Last 1
+        }
+        if (\$observed -and \$LASTEXITCODE -eq 0) {
+            Write-Host "cross-check-observed: \$observed"
+        } else {
+            Write-Host "cross-check-observed: unavailable"
+        }
     }
 }
 function Save-Capture {
@@ -1212,6 +1315,8 @@ run_windows() {
     cat > "${script}" <<EOF
 \$base = $(powershell_quote "${base}")
 \$repo = "\$base\\rusty-biscuit"
+# No Python bytecode for the whole run, as the Unix prelude explains.
+\$env:PYTHONDONTWRITEBYTECODE = '1'
 ${required_backends:+\$env:BISCUIT_TEST_REQUIRED_BACKENDS = '${required_backends}'}
 ${min_free_gib:+\$env:BISCUIT_BUILD_MIN_FREE_GIB = '${min_free_gib}'}
 ${narrow:+\$env:BISCUIT_TEST_NARROW = $(powershell_args "${narrow}")}
@@ -1375,7 +1480,10 @@ for os in "${ORDER[@]}"; do
     # after the run would let a delayed publication pose as its predecessor. The
     # predecessor and the publication both follow the run's one activation
     # reading, so they come from the same path; a leg that may write nothing
-    # names no predecessor.
+    # names no predecessor. Under r2 the client names only a whole-tier
+    # predecessor whose recorded evidence the publication can carry (and says
+    # why on stderr when it names none), so a filtered leg, which covers less
+    # than the tier, names none.
     if ((captured)); then
         AUTHORITY[${os}]="${EVIDENCE_AUTHORITY}"
         case "${AUTHORITY[${os}]}" in
@@ -1388,10 +1496,11 @@ for os in "${ORDER[@]}"; do
                 ;;
             r2)
                 RETRY_OF[${os}]=""
-                [[ "${EVIDENCE_WRITES}" == "true" ]] \
+                [[ "${EVIDENCE_WRITES}" == "true" && -z "${capture_filter}" ]] \
                     && RETRY_OF[${os}]="$(python3 scripts/ci/evidence_client.py exec -- retry-predecessor \
                     --head HEAD --environment "${ENVIRONMENT[${os}]}" --package "${package}" --repo . \
-                    2> /dev/null || true)"
+                    ${branch_scope[@]+"${branch_scope[@]}"} \
+                    || true)"
                 ;;
             *) RETRY_OF[${os}]="" ;;
         esac

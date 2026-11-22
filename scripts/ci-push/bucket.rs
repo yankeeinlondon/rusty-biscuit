@@ -17,7 +17,8 @@ use evidence_client::activation::{Activation, Capabilities, PinReading, decide};
 use evidence_client::migration::AuthorityReading;
 use evidence_client::pending::{PendingBundle, PendingStore};
 use evidence_client::recording::NativeFiles;
-use evidence_client::recording::capture::{self, FinishRequest, Finished};
+use evidence_client::keys::CellKey;
+use evidence_client::recording::capture::{self, ActualBuild, FinishRequest, Finished, LocalCommand, Session};
 use evidence_client::{
     EvidenceError, GitObjects, ObjectStore, RepositoryContext, VerificationRequest, VerificationResult,
 };
@@ -113,6 +114,24 @@ impl Bucket {
         let inspector = session.checkout_inspector();
         self.runtime()?
             .block_on(capture::finish(request, inspector, git.as_ref(), &NativeFiles, &pending))
+    }
+
+    /// The command observation of a lint or check the gates ran in
+    /// `capture`'s session (`capture::local_command`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn local_command(
+        &mut self,
+        session: &mut dyn PushSession,
+        capture: &Session,
+        cell: &CellKey,
+        status: &[u8],
+        completion: Option<&[u8]>,
+        argv: Vec<String>,
+        build: Option<ActualBuild>,
+    ) -> Result<LocalCommand, EvidenceError> {
+        let git = self.git(session)?;
+        self.runtime()?
+            .block_on(capture::local_command(capture, &context(), git.as_ref(), cell, status, completion, argv, build))
     }
 
     /// Submit the public proof named by the staged bundle.

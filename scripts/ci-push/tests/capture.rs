@@ -273,3 +273,154 @@ fn a_hook_l1_observation_is_proved_by_the_listing_the_gates_ran_with() {
         assert_eq!(proof.pointer("/coverage/selection/listing").and_then(serde_json::Value::as_str), Some("alpha-L1.expected.json"), "{proof}");
     }
 }
+
+/// The settings the hook records are compared with the contract the
+/// committed environment table derives for the cell: an unconfigured gate environment proves the
+/// contract's spelling (`cc`, the plan's config identity), and a linker
+/// override in it is recorded as observed, so the verifier refuses it.
+#[rstest]
+#[case::unconfigured("{}", true)]
+#[case::linker_override(r#"{"CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER":"clang"}"#, false)]
+fn the_hook_records_the_build_settings_its_gates_observed(#[case] build_env: &'static str, #[case] matches: bool) {
+    let mut fake = activated();
+    fake.gates = Gates { build_env, ..Gates::default() };
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    // The fixture plan's environments carry no build records; the verifier
+    // reads the committed ones.
+    let committed: serde_json::Value = serde_json::from_str(include_str!("../../../.github/ci/environments.json")).unwrap();
+    let mut document: serde_json::Value = serde_json::from_str(super::orchestration::MACOS_EXECUTING).unwrap();
+    document["environments"] = committed["environments"].clone();
+    let plan = evidence_client::qualification::Plan::from_bytes(&serde_json::to_vec(&document).unwrap(), "plan").unwrap();
+    let contract = plan.execution_contract("macos-latest").unwrap();
+    let records = staged_records(&fake);
+    let proofs: Vec<serde_json::Value> = records
+        .iter()
+        .flat_map(|record| record["attempt_proofs"].as_object().into_iter().flat_map(|proofs| proofs.values().cloned()))
+        .collect();
+    assert!(!proofs.is_empty(), "{records:#?}");
+    for proof in proofs {
+        let build = &proof["execution"]["build"];
+        assert_eq!(build["profile"], contract.profile.as_str(), "{proof}");
+        assert_eq!(build["config_sha256"], contract.config_sha256.as_str(), "{proof}");
+        assert_eq!(build["flags"], serde_json::json!(contract.rustflags), "{proof}");
+        let linker = build["linker"].as_str().unwrap();
+        assert_eq!(linker == contract.linker, matches, "{proof}");
+        if !matches {
+            assert_eq!(linker, "clang", "{proof}");
+        }
+    }
+}
+
+/// A build no proof can spell withholds an attempt-proof run's bundle, with
+/// the reason, and leaves a legacy run's version-1 records as they were.
+#[test]
+fn a_withheld_build_withholds_only_the_attempt_proof_generation() {
+    let withheld = r#"{"CARGO_PROFILE_TEST_OPT_LEVEL":"3"}"#;
+    let mut legacy = under("r2");
+    legacy.gates = Gates { build_env: withheld, ..Gates::default() };
+    let (outcome, legacy) = push(legacy, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let records = staged_records(&legacy);
+    assert!(!records.is_empty() && records.iter().all(|record| record["schema_version"] == 1), "{records:#?}");
+
+    let mut active = activated();
+    active.gates = Gates { build_env: withheld, ..Gates::default() };
+    let (outcome, active) = push(active, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert!(staged_records(&active).is_empty());
+    assert!(
+        format!("{:?}", outcome.diagnostics).contains("the build settings are withheld: CARGO_PROFILE_TEST_OPT_LEVEL is set"),
+        "{:#?}",
+        outcome.diagnostics
+    );
+}
+
+/// [`MACOS_EXECUTING`](super::orchestration::MACOS_EXECUTING) with an
+/// executing `alpha` lint on macOS that owes the `frontend` suite.
+fn with_lint() -> &'static str {
+    let mut plan: serde_json::Value = serde_json::from_str(super::orchestration::MACOS_EXECUTING).unwrap();
+    plan["cells"].as_array_mut().unwrap().push(serde_json::json!({
+        "area": "pkg", "compile_coverage_from": "lint", "environment": "macos-latest", "execution": "execute",
+        "gate": "lint", "origin": "ci", "package": "alpha", "reusable": false, "state": "pending",
+        "selection_reason": "source change", "target_kinds": ["lib", "test"],
+        "companions": [{"counts": null, "counts_reason": "fixture", "environment": "macos-latest", "name": "frontend",
+            "recipe": "just frontend"}],
+    }));
+    Box::leak(plan.to_string().into_boxed_str())
+}
+
+/// A hook lint cell records a command observation whose run is the capture
+/// session, built and proved as the planned lint (`dev`, `-D warnings`),
+/// with its companion suite's activity, and the session's ID reaches the
+/// gates so `completion.py` binds the same run.
+#[test]
+fn a_hook_lint_cell_stages_a_local_command_observation_with_its_companion() {
+    let mut fake = activated();
+    let plan = with_lint();
+    fake.plans.insert(id(HEAD), plan);
+    fake.gates = Gates { lint: true, plan_document: Some(plan), ..Gates::default() };
+    let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    let run_id = gates(&fake).1.get("BISCUIT_CI_RUN_ID").cloned().expect("the session ID reaches the gates");
+    assert!(
+        !fake.emitted.iter().any(|line| line.contains("capture: unproved") || line.contains("not recorded")),
+        "{:#?} {:#?}",
+        fake.emitted,
+        outcome.diagnostics
+    );
+    let records = staged_records(&fake);
+    let lint: Vec<&serde_json::Value> = records.iter().filter(|record| record["cell"]["gate"] == "lint").collect();
+    assert!(!lint.is_empty(), "{records:#?}");
+    for record in lint {
+        let text = record.to_string();
+        assert!(text.contains(evidence_client::recording::staged::LOCAL_COMMAND_WORKFLOW), "{record:#}");
+        assert!(text.contains(&run_id), "the capture session is the command's run: {record:#}");
+        let proof = record["attempt_proofs"].as_object().and_then(|proofs| proofs.values().next()).expect("a proof");
+        assert_eq!(proof["execution"]["build"]["profile"], "dev", "{proof}");
+        assert_eq!(proof["execution"]["build"]["flags"], serde_json::json!(["-D", "warnings"]), "{proof}");
+        assert_eq!(proof["coverage"]["companions"][0]["name"], "frontend", "{proof}");
+        assert_eq!(proof["coverage"]["companions"][0]["outcome"], "pass", "{proof}");
+        assert_eq!(proof["coverage"]["selection"]["argv"], serde_json::json!(["just", "_lint", "alpha"]), "{proof}");
+    }
+}
+
+/// A Node companion suite installs its dependencies into the private
+/// worktree, and pnpm installs the whole workspace from any member: the root
+/// and every `pnpm-workspace.yaml` member gain `node_modules`. Each must be a
+/// declared output, or the after-check refuses the run as ignored-input
+/// contamination; nothing broader may be, or an ignored input would pass.
+/// The workspace file is read here so a new member fails this test rather
+/// than silently stranding the hook's cells as unproved.
+#[test]
+fn every_node_companion_install_is_a_declared_capture_output() {
+    let registry = include_str!("../../ci/affected_scope.py");
+    let workspace = include_str!("../../../pnpm-workspace.yaml");
+    let members: Vec<&str> = workspace
+        .lines()
+        .skip_while(|line| *line != "packages:")
+        .skip(1)
+        .map_while(|line| line.strip_prefix("  - "))
+        .map(str::trim)
+        .collect();
+    for (project, recipe) in [
+        ("homelab/server/frontend", "cd homelab && just test-frontend"),
+        ("tools/test-audit", "pnpm --dir tools/test-audit test"),
+    ] {
+        assert!(registry.contains(recipe), "the companion registry still runs {project} with `{recipe}`");
+        assert!(members.contains(&project), "{project} installs through the pnpm workspace: {members:?}");
+    }
+    let mut expected: Vec<String> = vec!["target".to_owned(), "node_modules".to_owned()];
+    expected.extend(members.iter().map(|member| format!("{member}/node_modules")));
+    expected.sort();
+    let mut declared: Vec<String> = super::super::capture::OUTPUTS.iter().map(|output| (*output).to_owned()).collect();
+    declared.sort();
+    assert_eq!(declared, expected, "the hook declares exactly `target` and the workspace's install directories");
+
+    // A rig leg's capture runs the same companions in its checkout.
+    let rig = include_str!("../../cross-check.sh");
+    let list = rig.split_once("\nNODE_OUTPUTS=(").and_then(|(_, rest)| rest.split_once(')')).map(|(list, _)| list);
+    let mut rig_declared: Vec<String> = ["target"].into_iter().chain(list.expect("cross-check.sh declares NODE_OUTPUTS").split_whitespace()).map(str::to_owned).collect();
+    rig_declared.sort();
+    assert_eq!(rig_declared, expected, "cross-check.sh declares `target` and exactly the workspace's install directories");
+}

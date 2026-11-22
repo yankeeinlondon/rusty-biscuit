@@ -13,11 +13,11 @@
 
 use std::path::{Path, PathBuf};
 
-use evidence_client::canonical::Json;
 use evidence_client::contracts::{ExecutionMode, Isolation, Tools};
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::keys::CellKey;
-use evidence_client::recording::capture::{self, ActualBuild, BeginRequest, Session, SmokeCode};
+use evidence_client::recording::capture::{self, ActualBuild, BeginRequest, ProofWrites, Session, SmokeCode};
+use evidence_client::recording::observe;
 
 use super::review::PushReview;
 use super::{Diagnostic, Flow, short};
@@ -29,13 +29,30 @@ const CAPTURE_DIRECTORY: &str = "capture";
 pub(super) const BUILD_FACTS_FILE: &str = "build-facts.json";
 /// Where the gates' ignored build output may appear inside the worktree.
 /// The hook points Cargo's own target outside it, but nextest still writes
-/// its JUnit reports below the workspace's `target`.
-const OUTPUTS: &[&str] = &["target"];
+/// its JUnit reports below the workspace's `target`. The `node_modules`
+/// entries are what a pnpm install of the Node companion suites
+/// (`affected_scope.py`'s `"node": True` registry rows) writes into a fresh
+/// private worktree: an install in any member installs the whole
+/// workspace, so the root and every `pnpm-workspace.yaml` member, exactly as
+/// the hosted test and lint captures declare them.
+pub(super) const OUTPUTS: &[&str] = &[
+    "target",
+    "node_modules",
+    "homelab/server/frontend/node_modules",
+    "tools/evidence-store/node_modules",
+    "tools/test-audit/node_modules",
+];
 /// The persistent, hook-only Cargo target for isolated runs, under the
 /// developer checkout's `target`. A fresh worktree per push would otherwise
 /// rebuild every dependency from nothing.
 pub(super) const TARGET_DIRECTORY: &str = "ci-push";
 pub(super) const TARGET_VARIABLE: &str = "BISCUIT_CI_TARGET_DIR";
+/// The capture session's identity, handed to the gates as the run their
+/// lint and check completion records name.
+pub(super) const RUN_ID_VARIABLE: &str = "BISCUIT_CI_RUN_ID";
+/// The Cargo profile a lint or check builds, as the plan's contract names it
+/// for commands.
+const COMMAND_PROFILE: &str = "dev";
 
 /// How the gates' checkout relates to the evidence they may produce.
 pub(super) enum Capture {
@@ -170,31 +187,132 @@ pub(super) fn checkout_problem(flow: &mut Flow<'_, '_>, root: &Path, session: &S
     }
 }
 
-/// The tools and build settings `just ci-local` recorded in
-/// [`BUILD_FACTS_FILE`]. The gates add no Cargo configuration of their own,
-/// so the recorded configuration identity is that of an empty list; a
-/// developer's user-level Cargo configuration is not observed.
-pub(super) fn build_facts(reports: &Path) -> Result<(Tools, ActualBuild), String> {
-    let path = reports.join(BUILD_FACTS_FILE);
-    let bytes = std::fs::read(&path).map_err(|error| format!("the gates recorded no build facts ({}: {error})", path.display()))?;
-    let facts: serde_json::Value =
-        serde_json::from_slice(&bytes).map_err(|error| format!("{} is not JSON: {error}", path.display()))?;
-    let field = |name: &str| {
-        facts
+/// The capabilities `just ci-local` provides itself: it runs a package's L2
+/// serially when the package declares `l2-serial`.
+const PROVIDES: &[&str] = &["l2-serial"];
+
+/// What the gates ran with, as `just ci-local` recorded it in
+/// [`BUILD_FACTS_FILE`]: its environment stands in for the host's, so the
+/// effective flags, linker, and Cargo configuration are those the gates saw.
+struct GateEnvironment {
+    vars: Vec<(String, String)>,
+}
+
+impl observe::Probe for GateEnvironment {
+    fn vars(&self) -> Vec<(String, String)> {
+        self.vars.clone()
+    }
+    fn output(&self, program: &str, args: &[&str], cwd: &Path) -> Option<String> {
+        observe::HostProbe.output(program, args, cwd)
+    }
+    fn read(&self, path: &Path) -> Option<Vec<u8>> {
+        observe::HostProbe.read(path)
+    }
+    fn list(&self, dir: &Path) -> Vec<PathBuf> {
+        observe::HostProbe.list(dir)
+    }
+}
+
+/// [`BUILD_FACTS_FILE`] as `just ci-local` wrote it.
+struct BuildFacts {
+    path: PathBuf,
+    value: serde_json::Value,
+}
+
+impl BuildFacts {
+    fn read(reports: &Path) -> Result<Self, String> {
+        let path = reports.join(BUILD_FACTS_FILE);
+        let bytes = std::fs::read(&path).map_err(|error| format!("the gates recorded no build facts ({}: {error})", path.display()))?;
+        let value = serde_json::from_slice(&bytes).map_err(|error| format!("{} is not JSON: {error}", path.display()))?;
+        Ok(Self { path, value })
+    }
+
+    fn field(&self, name: &str) -> Result<String, String> {
+        self.value
             .get(name)
             .and_then(serde_json::Value::as_str)
             .filter(|value| !value.is_empty())
             .map(str::to_owned)
-            .ok_or_else(|| format!("{} has no {name}", path.display()))
-    };
-    let tools = Tools { rust: field("rust")?, nextest: Some(field("nextest")?), others: Vec::new() };
-    let flags = facts.get("rustflags").and_then(serde_json::Value::as_str).unwrap_or_default();
-    let build = ActualBuild {
-        target: field("target")?,
-        profile: field("profile")?,
-        flags: flags.split_whitespace().map(str::to_owned).collect(),
-        config_sha256: capture::cargo_config_identity(&Json::Array(Vec::new())).map_err(|error| error.to_string())?,
-        linker: field("linker")?,
-    };
+            .ok_or_else(|| format!("{} has no {name}", self.path.display()))
+    }
+
+    /// The gates' environment, as the facts recorded it.
+    fn environment(&self) -> Result<GateEnvironment, String> {
+        let vars = self
+            .value
+            .get("env")
+            .and_then(serde_json::Value::as_object)
+            .ok_or_else(|| format!("{} has no env object", self.path.display()))?
+            .iter()
+            .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
+            .collect();
+        Ok(GateEnvironment { vars })
+    }
+
+    /// The build `profile` observed under `probe`. A withheld build matters
+    /// only to a proof: under [`ProofWrites::Legacy`] no proof is staged, so
+    /// the run is still recorded, with settings that match no contract.
+    fn build(&self, checkout: &Path, profile: &str, probe: &GateEnvironment, writes: ProofWrites) -> Result<ActualBuild, String> {
+        let target = self.field("target")?;
+        match observe::observe_build(checkout, &target, profile, probe) {
+            Ok(observed) => Ok(observed.build),
+            Err(_) if writes == ProofWrites::Legacy => Ok(ActualBuild {
+                target,
+                profile: profile.to_owned(),
+                flags: Vec::new(),
+                config_sha256: capture::cargo_config_identity(&evidence_client::canonical::Json::Array(Vec::new()))
+                    .map_err(|error| error.to_string())?,
+                linker: "withheld".to_owned(),
+            }),
+            Err(reason) => Err(format!("the build settings are withheld: {reason}")),
+        }
+    }
+}
+
+/// The tools and build settings of the gates `session` bound, observed by
+/// `evidence_client::recording::observe` from the compiler, nextest
+/// version, and environment `just ci-local` recorded in [`BUILD_FACTS_FILE`],
+/// the Cargo configuration files the worktree's builds read, and the
+/// runner tools the bound cells need on this host.
+///
+/// # Errors
+///
+/// Why no facts can be recorded: the file is missing or incomplete, or (when
+/// proofs are written) a build setting cannot be established
+/// (`observe::observe_build`).
+pub(super) fn build_facts(reports: &Path, session: &Session, writes: ProofWrites) -> Result<(Tools, ActualBuild), String> {
+    let facts = BuildFacts::read(reports)?;
+    let probe = facts.environment()?;
+    let checkout = Path::new(&session.document().checkout);
+    let build = facts.build(checkout, &facts.field("profile")?, &probe, writes)?;
+    let mut required: Vec<String> = session
+        .document()
+        .cells
+        .iter()
+        .flat_map(|cell| observe::required_tools(session.plan(), cell, &cell.environment))
+        .collect();
+    required.sort();
+    required.dedup();
+    let provides: Vec<String> = PROVIDES.iter().map(|name| (*name).to_owned()).collect();
+    let others = observe::observe_tools(&required, &provides, &[], checkout, &probe);
+    let tools = Tools { rust: facts.field("rust")?, nextest: Some(facts.field("nextest")?), others };
     Ok((tools, build))
+}
+
+/// The build a `gate` command of `session` ran with: the command profile,
+/// and for a lint the `RUSTFLAGS` `just ci-local` gave it
+/// (`lint_rustflags`, the gates' own flags with CI's lint flags added).
+///
+/// # Errors
+///
+/// As [`build_facts`].
+pub(super) fn command_build(reports: &Path, session: &Session, writes: ProofWrites, gate: &str) -> Result<ActualBuild, String> {
+    let facts = BuildFacts::read(reports)?;
+    let mut probe = facts.environment()?;
+    if gate == "lint" {
+        let flags = facts.field("lint_rustflags")?;
+        probe.vars.retain(|(name, _)| name != "RUSTFLAGS");
+        probe.vars.push(("RUSTFLAGS".to_owned(), flags));
+    }
+    facts.build(Path::new(&session.document().checkout), COMMAND_PROFILE, &probe, writes)
 }

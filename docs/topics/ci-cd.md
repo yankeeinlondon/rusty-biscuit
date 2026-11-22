@@ -114,7 +114,10 @@ order observations reach the note:
 
 - a `cross-check.sh` rig leg asks `retry-predecessor` before it runs and names the cell's one
   unsuperseded observation, if there is exactly one (`observation_notes.py` under the `notes`
-  authority, `evidence-client` under `r2`; under `paused` it names none);
+  authority, `evidence-client` under `r2`; under `paused` it names none). Under `r2` it names one
+  only when its publication can carry the predecessor and its reports into the new collection,
+  where the link must resolve, and names none for a filtered leg; otherwise the leg is recorded
+  unlinked and clears nothing;
 - a hosted re-run attempt names the earlier attempt of the same workflow run and cell;
 - a hook receipt names nothing.
 
@@ -200,24 +203,34 @@ host has no `python3` to judge anything itself. A leg publishes only when it tes
 head's exact tree in a clean checkout that the run left unchanged, with no smoke reason. A test
 filter is smoke unless it is exactly the planner's narrowing of the cell (`BISCUIT_TEST_NARROW`),
 and that narrowing proves only itself; a feature override is smoke unless it matches the plan's.
-The script requests version-1 records, which are filed only for `wsl2-ubuntu` and
-`windows-latest`, so a Linux or macOS leg prints why it published nothing, as does every other run
-that does not qualify. Under the `notes` authority the legacy publisher
+Where the head is decides the leg's scope, as for a pre-push run: `main`'s when `origin/main`
+reaches the head, otherwise the current branch's, so an unmerged pull-request head is branch
+evidence its pull request reads; a detached unmerged head has no scope and publishes nothing. Under a `legacy` [activation decision](#which-evidence-generations-a-run-uses)
+the script requests version-1 records, which are filed only for `wsl2-ubuntu` and
+`windows-latest`, so a Linux or macOS leg prints why it published nothing; under `active` it passes
+`--proof-writes attempt-proof`, and a qualifying leg on any of the four environments publishes a
+version-2 record with its attempt proof. Every run that does not qualify prints why. Under the
+`notes` authority the legacy publisher
 still records archive-mode `wsl2-ubuntu` and `windows-latest` legs only. The script ships the
 developer's local tree, uncommitted work included, so most of its runs test a tree no head names.
+Worked examples of a native Windows leg, an archive WSL2 leg, and a native WSL2 smoke leg are in
+[CI evidence](../cicd/evidence.md#worked-examples).
 Each recorded cell cites its JUnit report, the expected-test listing, and the completion record,
 all kept in one per-run directory; a completed failure is recorded too (without a completion
 record, which `completion.py` refuses for a failing test), and an interrupted or incomplete leg
 records nothing, so an earlier leg's proof survives it.
 
-Each leg reads the [evidence authority](#the-evidence-authority) when it starts
-(`python3 scripts/ci/evidence_client.py authority`) and uses one publisher for the whole leg:
+Each run reads the activation decision once, before it plans
+(`python3 scripts/ci/evidence_client.py activation`, printed as `evidence generations: …`). That
+one reading supplies the [evidence authority](#the-evidence-authority), the plan generation, and
+the proof writes for every leg, and each leg uses one publisher:
 
 | Authority | Predecessor and publication |
 | --- | --- |
 | `notes` | `observation_notes.py retry-predecessor`, then `observation_notes.py publish-receipt --kind rig --remote origin` |
 | `r2` | `evidence-client retry-predecessor`, then `evidence-client publish-receipt --kind rig` with the same flags minus `--remote` |
 | `paused` | no predecessor; the leg prints `evidence publication paused; rerun after cutover` and `evidence-client publish-receipt --kind rig` keeps it as a local pending bundle (exit `4`), which uploads after cutover |
+| `r2`, with the decision `refused` | the leg runs and prints that evidence writes are refused; nothing is published |
 
 The publisher's exit keeps its meaning on every path: `0` published, `3` nothing recorded, `4`
 recorded locally only, each with its own printed line; from `evidence-client`, `7` means the bucket
@@ -249,7 +262,18 @@ the same cells as canonical JSON. Its reuse preview follows the
 [evidence authority](#the-evidence-authority): `local_evidence.py verify --cells` under `notes`,
 `evidence-client verify` (through `scripts/ci/evidence_client.py verify`, which prints the same
 accepted cells and rejections file) under `r2`, and no reuse under `paused`, which it says. A
-verifier that fails prints a warning with its message and the preview shows no reused cell.
+verifier that fails prints a warning with its message and the preview shows no reused cell. Under
+`r2` the preview also reads the
+[activation decision](#which-evidence-generations-a-run-uses) from canonical main, as the hook
+does: it plans generation 9 only when the decision is `active`, and when the decision is `refused`
+or cannot be read it runs no verifier and says why, for example:
+
+```text
+ci-local: evidence credit is withheld (the activation decision is refused (runtime-not-capable)); the preview reuses no evidence.
+```
+
+A run without `--plan` that does not hand off to the hook is smoke: it reuses and records nothing,
+so it reads no decision.
 
 Parallel test workers default to `max(1, logical_cores - 2)` locally. CI uses
 all logical cores when there are four or fewer, and `logical_cores - 2` on
@@ -292,29 +316,36 @@ silently replacing the branch's current evidence protocol.
 Evidence is moving from Git notes to a private R2 bucket in one step. Until
 that step, everything above is what the hook does; the bucket path is built
 in and waits behind one switch. The switch is the **evidence authority**,
-which `ci-push` reads once per push, before the review, from the bucket's
-`rb/control/cutover.json` (`evidence-client/docs/cutover.md`). A host with no
-bucket configured (no `EVIDENCE_R2_*` variables and no
-`~/.rusty-biscuit/evidence-client/config.json`) reads nothing and stays on
-the notes path.
+which `ci-push` reads once per push, before the review, from the committed
+`.github/ci/evidence-authority.json` on the canonical repository's current
+`main` ([the evidence authority](../../evidence-client/docs/cutover.md)). The
+same reading yields the
+[activation decision](#which-evidence-generations-a-run-uses), from `main`'s
+client pin at that commit. A missing, denied, or invalid file pauses; during a
+transport outage the hook uses the last validated reading cached on the host,
+and without one it pauses. Bucket credentials are separate: a host with no
+bucket configured still reads the authority, and under `r2` it can read the
+public inbox, where a pending failure is visible but a pending pass stays
+unproved without a bucket reader to order it.
 
 ```mermaid
 flowchart TD
-    A[git push] --> C{Bucket configured?}
-    C -->|no| N[notes]
-    C -->|yes| R{rb/control/cutover.json}
-    R -->|absent or state notes| N
-    R -->|state paused, unreadable, or invalid| P[paused]
+    A[git push] --> R{".github/ci/evidence-authority.json on canonical main"}
+    R -->|state notes| N[notes]
+    R -->|state paused, missing, unreadable, or invalid| P[paused]
     R -->|state r2| B[r2]
+    R -->|transport outage| C{validated host cache?}
+    C -->|yes| R2[use the cached reading]
+    C -->|no| P
     N --> N1[Python helpers: verify against refs/notes/ci-local/*, publish to the environment's notes ref]
     P --> P1[reuse nothing; keep the run as a local pending bundle]
-    B --> B1[evidence client in-process: verify in the bucket, upload to the pushed branch's scope]
+    B --> B1[evidence client in-process: verify against the inbox and the bucket, submit to the public inbox under the pushed branch's scope]
 ```
 
 | Step | `notes` | `paused` | `r2` |
 | --- | --- | --- | --- |
-| Reuse during the review | `local_evidence.py verify` | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope |
-| Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then uploaded |
+| Reuse during the review | `local_evidence.py verify` | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope, in the inbox and the bucket; none when the activation decision is `refused` |
+| Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then submitted to the public inbox; nothing is staged when the decision is `refused` |
 | Scope receipt | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` |
 | Execution constraints | enforced | enforced | enforced |
 
@@ -323,13 +354,16 @@ state. Under `r2` the hook reads no `refs/notes/ci-local/<environment>` ref,
 and it hands `affected_scope.py --apply-to` the same two files the Python
 verifier wrote: the accepted cells and the rejections.
 
-A host writes only branch evidence. The destination is the pushed branch of
+The hook records branch evidence. The destination is the pushed branch of
 this repository, keyed by its branch digest; a pull-request number is never
 used, because the branch already identifies the pull request's evidence and
-needs no GitHub lookup. Under `paused` and `r2` a run publishes nothing, and
-says which reason applies, when:
+needs no GitHub lookup. Protected ingestion still stores the submission under
+`main/` instead when `main` already reaches the tested commit, so where the
+commit is, not which tool ran it, decides the scope. Under `paused` and `r2` a
+run publishes nothing, and says which reason applies, when:
 
-- it pushes `main` (`main`'s evidence comes from verified rigs and CI), or
+- it pushes `main`: before the push lands, `origin/main` does not reach the
+  head, so the run has no main scope it can verify, or
 - the remote is not this repository on GitHub, so the branch is no verified
   destination.
 
@@ -341,11 +375,14 @@ Publication stays advisory and never changes the hook's exit status:
 
 | Outcome | What the hook reports |
 | --- | --- |
-| Uploaded | the published cell count |
-| Bundle kept (a target failed, or another upload holds it) | recorded locally; CI runs the cells |
-| Bundle could not be uploaded at all | the observation could not be recorded |
+| Submitted | the cell count, and the inbox ref and commit it now holds (`submitted`, not yet stored) |
+| Inbox submission failed | the bundle is retained locally with its path and the `evidence-client inbox submit --bundle <id>` retry; CI runs the cells |
 | The run could not be staged | no validation receipt, with the reason |
 | `paused` | the run is retained locally as a pending bundle and not uploaded |
+| Activation `refused` | no validation receipt: nothing new is recorded or published |
+
+A retained bundle is retried explicitly with `inbox submit`; see
+[a failed submission and its retry](../cicd/evidence.md#a-failed-submission-and-its-retry).
 
 When the bucket cannot answer during the review, nothing is reused and every
 planned cell is scheduled; the hook still checks execution constraints on
@@ -439,7 +476,10 @@ capture: reusable
 Cargo builds a reusable run into `target/ci-push` of the checkout (unless
 `BISCUIT_CI_TARGET_DIR` is already set), so a new worktree does not rebuild
 every dependency. Only nextest's JUnit output appears under the worktree's own
-`target`, the one ignored path the capture allows there. Python writes no
+`target`. The capture allows ignored paths there and in the `node_modules`
+directory of each Node companion suite's project
+(`homelab/server/frontend`, `tools/test-audit`), which the suite's own
+`pnpm install` fills; any other ignored path refuses the run. Python writes no
 bytecode in the worktree. The worktree is removed once the evidence is decided.
 
 Reports move to `$BISCUIT_CI_EVIDENCE_DIR/<head sha>/<environment>/`
@@ -457,13 +497,22 @@ Validation is withheld, with the reason printed, when:
 
 Under `paused` and `r2`, `capture::finish` stages the pending bundle. It uses
 the toolchain, target, and nextest version the gates recorded in
-`build-facts.json` in their reports directory. The bundle is written in the
+`build-facts.json` in their reports directory, and the flags, linker, and
+Cargo configuration observed from the gate environment that file also
+records, with the worktree's Cargo configuration files
+([observing the execution](../../evidence-client/docs/recording.md#observing-the-execution)).
+When attempt proofs are written, a gate environment whose settings no proof
+can spell (a `CARGO_PROFILE_*` variable, or a Cargo home configuration that
+changes the build) withholds the validation, with the reason printed; a
+version-1 bundle records no build settings, so it is staged as before. The
+bundle is written in the
 previous cell-record generation (version 1, no attempt proofs) until the
 trusted pin and the authority enable the new one. In the new generation each
 test cell's proof cites the public listing of the tests the gates selected,
 which the hook places beside the public reports as
 `<package>-<gate>.expected.json`; an observation left without a proof is
-printed as a `capture: unproved:` line. The hook stages no lint or check
+printed as a `capture: unproved:` line, and earns no reuse under a
+version-9 plan. The hook stages no lint or check
 observation: the public inbox admits a command observation only from the
 hosted `ci.yml` workflow. A withheld or failed
 publication never blocks the push, and it never changes the gates' exit
@@ -600,13 +649,18 @@ flowchart TD
     D -->|legacy| L2[plan 8, legacy capture]
     D -->|active| G[plan 9, attempt-proof capture, advisory written]
     D -->|refused| R[plan 8, no evidence credited, nothing new written]
-    D -->|command missing or failed| L3["legacy (client-unavailable)"]
+    D -->|command missing or failed, main pins a client| R2["refused (client-unavailable)"]
+    D -->|command missing or failed, main pins nothing| L3["legacy (client-unavailable)"]
 ```
 
 Off `r2` the scope job installs no client, and the decision is `legacy` for
 those authorities whatever the pin says, so the step states it without one.
-An installed client too old to have the command is read as `legacy` with the
-reason `client-unavailable`.
+When the client cannot answer (it is too old to have the command, fails, or
+prints anything but a valid decision), the launcher decides only what the
+rule decides without a client: `legacy` when main commits no pin, and
+otherwise `refused` with the reason `client-unavailable`, because whether
+main's pin enabled the attempt-proof generations is then unknown. The work
+still runs; it earns no credit and records nothing.
 
 The step publishes these scope job outputs:
 
@@ -615,7 +669,7 @@ The step publishes these scope job outputs:
 | `plan_generation` | `8` or `9` | `9` adds `--plan-generation 9` to the planner, the scope-receipt check, and the evidence overlay; `8` passes no flag |
 | `evidence_proof` | `legacy` or `attempt-proof` | the `evidence-proof` input of every producer workflow |
 | `evidence_credit` | `true` or `false` | `false` runs no verifier, so every planned cell executes |
-| `evidence_writes` | `true` or `false` | `false` when the decision is `refused` |
+| `evidence_writes` | `true` or `false` | the `evidence-writes` input of every producer workflow, and the refusal marker below; `false` when the decision is `refused` |
 | `activation_state`, `activation_reason` | for example `active`, `enabled` | the scope summary |
 
 The scope summary shows the decision in one row, for example:
@@ -640,6 +694,15 @@ What each decision changes in the scope job:
   through `evidence_client.py dispatch-acceptances`, which keeps only cells of
   the plan's `cells` list, so a requirement the event defers or only reports
   can never mark a producer as reused.
+- **Writes withheld.** When `evidence_writes` is not `true` (a `refused`
+  decision, or an activation step that failed and left it empty), producers
+  record no observation and capture no attempt proof, the Git-note publisher
+  publishes nothing for the run, and the scope job uploads a
+  `ci-evidence-writes-refused` artifact before the plan. Producers still
+  upload their status and completion records, because each area's coverage
+  audit reads them, so the gate reports the run as usual; `evidence-ingest.yml`
+  refuses the whole run when it lists that artifact, so none of those records
+  becomes evidence.
 
 **The evidence advisory.** When the authority is `r2`, credit is allowed, and
 the written plan is version 9, the same `evidence-client verify` call also
@@ -665,11 +728,12 @@ follows the answer the same way:
 
 | Caller | How it reads the decision | What the decision changes |
 |---|---|---|
-| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 9` for the promotion plan only when active |
+| `promote` job in `ci.yml` | its own **Decide the evidence generations** step (it plans before the scope job exists) | `--plan-generation 9` for the promotion plan only when active; recovery, inbox ingestion, and promotion each run only when its `evidence_writes` is `true` |
+| `just ci-local --plan` | under `r2`, `evidence_client.py activation`, once per preview | the preview plan's generation; when refused or unreadable, no reuse is previewed |
 | pre-push hook (`ci-push`) | in process, with the authority, from one read of canonical main | the planner and overlay generation, version 2 records when active; when refused, nothing is verified, staged, or published, and the gates' result is unchanged |
-| `just cross-check` | `evidence_client.py activation`, once per run | the planner generation and `publish-receipt --kind rig --proof-writes`; when refused, no leg is published |
+| `just cross-check` | `evidence_client.py activation`, once per run | the planner generation and `publish-receipt --kind rig --proof-writes`; when refused or unreadable, no leg is published |
 | `scripts/ci/seed.py` | `evidence_client.py activation`, once per pass | the plan generation; when refused, no cell is credited |
-| release admission (`release_path.py`) | the trusted client's `activation` | the readiness and comparison plans' generation; any failure plans version 8 |
+| release admission (`release_path.py`) | the trusted client's `activation` | the readiness and comparison plans' generation; a `refused` or unreadable decision refuses the release, because readiness is read from evidence |
 
 The hook, `just cross-check`, and the seed each print the decision once, as
 `evidence generations: <state> (<reason>): <detail>` (the hook capitalizes
@@ -764,7 +828,11 @@ only `evidence-ingest.yml`'s `hosted ingest` reads the proofs (the Git-note publ
 version 2 observation). `ci.yml` sets the input from its scope job's `evidence_proof` output (see
 [which evidence generations a run uses](#which-evidence-generations-a-run-uses)), and `_area-ci.yml`
 forwards it, so a run captures attempt proofs only when that decision is `active`; every other run
-records in `legacy` mode. The commands and checks are in `evidence-client/docs/hosted.md`.
+records in `legacy` mode. A second, required boolean input, `evidence-writes`, comes from the scope
+job's `evidence_writes` output: when it is `false`, no cell records an observation, installs the
+capture client, or begins a capture, in either mode, while the status and completion records the
+area audit reads are still uploaded. The commands and checks are in
+`evidence-client/docs/hosted.md`.
 
 **Unverified:** whether the repository ruleset permits `GITHUB_TOKEN` to push `refs/notes/*`; whether
 a cancelled run still schedules the publisher on a real cancellation; and how the Actions artifact
@@ -847,7 +915,8 @@ hostable subset of the package's `l2_backends`: the producer requires exactly th
 verify` writes `backend-proofs.json` beside its evidence, and `completion.py` reads both from the same
 staging tree. The planner refuses, whole and before dispatch, a
 row set over 256 jobs, an area's rows over 16 KB, or all rows together over 512 KiB. These
-changes are part of current plan schema 7; see [schema versions](../cicd/schema-versions.md).
+changes are carried by every later plan generation, including the current 8 and 9; see
+[schema versions](../cicd/schema-versions.md).
 
 Each job's displayed name, and which parts of it come from the row, is described under
 [reading job and check names](#reading-job-and-check-names).
@@ -1995,7 +2064,12 @@ CI reads the evidence authority at canonical main. For an R2 preview, run
 stages its report and submits eligible proof to the public Git inbox.
 Another runner can reuse verified proof before the protected ingestion job
 acknowledges it. When a report expires or cannot be retrieved, CI executes
-its cell.
+its cell. Which generation a host writes, and whether it may write at all,
+is the [activation decision](#which-evidence-generations-a-run-uses); check
+it with `python3 scripts/ci/evidence_client.py activation`.
+[CI evidence](../cicd/evidence.md#worked-examples) walks through a native
+Windows leg, an archive WSL2 leg, inbox-only seeding, a dirty-tree smoke
+run, a failed submission and its retry, and an outage.
 
 Git notes continue to serve bootstrap while the authority selects them.
 See [the evidence ingestion guide](../cicd/evidence-ingestion.md) for the

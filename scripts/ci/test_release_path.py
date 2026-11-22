@@ -2,7 +2,8 @@
 """Release readiness planning follows canonical main's activation.
 
 The release path's other cases run in `tools/test-toolkit`'s driver; these
-cover only which resolved-plan generation the trusted planner is handed.
+cover only which resolved-plan generation the trusted planner is handed, and
+that a decision withholding (or unable to establish) credit refuses.
 """
 from __future__ import annotations
 
@@ -45,16 +46,24 @@ class PlanGenerationTests(unittest.TestCase):
         return client.plan_generation(), runner.calls
 
     def test_only_an_active_decision_selects_generation_9(self) -> None:
-        for state, expected in (("active", 9), ("legacy", 8), ("refused", 8)):
+        for state, expected in (("active", 9), ("legacy", 8)):
             with self.subTest(state):
                 generation, calls = self.generation((0, json.dumps(decision(state))))
                 self.assertEqual(expected, generation)
                 self.assertEqual([["evidence-client", "activation"]], calls, "main is read live, once")
 
-    def test_a_client_that_cannot_decide_keeps_the_previous_generation(self) -> None:
-        for answer in ((2, ""), (0, "not json"), (0, "[]"), FileNotFoundError("evidence-client")):
+    def test_a_refused_decision_refuses_the_release(self) -> None:
+        with self.assertRaises(rp.ReleasePathError) as raised:
+            self.generation((0, json.dumps(decision("refused"))))
+        self.assertIn("withholds evidence credit", str(raised.exception))
+
+    def test_a_client_that_cannot_decide_refuses_the_release(self) -> None:
+        for answer in ((2, ""), (0, "not json"), (0, "[]"), (0, json.dumps({**decision("legacy"), "credit": 1})),
+                       FileNotFoundError("evidence-client")):
             with self.subTest(answer=repr(answer)):
-                self.assertEqual(8, self.generation(answer)[0])
+                with self.assertRaises(rp.ReleasePathError) as raised:
+                    self.generation(answer)
+                self.assertIn("cannot be established", str(raised.exception))
 
 
 class TrustedPlannerTests(unittest.TestCase):

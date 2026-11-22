@@ -38,7 +38,9 @@
   Explicit `mode: full` validates the selected revision in full. Windows
   and WSL2 failures after merge are fixed forward. `just ci-seed` can
   supply reusable proof before the merge. Use the main `recheck` dispatch
-  to recover retained evidence and run unresolved cells.
+  to recover retained evidence and run unresolved cells. A pull request's
+  run report lists its deferred Windows and WSL2 cells in an advisory
+  "Evidence coverage" section that never affects `ci-gate`.
 - **Evidence authority.** `python3 scripts/ci/evidence_client.py authority`
   prints `notes`, `paused`, or `r2`. Under `notes` the Git-note path is
   authoritative; `paused` refuses reuse and publication and keeps every
@@ -47,6 +49,12 @@
   calls the one release job (`release-publication.yml`). Only jobs in the
   `evidence-operator` environment hold the bucket's writer credential, and none
   of them is in `ci-gate`. See `docs/cicd/evidence-ingestion.md`.
+  The **activation** (`evidence-client activation`, launched as `python3
+  scripts/ci/evidence_client.py activation`) is the one decision combining
+  the authority with `main`'s verified client pin into `legacy`, `refused`,
+  or `active`; only `active` plans resolved-plan 9 and writes attempt proofs.
+  Every caller (scope job, hook, `cross-check`, `ci-seed`, `ci-local --plan`,
+  release) reads it, so a branch cannot activate itself.
 - **Compile coverage is per target kind.** L1 covers `lib`, `bin`, and `test`; a
   `check` cell exists where `example` or `bench` targets are declared, and on
   `ubuntu-latest` for a package with unchanged direct reverse dependencies,
@@ -149,9 +157,15 @@ completed` when the schedule or runners change.
   `BISCUIT_CI_CONSTRAINTS_DIR`. Review `just ci-local --plan` before pushing.
   The hook enforces those bans; CI does not read the store and cannot silently
   skip required coverage because of a local constraint.
-- A receipt counts only for its own environment, with one exception: a
-  narrowed test-input cell is satisfied by an exact-tree run carrying the same
-  filter from any host (`docs/cicd/test-inputs.md`).
+- Evidence counts only for the environment it ran in. Once the activation is
+  `active`, that is the environment its attempt proof verifies (platform,
+  native or archive mode, build, coverage), whichever host produced it:
+  developer machine, rig, or hosted runner. `wsl2-ubuntu` admits only a
+  verified relocated archive, so a native WSL2 run never satisfies it; a
+  native Windows run qualifies for `windows-latest` (for example `just
+  cross-check <pkg> --os windows --mode native`). The one exception: a narrowed test-input cell is satisfied by an
+  exact-tree run carrying the same filter from any host
+  (`docs/cicd/test-inputs.md`).
 
 ## Just Runner
 

@@ -88,6 +88,10 @@ on:
         type: string
         required: false
         default: legacy
+      evidence-writes:
+        description: "`false` when the scope job's activation decision withholds evidence writes (`refused`, or a decision that could not be read): no cell records an observation or an attempt proof, and no capture begins. Status and completion records are uploaded either way, because the area audit reads them; ingestion refuses such a run by its `ci-evidence-writes-refused` artifact."
+        type: boolean
+        required: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -95,6 +99,14 @@ env:
   # runner a piped stdout is cp1252 without UTF-8 mode, so the print raised
   # UnicodeEncodeError and failed every Windows cell whose tests all passed.
   PYTHONUTF8: "1"
+  # No Python bytecode anywhere in the job. Every step from the first
+  # `scripts/ci/*.py` call through the attempt capture runs repository Python
+  # in the checkout the capture checks, and a `__pycache__` it wrote is an
+  # ignored path outside the declared outputs: the capture refuses it as a
+  # dirty checkout. Workflow-wide because the cell contract step runs Python
+  # before the capture begins, so a narrower scope would leave the cache for
+  # the before check to refuse.
+  PYTHONDONTWRITEBYTECODE: "1"
   # The repository tracks no rustc wrapper; cleared explicitly so a stray
   # environment value cannot silently intercept a package's builds.
   #
@@ -250,14 +262,15 @@ jobs:
       # `continue-on-error`: a capture that cannot start records no proof, and
       # never changes the cell's verdict.
       - name: Set up the evidence client
-        if: ${{ inputs.evidence-proof == 'attempt-proof' }}
+        if: ${{ inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' }}
         continue-on-error: true
         uses: ./.github/actions/setup-evidence-client
       # `ci-artifacts/` is this job's download area inside the checkout.
       # Excluded, it is an ignored path inside a declared output; otherwise it
-      # is an untracked file, and the checkout proves nothing. A native cell's
-      # build settings are the plan's environment record, which is what this
-      # job compiles with: nothing here sets flags, configuration, or a linker.
+      # is an untracked file, and the checkout proves nothing. The compiler,
+      # build settings, and runner tools are observed here by `capture
+      # observe`, never copied from the plan: a setting it cannot establish
+      # fails this step, and the cell records no proof.
       - name: Begin this cell's attempt capture
         id: capture
         if: ${{ inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
@@ -279,13 +292,15 @@ jobs:
             --checkout "$GITHUB_WORKSPACE" --isolation disposable-checkout \
             --output target --output ci-artifacts --output node_modules \
             --staging "$capture/staging" | jq -r '.session')"
-          build="$(jq -c --arg environment "$ENVIRONMENT" \
-            '.environments[] | select(.name == $environment) | .build' "$plan")"
-          printf '%s\n' --capture-staging "$capture/staging" --capture-session "$session" \
-            --rust "$(rustc --version)" \
-            --target "$(jq -r '.target' <<<"$build")" --profile "$(jq -r '.profile' <<<"$build")" \
-            --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")" \
-            --linker "$(jq -r '.linker' <<<"$build")" >"$capture/facts"
+          # `cargo check` builds the `dev` profile; no planned argument selects another.
+          observed="$(evidence-client capture observe --plan "$plan" --cell "$CELL" \
+            --checkout "$GITHUB_WORKSPACE" --profile dev)"
+          {
+            printf '%s\n' --capture-staging "$capture/staging" --capture-session "$session"
+            jq -r '"--rust", .rust, "--target", .target, "--profile", .profile, "--rustflags", .rustflags,
+              "--cargo-config", (.cargo_config | tojson), "--linker", .linker,
+              (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
+          } >"$capture/facts"
       # Gate command. Its outcome is both the producer and cell outcome.
       - name: Check compilation of declared targets
         id: check
@@ -868,14 +883,17 @@ jobs:
       # capture step is `continue-on-error`: a capture that cannot start
       # records no proof, and never changes the cell's verdict.
       - name: Set up the evidence client
-        if: ${{ inputs.evidence-proof == 'attempt-proof' }}
+        if: ${{ inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' }}
         continue-on-error: true
         uses: ./.github/actions/setup-evidence-client
       # `ci-artifacts/` is excluded for the reason the check job gives. An
       # archive cell's build facts are the verified manifest's, and its
       # verdict is the verifier's; a native cell's are the plan's environment
       # record, which is what this job compiles with. The nextest version is
-      # the one the expected listing recorded.
+      # the one the expected listing recorded. A pnpm install anywhere in the
+      # workspace writes `node_modules` at the root and in every
+      # `pnpm-workspace.yaml` member; each is declared by its exact path, so
+      # the companions' installs are build output, not input contamination.
       - name: Begin this cell's attempt capture
         id: capture
         if: ${{ inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
@@ -903,6 +921,8 @@ jobs:
           session="$(evidence-client capture begin --plan "$plan" --cell "$CELL" "${selection[@]}" \
             --checkout "$GITHUB_WORKSPACE" --isolation disposable-checkout \
             --output target --output ci-artifacts --output node_modules \
+            --output homelab/server/frontend/node_modules --output tools/evidence-store/node_modules \
+            --output tools/test-audit/node_modules \
             --staging "$capture/staging" | jq -r '.session')"
           facts=(--capture-staging "$capture/staging" --capture-session "$session")
           nextest="$(jq -r '.nextest_version // empty' "target/nextest/ci-reports/expected-$GATE.json" 2>/dev/null || true)"
@@ -916,15 +936,26 @@ jobs:
               --archive-build-key "$(jq -r '.key' "$manifest")"
               --archive-sha256 "$(python3 -c 'import hashlib, sys; print(hashlib.file_digest(open(sys.argv[1], "rb"), "sha256").hexdigest())' "$archive")"
               --archive-verdict "$(jq -r 'if .accepted == true then "verified" else "rejected" end' "$verdict")")
-          else
-            build="$(jq -c --arg environment "$ENVIRONMENT" \
-              '.environments[] | select(.name == $environment) | .build' "$plan")"
-            facts+=(--rust "$(rustc --version)")
           fi
-          facts+=(--target "$(jq -r '.target' <<<"$build")" --profile "$(jq -r '.profile' <<<"$build")"
-            --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")"
-            --linker "$(jq -r '.linker' <<<"$build")")
-          printf '%s\n' "${facts[@]}" >"$capture/facts"
+          # The capabilities this job provisions exactly when the package
+          # declares them: the stub step above, and `l2-serial` in the gate
+          # step below. `capture observe` records only those the cell needs.
+          observe=(--plan "$plan" --cell "$CELL" --checkout "$GITHUB_WORKSPACE" --profile test
+            --provides ai-provider-stubs --provides l2-serial)
+          if [[ "$CONSUMES_ARCHIVE" == true ]]; then
+            # The verified archive's manifest names the settings it was built with.
+            facts+=(--target "$(jq -r '.target' <<<"$build")" --profile "$(jq -r '.profile' <<<"$build")"
+              --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")"
+              --linker "$(jq -r '.linker' <<<"$build")")
+            observe+=(--tools-only)
+          fi
+          observed="$(evidence-client capture observe "${observe[@]}")"
+          {
+            printf '%s\n' "${facts[@]}"
+            jq -r 'if has("rust") then "--rust", .rust, "--target", .target, "--profile", .profile,
+              "--rustflags", .rustflags, "--cargo-config", (.cargo_config | tojson), "--linker", .linker
+              else empty end, (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
+          } >"$capture/facts"
       # Gate command. Its outcome is both the producer and cell outcome. The
       # recipe comes from the cell contract, so the gate-to-recipe mapping
       # lives in one place rather than in three near-identical jobs.
@@ -1270,7 +1301,7 @@ jobs:
       # verdict; it refuses (and annotates why) rather than invent proof for a
       # cell with no usable report, an unfinished gate, or no completion record.
       - name: Record this cell's observation
-        if: ${{ !cancelled() && (inputs.evidence-proof != 'attempt-proof' || env.BISCUIT_EVIDENCE_CLIENT == '') }}
+        if: ${{ !cancelled() && inputs.evidence-writes && (inputs.evidence-proof != 'attempt-proof' || env.BISCUIT_EVIDENCE_CLIENT == '') }}
         continue-on-error: true
         shell: bash
         env:
@@ -1295,7 +1326,7 @@ jobs:
       # observation without one (and annotates why), never without the
       # observation.
       - name: Record this cell's observation with its attempt proof
-        if: ${{ !cancelled() && inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
+        if: ${{ !cancelled() && inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
         continue-on-error: true
         shell: bash
         env:
@@ -1322,7 +1353,7 @@ jobs:
             --out "$RUNNER_TEMP/observation/observation.json" \
             ${facts[@]+"${facts[@]}"}
       - name: Upload this cell's observation
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && inputs.evidence-writes }}
         uses: actions/upload-artifact@v6
         with:
           name: observation-${{ matrix.package }}-${{ matrix.gate }}-${{ matrix.environment }}
@@ -1466,14 +1497,17 @@ jobs:
       # `continue-on-error`: a capture that cannot start records no proof, and
       # never changes the cell's verdict.
       - name: Set up the evidence client
-        if: ${{ inputs.evidence-proof == 'attempt-proof' }}
+        if: ${{ inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' }}
         continue-on-error: true
         uses: ./.github/actions/setup-evidence-client
       # `ci-artifacts/` is this job's download area inside the checkout.
       # Excluded, it is an ignored path inside a declared output; otherwise it
-      # is an untracked file, and the checkout proves nothing. A native cell's
-      # build settings are the plan's environment record, which is what this
-      # job compiles with: nothing here sets flags, configuration, or a linker.
+      # is an untracked file, and the checkout proves nothing. The compiler,
+      # build settings, and runner tools are observed here by `capture
+      # observe`, never copied from the plan: a setting it cannot establish
+      # fails this step, and the cell records no proof. The `node_modules`
+      # outputs are the test job's, declared before launch: the homelab
+      # frontend lint installs the whole pnpm workspace after this step.
       - name: Begin this cell's attempt capture
         id: capture
         if: ${{ inputs.evidence-proof == 'attempt-proof' && env.BISCUIT_EVIDENCE_CLIENT != '' }}
@@ -1482,6 +1516,7 @@ jobs:
         env:
           CELL: ${{ steps.cell.outputs.cell }}
           ENVIRONMENT: ${{ matrix.environment }}
+          ZED_EXTENSION_SHA: ${{ steps.zed-extension-pin.outputs.zed_commit }}
         run: |
           set -euo pipefail
           plan=ci-artifacts/ci-resolved-plan/resolved-plan.json
@@ -1494,14 +1529,21 @@ jobs:
           session="$(evidence-client capture begin --plan "$plan" --cell "$CELL" --mode native \
             --checkout "$GITHUB_WORKSPACE" --isolation disposable-checkout \
             --output target --output ci-artifacts --output node_modules \
+            --output homelab/server/frontend/node_modules --output tools/evidence-store/node_modules \
+            --output tools/test-audit/node_modules \
             --staging "$capture/staging" | jq -r '.session')"
-          build="$(jq -c --arg environment "$ENVIRONMENT" \
-            '.environments[] | select(.name == $environment) | .build' "$plan")"
-          printf '%s\n' --capture-staging "$capture/staging" --capture-session "$session" \
-            --rust "$(rustc --version)" \
-            --target "$(jq -r '.target' <<<"$build")" --profile "$(jq -r '.profile' <<<"$build")" \
-            --rustflags "$(jq -r '.rustflags' <<<"$build")" --cargo-config "$(jq -c '.cargo_config' <<<"$build")" \
-            --linker "$(jq -r '.linker' <<<"$build")" >"$capture/facts"
+          # `cargo clippy` builds the `dev` profile. The Zed packager's version
+          # is the pinned commit its provisioning step verified.
+          given=()
+          if [[ -n "$ZED_EXTENSION_SHA" ]]; then given=(--tool "zed-extension=$ZED_EXTENSION_SHA"); fi
+          observed="$(evidence-client capture observe --plan "$plan" --cell "$CELL" \
+            --checkout "$GITHUB_WORKSPACE" --profile dev ${given[@]+"${given[@]}"})"
+          {
+            printf '%s\n' --capture-staging "$capture/staging" --capture-session "$session"
+            jq -r '"--rust", .rust, "--target", .target, "--profile", .profile, "--rustflags", .rustflags,
+              "--cargo-config", (.cargo_config | tojson), "--linker", .linker,
+              (.tools[] | "--tool", "\(.name)=\(.version)")' <<<"$observed"
+          } >"$capture/facts"
       # Gate commands. Their outcomes are both producer and cell outcomes.
       #
       # The COMMAND is timed, not the job: the job also carries checkout,
@@ -1568,6 +1610,7 @@ jobs:
             exit "$status"
           fi
           python3 - "${{ matrix.package }}" <<'PY'
+          import math
           import os
           import subprocess
           import sys
@@ -1575,7 +1618,9 @@ jobs:
 
           started = time.monotonic()
           completed = subprocess.run(["just", "_lint", sys.argv[1]], check=False)
-          elapsed = round(time.monotonic() - started, 3)
+          # Rounded UP to the millisecond: a command that ran never reads as
+          # the `0` the report renders as `not recorded`, however fast it was.
+          elapsed = math.ceil((time.monotonic() - started) * 1000) / 1000
           destination = os.environ.get("GITHUB_OUTPUT")
           if destination:
               with open(destination, "a", encoding="utf-8") as output:
@@ -1846,6 +1891,7 @@ jobs:
       # and no environment list reaches this level at all.
       row: ${{ toJSON(matrix) }}
       evidence-proof: ${{ inputs.evidence-proof }}
+      evidence-writes: ${{ inputs.evidence-writes }}
     secrets: inherit
 
   # THERE IS NO `classify` JOB HERE ANY MORE (retired D15 — judgement lives in

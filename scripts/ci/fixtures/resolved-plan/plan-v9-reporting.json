@@ -1089,6 +1089,7 @@
     }
   ],
   "reverse_dependencies": [],
+  "rust_toolchain": "1.98.1",
   "schema_version": 9,
   "skip_policy": {
     "content_hash": "0123456789abcdef",

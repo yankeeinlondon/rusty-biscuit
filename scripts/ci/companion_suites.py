@@ -21,6 +21,15 @@ python3 scripts/ci/companion_suites.py \
     --gate L1 --out "$RUNNER_TEMP/companions.json"
 ```
 
+A producer that runs in a checkout nobody installed into (the pre-push hook's
+private worktree, a `cross-check` rig's clone) passes `--install-node`: when
+an attached suite declares `node`, `pnpm install --frozen-lockfile` runs once
+at `--root` first, the command hosted CI's install step runs, because the root
+lockfile owns every workspace member. When pnpm is missing or the install
+fails, every Node suite is recorded as a failure with that reason and is not
+run; the other suites still run. Hosted CI installs in its own step and does
+not pass the flag.
+
 ## Exit status
 
 `0` when every attached suite succeeded, `1` when any failed, and `2` when the
@@ -32,6 +41,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -85,6 +95,32 @@ def read_counts(strategy: str, path: Path) -> tuple[dict[str, int] | None, str]:
         return reader(document), ""
     except (AttributeError, TypeError, ValueError) as error:
         return None, f"the suite's counts document had an unexpected shape: {error}"
+
+
+#: The workspace install `--install-node` runs at the root: hosted CI's
+#: `Install workspace Node dependencies` step.
+INSTALL_COMMAND = ("pnpm", "install", "--frozen-lockfile")
+
+
+def install_node_dependencies(root: Path) -> str:
+    """Install the pnpm workspace's dependencies at `root`.
+
+    ## Returns
+
+    An empty string when the install succeeded, otherwise why it did not.
+    """
+    pnpm = shutil.which(INSTALL_COMMAND[0])
+    command = " ".join(INSTALL_COMMAND)
+    if pnpm is None:
+        return f"pnpm is not on PATH, so `{command}` could not prepare the Node suites' dependencies"
+    print(f"$ {command}", flush=True)
+    environment = {key: value for key, value in os.environ.items() if key != "CDPATH"}
+    completed = subprocess.run(
+        [pnpm, *INSTALL_COMMAND[1:]], cwd=root, env=environment, check=False
+    )
+    if completed.returncode != 0:
+        return f"`{command}` exited {completed.returncode}, so the Node suites' dependencies are not installed"
+    return ""
 
 
 def run_one(record: dict[str, Any], root: Path, scratch: Path) -> dict[str, Any]:
@@ -159,6 +195,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--gate", required=True, help="the cell's gate (`L1` or `lint`)")
     parser.add_argument("--out", type=Path, required=True, help="where to write the records")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root")
+    parser.add_argument(
+        "--install-node",
+        action="store_true",
+        help="install the pnpm workspace at --root first when an attached suite needs Node",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -180,9 +221,26 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     records = affected_scope.companion_records(names, args.environment, args.gate)
+    needs_node = {
+        record["name"]
+        for record in records
+        if affected_scope.SUITE_REGISTRY[record["name"]].get("node")
+    }
+    unprepared = ""
+    if args.install_node and needs_node:
+        unprepared = install_node_dependencies(args.root)
+        if unprepared:
+            print(f"companion suites: {unprepared}", file=sys.stderr, flush=True)
     results: dict[str, Any] = {}
     with tempfile.TemporaryDirectory(prefix="companion-counts-") as scratch:
         for record in records:
+            if unprepared and record["name"] in needs_node:
+                results[record["name"]] = {
+                    "outcome": "failure",
+                    "duration_s": 0.0,
+                    "reason": unprepared,
+                }
+                continue
             results[record["name"]] = run_one(record, args.root, Path(scratch))
 
     args.out.parent.mkdir(parents=True, exist_ok=True)

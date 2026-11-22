@@ -5204,6 +5204,11 @@ def calculate_scope(
     # version follows the required set).
     if event is not None:
         plan["event"] = event
+    # The committed toolchain an attempt proof's compiler is compared with.
+    # Only the reporting generation carries it, so a version-8 plan's bytes
+    # are unchanged.
+    if select_first:
+        plan["rust_toolchain"] = rust_channel(root)
     if deferred_environments:
         plan["deferred_environments"] = deferred_environments
     if proven_environments:

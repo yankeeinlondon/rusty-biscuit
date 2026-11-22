@@ -121,6 +121,13 @@ pub(super) struct Gates {
     /// The gates leave an untracked file in the tree they ran in.
     pub(super) tree_dirtied: bool,
     pub(super) report: Option<(&'static str, &'static str)>,
+    /// The `env` object `just ci-local` records in its build facts.
+    pub(super) build_env: &'static str,
+    /// Under proof staging, the gates also ran `alpha`'s lint and its
+    /// `frontend` companion suite and recorded both as `just ci-local` does.
+    pub(super) lint: bool,
+    /// The plan the gates write in place of [`MACOS_EXECUTING`].
+    pub(super) plan_document: Option<&'static str>,
 }
 
 impl Default for Gates {
@@ -135,6 +142,9 @@ impl Default for Gates {
             dirty_after: false,
             tree_dirtied: false,
             report: Some(("alpha-L1.xml", "<testsuites/>")),
+            build_env: "{}",
+            lint: false,
+            plan_document: None,
         }
     }
 }
@@ -566,7 +576,10 @@ impl PushSession for Fake {
         }
         std::fs::write(
             reports.join("build-facts.json"),
-            r#"{"rust":"1.97.1","target":"aarch64-apple-darwin","nextest":"cargo-nextest 0.9.100","rustflags":"","profile":"test","linker":"default"}"#,
+            format!(
+                r#"{{"rust":"1.97.1","target":"aarch64-apple-darwin","nextest":"cargo-nextest 0.9.100","profile":"test","lint_rustflags":"-D warnings","env":{}}}"#,
+                gates.build_env
+            ),
         )
         .unwrap();
         if gates.tree_dirtied {
@@ -582,11 +595,35 @@ impl PushSession for Fake {
                 "packages":{"alpha":{"tests":["alpha::suite::works"],"ignored":[],"excluded":[]}}
             }"#).unwrap();
         }
+        if gates.lint && variables.contains_key("BISCUIT_CI_STAGE_PUBLIC_PROOF") {
+            let commands = reports.join("commands").join("alpha-lint");
+            std::fs::create_dir_all(&commands).unwrap();
+            std::fs::write(
+                commands.join("status.json"),
+                r#"{"package":"alpha","job":"lint","environment":"macos-latest","result":"success"}"#,
+            )
+            .unwrap();
+            std::fs::write(
+                commands.join("completion.json"),
+                format!(
+                    r#"{{"schema_version":1,"package":"alpha","environment":"macos-latest","gate":"lint","complete":true,"head":"{}","run":"{}","attempt":1,"reports":[]}}"#,
+                    self.head, variables["BISCUIT_CI_RUN_ID"]
+                ),
+            )
+            .unwrap();
+            std::fs::write(commands.join("argv.json"), r#"["just","_lint","alpha"]"#).unwrap();
+            std::fs::create_dir_all(reports.join("companions")).unwrap();
+            std::fs::write(
+                reports.join("companions").join("alpha-lint.json"),
+                r#"{"frontend":{"outcome":"success","duration_s":2,"counts":null}}"#,
+            )
+            .unwrap();
+        }
         if gates.manifest {
             std::fs::write(reports.join("manifest.jsonl"), "{\"cell\": \"alpha\"}\n").unwrap();
         }
         if gates.plan {
-            std::fs::write(&variables["BISCUIT_CI_PLAN_OUT"], MACOS_EXECUTING).unwrap();
+            std::fs::write(&variables["BISCUIT_CI_PLAN_OUT"], gates.plan_document.unwrap_or(MACOS_EXECUTING)).unwrap();
         }
         if gates.marker {
             std::fs::write(reports.join("interrupted"), "").unwrap();

@@ -190,12 +190,16 @@ for path in files:
 """
 
 
-def planner_stub(package: str, delegate: bool = False) -> str:
+def planner_stub(
+    package: str, delegate: bool = False, companions: tuple[str, ...] = ()
+) -> str:
     """A planner that answers one `--all --resolved-plan` call with a fixed plan.
 
     The real planner needs `cargo metadata` over this repository; what the
     script consumes from it is `builds[]`, and `plan_fixtures` derives those
-    exactly as `affected_scope` does.
+    exactly as `affected_scope` does. `companions` are registry suite names
+    attached to each L1 cell exactly as the planner attaches them (only the
+    environment a suite declares gets it).
     """
     cells = [
         {
@@ -213,6 +217,10 @@ def planner_stub(package: str, delegate: bool = False) -> str:
         }
         for environment in schema.ENVIRONMENTS
     ]
+    for cell in cells:
+        attached = affected_scope.companion_records(companions, cell["environment"], "L1")
+        if attached:
+            cell["companions"] = attached
     plan = plan_fixtures.finalize_plan(
         {
             "schema_version": schema.RESOLVED_PLAN_SCHEMA_VERSION,
@@ -327,6 +335,7 @@ class CrossCheckHarness(unittest.TestCase):
         fetch_dirs: dict[str, Path] | None = None,
         client: dict | None = None,
         env: dict[str, str] | None = None,
+        companions: tuple[str, ...] = (),
     ) -> dict:
         """Run the script for one OS and return everything it shipped.
 
@@ -350,6 +359,7 @@ class CrossCheckHarness(unittest.TestCase):
         and installs `CLIENT_STUB` as the binary, answering as it says; without
         it every storage variable is removed, so the authority is `notes`.
         `env` adds the caller's own variables, such as `BISCUIT_TEST_NARROW`.
+        `companions` names the registry suites the stub plan attaches.
         """
         with tempfile.TemporaryDirectory(prefix="cross-check-") as temporary:
             root = Path(temporary)
@@ -366,7 +376,7 @@ class CrossCheckHarness(unittest.TestCase):
                     if module.name != "affected_scope.py" and not module.name.startswith("test_"):
                         shutil.copyfile(module, repo / "scripts" / "ci" / module.name)
             (repo / "scripts" / "ci" / "affected_scope.py").write_text(
-                planner_stub(PACKAGE, delegate=publisher), encoding="utf-8"
+                planner_stub(PACKAGE, delegate=publisher, companions=companions), encoding="utf-8"
             )
             (repo / "README.md").write_text("fixture\n", encoding="utf-8")
 
@@ -824,10 +834,93 @@ class CrossCheckShipTests(CrossCheckHarness):
         self.assertLess(remote.index("just _test "), remote.index("\ncapture after\n"))
         self.assertIn('--checkout "$src"', remote)
         self.assertIn("--mode archive --isolation disposable-checkout --output target", remote)
+        # The archive's build settings are its verified manifest's; only the
+        # runner tools are observed, before the tests, where they run.
+        self.assertIn("capture observe", remote)
+        self.assertIn("--profile test --tools-only", remote)
+        self.assertIn('echo "cross-check-observed: $printed"', remote)
+        self.assertNotIn("cross-check-rustflags", remote)
         self.assertIn("--cell alpha/wsl2-ubuntu/L1", remote)
         # The facts travel with the reports, and the capture leaves with the leg.
         self.assertLess(remote.index('cp -R "$reports" "$reports_out"'), remote.index("\ncapture_stage\n"))
         self.assertIn('rm -rf "$consume" "$out" "$cap"', remote)
+
+    # The registry's own selection for `test-toolkit`'s Linux L1 cell.
+    NODE_SUITES = ("test-audit-typecheck", "test-audit-vitest")
+
+    def test_a_linux_leg_runs_its_cells_companion_suites_into_the_staged_reports(self) -> None:
+        for mode in ("archive", "native"):
+            with self.subTest(mode=mode):
+                run = self.ship("linux", "--mode", mode, companions=self.NODE_SUITES)
+                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                remote = run["remote"]
+                invocation = (
+                    "python3 scripts/ci/companion_suites.py --suites "
+                    "'[\"test-audit-typecheck\",\"test-audit-vitest\"]' "
+                    "--environment 'ubuntu-latest' --gate L1"
+                )
+                self.assertEqual(1, remote.count(invocation), remote)
+                self.assertIn('--install-node --out "$reports/companions/alpha-L1.json"', remote)
+                # A missing tool fails rather than skips.
+                self.assertIn("BISCUIT_FRONTEND_REQUIRED=1", remote)
+                runs = remote.index(invocation)
+                # After the tier, inside the capture, and before the reports
+                # are staged for the fetch.
+                self.assertLess(remote.index("just _test "), runs)
+                self.assertLess(runs, remote.index("\ncapture after\n"))
+                self.assertLess(runs, remote.index('cp -R "$reports" "$reports_out"'))
+                # A suite's failure is recorded, never the leg's exit status.
+                self.assertLess(remote.index("set +e", runs - 200), runs)
+                self.assertIn("exit $run_code", remote[runs:])
+
+    def test_every_captured_leg_writes_no_bytecode_before_its_first_command(self) -> None:
+        # Tests and companions run repository Python in the captured
+        # checkout; an ignored `__pycache__` there makes the after capture
+        # nonreusable, so the setting must precede the before capture, the
+        # manifest, and the tier, for the whole run.
+        settings = {"windows": "$env:PYTHONDONTWRITEBYTECODE = '1'"}
+        for os_name in ("linux", "macos", "wsl", "windows"):
+            for mode in ("archive", "native"):
+                if os_name == "wsl" and mode == "native":
+                    continue
+                with self.subTest(os=os_name, mode=mode):
+                    run = self.ship(os_name, "--mode", mode)
+                    self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                    remote = run["remote"]
+                    setting = settings.get(os_name, "\nexport PYTHONDONTWRITEBYTECODE=1\n")
+                    self.assertEqual(1, remote.count(setting), remote)
+                    at = remote.index(setting)
+                    before = "Invoke-Capture before" if os_name == "windows" else "\ncapture before\n"
+                    for command in (before, "just _expected_manifest", "just _test "):
+                        self.assertLess(at, remote.index(command), command)
+                    self.assertNotIn("PYTHONDONTWRITEBYTECODE=0", remote)
+
+    def test_legs_whose_cell_owes_no_companion_run_none(self) -> None:
+        # The registry attaches these suites to `ubuntu-latest` alone.
+        for os_name in ("wsl", "macos", "windows"):
+            with self.subTest(os=os_name):
+                run = self.ship(os_name, companions=self.NODE_SUITES)
+                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                self.assertNotIn("companion_suites.py", run["remote"])
+        # A forwarded filter no plan names is smoke, so nothing is run for it.
+        filtered = self.ship("linux", "level2_", companions=self.NODE_SUITES)
+        self.assertNotIn("companion_suites.py", filtered["remote"])
+        self.assertNotIn("companion_suites.py", self.ship("linux")["remote"])
+
+    def test_every_capture_declares_the_workspace_install_directories(self) -> None:
+        workspace = (ROOT / "pnpm-workspace.yaml").read_text(encoding="utf-8")
+        members = []
+        for line in workspace.split("packages:", 1)[1].splitlines()[1:]:
+            if not line.startswith("  - "):
+                break
+            members.append(line[4:].strip())
+        self.assertTrue(members, workspace)
+        expected = ["target", "node_modules", *sorted(f"{member}/node_modules" for member in members)]
+        for os_name in ("linux", "windows"):
+            with self.subTest(os=os_name):
+                remote = self.ship(os_name)["remote"]
+                quoted = re.findall(r"--output'? '?([^\s']+)", remote)
+                self.assertEqual(expected, quoted, remote)
 
     def test_an_explicit_native_windows_leg_runs_the_native_recipes_in_powershell(self) -> None:
         run = self.ship("windows", "--mode", "native")
@@ -844,6 +937,11 @@ class CrossCheckShipTests(CrossCheckHarness):
         self.assertLess(remote.index("just _test "), remote.index("Invoke-Capture after $repo"))
         self.assertIn("'--mode' 'native'", remote)
         self.assertIn("evidence-client.exe", remote)
+        # A native leg's build settings are observed in the checkout the
+        # tests build in, never assumed from the target triple.
+        self.assertIn("capture observe --plan $plan --cell 'alpha/windows-latest/L1' --checkout $Checkout --profile test |", remote)
+        self.assertIn('Write-Host "cross-check-observed: $observed"', remote)
+        self.assertNotIn("cross-check-rustflags", remote)
         self.assertNotEqual("", run["plan"], "a captured native leg binds the plan")
         self.assertPowerShellExitIsNotTheFunctionsOutput(remote)
 
@@ -1226,7 +1324,6 @@ class RigPublicationRunTests(CrossCheckHarness):
         )
         return (
             "cross-check-rust: 1.97.1\n"
-            "cross-check-rustflags: \n"
             f"cross-check-tree: {tree}\n"
             f"cross-check-dirty: {dirty}\n"
             "cross-check-key: 0f1e2d3c4b5a6978\n"
@@ -1360,7 +1457,7 @@ class RigPublicationRunTests(CrossCheckHarness):
         (predecessor,) = self.client_calls(run, "retry-predecessor")
         self.assertEqual(
             ["retry-predecessor", "--head", "HEAD", "--environment", "wsl2-ubuntu", "--package", PACKAGE,
-             "--repo", "."],
+             "--repo", ".", "--branch", "refs/heads/main"],
             predecessor,
         )
         (publish,) = self.client_calls(run, "publish-receipt")
@@ -1384,6 +1481,26 @@ class RigPublicationRunTests(CrossCheckHarness):
             self.assertIsNone(note, f"the r2 path must write no {name} note")
         self.assertEqual([], [r for r in run["remote_refs"] if "ci-local" in r])
 
+    def test_under_r2_a_leg_names_its_branch_and_the_client_decides_the_scope(self) -> None:
+        # The script never claims a scope: it names the branch it tested, and
+        # the client records main for a head origin/main reaches, else that
+        # branch. A detached checkout names no branch.
+        def detach(repo: Path, git: Callable[..., str]) -> None:
+            git("checkout", "--quiet", "--detach")
+
+        for options, expected in (({"worktree": "feature"}, ["--branch", "refs/heads/feature"]),
+                                  ({"prepare": detach}, None)):
+            with self.subTest(expected):
+                run = self.leg("wsl", client={"authority": "r2", "predecessor": "obs-9"}, **options)
+                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                (predecessor,) = self.client_calls(run, "retry-predecessor")
+                (publish,) = self.client_calls(run, "publish-receipt")
+                for call in (predecessor, publish):
+                    if expected is None:
+                        self.assertNotIn("--branch", call)
+                    else:
+                        self.assertEqual(expected, call[call.index("--branch"):call.index("--branch") + 2])
+
     def test_under_r2_the_publishers_exits_keep_their_meaning(self) -> None:
         for code, expected in ((3, None), (4, None), (7, "canonical evidence authority or inbox capability was unavailable (exit 7)"),
                                (9, "the publisher failed (exit 9)")):
@@ -1401,8 +1518,28 @@ class RigPublicationRunTests(CrossCheckHarness):
         (publish,) = self.client_calls(run, "publish-receipt")
         self.assertNotIn("--retry-of", publish)
 
+    def test_under_r2_a_filtered_leg_names_no_whole_tier_predecessor(self) -> None:
+        # A narrowed run covers less than the tier, so it cannot supersede a
+        # whole-tier observation; the client is not asked for one.
+        run = self.leg("wsl", client={"authority": "r2", "predecessor": "obs-9"},
+                       env={"BISCUIT_TEST_NARROW": "test(=reads_the_fixture)"})
+        self.assertEqual([], self.client_calls(run, "retry-predecessor"))
+        (publish,) = self.client_calls(run, "publish-receipt")
+        self.assertNotIn("--retry-of", publish)
+
+    def test_an_unreadable_decision_publishes_nothing_and_leaves_the_leg_passing(self) -> None:
+        run = self.leg("wsl", client={"authority": "garbage", "publish_exit": 4})
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertIn("evidence generations: refused (client-unavailable)", run["stdout"])
+        self.assertIn("publishing no wsl2-ubuntu observation - evidence writes are refused: "
+                      "refused (client-unavailable)", run["stdout"])
+        self.assertEqual([], self.client_calls(run, "publish-receipt"))
+        self.assertEqual([], self.client_calls(run, "retry-predecessor"))
+        for name, note in run["notes"].items():
+            self.assertIsNone(note, f"an undecided leg must write no {name} note")
+
     def test_paused_keeps_the_leg_as_a_pending_bundle_and_names_no_predecessor(self) -> None:
-        for answer in ("paused", "garbage"):
+        for answer in ("paused",):
             with self.subTest(answer):
                 run = self.leg("wsl", client={"authority": answer, "publish_exit": 4})
                 self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])

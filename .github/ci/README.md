@@ -138,7 +138,10 @@ against `main`'s committed client pin. Its outputs `plan_generation`,
 `activation_reason` carry that one answer: generation 9 is passed to the
 planner, the scope-receipt check, and the overlay only when the decision is
 `active`; `evidence_proof` becomes every producer's `evidence-proof` input
-through `area-ci`; and a refused credit runs no verifier. When it writes an
+through `area-ci`; `evidence_writes` becomes every producer's required
+`evidence-writes` input, and when it is not `true` the scope job also uploads
+`ci-evidence-writes-refused`, which makes ingestion refuse the run; and a
+refused credit runs no verifier. When it writes an
 evidence advisory, a separate best-effort step uploads it as
 `ci-evidence-advisory`; otherwise `advisory_unavailable` names why. See
 [which evidence generations a run uses](../../docs/topics/ci-cd.md#which-evidence-generations-a-run-uses).

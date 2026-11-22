@@ -18,6 +18,11 @@ or toolchain. Path rules for archive-executed tests (`bin_exe!`,
 `manifest_dir!()`, `archive_path_guard.rs`) are in the `rust-testing` skill's
 [ci-execution.md](../rust-testing/ci-execution.md). What is WSL-specific:
 
+- **Only a relocated archive proves `wsl2-ubuntu`.** A native run in a WSL2
+  guest (the pre-push hook on a WSL2 machine, `cross-check --os wsl --mode
+  native`) is smoke, and the evidence verifier refuses its proof
+  (`execution-mode`). WSL2 is recognized by the plan environment's `wsl2-`
+  name prefix alone ([ci-evidence.md](ci-evidence.md#evidence-counts-for-the-environment-it-ran-in)).
 - **Symptom of a baked builder path:** `Os { code: 2, kind: NotFound }` before
   the test observes anything.
 - **No `cargo`/`rustc` at test time.** Recipes reach nextest through the

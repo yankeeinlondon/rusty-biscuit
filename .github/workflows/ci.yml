@@ -211,8 +211,28 @@ jobs:
           persist-credentials: false
       - name: Set up the evidence client
         uses: ./.github/actions/setup-evidence-client
+      # The same decision the scope job makes, so the promotion plan has the
+      # generation every other plan of this run has, and read before anything
+      # here writes: every write below requires `evidence_writes == 'true'`,
+      # so a `refused` decision, or one that failed and left the outputs
+      # empty, writes nothing. This job runs only under `r2`.
+      - name: Decide the evidence generations
+        id: activation
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          pin_args=()
+          main_pin="$RUNNER_TEMP/main-evidence-client-pin.json"
+          if git cat-file -e 'origin/main:.github/ci/evidence-client-pin.json' 2>/dev/null; then
+            git show 'origin/main:.github/ci/evidence-client-pin.json' > "$main_pin"
+            pin_args=(--pin "$main_pin")
+          fi
+          python3 scripts/ci/evidence_client.py activation \
+            --authority r2 "${pin_args[@]}" --github-output "$GITHUB_OUTPUT"
       - name: Recover earlier runs' unpublished evidence
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' && steps.activation.outputs.evidence_writes == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -239,7 +259,7 @@ jobs:
             *) exit "$status" ;;
           esac
       - name: Ingest inbox evidence before promotion
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.activation.outputs.evidence_writes == 'true' }}
         shell: bash
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -248,31 +268,12 @@ jobs:
           EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
           EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
         run: evidence-client inbox ingest --repo . --output json
-      # The same decision the scope job makes, so the promotion plan has the
-      # generation every other plan of this run has. This job runs only under
-      # `r2`; a failed decision leaves the output empty, which plans the
-      # previous generation.
-      - name: Decide the evidence generations
-        id: activation
-        if: ${{ !cancelled() }}
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          pin_args=()
-          main_pin="$RUNNER_TEMP/main-evidence-client-pin.json"
-          if git cat-file -e 'origin/main:.github/ci/evidence-client-pin.json' 2>/dev/null; then
-            git show 'origin/main:.github/ci/evidence-client-pin.json' > "$main_pin"
-            pin_args=(--pin "$main_pin")
-          fi
-          python3 scripts/ci/evidence_client.py activation \
-            --authority r2 "${pin_args[@]}" --github-output "$GITHUB_OUTPUT"
       # Promotion requests every cell of the full plan at the head, so no
       # merged pull request's proof is left behind for a cell this run does
       # not happen to select. A failed recovery still lets promotion run
       # (`!cancelled()`) and leaves the job red.
       - name: Promote merged pull requests' evidence into main
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.activation.outputs.evidence_writes == 'true' }}
         shell: bash
         env:
           HEAD: ${{ needs.validation.outputs.head }}
@@ -391,9 +392,10 @@ jobs:
       # decides, not this head's: a candidate cannot activate anything by
       # changing its own pin. Off r2 no client is installed, and the decision
       # is `legacy` for that authority whatever the pin says, so the launcher
-      # states it without one. A client that predates the command is `legacy`
-      # (`client-unavailable`). If this step itself fails, its outputs are
-      # empty and the scope step credits nothing.
+      # states it without one. A client that cannot answer is `refused`
+      # (`client-unavailable`) when main's pin was read, and `legacy` only
+      # when there is none. If this step itself fails, its outputs are empty:
+      # the scope step credits nothing and producers write nothing.
       - name: Decide the evidence generations
         id: activation
         continue-on-error: true
@@ -976,6 +978,35 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
+      # The run-level refusal the protected ingestion honors. Producers keep
+      # uploading their status and completion artifacts (the area audits need
+      # them), and ingestion would otherwise read those as command evidence,
+      # so a run whose activation withheld writes says so once, here. It runs
+      # whenever `evidence_writes` is not `true`: a `refused` decision and a
+      # decision step that failed and left the output empty alike. It is not
+      # `continue-on-error` and precedes the plan upload, so no run publishes
+      # a plan without the marker its decision required. Kept as long as the
+      # producers' observations, for recovery ingestion.
+      - name: Mark the run's evidence writes refused
+        if: steps.activation.outputs.evidence_writes != 'true'
+        shell: bash
+        env:
+          ACTIVATION_STATE: ${{ steps.activation.outputs.activation_state }}
+          ACTIVATION_REASON: ${{ steps.activation.outputs.activation_reason }}
+        run: |
+          set -euo pipefail
+          mkdir -p evidence-writes-refused
+          jq -cn --arg state "${ACTIVATION_STATE:-unread}" --arg reason "${ACTIVATION_REASON:-activation-unread}" \
+            '{state: $state, reason: $reason}' > evidence-writes-refused/refused.json
+      - name: Upload the evidence writes refusal
+        if: steps.activation.outputs.evidence_writes != 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-evidence-writes-refused
+          path: evidence-writes-refused
+          retention-days: 90
+          if-no-files-found: error
+
       # The canonical plan, beside the legacy projection derived from it.
       # `ci-rollup` reads it: it is the only document that says which cells a
       # receipt already satisfied, and expecting a CI result for one of those
@@ -1440,6 +1471,9 @@ jobs:
       # The scope job's activation decision: `attempt-proof` only when it is
       # `active`, so producers record the generation the plan was written for.
       evidence-proof: ${{ needs.scope.outputs.evidence_proof }}
+      # Whether producers may record evidence at all: `false` for a `refused`
+      # decision and for one that could not be read.
+      evidence-writes: ${{ needs.scope.outputs.evidence_writes == 'true' }}
     secrets: inherit
 
   # AC15 makes `sniff` the authority on package areas: `affected_scope.py`
@@ -1909,6 +1943,7 @@ jobs:
       # `git notes` needs a committer. This is the workflow's own identity, not
       # an author's: nothing here is a commit anyone wrote.
       - name: Publish this run's observations
+        if: needs.scope.outputs.evidence_writes == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

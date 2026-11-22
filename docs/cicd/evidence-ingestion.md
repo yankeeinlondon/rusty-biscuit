@@ -30,8 +30,8 @@ also recovers evidence from recent completed CI runs through the hosted
 validator. The planner reads each environment's durable coverage anchor
 and selects the changes since that anchor. A missing or unusable anchor
 selects the full gated scope for that environment. When a verified failure
-has no passing retry, the v8 plan keeps its failure in the area's audit
-with state `known-failure` and omits the corresponding producer. An
+has no passing retry, the plan (version 8 or 9) keeps its failure in the
+area's audit with state `known-failure` and omits the corresponding producer. An
 unordered conflict or unavailable proof remains scheduled.
 
 The notes path keeps the exact push-run requirement for bootstrap. A notes
@@ -55,6 +55,32 @@ scope, head, tree, plan, and artifact digests before writing. Expired
 artifacts leave missing proof. The ingestion report and durable attempt
 audit retain partial outcomes, including a build that failed before it
 could upload a report.
+
+A run whose activation decision withheld evidence writes is refused whole.
+Its scope job uploads a `ci-evidence-writes-refused` artifact whenever its
+`evidence_writes` output is not `true`, which covers a `refused` decision and
+an activation step that failed. The run's producers still upload status and
+completion records for their areas' coverage audits, and ingestion would
+otherwise read those as lint and check results, so `hosted ingest` refuses
+any run that lists the marker (exit 1, the same as a fork's run), and a
+re-check's recovery skips it the same way:
+
+```text
+run 4211: its activation decision withheld evidence writes (ci-evidence-writes-refused), so none of its artifacts is evidence
+```
+
+The `promote` job applies its own decision the same way: recovery, inbox
+ingestion, and promotion run only when it permits writes.
+
+Inbox ingestion stores each verified submission by where its tested commit
+is, whoever produced it. A commit `main` already reaches is stored under
+`main/`, even when the submission names a feature branch, so a host attempt
+on a commit that has since landed needs no merged pull request. An unmerged
+head is stored under its source branch's scope and reaches `main` later
+through promotion, which checks the merge and the inputs, including after
+a squash or rebase merge. A submission that has landed nowhere stays in the
+inbox. The full rules are in
+[which scope a submission lands in](../../evidence-client/docs/inbox.md#which-scope-a-submission-lands-in).
 
 Use **Evidence ingestion → Run workflow** on `main` with `expected-main`
 set to the full current main commit to recover inputs without scheduling
@@ -104,5 +130,8 @@ flowchart LR
 For a dry run on a development host, start with `just ci-local --plan`.
 Eligible inbox submissions can qualify before protected ingestion writes
 them into R2. If proof expired or is unreachable, the cell is scheduled.
+Under `r2` the preview also follows the
+[activation decision](evidence.md#evidence-authority-and-expiry), as the
+pre-push hook does: a `refused` or unreadable decision previews no reuse.
 For the production transition and rollback, use the
 [cutover guide](../../evidence-client/docs/cutover.md).

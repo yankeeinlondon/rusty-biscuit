@@ -354,7 +354,7 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
             (".github/workflows/_area-ci.yml", ["test-toolkit"], []),
             ("tools/test-audit/package.json", ["test-toolkit"], []),
             ("pnpm-lock.yaml", ["test-toolkit"], ["sniff"]),
-            ("pnpm-workspace.yaml", ["test-toolkit"], []),
+            ("pnpm-workspace.yaml", ["test-toolkit"], ["repo-deps"]),
             ("tools/test-toolkit/Cargo.toml", ["test-toolkit"], []),
             ("docs/topics/ci-cd.md", [], ["darkmatter", "test-toolkit"]),
             ("darkmatter/README.md", [], ["darkmatter"]),
@@ -2558,13 +2558,17 @@ class ReportingGenerationTests(PlannerFixture):
     def test_every_reporting_plan_validates_and_dispatches_what_version_8_does(self) -> None:
         # The one dispatch difference is Rule 9's eligibility flag: the
         # verifier proves lint and companion activity, so those cells become
-        # reusable. Rows, builds, areas, and packages are the same document.
+        # reusable. Rows, builds, areas, and packages are the same document;
+        # version 9 alone also states the toolchain attempts are compared with.
         for files, resolution in self.corpus():
             with self.subTest(files=files, **resolution):
                 old = self.plan(*files, **resolution)
                 new = self.v9(*files, **resolution)
                 stripped = {k: v for k, v in new.items() if k not in schema.REPORTING_PLAN_FIELDS}
                 stripped["schema_version"] = old["schema_version"]
+                self.assertEqual(new["rust_toolchain"], affected_scope.rust_channel(ROOT))
+                self.assertNotIn("rust_toolchain", old)
+                del stripped["rust_toolchain"]
                 for plan in (old, stripped):
                     for cell in plan["cells"]:
                         cell.pop("reusable")

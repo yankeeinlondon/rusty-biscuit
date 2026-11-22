@@ -209,6 +209,103 @@ fn windows_hosted_workflows_run_python_in_utf8_mode() {
     }
 }
 
+/// The entries of the `env:` block that opens at `indent` spaces in `block`:
+/// the first such block, read until the next line indented no deeper than it.
+/// `None` when the block declares no `env:` at that indent.
+fn env_block(block: &str, indent: usize) -> Option<BTreeMap<String, String>> {
+    let opener = format!("{}env:", " ".repeat(indent));
+    let mut lines = block.lines().skip_while(|line| *line != opener);
+    lines.next()?;
+    let mut entries = BTreeMap::new();
+    for line in lines {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.len() - trimmed.len() <= indent {
+            break;
+        }
+        if let Some((key, value)) = trimmed.split_once(':') {
+            entries.insert(key.trim().to_string(), value.trim().to_string());
+        }
+    }
+    Some(entries)
+}
+
+/// Every job that runs `evidence-client capture begin` writes no Python
+/// bytecode while its checkout is captured.
+///
+/// The cell's steps run repository Python (`scripts/ci/*.py`, and the tests
+/// themselves) in the checkout the capture checks before and after the gate. A
+/// `__pycache__` written there is an ignored path outside the declared outputs,
+/// so a passing run was refused as a dirty checkout. The setting must reach
+/// every step of the job, from a workflow-, job-, or step-level `env:`, and a
+/// `wsl-bash` step must also forward it into the guest through WSLENV.
+#[test]
+fn every_capturing_job_writes_no_python_bytecode() {
+    let workflows = repo_root().join(".github/workflows");
+    let mut files: Vec<PathBuf> = fs::read_dir(&workflows)
+        .expect("read .github/workflows")
+        .map(|entry| entry.expect("a workflow entry").path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "yml" || ext == "yaml"))
+        .collect();
+    files.sort();
+    // The innermost `env:` that names a variable is the one the step sees.
+    let effective = |name: &str, scopes: [&Option<BTreeMap<String, String>>; 3]| {
+        scopes
+            .into_iter()
+            .find_map(|env| env.as_ref().and_then(|entries| entries.get(name)).cloned())
+    };
+    let mut sites = 0;
+    for path in files {
+        let file = path.file_name().expect("a file name").to_string_lossy().into_owned();
+        let source = fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("read {}: {error}", path.display()))
+            .replace("\r\n", "\n");
+        let Some((preamble, _)) = source.split_once("\njobs:\n") else {
+            continue;
+        };
+        let workflow_env = env_block(preamble, 0);
+        for job in jobs(&source) {
+            let captures = job.lines().any(|line| {
+                !line.trim_start().starts_with('#') && line.contains("capture begin")
+            });
+            if !captures {
+                continue;
+            }
+            sites += 1;
+            let name = job.lines().next().unwrap_or_default().trim().to_string();
+            let job_env = env_block(job.split("    steps:\n").next().unwrap_or_default(), 4);
+            for step in steps(&job) {
+                let step_env = env_block(&step, 8);
+                let label = format!("{file} {name} step `{}`", step_name(&step));
+                let scopes = [&step_env, &job_env, &workflow_env];
+                assert_eq!(
+                    effective("PYTHONDONTWRITEBYTECODE", scopes).as_deref(),
+                    Some("\"1\""),
+                    "{label}: must run with `PYTHONDONTWRITEBYTECODE: \"1\"` from the \
+                     workflow, job, or step `env:`; a `__pycache__` in the captured checkout \
+                     makes the run nonreusable"
+                );
+                if step.contains("shell: wsl-bash") {
+                    let forwarded = effective("WSLENV", scopes).is_some_and(|value| {
+                        value
+                            .trim_matches('"')
+                            .split(':')
+                            .any(|entry| entry.split('/').next() == Some("PYTHONDONTWRITEBYTECODE"))
+                    });
+                    assert!(
+                        forwarded,
+                        "{label}: a `wsl-bash` step's WSLENV must list PYTHONDONTWRITEBYTECODE, \
+                         or the guest never sees it"
+                    );
+                }
+            }
+        }
+    }
+    assert!(sites > 0, "no workflow job runs `capture begin`; the scan found nothing");
+}
+
 /// Measuring compiler work changes no cell, artifact, or gate.
 ///
 /// The switch defaults off on every path, and its steps publish a measurement
@@ -2600,9 +2697,10 @@ fn release_diagnostics_refuse_a_directory_outside_git() {
 }
 
 // The release path's decisions, exercised in-process through the two modules'
-// public functions by `tests/fixtures/release_path/driver.py`. Each group below
-// runs its named driver cases in one interpreter; the groups together must
-// name every case (`release_path_case_groups_cover_every_driver_case`).
+// public functions by `tests/fixtures/release_path/driver.py`. Each test below
+// runs its group's driver cases, or one case of a split group, in one
+// interpreter; the groups together must name every case
+// (`release_path_case_groups_cover_every_driver_case`).
 
 /// Runs `cases` from the release path driver. `modules` are the production
 /// scripts the cases import; each test names them so a change to either
@@ -2661,10 +2759,12 @@ const RELEASE_RECOVERY_CASES: &[&str] = &[
 const RELEASE_REFUSAL_CASES: &[&str] = &[
     "refused_remote_states_stop_before_any_release_command",
     "publication_refuses_without_a_verified_authorization",
+    "publication_refuses_an_authorization_that_disagrees_with_git_or_the_forge",
     "previous_tag_ancestry_is_rechecked_before_each_tag",
 ];
 const RELEASE_COMMAND_CASES: &[&str] = &[
     "the_select_command_writes_outputs_and_locates_errors",
+    "the_request_and_publish_commands_refuse_without_the_clients_authorization",
     "the_request_and_publish_commands_act_only_on_the_clients_authorization",
 ];
 const RELEASE_FIELD_CASES: &[&str] = &[
@@ -2723,36 +2823,122 @@ fn release_path_selects_only_untagged_versions_at_the_head() {
     );
 }
 
+// Publication from a fresh clone, one package at a time.
+// One test per case: grouped in one interpreter the publication cases exceeded the
+// 5 s L1 budget under suite load on native Windows. Each test below runs a
+// distinct index; a new case must add a test.
+const _: () = assert!(RELEASE_PUBLICATION_CASES.len() == 3);
+
 #[test]
 fn release_path_publishes_each_package_once_from_a_fresh_clone() {
     run_release_path_cases(
         &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
         &[repo_root().join("scripts/ci/release_path.py")],
-        RELEASE_PUBLICATION_CASES,
+        &[RELEASE_PUBLICATION_CASES[0]],
     );
 }
 
 #[test]
-fn release_path_recovers_a_missing_release_and_keeps_a_failing_status() {
+fn release_path_publication_rerun_writes_nothing() {
     run_release_path_cases(
         &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
         &[repo_root().join("scripts/ci/release_path.py")],
-        RELEASE_RECOVERY_CASES,
+        &[RELEASE_PUBLICATION_CASES[1]],
     );
 }
 
-/// A tag at another commit, a Release without its tag, a draft Release, an
-/// API failure, an authorization the client did not grant or that disagrees
-/// with Git or the forge, and a previous tag outside the head's history each
-/// stop publication before the release command it would have run.
+#[test]
+fn release_path_publication_records_each_github_write() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_PUBLICATION_CASES[2]],
+    );
+}
+
+// Recovery of a missing release, a failing status, and a partial batch.
+// One test per case: grouped in one interpreter the recovery cases exceeded the
+// 5 s L1 budget under suite load on native Windows. Each test below runs a
+// distinct index; a new case must add a test.
+const _: () = assert!(RELEASE_RECOVERY_CASES.len() == 3);
+
+#[test]
+fn release_path_recovers_a_missing_release_without_moving_the_tag() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_RECOVERY_CASES[0]],
+    );
+}
+
+#[test]
+fn release_path_recovery_keeps_a_failing_status_and_inventory() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_RECOVERY_CASES[1]],
+    );
+}
+
+#[test]
+fn release_path_recovery_resumes_a_partial_batch_idempotently() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_RECOVERY_CASES[2]],
+    );
+}
+
+// A tag at another commit, a Release without its tag, a draft Release, an
+// API failure, an authorization the client did not grant or that disagrees
+// with Git or the forge, and a previous tag outside the head's history each
+// stop publication before the release command it would have run.
+// One test per case: grouped in one interpreter the refusal cases exceeded the
+// 5 s L1 budget under suite load on native Windows. Each test below runs a
+// distinct index; a new case must add a test.
+const _: () = assert!(RELEASE_REFUSAL_CASES.len() == 4);
+
 #[test]
 fn release_path_refuses_inconsistent_remote_state_before_mutation() {
     run_release_path_cases(
         &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
         &[repo_root().join("scripts/ci/release_path.py")],
-        RELEASE_REFUSAL_CASES,
+        &[RELEASE_REFUSAL_CASES[0]],
     );
 }
+
+#[test]
+fn release_path_refuses_publication_without_a_verified_authorization() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_REFUSAL_CASES[1]],
+    );
+}
+
+#[test]
+fn release_path_refuses_an_authorization_that_disagrees_with_git_or_the_forge() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_REFUSAL_CASES[2]],
+    );
+}
+
+#[test]
+fn release_path_rechecks_previous_tag_ancestry_before_each_tag() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_REFUSAL_CASES[3]],
+    );
+}
+
+// The command entry points.
+// One test per case: grouped in one interpreter the command cases exceeded the
+// 5 s L1 budget under suite load on native Windows. Each test below runs a
+// distinct index; a new case must add a test.
+const _: () = assert!(RELEASE_COMMAND_CASES.len() == 3);
 
 #[test]
 fn release_path_commands_write_step_outputs_and_locate_errors() {
@@ -2762,7 +2948,31 @@ fn release_path_commands_write_step_outputs_and_locate_errors() {
             repo_root().join("scripts/ci/release_path.py"),
             repo_root().join("scripts/ci/integration_release.py"),
         ],
-        RELEASE_COMMAND_CASES,
+        &[RELEASE_COMMAND_CASES[0]],
+    );
+}
+
+#[test]
+fn release_path_commands_refuse_without_the_clients_authorization() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[
+            repo_root().join("scripts/ci/release_path.py"),
+            repo_root().join("scripts/ci/integration_release.py"),
+        ],
+        &[RELEASE_COMMAND_CASES[1]],
+    );
+}
+
+#[test]
+fn release_path_commands_act_only_on_the_clients_authorization() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[
+            repo_root().join("scripts/ci/release_path.py"),
+            repo_root().join("scripts/ci/integration_release.py"),
+        ],
+        &[RELEASE_COMMAND_CASES[2]],
     );
 }
 
@@ -2827,15 +3037,37 @@ fn release_path_dry_run_commands_calculate_without_credentials() {
     );
 }
 
-/// The one-time client bootstrap publishes `evidence-client-cli-v0.1.0`
-/// alone with the per-package release machinery, never runs the evidence
-/// client, and refuses before any release command once any client tag exists.
+// The one-time client bootstrap publishes `evidence-client-cli-v0.1.0` alone
+// with the per-package release machinery, never runs the evidence client, and
+// refuses before any release command once any client tag exists. One test per
+// case: grouped in one interpreter the three exceeded the 5 s L1 budget under
+// suite load. Each test below runs a distinct index; a new case must add a test.
+const _: () = assert!(RELEASE_BOOTSTRAP_CASES.len() == 3);
+
 #[test]
-fn release_path_bootstraps_the_client_once_without_the_evidence_client() {
+fn release_path_the_bootstrap_publishes_the_client_alone() {
     run_release_path_cases(
         &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
         &[repo_root().join("scripts/ci/release_path.py")],
-        RELEASE_BOOTSTRAP_CASES,
+        &[RELEASE_BOOTSTRAP_CASES[0]],
+    );
+}
+
+#[test]
+fn release_path_the_bootstrap_refuses_any_existing_client_tag() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_BOOTSTRAP_CASES[1]],
+    );
+}
+
+#[test]
+fn release_path_the_bootstrap_commands_check_then_publish_once() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[repo_root().join("scripts/ci/release_path.py")],
+        &[RELEASE_BOOTSTRAP_CASES[2]],
     );
 }
 
@@ -5152,16 +5384,88 @@ struct TierCounts {
     browser: usize,
 }
 
-fn tier_counts(policy: &serde_json::Value) -> TierCounts {
+/// Repository-relative paths of tracked `.rs` files whose working-tree bytes
+/// Git reports free of `level2_` and `browser_`, so [`tier_counts`] need not
+/// open them; empty when Git cannot answer (no repository, as in an extracted
+/// CI archive), which makes the walk read every file.
+///
+/// A test process's first open of each file costs about 0.8 ms on the native
+/// Windows rig, most of this walk there; one single-threaded `git grep` reads
+/// the same bytes faster. Only entries `ls-files -v` tags `H` qualify: for
+/// assume-unchanged and skip-worktree entries Git greps the index blob, not
+/// the working file.
+fn files_without_tier_markers(root: &Path) -> std::collections::BTreeSet<String> {
+    let git = |args: &[&str]| -> Option<Vec<u8>> {
+        let output = Command::new("git")
+            .args(args)
+            .arg(":(glob)**/*.rs")
+            .current_dir(root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR")
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .output()
+            .ok()?;
+        match output.status.code() {
+            Some(0) => Some(output.stdout),
+            Some(1) if args.contains(&"grep") => Some(Vec::new()),
+            _ => None,
+        }
+    };
+    let paths = |output: Vec<u8>| -> Vec<String> {
+        output
+            .split(|&byte| byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect()
+    };
+    let (Some(listed), Some(matching)) = (
+        git(&["ls-files", "-z", "-v", "--"]),
+        // `grep.fullName` would print paths from the top of the repository
+        // rather than relative to `root`, as `ls-files` does.
+        git(&[
+            "-c", "grep.fullName=false", "grep", "--threads", "1", "--no-color", "--no-textconv", "-a",
+            "-l", "-z", "-F", "-e", "level2_", "-e", "browser_", "--",
+        ]),
+    ) else {
+        return std::collections::BTreeSet::new();
+    };
+    let matching: std::collections::BTreeSet<String> = paths(matching).into_iter().collect();
+    paths(listed)
+        .into_iter()
+        .filter_map(|entry| entry.strip_prefix("H ").map(str::to_owned))
+        .filter(|path| !matching.contains(path))
+        .collect()
+}
+
+/// `cleared` holds repository-relative paths (under `root`) known to hold no
+/// tier marker; see [`files_without_tier_markers`].
+fn tier_counts(
+    policy: &serde_json::Value,
+    root: &Path,
+    cleared: &std::collections::BTreeSet<String>,
+) -> TierCounts {
     // Tier markers belong on the test function itself. Keeping that convention
     // makes ownership visible in source and prevents a helper module name from
     // silently moving ordinary tests out of L1.
-    fn visit(dir: &std::path::Path, counts: &mut TierCounts) {
+    fn visit(
+        dir: &std::path::Path,
+        root: &Path,
+        cleared: &std::collections::BTreeSet<String>,
+        counts: &mut TierCounts,
+    ) {
         for entry in
             fs::read_dir(dir).unwrap_or_else(|error| panic!("read {}: {error}", dir.display()))
         {
-            let path = entry.expect("source entry").path();
-            if path.is_dir() {
+            let entry = entry.expect("source entry");
+            let path = entry.path();
+            // The listing's own type avoids a stat per entry, which costs a
+            // handle open on native Windows; only a symlink is followed.
+            let file_type = entry.file_type().expect("source entry type");
+            let is_dir = file_type.is_dir() || (file_type.is_symlink() && path.is_dir());
+            if is_dir {
                 // A nested crate's tests belong to that crate, not to the
                 // package being measured. `scripts/ci/fixtures/` holds one:
                 // a scratch package the archive-portability suite COMPILES,
@@ -5174,16 +5478,34 @@ fn tier_counts(policy: &serde_json::Value) -> TierCounts {
                 if !nested_crate
                     && path.file_name().and_then(|name| name.to_str()) != Some("target")
                 {
-                    visit(&path, counts);
+                    visit(&path, root, cleared, counts);
                 }
                 continue;
             }
             if path.extension().and_then(|extension| extension.to_str()) != Some("rs") {
                 continue;
             }
+            let key = path.strip_prefix(root).ok().map(|relative| {
+                relative
+                    .components()
+                    .map(|component| component.as_os_str().to_string_lossy())
+                    .collect::<Vec<_>>()
+                    .join("/")
+            });
+            if key.is_some_and(|key| cleared.contains(&key)) {
+                continue;
+            }
 
             let source = fs::read_to_string(&path)
                 .unwrap_or_else(|error| panic!("read {}: {error}", path.display()));
+            // Only a name with one of these prefixes is counted, so a file
+            // spelling neither cannot change a count; skipping its lines
+            // saves most of the scan over the workspace's sources. `find`, not
+            // `contains`: in this unoptimized test build `contains` measured
+            // about 3x slower over the same 112 MB.
+            if source.find("level2_").is_none() && source.find("browser_").is_none() {
+                continue;
+            }
             let mut test_attribute = false;
             for line in source.lines() {
                 let line = line.trim();
@@ -5234,6 +5556,8 @@ fn tier_counts(policy: &serde_json::Value) -> TierCounts {
     let mut counts = TierCounts::default();
     visit(
         manifest.parent().expect("manifest has a parent directory"),
+        root,
+        cleared,
         &mut counts,
     );
     counts
@@ -5246,6 +5570,8 @@ fn declared_test_tiers_match_owned_tests() {
     assert_eq!(nextest_filter("L2", ""), "test(/(^|::)level2_/)");
     assert_eq!(nextest_filter("browser", ""), "test(/(^|::)browser_/)");
 
+    let root = repo_root();
+    let cleared = files_without_tier_markers(&root);
     for policy in gating_packages() {
         let package = policy["name"].as_str().expect("a package name");
         let tiers = policy["tests"]["tiers"]
@@ -5257,7 +5583,7 @@ fn declared_test_tiers_match_owned_tests() {
                     .collect::<Vec<_>>()
             })
             .unwrap_or_default();
-        let counts = tier_counts(&policy);
+        let counts = tier_counts(&policy, &root, &cleared);
 
         assert_eq!(
             tiers.contains(&"L2"),
@@ -9693,6 +10019,7 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
                 "accepted-gaps",
                 "measure-compiler-work",
                 "evidence-proof",
+                "evidence-writes",
             ],
         ),
         (
@@ -9705,9 +10032,10 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
                 "wsl-rows",
                 "measure-compiler-work",
                 "evidence-proof",
+                "evidence-writes",
             ],
         ),
-        ("_wsl-ci.yml", &["tested-revision", "row", "distribution", "evidence-proof"]),
+        ("_wsl-ci.yml", &["tested-revision", "row", "distribution", "evidence-proof", "evidence-writes"]),
     ];
     for (file, expected) in EXPECTED {
         assert_eq!(
@@ -10150,7 +10478,7 @@ fn observation_producers() -> [ObservationProducer; 2] {
 
 #[test]
 fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
-    let guard = "if: ${{ !cancelled() }}";
+    let guard = "if: ${{ !cancelled() && inputs.evidence-writes }}";
     for (file, header, gate_id, artifact, proof_name, client_id) in observation_producers() {
         let job = job_block(file, header);
         let all = steps(&job);
@@ -10179,8 +10507,14 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
         } else {
             (format!("steps.{client_id}.outcome != 'success'"), format!("steps.{client_id}.outcome == 'success'"))
         };
-        let legacy_guard = format!("if: ${{{{ !cancelled() && (inputs.evidence-proof != 'attempt-proof' || {}) }}}}", available.0);
-        let proof_guard = format!("if: ${{{{ !cancelled() && inputs.evidence-proof == 'attempt-proof' && {} }}}}", available.1);
+        let legacy_guard = format!(
+            "if: ${{{{ !cancelled() && inputs.evidence-writes && (inputs.evidence-proof != 'attempt-proof' || {}) }}}}",
+            available.0
+        );
+        let proof_guard = format!(
+            "if: ${{{{ !cancelled() && inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && {} }}}}",
+            available.1
+        );
         for (index, step_guard, emitter) in [
             (record, &legacy_guard, "scripts/ci/hosted_observations.py emit"),
             (proof, &proof_guard, "hosted emit"),
@@ -10189,8 +10523,8 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
             assert!(
                 recorder.contains(step_guard.as_str()) && recorder.contains("continue-on-error: true"),
                 "{file}: `{}` runs on `!cancelled()` (a failed gate records its honest failure, \
-                 a cancelled job records nothing), on every event, under its half of the \
-                 `evidence-proof` guard, and never changes the verdict",
+                 a cancelled job records nothing), on every event whose activation permits \
+                 writes, under its half of the `evidence-proof` guard, and never changes the verdict",
                 names[index]
             );
             assert!(
@@ -10216,7 +10550,7 @@ fn every_hosted_producer_records_and_uploads_its_cell_on_every_event() {
         // A name the cell contract supplies is empty when the contract never
         // resolved, so that upload also requires it.
         let upload_guard = if artifact.contains("steps.cell.outputs.") {
-            "if: ${{ !cancelled() && steps.cell.outputs.package != '' }}"
+            "if: ${{ !cancelled() && inputs.evidence-writes && steps.cell.outputs.package != '' }}"
         } else {
             guard
         };
@@ -10263,8 +10597,8 @@ fn the_observation_recorder_changes_nothing_a_pull_request_can_reach() {
     }
     let area = executable_lines(&job_block("_area-ci.yml", "  package-ci:"));
     assert!(
-        area.contains("contents: read") && !area.contains("write"),
-        "`package-ci` keeps `contents: read` and nothing writable"
+        area.contains("contents: read") && !area.contains(": write"),
+        "`package-ci` keeps `contents: read` and no permission set to `write`"
     );
     assert_eq!(
         vec!["accepted-gaps".to_owned()],
@@ -10318,6 +10652,51 @@ fn the_attempt_proof_capture_is_dormant_and_credential_free() {
     assert!(seen >= 12, "the proof-mode steps went missing ({seen} found)");
 }
 
+/// A hosted cell's attempt proof records what `capture observe` saw on the
+/// runner, never the plan's own build record: each job observes with the
+/// profile its gate builds and the capabilities it provisions, an archive
+/// consumer observes only its tools (its settings are its verified
+/// manifest's), and the lint job's flags are the ones the verifier adds for
+/// a lint cell.
+#[test]
+fn hosted_attempt_proofs_record_observed_execution_facts() {
+    for file in ["_package-ci.yml", "_wsl-ci.yml"] {
+        assert!(
+            !workflow(file).contains("select(.name == $environment) | .build"),
+            "{file}: a capture copies no build settings from the plan; it observes them"
+        );
+    }
+    let observing = |file: &str, header: &str| {
+        let job = job_block(file, header);
+        let found: Vec<String> =
+            steps(&job).into_iter().map(|step| executable_lines(&step)).filter(|text| text.contains("capture observe")).collect();
+        assert_eq!(found.len(), 1, "{file} `{header}`: one step observes the execution");
+        (job, found.into_iter().next().unwrap())
+    };
+    for (header, profile) in [("  check:", "--profile dev"), ("  lint:", "--profile dev")] {
+        let (_, step) = observing("_package-ci.yml", header);
+        assert!(step.contains(profile), "`{header}` observes the profile its command builds: {profile}");
+    }
+    let (_, test) = observing("_package-ci.yml", "  test:");
+    assert!(
+        test.contains("--profile test") && test.contains("--provides ai-provider-stubs") && test.contains("--provides l2-serial"),
+        "the test job observes the test profile and the capabilities it provisions"
+    );
+    assert!(
+        test.contains("if [[ \"$CONSUMES_ARCHIVE\" == true ]]") && test.contains("observe+=(--tools-only)"),
+        "an archive consumer observes only its tools"
+    );
+    let wsl = executable_lines(&workflow("_wsl-ci.yml"));
+    assert!(wsl.contains("capture observe") && wsl.contains("--profile test --tools-only"), "the WSL2 guest observes only its tools");
+
+    let (lint, _) = observing("_package-ci.yml", "  lint:");
+    assert!(lint.contains("      RUSTFLAGS: \"-D warnings\"\n"), "the lint job's flags");
+    assert!(
+        read("evidence-client/lib/src/recording/observe.rs").contains(r#"pub const LINT_FLAGS: [&str; 2] = ["-D", "warnings"];"#),
+        "the verifier adds the lint job's flags to a lint cell's contract"
+    );
+}
+
 /// A check or lint cell's attempt proof is recorded after its completion
 /// record, on `!cancelled()` so a failed gate keeps a failing proof, and
 /// uploaded under the exact name `hosted ingest` reads.
@@ -10362,6 +10741,63 @@ fn every_command_cell_uploads_its_attempt_proof_after_its_completion_record() {
             "`{gate}`: the proof uploads under the name ingestion reads, and a refused proof uploads nothing"
         );
     }
+}
+
+/// The capture's before and after checks pass an ignored path only inside a
+/// declared output, so a cell whose planned work installs Node dependencies
+/// must declare every directory that install writes, by its exact path. pnpm
+/// installs the whole workspace from any member: the root and each
+/// `pnpm-workspace.yaml` member gain `node_modules`. The test job installs
+/// before its capture begins, and the homelab frontend lint installs after
+/// it; the check job runs no Node work and needs no nested declaration. The
+/// hook declares the same set (`every_node_companion_install_is_a_declared_capture_output`
+/// in `repo-deps`), from the same workspace file.
+#[test]
+fn every_node_capable_capture_declares_the_workspace_install_directories() {
+    let workspace = read("pnpm-workspace.yaml");
+    let members: Vec<&str> = workspace
+        .lines()
+        .skip_while(|line| *line != "packages:")
+        .skip(1)
+        .map_while(|line| line.strip_prefix("  - "))
+        .map(str::trim)
+        .collect();
+    assert!(
+        members.contains(&"homelab/server/frontend") && members.contains(&"tools/test-audit"),
+        "the registered Node companions install through the pnpm workspace: {members:?}"
+    );
+    let mut install: Vec<String> = vec!["node_modules".to_owned()];
+    install.extend(members.iter().map(|member| format!("{member}/node_modules")));
+    let declared = |job: &str| -> Vec<String> {
+        let all = steps(job);
+        let begin = executable_lines(step_named(&all, "Begin this cell's attempt capture").expect("a capture step"));
+        let words: Vec<&str> = begin.split_whitespace().collect();
+        let mut outputs: Vec<String> =
+            words.windows(2).filter(|pair| pair[0] == "--output").map(|pair| pair[1].to_owned()).collect();
+        outputs.sort();
+        outputs
+    };
+    for header in ["  test:", "  lint:"] {
+        let job = job_block("_package-ci.yml", header);
+        assert!(job.contains("steps.cell.outputs.requires_node == 'true'"), "`{header}` can run Node companions");
+        let mut expected: Vec<String> = vec!["target".to_owned(), "ci-artifacts".to_owned()];
+        expected.extend(install.iter().cloned());
+        expected.sort();
+        assert_eq!(declared(&job), expected, "`{header}` declares exactly its build output and the workspace install");
+    }
+    let test = job_block("_package-ci.yml", "  test:");
+    let all = steps(&test);
+    let position = |name: &str| all.iter().position(|step| step_name(step) == name).expect(name);
+    assert!(
+        position("Install workspace Node dependencies") < position("Begin this cell's attempt capture"),
+        "the test job's install precedes its capture, so the first check already sees it"
+    );
+    let check = job_block("_package-ci.yml", "  check:");
+    assert!(!check.contains("pnpm") && !check.contains("requires_node"), "the check job runs no Node work");
+    assert!(
+        declared(&check).iter().all(|output| !output.contains('/')),
+        "the check job declares no nested dependency directory it never generates"
+    );
 }
 
 #[test]
@@ -12365,6 +12801,557 @@ fn the_activation_evidence_proof_reaches_every_producer_workflow() {
             declaration.contains("required: false") && declaration.contains("default: legacy"),
             "{file}'s evidence-proof defaults to legacy:\n{declaration}"
         );
+    }
+}
+
+// --- Withheld evidence writes reach no producer or publisher ------------------
+//
+// The guards below are evaluated, not matched: a small model of GitHub's
+// expression language enumerates every value each fact a guard reads could
+// take, where a step's outcome is what the earlier steps' own guards permit
+// and the client variable is set only by a setup step that could run. A
+// refusal is then proved to reach every write, whatever the remaining facts.
+
+/// A value of the expression language, as far as these guards need it.
+#[derive(Debug, Clone, PartialEq)]
+enum GuardValue {
+    Null,
+    Bool(bool),
+    Text(String),
+}
+
+impl GuardValue {
+    fn truthy(&self) -> bool {
+        match self {
+            GuardValue::Null => false,
+            GuardValue::Bool(value) => *value,
+            GuardValue::Text(text) => !text.is_empty(),
+        }
+    }
+}
+
+#[derive(Debug)]
+enum Guard {
+    Literal(GuardValue),
+    /// A context reference, or an opaque call (`fromJSON(…).x`), by its text.
+    Fact(String),
+    Not(Box<Guard>),
+    And(Box<Guard>, Box<Guard>),
+    Or(Box<Guard>, Box<Guard>),
+    Equal(Box<Guard>, Box<Guard>, bool),
+}
+
+impl Guard {
+    fn parse(text: &str) -> Guard {
+        let text = text.trim();
+        let text = text.strip_prefix("${{").and_then(|rest| rest.strip_suffix("}}")).unwrap_or(text);
+        let tokens = guard_tokens(text);
+        let mut at = 0;
+        let guard = guard_or(&tokens, &mut at);
+        assert_eq!(at, tokens.len(), "unparsed guard tail in `{text}`: {:?}", &tokens[at..]);
+        guard
+    }
+
+    fn facts(&self, into: &mut Vec<String>) {
+        match self {
+            Guard::Literal(_) => {}
+            Guard::Fact(name) => {
+                if !into.contains(name) {
+                    into.push(name.clone());
+                }
+            }
+            Guard::Not(inner) => inner.facts(into),
+            Guard::And(left, right) | Guard::Or(left, right) | Guard::Equal(left, right, _) => {
+                left.facts(into);
+                right.facts(into);
+            }
+        }
+    }
+
+    fn literals(&self, into: &mut Vec<GuardValue>) {
+        match self {
+            Guard::Literal(value) => into.push(value.clone()),
+            Guard::Fact(_) => {}
+            Guard::Not(inner) => inner.literals(into),
+            Guard::And(left, right) | Guard::Or(left, right) | Guard::Equal(left, right, _) => {
+                left.literals(into);
+                right.literals(into);
+            }
+        }
+    }
+
+    fn evaluate(&self, facts: &BTreeMap<String, GuardValue>) -> GuardValue {
+        match self {
+            Guard::Literal(value) => value.clone(),
+            Guard::Fact(name) => facts[name].clone(),
+            Guard::Not(inner) => GuardValue::Bool(!inner.evaluate(facts).truthy()),
+            Guard::And(left, right) => {
+                let left = left.evaluate(facts);
+                if left.truthy() { right.evaluate(facts) } else { left }
+            }
+            Guard::Or(left, right) => {
+                let left = left.evaluate(facts);
+                if left.truthy() { left } else { right.evaluate(facts) }
+            }
+            Guard::Equal(left, right, equal) => GuardValue::Bool((left.evaluate(facts) == right.evaluate(facts)) == *equal),
+        }
+    }
+}
+
+fn guard_tokens(text: &str) -> Vec<String> {
+    let chars: Vec<char> = text.chars().collect();
+    let mut tokens = Vec::new();
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        if c.is_whitespace() {
+            at += 1;
+        } else if c == '\'' {
+            let mut literal = String::from("'");
+            at += 1;
+            loop {
+                assert!(at < chars.len(), "unterminated string in `{text}`");
+                if chars[at] == '\'' {
+                    if chars.get(at + 1) == Some(&'\'') {
+                        literal.push('\'');
+                        at += 2;
+                        continue;
+                    }
+                    at += 1;
+                    break;
+                }
+                literal.push(chars[at]);
+                at += 1;
+            }
+            tokens.push(literal);
+        } else if let Some(pair) = ["&&", "||", "==", "!="].iter().find(|pair| text[text.char_indices().nth(at).unwrap().0..].starts_with(*pair)) {
+            tokens.push((*pair).to_owned());
+            at += 2;
+        } else if "()!,".contains(c) {
+            tokens.push(c.to_string());
+            at += 1;
+        } else {
+            let start = at;
+            while at < chars.len() && (chars[at].is_alphanumeric() || "_-.*[]".contains(chars[at])) {
+                at += 1;
+            }
+            assert!(at > start, "unexpected `{c}` in `{text}`");
+            tokens.push(chars[start..at].iter().collect());
+        }
+    }
+    tokens
+}
+
+fn guard_or(tokens: &[String], at: &mut usize) -> Guard {
+    let mut left = guard_and(tokens, at);
+    while tokens.get(*at).map(String::as_str) == Some("||") {
+        *at += 1;
+        left = Guard::Or(Box::new(left), Box::new(guard_and(tokens, at)));
+    }
+    left
+}
+
+fn guard_and(tokens: &[String], at: &mut usize) -> Guard {
+    let mut left = guard_equality(tokens, at);
+    while tokens.get(*at).map(String::as_str) == Some("&&") {
+        *at += 1;
+        left = Guard::And(Box::new(left), Box::new(guard_equality(tokens, at)));
+    }
+    left
+}
+
+fn guard_equality(tokens: &[String], at: &mut usize) -> Guard {
+    let left = guard_unary(tokens, at);
+    match tokens.get(*at).map(String::as_str) {
+        Some(operator @ ("==" | "!=")) => {
+            let equal = operator == "==";
+            *at += 1;
+            Guard::Equal(Box::new(left), Box::new(guard_unary(tokens, at)), equal)
+        }
+        _ => left,
+    }
+}
+
+fn guard_unary(tokens: &[String], at: &mut usize) -> Guard {
+    let token = tokens[*at].clone();
+    *at += 1;
+    match token.as_str() {
+        "!" => Guard::Not(Box::new(guard_unary(tokens, at))),
+        "(" => {
+            let inner = guard_or(tokens, at);
+            assert_eq!(tokens[*at], ")");
+            *at += 1;
+            inner
+        }
+        "true" | "false" => Guard::Literal(GuardValue::Bool(token == "true")),
+        "null" => Guard::Literal(GuardValue::Null),
+        _ if token.starts_with('\'') => Guard::Literal(GuardValue::Text(token[1..].to_owned())),
+        _ if tokens.get(*at).map(String::as_str) == Some("(") => {
+            // A call is opaque: its whole text (and any property read off its
+            // result) is one fact.
+            let mut text = token;
+            let mut depth = 0;
+            loop {
+                let next = &tokens[*at];
+                *at += 1;
+                text.push_str(next);
+                match next.as_str() {
+                    "(" => depth += 1,
+                    ")" => depth -= 1,
+                    _ => {}
+                }
+                if depth == 0 {
+                    break;
+                }
+            }
+            if let Some(property) = tokens.get(*at).filter(|token| token.starts_with('.')) {
+                text.push_str(property);
+                *at += 1;
+            }
+            Guard::Fact(text)
+        }
+        _ => Guard::Fact(token),
+    }
+}
+
+/// What the evaluated job knows before a step: the fixed inputs, and for
+/// each earlier step id the outcomes its guard permits.
+struct JobModel {
+    inputs: BTreeMap<String, GuardValue>,
+    outcomes: BTreeMap<String, Vec<GuardValue>>,
+    client: Vec<GuardValue>,
+}
+
+impl JobModel {
+    fn domain(&self, fact: &str, literals: &[GuardValue]) -> Vec<GuardValue> {
+        if let Some(value) = fact.strip_prefix("inputs.").and_then(|name| self.inputs.get(name)) {
+            return vec![value.clone()];
+        }
+        if fact == "env.BISCUIT_EVIDENCE_CLIENT" {
+            return self.client.clone();
+        }
+        if let Some(rest) = fact.strip_prefix("steps.") {
+            let (id, field) = rest.split_once('.').expect("steps.<id>.<field>");
+            if let Some(outcomes) = self.outcomes.get(id) {
+                let ran = outcomes.iter().any(|outcome| outcome != &GuardValue::Text("skipped".to_owned()));
+                return match field {
+                    "outcome" | "conclusion" => outcomes.clone(),
+                    _ if !ran => vec![GuardValue::Null],
+                    _ => free_domain(literals),
+                };
+            }
+        }
+        free_domain(literals)
+    }
+
+    /// Whether some assignment of the guard's facts makes it `want`.
+    fn can_be(&self, guard: &Guard, want: bool) -> bool {
+        let mut facts = Vec::new();
+        guard.facts(&mut facts);
+        let mut literals = Vec::new();
+        guard.literals(&mut literals);
+        let domains: Vec<Vec<GuardValue>> = facts.iter().map(|fact| self.domain(fact, &literals)).collect();
+        let mut index = vec![0; facts.len()];
+        loop {
+            let assignment: BTreeMap<String, GuardValue> =
+                facts.iter().zip(&index).zip(&domains).map(|((fact, at), domain)| (fact.clone(), domain[*at].clone())).collect();
+            if guard.evaluate(&assignment).truthy() == want {
+                return true;
+            }
+            let mut digit = 0;
+            loop {
+                if digit == index.len() {
+                    return false;
+                }
+                index[digit] += 1;
+                if index[digit] < domains[digit].len() {
+                    break;
+                }
+                index[digit] = 0;
+                digit += 1;
+            }
+        }
+    }
+}
+
+/// Every value an unconstrained fact may hold, including each literal it is
+/// compared against.
+fn free_domain(literals: &[GuardValue]) -> Vec<GuardValue> {
+    let mut domain = vec![GuardValue::Null, GuardValue::Bool(true), GuardValue::Bool(false), GuardValue::Text(String::new())];
+    for literal in literals {
+        if !domain.contains(literal) {
+            domain.push(literal.clone());
+        }
+    }
+    domain
+}
+
+/// A step's `if:` (a single line or a folded block), or `success()`, the
+/// guard GitHub applies to a step that declares none.
+fn step_if_guard(step: &str) -> Guard {
+    let lines: Vec<&str> = step.lines().collect();
+    let Some(at) = lines.iter().position(|line| line.starts_with("        if:")) else {
+        return Guard::parse("success()");
+    };
+    let first = lines[at].trim_start_matches("        if:").trim();
+    if !first.starts_with('>') && !first.starts_with('|') {
+        return Guard::parse(first);
+    }
+    let folded: Vec<&str> =
+        lines[at + 1..].iter().take_while(|line| line.starts_with("          ")).map(|line| line.trim()).collect();
+    Guard::parse(&folded.join(" "))
+}
+
+fn step_id(step: &str) -> Option<String> {
+    step.lines().find_map(|line| line.strip_prefix("        id: ")).map(str::to_owned)
+}
+
+/// Each step of `job` with whether, under `inputs`, its guard can let it run.
+fn runnable_steps(job: &str, inputs: &[(&str, GuardValue)]) -> Vec<(String, bool)> {
+    let mut model = JobModel {
+        inputs: inputs.iter().map(|(name, value)| ((*name).to_owned(), value.clone())).collect(),
+        outcomes: BTreeMap::new(),
+        client: vec![GuardValue::Text(String::new())],
+    };
+    let mut result = Vec::new();
+    for step in steps(job) {
+        let guard = step_if_guard(&step);
+        let runs = model.can_be(&guard, true);
+        if let Some(id) = step_id(&step) {
+            let mut outcomes = Vec::new();
+            if runs {
+                outcomes.extend([GuardValue::Text("success".to_owned()), GuardValue::Text("failure".to_owned())]);
+            }
+            if model.can_be(&guard, false) {
+                outcomes.push(GuardValue::Text("skipped".to_owned()));
+            }
+            model.outcomes.insert(id, outcomes);
+        }
+        if runs && step.contains("uses: ./.github/actions/setup-evidence-client") {
+            let installed = GuardValue::Text("/opt/evidence-client".to_owned());
+            if !model.client.contains(&installed) {
+                model.client.push(installed);
+            }
+        }
+        result.push((step, runs));
+    }
+    result
+}
+
+/// A producer step that records, captures, or uploads evidence.
+fn writes_evidence(step: &str) -> bool {
+    let text = executable_lines(step);
+    [
+        "hosted_observations.py emit",
+        "hosted emit",
+        "hosted command-proof",
+        "capture begin",
+        "capture observe",
+        "setup-evidence-client",
+        "name: observation-",
+        "name: attempt-proof-",
+    ]
+    .iter()
+    .any(|needle| text.contains(needle))
+}
+
+#[test]
+fn the_guard_model_reads_github_expressions() {
+    let model = JobModel { inputs: BTreeMap::new(), outcomes: BTreeMap::new(), client: vec![GuardValue::Text(String::new())] };
+    let never = Guard::parse("${{ inputs.x && !inputs.x }}");
+    assert!(!model.can_be(&never, true) && model.can_be(&never, false));
+    let compared = Guard::parse("steps.a.outputs.b != 'true' && (cancelled() || x == 'it''s')");
+    assert!(model.can_be(&compared, true) && model.can_be(&compared, false));
+    let opaque = Guard::parse("fromJSON(inputs.rows).has_test_rows || contains(a, 'b')");
+    let mut facts = Vec::new();
+    opaque.facts(&mut facts);
+    assert_eq!(facts, ["fromJSON(inputs.rows).has_test_rows", "contains(a,'b)"]);
+}
+
+/// Plan rule 15: a run whose activation withholds writes records no
+/// observation, begins no capture, and installs no capture client, in proof
+/// mode or not; the status and completion records the area audits read are
+/// still uploaded. With writes permitted, the same model lets each recorder
+/// run, so the refusal is what stops them.
+#[test]
+fn withheld_evidence_writes_record_no_producer_evidence() {
+    let mut recorders_seen = 0;
+    for file in ["_package-ci.yml", "_wsl-ci.yml"] {
+        for job in jobs(&workflow(file)) {
+            if steps(&job).is_empty() {
+                continue;
+            }
+            let header = job.lines().next().unwrap_or_default().trim().to_owned();
+            for proof in ["legacy", "attempt-proof"] {
+                let refused = [("evidence-writes", GuardValue::Bool(false)), ("evidence-proof", GuardValue::Text(proof.to_owned()))];
+                for (step, runs) in runnable_steps(&job, &refused) {
+                    let name = step_name(&step);
+                    if writes_evidence(&step) {
+                        assert!(!runs, "{file} {header} `{name}` can run when evidence writes are withheld ({proof})");
+                    }
+                    let diagnostic = step.contains("name: ${{ steps.cell.outputs.status_artifact }}")
+                        || step.contains("name: ${{ steps.cell.outputs.completion_artifact }}");
+                    if diagnostic {
+                        assert!(runs, "{file} {header} `{name}` still uploads its audit record when writes are withheld");
+                    }
+                }
+                let permitted = [("evidence-writes", GuardValue::Bool(true)), ("evidence-proof", GuardValue::Text(proof.to_owned()))];
+                for (step, runs) in runnable_steps(&job, &permitted) {
+                    let text = executable_lines(&step);
+                    let recorder = if proof == "legacy" {
+                        text.contains("hosted_observations.py emit")
+                    } else {
+                        text.contains("hosted emit") || text.contains("hosted command-proof")
+                    };
+                    if recorder {
+                        recorders_seen += 1;
+                        assert!(runs, "{file} {header} `{}` can run when writes are permitted ({proof})", step_name(&step));
+                    }
+                }
+            }
+        }
+    }
+    assert!(recorders_seen >= 6, "the recorders went missing ({recorders_seen} found)");
+}
+
+/// The write decision travels from the scope job's activation output to
+/// every producer as a required boolean, never defaulted.
+#[test]
+fn the_activation_write_decision_reaches_every_producer_workflow() {
+    assert!(
+        named_job("ci.yml", "area-ci").contains("      evidence-writes: ${{ needs.scope.outputs.evidence_writes == 'true' }}\n"),
+        "an empty (unread) decision is `false`, never a write"
+    );
+    for (file, caller) in [("_area-ci.yml", "package-ci"), ("_package-ci.yml", "wsl2")] {
+        assert!(
+            named_job(file, caller).contains("      evidence-writes: ${{ inputs.evidence-writes }}\n"),
+            "{file} `{caller}` forwards its evidence-writes input"
+        );
+    }
+    for file in ["_area-ci.yml", "_package-ci.yml", "_wsl-ci.yml"] {
+        let source = workflow(file);
+        let inputs = source.split_once("\njobs:\n").unwrap().0;
+        let declaration: String = inputs
+            .split_once("\n      evidence-writes:\n")
+            .unwrap_or_else(|| panic!("{file} declares an evidence-writes input"))
+            .1
+            .lines()
+            .take_while(|line| line.starts_with("        "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            declaration.contains("type: boolean") && declaration.contains("required: true") && !declaration.contains("default:"),
+            "{file}'s evidence-writes is a required boolean:\n{declaration}"
+        );
+    }
+}
+
+/// The activation step's `evidence_writes` output as each of its outcomes
+/// leaves it: `true` or `false` from a decision, empty when the step failed.
+fn activation_write_outputs() -> [(GuardValue, bool); 4] {
+    [
+        (GuardValue::Text("true".to_owned()), true),
+        (GuardValue::Text("false".to_owned()), false),
+        (GuardValue::Text(String::new()), false),
+        (GuardValue::Null, false),
+    ]
+}
+
+/// The run-level refusal ingestion honors is uploaded exactly when the scope
+/// job's decision withholds writes, before the plan, under the name the
+/// ingester refuses.
+#[test]
+fn the_scope_job_marks_a_run_whose_writes_were_withheld_before_its_plan() {
+    let scope = steps(&named_job("ci.yml", "scope"));
+    let position = |name: &str| {
+        scope
+            .iter()
+            .position(|step| step_name(step) == name)
+            .unwrap_or_else(|| panic!("the scope job must have the `{name}` step"))
+    };
+    let decide = position("Decide the evidence generations");
+    let mark = position("Mark the run's evidence writes refused");
+    let upload = position("Upload the evidence writes refusal");
+    let plan = position("Upload the resolved execution plan");
+    assert!(decide < mark && mark + 1 == upload && upload < plan, "decide, mark, upload the marker, then the plan");
+    let uploader = executable_lines(&scope[upload]);
+    for setting in ["uses: actions/upload-artifact@v6", "name: ci-evidence-writes-refused", "retention-days: 90", "if-no-files-found: error"] {
+        assert!(uploader.contains(setting), "the marker upload must set `{setting}`:\n{uploader}");
+    }
+    for step in [mark, upload] {
+        assert!(!scope[step].contains("continue-on-error"), "a lost marker fails the scope job before its plan exists");
+    }
+    for (output, permitted) in activation_write_outputs() {
+        let mut model = JobModel { inputs: BTreeMap::new(), outcomes: BTreeMap::new(), client: vec![GuardValue::Text(String::new())] };
+        model.outcomes.insert("activation".to_owned(), vec![GuardValue::Text("success".to_owned())]);
+        for step in [mark, upload] {
+            let guard = step_if_guard(&scope[step]);
+            let mut facts = BTreeMap::new();
+            facts.insert("steps.activation.outputs.evidence_writes".to_owned(), output.clone());
+            assert_eq!(
+                guard.evaluate(&facts).truthy(),
+                !permitted,
+                "`{}` runs exactly when the decision ({output:?}) withholds writes",
+                step_name(&scope[step])
+            );
+        }
+    }
+    assert!(
+        read("evidence-client/lib/src/hosted.rs")
+            .contains("pub const WRITES_REFUSED_ARTIFACT: &str = \"ci-evidence-writes-refused\";"),
+        "the ingester refuses a run by the marker's exact name"
+    );
+}
+
+/// The trusted writers in `ci.yml` (promotion with its recovery and inbox
+/// ingestion, and the Git-note publisher) write only when their decision
+/// permits writes; an empty output from a failed decision writes nothing.
+#[test]
+fn the_trusted_writers_in_ci_write_only_when_the_decision_permits() {
+    let promote = steps(&named_job("ci.yml", "promote"));
+    let decide = promote
+        .iter()
+        .position(|step| step_name(step) == "Decide the evidence generations")
+        .expect("promotion decides");
+    let writers = [
+        "Recover earlier runs' unpublished evidence",
+        "Ingest inbox evidence before promotion",
+        "Promote merged pull requests' evidence into main",
+    ];
+    for writer in writers {
+        let at = promote.iter().position(|step| step_name(step) == writer).unwrap_or_else(|| panic!("promotion has `{writer}`"));
+        assert!(decide < at, "the decision precedes `{writer}`");
+        let guard = step_if_guard(&promote[at]);
+        for (output, permitted) in activation_write_outputs() {
+            for event in ["push", "workflow_dispatch"] {
+                let facts: BTreeMap<String, GuardValue> = [
+                    ("steps.activation.outputs.evidence_writes".to_owned(), output.clone()),
+                    ("github.event_name".to_owned(), GuardValue::Text(event.to_owned())),
+                    ("cancelled()".to_owned(), GuardValue::Bool(false)),
+                ]
+                .into_iter()
+                .collect();
+                if !permitted {
+                    assert!(!guard.evaluate(&facts).truthy(), "`{writer}` writes nothing when the decision is {output:?}");
+                }
+            }
+        }
+        let permitted: BTreeMap<String, GuardValue> = [
+            ("steps.activation.outputs.evidence_writes".to_owned(), GuardValue::Text("true".to_owned())),
+            ("github.event_name".to_owned(), GuardValue::Text("workflow_dispatch".to_owned())),
+            ("cancelled()".to_owned(), GuardValue::Bool(false)),
+        ]
+        .into_iter()
+        .collect();
+        assert!(guard.evaluate(&permitted).truthy(), "`{writer}` still writes when permitted");
+    }
+    let publisher = steps(&named_job("ci.yml", "publish-observations"));
+    let publish = step_named(&publisher, "Publish this run's observations").expect("the Git-note publisher");
+    let guard = step_if_guard(publish);
+    for (output, permitted) in activation_write_outputs() {
+        let facts: BTreeMap<String, GuardValue> =
+            [("needs.scope.outputs.evidence_writes".to_owned(), output.clone())].into_iter().collect();
+        assert_eq!(guard.evaluate(&facts).truthy(), permitted, "the publisher follows the decision ({output:?})");
     }
 }
 

@@ -1400,14 +1400,15 @@ fn relative(root: &Path, path: &Path) -> String {
 /// ## Errors
 ///
 /// Returns [`GuardError::ReadDir`] naming the directory when one that exists
-/// cannot be listed, and [`GuardError::Inspect`] when a path cannot be stat'd
-/// or `root` itself cannot be resolved. A scan that could not read its inputs
-/// is never a pass.
+/// cannot be listed, and [`GuardError::Inspect`] when a listed entry's type or
+/// a symlink's target cannot be read, or `root` itself cannot be resolved. A
+/// listed file is not opened here; [`scan`] reports one it cannot read. A
+/// scan that could not read its inputs is never a pass.
 pub fn collect_rust_files(root: &Path) -> Result<Vec<PathBuf>, GuardError> {
     let boundary = canonical_root(root)?;
     let mut visited = BTreeSet::new();
     let mut out = Vec::new();
-    walk(root, root, &boundary, &mut visited, &mut out)?;
+    walk(root, boundary.clone(), root, &boundary, &mut visited, &mut out)?;
     out.sort();
     Ok(out)
 }
@@ -1426,34 +1427,37 @@ fn canonical_root(root: &Path) -> Result<PathBuf, GuardError> {
     })
 }
 
+/// `canonical` is `dir`'s canonical path. Only a symlink (on Windows, any
+/// name-surrogate reparse point, junctions included) is canonicalized and
+/// stat'd through: a real directory's canonical path is its parent's plus its
+/// name, and the entry's own type comes from the directory listing. A stat or
+/// canonicalization per entry made a full-tree scan several seconds slower on
+/// native Windows, where each one opens a handle.
 fn walk(
     dir: &Path,
+    canonical: PathBuf,
     root: &Path,
     boundary: &Path,
     visited: &mut BTreeSet<PathBuf>,
     out: &mut Vec<PathBuf>,
 ) -> Result<(), GuardError> {
-    let canonical = match fs::canonicalize(dir) {
-        Ok(canonical) => canonical,
+    if !canonical.starts_with(boundary) || !visited.insert(canonical.clone()) {
+        return Ok(());
+    }
+
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
         // A directory that vanished between listing and descent is not a
         // readable directory the guard is refusing to check. Every other
         // failure is one, and a permission error is not an empty directory.
         Err(source) if source.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(source) => {
-            return Err(GuardError::Inspect {
+            return Err(GuardError::ReadDir {
                 path: dir.to_path_buf(),
                 source,
             });
         }
     };
-    if !canonical.starts_with(boundary) || !visited.insert(canonical) {
-        return Ok(());
-    }
-
-    let entries = fs::read_dir(dir).map_err(|source| GuardError::ReadDir {
-        path: dir.to_path_buf(),
-        source,
-    })?;
 
     for entry in entries {
         let entry = entry.map_err(|source| GuardError::ReadDir {
@@ -1462,20 +1466,40 @@ fn walk(
         })?;
         let path = entry.path();
         let name = entry.file_name();
-        let name = name.to_string_lossy();
+        let listed = entry.file_type().map_err(|source| GuardError::Inspect {
+            path: path.clone(),
+            source,
+        })?;
 
-        let kind = match fs::metadata(&path) {
-            Ok(kind) => kind,
-            // A broken symlink names nothing that could be scanned.
-            Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
-            Err(source) => return Err(GuardError::Inspect { path, source }),
+        let (is_dir, child_canonical) = if listed.is_symlink() {
+            let kind = match fs::metadata(&path) {
+                Ok(kind) => kind,
+                // A broken symlink names nothing that could be scanned.
+                Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
+                Err(source) => return Err(GuardError::Inspect { path, source }),
+            };
+            if kind.is_dir() {
+                match fs::canonicalize(&path) {
+                    Ok(resolved) => (true, Some(resolved)),
+                    Err(source) if source.kind() == io::ErrorKind::NotFound => continue,
+                    Err(source) => return Err(GuardError::Inspect { path, source }),
+                }
+            } else {
+                (false, None)
+            }
+        } else {
+            (listed.is_dir(), None)
         };
 
-        if kind.is_dir() {
-            if SKIPPED_DIRS.iter().any(|(skip, _)| *skip == name) {
+        if is_dir {
+            if SKIPPED_DIRS
+                .iter()
+                .any(|(skip, _)| *skip == name.to_string_lossy())
+            {
                 continue;
             }
-            walk(&path, root, boundary, visited, out)?;
+            let child_canonical = child_canonical.unwrap_or_else(|| canonical.join(&name));
+            walk(&path, child_canonical, root, boundary, visited, out)?;
         } else if is_eligible(&relative(root, &path)) {
             out.push(path);
         }
@@ -1492,6 +1516,10 @@ fn read_source(path: &Path) -> Result<String, GuardError> {
 }
 
 /// Scan `root` in `mode` and report what was checked and what was found.
+///
+/// A full-tree scan counts, but does not open, the tracked files Git reports
+/// free of every needle (`files_git_clears`); such a file cannot hold a form
+/// or a hosted-root literal, and is not decoded either.
 ///
 /// ## Errors
 ///
@@ -1514,11 +1542,15 @@ pub fn scan(root: &Path, mode: &ScanMode) -> Result<ScanReport, GuardError> {
         violations: Vec::new(),
     };
 
+    let mut cleared = BTreeSet::new();
     let targets: Vec<(String, PathBuf)> = match mode {
-        ScanMode::FullTree => collect_rust_files(root)?
-            .into_iter()
-            .map(|path| (relative(root, &path), path))
-            .collect(),
+        ScanMode::FullTree => {
+            cleared = files_git_clears(root);
+            collect_rust_files(root)?
+                .into_iter()
+                .map(|path| (relative(root, &path), path))
+                .collect()
+        }
         ScanMode::Changed(listed) => {
             let boundary = canonical_root(root)?;
             let mut unique = BTreeSet::new();
@@ -1587,8 +1619,11 @@ pub fn scan(root: &Path, mode: &ScanMode) -> Result<ScanReport, GuardError> {
     };
 
     for (file, path) in targets {
-        let source = read_source(&path)?;
         report.files_checked += 1;
+        if cleared.contains(&file) {
+            continue;
+        }
+        let source = read_source(&path)?;
         report
             .violations
             .extend(violations_in(&source).into_iter().map(|(line, remedy)| {
@@ -1606,6 +1641,82 @@ pub fn scan(root: &Path, mode: &ScanMode) -> Result<ScanReport, GuardError> {
     Ok(report)
 }
 
+/// Repository-relative paths of tracked `.rs` files whose working-tree bytes
+/// Git reports free of every needle [`violations_in`] looks for, so a
+/// full-tree scan need not open them; empty when Git cannot answer (no
+/// repository, as in an extracted CI archive), which makes the scan read every
+/// file.
+///
+/// A test process's first open of each file costs about 0.8 ms on the native
+/// Windows rig, which over this repository's ~6,000 eligible files was most of
+/// the scan; one single-threaded `git grep` reads the same bytes faster. Only
+/// entries `ls-files -v` tags `H` qualify: for assume-unchanged and
+/// skip-worktree entries Git greps the index blob, not the working file.
+fn files_git_clears(root: &Path) -> BTreeSet<String> {
+    const PATHSPECS: [&str; 1] = [":(glob)**/*.rs"];
+    let paths = |output: Vec<u8>| -> Vec<String> {
+        output
+            .split(|&byte| byte == 0)
+            .filter(|path| !path.is_empty())
+            .map(|path| String::from_utf8_lossy(path).into_owned())
+            .collect()
+    };
+    let Some(listed) = git_in(root, &["ls-files", "-z", "-v", "--"], &PATHSPECS) else {
+        return BTreeSet::new();
+    };
+    // `grep.fullName` would print paths from the top of the repository
+    // rather than relative to `root`, as `ls-files` does.
+    let mut grep = vec![
+        "-c",
+        "grep.fullName=false",
+        "grep",
+        "--threads",
+        "1",
+        "--no-color",
+        "--no-textconv",
+        "-a",
+        "-l",
+        "-z",
+        "-F",
+    ];
+    for needle in [MANIFEST_VAR, BIN_EXE_PREFIX, HOSTED_ROOT] {
+        grep.extend(["-e", needle]);
+    }
+    grep.push("--");
+    let Some(matching) = git_in(root, &grep, &PATHSPECS) else {
+        return BTreeSet::new();
+    };
+    let matching: BTreeSet<String> = paths(matching).into_iter().collect();
+    paths(listed)
+        .into_iter()
+        .filter_map(|entry| entry.strip_prefix("H ").map(str::to_owned))
+        .filter(|path| !matching.contains(path))
+        .collect()
+}
+
+/// Stdout of `git <args> <pathspecs>` run in `root`, or `None` unless it exits
+/// 0 or, for `grep`, 1 (no match). Inherited repository variables are dropped
+/// so a hook's `GIT_DIR` cannot point the command elsewhere.
+fn git_in(root: &Path, args: &[&str], pathspecs: &[&str]) -> Option<Vec<u8>> {
+    let output = std::process::Command::new("git")
+        .args(args)
+        .args(pathspecs)
+        .current_dir(root)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_COMMON_DIR")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    match output.status.code() {
+        Some(0) => Some(output.stdout),
+        Some(1) if args.contains(&"grep") => Some(Vec::new()),
+        _ => None,
+    }
+}
+
 /// Files in the full eligible tree that spell a compile-time path form at all,
 /// safe fallback or not.
 ///
@@ -1616,10 +1727,17 @@ pub fn scan(root: &Path, mode: &ScanMode) -> Result<ScanReport, GuardError> {
 ///
 /// As [`scan`] in [`ScanMode::FullTree`].
 pub fn raw_live_form_files(root: &Path) -> Result<BTreeSet<String>, GuardError> {
+    // A file Git clears holds none of the form variables `raw_forms` needs,
+    // so skipping it changes no result; the domain is still the full tree.
+    let cleared = files_git_clears(root);
     let mut live = BTreeSet::new();
     for path in collect_rust_files(root)? {
+        let file = relative(root, &path);
+        if cleared.contains(&file) {
+            continue;
+        }
         if !raw_forms(&read_source(&path)?).is_empty() {
-            live.insert(relative(root, &path));
+            live.insert(file);
         }
     }
     Ok(live)
@@ -2244,11 +2362,12 @@ fn fixture_root() -> PathBuf {
     }
 
     // Readable-but-not-searchable (`0o444`) is the one directory mode that
-    // lets `read_dir` yield a name whose `metadata` is then denied, which is
-    // how the scanner's stat is reached with a failure that is not `NotFound`.
-    // Windows has no mode bit separating list from traverse, so this fixture
-    // is Unix-only by construction rather than for convenience; the branch it
-    // covers is platform-independent.
+    // lets `read_dir` yield a name that cannot then be opened or stat'd. The
+    // walk takes entry types from the listing, so the denial surfaces when the
+    // scan reads the file (or, where the listing carries no type, when the
+    // walk stats it). Windows has no mode bit separating list from traverse,
+    // so this fixture is Unix-only by construction rather than for
+    // convenience; the guarantee it covers is platform-independent.
     #[test]
     #[cfg(unix)]
     fn an_entry_that_cannot_be_inspected_is_an_error_naming_its_path() {
@@ -2264,14 +2383,17 @@ fn fixture_root() -> PathBuf {
         // child, so probe before asserting rather than claiming a denial the
         // host never produced.
         let denied = fs::metadata(listable.join("hidden.rs")).is_err();
-        let outcome = denied.then(|| collect_rust_files(tree.path()));
+        let outcome = denied.then(|| scan(tree.path(), &ScanMode::FullTree));
 
         fs::set_permissions(&listable, fs::Permissions::from_mode(0o755))
             .expect("restore search permission");
 
         let Some(outcome) = outcome else { return };
-        let err = outcome.expect_err("an entry that cannot be stat'd must not be skipped");
-        assert!(matches!(err, GuardError::Inspect { .. }), "{err}");
+        let err = outcome.expect_err("an entry that cannot be inspected must not be skipped");
+        assert!(
+            matches!(err, GuardError::ReadFile { .. } | GuardError::Inspect { .. }),
+            "{err}"
+        );
         assert!(err.to_string().contains("hidden.rs"), "{err}");
     }
 
@@ -2438,6 +2560,75 @@ fn fixture_root() -> PathBuf {
 
         assert_eq!(report.files_checked, 1);
         assert!(live.contains("exempted/src/lib.rs"));
+    }
+
+    /// Git clears only tracked files whose working bytes hold no needle:
+    /// a needle added after the commit, an untracked file, and a
+    /// skip-worktree entry are all still read.
+    #[test]
+    fn the_git_prefilter_skips_only_clean_tracked_files_without_a_form() {
+        let tree = TempDir::new().expect("temp tree");
+        let root = tree.path();
+        let git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .args(["-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "core.autocrlf=false"])
+                .args(args)
+                .current_dir(root)
+                .env_remove("GIT_DIR")
+                .env_remove("GIT_WORK_TREE")
+                .env_remove("GIT_INDEX_FILE")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?}: {status}");
+        };
+        write(root, "clean/src/lib.rs", "fn main() {}\n");
+        write(root, "tracked/src/lib.rs", UNSAFE_SITE);
+        write(root, "edited/src/lib.rs", "fn main() {}\n");
+        write(root, "skipped/src/lib.rs", "fn main() {}\n");
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "fixture"]);
+        git(&["update-index", "--skip-worktree", "skipped/src/lib.rs"]);
+        write(root, "edited/src/lib.rs", UNSAFE_SITE);
+        write(root, "skipped/src/lib.rs", UNSAFE_SITE);
+        write(root, "untracked/src/lib.rs", UNSAFE_SITE);
+
+        let cleared = files_git_clears(root);
+        let report = scan(root, &ScanMode::FullTree).expect("scan");
+
+        assert_eq!(
+            cleared.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["clean/src/lib.rs"]
+        );
+        assert_eq!(report.files_checked, 5, "a cleared file still counts as checked");
+        let flagged: BTreeSet<&str> = report
+            .violations
+            .iter()
+            .map(|violation| violation.file.as_str())
+            .collect();
+        assert_eq!(
+            flagged.into_iter().collect::<Vec<_>>(),
+            [
+                "edited/src/lib.rs",
+                "skipped/src/lib.rs",
+                "tracked/src/lib.rs",
+                "untracked/src/lib.rs"
+            ]
+        );
+        // Exemption maintenance skips the same cleared files and still finds
+        // every live form in the full tree.
+        let live = raw_live_form_files(root).expect("raw scan");
+        assert_eq!(
+            live.iter().map(String::as_str).collect::<Vec<_>>(),
+            [
+                "edited/src/lib.rs",
+                "skipped/src/lib.rs",
+                "tracked/src/lib.rs",
+                "untracked/src/lib.rs"
+            ]
+        );
     }
 
     #[test]

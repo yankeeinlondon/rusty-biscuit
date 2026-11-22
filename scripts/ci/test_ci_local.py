@@ -119,6 +119,35 @@ def gate_loop_cells(name: str, l2: str = "execute") -> list[dict]:
     ]
 
 
+def commit_fixture(root: Path, environment: dict[str, str], dirty: bool) -> None:
+    """Commits the recipe fixture in `root` as a branch with an `origin`
+    remote and a stub pre-push launcher that records how it was started."""
+    # A run without selectors diffs against origin/main; the real parser
+    # renders that (empty or one-file) diff.
+    shutil.copyfile(ROOT / "scripts" / "ci" / "diff_scope.py", root / "scripts" / "ci" / "diff_scope.py")
+    launcher = root / ".githooks" / "pre-push"
+    launcher.parent.mkdir()
+    launcher.write_text(
+        "#!/bin/sh\n"
+        'python3 -c \'import json, os, sys; json.dump({"args": sys.argv[1:], "stdin": sys.stdin.read(), '
+        '"mode": os.environ.get("RUSTY_BISCUIT_PRE_PUSH"), "areas": os.environ.get("RUSTY_BISCUIT_PRE_PUSH_AREAS")}, '
+        'open("hook.json", "w"))\' "$@"\n',
+        encoding="utf-8",
+    )
+    (root / ".gitignore").write_text(
+        "calls.jsonl\ncompanions.jsonl\nhook.json\nreports/\nhome/\npolluted-target/\n", encoding="utf-8"
+    )
+    git = ["git", "-C", str(root), "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+    quiet = {"check": True, "capture_output": True, "env": {**environment, "GIT_CONFIG_NOSYSTEM": "1"}}
+    subprocess.run([*git, "init", "-q", "-b", "feature"], **quiet)
+    subprocess.run([*git, "add", "-A"], **quiet)
+    subprocess.run([*git, "commit", "-qm", "fixture"], **quiet)
+    subprocess.run([*git, "remote", "add", "origin", "https://example.invalid/owner/repo.git"], **quiet)
+    subprocess.run([*git, "update-ref", "refs/remotes/origin/main", "HEAD"], **quiet)
+    if dirty:
+        (root / "edited.txt").write_text("not committed\n", encoding="utf-8")
+
+
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
 class CiLocalTests(unittest.TestCase):
     """The gate loop, fed the planner's two documents as they ship.
@@ -140,6 +169,7 @@ class CiLocalTests(unittest.TestCase):
         output: dict | None = None,
         plan_fields: dict | None = None,
         wrapper: str | None = "kache",
+        repository: str | None = None,
     ) -> list[dict]:
         if packages is None:
             packages = [gate_loop_package(name) for name in ("parallel", "serial")]
@@ -301,6 +331,8 @@ class CiLocalTests(unittest.TestCase):
                 environment["BISCUIT_L2_THREADS"] = threads
             if reports is not None:
                 environment["BISCUIT_CI_REPORTS_OUT"] = str(root / "reports")
+            if repository is not None:
+                commit_fixture(root, environment, dirty=repository == "dirty")
             result = subprocess.run(
                 [JUST, "--justfile", str(root / "justfile"), "ci-local", *arguments],
                 cwd=root,
@@ -321,6 +353,8 @@ class CiLocalTests(unittest.TestCase):
                     if companion_log.is_file()
                     else []
                 )
+                hook_log = root / "hook.json"
+                output["hook"] = json.loads(hook_log.read_text()) if hook_log.is_file() else None
             if reports is not None:
                 staged = root / "reports" / "gate-backends.jsonl"
                 reports["gate_backends"] = (
@@ -342,10 +376,16 @@ class CiLocalTests(unittest.TestCase):
         self.assertIsNotNone(facts)
         self.assertEqual(
             {"rust": "1.97.1", "target": "aarch64-apple-darwin", "nextest": "cargo-nextest 0.9.100",
-             "profile": "test", "linker": "default"},
-            {key: value for key, value in facts.items() if key != "rustflags"},
+             "profile": "test", "lint_rustflags": ""},
+            {key: value for key, value in facts.items() if key != "env"},
         )
-        self.assertIn("rustflags", facts)
+        # The gates' own environment, from which the capture derives the
+        # effective flags, linker, and Cargo configuration; never a constant.
+        variables = facts["env"]
+        self.assertIsInstance(variables, dict)
+        self.assertTrue(variables, "the gates' environment carries at least HOME or a CARGO_ variable")
+        for name in variables:
+            self.assertRegex(name, r"^(CARGO_|RUSTC|RUSTFLAGS$|HOME$|USERPROFILE$)")
 
     def test_a_standalone_run_is_labeled_smoke_and_a_hook_run_is_not(self) -> None:
         standalone: dict = {}
@@ -355,6 +395,36 @@ class CiLocalTests(unittest.TestCase):
         reports: dict = {}
         self.run_recipe(output=hooked, reports=reports)
         self.assertNotIn("Evidence: none (smoke)", hooked["stdout"])
+
+    def test_a_bare_run_on_a_clean_committed_branch_is_the_hooks_validation_of_its_push(self) -> None:
+        output: dict = {}
+        calls = self.run_recipe(arguments=(), output=output, repository="clean")
+        self.assertEqual([], calls, "no gate runs in this checkout")
+        hook = output["hook"]
+        self.assertIsNotNone(hook, output["stdout"])
+        self.assertEqual(["origin", "https://example.invalid/owner/repo.git"], hook["args"])
+        self.assertEqual("strict", hook["mode"])
+        self.assertIsNone(hook["areas"], "an area override would make the hook's run smoke")
+        local, head, remote, tip = hook["stdin"].split()
+        self.assertEqual(("refs/heads/feature", "refs/heads/feature"), (local, remote))
+        self.assertRegex(head, r"^[0-9a-f]{40}$")
+        self.assertEqual("0" * len(head), tip, "the branch is new on origin")
+        self.assertIn("Evidence: reusable: validating", output["stdout"])
+        self.assertNotIn("Evidence: none (smoke)", output["stdout"])
+
+    def test_a_run_that_cannot_earn_reuse_says_why_and_never_starts_the_hook(self) -> None:
+        cases = (
+            (("--smoke", "--all"), "clean", "--smoke was given"),
+            (("--all",), "clean", "package selectors and --all replace the push's selection"),
+            (("--lint-only",), "dirty", "--lint-only changes what the push's validation would run or read"),
+            ((), "dirty", "the checkout has uncommitted or untracked changes"),
+        )
+        for arguments, repository, reason in cases:
+            with self.subTest(arguments=arguments, repository=repository):
+                output: dict = {}
+                self.run_recipe(arguments=arguments, output=output, repository=repository)
+                self.assertIsNone(output["hook"])
+                self.assertIn(f"Evidence: none (smoke): {reason}", output["stdout"])
 
     def test_gates_use_local_evidence_profile_and_an_unwrapped_reserved_target(self) -> None:
         calls = self.run_recipe()
@@ -1422,6 +1492,8 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         "    word = os.environ['TEST_AUTHORITY']\n"
         "    print(json.dumps({'authority': word, 'kind': 'cutover_reading', 'reason': 'fixture', 'schema_version': 1, 'repository_id': 1131837348,\n"
         "                      'source': 'canonical_main', 'commit': 'a'*40}))\n"
+        "elif sys.argv[1:2] == ['activation']:\n"
+        "    print(os.environ['TEST_ACTIVATION'])\n"
         "elif sys.argv[1:2] == ['verify']:\n"
         "    if os.environ.get('TEST_VERIFY_EXIT'):\n"
         "        sys.stderr.write('storage unavailable\\n')\n"
@@ -1429,8 +1501,26 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         "    print(json.dumps({'kind': 'decision', 'accepted': [], 'rejections': [], 'blocked': []}))\n"
     )
 
-    def preview(self, authority: str | None, verify_exit: str = "") -> tuple[subprocess.CompletedProcess, list]:
-        """`ci-local --plan` with `authority` (`None`: no storage configured)."""
+    #: What the fake client's `activation` answers: the decisions the real
+    #: one makes on `r2`, keyed by state.
+    DECISIONS = {
+        "legacy": {"state": "legacy", "reason": "pin-not-capable", "detail": "fixture", "authority": "r2",
+                   "plan_generation": 8, "proof_writes": "legacy", "envelope_version": 1,
+                   "credit": True, "writes": True},
+        "active": {"state": "active", "reason": "enabled", "detail": "fixture", "authority": "r2",
+                   "plan_generation": 9, "proof_writes": "attempt-proof", "envelope_version": 2,
+                   "credit": True, "writes": True},
+        "refused": {"state": "refused", "reason": "runtime-not-capable", "detail": "fixture", "authority": "r2",
+                    "plan_generation": 8, "proof_writes": "legacy", "envelope_version": 1,
+                    "credit": False, "writes": False},
+    }
+
+    def preview(self, authority: str | None, verify_exit: str = "",
+                activation: str = "legacy") -> tuple[subprocess.CompletedProcess, list]:
+        """`ci-local --plan` with `authority` (`None`: no storage configured).
+
+        `activation` names one of [`DECISIONS`], or is the client's raw answer.
+        """
         with tempfile.TemporaryDirectory(prefix="ci-local-preview-") as temporary:
             root = Path(temporary).resolve()
             scripts = root / "scripts" / "ci"
@@ -1469,6 +1559,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
                 "TEST_PLAN": str(plan),
                 "TEST_AUTHORITY": authority or "notes",
                 "TEST_VERIFY_EXIT": verify_exit,
+                "TEST_ACTIVATION": json.dumps(self.DECISIONS[activation]) if activation in self.DECISIONS else activation,
                 "BISCUIT_EVIDENCE_CLIENT": str(client),
             })
             if authority is not None:
@@ -1491,13 +1582,39 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         self.assertEqual(1, len([c for c in calls if c[:3] == ["evidence-client", "operator", "cutover"]]))
         self.assertTrue(self.overlaid(calls), calls)
 
+    @staticmethod
+    def planned_generations(calls: list) -> list:
+        return ["--plan-generation" in call for call in calls if call[0] == "planner"]
+
     def test_r2_previews_reuse_through_the_client(self) -> None:
         result, calls = self.preview("r2")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertEqual([], [c for c in calls if c[0] == "local_evidence"])
+        self.assertEqual(1, len([c for c in calls if c[:2] == ["evidence-client", "activation"]]), calls)
         (verify,) = [c for c in calls if c[:2] == ["evidence-client", "verify"]]
         self.assertIn("--head", verify)
         self.assertTrue(self.overlaid(calls), calls)
+        self.assertEqual([False, False], self.planned_generations(calls), "a legacy decision plans generation 8")
+
+    def test_an_active_decision_previews_generation_9_with_reuse(self) -> None:
+        result, calls = self.preview("r2", activation="active")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertTrue([c for c in calls if c[:2] == ["evidence-client", "verify"]], calls)
+        self.assertEqual([True, True], self.planned_generations(calls), "the plan and its overlay are generation 9")
+        for call in (c for c in calls if c[0] == "planner"):
+            self.assertEqual("9", call[call.index("--plan-generation") + 1])
+
+    def test_a_refused_or_unreadable_decision_previews_no_reuse_and_says_so(self) -> None:
+        for activation, why in (("refused", "refused (runtime-not-capable)"),
+                                ("", "could not be read"), ('{"state": "active"}', "credit is withheld")):
+            with self.subTest(activation=activation):
+                result, calls = self.preview("r2", activation=activation)
+                self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+                self.assertIn("the preview reuses no evidence", result.stderr)
+                self.assertIn(why, result.stderr)
+                self.assertEqual([], [c for c in calls if c[0] == "local_evidence" or c[1:2] == ["verify"]])
+                self.assertFalse(self.overlaid(calls), calls)
+                self.assertEqual([False], self.planned_generations(calls))
 
     def test_paused_previews_no_reuse_and_says_so(self) -> None:
         result, calls = self.preview("paused")
@@ -1647,9 +1764,22 @@ class PlanFedRunTests(unittest.TestCase):
             "flags": {},
         })
 
-    def run_fed(self, alpha_reused_outcome: str = "pass", through_env: bool = False) -> dict:
-        """Run `just ci-local --l2` from the fed plan; the gate and planner calls."""
+    def run_fed(
+        self,
+        alpha_reused_outcome: str = "pass",
+        through_env: bool = False,
+        staging: bool = False,
+        edit=None,
+    ) -> dict:
+        """Run `just ci-local --l2` from the fed plan; the gate and planner calls.
+
+        `staging` runs it as the hook's proof-staging run (a reports
+        directory, `BISCUIT_CI_STAGE_PUBLIC_PROOF`, and a capture session's
+        `BISCUIT_CI_RUN_ID`), with `completion.py` and `companion_suites.py`
+        stubbed to log how they were called."""
         document = self.fed_plan(alpha_reused_outcome)
+        if edit is not None:
+            edit(document)
         self.assertEqual([], schema.validate_resolved_plan(document), "fixture plan must be valid")
         with tempfile.TemporaryDirectory(prefix="ci-local-fed-") as temporary:
             root = Path(temporary)
@@ -1690,11 +1820,31 @@ class PlanFedRunTests(unittest.TestCase):
                     "import json, os, sys\n"
                     "assert sys.argv[1] in ('_lint', '_test', '_test_l2'), sys.argv\n"
                     "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
-                    "    log.write(json.dumps({'args': sys.argv[1:]}) + '\\n')\n"
+                    "    log.write(json.dumps({'args': sys.argv[1:], 'rustflags': os.environ.get('RUSTFLAGS')}) + '\\n')\n"
                 ),
-                "cargo": "raise SystemExit('Rust builds are forbidden in this test')\n",
+                "cargo": (
+                    "import sys\n"
+                    "if sys.argv[1:] == ['nextest', '--version']:\n"
+                    "    print('cargo-nextest 0.9.100')\n"
+                    "    raise SystemExit(0)\n"
+                    "raise SystemExit('Rust builds are forbidden in this test')\n"
+                ),
+                "rustc": "print('rustc 1.97.1 (stub)\\nhost: aarch64-apple-darwin\\nrelease: 1.97.1')\n",
                 "tmux": "raise SystemExit('tmux must only be detected, never started')\n",
             }
+            if staging:
+                for helper in ("completion.py", "companion_suites.py"):
+                    (scripts / helper).write_text(
+                        "import json, os, sys\n"
+                        "argv = sys.argv[1:]\n"
+                        "with open(os.environ['TEST_HELPER_LOG'], 'a', encoding='utf-8') as log:\n"
+                        f"    log.write(json.dumps({{'helper': '{helper}', 'args': argv, "
+                        "'frontend_required': os.environ.get('BISCUIT_FRONTEND_REQUIRED')}) + '\\n')\n"
+                        "out = argv[argv.index('--out') + 1]\n"
+                        "suites = json.loads(argv[argv.index('--suites') + 1]) if '--suites' in argv else []\n"
+                        "open(out, 'w').write(json.dumps({name: {'outcome': 'success'} for name in suites} or {'complete': True}))\n",
+                        encoding="utf-8",
+                    )
             for name, body in stubs.items():
                 path = bin_dir / name
                 path.write_text("#!/usr/bin/env python3\n" + body, encoding="utf-8")
@@ -1713,8 +1863,16 @@ class PlanFedRunTests(unittest.TestCase):
                 "WEZTERM_UNIX_SOCKET", "KITTY_LISTEN_ON",
             ):
                 environment.pop(key, None)
+            if staging:
+                environment.update({
+                    "BISCUIT_CI_REPORTS_OUT": str(root / "reports"),
+                    "BISCUIT_CI_STAGE_PUBLIC_PROOF": "1",
+                    "BISCUIT_CI_RUN_ID": "f" * 64,
+                    "TEST_HELPER_LOG": str(root / "helpers.jsonl"),
+                })
+                environment.pop("RUSTFLAGS", None)
             command = [JUST, "--justfile", str(root / "justfile"), "ci-local", "--l2"]
-            if through_env:
+            if through_env or staging:
                 environment["BISCUIT_CI_PLAN_IN"] = str(root / "plan.json")
             else:
                 # Forward slashes: the recipe re-reads its arguments through
@@ -1732,13 +1890,60 @@ class PlanFedRunTests(unittest.TestCase):
                 else []
             )
             planner_log = root / "planner.log"
+            helper_log = root / "helpers.jsonl"
+            commands = root / "reports" / "commands"
             return {
+                "helpers": [json.loads(line) for line in helper_log.read_text().splitlines()] if helper_log.is_file() else [],
+                "commands": {
+                    path.relative_to(commands).as_posix(): json.loads(path.read_text())
+                    for path in sorted(commands.rglob("*.json"))
+                } if commands.is_dir() else {},
+                "lint_flags": [
+                    json.loads(line).get("rustflags") for line in calls_path.read_text().splitlines()
+                    if json.loads(line)["args"][0] == "_lint"
+                ] if calls_path.is_file() else [],
                 "calls": calls,
                 "planner": planner_log.read_text().splitlines() if planner_log.is_file() else [],
                 "stdout": result.stdout,
                 "written_plan": json.loads((root / "written-plan.json").read_text()),
                 "plan": document,
             }
+
+    def test_a_proof_staging_run_records_its_commands_and_runs_the_planned_companions(self) -> None:
+        def owe_frontend(document: dict) -> None:
+            for cell in document["cells"]:
+                if (cell["package"], cell["environment"], cell["gate"]) == ("beta", "macos-latest", "L1"):
+                    cell["companions"] = [{
+                        "name": "frontend", "environment": "macos-latest", "recipe": "just frontend",
+                        "counts": None, "counts_reason": "fixture",
+                    }]
+
+        run = self.run_fed(staging=True, edit=owe_frontend)
+        # Lint builds as CI's lint does, so the recorded build is the planned one.
+        self.assertTrue(run["lint_flags"], run["calls"])
+        self.assertEqual({"-D warnings"}, set(run["lint_flags"]))
+        lint = run["commands"]
+        for package in ("alpha", "beta"):
+            self.assertEqual(
+                {"package": package, "job": "lint", "environment": "macos-latest", "result": "success"},
+                lint[f"{package}-lint/status.json"],
+            )
+            self.assertEqual("_lint", lint[f"{package}-lint/argv.json"][1])
+            self.assertIn(f"{package}-lint/completion.json", lint)
+        completions = [entry["args"] for entry in run["helpers"] if entry["helper"] == "completion.py"]
+        self.assertTrue(completions)
+        for arguments in completions:
+            self.assertEqual("f" * 64, arguments[arguments.index("--run") + 1], "bound to the capture session")
+            self.assertEqual("1", arguments[arguments.index("--attempt") + 1])
+        suites = [entry for entry in run["helpers"] if entry["helper"] == "companion_suites.py"]
+        self.assertEqual(1, len(suites), run["helpers"])
+        arguments = suites[0]["args"]
+        self.assertEqual(["frontend"], json.loads(arguments[arguments.index("--suites") + 1]))
+        self.assertEqual("L1", arguments[arguments.index("--gate") + 1])
+        self.assertEqual("1", suites[0]["frontend_required"], "a missing tool fails, never skips green")
+        # A bound capture runs in the hook's private worktree, which holds
+        # no `node_modules`: the runner installs the workspace there first.
+        self.assertIn("--install-node", arguments)
 
     def test_a_reused_passing_cell_is_skipped_and_the_planner_never_selects(self) -> None:
         run = self.run_fed("pass")
@@ -3336,6 +3541,109 @@ class ToolGuardTests(unittest.TestCase):
 
 
 @requires_tools("bash", "jq", enforced_by=CI_TOOLING)
+class HookCompanionPreparationTests(unittest.TestCase):
+    """The hook's companion runner in a fresh private worktree.
+
+    The suites are the registry's own selection for `test-toolkit`'s
+    `ubuntu-latest` L1 cell, run by the real `companion_suites.py`. Only
+    `pnpm` is a stub: it records each call, installs by creating the
+    workspace's `node_modules`, and, like the real typecheck, fails a
+    suite whose dependencies were never installed.
+    """
+
+    PNPM = (
+        "import json, os, sys\n"
+        "argv = sys.argv[1:]\n"
+        "with open(os.environ['TEST_PNPM_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(json.dumps({'argv': argv, 'cwd': os.getcwd()}) + '\\n')\n"
+        "if argv[:1] == ['install']:\n"
+        "    if os.environ.get('TEST_PNPM_INSTALL_FAILS'):\n"
+        "        raise SystemExit(1)\n"
+        "    for member in ('', 'tools/test-audit'):\n"
+        "        os.makedirs(os.path.join(member, 'node_modules'), exist_ok=True)\n"
+        "    raise SystemExit(0)\n"
+        "assert argv[:2] == ['--dir', 'tools/test-audit'], argv\n"
+        "if not os.path.isdir('tools/test-audit/node_modules'):\n"
+        "    print('Local package.json exists, but node_modules missing', file=sys.stderr)\n"
+        "    raise SystemExit(2)\n"
+        "for arg in argv:\n"
+        "    if arg.startswith('--outputFile='):\n"
+        "        json.dump({'numTotalTests': 4, 'numPassedTests': 4, 'numFailedTests': 0, 'numPendingTests': 0},\n"
+        "                  open(arg.split('=', 1)[1], 'w'))\n"
+    )
+
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory(prefix="hook-companions-")
+        self.root = Path(self.temporary.name) / "worktree"
+        (self.root / "tools" / "test-audit").mkdir(parents=True)
+        self.bin = Path(self.temporary.name) / "bin"
+        self.bin.mkdir()
+        self.log = Path(self.temporary.name) / "pnpm.jsonl"
+        script = self.bin / "pnpm"
+        script.write_text(f"#!{sys.executable}\n" + self.PNPM, encoding="utf-8")
+        script.chmod(0o755)
+        (self.bin / "pnpm.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+        self.suites = sorted(
+            name for name, entry in affected_scope.SUITE_REGISTRY.items()
+            if entry.get("owner") == "test-toolkit" and entry.get("kind") == "companion"
+            and entry.get("environment") == "ubuntu-latest" and entry.get("recipe")
+        )
+
+    def tearDown(self) -> None:
+        self.temporary.cleanup()
+
+    def run_suites(self, *flags: str, path: str | None = None, **env: str) -> tuple[int, dict, list[dict]]:
+        out = Path(self.temporary.name) / "companions.json"
+        environment = {**os.environ, "TEST_PNPM_LOG": str(self.log), **env}
+        environment["PATH"] = path if path is not None else str(self.bin) + os.pathsep + os.environ.get("PATH", "")
+        result = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci" / "companion_suites.py"), "--suites", json.dumps(self.suites),
+             "--environment", "ubuntu-latest", "--gate", "L1", "--root", str(self.root), "--out", str(out), *flags],
+            env=environment, capture_output=True, text=True, timeout=60,
+        )
+        calls = [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.is_file() else []
+        results = json.loads(out.read_text()) if out.is_file() else {}
+        return result.returncode, results, calls
+
+    def test_the_registry_selects_the_test_audit_node_suites(self) -> None:
+        self.assertEqual(["test-audit-typecheck", "test-audit-vitest"], self.suites)
+        self.assertTrue(all(affected_scope.SUITE_REGISTRY[name].get("node") for name in self.suites))
+
+    def test_a_fresh_worktree_is_installed_once_before_its_node_suites_run(self) -> None:
+        code, results, calls = self.run_suites("--install-node")
+        self.assertEqual(0, code, results)
+        self.assertEqual(
+            [["install", "--frozen-lockfile"], ["--dir", "tools/test-audit", "typecheck"]],
+            [call["argv"] for call in calls[:2]],
+            "one install, at the root, before the first suite",
+        )
+        self.assertEqual(1, sum(call["argv"][:1] == ["install"] for call in calls))
+        self.assertEqual(Path(calls[0]["cwd"]).resolve(), self.root.resolve())
+        self.assertEqual({"success"}, {result["outcome"] for result in results.values()})
+        self.assertEqual(4, results["test-audit-vitest"]["counts"]["passed"])
+        # Without the install the same fresh worktree fails, as it did.
+        shutil.rmtree(self.root / "node_modules")
+        shutil.rmtree(self.root / "tools" / "test-audit" / "node_modules")
+        code, results, _ = self.run_suites()
+        self.assertEqual(1, code)
+        self.assertEqual("failure", results["test-audit-typecheck"]["outcome"])
+
+    def test_an_install_that_cannot_run_or_fails_runs_no_node_suite_and_passes_nothing(self) -> None:
+        for label, path, env, reason in (
+            ("pnpm missing", str(Path(self.temporary.name) / "empty"), {}, "pnpm is not on PATH"),
+            ("install fails", None, {"TEST_PNPM_INSTALL_FAILS": "1"}, "`pnpm install --frozen-lockfile` exited 1"),
+        ):
+            with self.subTest(label):
+                self.log.unlink(missing_ok=True)
+                code, results, calls = self.run_suites("--install-node", path=path, **env)
+                self.assertEqual(1, code, results)
+                self.assertEqual(self.suites, sorted(results))
+                for result in results.values():
+                    self.assertEqual("failure", result["outcome"])
+                    self.assertIn(reason, result["reason"])
+                self.assertTrue(all(call["argv"][:1] == ["install"] for call in calls), calls)
+
+
 class NativeProvisioningTests(unittest.TestCase):
     def provision(self, workflow: str, job: str, runner: str, native: dict, dependents: list) -> list[str]:
         """The step's real script, given what `cell_contract.py` would publish.

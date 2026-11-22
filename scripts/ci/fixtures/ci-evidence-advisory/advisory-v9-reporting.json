@@ -1,7 +1,7 @@
 {
   "kind": "ci-evidence-advisory",
   "schema_version": 1,
-  "plan_sha256": "a854dc4fa7461541da37c4ae1cabea660010e8bbadda1e5205bb68c55b421604",
+  "plan_sha256": "485ed2e194bef7bda504ca3b9fdfe300063f0646e03ac51493ae85fb881a0d15",
   "head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
   "scope": "prs/42",
   "rounds": 1,

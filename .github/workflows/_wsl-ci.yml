@@ -67,6 +67,10 @@ on:
         type: string
         required: false
         default: legacy
+      evidence-writes:
+        description: "`false` when the scope job's activation decision withholds evidence writes: the leg records no observation and installs no capture client. See the same input of `_package-ci.yml`."
+        type: boolean
+        required: true
 
 env:
   # No rustc wrapper is tracked by the repository; cleared explicitly so a stray
@@ -78,6 +82,14 @@ env:
   # runner a piped stdout is cp1252 without UTF-8 mode, so the print raised
   # UnicodeEncodeError and failed every Windows cell whose tests all passed.
   PYTHONUTF8: "1"
+  # No Python bytecode in the guest. Its steps run repository Python in the
+  # guest clone the attempt capture checks, and a `__pycache__` written there
+  # is an ignored path outside the declared outputs: the capture refuses it as
+  # a dirty checkout. `wsl-bash` carries a host variable into the guest only
+  # when WSLENV lists it, so WSLENV names it here, and every step that sets
+  # its own WSLENV (which replaces this one) lists it first.
+  PYTHONDONTWRITEBYTECODE: "1"
+  WSLENV: PYTHONDONTWRITEBYTECODE
   COLORTERM: truecolor
   NEXTEST_PROFILE: ci
   # Used for both the host and guest so they run the same recipes. The guest
@@ -568,12 +580,12 @@ jobs:
       # capture step is `continue-on-error` and never changes the verdict.
       - name: Install the evidence client in the guest
         id: guest_client
-        if: ${{ inputs.evidence-proof == 'attempt-proof' }}
+        if: ${{ inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' }}
         continue-on-error: true
         shell: wsl-bash {0}
         env:
           GH_TOKEN: ${{ github.token }}
-          WSLENV: GH_TOKEN
+          WSLENV: PYTHONDONTWRITEBYTECODE:GH_TOKEN
         run: |
           set -euo pipefail
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -599,7 +611,7 @@ jobs:
           GATE: ${{ steps.cell.outputs.gate }}
           TEST_FILTER: ${{ steps.cell.outputs.test_filter }}
           BUILD_ARTIFACT: ${{ steps.cell.outputs.build_artifact }}
-          WSLENV: CELL:GATE:TEST_FILTER:BUILD_ARTIFACT
+          WSLENV: PYTHONDONTWRITEBYTECODE:CELL:GATE:TEST_FILTER:BUILD_ARTIFACT
         run: |
           set -euo pipefail
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -625,7 +637,14 @@ jobs:
             --archive-build-key "$(jq -r '.key' "$manifest")"
             --archive-sha256 "$(sha256sum "$build/$(jq -r '.archive.file' "$manifest")" | cut -d' ' -f1)"
             --archive-verdict "$(jq -r 'if .accepted == true then "verified" else "rejected" end' "$verdict")")
-          printf '%s\n' "${facts[@]}" >"$capture/facts"
+          # The build settings are the verified manifest's; only the runner
+          # tools are observed in the guest, which provisions no capability.
+          observed="$("$client" capture observe --plan "$build/resolved-plan.json" --cell "$CELL" \
+            --checkout "$guest_root" --profile test --tools-only)"
+          {
+            printf '%s\n' "${facts[@]}"
+            jq -r '.tools[] | "--tool", "\(.name)=\(.version)"' <<<"$observed"
+          } >"$capture/facts"
       # Gate command: a failed suite fails this producer visibly. The status
       # and report steps below still run when the job was not cancelled, so
       # the area rollup can render the cell-level diagnosis.
@@ -1002,7 +1021,7 @@ jobs:
       # described is the guest, so the host fields say Linux. A guest that died
       # before staging leaves `wsl-junit` empty, and the recorder then refuses.
       - name: Record this cell's observation
-        if: ${{ !cancelled() && (inputs.evidence-proof != 'attempt-proof' || steps.guest_client.outcome != 'success') }}
+        if: ${{ !cancelled() && inputs.evidence-writes && (inputs.evidence-proof != 'attempt-proof' || steps.guest_client.outcome != 'success') }}
         continue-on-error: true
         shell: bash
         env:
@@ -1029,7 +1048,7 @@ jobs:
       # version 2 observation where the upload below collects it. The two
       # recorder guards are disjoint, so exactly one of them records the cell.
       - name: Record this cell's observation in the guest
-        if: ${{ !cancelled() && inputs.evidence-proof == 'attempt-proof' && steps.guest_client.outcome == 'success' }}
+        if: ${{ !cancelled() && inputs.evidence-writes && inputs.evidence-proof == 'attempt-proof' && steps.guest_client.outcome == 'success' }}
         continue-on-error: true
         shell: wsl-bash {0}
         env:
@@ -1040,7 +1059,7 @@ jobs:
           RUN_ID: ${{ github.run_id }}
           RUN_ATTEMPT: ${{ github.run_attempt }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
-          WSLENV: CELL:GATE_OUTCOME:CAPTURED:HOST_TEMP:RUN_ID:RUN_ATTEMPT:WORKFLOW_REF
+          WSLENV: PYTHONDONTWRITEBYTECODE:CELL:GATE_OUTCOME:CAPTURED:HOST_TEMP:RUN_ID:RUN_ATTEMPT:WORKFLOW_REF
         run: |
           set -euo pipefail
           export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
@@ -1068,7 +1087,7 @@ jobs:
             --out "$host_temp/observation/observation.json" \
             ${facts[@]+"${facts[@]}"}
       - name: Upload this cell's observation
-        if: ${{ !cancelled() && steps.cell.outputs.package != '' }}
+        if: ${{ !cancelled() && inputs.evidence-writes && steps.cell.outputs.package != '' }}
         uses: actions/upload-artifact@v6
         with:
           name: observation-${{ steps.cell.outputs.package }}-${{ steps.cell.outputs.gate }}-wsl2-ubuntu

@@ -197,7 +197,7 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
 - **A rig receipt does not prove the hosted Git layout.** `build-win` runs
   Git 2.55 (`mingw64`); the hosted image runs 2.56 (`ucrt64`). A passing
   `cross-check --os windows` observation is keyed on package, environment,
-  and inputs, not on the Git layout, so the nightly reuses it for
+  and inputs, not on the Git layout, so post-merge CI reuses it for
   `windows-latest` and skips a hosted run that would fail on `ucrt64`. Test
   layout-dependent Git behavior against a disposable `ucrt64` install (next
   item) before you rely on a rig receipt for it.
@@ -241,6 +241,12 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   and 16 threads in the test barely helped (7.3 s). A whole-repository scan
   should let Git rule out clean tracked files and open only the rest
   (`darkmatter/lib/tests/l1/current_root_migration_guard.rs`: 7.3 s → 1.1 s).
+  The archive-path guard measured the same: 3.9 s of its 4.75 s alone was
+  `read_to_string` over 6,040 `.rs` files (112 MB) in the test process, while
+  a standalone Rust program started from PowerShell read them in 0.36 s
+  (`files_git_clears` in `tools/test-toolkit/src/archive_guard.rs`).
+  `cross-check --os windows` tests a fresh `git worktree add`, so every run
+  is a first open.
 - **A freshly copied executable costs about 0.3 s on its first run** on
   `build-win-native` (Defender scans it; later runs take about 10 ms). A hard
   link to a file that has already run costs about 20 ms. A test fixture that
@@ -263,6 +269,12 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   (`_storage_preflight` alone is 0.6 s), so one `just _test` in archive mode
   costs about 3.5 s before nextest itself, and a test that loops over the
   three tier recipes pays it three times: stamp one test per recipe.
+  test-toolkit's JUnit staging fixture (`just test` over a two-crate
+  workspace importing `just/devops.just`) takes 5.6 s warm there and 6.4 s
+  cold, so compiling is only 0.7 s of it; each nested shebang recipe is about
+  0.11 s even when its body only prints (`cygpath`, `env`, the backtick's
+  bash, then the recipe's bash), and `_test_threads` (`sniff cpu` plus `jq`)
+  about 0.45 s per package unless `NEXTEST_TEST_THREADS` is set.
 - **A Python helper process costs far more than its interpreter start.**
   Measured on `build-win` (Python 3.13): `python -c pass` about 21 ms, about
   45 ms when a Git Bash recipe starts it. With `PYTHONDONTWRITEBYTECODE=1` and
@@ -310,7 +322,11 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   backend (`odb.add_new_mempack_backend(1000)`), `dump` it once into
   `odb.packwriter()`, reopen, stage only the paths each step changed, and
   write the index and branch once (sniff's `build_large_monorepo`: 6.5 s →
-  2.1 s, identical commit IDs).
+  2.1 s, identical commit IDs). A `git fast-import` of fewer than 100 objects
+  still writes them loose unless run with `-c fastimport.unpackLimit=0`, and
+  `git init` copies the sample hooks unless given `--template=`; both matter
+  when the repository is copied per caller (the release-path driver's
+  template went from 36 loose objects to one pack).
 - **A refused loopback connection takes about 2 s.** Windows retries the SYN
   to a closed `127.0.0.1` port before reporting refusal, so a test that
   expects a refused request to fail inside a deadline passes alone and fails

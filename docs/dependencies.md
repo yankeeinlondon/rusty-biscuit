@@ -39,6 +39,11 @@
   GitHub Actions artifact archives hosted ingestion reads, inflated in pure
   Rust on every OS. All three were already in the lockfile; see
   [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+- `evidence-client` (library) adds `toml` 1 (2026-11-21): an attempt's observed
+  build settings tell a neutral Cargo configuration setting outside the
+  checkout from one that changes the build. Already in the lockfile, unified
+  with the workspace's `toml` 1; see
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
 - `evidence-client/lib` and `evidence-client/cli` are new workspace crates
   (2026-11-15). The library depends on `async-trait` 0.1 (object-safe injected
   storage, Git, and forge traits), `bytes` 1 and `futures-core` 0.3 (streamed

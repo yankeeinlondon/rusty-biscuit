@@ -226,25 +226,28 @@ ACTIVE = {"state": "active", "reason": "enabled", "detail": "enabled", "authorit
           "credit": True, "writes": True}
 REFUSED = {**ACTIVE, "state": "refused", "reason": "runtime-not-capable", "plan_generation": 8,
            "proof_writes": "legacy", "envelope_version": 1, "credit": False, "writes": False}
+LEGACY = {**ACTIVE, "state": "legacy", "reason": "pin-not-capable", "plan_generation": 8,
+          "proof_writes": "legacy", "envelope_version": 1}
 
 
 class ActivationTests(FakeBinary):
     def activation(self, **kwargs) -> dict:
         return evidence_client.activation(env=self.env, **kwargs)
 
-    def assert_fallback(self, decided: dict, authority: str = "paused") -> None:
-        self.assertEqual({"state": "legacy", "reason": "client-unavailable", "authority": authority,
-                          "plan_generation": 8, "proof_writes": "legacy", "envelope_version": 1,
-                          "credit": True, "writes": True},
+    def assert_fallback(self, decided: dict, authority: str = "paused", *, legacy: bool = False) -> None:
+        """The `client-unavailable` decision: `refused` unless the rule needs no binary."""
+        self.assertEqual({"state": "legacy" if legacy else "refused", "reason": "client-unavailable",
+                          "authority": authority, "plan_generation": 8, "proof_writes": "legacy",
+                          "envelope_version": 1, "credit": legacy, "writes": legacy},
                          {key: value for key, value in decided.items() if key != "detail"})
         self.assertTrue(decided["detail"])
 
     def test_a_valid_decision_passes_through(self) -> None:
-        for document in (ACTIVE, REFUSED):
+        for document in (ACTIVE, REFUSED, LEGACY):
             with self.subTest(document["state"]):
                 self.answer(json.dumps(document))
                 self.assertEqual(document, self.activation())
-        self.assertEqual([["activation"], ["activation"]], self.calls())
+        self.assertEqual([["activation"], ["activation"], ["activation"]], self.calls())
 
     def test_an_offline_authority_and_pin_are_passed_through(self) -> None:
         self.answer(json.dumps(ACTIVE))
@@ -253,43 +256,66 @@ class ActivationTests(FakeBinary):
         self.assertEqual(["activation", "--authority", "r2", "--pin"], call[:4])
         self.assertTrue(Path(call[4]).is_absolute(), call)
 
-    def test_an_invalid_decision_falls_back_to_the_previous_generations(self) -> None:
-        cases = {
-            "extra key": {**ACTIVE, "kind": "activation"},
-            "missing key": {key: value for key, value in ACTIVE.items() if key != "writes"},
-            "unknown state": {**ACTIVE, "state": "enabled"},
-            "unknown authority": {**ACTIVE, "authority": "git"},
-            "empty reason": {**ACTIVE, "reason": ""},
-            "detail not a string": {**ACTIVE, "detail": None},
-            "quoted generation": {**ACTIVE, "plan_generation": "9"},
-            "boolean generation": {**REFUSED, "envelope_version": True},
-            "float generation": {**ACTIVE, "plan_generation": 9.0},
-            "credit not a boolean": {**ACTIVE, "credit": 1},
-            "active on the old plan": {**ACTIVE, "plan_generation": 8},
-            "refused with writes": {**REFUSED, "writes": True},
-            "unknown proof writes": {**ACTIVE, "proof_writes": "attempt_proof"},
-            "not an object": ["active"],
-        }
-        for name, document in cases.items():
-            with self.subTest(name):
-                self.answer(json.dumps(document))
-                self.assert_fallback(self.activation())
-        self.answer("{}{}")
-        self.assert_fallback(self.activation(authority="r2"), authority="r2")
+    #: Every malformed answer, each of which must withhold credit and writes
+    #: wherever the rule's answer depends on the binary.
+    MALFORMED = {
+        "extra key": json.dumps({**ACTIVE, "kind": "activation"}),
+        "missing writes": json.dumps({key: value for key, value in ACTIVE.items() if key != "writes"}),
+        "missing credit": json.dumps({key: value for key, value in ACTIVE.items() if key != "credit"}),
+        "unknown state": json.dumps({**ACTIVE, "state": "enabled"}),
+        "unknown authority": json.dumps({**ACTIVE, "authority": "git"}),
+        "empty reason": json.dumps({**ACTIVE, "reason": ""}),
+        "detail not a string": json.dumps({**ACTIVE, "detail": None}),
+        "quoted generation": json.dumps({**ACTIVE, "plan_generation": "9"}),
+        "boolean generation": json.dumps({**REFUSED, "envelope_version": True}),
+        "float generation": json.dumps({**ACTIVE, "plan_generation": 9.0}),
+        "credit not a boolean": json.dumps({**ACTIVE, "credit": 1}),
+        "writes not a boolean": json.dumps({**ACTIVE, "writes": "true"}),
+        "active on the old plan": json.dumps({**ACTIVE, "plan_generation": 8}),
+        "refused with writes": json.dumps({**REFUSED, "writes": True}),
+        "legacy without credit": json.dumps({**LEGACY, "credit": False, "writes": False}),
+        "unknown proof writes": json.dumps({**ACTIVE, "proof_writes": "attempt_proof"}),
+        "not an object": json.dumps(["active"]),
+        "invalid JSON": "{",
+        "trailing JSON": "{}{}",
+        "no output": "",
+    }
 
-    def test_an_older_client_or_a_missing_binary_falls_back(self) -> None:
+    def test_an_invalid_decision_read_from_main_refuses_credit_and_writes(self) -> None:
+        for name, answer in self.MALFORMED.items():
+            with self.subTest(name):
+                self.answer(answer)
+                self.assert_fallback(self.activation())
+
+    def test_an_invalid_decision_against_mains_pin_refuses_credit_and_writes(self) -> None:
+        for name, answer in self.MALFORMED.items():
+            with self.subTest(name):
+                self.answer(answer)
+                self.assert_fallback(self.activation(authority="r2", pin="pin.json"), authority="r2")
+
+    def test_an_invalid_decision_stays_legacy_only_where_the_rule_reads_no_runtime(self) -> None:
+        # `notes`, `paused`, and `r2` with no pin are answered before the rule
+        # reads the runtime, so the binary's failure cannot change them.
+        for authority in ("notes", "paused", "r2"):
+            for name, answer in self.MALFORMED.items():
+                with self.subTest(authority=authority, case=name):
+                    self.answer(answer)
+                    self.assert_fallback(self.activation(authority=authority), authority=authority, legacy=True)
+
+    def test_an_older_client_or_a_missing_binary_refuses_unless_the_rule_reads_no_runtime(self) -> None:
         self.answer("", exit_code=2, stderr="error: unrecognized subcommand 'activation'")
         decided = self.activation()
         self.assert_fallback(decided)
         self.assertIn("unrecognized subcommand", decided["detail"])
+        self.assert_fallback(self.activation(authority="r2", pin="pin.json"), authority="r2")
+        self.answer("", exit_code=9, stderr="crashed")
+        self.assert_fallback(self.activation(authority="r2", pin="pin.json"), authority="r2")
         self.env[evidence_client.BINARY_VARIABLE] = str(self.directory / "absent")
-        decided = self.activation(authority="notes")
-        self.assert_fallback(decided, authority="notes")
+        decided = self.activation(authority="r2", pin="pin.json")
+        self.assert_fallback(decided, authority="r2")
         self.assertIn("could not be started", decided["detail"])
+        self.assert_fallback(self.activation(authority="notes"), authority="notes", legacy=True)
 
-
-LEGACY = {**ACTIVE, "state": "legacy", "reason": "pin-not-capable", "plan_generation": 8,
-          "proof_writes": "legacy", "envelope_version": 1}
 
 
 class ScopeActivationTests(FakeBinary):
@@ -344,11 +370,18 @@ class ScopeActivationTests(FakeBinary):
         self.answer(json.dumps(REFUSED))
         self.expect(self.project("r2", pin=True), "refused", "runtime-not-capable", credit="false")
 
-    def test_a_client_predating_the_command_falls_back_to_legacy(self) -> None:
+    def test_a_client_that_cannot_decide_against_mains_pin_credits_and_writes_nothing(self) -> None:
         self.answer("", exit_code=2, stderr="error: unrecognized subcommand 'activation'\n  usage")
         projected = self.project("r2", pin=True)
-        self.expect(projected, "legacy", "client-unavailable")
+        self.expect(projected, "refused", "client-unavailable", credit="false")
         self.assertIn("unrecognized subcommand", projected["activation_detail"])
+        self.answer('{"state": "legacy"}')
+        self.expect(self.project("r2", pin=True), "refused", "client-unavailable", credit="false")
+
+    def test_a_client_that_cannot_decide_without_a_main_pin_stays_legacy(self) -> None:
+        # With no pin the rule answers `legacy` before it reads the runtime.
+        self.answer("", exit_code=2, stderr="error: unrecognized subcommand 'activation'")
+        self.expect(self.project("r2"), "legacy", "client-unavailable")
 
     def test_a_rollback_to_paused_stays_legacy_without_a_client(self) -> None:
         self.answer(json.dumps(ACTIVE))

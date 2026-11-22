@@ -23,6 +23,11 @@ name: Evidence ingestion
 # ingested: its artifacts stay in the run, and its cells are executed again
 # after the merge, by the post-merge run.
 #
+# WITHHELD WRITES. A run whose scope job's activation decision withheld
+# evidence writes uploads `ci-evidence-writes-refused`; `hosted ingest`
+# refuses such a run whole (exit 1), because its producers' status and
+# completion records are audit records, not evidence.
+#
 # CREDENTIALS. The bucket's writer credential lives in the `evidence-operator`
 # environment, whose deployment branch policy admits the default branch
 # alone, and only the jobs that write declare it. Ingestion runs only on the

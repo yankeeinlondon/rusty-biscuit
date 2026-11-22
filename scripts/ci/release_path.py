@@ -1417,17 +1417,28 @@ class EvidenceClientRunner:
         """The resolved-plan generation canonical main's activation selects
         for this trusted client (`evidence-client activation`).
 
-        Only an `active` decision selects 9. A client that cannot answer (it
-        predates `activation`, is absent, or prints no decision) cannot
-        advertise the attempt-proof generations, so the planner keeps the
-        previous generation, as `evidence_client.py activation` decides.
+        Only an `active` decision selects 9; a `legacy` one keeps 8.
+
+        ## Errors
+
+        Raises [`ReleasePathError`] when the decision withholds evidence
+        credit (`refused`), or when the client cannot answer (it predates
+        `activation`, is absent, or prints no decision): readiness is read
+        from evidence, so a release that cannot establish credit is refused
+        rather than planned on the previous generation.
         """
+        where = "evidence-client activation"
         try:
             result = self.runner.run([self.executable, "activation"], cwd=self.repo, env=self.env)
-            decision = load_json(result.stdout, source="evidence-client activation") if result.returncode == 0 else None
+            decision = load_json(result.stdout, source=where) if result.returncode == 0 else None
         except (OSError, ReleasePathError):
             decision = None
-        if isinstance(decision, dict) and decision.get("state") == "active" and decision.get("plan_generation") == 9:
+        if not isinstance(decision, dict) or decision.get("state") not in ("legacy", "active", "refused") \
+                or type(decision.get("credit")) is not bool:
+            raise ReleasePathError(where, "printed no decision, so evidence credit cannot be established")
+        if not decision["credit"]:
+            raise ReleasePathError(where, f"withholds evidence credit ({decision['state']}, {decision.get('reason')})")
+        if decision["state"] == "active" and decision.get("plan_generation") == 9:
             return 9
         return 8
 

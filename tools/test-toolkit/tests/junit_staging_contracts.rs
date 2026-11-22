@@ -137,6 +137,10 @@ impl Fixture {
             }
         }
         cmd.env("NEXTEST_PROFILE", "ci");
+        // Fixed, so `_test` skips its per-package host probe (`_test_threads`
+        // runs `sniff` and `jq`, about 0.45 s per package on native Windows);
+        // the thread count is not part of the staging contract.
+        cmd.env("NEXTEST_TEST_THREADS", "2");
         for (key, value) in env {
             cmd.env(key, value);
         }
@@ -299,6 +303,13 @@ fn assert_schema(record: &Record) {
 
 /// Two passing packages leave two distinct reports and two records. Before
 /// staging, the second nextest invocation overwrote the first one's XML.
+///
+/// The same run also carries the identity contracts that need no extra
+/// environment: an unset CI environment is reported as `""`, never invented,
+/// and a hyphenated package name survives into both the staged file name and
+/// the JSON encoding. Each `just test` here drives the whole recipe chain
+/// (about 4 s, more on Windows), so contracts that need the same run share
+/// one rather than each paying for, and competing with, another.
 #[test]
 fn two_package_success_stages_one_report_per_package() {
     let fixture = Fixture::new();
@@ -335,6 +346,33 @@ fn two_package_success_stages_one_report_per_package() {
     assert!(
         alpha.starts_with("<?xml"),
         "staged report must stay a valid document"
+    );
+
+    for record in &records {
+        assert_eq!(
+            record.raw("environment"),
+            "\"\"",
+            "an absent CI environment is reported as empty, never invented"
+        );
+    }
+
+    let beta_record = records
+        .iter()
+        .find(|record| record.string("package") == BETA)
+        .unwrap_or_else(|| panic!("no record for {BETA}"));
+    assert!(
+        beta_record.line.contains(&format!("\"package\":\"{BETA}\"")),
+        "package name should be plain JSON text: {}",
+        beta_record.line
+    );
+    assert_eq!(beta_record.string("xml"), format!("L1/{BETA}.xml"));
+    assert!(
+        fixture
+            .stage()
+            .join("L1")
+            .join(format!("{BETA}.xml"))
+            .is_file(),
+        "the `xml` field must name a file that exists"
     );
 }
 
@@ -385,83 +423,22 @@ fn first_package_failure_still_runs_and_stages_the_rest() {
     );
 }
 
-/// The environment identity is stamped from `BISCUIT_CI_ENVIRONMENT`; the
-/// package identity comes from the recipe argument itself, so it always
-/// travels with the record.
-#[test]
-fn the_environment_identity_is_stamped_from_ci_env() {
-    let fixture = Fixture::new();
-    let output = fixture.run_test(
-        &[("BISCUIT_CI_ENVIRONMENT", "ubuntu-latest")],
-        &[],
-    );
-    assert!(
-        output.status.success(),
-        "fixture run should pass:\n{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-
-    let records = fixture.manifest_records();
-    assert_eq!(records.len(), 2);
-    for record in &records {
-        assert_schema(record);
-        assert_eq!(record.string("environment"), "ubuntu-latest");
-        assert_eq!(record.raw("report_present"), "true");
-    }
-}
-
-/// The CI identity field is reported, never invented: an unset environment
-/// means `""` (local dev), and the package half always comes from the recipe
-/// argument.
-#[test]
-fn absent_ci_identity_is_empty_not_invented() {
-    let fixture = Fixture::new();
-    let output = fixture.run_test(&[], &[]);
-    assert!(output.status.success());
-
-    for record in &fixture.manifest_records() {
-        assert_eq!(record.raw("environment"), "\"\"");
-    }
-}
-
-/// Hyphenated package names are the norm in this workspace. They must survive
-/// into both the staged file name and the JSON encoding.
-#[test]
-fn hyphenated_package_names_round_trip() {
-    let fixture = Fixture::new();
-    let output = fixture.run_test(&[], &[]);
-    assert!(output.status.success());
-
-    let records = fixture.manifest_records();
-    let beta = records
-        .iter()
-        .find(|record| record.string("package") == BETA)
-        .unwrap_or_else(|| panic!("no record for {BETA}"));
-
-    assert!(
-        beta.line.contains(&format!("\"package\":\"{BETA}\"")),
-        "package name should be plain JSON text: {}",
-        beta.line
-    );
-    assert_eq!(beta.string("xml"), format!("L1/{BETA}.xml"));
-    assert!(
-        fixture
-            .stage()
-            .join("L1")
-            .join(format!("{BETA}.xml"))
-            .is_file(),
-        "the `xml` field must name a file that exists"
-    );
-}
-
 /// `BISCUIT_JUNIT_STAGE_DIR` relocates the staging root; the layout under it is
 /// unchanged. The CI rollup uses this to collect reports outside `target/`.
+///
+/// The same run stamps the environment identity from `BISCUIT_CI_ENVIRONMENT`;
+/// the package identity comes from the recipe argument itself, so it always
+/// travels with the record. (One run for both: see
+/// `two_package_success_stages_one_report_per_package`.)
 #[test]
-fn stage_dir_override_is_honored() {
+fn the_stage_dir_override_and_the_ci_environment_shape_the_staged_reports() {
     let fixture = Fixture::new();
     let elsewhere = fixture.root().join("collected-reports");
     let output = fixture.run_test(
-        &[("BISCUIT_JUNIT_STAGE_DIR", &elsewhere.to_string_lossy())],
+        &[
+            ("BISCUIT_JUNIT_STAGE_DIR", &elsewhere.to_string_lossy()),
+            ("BISCUIT_CI_ENVIRONMENT", "ubuntu-latest"),
+        ],
         &[],
     );
     assert!(
@@ -477,6 +454,19 @@ fn stage_dir_override_is_honored() {
         !fixture.stage().exists(),
         "the default staging root should be unused when overridden"
     );
+
+    let manifest = fs::read_to_string(elsewhere.join("manifest.jsonl")).expect("read the relocated manifest");
+    let records: Vec<Record> = manifest
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(Record::parse)
+        .collect();
+    assert_eq!(records.len(), 2);
+    for record in &records {
+        assert_schema(record);
+        assert_eq!(record.string("environment"), "ubuntu-latest");
+        assert_eq!(record.raw("report_present"), "true");
+    }
 }
 
 /// A `;`-separated spec gives one package extra flags without giving them to

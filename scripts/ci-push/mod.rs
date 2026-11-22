@@ -255,8 +255,9 @@ pub enum WithholdReason {
     Interrupted,
     UnsupportedOs,
     ReportRetentionFailed,
-    /// The bucket is the authority and the push publishes to `main`, which
-    /// only verified rigs and protected CI write.
+    /// The bucket is the authority and the push publishes to `main`, whose
+    /// scope a pre-push run cannot verify: `origin/main` does not yet reach
+    /// the head.
     MainDestination,
     /// The bucket is the authority and the remote is not this repository on
     /// GitHub, so the pushed branch is no verified destination.
@@ -306,7 +307,7 @@ impl fmt::Display for WithholdReason {
             WithholdReason::UnsupportedOs => "this host's operating system has no CI environment",
             WithholdReason::ReportRetentionFailed => "the staged reports could not be retained",
             WithholdReason::MainDestination => {
-                "this push publishes to main, and a host writes only pull-request and branch evidence; main's comes from verified rigs and CI"
+                "this push publishes to main, and before the push lands origin/main does not reach its head, so the run has no verifiable main scope; main's evidence comes from runs of commits main already holds"
             }
             WithholdReason::UnverifiedDestination => {
                 "the remote is not this repository on GitHub, so the pushed branch is no verified evidence destination"
@@ -829,6 +830,11 @@ fn run_gates(
         // The gates' Python helpers run from the worktree, and an ignored
         // `__pycache__` there would fail the capture's after check.
         variables.push(("PYTHONDONTWRITEBYTECODE".into(), "1".into()));
+    }
+    // The run identity of the gates' lint and check completion records: the
+    // capture session, which their command observations name as their run.
+    if let capture::Capture::Bound { session, .. } = &capture {
+        variables.push((capture::RUN_ID_VARIABLE.into(), session.id().into()));
     }
 
     let completed = flow.session.run_gates(&cwd, selection, &variables, staging);

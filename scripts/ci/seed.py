@@ -38,10 +38,13 @@ Running the command again continues where it stopped. A pass pinned to an
 older revision keeps its proof; post-merge CI reuses it wherever the cell's
 inputs are unchanged and runs the rest.
 
-The rig transport runs a package's Level 1 suite only, so a pending cell of
-any other gate (Level 2, browser, ...) is never run: it is reported as
-`unsupported` and left for post-merge CI, which schedules it on hosted runners.
-Running Level 1 again would not prove it.
+The seed proves a package's Level 1 Rust suite only, so a pending cell of
+any other gate (Level 2, browser, ...), and a Level 1 cell the plan also
+attaches companion suites to, is never run: it is reported as `unsupported`
+and left for post-merge CI, which schedules it on hosted runners. A Unix
+`cross-check` leg runs a cell's companion suites, but the native Windows leg
+runs none, and the registry attaches them to `ubuntu-latest` alone, which
+the seed never proves.
 
 The exit code is 0 only when every requested cell is proved or a governed
 accepted gap. A busy or unreachable rig, a missing `BUILD_*` host, a failed
@@ -192,6 +195,9 @@ class Cell:
     state: str
     status: str = "pending"
     detail: str = ""
+    #: The companion suites the plan attaches to the cell, which the seed
+    #: never schedules.
+    companions: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -219,7 +225,10 @@ class Pass:
                 continue
             if self.packages is not None and cell["package"] not in self.packages:
                 continue
-            self.cells.append(Cell(cell["package"], cell["environment"], cell["gate"], cell["state"]))
+            companions = tuple(sorted(entry["name"] for entry in cell.get("companions") or ()))
+            self.cells.append(
+                Cell(cell["package"], cell["environment"], cell["gate"], cell["state"], companions=companions)
+            )
         self.cells.sort(key=lambda cell: (cell.package, cell.environment, cell.gate))
 
     def refresh(self, running: list[Cell] = ()) -> set[tuple[str, str, str]]:
@@ -237,6 +246,14 @@ class Pass:
                 cell.status, cell.detail = (
                     "unsupported",
                     f"the seed runs Level 1 only; this {cell.gate} cell stays for post-merge CI",
+                )
+            elif cell.companions:
+                # A rig leg runs the Rust suite alone; without the suites the
+                # cell's proof would be incomplete, so the leg is never run.
+                cell.status, cell.detail = (
+                    "unsupported",
+                    "the seed runs the Level 1 Rust suite only; this cell also needs companion "
+                    f"suite(s) {', '.join(cell.companions)}, so it stays for post-merge CI",
                 )
         return proved
 
@@ -407,8 +424,8 @@ def render(seed: Pass, hosts: dict[str, str | None], out: Any = None) -> None:
     print(f"\n{len(seed.cells)} cell(s): {summary or 'none'}", file=out)
     if by_status.get("unsupported"):
         print(
-            f"{by_status['unsupported']} cell(s) need a gate other than Level 1, which the seed "
-            "cannot run; they stay unproved for post-merge CI",
+            f"{by_status['unsupported']} cell(s) need a gate other than Level 1 or a companion "
+            "suite, which the seed cannot run; they stay unproved for post-merge CI",
             file=out,
         )
     if by_status.get("gap"):

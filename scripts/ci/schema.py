@@ -529,6 +529,11 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     #: without an event is byte-identical to one from before they existed
     #: (fixes/2026-09-18-ci-cadence).
     "event": False,
+    #: The committed `rust-toolchain.toml` channel the plan was resolved
+    #: with: an attempt proof's compiler is compared with it. Written by the
+    #: version-9 planner; absent from a version-8 plan, so that plan's bytes
+    #: are unchanged and its attempts are not compared with a toolchain.
+    "rust_toolchain": False,
     "deferred_environments": False,
     "proven_environments": False,
     #: Environments in the plan's table for their build records and preflight
@@ -2026,6 +2031,10 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
         problems.append("malformed-receipt: resolved plan job_estimate must be a non-negative integer")
     if "event" in document:
         problems += _member("resolved plan event", document["event"], EVENTS, "malformed-receipt")
+    if "rust_toolchain" in document and (
+        not isinstance(document["rust_toolchain"], str) or not document["rust_toolchain"].strip()
+    ):
+        problems.append("malformed-receipt: resolved plan rust_toolchain must be a non-empty string")
     scheduled = {
         environment["name"]
         for environment in document["environments"]

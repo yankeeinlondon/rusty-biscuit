@@ -1,6 +1,6 @@
 """In-process cases for `scripts/ci/release_path.py` and
 `scripts/ci/integration_release.py`, launched by the `release_path_*` tests in
-`ci_workflow_contracts.rs`, one group of cases per test.
+`ci_workflow_contracts.rs`, a group of cases or one case per test.
 
 Usage: driver.py <repository root> (--list | <case>...)
 
@@ -238,38 +238,59 @@ def release_repository(name: str) -> dict:
 
 
 def _build_release_repository(name: str) -> dict:
+    # One `git fast-import` writes all four commits and both branches into a
+    # single pack, instead of a `git add`/`commit`/`rev-parse` per step: each
+    # Git process costs 20-30 ms on native Windows, and loose objects plus the
+    # init template's sample hooks made every later copy of the template slow.
     repo = SCRATCH / name
     repo.mkdir()
-    git(repo, "init", "--quiet", "--initial-branch=main")
-    write(repo, "Cargo.toml", '[workspace]\nmembers = ["sniff/cli", "worktree/cli", "evidence-client/cli", "other"]\n'
-                              '[workspace.package]\nversion = "0.1.0"\n')
-    write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"0.1.0"'))
-    write(repo, "worktree/cli/Cargo.toml", manifest("git-wt-cli", "{ workspace = true }"))
-    write(repo, "evidence-client/cli/Cargo.toml", manifest("evidence-client-cli", '"0.1.0"'))
-    write(repo, "other/Cargo.toml", manifest("other", '"0.1.0"'))
-    # A fixture outside the workspace that is not valid TOML is never read.
-    write(repo, "fixtures/broken/Cargo.toml", "this is [not toml\n")
-    write(repo, "release-plz.toml", SHIPPED_CONFIG)
-    write(repo, "README.md", "fixture\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "--quiet", "-m", "A")
-    a = git(repo, "rev-parse", "HEAD")
-    git(repo, "switch", "--quiet", "-c", "side")
-    write(repo, "README.md", "side\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "--quiet", "-m", "S")
-    side = git(repo, "rev-parse", "HEAD")
-    git(repo, "switch", "--quiet", "main")
-    write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"0.2.0"'))
-    write(repo, "worktree/cli/Cargo.toml", manifest("git-wt-cli", '"0.1.1"'))
-    write(repo, "sniff/cli/CHANGELOG.md", "## [0.2.0]\n")
-    git(repo, "add", "-A")
-    git(repo, "commit", "--quiet", "-m", "H: release versions")
-    h = git(repo, "rev-parse", "HEAD")
-    write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"9.9.9"'))
-    git(repo, "commit", "--quiet", "-am", "C")
-    c = git(repo, "rev-parse", "HEAD")
-    git(repo, "checkout", "--quiet", "--detach", h)
+    git(repo, "init", "--quiet", "--template=", "--initial-branch=main")
+    a_files = {
+        "Cargo.toml": '[workspace]\nmembers = ["sniff/cli", "worktree/cli", "evidence-client/cli", "other"]\n'
+                      '[workspace.package]\nversion = "0.1.0"\n',
+        "sniff/cli/Cargo.toml": manifest("sniff-detection-cli", '"0.1.0"'),
+        "worktree/cli/Cargo.toml": manifest("git-wt-cli", "{ workspace = true }"),
+        "evidence-client/cli/Cargo.toml": manifest("evidence-client-cli", '"0.1.0"'),
+        "other/Cargo.toml": manifest("other", '"0.1.0"'),
+        # A fixture outside the workspace that is not valid TOML is never read.
+        "fixtures/broken/Cargo.toml": "this is [not toml\n",
+        "release-plz.toml": SHIPPED_CONFIG,
+        "README.md": "fixture\n",
+    }
+    commits = [  # (mark, branch, parent mark, message, changed files)
+        (1, "main", None, "A", a_files),
+        (2, "side", 1, "S", {"README.md": "side\n"}),
+        (3, "main", 1, "H: release versions", {
+            "sniff/cli/Cargo.toml": manifest("sniff-detection-cli", '"0.2.0"'),
+            "worktree/cli/Cargo.toml": manifest("git-wt-cli", '"0.1.1"'),
+            "sniff/cli/CHANGELOG.md": "## [0.2.0]\n",
+        }),
+        (4, "main", 3, "C", {"sniff/cli/Cargo.toml": manifest("sniff-detection-cli", '"9.9.9"')}),
+    ]
+
+    def data(text: str) -> bytes:
+        raw = text.encode("utf-8")
+        return b"data %d\n%s\n" % (len(raw), raw)
+
+    stream = bytearray()
+    for mark, branch, parent, message, files in commits:
+        stream += f"commit refs/heads/{branch}\nmark :{mark}\n".encode()
+        stream += f"committer fixture <fixture@invalid> {1700000000 + mark} +0000\n".encode()
+        stream += data(message + "\n")
+        if parent is not None:
+            stream += f"from :{parent}\n".encode()
+        for path, text in files.items():
+            stream += f"M 100644 inline {path}\n".encode() + data(text)
+    marks = SCRATCH / f"{name}.marks"
+    # `unpackLimit=0`: below its default of 100 objects, fast-import explodes
+    # the pack into loose objects, one file each to copy for every caller.
+    completed = subprocess.run(["git", "-c", "fastimport.unpackLimit=0", "fast-import", "--quiet",
+                                f"--export-marks={marks}"], cwd=repo,
+                               input=bytes(stream), capture_output=True, check=False)
+    assert completed.returncode == 0, f"git fast-import: {completed.stderr.decode('utf-8', 'replace')}"
+    shas = dict(line.split() for line in marks.read_text(encoding="utf-8").splitlines())
+    a, side, h, c = (shas[f":{mark}"] for mark in range(1, 5))
+    git(repo, "checkout", "--quiet", "--force", "--detach", h)
     return {"repo": repo, "A": a, "S": side, "H": h, "C": c}
 
 
@@ -708,6 +729,9 @@ def publication_refuses_without_a_verified_authorization():
         assert result.exit_status == 1 and runner.calls == [], (overrides, result, runner.calls)
         assert any(reason in failure for failure in result.failures), (overrides, result.failures)
 
+
+@case
+def publication_refuses_an_authorization_that_disagrees_with_git_or_the_forge():
     # The client's candidates, states, and previous targets must match Git and the forge.
     graph = release_repository("refuse-candidates")
     forge = FakeForge()
@@ -1517,30 +1541,39 @@ class ForgeRoutes(dict):
         return default
 
 
-@case
-def the_request_and_publish_commands_act_only_on_the_clients_authorization():
-    graph = release_repository("cli-publish")
+def _cli_publish_request(name: str, api) -> dict:
+    """The `request` command at H over a release history whose 0.1.0 tags
+    exist, served by `api`: the shared start of both command cases."""
+    graph = release_repository(name)
     repo = graph["repo"]
     forge = FakeForge()
     released_before(forge, graph)
-    request, packages = SCRATCH / "cli-publish-request.json", SCRATCH / "cli-publish-packages.json"
-    plan = SCRATCH / "cli-publish-plan.json"
+    request, packages = SCRATCH / f"{name}-request.json", SCRATCH / f"{name}-packages.json"
+    plan = SCRATCH / f"{name}-plan.json"
     plan.write_text("{}", encoding="utf-8")
     user = f"/users/{BOT.replace('[', '%5B').replace(']', '%5D')}"
-    with serving() as api:
-        api.reset(ForgeRoutes(forge, user))
-        runner = CliForgeRunner(forge, graph["H"])
-        code, text, _ = run_main(rp.main, ["request", "--repo", str(repo), "--head-sha", graph["H"], "--request-out",
-                                           str(request), "--packages-out", str(packages)], {}, "workflow_dispatch",
-                                 runner=runner)
-        assert code == 0 and "git-wt-cli-v0.1.1" in text, (code, text)
-        written = json.loads(request.read_text(encoding="utf-8"))
-        assert [c["tag"] for c in written["candidates"]] == ["git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"], written
-        assert json.loads(packages.read_text(encoding="utf-8"))["packages"] == ["git-wt-cli", "sniff-detection-cli"]
+    api.reset(ForgeRoutes(forge, user))
+    runner = CliForgeRunner(forge, graph["H"])
+    code, text, _ = run_main(rp.main, ["request", "--repo", str(repo), "--head-sha", graph["H"], "--request-out",
+                                       str(request), "--packages-out", str(packages)], {}, "workflow_dispatch",
+                             runner=runner)
+    assert code == 0 and "git-wt-cli-v0.1.1" in text, (code, text)
+    written = json.loads(request.read_text(encoding="utf-8"))
+    assert [c["tag"] for c in written["candidates"]] == ["git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"], written
+    assert json.loads(packages.read_text(encoding="utf-8"))["packages"] == ["git-wt-cli", "sniff-detection-cli"]
+    publish = ["publish", "--repo", str(repo), "--request", str(request), "--plan", str(plan),
+               "--workdir", str(SCRATCH / f"{name}-work")]
+    return {"graph": graph, "repo": repo, "forge": forge, "request": request, "packages": packages, "plan": plan,
+            "written": written, "publish": publish,
+            "app": {"GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_TOKEN": "default"}}
 
-        publish = ["publish", "--repo", str(repo), "--request", str(request), "--plan", str(plan),
-                   "--workdir", str(SCRATCH / "cli-publish-work")]
-        app = {"GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_TOKEN": "default"}
+
+@case
+def the_request_and_publish_commands_refuse_without_the_clients_authorization():
+    with serving() as api:
+        setup = _cli_publish_request("cli-refuse", api)
+        graph, repo, forge, plan = setup["graph"], setup["repo"], setup["forge"], setup["plan"]
+        written, publish, app = setup["written"], setup["publish"], setup["app"]
 
         # A request that no longer names the candidates at its head is refused before the client runs.
         stale = SCRATCH / "cli-publish-stale.json"
@@ -1561,6 +1594,14 @@ def the_request_and_publish_commands_act_only_on_the_clients_authorization():
             runner = CliForgeRunner(forge, graph["H"], authorization=authorization, client_exit=client_exit)
             code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
             assert code == 1 and named in text and runner.calls == [], (code, text)
+
+
+@case
+def the_request_and_publish_commands_act_only_on_the_clients_authorization():
+    with serving() as api:
+        setup = _cli_publish_request("cli-publish", api)
+        graph, repo, forge, plan = setup["graph"], setup["repo"], setup["forge"], setup["plan"]
+        request, packages, publish, app = setup["request"], setup["packages"], setup["publish"], setup["app"]
 
         runner = CliForgeRunner(forge, graph["H"])
         code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)

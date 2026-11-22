@@ -16,14 +16,14 @@ repository's CI, pre-push hook, or release automation. The live authorities are
 publication (Git-note path) are outside the gate but can fail the run.
 `ci-reporting` is advisory and carries `continue-on-error: true`.
 
-**The post-merge queue.** Pushes to `main` and the nightly share the
+**The post-merge queue.** Pushes to `main` and a main `recheck` dispatch share the
 concurrency group `ci-post-merge` with `cancel-in-progress: false` (pull
 requests still cancel superseded runs on `ci-<ref>`). `validation` admits one
 head, re-reading `main`'s tip when a queued run starts, and `promote` and
 `scope` check out what it admitted. The evidence authority
 (`scripts/ci/evidence_client.py authority`: `notes`, `paused`, `r2`) is read
 once in `validation`. Under `r2` the order is promote (`evidence-client
-promote`; the nightly first runs `hosted ingest --recent 20`), anchors read
+promote`; a dispatch first runs `hosted ingest --recent 20`), anchors read
 (`evidence-client anchors read --event`), plan, fan-out; certification and
 release run afterwards in `evidence-ingest.yml`, because a certification needs
 the run's own evidence in the bucket: its `ingest` writes a pull-request run to
@@ -31,7 +31,7 @@ the run's own evidence in the bucket: its `ingest` writes a pull-request run to
 verified as `main`'s history; the checkout has `fetch-depth: 0`). Under `notes` the frozen path is
 unchanged (`--proven-event pull_request`, `nightly-anchors`,
 `certify-nightly`, `publish-observations`). Under `paused` nothing is reused
-or published and the nightly plans in full. The writer credential is reached
+or published and a post-merge run plans in full. The writer credential is reached
 only through the `evidence-operator` GitHub Environment (default branch only);
 `docs/cicd/evidence-ingestion.md` is the record. Protected cutover admission
 and the immutable receipt chain live in `evidence-cutover.yml`. Follow the
@@ -407,10 +407,39 @@ changing it:
   (`evidence_client::activation::github_activation`, read with the authority
   in `Bucket::read`): only `active` stages version-2 records and hands
   `--plan-generation 9` to the planner and `--apply-to`; `refused` verifies
-  nothing and withholds the receipt (`ActivationRefused`). Any other run is
-  smoke in the checkout and never published. A gate that writes an ignored
-  file into the source tree (other than `target/`) withholds evidence; fix the
-  writer rather than widening the capture's declared outputs.
+  nothing and withholds the receipt (`ActivationRefused`). A bare
+  `just ci-local` on a clean committed branch with `origin` re-enters this
+  path by feeding `.githooks/pre-push` (strict) the update line its push
+  would send; any other run is smoke in the checkout, prints why, and is
+  never published.
+- **Every activity of a captured cell is recorded, or the cell is
+  unproved.** Under proof staging `ci-local` runs the planned companion
+  suites (not the archive-path guard, which has its own step) into
+  `reports/companions/{pkg}-{gate}.json`, lints with `-D warnings`, and
+  writes `reports/commands/{pkg}-{gate}/{status,argv,completion}.json`
+  (`completion.py --run $BISCUIT_CI_RUN_ID --attempt 1`). A bound capture
+  passes `--install-node`, so `companion_suites.py` runs `pnpm install
+  --frozen-lockfile` once in the private worktree before a Node suite
+  (never in the author's checkout); a missing pnpm or failed install
+  records the Node suites as failures. The hook's
+  `evidence::local_activities` turns them into `capture::local_command`
+  observations (run `local:capture`/session ID/1, the only command run the
+  inbox admits) and `capture::staged_companions` activities citing
+  `companions-{pkg}-{gate}-{env}.json`. A Unix `cross-check` leg runs its
+  cell's companions the same way at the remote and the rig publisher
+  carries them through the same call. `capture::finish` marks every
+  planned companion with no passing activity unproved, so an adapter that
+  omits one (the native Windows rig leg, seed) is never reported reusable;
+  `ci-seed` reports companion-bearing L1 cells `unsupported`. A gate that writes an ignored
+  file into the source tree withholds evidence unless it lies in a declared
+  output: `target/`, and the `node_modules` a pnpm install writes at the root
+  and in every `pnpm-workspace.yaml` member (pnpm installs the whole
+  workspace from any member). The hook's `OUTPUTS`, the hosted test and
+  lint captures, and `cross-check.sh`'s `NODE_OUTPUTS` declare exactly that
+  set, and tests in `repo-deps`, `test-toolkit`, and `test_cross_check.py`
+  derive it from the workspace file, so a new member must be declared in
+  all three. Otherwise fix the writer rather than widening the
+  declared outputs.
 - **Review blocks in every mode.** Only an ordinary gate failure passes in
   `warn`; an interruption, a constraint refusal (exit 1), and a review failure
   (exit 2) never do.
@@ -484,12 +513,38 @@ semantics:
   any cells that are not proven.
 - Local evidence may suppress only the equivalent L1/L2/browser cells it
   actually measured. `lint` and `check` stage no JUnit report, so they can
-  never come from a local receipt and are always CI-origin — do not expect a
-  local-origin lint cell. A receipt is keyed by environment, so it never stands
+  never come from a version-1 local receipt; under an `active` activation
+  the hook's local command observations (above) can prove them through the
+  command decision. A receipt is keyed by environment, so it never stands
   in for another OS, for Level 3, or for a companion suite it did not execute.
   The one exception is a narrowed test-input cell, satisfied by an exact-tree
   run carrying the same filter from any host
   ([`docs/cicd/test-inputs.md`](../../../docs/cicd/test-inputs.md)).
+- Once the activation is `active`, the environment is the one the attempt
+  proof shows the run had, never the producer kind or host: the verifier
+  compares the proof's Sniff platform (OS, WSL2, architecture, target),
+  execution mode, build settings, and coverage with the plan's contract for
+  the cell's environment (`evidence-client/lib/src/qualification/execution.rs`,
+  [execution qualification](../../../evidence-client/docs/qualification.md#execution-qualification)).
+  A native-capable environment admits a native run or a verified archive;
+  archive-only `wsl2-ubuntu` admits only a verified relocated archive, so a
+  native WSL2 run is refused with `execution-mode`. WSL2 is recognized only by
+  the plan environment's `wsl2-` name prefix
+  (`qualification/plan/environment.rs`); keep it on any new WSL environment.
+- **A proof records observed execution facts, never the plan's.** Every
+  producer (the hook's `capture::build_facts`, a rig leg's remote `capture
+  observe`, the hosted jobs' `capture observe` step) reads the compiler,
+  flags, linker, Cargo configuration, and runner tools through
+  `evidence_client::recording::observe`, and the verifier compares them
+  through the same table: the compiler with the version-9 plan's
+  `rust_toolchain` (`execution-toolchain`), a lint or check proof with the
+  `dev` profile and, for lint, the environment's flags plus `observe::LINT_FLAGS`,
+  which must stay equal to the lint job's `RUSTFLAGS` in `_package-ci.yml`
+  (a workflow contract test holds them together), and a browser cell with
+  its recorded browser family (`execution-browser`). A setting no proof can
+  spell withholds the build settings rather than recording the planned value.
+  An archive consumer keeps its verified manifest's settings and observes only
+  its runner tools.
 
 Browser receipts remain supported by the existing per-cell implementation:
 only a measured `browser` outcome for the matching package and environment
@@ -514,11 +569,18 @@ inventing one. `just ci-evidence` (`evidence-client inspect`, through
 pending bundles included, without changing its SHA-keyed layout. Every
 non-Rust launcher (`ci-local --plan`, the planner's inherited blockers) asks
 `evidence_client.py authority` first: `notes` keeps the Python path, `r2`
-calls `evidence-client`, `paused` reuses nothing and only records locally.
+calls `evidence-client`, `paused` reuses nothing and only records locally;
+under `r2`, `ci-local --plan` then reads `evidence_client.py activation` for
+its generation and credit, as the hook does.
 `cross-check.sh` (once per run), `seed.py`, and `release_path.py admit` ask
 `evidence_client.py activation` (the release path the trusted client's
 `activation`) instead, which carries the same authority plus the plan
 generation, the rig's `--proof-writes`, and the credit and writes refusals.
+The launcher's `client-unavailable` fallback is `legacy` only where
+`activation::decide` answers before reading the runtime (`notes`, `paused`,
+`r2` with no pin named); otherwise it is `refused`. Never widen it: an
+adapter that cannot hear the decision must not grant more than the decision
+could. Release admission refuses on a `refused` or unreadable decision.
 
 Same-head retries must update that evidence cumulatively. The planner skips
 the already-passing cells, so replacing the note or clearing the retained
@@ -1270,7 +1332,14 @@ per-environment test counts and durations including machine-recorded companion
 counts, the Linux-only `ci` lint **command** duration labeled as such, and each
 cell's literal `ci` / `local` / `prior-local` origin. An unavailable measurement
 renders as `not recorded` with its reason — never `0`. There is no `cicd`
-origin literal, and `check` and `lint` stay CI-origin.
+origin literal, and `check` and `lint` stay CI-origin. A version 9 plan also
+gets `## Evidence coverage (advisory)`: per reporting environment (on a pull
+request, the deferred Windows and WSL2 cells too) the required count and the
+verifier's six outcome counts, read from the `ci-evidence-advisory` artifact
+by `ci-rollup`'s own strict reader. It renders those outcomes and derives
+none; a missing or invalid artifact shows `artifact-missing` /
+`artifact-invalid`, and nothing in it reaches `ci-gate`
+([run report](../../../docs/topics/ci-cd.md#evidence-coverage-in-the-run-report)).
 
 Every area uploads its result slice under `always()`, including an area whose
 cells were all reused, so a missing slice means that area never started rather
@@ -1408,21 +1477,21 @@ then fetch, union, and a non-force push retried up to five times, so concurrent
 publishers keep each other's observations and a remote failure keeps the proof
 local. `rig`, `hosted`, and `seed` producer kinds need a `proof` object (a
 failing cell may omit it); the hook publishes `hook` observations,
-`cross-check.sh` publishes `rig` ones for its WSL2 and native Windows legs, and the
-scheduled hosted producers publish `hosted` ones.
+`cross-check.sh` publishes `rig` ones for its archive-mode WSL2 and native Windows
+legs, and the post-merge hosted producers publish `hosted` ones.
 
-**Hosted observations** (`scripts/ci/hosted_observations.py`, scheduled runs
-only). Each hosted test producer records its finished cell after its completion
+**Hosted observations** (`scripts/ci/hosted_observations.py`, post-merge runs
+under `notes`). Each hosted test producer records its finished cell after its completion
 step (`emit`, `continue-on-error`, `!cancelled()`) and uploads
 `observation-<package>-<gate>-<environment>`; passes need a succeeded gate plus a
 completion record bound to the cell, head, run, and attempt, honest failures are
 recorded without one, and a cancelled, skipped, or report-less cell records
-nothing. `publish-observations` (`ci.yml`, `schedule` only, `always()`,
+nothing. `publish-observations` (`ci.yml`, a `main` push or `recheck` dispatch under `notes`, `always()`,
 `contents: write` + `actions: read`, not in `ci-gate`) validates and publishes
 them through `observation_notes.py`; a refused push fails that step red and
 prints that the proof is local. A run whose publisher never ran is recovered by
-`publish --recent` (the newest `RECOVERY_RUNS` completed scheduled `ci.yml`
-runs on `main`, any conclusion): the nightly `scope` job runs it with
+`publish --recent --main-recovery` (the newest `RECOVERY_RUNS` completed scheduled,
+push, and dispatch `ci.yml` runs on `main`, any conclusion): the post-merge `scope` job runs it with
 `--no-push` before verifying, needing only its `actions: read`, and
 `publish-observations` runs it with a push. Discovery passes `hosted_observations.gh_probe`
 as `verify_cells`' `report_probe`, which downloads the producer run's artifact
@@ -1447,6 +1516,21 @@ and the overlay takes `evidence_client.py dispatch-acceptances`, never the raw
 contracts are the `the_scope_job_decides_activation_once_before_planning`
 group at the end of `ci_workflow_contracts.rs`.
 
+**Write restriction.** `evidence_writes` reaches `_area-ci.yml`,
+`_package-ci.yml`, and `_wsl-ci.yml` as the required boolean
+`evidence-writes` (`needs.scope.outputs.evidence_writes == 'true'`, so an
+empty output is `false`). False skips every observation recorder and upload,
+the capture client, and `capture begin`; status and completion uploads stay
+for the area audit. Because ingestion reads those statuses as command
+evidence, the scope job uploads `ci-evidence-writes-refused` before the plan
+whenever writes are not `true`, and `hosted::collect_run` refuses a run that
+lists it (`WRITES_REFUSED_ARTIFACT`). `promote`'s recovery, inbox ingestion,
+and promotion, and `publish-observations`, follow the same output.
+`withheld_evidence_writes_record_no_producer_evidence` proves the producer
+side by evaluating each step's `if:` over every value the earlier steps'
+guards permit (a small expression model in the contract file), so a new
+recorder step without the guard fails it.
+
 **Proof mode** (`evidence-proof: attempt-proof` on `_package-ci.yml` and
 `_wsl-ci.yml`; default `legacy`; `ci.yml`'s `area-ci` passes the scope job's
 `evidence_proof` through `_area-ci.yml`). Each producer
@@ -1462,13 +1546,26 @@ when the client is missing; the contracts are
 `ci-artifacts/` is added to `.git/info/exclude` and declared an output, or
 the capture's checkout check refuses it as untracked.
 
-`scripts/cross-check.sh` publishes a `rig` observation per finished leg, under that
-leg's environment (`wsl2-ubuntu`, `windows-latest`), only when the leg ran the
-outgoing head's exact tree on a clean remote worktree with no test filter in
-archive mode; every other run prints why it published nothing. It ships the
+`scripts/cross-check.sh` offers each finished leg for publication under that
+leg's environment and prints why when it publishes nothing. It ships the
 developer's local tree, uncommitted work included, so most of its runs test a
-tree no head names. A rig observation's proof documents sit beside its report in
-a per-run directory and are rechecked byte for byte by a reader on the same
+tree no head names. Under `notes`, `observation_notes.py` files archive-mode
+`wsl2-ubuntu` and `windows-latest` legs only, from the tree, dirty, and filter
+markers. Under `paused`/`r2`, `evidence-client publish-receipt --kind rig`
+judges the leg by its two remote `capture begin` sessions, never by the
+producer kind: the captured tree is the head's, the head has a scope (`main`
+when `origin/main` reaches it, else the `--branch` the script passes; never
+decided by the producer), the plan has the cell, the filter is none or the planner's
+narrowing, features are the plan's, no native WSL2 run, the checkout was clean
+and unchanged, and an archive leg's archive verified. With legacy writes only
+`wsl2-ubuntu` and `windows-latest` can be filed (a version-1 record proves
+nothing about where it ran); with the activation's `attempt-proof` writes any
+environment can, and `--mode native` on Windows qualifies `windows-latest`.
+`paused` keeps the leg as a pending bundle (exit 4). The full list is
+[`publish-receipt`](../../../evidence-client/docs/cli.md#record-cells-and-publish-receipt);
+the `os` skill's [ci-evidence.md](../os/ci-evidence.md#rig-legs-just-cross-check)
+has the per-OS view. A rig observation's proof documents sit beside its report
+in a per-run directory and are rechecked byte for byte by a reader on the same
 host.
 
 **Record the restriction, do not remember it.** The store at

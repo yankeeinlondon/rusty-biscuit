@@ -33,7 +33,7 @@ alias; check `env | grep '^BUILD_'` first and report which hosts you had.
 | Need | Use | Detail |
 |---|---|---|
 | Real Linux run | `$BUILD_LINUX` via `just cross-check <pkg> --os linux`, or Docker Desktop on a macOS host | [build-hosts.md](build-hosts.md), [macos.md](macos.md) |
-| Native Windows run | `$BUILD_WIN` via `just cross-check <pkg> --os windows` | [build-hosts.md](build-hosts.md) |
+| Native Windows run | `$BUILD_WIN` via `just cross-check <pkg> --os windows` (archive), or with `--mode native` for the native recipes; either can prove `windows-latest` | [build-hosts.md](build-hosts.md), [ci-evidence.md](ci-evidence.md#rig-legs-just-cross-check) |
 | WSL2 run, exactly as CI does it | `$BUILD_WSL` via `just cross-check <pkg> --os wsl` (nextest archive, builder target dir hidden) | [wsl.md](wsl.md) |
 | Another macOS | `$BUILD_MACOS` (reserved; no recipe consumes it yet) | [build-hosts.md](build-hosts.md) |
 | Windows compile evidence only | `cargo check --target x86_64-pc-windows-gnu` (never msvc from macOS); an isolated probe crate for `#[cfg(windows)]` code | [windows.md](windows.md#compile-evidence-from-macos) |
@@ -115,22 +115,26 @@ environment's cell and how to record an execution ban.
 | Green gates that did not test your worktree | Bash `cd <area>` followed `CDPATH` into the main checkout | [macos.md](macos.md) |
 | WezTerm L2 tests time out at spawn or capture, or report `WezTerm not available`, a different set each run | too many concurrent `wezterm cli` clients for the GUI's main thread; the harness lets two run at a time | [macos.md](macos.md) |
 | macOS host L2 red with a shell prompt in the captured frame | a host shell-startup prompt swallowed the input; not a repo defect | [macos.md](macos.md) |
+| `just cross-check` green but `publishing no <environment> observation - …` | expected for an uncommitted tree (`the remote tested tree … is not this head's tree`), a head outside `origin/main`'s history, a forwarded filter, a native WSL2 leg, or, with legacy writes, a Linux/macOS leg (`… is not a rig environment for a version-1 record`) | [ci-evidence.md](ci-evidence.md#rig-legs-just-cross-check) |
 | Slow on one leg only, or a timing delta under 15% | runner size and per-leg profile; noise is 5–15% per leg | [ci-runners.md](ci-runners.md) |
 
 ## Standing rules
 
-- **CI cadence:** ordinary PRs and main pushes cover Linux/macOS; the
-  scoped nightly covers native Windows and WSL2. A Windows failure surfaces
-  in the nightly, after merge, and is fixed forward. `just ci-seed` proves
-  the nightly's cells on the rigs at a pinned `main` checkout, resumably; the
-  nightly reuses that proof per cell. Read `docs/topics/ci-cd.md`; WSL2 is
-  never native Windows evidence.
+- **CI cadence:** pull requests cover Linux/macOS (`ci:all-os` opts into
+  all four); the post-merge queue (pushes to `main`, the main `recheck`
+  dispatch) covers native Windows and WSL2. A Windows failure surfaces after
+  merge and is fixed forward; before that, a pull request's run report lists
+  the deferred Windows/WSL2 cells in its advisory evidence-coverage section,
+  which never affects `ci-gate`. `just ci-seed` proves the post-merge cells
+  on the rigs at a pinned `main` checkout, resumably; post-merge CI reuses
+  that proof per cell. Read `docs/topics/ci-cd.md`; WSL2 is never native
+  Windows evidence.
 - The Windows and WSL2 Level 2 CI cells are a **temporary policy gap**
   (`.github/ci/environments.json`, owner and expiry recorded there). Do not
   amend an acceptance criterion to exclude them; record the criterion as unmet
   with provisioning as the required change. When a gap is lifted, `just
   ci-seed` still proves Level 1 only: it reports those cells `unsupported`
-  and the nightly runs them on hosted runners.
+  and post-merge CI runs them on hosted runners.
 - A cross-compile is compile evidence, never behavioral evidence. Say which
   one you have.
 - CI legs are compared within one environment only, on matched test
@@ -153,7 +157,7 @@ environment's cell and how to record an execution ban.
 | File | Covers |
 |---|---|
 | [build-hosts.md](build-hosts.md) | The `BUILD_*` contract, standing clones, storage rules, `just cross-check` usage and gotchas, compiler cache, remote-process hygiene |
-| [ci-evidence.md](ci-evidence.md) | Per-cell evidence reuse across environments and commits, execution bans, `scope-only`, what the pre-push hook reviews |
+| [ci-evidence.md](ci-evidence.md) | Per-cell evidence reuse across environments and commits, which environment a proof counts for (native vs archive, WSL2), when a rig leg publishes, execution bans |
 | [ci-runners.md](ci-runners.md) | Hosted runner sizes (macOS is the tightest), per-leg build and execution profiles, the anonymous API limit, cache quota, `main` cancellation, merge-gate bypass, cross-run noise and comparison rules |
 | [linux.md](linux.md) | Ubuntu hook fixtures, shallow checkouts, `read_dir` order, `LANG=C`, wrap-dependent counts, `sysinfo` threads |
 | [wsl.md](wsl.md) | The archive-mode contract, faithful reproduction on `BUILD_WSL`, provisioning failures (the 403 rate limit, a lost runner), the guest's packages, Level 2 on WSL, the guest's network-share `~/.config`, which red step means what |

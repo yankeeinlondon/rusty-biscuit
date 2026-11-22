@@ -29,7 +29,9 @@ use evidence_client::contracts::{
 };
 use evidence_client::keys::{Scope, branch_digest};
 use evidence_client::qualification::ProofFile;
-use evidence_client::recording::capture::{AttemptOutcome, FinishRequest, ProofWrites, Session};
+use evidence_client::recording::capture::{
+    AttemptOutcome, CommandCapture, CompanionOutcome, FinishRequest, ProofWrites, Session,
+};
 use evidence_client::recording::public_staging;
 use gix::ObjectId;
 use sniff::os::OsType;
@@ -46,6 +48,11 @@ pub(super) const REPORTS_DIRECTORY: &str = "reports";
 /// `BISCUIT_CI_SCOPE_OUT` and `BISCUIT_CI_PLAN_OUT` of the gates.
 pub(super) const GATE_SCOPE_FILE: &str = "gate-scope.json";
 pub(super) const GATE_PLAN_FILE: &str = "gate-plan.json";
+/// Where the gates leave each lint or check's `status.json`, completion
+/// record, and `argv.json` (`<package>-<gate>/`), and each cell's companion
+/// results (`<package>-<gate>.json`), inside the reports directory.
+pub(super) const COMMANDS_DIRECTORY: &str = "commands";
+pub(super) const COMPANIONS_DIRECTORY: &str = "companions";
 /// Written by the gates when they were interrupted after staging reports.
 pub(super) const INTERRUPTED_MARKER: &str = "interrupted";
 const MANIFEST: &str = "manifest.jsonl";
@@ -321,8 +328,10 @@ pub(super) fn publish_validation(
     true
 }
 
-/// Why the bucket path has no verified destination for this run: hosts
-/// write the pushed branch's scope of this repository, never `main`.
+/// Why the bucket path has no verified destination for this run. A
+/// pre-push run records the pushed branch's scope of this repository: a
+/// push to `main` has no scope yet, because `origin/main` cannot reach the
+/// head before the push lands, and a branch scope named `main` is not one.
 fn destination(review: &PushReview, first: &FirstContext) -> Result<(), WithholdReason> {
     if first.event == super::TriggerEvent::Push || first.branch == "main" {
         return Err(WithholdReason::MainDestination);
@@ -425,8 +434,9 @@ fn stage_bundle(
         }
         Err(error) => {
             flow.say(Diagnostic::Advisory(format!(
-                "Local evidence retained as pending bundle {}. Inbox submission failed ({error}); CI will retain {environment}.",
-                bundle.display()
+                "Local evidence retained as pending bundle {}. Inbox submission failed ({error}); CI will retain {environment}. Retry with `evidence-client inbox submit --bundle {}`.",
+                bundle.display(),
+                recorded.bundle.id()
             )));
             Validation::RecordedLocally { environment, report_dir }
         }
@@ -460,7 +470,8 @@ fn finish_request(
     let parsed = parse_receipt(receipt, COLLECTION_SIZE_LIMIT).map_err(|problems| problems_text("the receipt", &problems))?;
     let plan_bytes = std::fs::read(&first.raw_plan)
         .map_err(|error| format!("cannot read {}: {error}", first.raw_plan.display()))?;
-    let (tools, build) = capture::build_facts(run.reports)?;
+    let writes = flow.bucket.activation().proof_writes();
+    let (tools, build) = capture::build_facts(run.reports, run.session, writes)?;
     let options = AdapterOptions {
         package_features: hook_features(&plan_bytes),
         ..AdapterOptions::default()
@@ -470,6 +481,8 @@ fn finish_request(
         Some((receipt, directory)) => adapt_receipt_with(receipt, &public_staging::PublicReports(directory.to_path_buf()), &options),
         None => adapt_receipt_with(&parsed, &HostReportReader::new(home), &options),
     }.map_err(|problems| problems_text("the receipt's collection", &problems))?;
+    let run_root = proof.map_or(report_dir, |(_, path)| path).to_path_buf();
+    let (commands, companions) = local_activities(flow, run, &run_root, writes);
     let context = bucket::context();
     Ok(FinishRequest {
         staging: run.session.staging().to_path_buf(),
@@ -480,11 +493,8 @@ fn finish_request(
         reference: format!("refs/heads/{}", first.branch),
         context,
         collection: Some(adapted.canonical.into_bytes()),
-        // No lint or check command observation: the public inbox admits one
-        // only from `.github/workflows/ci.yml` (`project_public_command`),
-        // so a hook run identity would make the whole submission invalid.
-        commands: Vec::new(),
-        run_root: proof.map_or(report_dir, |(_, path)| path).to_path_buf(),
+        commands,
+        run_root,
         // An interrupted run never gets here: it is withheld first.
         outcome: match run.gates.exit_code {
             Some(0) => AttemptOutcome::Completed,
@@ -493,9 +503,70 @@ fn finish_request(
         tools,
         build,
         archive: None,
-        companions: Vec::new(),
-        writes: flow.bucket.activation().proof_writes(),
+        companions,
+        writes,
+        // A hook run retries nothing: a same-head attempt stays unordered.
+        retried: Vec::new(),
     })
+}
+
+/// The lint and check commands and the companion suites the gates recorded
+/// for the session's cells (`just ci-local`'s [`COMMANDS_DIRECTORY`] and
+/// [`COMPANIONS_DIRECTORY`]), with every public member they cite written
+/// into `run_root`. A command's observation names the capture session as its
+/// run. One that cannot be recorded is reported and left out, so its cell
+/// stays unproved instead of the whole run going unrecorded.
+fn local_activities(
+    flow: &mut Flow<'_, '_>, run: &Run<'_>, run_root: &Path, writes: ProofWrites,
+) -> (Vec<CommandCapture>, Vec<CompanionOutcome>) {
+    let place = |name: &str, bytes: &[u8]| -> Result<(), String> {
+        let path = run_root.join(name);
+        path.parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, bytes))
+            .map_err(|error| format!("{}: {error}", path.display()))
+    };
+    let mut commands = Vec::new();
+    let mut companions = Vec::new();
+    let mut problems = Vec::new();
+    for cell in &run.session.document().cells {
+        let label = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+        let name = format!("{}-{}", cell.package, cell.gate);
+        let results = run.reports.join(COMPANIONS_DIRECTORY).join(format!("{name}.json"));
+        match evidence_client::recording::capture::staged_companions(run.session, cell, &results, run_root) {
+            Ok(outcomes) => companions.extend(outcomes),
+            Err(error) => problems.push(format!("the companion suites of {label}: {error}")),
+        }
+        let directory = run.reports.join(COMMANDS_DIRECTORY).join(&name);
+        let Ok(status) = std::fs::read(directory.join("status.json")) else { continue };
+        let completion = std::fs::read(directory.join("completion.json")).ok();
+        let recorded = std::fs::read(directory.join("argv.json"))
+            .map_err(|error| format!("its argv: {error}"))
+            .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).map_err(|error| format!("its argv: {error}")))
+            .and_then(|argv| Ok((argv, capture::command_build(run.reports, run.session, writes, &cell.gate)?)))
+            .and_then(|(argv, build)| {
+                flow.bucket
+                    .local_command(&mut *flow.session, run.session, cell, &status, completion.as_deref(), argv, Some(build))
+                    .map_err(|error| error.to_string())
+            })
+            .and_then(|local| {
+                for (member, bytes) in &local.members {
+                    place(member, bytes)?;
+                }
+                Ok(local.capture)
+            });
+        match recorded {
+            Ok(command) => commands.push(command),
+            Err(problem) => problems.push(format!("the {} of {label}: {problem}", cell.gate)),
+        }
+    }
+    if !problems.is_empty() {
+        flow.say(Diagnostic::Advisory(format!(
+            "Some activities are not recorded, so their cells stay unproved: {}.",
+            problems.join("; ")
+        )));
+    }
+    (commands, companions)
 }
 
 /// `observation_notes.hook_features`: each package's plan `test_args`, the

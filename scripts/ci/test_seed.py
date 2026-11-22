@@ -239,6 +239,26 @@ class SeedRunTests(unittest.TestCase):
                 self.assertIn("2 unsupported", out.getvalue())
                 self.assertIn("Level 1", out.getvalue())
 
+    def test_a_level_1_cell_that_needs_companion_suites_is_unsupported_and_never_run(self) -> None:
+        # The native Windows leg runs the Rust suite alone, so its record of
+        # this cell could never carry the companion proof the cell requires.
+        plan = plan_of(
+            ("alpha", "windows-latest", "L1", "pending"),
+            ("beta", "windows-latest", "L1", "pending"),
+        )
+        plan["cells"][0]["companions"] = [{"name": "frontend"}, {"name": "contracts"}]
+        rigs = Rigs()
+        result = Pass(self.directory / "plan.json", plan, "c" * 40, ["windows"], None, rigs.verify)
+        result.refresh()
+        seed.run(result, HOSTS, self.state_path, {"schema_version": 1}, rigs.leg)
+        self.assertEqual([("beta", "windows")], rigs.calls)
+        statuses = self.statuses(result)
+        self.assertEqual("unsupported", statuses["alpha/windows-latest/L1"])
+        self.assertEqual("proved", statuses["beta/windows-latest/L1"])
+        detail = next(cell.detail for cell in result.cells if cell.package == "alpha")
+        self.assertIn("contracts, frontend", detail)
+        self.assertEqual(["alpha/windows-latest/L1"], [cell.key for cell in result.unproved()])
+
     def test_a_pending_higher_tier_beside_a_pending_level_1_does_not_inherit_its_outcome(self) -> None:
         plan = plan_of(
             ("alpha", "windows-latest", "L1", "pending"),
