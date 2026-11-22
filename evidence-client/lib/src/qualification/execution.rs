@@ -1,6 +1,6 @@
 //! Whether an attempt proof shows the attempt ran the way the plan requires:
-//! the checkout, execution mode, platform, tools, build settings, and the
-//! coverage the cell asks for.
+//! the checkout, execution mode, platform, committed toolchain, runner
+//! tools and browser, build settings, and the coverage the cell asks for.
 //!
 //! Every check compares the proof with the plan — the environment's
 //! [`ExecutionContract`], the cell's coverage, and a version-9 requirement —
@@ -14,9 +14,14 @@ use crate::contracts::{
     ArchiveVerdict, AttemptProof, CompanionActivity, ExecutionMode, Selection, SupplementalRef,
 };
 
+use crate::recording::observe::{BROWSER, COMMAND_PROFILE, LINT_FLAGS, required_tools, rust_release, tool_mismatch};
+
 use super::plan::environment::ExecutionContract;
 use super::plan::reporting::CoverageMode;
-use super::plan::{Plan, PlannedCell};
+use super::plan::{Plan, PlanGeneration, PlannedCell};
+
+/// The gates an attempt proves by running tests; the others are commands.
+const TEST_GATES: &[&str] = &["L1", "L2", "browser"];
 
 /// What one attempt is being qualified for.
 pub(crate) struct Expectation<'a> {
@@ -80,16 +85,30 @@ fn platform_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &
     Some(format!("execution-platform: {label} {mismatch}"))
 }
 
-fn build_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &str, linked: bool) -> Option<String> {
+/// A test attempt is compared with the environment's build contract. A
+/// command is compared with the build its planned command makes there: the
+/// environment's flags, configuration, and linker (build scripts and
+/// procedural macros link even in a check), the [`COMMAND_PROFILE`], and,
+/// for a lint, the planned lint's [`LINT_FLAGS`] after the environment's.
+fn build_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &str, gate: &str) -> Option<String> {
     let build = &proof.execution.build;
     let environment = &contract.environment;
-    let mismatch = if linked && build.profile != contract.profile {
-        format!("built profile {:?}, and {environment} builds {:?}", build.profile, contract.profile)
-    } else if build.flags != contract.rustflags {
-        format!("built with flags {:?}, and {environment} builds with {:?}", build.flags, contract.rustflags)
+    let (profile, owner) = if TEST_GATES.contains(&gate) {
+        (contract.profile.as_str(), environment.clone())
+    } else {
+        (COMMAND_PROFILE, format!("a planned {gate} on {environment}"))
+    };
+    let mut flags = contract.rustflags.clone();
+    if gate == "lint" {
+        flags.extend(LINT_FLAGS.iter().map(|flag| (*flag).to_owned()));
+    }
+    let mismatch = if build.profile != profile {
+        format!("built profile {:?}, and {owner} builds {profile:?}", build.profile)
+    } else if build.flags != flags {
+        format!("built with flags {:?}, and {owner} builds with {flags:?}", build.flags)
     } else if build.config_sha256 != contract.config_sha256 {
         format!("built with Cargo configuration {}, and {environment} uses {}", prefix(&build.config_sha256, 12), prefix(&contract.config_sha256, 12))
-    } else if linked && build.linker != contract.linker {
+    } else if build.linker != contract.linker {
         format!("linked with {:?}, and {environment} links with {:?}", build.linker, contract.linker)
     } else {
         return None;
@@ -97,6 +116,27 @@ fn build_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &str
     Some(format!("execution-build: {label} {mismatch}"))
 }
 
+/// The recorded compiler against the plan's committed toolchain. A version
+/// 7 or 8 plan states none, so its attempts keep their earlier standing; a
+/// version-9 plan that states none proves no compiler.
+fn toolchain_refusal(proof: &AttemptProof, expectation: &Expectation<'_>) -> Option<String> {
+    let label = &expectation.label;
+    let recorded = rust_release(&proof.execution.tools.rust);
+    match expectation.plan.rust_toolchain() {
+        Some(pinned) if recorded == pinned => None,
+        Some(pinned) => Some(format!(
+            "execution-toolchain: {label} was built by Rust {recorded:?}, and the committed toolchain is {pinned:?}"
+        )),
+        None if expectation.plan.generation() == PlanGeneration::V9 => Some(format!(
+            "execution-toolchain: {label} cannot be compared with a committed toolchain: the plan states no rust_toolchain"
+        )),
+        None => None,
+    }
+}
+
+/// Nextest (tests only), then every runner tool and capability the cell's
+/// gate uses on the environment ([`required_tools`]), each in the form its
+/// kind records ([`tool_mismatch`]).
 fn tools_refusal(proof: &AttemptProof, expectation: &Expectation<'_>, contract: &ExecutionContract, tests: bool) -> Option<String> {
     let tools = &proof.execution.tools;
     let label = &expectation.label;
@@ -112,19 +152,20 @@ fn tools_refusal(proof: &AttemptProof, expectation: &Expectation<'_>, contract: 
             Some(_) => {}
         }
     }
-    if let Some(row) = expectation.plan.requirement(&expectation.planned.cell) {
-        let missing: Vec<&str> = row
-            .coverage
-            .runner_tools
-            .iter()
-            .map(String::as_str)
-            .filter(|name| !tools.others.iter().any(|tool| tool.name == *name))
-            .collect();
-        if !missing.is_empty() {
-            return Some(format!("execution-tools: {label} records no version of runner tool(s) {}", repr_list(&missing)));
-        }
+    let required = required_tools(expectation.plan, &expectation.planned.cell, &contract.environment);
+    let recorded = |name: &str| tools.others.iter().find(|tool| tool.name == name);
+    if required.iter().any(|name| name == BROWSER) && recorded(BROWSER).is_none() {
+        return Some(format!("execution-browser: {label} records no browser runtime, so the browser it drove is unknown"));
     }
-    None
+    let missing: Vec<&str> = required.iter().map(String::as_str).filter(|name| recorded(name).is_none()).collect();
+    if !missing.is_empty() {
+        return Some(format!("execution-tools: {label} records no runner tool(s) {}", repr_list(&missing)));
+    }
+    required.iter().find_map(|name| {
+        let mismatch = tool_mismatch(name, &recorded(name)?.version)?;
+        let code = if name == BROWSER { "execution-browser" } else { "execution-tools" };
+        Some(format!("{code}: {label} {mismatch}"))
+    })
 }
 
 fn companions_refusal(companions: &[CompanionActivity], planned: &PlannedCell, label: &str) -> Option<String> {
@@ -210,8 +251,9 @@ pub(crate) fn test_refusal(
         }
     }
     if let Some(reason) = platform_refusal(proof, contract, label)
+        .or_else(|| toolchain_refusal(proof, expectation))
         .or_else(|| tools_refusal(proof, expectation, contract, true))
-        .or_else(|| build_refusal(proof, contract, label, true))
+        .or_else(|| build_refusal(proof, contract, label, &planned.cell.gate))
     {
         return Some(reason);
     }
@@ -279,8 +321,9 @@ pub(crate) fn command_refusal(
         ));
     }
     if let Some(reason) = platform_refusal(proof, contract, label)
+        .or_else(|| toolchain_refusal(proof, expectation))
         .or_else(|| tools_refusal(proof, expectation, contract, false))
-        .or_else(|| build_refusal(proof, contract, label, false))
+        .or_else(|| build_refusal(proof, contract, label, &planned.cell.gate))
     {
         return Some(reason);
     }

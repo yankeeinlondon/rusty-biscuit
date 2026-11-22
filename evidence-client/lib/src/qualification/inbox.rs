@@ -82,28 +82,41 @@ impl VerifiedInbox {
         }
     }
 
-    /// Verify that the source commit has landed at the exact source ref.
-    /// If its former branch has advanced or disappeared, complete merged PR
-    /// facts can still prove a same-repository landed context.
+    /// The storage scope the submission's tested commit has landed in, or
+    /// `None` while it has landed nowhere eligible. A tested commit the
+    /// canonical `main` reaches is main-scope evidence whatever source ref
+    /// the submission names, so a branch submission whose branch and `main`
+    /// both hold it needs no merged pull request. Otherwise the source
+    /// branch's tip must reach it, or complete merged pull-request facts must
+    /// prove a same-repository landed context after the branch advanced or
+    /// disappeared (a squash or rebase merge leaves the tested commit off
+    /// `main`); both keep the branch scope, from which promotion, with its
+    /// own merge and input checks, is the route onto `main`.
+    ///
+    /// # Errors
+    ///
+    /// `Unavailable` when the ancestry that decides the scope cannot be
+    /// read: the scope is never narrowed on an outage, since what is stored
+    /// under a branch is never read by `main`.
     pub async fn landed_scope(
         &self, repository: &RepositoryContext, forge: &dyn Forge, git: &dyn GitObjects,
     ) -> Result<Option<Scope>, EvidenceError> {
         self.verify_binding(repository)?;
         let source = &self.submission.manifest().source;
+        match on_main(forge, git, &source.head).await? {
+            Some(true) => return Ok(Some(Scope::Main)),
+            Some(false) => {}
+            None => return Err(EvidenceError::Unavailable("the canonical main ancestry is unavailable".to_owned())),
+        }
         let branch = source.reference.strip_prefix("refs/heads/").expect("validated source ref");
+        if branch == "main" {
+            return Ok(None);
+        }
+        let scope = Scope::Branch { digest: branch_digest(repository.repository_id, branch) };
         let reachable = if let Some(tip) = forge.branch_head(branch).await? {
             git.is_ancestor(&source.head, &tip).await?
         } else {
             Some(false)
-        };
-        let scope = if branch == "main" {
-            return match reachable {
-                Some(true) => Ok(Some(Scope::Main)),
-                Some(false) => Ok(None),
-                None => Err(EvidenceError::Unavailable("the canonical main ancestry is unavailable".to_owned())),
-            };
-        } else {
-            Scope::Branch { digest: branch_digest(repository.repository_id, branch) }
         };
         if reachable == Some(true) {
             return Ok(Some(scope));
@@ -117,24 +130,43 @@ impl VerifiedInbox {
         Ok(None)
     }
 
+    /// Whether a reader of `wanted` may use the open submission now: when
+    /// it has landed in a wanted scope, when it has landed anywhere and its
+    /// own branch is wanted, or, for a `main` reader, when a merged
+    /// same-repository pull request whose merge `head` reaches carried its
+    /// tested commit.
     pub(super) async fn eligible(
         &self, repository: &RepositoryContext, forge: &dyn Forge, git: &dyn GitObjects, wanted: &[Scope],
         head: &ObjectId,
     ) -> Result<bool, EvidenceError> {
         self.verify_binding(repository)?;
         let source = &self.submission.manifest().source;
-        if source.reference == "refs/heads/main" {
-            return Ok(self.landed_scope(repository, forge, git).await?.is_some());
-        }
         let branch = source.reference.strip_prefix("refs/heads/").expect("validated source ref");
-        let scope = Scope::Branch { digest: branch_digest(repository.repository_id, branch) };
-        if wanted.contains(&scope) {
+        let own = (branch != "main").then(|| Scope::Branch { digest: branch_digest(repository.repository_id, branch) });
+        if own.as_ref().is_some_and(|own| wanted.contains(own)) {
             return Ok(self.landed_scope(repository, forge, git).await?.is_some());
         }
-        if wanted == [Scope::Main] {
+        if !wanted.contains(&Scope::Main) {
+            return Ok(false);
+        }
+        match on_main(forge, git, &source.head).await? {
+            Some(true) => return Ok(true),
+            Some(false) => {}
+            None => return Err(EvidenceError::Unavailable("the canonical main ancestry is unavailable".to_owned())),
+        }
+        if own.is_some() && wanted == [Scope::Main] {
             return merged_context(forge, git, repository, &source.reference, &source.head, Some(head)).await;
         }
         Ok(false)
+    }
+}
+
+/// Whether the canonical `main` reaches `tested`; `Some(false)` when there
+/// is no `main` branch, `None` when the ancestry cannot be read.
+async fn on_main(forge: &dyn Forge, git: &dyn GitObjects, tested: &ObjectId) -> Result<Option<bool>, EvidenceError> {
+    match forge.branch_head("main").await? {
+        Some(tip) => git.is_ancestor(tested, &tip).await,
+        None => Ok(Some(false)),
     }
 }
 

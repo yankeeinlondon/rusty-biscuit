@@ -1,5 +1,6 @@
-//! `activation`: the capability decision of plan Rule 15 for this binary.
-//! The protocol is in `evidence-client/docs/cli.md`.
+//! `activation`: this binary's attempt-proof activation decision
+//! ([`evidence_client::activation::decide`]). The protocol is in
+//! `evidence-client/docs/cli.md#the-activation-decision`.
 
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};

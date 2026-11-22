@@ -65,7 +65,7 @@ fn public_proof_rejects_unlisted_cases_and_strips_private_output_without_changin
     assert!(project_public_junit(wrong_name.as_bytes(), listing, "queue").is_err());
 }
 
-fn commit(repository: &gix::Repository, tree: gix::ObjectId, parent: Option<gix::ObjectId>, msg: &str) -> ObjectId {
+pub(crate) fn commit(repository: &gix::Repository, tree: gix::ObjectId, parent: Option<gix::ObjectId>, msg: &str) -> ObjectId {
     let signature = gix::actor::Signature {
         name: "Fixture".into(), email: "fixture@invalid".into(), ..Default::default()
     };
@@ -76,12 +76,12 @@ fn commit(repository: &gix::Repository, tree: gix::ObjectId, parent: Option<gix:
     ObjectId(id.to_hex().to_string())
 }
 
-struct Fixture {
-    _temp: tempfile::TempDir,
-    repository: gix::Repository,
-    git: GixObjects,
-    manifest: InboxManifest,
-    members: BTreeMap<String, Vec<u8>>,
+pub(crate) struct Fixture {
+    pub(crate) _temp: tempfile::TempDir,
+    pub(crate) repository: gix::Repository,
+    pub(crate) git: GixObjects,
+    pub(crate) manifest: InboxManifest,
+    pub(crate) members: BTreeMap<String, Vec<u8>>,
 }
 
 impl Fixture {
@@ -297,7 +297,7 @@ fn inbox_reconciles_lost_create_and_matching_replay_without_replacement() {
 #[test]
 fn public_proof_command_projection_binds_status_to_fixed_invocation_without_retaining_process_data() {
     use evidence_client::contracts::{ArtifactRef, CommandObservation, CommandObservationBody, CommandRun, Invocation};
-    use evidence_client::recording::staged::project_public_command;
+    use evidence_client::recording::staged::{LOCAL_COMMAND_WORKFLOW, project_public_command};
 
     let status = br#"{"package":"queue","job":"check","environment":"windows-latest","result":"failure","dependents":["claudine"],"argv":["/private/worktree"],"output":"credential-shaped-fixture"}"#;
     let value = |bytes: &[u8]| ArtifactRef {
@@ -308,7 +308,7 @@ fn public_proof_command_projection_binds_status_to_fixed_invocation_without_reta
     let body = CommandObservationBody {
         repository_id: RepositoryContext::rusty_biscuit().repository_id, environment: ENVIRONMENT.to_owned(),
         head: "1".repeat(40), tree: "2".repeat(40),
-        run: CommandRun { workflow: ".github/workflows/ci.yml".to_owned(), run_id: "123".to_owned(), attempt: 1 },
+        run: CommandRun { workflow: LOCAL_COMMAND_WORKFLOW.to_owned(), run_id: "123".to_owned(), attempt: 1 },
         package: "queue".to_owned(), gate: "check".to_owned(), gate_input_identity: "a".repeat(64),
         invocation: Invocation { command: "check".to_owned(), target_kinds: vec!["lib".to_owned()],
             dependents: vec!["claudine".to_owned()], companions: Vec::new() },
@@ -317,7 +317,7 @@ fn public_proof_command_projection_binds_status_to_fixed_invocation_without_reta
     let original = CommandObservation::new(body.clone()).unwrap();
     let staged = project_public_command(&original, status, None).unwrap();
     assert_ne!(original.id(), staged.observation.id());
-    assert_eq!(staged.observation.body().status.reference, "status.json");
+    assert_eq!(staged.observation.body().status.reference, "status-queue-check-windows-latest/status.json");
     assert_eq!(staged.observation.body().status.sha256, biscuit_hash::sha256_hash_bytes(&staged.status));
     assert_eq!(staged.observation.body().invocation, body.invocation);
     assert_eq!(serde_json::from_slice::<Value>(&staged.status).unwrap(), json!({
@@ -327,8 +327,19 @@ fn public_proof_command_projection_binds_status_to_fixed_invocation_without_reta
     assert_eq!(replay.observation, staged.observation);
     assert_eq!(replay.status, staged.status);
     let changed = br#"{"package":"queue","job":"check","environment":"windows-latest","result":"failure","dependents":["other"]}"#;
-    let wrong = CommandObservation::new(CommandObservationBody { status: value(changed), ..body }).unwrap();
+    let wrong = CommandObservation::new(CommandObservationBody { status: value(changed), ..body.clone() }).unwrap();
     assert!(project_public_command(&wrong, changed, None).unwrap_err().to_string().contains("dependents"));
+    // A host's command can never claim a hosted run: the public inbox admits
+    // only the capture-session identity.
+    for workflow in [".github/workflows/ci.yml", "owner/repo/.github/workflows/ci.yml@refs/heads/main"] {
+        let forged = CommandObservation::new(CommandObservationBody {
+            run: CommandRun { workflow: workflow.to_owned(), run_id: "123".to_owned(), attempt: 1 },
+            ..body.clone()
+        })
+        .unwrap();
+        let refused = project_public_command(&forged, status, None).unwrap_err().to_string();
+        assert!(refused.contains("non-public invocation metadata"), "{workflow}: {refused}");
+    }
 }
 
 #[test]
@@ -375,6 +386,7 @@ fn inbox_pending_replay_uses_exact_staged_bytes_and_refuses_replaced_members() {
     let accepted = ready(submit_saved(repo, remote, &recorded.bundle)).unwrap();
     assert_eq!(accepted.reference, staged.reference());
     assert_eq!(accepted.state, evidence_client::inbox::SubmissionState::Submitted);
+    assert!(recorded.bundle.path().join("inbox-created").exists());
     assert_eq!(ready(submit_saved(repo, remote, &recorded.bundle)).unwrap(), accepted);
     let deletion = std::process::Command::new("git").current_dir(bare.path())
         .args(["update-ref", "-d", &accepted.reference, &accepted.commit.0]).output().unwrap();
@@ -389,19 +401,246 @@ fn inbox_pending_replay_uses_exact_staged_bytes_and_refuses_replaced_members() {
     assert!(refused.to_string().contains("declared size"));
 }
 
+/// One recorded bundle with saved listings, an empty bare remote, and the
+/// submission the bundle prepares.
+struct Saved {
+    fixture: Fixture,
+    _dirs: crate::recording::Dirs,
+    bundle: evidence_client::pending::PendingBundle,
+    staged: evidence_client::inbox::ValidatedSubmission,
+    bare: tempfile::TempDir,
+}
+
+impl Saved {
+    fn new() -> Self {
+        use evidence_client::inbox::prepare_with_listings;
+        use evidence_client::keys::branch_digest;
+        use evidence_client::pending::PendingStore;
+        use evidence_client::recording::public_staging::save_listings;
+        use evidence_client::recording::{NativeFiles, RecordingRequest, record};
+        use evidence_client::Scope;
+
+        let mut fixture = Fixture::new();
+        let public = fixture.add_proof(
+            include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+            include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+        );
+        let dirs = crate::recording::dirs();
+        std::fs::write(dirs.run.join("queue-L1.xml"), &public).unwrap();
+        let context = RepositoryContext::rusty_biscuit();
+        let pending = PendingStore::open(&dirs.evidence, &context).unwrap();
+        let listing = fixture.manifest.cells[0].expected_listing.as_ref().unwrap();
+        let cell = fixture.manifest.cells[0].cell.clone();
+        let request = RecordingRequest {
+            context, source: fixture.manifest.source.clone(),
+            scope: Scope::Branch { digest: branch_digest(fixture.manifest.source.repository_id, "unpushed") },
+            plan: crate::recording::plan(json!({"cells":[{"package":"queue","environment":ENVIRONMENT,"gate":"L1","reusable":true}]})),
+            collection: fixture.members[&format!("collections/{}", fixture.manifest.collections[0].sha256)].clone(),
+            run_root: dirs.run.clone(),
+        };
+        let bundle = ready(record(&request, &fixture.git, &NativeFiles, &pending)).unwrap().bundle;
+        let extra = BTreeMap::from([(cell, fixture.members[&format!("blobs/sha256/{}", listing.sha256)].clone())]);
+        save_listings(bundle.path(), &extra).unwrap();
+        let staged = ready(prepare_with_listings(&fixture.git, &bundle, &extra)).unwrap();
+        let bare = tempfile::tempdir().unwrap();
+        gix::init_bare(bare.path()).unwrap();
+        Self { fixture, _dirs: dirs, bundle, staged, bare }
+    }
+
+    fn submit(&self, recovery: Option<evidence_client::inbox_transport::InboxRecovery<'_>>)
+        -> Result<evidence_client::inbox::SubmitReceipt, EvidenceError>
+    {
+        let remote = self.bare.path().to_str().unwrap();
+        ready(evidence_client::inbox_transport::submit_saved_with_recovery(
+            self.fixture._temp.path(), remote, &self.bundle, recovery,
+        ))
+    }
+
+    fn remote_tip(&self) -> Option<String> {
+        GixObjects::open(self.bare.path()).unwrap().resolve(self.staged.reference()).unwrap().map(|id| id.0)
+    }
+
+    fn state(&self, name: &str) -> bool {
+        self.bundle.path().join(name).exists()
+    }
+
+    /// A pre-receive hook that refuses every update, or none. Git for
+    /// Windows runs hooks through its bundled `sh`.
+    fn refuse_pushes(&self, refuse: bool) {
+        let hook = self.bare.path().join("hooks").join("pre-receive");
+        if !refuse {
+            std::fs::remove_file(hook).unwrap();
+            return;
+        }
+        std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+        std::fs::write(&hook, "#!/bin/sh\necho 'inbox closed for the fixture' >&2\nexit 1\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+    }
+}
+
+/// The forge after the protected ingester closed one lifetime of the ref:
+/// creation 9 (the lifetime `verify_fixture_inbox` verifies), then deletion.
+struct ClosedForge {
+    reference: String,
+    commit: ObjectId,
+    lifetimes: bool,
+}
+
+#[async_trait]
+impl evidence_client::provenance::InboxForge for ClosedForge {
+    async fn repository_id(&self) -> Result<u64, EvidenceError> {
+        Ok(RepositoryContext::rusty_biscuit().repository_id)
+    }
+    async fn inbox_refs(&self, _: Option<&str>) -> Result<evidence_client::provenance::InboxRefPage, EvidenceError> {
+        unreachable!("recovery reads one exact ref")
+    }
+    async fn inbox_ref(&self, reference: &str) -> Result<Option<evidence_client::provenance::InboxRef>, EvidenceError> {
+        assert_eq!(reference, self.reference);
+        Ok(None)
+    }
+    async fn activity(&self, reference: &str, _: Option<&str>) -> Result<evidence_client::provenance::ActivityPage, EvidenceError> {
+        use evidence_client::provenance::{Activity, ActivityKind, ActivityPage, Actor};
+        assert_eq!(reference, self.reference);
+        let entry = |id, kind, timestamp: &str| {
+            let (before, after) = match kind {
+                ActivityKind::Creation => (ObjectId("0".repeat(40)), self.commit.clone()),
+                _ => (self.commit.clone(), ObjectId("0".repeat(40))),
+            };
+            Activity { id, reference: reference.to_owned(), before, after, timestamp: timestamp.to_owned(), kind,
+                actor: Some(Actor { id: 8, login: "fixture-admin".to_owned() }) }
+        };
+        let entries = if self.lifetimes {
+            vec![entry(10, ActivityKind::Deletion, "2026-11-19T21:00:00Z"), entry(9, ActivityKind::Creation, "2026-11-19T20:00:00Z")]
+        } else {
+            Vec::new()
+        };
+        Ok(ActivityPage { entries, next: None })
+    }
+    async fn active_rules(&self, _: &str) -> Result<Vec<evidence_client::provenance::RuleFact>, EvidenceError> {
+        unreachable!("recovery reads no rules")
+    }
+    async fn permission(&self, _: &str) -> Result<Option<evidence_client::provenance::Permission>, EvidenceError> {
+        unreachable!("recovery reads no permission")
+    }
+}
+
+#[test]
+fn a_saved_submission_rejected_before_creating_its_ref_retries_once_the_remote_accepts() {
+    let saved = Saved::new();
+    saved.refuse_pushes(true);
+    let rejected = saved.submit(None).unwrap_err().to_string();
+    assert!(rejected.contains("[remote rejected]"), "{rejected}");
+    assert!(saved.remote_tip().is_none());
+    assert!(!saved.state("inbox-create-attempt"), "a rejected push proves it created nothing");
+    assert!(!saved.state("inbox-created"));
+
+    saved.refuse_pushes(false);
+    let accepted = saved.submit(None).unwrap();
+    assert_eq!(accepted.reference, saved.staged.reference());
+    assert_eq!(&accepted.commit, saved.staged.commit());
+    assert_eq!(accepted.state, evidence_client::inbox::SubmissionState::Submitted);
+    assert_eq!(saved.remote_tip(), Some(accepted.commit.0.clone()));
+    assert!(saved.state("inbox-created"));
+    // Replay against the identical ref is idempotent and pushes nothing.
+    saved.refuse_pushes(true);
+    assert_eq!(saved.submit(None).unwrap(), accepted);
+}
+
+#[test]
+fn a_saved_push_with_no_remote_status_stays_refused_until_its_lifetime_is_known() {
+    use crate::common::memory::MemoryStore;
+    use evidence_client::inbox_transport::InboxRecovery;
+
+    let saved = Saved::new();
+    // A push that crashed or lost its connection after the marker was
+    // written leaves only the marker.
+    std::fs::write(saved.bundle.path().join("inbox-create-attempt"), saved.staged.reference()).unwrap();
+    let refused = saved.submit(None).unwrap_err().to_string();
+    assert!(refused.contains("ended without a status from the remote"), "{refused}");
+    assert!(refused.contains("durable lifetime acknowledgment"), "{refused}");
+    assert!(saved.remote_tip().is_none(), "an uncertain attempt is never pushed again blindly");
+
+    let context = RepositoryContext::rusty_biscuit();
+    let store = MemoryStore::new();
+    let forge = ClosedForge { reference: saved.staged.reference().to_owned(), commit: saved.staged.commit().clone(), lifetimes: false };
+    let recovery = InboxRecovery { context: &context, forge: &forge, store: &store };
+    let unknown = saved.submit(Some(recovery)).unwrap_err().to_string();
+    assert!(unknown.contains("ended without a status from the remote"), "{unknown}");
+    assert!(unknown.contains("cannot verify the last closed inbox lifetime"), "{unknown}");
+    assert!(saved.remote_tip().is_none());
+}
+
+#[test]
+fn a_saved_ref_closed_after_creation_recovers_only_through_its_durable_disposition() {
+    use crate::common::memory::MemoryStore;
+    use evidence_client::inbox::SubmissionState;
+    use evidence_client::inbox_transport::InboxRecovery;
+    use evidence_client::keys::InputDescriptor;
+    use evidence_client::provenance::{record_ingestion, record_refusal};
+
+    let saved = Saved::new();
+    let accepted = saved.submit(None).unwrap();
+    let deletion = std::process::Command::new("git").current_dir(saved.bare.path())
+        .args(["update-ref", "-d", &accepted.reference, &accepted.commit.0]).output().unwrap();
+    assert!(deletion.status.success(), "{:?}", deletion.stderr);
+    let closed = saved.submit(None).unwrap_err().to_string();
+    assert!(closed.contains("was created by an earlier submission"), "{closed}");
+    assert!(closed.contains("durable lifetime acknowledgment"), "{closed}");
+
+    let context = RepositoryContext::rusty_biscuit();
+    let lifetime = crate::provenance::verify_fixture_inbox(saved.staged.clone()).provenance;
+    let forge = ClosedForge { reference: accepted.reference.clone(), commit: accepted.commit.clone(), lifetimes: true };
+    let empty = MemoryStore::new();
+    let pending = saved.submit(Some(InboxRecovery { context: &context, forge: &forge, store: &empty })).unwrap_err();
+    assert!(pending.to_string().contains("no unambiguous durable inbox disposition"), "{pending}");
+
+    let ingested = MemoryStore::new();
+    let cell = saved.fixture.manifest.cells[0].cell.clone();
+    ready(record_ingestion(&ingested, &context, &lifetime, &[(cell, InputDescriptor::Tree(ObjectId("a".repeat(40))))])).unwrap();
+    let stored = saved.submit(Some(InboxRecovery { context: &context, forge: &forge, store: &ingested })).unwrap();
+    assert_eq!(stored.state, SubmissionState::Stored);
+    assert_eq!(stored.commit, accepted.commit);
+    assert!(saved.remote_tip().is_none(), "an ingested lifetime is never recreated");
+
+    let refused = MemoryStore::new();
+    ready(record_refusal(&refused, &context, &lifetime, 1_796_328_000, "invalid payload")).unwrap();
+    let retried = saved.submit(Some(InboxRecovery { context: &context, forge: &forge, store: &refused })).unwrap();
+    assert_eq!(retried, accepted);
+    assert_eq!(saved.remote_tip(), Some(accepted.commit.0.clone()));
+}
+
+/// The forge as an inbox reader sees it: the source branch's tip, `main`'s
+/// tip, and the merged pull requests into `main`.
+#[derive(Default)]
 struct SourceForge {
     branch: Option<ObjectId>,
+    main: Option<ObjectId>,
+    merged: Vec<evidence_client::promotion::PullRequestFacts>,
+}
+
+impl SourceForge {
+    /// Only the source branch, at `branch`; `main` holds no such commit.
+    fn at(branch: Option<ObjectId>) -> Self {
+        Self { branch, ..Self::default() }
+    }
 }
 
 #[async_trait]
 impl evidence_client::Forge for SourceForge {
     async fn pull_request(&self, _: u64) -> Result<Option<evidence_client::promotion::PullRequestFacts>, EvidenceError> { Ok(None) }
     async fn merged_pull_requests(&self, _: Option<&str>) -> Result<evidence_client::promotion::PullRequestPage, EvidenceError> {
-        Ok(evidence_client::promotion::PullRequestPage { pulls: Vec::new(), next: None })
+        Ok(evidence_client::promotion::PullRequestPage { pulls: self.merged.clone(), next: None })
     }
     async fn branch_head(&self, name: &str) -> Result<Option<ObjectId>, EvidenceError> {
-        assert_eq!(name, "unpushed");
-        Ok(self.branch.clone())
+        match name {
+            "unpushed" => Ok(self.branch.clone()),
+            "main" => Ok(self.main.clone()),
+            other => panic!("no branch {other} in this fixture"),
+        }
     }
     async fn tag_target(&self, _: &str) -> Result<Option<ObjectId>, EvidenceError> { Ok(None) }
     async fn release(&self, _: &str) -> Result<Option<evidence_client::promotion::ReleaseFacts>, EvidenceError> { Ok(None) }
@@ -422,6 +661,11 @@ impl evidence_client::qualification::InboxReader for InboxRounds {
 fn decision_request(head: ObjectId, filter: Option<&str>) -> evidence_client::VerificationRequest {
     let repository = RepositoryContext::rusty_biscuit();
     let scope = evidence_client::Scope::Branch { digest: evidence_client::keys::branch_digest(repository.repository_id, "unpushed") };
+    decision_request_in(scope, head, filter)
+}
+
+fn decision_request_in(scope: evidence_client::Scope, head: ObjectId, filter: Option<&str>) -> evidence_client::VerificationRequest {
+    let repository = RepositoryContext::rusty_biscuit();
     let mut cell = json!({ "package": "queue", "environment": ENVIRONMENT, "gate": "L1", "reusable": true });
     if let Some(filter) = filter {
         cell["test_filter"] = json!(filter);
@@ -442,7 +686,7 @@ fn inbox_pass_waits_for_the_source_push_and_a_readable_durable_lane() {
     let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
     let store = crate::common::memory::MemoryStore::new();
     for (landed, readable, expected) in [(false, true, 0), (true, false, 0), (true, true, 1)] {
-        let forge = SourceForge { branch: landed.then(|| fixture.manifest.source.head.clone()) };
+        let forge = SourceForge::at(landed.then(|| fixture.manifest.source.head.clone()));
         let batch = InboxRound {
             verified: vec![crate::provenance::verify_fixture_inbox(submission.clone())],
             ..InboxRound::default()
@@ -465,6 +709,97 @@ fn inbox_pass_waits_for_the_source_push_and_a_readable_durable_lane() {
     }
 }
 
+/// How many cells an open-inbox read under `scope` at `head` credits from
+/// `verified` alone, over a readable empty store, and its rejections.
+fn inbox_read(
+    fixture: &Fixture, forge: &SourceForge, scope: evidence_client::Scope, head: &ObjectId,
+    verified: evidence_client::qualification::VerifiedInbox,
+) -> (usize, Vec<String>) {
+    use evidence_client::qualification::{InboxRound, evaluate_sources};
+    let request = decision_request_in(scope, head.clone(), None);
+    let store = crate::common::memory::MemoryStore::new();
+    let inbox = InboxRounds(Mutex::new([InboxRound { verified: vec![verified], ..InboxRound::default() }].into()));
+    let result = ready(evaluate_sources(
+        request.context(), &fixture.git, forge, Some(&store as &dyn evidence_client::ObjectStore), &request, Some(&inbox),
+    )).unwrap();
+    (result.accepted().count(), result.rejections.clone())
+}
+
+/// A branch submission whose tested commit `main` already reaches is main
+/// evidence: ingestion lands it on `main` and a main reader takes it from
+/// the open inbox, with no merged pull request, whether `main` is at the
+/// commit or past it. With `main` elsewhere (an unmerged branch head) it
+/// stays branch evidence that only the branch's own readers take.
+#[test]
+fn a_branch_submission_main_already_reaches_is_main_evidence_and_an_unmerged_one_is_its_branch_s() {
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let repository = RepositoryContext::rusty_biscuit();
+    let head = fixture.manifest.source.head.clone();
+    let raw = |id: &ObjectId| gix::ObjectId::from_bytes_or_panic(&id.to_raw().unwrap());
+    let tree = raw(&fixture.manifest.source.tree);
+    let past = commit(&fixture.repository, tree, Some(raw(&head)), "Merge of the tested commit\n");
+    let elsewhere = commit(&fixture.repository, tree, None, "Unrelated main\n");
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    let verified = || crate::provenance::verify_fixture_inbox(submission.clone());
+    let branch = evidence_client::Scope::Branch { digest: evidence_client::keys::branch_digest(repository.repository_id, "unpushed") };
+    assert_eq!(submission.manifest().source.reference, "refs/heads/unpushed", "a branch spelling, not main's");
+
+    for main in [head.clone(), past] {
+        let forge = SourceForge { branch: Some(head.clone()), main: Some(main.clone()), ..SourceForge::default() };
+        assert_eq!(ready(verified().landed_scope(&repository, &forge, &fixture.git)).unwrap(), Some(evidence_client::Scope::Main));
+        assert_eq!(inbox_read(&fixture, &forge, evidence_client::Scope::Main, &head, verified()).0, 1, "main at {}", main.0);
+        assert_eq!(inbox_read(&fixture, &forge, branch.clone(), &head, verified()).0, 1);
+    }
+
+    let forge = SourceForge { branch: Some(head.clone()), main: Some(elsewhere), ..SourceForge::default() };
+    assert_eq!(ready(verified().landed_scope(&repository, &forge, &fixture.git)).unwrap(), Some(branch.clone()));
+    let (main_credits, rejections) = inbox_read(&fixture, &forge, evidence_client::Scope::Main, &head, verified());
+    assert_eq!(main_credits, 0);
+    assert!(rejections.iter().any(|reason| reason.contains("outside the eligible landed scope")), "{rejections:?}");
+    assert_eq!(inbox_read(&fixture, &forge, branch, &head, verified()).0, 1, "the branch reader takes its own head");
+}
+
+/// A tested commit a squash merge left off `main` reaches a main reader
+/// only through a merged same-repository pull request that carried it, and
+/// ingestion keeps it on its branch, for promotion to move with its own
+/// merge and input checks. Without a merge, or from another repository's
+/// pull request, it is not main's.
+#[test]
+fn a_squash_merged_head_reaches_main_readers_only_through_its_merged_same_repository_pull_request() {
+    use evidence_client::promotion::PullRequestFacts;
+    let mut fixture = Fixture::new();
+    fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    let repository = RepositoryContext::rusty_biscuit();
+    let head = fixture.manifest.source.head.clone();
+    let tree = gix::ObjectId::from_bytes_or_panic(&fixture.manifest.source.tree.to_raw().unwrap());
+    let squash = commit(&fixture.repository, tree, None, "Squash merge of #7\n");
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+    let verified = || crate::provenance::verify_fixture_inbox(submission.clone());
+    let pull = |repository_id: u64| PullRequestFacts {
+        number: 7, head_repository_id: repository_id, head_ref: "refs/heads/unpushed".to_owned(),
+        head_sha: head.clone(), merge_commit: Some(squash.clone()),
+    };
+    let branch = evidence_client::Scope::Branch { digest: evidence_client::keys::branch_digest(repository.repository_id, "unpushed") };
+
+    let cases = [
+        (Vec::new(), None, 0),
+        (vec![pull(repository.repository_id + 1)], None, 0),
+        (vec![pull(repository.repository_id)], Some(branch), 1),
+    ];
+    for (merged, landed, credited) in cases {
+        let forge = SourceForge { branch: None, main: Some(squash.clone()), merged };
+        assert_eq!(ready(verified().landed_scope(&repository, &forge, &fixture.git)).unwrap(), landed);
+        assert_eq!(inbox_read(&fixture, &forge, evidence_client::Scope::Main, &squash, verified()).0, credited);
+    }
+}
+
 #[test]
 fn acknowledged_inbox_race_uses_the_durable_revision_and_keeps_narrowed_reuse_scoped() {
     use evidence_client::qualification::{InboxRound, evaluate_sources, persist_inbox};
@@ -484,7 +819,7 @@ fn acknowledged_inbox_race_uses_the_durable_revision_and_keeps_narrowed_reuse_sc
         .segments().unwrap().join("/");
     let request = decision_request(head.clone(), Some(filter));
     let wrong = decision_request(head.clone(), Some("test(=another)"));
-    let forge = SourceForge { branch: Some(head) };
+    let forge = SourceForge::at(Some(head));
     let store = crate::common::memory::MemoryStore::new();
     let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
     let verified = crate::provenance::verify_fixture_inbox(submission);
@@ -526,7 +861,7 @@ fn inbox_pass_cannot_hide_a_newer_durable_failure_and_pending_failures_stay_visi
     let failed = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
 
     let request = decision_request(head.clone(), None);
-    let forge = SourceForge { branch: Some(head) };
+    let forge = SourceForge::at(Some(head));
     let store = crate::common::memory::MemoryStore::new();
     let verified = crate::provenance::verify_fixture_inbox(failed.clone());
     ready(persist_inbox(request.context(), &store, request.scope(), &verified)).unwrap();
@@ -640,7 +975,7 @@ fn evaluate_with(
     fixture: &Fixture, store: &crate::common::memory::MemoryStore, inbox: &Relisting,
 ) -> evidence_client::VerificationResult {
     let request = decision_request(fixture.manifest.source.head.clone(), None);
-    let forge = SourceForge { branch: Some(fixture.manifest.source.head.clone()) };
+    let forge = SourceForge::at(Some(fixture.manifest.source.head.clone()));
     ready(evidence_client::qualification::evaluate_sources(
         request.context(), &fixture.git, &forge, Some(store as &dyn evidence_client::ObjectStore), &request, Some(inbox),
     )).unwrap()
@@ -788,7 +1123,7 @@ fn a_version_9_plan_gets_one_typed_outcome_per_requirement_while_its_sources_cha
         rounds: Mutex::new([round(&[&pass], &[&first]), round(&[&pass, &failure], &[&first, &second])].into()),
         relists: Mutex::new([listed(&[&first, &second]), listed(&[&first, &second])].into()),
     };
-    let forge = SourceForge { branch: Some(head.clone()) };
+    let forge = SourceForge::at(Some(head.clone()));
     let store = crate::common::memory::MemoryStore::new();
     let result = ready(evaluate_sources(
         request.context(), &fixture.git, &forge, Some(&store as &dyn evidence_client::ObjectStore), &request, Some(&inbox),
@@ -848,7 +1183,7 @@ fn a_version_9_check_that_compiles_dependents_is_never_reused() {
         }
     });
     let inbox = Relisting { rounds: Mutex::new([round(&[], &[])].into()), relists: Mutex::new([listed(&[])].into()) };
-    let forge = SourceForge { branch: Some(head) };
+    let forge = SourceForge::at(Some(head));
     let store = crate::common::memory::MemoryStore::new();
     let result = ready(evaluate_sources(
         request.context(), &fixture.git, &forge, Some(&store as &dyn evidence_client::ObjectStore), &request, Some(&inbox),
@@ -864,7 +1199,7 @@ fn a_version_9_check_that_compiles_dependents_is_never_reused() {
 // --- version 2: attempt proofs through the public inbox ------------------------
 
 /// The only observation of `fixture`'s test collection.
-fn observation_id(fixture: &Fixture) -> String {
+pub(crate) fn observation_id(fixture: &Fixture) -> String {
     let member = &fixture.manifest.collections[0];
     let collection: Value = serde_json::from_slice(&fixture.members[&format!("collections/{}", member.sha256)]).unwrap();
     collection["observations"][0]["observation_id"].as_str().unwrap().to_owned()
@@ -889,7 +1224,7 @@ fn listing_proof(fixture: &Fixture) -> evidence_client::contracts::AttemptProof 
 
 /// The passing hook fixture at version 2 with `proof` keyed by its
 /// observation.
-fn proven_fixture() -> Fixture {
+pub(crate) fn proven_fixture() -> Fixture {
     let mut fixture = Fixture::new();
     fixture.add_proof(
         include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
@@ -1074,7 +1409,7 @@ fn an_inbox_test_proof_reaches_the_execution_qualifier() {
     use evidence_client::qualification::{InboxRound, evaluate_sources};
     let mut fixture = proven_fixture();
     let request = decision_request(fixture.manifest.source.head.clone(), None);
-    let forge = SourceForge { branch: Some(fixture.manifest.source.head.clone()) };
+    let forge = SourceForge::at(Some(fixture.manifest.source.head.clone()));
     let store = crate::common::memory::MemoryStore::new();
     let mut accepted = Vec::new();
     for proofs in [None, fixture.manifest.attempt_proofs.take()] {
@@ -1094,8 +1429,122 @@ fn an_inbox_test_proof_reaches_the_execution_qualifier() {
     assert_eq!(accepted, [(1, false), (0, true)]);
 }
 
+#[test]
+fn a_version_9_plan_leaves_a_proofless_pass_unproved_in_the_inbox_and_in_its_durable_copy() {
+    use evidence_client::qualification::{InboxRound, Outcome, evaluate_sources, persist_inbox};
+    let mut fixture = proven_fixture();
+    let id = observation_id(&fixture);
+    crate::lifecycle::qualify_on_windows(fixture.manifest.attempt_proofs.as_mut().unwrap().get_mut(&id).unwrap());
+    let head = fixture.manifest.source.head.clone();
+    let plan = evidence_client::qualification::Plan::from_bytes(&crate::lifecycle::plan_of(&[ENVIRONMENT], false), "plan").unwrap();
+    let legacy = decision_request(head.clone(), None);
+    let request =
+        evidence_client::VerificationRequest::every_cell(legacy.context().clone(), legacy.scope().clone(), head.clone(), plan).unwrap();
+    let forge = SourceForge::at(Some(head));
+    let proven = fixture.manifest.attempt_proofs.take();
+    for proofs in [None, proven] {
+        let expected = if proofs.is_some() { (Outcome::Passed, None) } else { (Outcome::Unproved, Some("execution-unproved")) };
+        fixture.manifest.attempt_proofs = proofs;
+        let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
+        let store = crate::common::memory::MemoryStore::new();
+        let open = InboxRounds(Mutex::new([InboxRound {
+            verified: vec![crate::provenance::verify_fixture_inbox(submission.clone())],
+            ..InboxRound::default()
+        }].into()));
+        let evaluate = |inbox: &InboxRounds| {
+            ready(evaluate_sources(
+                request.context(), &fixture.git, &forge, Some(&store as &dyn evidence_client::ObjectStore), &request, Some(inbox),
+            ))
+            .unwrap()
+        };
+        let read = evaluate(&open);
+        assert_eq!(outcome(&read), expected, "the open inbox: {:?}", read.rejections);
+        assert_eq!(read.accepted().count(), usize::from(expected.0 == Outcome::Passed));
+
+        ready(persist_inbox(request.context(), &store, request.scope(), &crate::provenance::verify_fixture_inbox(submission))).unwrap();
+        let durable = evaluate(&InboxRounds(Mutex::new([InboxRound::default()].into())));
+        assert!(durable.consulted_inbox.is_empty());
+        assert_eq!(outcome(&durable), expected, "the durable copy: {:?}", durable.rejections);
+    }
+}
+
 /// A submission of `alpha`'s passing `check` on `ubuntu-latest`, with an
 /// attempt proof when `proven`; its command observation ID.
+/// A hook test proof whose companion activity cites the cell's public
+/// companion record: the record is admitted as a member only while it is
+/// its own projection and records the activity's outcome.
+#[test]
+fn an_inbox_test_proof_may_cite_its_public_companion_record_and_nothing_else() {
+    use evidence_client::contracts::{CompanionActivity, SupplementalRef};
+    use evidence_client::recording::staged::{companion_record_name, project_public_companions};
+    let submit = |record: &[u8], outcome: &str| {
+        let mut fixture = proven_fixture();
+        let id = observation_id(&fixture);
+        let cell = fixture.manifest.cells[0].cell.clone();
+        let name = companion_record_name(&cell.package, &cell.gate, &cell.environment);
+        let reference = MemberRef::of(record);
+        fixture.members.insert(format!("blobs/sha256/{}", reference.sha256), record.to_vec());
+        fixture.manifest.attachments.push(reference.clone());
+        fixture.manifest.attachments.sort();
+        let proof = fixture.manifest.attempt_proofs.as_mut().unwrap().get_mut(&id).unwrap();
+        proof.coverage.companions = vec![CompanionActivity { name: "frontend".to_owned(), outcome: outcome.to_owned(), references: vec![name.clone()] }];
+        proof.coverage.references.push(SupplementalRef { name, sha256: reference.sha256, bytes: reference.bytes });
+        proof.coverage.references.sort_by(|left, right| left.name.cmp(&right.name));
+        ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).map_err(|error| error.to_string())
+    };
+    let public = project_public_companions(br#"{"frontend":{"outcome":"success","duration_s":2,"counts":null}}"#).unwrap();
+    assert_eq!(public, br#"{"frontend":{"outcome":"success"}}"#, "only the outcome survives the projection");
+    submit(&public, "pass").expect("the record of its own activity is admitted");
+
+    let refused = |record: &[u8], outcome: &str, why: &str| {
+        let error = submit(record, outcome).expect_err(why);
+        assert!(error.contains("public companion record"), "{why}: {error}");
+    };
+    refused(&public, "fail", "a record whose outcome disagrees with the activity");
+    refused(br#"{"frontend":{"outcome":"success","duration_s":2}}"#, "pass", "a record that is not its own projection");
+    refused(br#"{"other":{"outcome":"success"}}"#, "pass", "a record of another suite");
+}
+
+/// A local producer that claims a CI workflow run for its command
+/// observation is refused, though every byte it cites is intact: only the
+/// local capture identity is a local command run.
+#[test]
+fn an_inbox_command_observation_claiming_a_ci_workflow_run_is_refused() {
+    use evidence_client::contracts::{ArtifactRef, CommandObservation, CommandObservationBody, CommandRun, Invocation};
+    let mut fixture = Fixture::in_environment("ubuntu-latest");
+    let source = fixture.manifest.source.clone();
+    let status = br#"{"package":"alpha","job":"check","environment":"ubuntu-latest","result":"failure","dependents":[]}"#.to_vec();
+    let artifact = |reference: &str, bytes: &[u8]| ArtifactRef {
+        reference: reference.to_owned(), sha256: biscuit_hash::sha256_hash_bytes(bytes), bytes: bytes.len() as u64,
+    };
+    for workflow in [".github/workflows/ci.yml", "owner/repo/.github/workflows/ci.yml@refs/heads/main"] {
+        let forged = CommandObservation::new(CommandObservationBody {
+            repository_id: source.repository_id, environment: "ubuntu-latest".to_owned(),
+            head: source.head.0.clone(), tree: source.tree.0.clone(),
+            run: CommandRun { workflow: workflow.to_owned(), run_id: "500".to_owned(), attempt: 1 },
+            package: "alpha".to_owned(), gate: "check".to_owned(), gate_input_identity: "a".repeat(64),
+            invocation: Invocation { command: "check".to_owned(), target_kinds: vec!["lib".to_owned(), "test".to_owned()],
+                dependents: Vec::new(), companions: Vec::new() },
+            outcome: "fail".to_owned(), status: artifact("status-alpha-check-ubuntu-latest/status.json", &status),
+            completion: None, retry_of: None,
+        }).unwrap();
+        let collection = forged.canonical().into_bytes();
+        fixture.members = BTreeMap::from([
+            (format!("collections/{}", MemberRef::of(&collection).sha256), collection.clone()),
+            (format!("blobs/sha256/{}", MemberRef::of(&status).sha256), status.clone()),
+        ]);
+        fixture.manifest.cells = vec![InboxCell {
+            cell: CellKey { package: "alpha".to_owned(), environment: "ubuntu-latest".to_owned(), gate: "check".to_owned() },
+            inputs: format!("tree-{}", source.tree.0), expected_listing: None,
+        }];
+        fixture.manifest.collections = vec![MemberRef::of(&collection)];
+        fixture.manifest.attachments = vec![MemberRef::of(&status)];
+        fixture.manifest.attempt_proofs = None;
+        let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap_err().to_string();
+        assert!(error.contains("non-public invocation metadata"), "{workflow}: {error}");
+    }
+}
+
 fn command_submission(fixture: &mut Fixture, proven: bool) -> (evidence_client::inbox::ValidatedSubmission, String) {
     use evidence_client::contracts::{ArtifactRef, CommandObservation, CommandObservationBody, CommandRun, Invocation, OriginalContext};
     use evidence_client::recording::staged::project_public_command;
@@ -1108,7 +1557,7 @@ fn command_submission(fixture: &mut Fixture, proven: bool) -> (evidence_client::
     let artifact = |reference: &str, bytes: &[u8]| ArtifactRef {
         reference: reference.to_owned(), sha256: biscuit_hash::sha256_hash_bytes(bytes), bytes: bytes.len() as u64,
     };
-    let run = CommandRun { workflow: ".github/workflows/ci.yml".to_owned(), run_id: "500".to_owned(), attempt: 1 };
+    let run = CommandRun { workflow: evidence_client::recording::staged::LOCAL_COMMAND_WORKFLOW.to_owned(), run_id: "500".to_owned(), attempt: 1 };
     let original = CommandObservation::new(CommandObservationBody {
         repository_id: source.repository_id, environment: "ubuntu-latest".to_owned(),
         head: source.head.0.clone(), tree: source.tree.0.clone(), run: run.clone(),
@@ -1172,7 +1621,7 @@ fn an_inbox_command_observation_qualifies_through_the_shared_resolver_before_and
     let mut fixture = Fixture::in_environment("ubuntu-latest");
     let head = fixture.manifest.source.head.clone();
     let request = contracted_v9_request(&head);
-    let forge = SourceForge { branch: Some(head.clone()) };
+    let forge = SourceForge::at(Some(head.clone()));
     let (unproven, _) = command_submission(&mut fixture, false);
     let (proven, id) = command_submission(&mut fixture, true);
     let evaluate = |store: &crate::common::memory::MemoryStore, submissions: Vec<evidence_client::inbox::ValidatedSubmission>| {

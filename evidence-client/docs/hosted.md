@@ -103,12 +103,33 @@ evidence-client hosted emit --envelope-version 2 --plan plan.json \
   --target x86_64-unknown-linux-gnu --profile test --linker cc
 ```
 
+A capturing workflow sets `PYTHONDONTWRITEBYTECODE: "1"` in its
+workflow-level `env:`, so no step writes `__pycache__` into the checkout the
+capture checks; the WSL2 workflow also lists it in `WSLENV`, the only way a
+host variable reaches the guest (see
+[recording.md](recording.md#before-launch-begin) for why). A
+`tools/test-toolkit` contract test fails when any step of a capturing job
+could write bytecode.
+
+The compiler, target, profile, flags, Cargo configuration, linker, and
+runner tools passed to `hosted emit` are what
+[`capture observe`](cli.md#capture-observe) printed on the runner after
+its provisioning steps, never copied from the plan's environment record
+(see [recording.md](recording.md#observing-the-execution)). The test job
+observes with `--profile test` and the capabilities it provisions
+(`--provides ai-provider-stubs --provides l2-serial`); when the observation
+is withheld, the step fails and the cell's envelope is written without a
+proof.
+
 An archive run adds `--archive-build-key`, `--archive-sha256`, and
-`--archive-verdict verified|rejected` (all three or none). A gate that
+`--archive-verdict verified|rejected` (all three or none). Its build
+settings are the verified manifest's `identity`, and it observes only its
+runner tools (`capture observe --tools-only`), as the WSL2 guest does. A gate that
 failed finishes a **failing** proof, which is kept like a passing one. When
 the capture cannot finish (for example the checkout changed), the envelope
 is still written, without a proof, and the reason is printed as a
-`::warning` annotation: the observation is never lost to its proof.
+`::warning` annotation: the observation is never lost to its proof, though
+under a version-9 plan a pass without one is unproved.
 
 The emitter refuses a proof that does not fit its envelope:
 
@@ -145,6 +166,11 @@ evidence-client hosted command-proof --plan plan.json --cell alpha/ubuntu-latest
   --capture-staging … --capture-session … --rust … --target … --profile … --linker …
 ```
 
+The check and lint jobs observe with `--profile dev`, the profile
+`cargo check` and `cargo clippy` build; the lint job also passes the pinned
+`zed-extension` commit with `--tool`, and its `RUSTFLAGS: "-D warnings"` is
+what the verifier adds to the environment's flags for a lint cell.
+
 The proof is of the command observation the import will assemble from the
 status (and the completion record, when given; a passing command needs one).
 Without a capture, or when the proof is refused, it writes nothing, removes
@@ -152,7 +178,12 @@ any file at `--out`, and exits 1 with the reason as a `::warning`.
 
 ### Proof mode in the workflows
 
-`_package-ci.yml` and `_wsl-ci.yml` take one input, `evidence-proof`:
+`_package-ci.yml` and `_wsl-ci.yml` take one input, `evidence-proof`. No
+caller chooses it: `ci.yml`'s scope job reads the
+[activation decision](cutover.md#activate-the-attempt-proof-generations)
+once and passes its `proof_writes` value down through `_area-ci.yml`, so it
+is `attempt-proof` only when canonical main's authority is `r2` and its pin
+advertises the attempt-proof generations.
 
 | Value | What each producer records |
 | --- | --- |
@@ -167,6 +198,14 @@ the version 1 envelope. Every capture step is advisory: none can change a
 cell's verdict, and none holds a credential. The Git-note publisher
 (`hosted_observations.py publish`) reads only version 1, so proof mode is
 for runs whose evidence authority is `r2`.
+
+A second input, the required boolean `evidence-writes`, is the scope job's
+`evidence_writes` output. When it is `false` (the decision is `refused`, or
+it could not be read), no producer records an envelope or an attempt proof,
+installs the client, or begins a capture, in either mode. Status and
+completion records are still uploaded, because the area's coverage audit
+reads them, and the scope job uploads a `ci-evidence-writes-refused`
+artifact, which makes `hosted ingest` refuse the run (below).
 
 ## Importing a run: `hosted ingest`
 
@@ -209,7 +248,11 @@ Nothing of the run is written (exit 1) unless GitHub reports all of this:
   `main`'s history is missing, is refused, so `main/` receives observations
   only at a verified commit of `main`'s history;
 - `/git/commits/<head>` names the tree the local `--repo` object database
-  has for that head (when it has the commit at all).
+  has for that head (when it has the commit at all);
+- the run lists no `ci-evidence-writes-refused` artifact
+  (`hosted::WRITES_REFUSED_ARTIFACT`): its scope job withheld evidence
+  writes, so its status and completion records are audit records, not
+  evidence. Only an artifact GitHub lists under this run and head counts.
 
 ```sh
 # a post-merge run of main: the checkout needs main's full history
@@ -317,7 +360,7 @@ be imported has an `error` field instead of the counts.
 | Exit | Meaning |
 | --- | --- |
 | 0 | every artifact was written, or there was nothing to write |
-| 1 | a run was refused (fork, other event, branch, workflow, repository, or attempt, mismatched pull request, a `main` run's head not verified as `main`'s history); nothing of it was written |
+| 1 | a run was refused (fork, other event, branch, workflow, repository, or attempt, mismatched pull request, a `main` run's head not verified as `main`'s history, withheld evidence writes); nothing of it was written |
 | 2 | invalid flags, or `--repository` is not this repository |
 | 3 | at least one artifact was rejected; the others were written |
 | 5 | a run or its artifact list could not be read from GitHub (with `--recent`, such a run counts as 3) |

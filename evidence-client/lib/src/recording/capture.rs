@@ -49,7 +49,7 @@ use crate::keys::{CellKey, RepositoryContext, Scope};
 use crate::pending::{BundleTarget, MemberRef, PendingBundle, PendingManifest, PendingStore, SourceContext};
 use crate::qualification::{CoverageMode, PLAN_SIZE_LIMIT, Plan, ProofFile, feature_list};
 
-use super::{CommandEvidence, NativeFiles, RecordingRequest, TestOutcome, record_with_commands};
+use super::{CommandEvidence, NativeFiles, RecordingRequest, RetryChain, TestOutcome, record_carrying};
 
 /// The session document's file in staging.
 pub const SESSION_FILE: &str = "session.json";
@@ -453,6 +453,16 @@ pub fn cargo_config_identity(list: &Json) -> Result<String, EvidenceError> {
     Ok(identity(&canonical(list)))
 }
 
+fn build_settings(build: &ActualBuild) -> BuildSettings {
+    BuildSettings {
+        profile: build.profile.clone(),
+        features: Vec::new(),
+        flags: build.flags.clone(),
+        config_sha256: build.config_sha256.clone(),
+        linker: build.linker.clone(),
+    }
+}
+
 /// One companion activity of one selected cell and the reports proving it,
 /// relative to the run root.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -471,6 +481,10 @@ pub struct CompanionOutcome {
 pub struct CommandCapture {
     pub observation: Vec<u8>,
     pub argv: Vec<String>,
+    /// The build settings this command ran with, when they are not the
+    /// request's: one capture that ran tests and a lint built each with its
+    /// own profile and flags.
+    pub build: Option<ActualBuild>,
 }
 
 /// What [`finish`] records.
@@ -497,6 +511,11 @@ pub struct FinishRequest {
     pub archive: Option<ArchiveProof>,
     pub companions: Vec<CompanionOutcome>,
     pub writes: ProofWrites,
+    /// The recorded chain of each bound predecessor the collection carries
+    /// beside this run's observations ([`super::recorded_retry_chain`]). A
+    /// carried observation is recorded as it was stored: it gets no new
+    /// proof and none of its bytes are read from the run root.
+    pub retried: Vec<RetryChain>,
 }
 
 /// A finished capture.
@@ -506,8 +525,9 @@ pub struct Finished {
     /// The recorded test outcome, never `Passed` for an attempt that did not
     /// complete.
     pub test: TestOutcome,
-    /// Whether the session was reusable, the attempt completed, and every
-    /// after check passed.
+    /// Whether the session was reusable, the attempt completed, every after
+    /// check passed, and every observation got a proof of every planned
+    /// activity.
     pub reusable: bool,
     pub smoke: Vec<SmokeReason>,
     /// The after checks as the proofs record them.
@@ -517,9 +537,169 @@ pub struct Finished {
     /// Each observation's proof, by original ID; staged only under
     /// [`ProofWrites::AttemptProof`].
     pub proofs: BTreeMap<String, AttemptProof>,
-    /// Observations that got no proof, and why.
+    /// Observations that got no proof, or whose proof lacks a planned
+    /// companion activity, and why.
     pub unproved: Vec<String>,
     pub writes: ProofWrites,
+}
+
+/// A public run-root member a local activity cites: `(name, bytes)`.
+pub type RunMember = (String, Vec<u8>);
+
+/// A lint or check a host ran inside a capture session, as [`finish`]
+/// records it: the public command observation and the bytes it cites,
+/// which the caller writes into the run root under their names first.
+#[derive(Debug, Clone)]
+pub struct LocalCommand {
+    pub capture: CommandCapture,
+    /// `(run-root name, bytes)` of the public status and, for a pass, the
+    /// public completion record.
+    pub members: Vec<RunMember>,
+}
+
+/// The command observation of `cell`, which `session` bound and this host
+/// ran: its run is the capture session itself
+/// ([`super::staged::LOCAL_COMMAND_WORKFLOW`], the session ID, attempt 1),
+/// its invocation the plan cell's, its outcome the status's `result`, and
+/// its artifacts the public projections of `status` and `completion`
+/// (`completion.py`'s record, written with that run ID and attempt). It is
+/// the form the public inbox admits, so its ID is final.
+///
+/// # Errors
+///
+/// `InvalidInput` for a cell the session did not bind or that is not a
+/// lint or check, a status whose `result` is neither `success` nor
+/// `failure` (unfinished work proves nothing), or artifacts the projection
+/// refuses; as the gate-input identity for an unreadable head.
+#[allow(clippy::too_many_arguments)]
+pub async fn local_command(
+    session: &Session,
+    context: &RepositoryContext,
+    git: &dyn GitObjects,
+    cell: &CellKey,
+    status: &[u8],
+    completion: Option<&[u8]>,
+    argv: Vec<String>,
+    build: Option<ActualBuild>,
+) -> Result<LocalCommand, EvidenceError> {
+    use crate::contracts::{ArtifactRef, CommandObservationBody, CommandRun};
+    use crate::hosted::{COMPLETION_FILE, STATUS_FILE, command_body, completion_artifact, status_artifact};
+
+    let document = session.document();
+    if !COMMAND_GATES.contains(&cell.gate.as_str()) || !document.cells.contains(cell) {
+        return Err(invalid(format!("{} is not a lint or check cell this capture bound", spell_cell(cell))));
+    }
+    let planned = session.plan.cell(cell).ok_or_else(|| invalid(format!("{} is not a cell of the plan", spell_cell(cell))))?;
+    let result = load_strict(status, MEMBER_LIMIT)
+        .map_err(|problem| invalid(format!("the status of {}: {problem}", spell_cell(cell))))?
+        .as_object()
+        .and_then(|status| status.get("result"))
+        .and_then(Json::as_str)
+        .map(str::to_owned);
+    let outcome = match result.as_deref() {
+        Some("success") => "pass",
+        Some("failure") => "fail",
+        _ => return Err(invalid(format!("the status of {} records neither a success nor a failure", spell_cell(cell)))),
+    };
+    let artifact = |reference: String, bytes: &[u8]| ArtifactRef {
+        reference,
+        sha256: biscuit_hash::sha256_hash_bytes(bytes),
+        bytes: bytes.len() as u64,
+    };
+    let run = CommandRun { workflow: super::staged::LOCAL_COMMAND_WORKFLOW.to_owned(), run_id: session.id.clone(), attempt: 1 };
+    let body: CommandObservationBody = command_body(
+        git,
+        context,
+        &session.plan,
+        planned,
+        &document.head,
+        &document.tree,
+        run,
+        outcome,
+        artifact(format!("{}/{STATUS_FILE}", status_artifact(&cell.package, &cell.gate, &cell.environment)), status),
+        completion.map(|bytes| artifact(format!("{}/{COMPLETION_FILE}", completion_artifact(&cell.package, &cell.gate, &cell.environment)), bytes)),
+    )
+    .await?;
+    let original = CommandObservation::new(body).map_err(|error| error.into_input_error("the command observation"))?;
+    let public = super::staged::project_public_command(&original, status, completion)?;
+    let body = public.observation.body();
+    let mut members = vec![(body.status.reference.clone(), public.status.clone())];
+    if let Some((reference, bytes)) = body.completion.as_ref().zip(public.completion.as_ref()) {
+        members.push((reference.reference.clone(), bytes.clone()));
+    }
+    Ok(LocalCommand {
+        capture: CommandCapture { observation: public.observation.canonical().into_bytes(), argv, build },
+        members,
+    })
+}
+
+/// The companion activities of `cell` that `results` (the document
+/// `companion_suites.py --out` writes) records for the cell's planned
+/// suites, each citing the cell's public companion record, and that record
+/// as `(run-root name, bytes)` for the caller to place in the run root. A
+/// planned suite the results do not record gets no activity, so it stays
+/// unproved.
+///
+/// # Errors
+///
+/// `InvalidInput` when `results` is not a companion results document
+/// ([`super::staged::project_public_companions`]) or the session does not
+/// bind `cell`.
+pub fn local_companions(
+    session: &Session,
+    cell: &CellKey,
+    results: &[u8],
+) -> Result<(Vec<CompanionOutcome>, RunMember), EvidenceError> {
+    if !session.document.cells.contains(cell) {
+        return Err(invalid(format!("{} is not a cell this capture bound", spell_cell(cell))));
+    }
+    let record = super::staged::project_public_companions(results)?;
+    let name = super::staged::companion_record_name(&cell.package, &cell.gate, &cell.environment);
+    let recorded = load_strict(&record, MEMBER_LIMIT).map_err(|problem| invalid(problem.to_string()))?;
+    let planned = session.plan.cell(cell).map(|planned| planned.companions.as_slice()).unwrap_or_default();
+    let outcomes = planned
+        .iter()
+        .filter_map(|companion| {
+            let outcome = recorded.as_object()?.get(&companion.name)?.as_object()?.get("outcome")?.as_str()?;
+            Some(CompanionOutcome {
+                package: cell.package.clone(),
+                gate: cell.gate.clone(),
+                name: companion.name.clone(),
+                outcome: if outcome == "success" { "pass" } else { "fail" }.to_owned(),
+                reports: vec![name.clone()],
+            })
+        })
+        .collect();
+    Ok((outcomes, (name, record)))
+}
+
+/// [`local_companions`] for the results document a local or rig producer
+/// staged at `results`, with the public companion record written into
+/// `run_root`, where its activities cite it. No staged document is no
+/// activity: the cell's planned suites then stay unproved.
+///
+/// # Errors
+///
+/// What [`local_companions`] refuses, and `Unavailable` when `results`
+/// exists but cannot be read or the record cannot be written.
+pub fn staged_companions(
+    session: &Session,
+    cell: &CellKey,
+    results: &Path,
+    run_root: &Path,
+) -> Result<Vec<CompanionOutcome>, EvidenceError> {
+    let bytes = match std::fs::read(results) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(disk(results, error)),
+    };
+    let (outcomes, (name, record)) = local_companions(session, cell, &bytes)?;
+    let path = run_root.join(&name);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| disk(parent, error))?;
+    }
+    std::fs::write(&path, record).map_err(|error| disk(&path, error))?;
+    Ok(outcomes)
 }
 
 /// [`LocalBytes`] that reads only under the capture's validated copies, so
@@ -639,8 +819,11 @@ fn sorted_unique(mut references: Vec<SupplementalRef>) -> Vec<SupplementalRef> {
 /// archive proof in native mode or none in archive mode; no collection and
 /// no command; a collection without a nextest version; an observation of a
 /// cell, head, tree, or environment the session did not bind, or retrying
-/// an observation it did not name; a companion of an unselected cell; or
-/// anything [`record_with_commands`] refuses. `Unavailable` for a disk
+/// an observation it did not name; a carried chain of a predecessor the
+/// session did not bind, or of another head or tree; a test observation that
+/// retries a carried observation other than a bound predecessor; a command
+/// observation that retries one outside its own run; a companion of an
+/// unselected cell; or anything [`super::record_with_commands`] refuses. `Unavailable` for a disk
 /// failure. Staging is left in place on every path.
 pub async fn finish(
     request: &FinishRequest,
@@ -724,7 +907,27 @@ pub async fn finish(
             document.tree
         )));
     }
-    let tested: BTreeSet<&str> = parsed.observation_ids().collect();
+    let mut carried = BTreeSet::new();
+    for chain in &request.retried {
+        if document.predecessors.binary_search(&chain.predecessor().to_owned()).is_err() {
+            return Err(invalid(format!(
+                "the capture carries the recorded chain of {}, which it did not bind before launch",
+                chain.predecessor()
+            )));
+        }
+        if (chain.cell().environment.as_str(), chain.head(), chain.tree()) != (environment.as_str(), document.head.as_str(), document.tree.as_str()) {
+            return Err(invalid(format!(
+                "the carried chain of {} is of {} at head {}, and the capture bound {environment} at head {}",
+                chain.predecessor(),
+                chain.cell().environment,
+                chain.head(),
+                document.head
+            )));
+        }
+        carried.extend(chain.observations().iter().map(|observation| observation.id()));
+    }
+    // This run's own observations; a carried one was recorded by its own run.
+    let tested: BTreeSet<&str> = parsed.observation_ids().filter(|id| !carried.contains(id)).collect();
     let retried = |id: &str, retry_of: Option<&str>, own: &BTreeSet<&str>| match retry_of {
         Some(previous) if !own.contains(previous) && document.predecessors.binary_search(&previous.to_owned()).is_err() => {
             Err(invalid(format!("observation {id} retries {previous}, which the capture did not bind before launch")))
@@ -740,6 +943,9 @@ pub async fn finish(
                 observation.package(),
                 observation.gate()
             )));
+        }
+        if carried.contains(observation.id()) {
+            continue;
         }
         retried(observation.id(), observation.retry_of(), &tested)?;
         references.extend(observation.reports().into_iter().map(|report| report.path));
@@ -773,11 +979,22 @@ pub async fn finish(
         if let Some(completion) = &body.completion {
             references.insert(completion.reference.clone());
         }
-        commands.push((observation, capture.argv.clone()));
+        commands.push((observation, capture.argv.clone(), capture.build.clone()));
     }
-    let own_commands: BTreeSet<&str> = commands.iter().map(|(observation, _)| observation.id()).collect();
-    for (observation, _) in &commands {
-        retried(observation.id(), observation.body().retry_of.as_deref(), &own_commands)?;
+    // A command retry resolves only within its original run, so a bound
+    // predecessor outside the capture cannot be one.
+    let own_commands: BTreeMap<&str, &CommandObservation> =
+        commands.iter().map(|(observation, _, _)| (observation.id(), observation)).collect();
+    for (observation, _, _) in &commands {
+        let body = observation.body();
+        if let Some(previous) = body.retry_of.as_deref()
+            && own_commands.get(previous).is_none_or(|earlier| earlier.body().run != body.run)
+        {
+            return Err(invalid(format!(
+                "command observation {} retries {previous}, which is not a command of its own run in this capture; a command retry stays within its original run",
+                observation.id()
+            )));
+        }
     }
     for companion in &request.companions {
         references.extend(companion.reports.iter().cloned());
@@ -787,7 +1004,7 @@ pub async fn finish(
     let copies = copy_members(&references, &request.run_root, &members, local).await?;
     let evidence: Vec<CommandEvidence> = commands
         .iter()
-        .map(|(observation, _)| {
+        .map(|(observation, _, _)| {
             let body = observation.body();
             let status = copies.get(&body.status.reference).cloned().ok_or_else(|| {
                 invalid(format!("command observation {} cites status {}, which the run root does not hold", observation.id(), body.status.reference))
@@ -810,13 +1027,7 @@ pub async fn finish(
             mode: document.mode,
             platform,
             tools: request.tools.clone(),
-            build: BuildSettings {
-                profile: request.build.profile.clone(),
-                features: Vec::new(),
-                flags: request.build.flags.clone(),
-                config_sha256: request.build.config_sha256.clone(),
-                linker: request.build.linker.clone(),
-            },
+            build: build_settings(&request.build),
             archive: request.archive.clone(),
         },
         copies: &copies,
@@ -830,7 +1041,7 @@ pub async fn finish(
 
     let mut proofs = BTreeMap::new();
     let mut unproved = Vec::new();
-    for observation in parsed.observations() {
+    for observation in parsed.observations().iter().filter(|observation| !carried.contains(observation.id())) {
         let cell = CellKey { package: observation.package().to_owned(), environment: environment.clone(), gate: observation.gate().to_owned() };
         let listing = ProofFile::ExpectedListing.name(&cell.package, &cell.gate);
         let Some(listing_bytes) = copies.get(&listing) else {
@@ -868,11 +1079,15 @@ pub async fn finish(
         };
         proofs.insert(observation.id().to_owned(), proof);
     }
-    for (observation, argv) in &commands {
+    for (observation, argv, build) in &commands {
         let body = observation.body();
         let cell = CellKey { package: body.package.clone(), environment: environment.clone(), gate: body.gate.clone() };
         let mut cited = Vec::new();
         let companions = parts.companions(&cell, &mut cited, &mut unproved);
+        let mut execution = parts.execution_with(features_of(&cell.package, &cell.gate), false);
+        if let Some(build) = build {
+            execution.build = BuildSettings { features: execution.build.features, ..build_settings(build) };
+        }
         let proof = AttemptProof {
             binding: ProofBinding {
                 cell: cell.clone(),
@@ -881,7 +1096,7 @@ pub async fn finish(
                 original: OriginalContext::Run(body.run.clone()),
             },
             checkout: parts.checkout,
-            execution: parts.execution_with(features_of(&cell.package, &cell.gate), false),
+            execution,
             coverage: CoverageProof {
                 selection: Selection::Command { argv: argv.clone(), target_kinds: body.invocation.target_kinds.clone() },
                 backends: Vec::new(),
@@ -891,6 +1106,24 @@ pub async fn finish(
         };
         proofs.insert(observation.id().to_owned(), proof);
     }
+    // An adapter that ran the cell without one of its planned companion
+    // suites, or whose suite failed, proves less than the cell requires;
+    // say so, so the attempt is never reported reusable. The verifier
+    // refuses such a pass either way.
+    for proof in proofs.values() {
+        let planned = session.plan.cell(&proof.binding.cell).map(|planned| planned.companions.as_slice()).unwrap_or_default();
+        for companion in planned {
+            let recorded = proof.coverage.companions.iter().find(|activity| activity.name == companion.name);
+            let why = match recorded {
+                None => "and this run recorded no activity of it",
+                Some(activity) if activity.outcome != "pass" => "and it did not pass in this run",
+                Some(_) => continue,
+            };
+            unproved.push(format!("{} requires companion suite {}, {why}", spell_cell(&proof.binding.cell), companion.name));
+        }
+    }
+    unproved.sort();
+    unproved.dedup();
     for (id, proof) in &proofs {
         let problems = proof.problems("");
         if !problems.is_empty() {
@@ -914,10 +1147,10 @@ pub async fn finish(
     };
     let reader = ValidatedCopies(&members);
     let recorded = match request.writes {
-        ProofWrites::Legacy => record_with_commands(&recording, &evidence, git, &reader, pending).await?,
+        ProofWrites::Legacy => record_carrying(&recording, &evidence, &request.retried, git, &reader, pending).await?,
         ProofWrites::AttemptProof => {
             let scratch = PendingStore::open(&request.staging.join(SCRATCH_DIR), &request.context)?;
-            let staged = record_with_commands(&recording, &evidence, git, &reader, &scratch).await?;
+            let staged = record_carrying(&recording, &evidence, &request.retried, git, &reader, &scratch).await?;
             let (manifest, members) = upgraded(&staged.bundle, &proofs, &copies, true)?;
             super::Recorded { bundle: pending.stage(manifest, &members)?, test: staged.test }
         }
@@ -930,7 +1163,7 @@ pub async fn finish(
     Ok(Finished {
         bundle: recorded.bundle,
         test,
-        reusable: session.reusable() && completed && after.all_pass(),
+        reusable: session.reusable() && completed && after.all_pass() && unproved.is_empty(),
         smoke: document.smoke.clone(),
         after,
         after_failures,

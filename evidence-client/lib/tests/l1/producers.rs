@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use evidence_client::canonical::{Json, canonical};
 use evidence_client::git_inputs::ObjectId;
-use evidence_client::recording::main_retry_predecessor;
+use evidence_client::recording::{recorded_retry_predecessor, tested_scope};
 use evidence_client::recording::staged::{
     ReceiptContext, ReceiptHost, RigRun, junit_counts, record_cells, rig_receipt, staged_records,
 };
@@ -216,21 +216,48 @@ fn a_rig_receipt_is_one_complete_planned_l1_cell_on_a_rig_host() {
 // --- retry predecessors ------------------------------------------------------------
 
 #[test]
-fn the_main_retry_predecessor_is_the_recorded_failure_at_this_head() {
-    let dirs = dirs();
-    let report = report_bytes("alpha");
-    dirs.write("alpha-L1.xml", &report);
-    let failure = observation(&Observed::new("alpha", "fail", &report));
-    let plan = plan(json!({"cells": [{"package": "alpha", "environment": ENVIRONMENT, "gate": "L1", "reusable": true}]}));
-    let recorded = record(&dirs, &request(Scope::Main, plan, collection(std::slice::from_ref(&failure)), &dirs.run)).expect("recorded");
-    let store = Arc::new(MemoryStore::new());
+fn the_retry_predecessor_is_the_recorded_failure_at_this_head_in_the_retrys_scope() {
     let context = RepositoryContext::rusty_biscuit();
+    let branch = Scope::Branch { digest: evidence_client::keys::branch_digest(context.repository_id, "feature") };
     let cell = CellKey { package: "alpha".into(), environment: ENVIRONMENT.into(), gate: "L1".into() };
     let (head, tree) = (ObjectId(HEAD.to_owned()), ObjectId(TREE.to_owned()));
+    for (recorded_in, other) in [(Scope::Main, branch.clone()), (branch.clone(), Scope::Main)] {
+        let dirs = dirs();
+        let report = report_bytes("alpha");
+        dirs.write("alpha-L1.xml", &report);
+        let failure = observation(&Observed::new("alpha", "fail", &report));
+        let plan = plan(json!({"cells": [{"package": "alpha", "environment": ENVIRONMENT, "gate": "L1", "reusable": true}]}));
+        let recorded = record(&dirs, &request(recorded_in.clone(), plan, collection(std::slice::from_ref(&failure)), &dirs.run)).expect("recorded");
+        let store = Arc::new(MemoryStore::new());
+        let read = |scope: &Scope, head: &ObjectId| ready(recorded_retry_predecessor(store.as_ref(), &context, scope, &cell, head, &tree)).expect("read");
 
-    assert_eq!(ready(main_retry_predecessor(store.as_ref(), &context, &cell, &head, &tree)).expect("read"), None);
-    ready(client(store.clone()).append(&recorded.bundle)).expect("appended");
-    assert_eq!(ready(main_retry_predecessor(store.as_ref(), &context, &cell, &head, &tree)).expect("read"), Some(id_of(&failure)));
-    let other_head = ObjectId("e".repeat(40));
-    assert_eq!(ready(main_retry_predecessor(store.as_ref(), &context, &cell, &other_head, &tree)).expect("read"), None);
+        assert_eq!(read(&recorded_in, &head), None);
+        ready(client(store.clone()).append(&recorded.bundle)).expect("appended");
+        assert_eq!(read(&recorded_in, &head), Some(id_of(&failure)), "{}", recorded_in.label());
+        assert_eq!(read(&other, &head), None, "a retry under {} never names {}'s failure", other.label(), recorded_in.label());
+        assert_eq!(read(&recorded_in, &ObjectId("e".repeat(40))), None);
+    }
+}
+
+/// A run's scope comes from where its commit is, never from who ran it:
+/// `main` once `origin/main` reaches the head, the named branch otherwise,
+/// and nothing for an unreached head on no branch or on a local `main`.
+#[test]
+fn a_run_records_main_only_for_main_s_history_and_otherwise_its_named_branch() {
+    let context = RepositoryContext::rusty_biscuit();
+    let head = ObjectId(HEAD.to_owned());
+    let elsewhere = ObjectId("e".repeat(40));
+    let scope = |main: Option<&ObjectId>, branch: Option<&str>| ready(tested_scope(&context, &EmptyTree, &head, main, branch));
+    let feature = Scope::Branch { digest: evidence_client::keys::branch_digest(context.repository_id, "feature") };
+
+    for branch in [None, Some("feature"), Some("main")] {
+        assert_eq!(scope(Some(&head), branch).expect("main's history"), (Scope::Main, "refs/heads/main".to_owned()));
+    }
+    for main in [None, Some(&elsewhere)] {
+        assert_eq!(scope(main, Some("feature")).expect("an unmerged branch head"), (feature.clone(), "refs/heads/feature".to_owned()));
+        assert!(invalid(scope(main, None)).contains("has no verified scope"));
+        assert!(invalid(scope(main, Some("main"))).contains("is not main's history"));
+    }
+    assert!(invalid(scope(None, None)).contains("origin/main does not resolve"));
+    assert!(invalid(scope(Some(&elsewhere), None)).contains("origin/main does not reach it"));
 }

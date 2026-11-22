@@ -74,11 +74,16 @@ failures are never hidden by a pass on main.
 The candidates are decided by the same rules the Git-note era used: a newer
 observation supersedes an older one only through Git ancestry or a retry
 link in the same collection, and a surviving failure or an unordered
-pass/failure pair refuses the cell. The plan's policy then applies: lint,
-a check that compiles unchanged dependents, and a cell running companion
-suites always run, and any other check is skipped only through its passing
-L1. Finally every version read is checked again, and the evaluation reruns
-if evidence changed while it was read.
+pass/failure pair refuses the cell. A pass that carries an attempt proof
+must also show it ran the way the plan requires: a clean, isolated checkout,
+the environment's OS, architecture, and build settings, and a native run or
+a verified archive as the environment admits. The plan's policy then
+applies: a check that compiles unchanged dependents always runs; in a
+version 9 plan a lint or check is skipped through its own proven command
+run, and any other check also through its package's native L1; in an older
+plan lint and a cell running companion suites always run, and a check is
+skipped only through its passing L1. Finally every version read is checked
+again, and the evaluation reruns if evidence changed while it was read.
 
 ```mermaid
 flowchart TD
@@ -91,7 +96,7 @@ flowchart TD
     legacy -->|no| fresh{Versions unchanged?}
     fresh -->|yes| decisions[One decision per cell]
     fresh -->|no, under 3 rounds| lookups
-    fresh -->|no, 3 rounds| unavailable[Unavailable, exit 7]
+    fresh -->|no, 3 rounds| unavailable[Unavailable]
 ```
 
 [qualification.md](qualification.md) covers each step, the validated plan
@@ -107,7 +112,7 @@ skipped; the other three schedule it.
 | `Accepted` | qualifying passing evidence exists |
 | `Missing` | no qualifying evidence |
 | `Rejected` | evidence exists and was refused, for example because a newer failure supersedes the pass |
-| `Unavailable` | evidence could not be read; `evaluate` fails the whole evaluation instead of returning this per cell |
+| `Unavailable` | evidence could not be read in full. A reader with an inbox (the hook and `verify`) gets this per cell, with the failures it did read kept; a reader without one gets an error (exit 7) instead |
 
 | Exit | Meaning |
 | --- | --- |
@@ -124,9 +129,13 @@ Commands whose callers already depend on other codes, such as a scope miss
 `evidence_client::contracts` lists every document generation the client
 accepts. The existing ones (collection 3, receipt 2 with legacy receipt 1,
 scope receipt 1, certification 1, expected listing 2, completion 1, resolved
-plan 7, results 5) are owned by `scripts/ci/schema.py` and
-`scripts/ci-rollup.rs`, and the `l1` suite fails if the tables disagree. The
-documents introduced for R2 storage all start at version 1.
+plan 9 with 7 and 8 still read, results 5) are owned by `scripts/ci/schema.py`
+and `scripts/ci-rollup.rs`, and the `l1` suite fails if the tables disagree.
+The documents introduced for R2 storage started at version 1; the
+attempt-proof generations moved the cell record, the inbox submission, and
+the hosted observation envelope to version 2 and added `attempt_proof` 1.
+Which generations a caller writes is the
+[activation decision](cutover.md#activate-the-attempt-proof-generations).
 
 `evidence-client compatibility` prints the same table as JSON.
 
@@ -138,10 +147,10 @@ documents introduced for R2 storage all start at version 1.
 | `canonical` | the strict JSON loader, canonical JSON bytes, and SHA-256 identities ([contracts.md](contracts.md#loading-json)) | built |
 | `git_inputs` | committed-input identity, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
 | `keys` | repository binding, scopes, cell keys; segment encoding, filter and branch digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)) | built |
-| `qualification` | requests and the plan fields they validate, the resolver, the plan's reuse policy, `evaluate`'s point lookups, and lint/check command readiness ([qualification.md](qualification.md)) | built |
+| `qualification` | requests and the plan fields they validate, the resolver, execution qualification of attempt proofs, the plan's reuse policy, `evaluate`'s point lookups over the bucket and the inbox, lint/check command readiness, and the `ci-evidence-advisory` document ([qualification.md](qualification.md)) | built |
 | `storage` | the `ObjectStore` trait, the R2 transport (`R2Store`), and the append protocol ([storage.md](storage.md)) | built |
-| `recording`, `pending` | turning a finished run, a staged hook run, or lint/check command results into a bundle retained on local disk before upload, and replay ([recording.md](recording.md)); producer JSONL is **planned** | built |
-| `hosted` | hosted-cell envelopes (`hosted emit`) and the protected import of a pull-request run's artifacts, validated against GitHub ([hosted.md](hosted.md)) | built |
+| `recording`, `pending` | turning a finished run, a staged hook run, or lint/check command results into a bundle retained on local disk before upload, capture sessions and their attempt proofs (`capture begin`/`finish`), the execution facts a run observed (`recording::observe`, `capture observe`), and replay ([recording.md](recording.md)); producer JSONL is **planned** | built |
+| `hosted` | hosted-cell envelopes (`hosted emit`, versions 1 and 2), lint/check attempt proofs (`hosted command-proof`), and the protected import of a pull-request or `main` run's artifacts, validated against GitHub ([hosted.md](hosted.md)) | built |
 | `config` | the protected host configuration file and the `EVIDENCE_R2_*` variables ([recording.md](recording.md)) | built |
 | `promotion` | promotion and its completed boundaries; the `Forge` trait ([promotion.md](promotion.md)) | built |
 | `retention` | classification, compaction, grace copies, two-sweep collection of unreferenced revisions and blobs, and retention certificates ([retention.md](retention.md)) | built |

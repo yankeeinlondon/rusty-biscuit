@@ -37,6 +37,10 @@ pub struct ExecutionContract {
     pub linker: String,
     /// An exact version, or `latest`: any recorded version satisfies it.
     pub nextest: String,
+    /// The environment provisions Node and pnpm (`capabilities.node_pnpm`
+    /// is `true`), so a cell there uses the `node-22` and `pnpm-10` runner
+    /// tools its package declares.
+    pub node_pnpm: bool,
 }
 
 /// Every named record's contract, or why it has none.
@@ -67,12 +71,16 @@ fn build(record: &Object) -> Option<&Object> {
 
 fn contract(name: &str, record: &Object, records: &BTreeMap<String, &Object>) -> Result<ExecutionContract, String> {
     let missing = |field: &str| format!("the plan's {name} environment record has no {field}");
-    let archive_only = record
-        .get("capabilities")
-        .and_then(Json::as_object)
+    let capabilities = record.get("capabilities").and_then(Json::as_object);
+    let archive_only = capabilities
         .and_then(|capabilities| capabilities.get("archive_only"))
         .and_then(Json::as_bool)
         .ok_or_else(|| missing("boolean capabilities.archive_only"))?;
+    // A gap record (`{available: false, …}`) is not provisioning.
+    let node_pnpm = capabilities
+        .and_then(|capabilities| capabilities.get("node_pnpm"))
+        .and_then(Json::as_bool)
+        .unwrap_or(false);
     let native_key = text(record, "native_key").ok_or_else(|| missing("native_key"))?;
     let builder = records
         .get(native_key)
@@ -123,5 +131,6 @@ fn contract(name: &str, record: &Object, records: &BTreeMap<String, &Object>) ->
         linker: field(producer, "linker", native_key)?,
         target,
         nextest,
+        node_pnpm,
     })
 }

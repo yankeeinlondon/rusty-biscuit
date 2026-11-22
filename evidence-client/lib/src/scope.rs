@@ -103,6 +103,7 @@ const RESOLVED_PLAN_FIELDS: Fields = &[
     ("preflight_reason", true),
     ("flags", true),
     ("event", false),
+    ("rust_toolchain", false),
     ("deferred_environments", false),
     ("proven_environments", false),
     ("producing_environments", false),

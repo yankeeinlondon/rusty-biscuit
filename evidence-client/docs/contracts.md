@@ -326,9 +326,12 @@ These rules apply to every key and proof:
   `head`, `tree`, `index`, `tracked`, `untracked`, and `ignored`. A failed or
   unchecked result, or a shared checkout, is valid and kept as metadata, but
   `proof.checkout.admits_pass()` is false: such an attempt cannot prove a pass.
-- **Execution.** `mode` is `native` or `archive`. `archive`, holding the
-  verdict, build key, and archive digest, is required in archive mode and
-  refused in native mode. `platform.wsl2` can be true only when `platform.os` is
+- **Execution.** `mode` is `native` or `archive`. `platform` is `{os, wsl2,
+  architecture, target}`, `tools` is `{rust, nextest, others}` (each other
+  tool a `{name, version}`), and `build` is `{profile, features, flags,
+  config_sha256, linker}`. `archive`, holding the `verdict` (`verified` or
+  `rejected`), `build_key`, and `archive_sha256`, is required in archive
+  mode and refused in native mode. `platform.wsl2` can be true only when `platform.os` is
   `linux`. A test observation's proof must name `tools.nextest`.
   `tools.others` is sorted by name and never names `rust` or `nextest`.
 - **Coverage.** A test observation's `selection` is `kind: tests`, with the
@@ -336,7 +339,8 @@ These rules apply to every key and proof:
   `filter`. A command observation's is `kind: command`, with the exact `argv`
   and the invocation's `target_kinds`; it never carries a test listing.
   `backends` and `companions` are required lists, and an empty list asserts
-  that none was exercised.
+  that none was exercised. Each companion is `{name, outcome, references}`,
+  with `outcome` `pass` or `fail`.
 - **Strings.** No identity string may be empty: argv members, platform and tool
   names, digests, and reference names. Every unordered list is sorted and
   unique.
@@ -459,8 +463,18 @@ or credential can reach it.
  "consulted":{"indexes":[{"key":"rb/main/…","etag":"\"v1\""},{"key":"rb/main/…","etag":null}],
               "inbox":[{"ref":"refs/…","commit":"<sha>"}]},
  "outcomes":[{"package":"alpha","environment":"ubuntu-latest","gate":"L1","dispatch":true,
-              "outcome":"unproved","reason":"no-evidence"}]}
+              "outcome":"failed","reason":"failed-cell"},
+             {"package":"alpha","environment":"macos-latest","gate":"L1","dispatch":true,
+              "outcome":"unavailable","reason":"inbox-unavailable"},
+             {"package":"alpha","environment":"windows-latest","gate":"L1","dispatch":false,
+              "outcome":"unavailable","reason":"inbox-unavailable"}]}
 ```
+
+This one was written while the inbox could not be listed: the durable
+failure on `ubuntu-latest` is still reported, and every other requirement,
+dispatched or not, is `unavailable` rather than reused, because the outage
+could hide a failure for it. See
+[Outcomes](qualification.md#outcomes) for which cells an outage affects.
 
 The reader is strict: the document is loaded as strict JSON, every field
 shown is required, and no other field is admitted, at any level. Each

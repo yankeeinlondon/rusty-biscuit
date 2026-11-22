@@ -62,8 +62,10 @@ no inbox never produces a per-cell `Unavailable`: a read it cannot complete
 fails the whole evaluation instead (see [Outcomes](#outcomes)). A reader
 with an inbox (the hook and `verify`) instead returns a result in which
 nothing is accepted and every affected cell is `Unavailable`, so the
-failures it did read stay reportable. Either way no cell is skipped on a
-partial read.
+failures it did read stay reportable. The exception is evidence that kept
+changing in every round: no reading was stable, so every cell, failing or
+not, is `Unavailable` (`freshness-exhausted`). Either way no cell is skipped
+on a partial read.
 
 The result also states what the evaluation rested on, for reports:
 
@@ -104,6 +106,7 @@ fields stays readable.
 | `cells[].companions` | absent or a list of objects with a string `name` |
 | `builds` | absent, or a list of `{key: string, identity: {features?: string}}` |
 | `environments`, `reporting_environments` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
+| `rust_toolchain` | absent, or a non-empty string: the committed toolchain an attempt's compiler is compared with (written only in version 9) |
 | duplicate cells | a `{package, environment, gate}` key appears once |
 
 The request itself checks that the head is 40 lowercase hex digits, that a
@@ -204,7 +207,25 @@ credits a narrowed cell (`narrowed-mismatch`).
 | the store cannot be reached | `EvidenceError::Unavailable` (exit 7) |
 | a consulted version or inbox ref changes after it was read | the evaluation runs again, at most 3 rounds; then `EvidenceError::Unavailable`, or, with an inbox, an unavailable result (`freshness-exhausted`) |
 | the inbox cannot be listed in full | nothing is accepted, the durable failures read stay visible, and `availability.inbox` is `read-failed` (`inbox-unavailable`) |
+| with an inbox, the bucket cannot be read, or no bucket reader is configured | inbox candidates are decided without durable ordering: no inbox pass is credited, inbox failures still block, and every other cell is `Unavailable` (`durable-evidence-unavailable`); `availability.durable` is `read-failed`, or `not-configured` without a reader |
+| the reader has no inbox configured | durable evidence alone is decided; `availability.inbox` is `not-configured`, and reuse is not blocked |
 | a request for another repository, or a head this repository does not hold | `EvidenceError::InvalidInput` (exit 2) before any store call |
+
+For example, a pull-request run whose inbox listing fails while the bucket
+answers keeps the durable failure of `sniff/ubuntu-latest/L1`, and no cell
+is skipped. The decision's `rejections` end with
+
+```text
+inbox-unavailable: the inbox could not be read in full, so a failure in it may be hidden
+```
+
+and its [typed outcomes](#typed-outcomes) say `failed` (`failed-cell`) for
+the failing cell and `unavailable` (`inbox-unavailable`) for the rest, so
+the run report can still show the failure. A host with an inbox and no
+bucket reader (the inbox-only case) is the mirror image: a failure it finds
+in the inbox is reported, and no cell is skipped, because without the
+bucket nothing shows that a newer durable failure does not supersede the
+inbox pass.
 
 **Freshness.** Every index and legacy key read is recorded with its entity
 tag, or its absence. Before returning, `evaluate` checks each one again with
@@ -283,6 +304,15 @@ supersedes it. A failure in another collection on the same commit is not in
 that retry chain, so it is not superseded, and the cell is rejected as
 `conflicting-evidence`.
 
+A deliberate retry in a later run is still ordered this way: its producer
+records a new collection that carries the recorded predecessor unchanged
+beside the retry (see
+[Recording a retry of an earlier run](recording.md#recording-a-retry-of-an-earlier-run)).
+The record then holds the predecessor in its original group and in the
+retry's. Both copies have the same ID, so the retry supersedes each of them.
+A second pass at the same commit that names no predecessor orders nothing,
+however equal its cell key.
+
 ### Execution qualification
 
 A recorded pass may carry an *attempt proof*: the checkout isolation, the
@@ -294,7 +324,34 @@ it runs only archives (`capabilities.archive_only`), and the build target,
 profile, `rustflags`, `cargo_config`, linker, nextest version, and
 architecture of the record named by its `native_key`. A proof records the
 Cargo configuration as the SHA-256 identity of the canonical JSON of that
-`cargo_config` list.
+`cargo_config` list. A version-9 plan also states `rust_toolchain`, the
+channel of the committed `rust-toolchain.toml`, which every attempt's
+compiler must match.
+
+The same contract applies to a lint or check command, with the settings its
+command builds with: the `dev` profile (what `cargo clippy` and `cargo check`
+select), the environment's flags, plus `-D warnings` for a lint (the hosted
+lint job's `RUSTFLAGS`), and the environment's Cargo configuration and
+linker. For example, on `ubuntu-latest` a lint proof must record
+`"profile":"dev"`, `"flags":["-D","warnings"]`, the identity of `[]`, and
+`"linker":"cc"`; a check proof the same with no flags.
+
+A cell's *required tools* are what its planned recipe uses besides Rust and
+nextest, and a proof records each in `execution.tools.others`:
+
+| Tool | Recorded as | Required by |
+| --- | --- | --- |
+| `ai-provider-stubs` | `provided` | L1, L2, and browser cells of a package that declares it |
+| `l2-serial` | `provided` | L2 cells of a package that declares it |
+| `neovim` | `nvim --version`'s first line | L2 cells of a package that declares it |
+| `node-22`, `pnpm-10` | the program's `--version`, whose major must be 22 or 10 | L1, L2, browser, and lint cells of a declaring package, on an environment that provisions Node and pnpm (`capabilities.node_pnpm`) |
+| `zed-extension` | the pinned commit the provisioning step installed | lint cells of a package that declares it |
+| `browser` | the browser's `--version` (`Google Chrome …` or `Chromium …`) | every browser cell |
+
+The package's declarations reach the verifier through the version-9
+requirement rows (`coverage.runner_tools`); an older plan states none, so
+only a browser cell's `browser` is required there. A capability's version is
+always `provided`: it is there or not, and has nothing to compare.
 
 | Environment | A test cell admits |
 | --- | --- |
@@ -302,10 +359,19 @@ Cargo configuration as the SHA-256 identity of the canonical JSON of that
 | archive-only (WSL2) | only a verified, relocated archive of the planned build |
 
 A narrowed cell's exact filter may be proved from any environment, but the
-attempt must still satisfy the contract of the environment it ran on. A
-pass without a proof keeps the standing it had before proofs existed,
-except that a version-9 cell owing companion suites needs a proof of them.
-A failure is never checked: it stays visible whatever its proof says.
+attempt must still satisfy the contract of the environment it ran on.
+
+A pass without a proof (an observation no proof supplements, a receipt, or a
+version-1 receipt) proves nothing under a version-9 plan: no field it
+carries establishes checkout isolation or execution compatibility, so the
+cell is unproved with `execution-unproved`, or with `execution-companions`
+when the cell owes companion suites. Under a version-8 or older plan the
+same pass keeps the standing it had before proofs existed. For example, a
+passing `alpha/ubuntu-latest/L1` observation whose record holds no attempt
+proof is accepted for a version-8 plan and refused for a version-9 one,
+whether it is read from the bucket or from an open inbox submission.
+A failure is never checked: it stays visible whatever its proof says, and
+whether or not it has one.
 
 Each mismatch has its own code:
 
@@ -316,21 +382,121 @@ Each mismatch has its own code:
 | `execution-mode` | ran natively where only an archive is admitted, or a test where native compilation is required |
 | `execution-archive` | consumed an archive whose verification failed, or another build than the plan's |
 | `execution-platform` | ran on another OS, WSL classification, architecture, or target |
-| `execution-tools` | records no nextest version, another pinned one, or no version of a planned runner tool |
+| `execution-toolchain` | was built by another compiler than the plan's `rust_toolchain`, or (version 9) under a plan that states none |
+| `execution-tools` | records no nextest version, another pinned one, or a required runner tool missing or in the wrong form or major version |
+| `execution-browser` | (a browser cell) records no browser, or one the headless recipe does not drive |
 | `execution-build` | used another profile, flags, Cargo configuration, or linker |
 | `execution-features` | built other features than the plan's cell |
 | `execution-filter` | selected another filter, or a command where tests were planned |
 | `execution-backends`, `execution-companions` | did not exercise a planned backend or prove a planned companion suite |
 | `execution-target-kinds` | (a command) checked other target kinds |
 | `execution-proof-unavailable` | cites a proof member whose bytes cannot be retrieved |
-| `execution-unproved` | (a scheduled command) carries no attempt proof |
+| `execution-unproved` | carries no attempt proof: a test pass under a version-9 plan, or a scheduled command |
+
+Some facts are deliberately not compared:
+
+- **A nextest setting of `latest`.** Every current environment record says
+  `latest`, which any recorded nextest version satisfies.
+- **The toolchain of a version-8 or older plan.** Such a plan states no
+  `rust_toolchain`, and its attempts keep the standing they had before the
+  toolchain was compared.
+- **The version of a tool with no required major** (`neovim`,
+  `zed-extension`): it is recorded for the reader, and any value satisfies
+  the cell.
+
+Every producer records what it observed, never the plan's value (see
+[recording.md](recording.md#observing-the-execution)). A setting it cannot
+observe is withheld, so the attempt carries no proof-bearing pass for the
+cell, rather than a declared value that might match by accident.
+
+#### Examples
+
+The proofs below are excerpts of a proof's `execution` member (see
+[contracts.md](contracts.md#attempt-proofs)); the reasons are the ones this
+client writes, with `sniff` as the package and `1a2b3c4d5e6f` as the
+observation's 12-digit prefix.
+
+**A native Windows pass qualifies.** `windows-latest` is native-capable, and
+its record builds `x86_64-pc-windows-msvc` with the `test` profile, no
+`rustflags`, an empty `cargo_config`, and `link.exe`. A clean, isolated run
+on a Windows host whose proof says the same is accepted for
+`sniff/windows-latest/L1`, whichever host or producer ran it:
+
+```json
+{"mode":"native",
+ "platform":{"os":"windows","wsl2":false,"architecture":"x86_64","target":"x86_64-pc-windows-msvc"},
+ "tools":{"rust":"…","nextest":"…","others":[]},
+ "build":{"profile":"test","features":[],"flags":[],"config_sha256":"<identity of []>","linker":"link.exe"}}
+```
+
+**An archive WSL2 pass qualifies.** `wsl2-ubuntu` is archive-only and is
+built by the `ubuntu-latest` record. A pass qualifies only when it ran inside
+the WSL2 guest from a verified archive of the cell's planned build:
+
+```json
+{"mode":"archive",
+ "platform":{"os":"linux","wsl2":true,"architecture":"x86_64","target":"x86_64-unknown-linux-gnu"},
+ "archive":{"verdict":"verified","build_key":"<the cell's planned build>","archive_sha256":"…"},
+ "build":{"profile":"test","features":[],"flags":[],"config_sha256":"<identity of []>","linker":"cc"}}
+```
+
+**A native WSL2 run is refused for an archive-only cell.** The same tests
+compiled and run natively inside the guest prove nothing for
+`wsl2-ubuntu`. `capture begin` already says so before launch, with the smoke
+reason
+
+```text
+capture: smoke: native-on-archive-only: sniff/wsl2-ubuntu/L1 runs only a verified archive, and this run is native
+```
+
+and the verifier refuses a pass whose proof records `"mode":"native"`:
+
+```text
+execution-mode: sniff/wsl2-ubuntu/L1 observation 1a2b3c4d5e6f ran natively, and wsl2-ubuntu admits only a verified, relocated archive
+```
+
+**The wrong host is refused.** An Intel Mac's pass for `macos-latest`,
+whose record runs `aarch64`, is smoke at capture time
+(`host-mismatch: this host is macos x86_64, and macos-latest is macos aarch64`)
+and refused by the verifier:
+
+```text
+execution-platform: sniff/macos-latest/L1 observation 1a2b3c4d5e6f ran on x86_64, and macos-latest runs aarch64
+```
+
+**Another compiler is refused.** Under a plan resolved with
+`"rust_toolchain":"1.98.1"`, a pass whose proof records
+`"rust":"rustc 1.97.0 (…)"` is refused:
+
+```text
+execution-toolchain: sniff/ubuntu-latest/L1 observation 1a2b3c4d5e6f was built by Rust "1.97.0", and the committed toolchain is "1.98.1"
+```
+
+**A browser cell needs the browser it drove.** A browser pass whose proof
+records no `browser` tool is unproved:
+
+```text
+execution-browser: sniff/ubuntu-latest/browser observation 1a2b3c4d5e6f records no browser runtime, so the browser it drove is unknown
+```
+
+**A filtered run proves only its own selection.** A run with a hand-written
+filter never stands in for a whole tier:
+
+```text
+execution-filter: sniff/ubuntu-latest/L1 observation 1a2b3c4d5e6f selected "test(=one)", and the plan's cell selects the whole tier
+```
+
+A filter the planner narrowed the cell to (the cell's `test_filter`) is the
+one exception: a run of exactly that filter proves the narrowed cell, and it
+may come from any environment, as long as it satisfies the contract of the
+environment it ran on.
 
 ### The plan's policy
 
 | Cell | Decision |
 | --- | --- |
 | a `check` that also compiles unchanged dependents | `Missing` with `not-reusable`: no recorded run builds the dependents, so it executes |
-| any cell the plan marks `reusable: false` (lint, a cell running companion suites) | never accepted; `Missing` with `not-reusable` (or `Rejected` when evidence blocks it) |
+| any cell the plan marks `reusable: false` (in a version 7 or 8 plan: lint, a cell running companion suites) | never accepted; `Missing` with `not-reusable` (or `Rejected` when evidence blocks it) |
 | any other `check` | accepted only through the package's passing, full-tier, modern L1 on the same environment; the entry says `covered_by: L1`. Otherwise `Missing` with `check-not-covered` |
 | a narrowed cell | accepted only through exact-tree evidence of the same filter; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
 | anything else | `Accepted` when the resolver accepted it; `Rejected` when it found evidence and refused it; `Missing` otherwise |
@@ -344,7 +510,7 @@ their `reusable` flag says:
 | a check that compiles dependents | `Missing` with `not-reusable` |
 | a lint or check with a qualifying command failure, or a pass and failure nothing orders | `Rejected`; no L1 substitutes for it |
 | a lint or check with a passing command observation that qualifies for scheduling | `Accepted`; the entry says `covered_by: command` and carries no test counts |
-| any other check | accepted through the package's passing, full-tier L1 on the same environment only when that L1 compiled natively; an L1 that ran from an archive compiled nothing (`check-not-covered`) |
+| any other check | accepted through the package's passing, full-tier L1 on the same environment only when that L1's attempt proof says it compiled natively; an L1 that ran from an archive compiled nothing, and one without a proof proves no compilation (`check-not-covered`) |
 | any other lint | `Missing` with `missing-receipt` |
 
 ### Typed outcomes
@@ -385,9 +551,13 @@ working.
 | `malformed-record` | an index or record in the bucket exists and does not validate |
 | `not-reusable` | the plan says evidence never stands in for this cell |
 | `check-not-covered` | a check has no passing per-cell L1 to stand in for it |
+| `missing-receipt` | (a version-9 lint) no qualifying passing command evidence |
+| `command-invocation-mismatch` | a command observation ran another invocation than the plan cell's |
+| `command-proof-missing` | a passing command observation lacks its original status or completion record, or they do not match it |
 | `narrowed-mismatch` | the accepted evidence is of another selection: another filter, or narrowed evidence for a full tier |
 | `execution-*` | an attempt proof does not match the plan (see [Execution qualification](#execution-qualification)) |
 | `inbox-unavailable`, `durable-evidence-unavailable` | a source could not be read in full |
+| `inbox-pending` | an inbox submission's tested source has not landed in an eligible scope yet (a diagnostic; the submission is not a candidate) |
 | `freshness-exhausted` | a source changed in every round |
 
 ## Readiness of lint and check commands
@@ -461,3 +631,10 @@ verified failures remain visible. Inbox diagnostics distinguish pending
 sources, refused submissions, and unavailable capability. Reuse results
 identify the inbox ref and exact synthetic commit, or the durable index
 and its exact revision.
+
+For a version-9 plan, the command observations a submission carries are
+candidates for its lint and check cells too. No producer submits one today:
+the pre-push hook records no lint or check observation, and a public
+submission admits a command observation only when its run names the
+`.github/workflows/ci.yml` workflow. In practice a lint or check is proved
+only by a hosted CI run, through its durable record.

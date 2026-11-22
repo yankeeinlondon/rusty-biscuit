@@ -34,6 +34,10 @@ futures-core = "0.3"
 # `parallel`, without which a repository handle is neither `Send` nor `Sync`.
 gix = { version = "=0.90.0", default-features = false, features = ["sha1", "parallel"] }
 thiserror = "2"
+# `recording::observe` reads a Cargo configuration file outside the checkout
+# to tell a neutral setting (a cache wrapper, a job count) from one that
+# changes the build; unified with the workspace's `toml` 1.
+toml = "1"
 # GitHub REST facts and fixture manifests.
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }

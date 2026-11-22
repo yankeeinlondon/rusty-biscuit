@@ -24,7 +24,9 @@ mod inbox_git;
 
 mod input_identity;
 mod keys;
+mod lifecycle;
 mod migration;
+mod observe;
 mod operator;
 mod parity;
 mod pending;

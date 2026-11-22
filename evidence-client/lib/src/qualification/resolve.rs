@@ -942,40 +942,49 @@ async fn qualification(
     {
         return Ok((origin.to_owned(), Some(refusal)));
     }
-    if let Some(observation) = &entry.observation
-        && entry.text("outcome") == "pass"
-        && let Some(refusal) = execution_refusal(entry, observation, key, plan, label, availability)
+    if entry.text("outcome") == "pass"
+        && let Some(refusal) = execution_refusal(entry, key, plan, label, availability)
     {
         return Ok((origin.to_owned(), Some(refusal)));
     }
     Ok((origin.to_owned(), None))
 }
 
-/// Why a passing observation's execution does not prove `key`, or `None`.
+/// Why a passing entry's execution does not prove `key`, or `None`.
 ///
 /// With an attempt proof, the proof is compared with the plan
-/// ([`test_refusal`]). Without one the observation keeps its earlier
-/// standing, except that a version-9 cell owing companion suites needs
-/// proof of them, which no observation field carries.
+/// ([`test_refusal`]). Without one (an observation no proof supplements, a
+/// receipt, or a version-1 receipt) an older plan keeps the entry's earlier
+/// standing, while a version-9 plan leaves it unproved: no observation or
+/// receipt field establishes checkout isolation or execution compatibility.
 fn execution_refusal(
     entry: &Entry,
-    observation: &Observation,
     key: &CellKey,
     plan: &Plan,
     label: &str,
     availability: &dyn Availability,
 ) -> Option<String> {
     let planned = plan.cell(key)?;
-    let described = format!("{label} observation {}", prefix(observation.id(), 12));
-    let Some(proof) = &entry.proof else {
-        if plan.generation() == PlanGeneration::V9 && !planned.companions.is_empty() {
+    let described = match &entry.observation {
+        Some(observation) => format!("{label} observation {}", prefix(observation.id(), 12)),
+        None if entry.legacy => format!("{label} version-1 receipt"),
+        None => format!("{label} receipt"),
+    };
+    let (Some(proof), Some(observation)) = (&entry.proof, &entry.observation) else {
+        if plan.generation() != PlanGeneration::V9 {
+            return None;
+        }
+        if !planned.companions.is_empty() {
             let names: Vec<&str> = planned.companions.iter().map(|companion| companion.name.as_str()).collect();
             return Some(format!(
                 "execution-companions: {described} carries no attempt proof of companion suite(s) {}",
                 repr_list(&names)
             ));
         }
-        return None;
+        return Some(format!(
+            "execution-unproved: {described} carries no attempt proof, so it establishes neither checkout \
+             isolation nor execution compatibility"
+        ));
     };
     let expectation = Expectation { plan, planned, ran_on: &entry.environment, label: described };
     let available = |reference: &SupplementalRef| match availability.supplemental(observation, reference) {

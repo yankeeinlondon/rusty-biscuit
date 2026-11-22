@@ -18,6 +18,7 @@ need.
 | `reqwest` 0.13.2 (`http2`, `rustls-no-provider`; default features off) | the HTTP client behind `R2Store`'s connector |
 | `rustls` 0.23 (`ring`, `std`, `tls12`; default features off) and `webpki-roots` 1 | the connector's TLS configuration on the ring provider with WebPKI roots |
 | `thiserror` 2 | `EvidenceError`'s `Display` and `Error` implementations |
+| `toml` 1 | `recording::observe` parses a Cargo configuration file outside the checkout to tell a neutral setting (a cache wrapper, a job count) from one that changes the build, which withholds an attempt's build settings |
 | `tokio` 1 (`time` only) | the production retry delay and revision publication deadline |
 | `uuid` 1 (`v4`) | independent OS-random revision attempt IDs |
 | `unicode-general-category` 1.1 | Python's `str.isprintable`, which decides how a frozen original-generation problem string's `repr` of a value escapes a non-ASCII character |

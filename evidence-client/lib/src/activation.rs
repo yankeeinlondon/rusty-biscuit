@@ -243,7 +243,7 @@ impl Activation {
     }
 }
 
-/// The activation rule (plan Rule 15). A generation is advertised only at
+/// The activation rule. A generation is advertised only at
 /// exactly the required version: a generation number names a contract, not
 /// a minimum.
 pub fn decide(authority: Authority, pin: &PinReading, runtime: &Capabilities) -> Activation {

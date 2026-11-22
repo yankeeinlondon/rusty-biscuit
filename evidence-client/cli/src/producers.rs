@@ -18,7 +18,7 @@ use evidence_client::contracts::{
     AdapterOptions, ArchiveProof, ArchiveVerdict, COLLECTION_SCHEMA_VERSION, COMPLETIONS, ENVIRONMENTS, ExecutionMode,
     HostReportReader, MEMBER_LIMIT, ProofCell, Tools, adapt_receipt_with, validate_collection,
 };
-use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId};
+use evidence_client::git_inputs::{GixObjects, ObjectId};
 use evidence_client::hosted::with_identity;
 use evidence_client::keys::branch_digest;
 use evidence_client::migration::{Authority, not_authoritative};
@@ -28,6 +28,7 @@ use evidence_client::recording::capture::{
     self, ActualBuild, AttemptOutcome, CheckoutFacts, CheckoutInspector, FinishRequest, ProofWrites, Session,
     SessionDocument, SmokeCode,
 };
+use evidence_client::recording::observe;
 use evidence_client::recording::staged::{self, CROSS_CHECK_HOSTS, ReceiptContext, ReceiptHost, RigRun};
 use evidence_client::recording::{self, NativeFiles, RecordingRequest, TestOutcome, public_staging};
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
@@ -129,9 +130,10 @@ pub struct PublishReceiptArgs {
     /// Kind rig: the remote's Rust toolchain version.
     #[arg(long)]
     rust: Option<String>,
-    /// Kind rig: the remote's effective compiler flags of a native run.
-    #[arg(long, default_value = "", allow_hyphen_values = true)]
-    rustflags: String,
+    /// Kind rig: the JSON `capture observe` printed at the remote: a native
+    /// run's compiler and effective build settings, and the runner tools.
+    #[arg(long, value_name = "JSON")]
+    observed: Option<String>,
     /// Kind rig: the archive verdict the remote recorded past `ci-build`'s verifier.
     #[arg(long, value_enum)]
     archive_verdict: Option<crate::capture::VerdictArg>,
@@ -155,6 +157,11 @@ pub struct PublishReceiptArgs {
     /// printed it when the leg started.
     #[arg(long)]
     retry_of: Option<String>,
+    /// Kind rig: the branch of this repository the leg tested
+    /// (`refs/heads/<name>`), whose scope it records under when
+    /// `origin/main` does not reach its head.
+    #[arg(long, value_name = "REF")]
+    branch: Option<String>,
     /// The repository the revisions resolve in, and whose
     /// `scripts/ci/completion.py` certifies a rig leg.
     #[arg(long, default_value = ".")]
@@ -171,6 +178,10 @@ pub struct RetryPredecessorArgs {
     package: String,
     #[arg(long, default_value = "L1")]
     gate: String,
+    /// The branch the leg tests (`refs/heads/<name>`), as `publish-receipt`
+    /// is given it: the predecessor is read in the scope the retry records under.
+    #[arg(long, value_name = "REF")]
+    branch: Option<String>,
     #[arg(long, default_value = ".")]
     repo: PathBuf,
 }
@@ -418,7 +429,9 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
         return failed(&invalid("--kind hook needs --receipt and --plan"));
     };
     if args.retry_of.is_some() {
-        return failed(&invalid("--retry-of names one cell's predecessor; a hook receipt retries nothing"));
+        return failed(&invalid(
+            "--retry-of names one cell's predecessor; a hook receipt retries nothing (a deliberate retry is a `just cross-check` leg)",
+        ));
     }
     let bundle_id = match bundle_of(receipt) {
         Ok(id) => id,
@@ -466,7 +479,14 @@ async fn publish_hook(args: &PublishReceiptArgs) -> ExitCode {
     match outcome {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            let _ = writeln!(std::io::stderr(), "publish-receipt: local only - {error}");
+            // A paused authority refuses `inbox submit` too, so only a failed
+            // submission names the retry.
+            let retry = if reading.authority == Authority::Paused {
+                String::new()
+            } else {
+                format!("; retry with `evidence-client inbox submit --bundle {bundle_id}`")
+            };
+            let _ = writeln!(std::io::stderr(), "publish-receipt: local only - {error}{retry}");
             ExitCode::from(EXIT_RETAINED_LOCALLY)
         }
     }
@@ -548,6 +568,9 @@ async fn publish_rig(args: &PublishReceiptArgs) -> ExitCode {
     {
         return failed(&invalid("--run-id must be a bounded identifier"));
     }
+    if let Err(error) = branch_of(args.branch.as_deref()) {
+        return failed(&error);
+    }
     if let Some(retry) = &args.retry_of
         && !(retry.len() == 64 && retry.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
     {
@@ -601,6 +624,7 @@ struct Captured {
     staging: PathBuf,
     session: String,
     document: SessionDocument,
+    before: Session,
 }
 
 fn short(text: &str) -> &str {
@@ -679,7 +703,29 @@ fn captured_facts(
             "the remote recorded no verified archive (verdict, build key, digest, and SHA-256), so the archive it ran is unknown".to_owned(),
         ));
     }
-    Ok(Captured { staging: before.staging().to_path_buf(), session: session.clone(), document: document.clone() })
+    let (staging, document) = (before.staging().to_path_buf(), document.clone());
+    Ok(Captured { staging, session: session.clone(), document, before })
+}
+
+/// The fetched staging directory's companion results, where `cross-check.sh`
+/// has the remote write them, as the hook stages its own.
+const RIG_COMPANIONS_DIRECTORY: &str = "companions";
+
+/// The companion activities the remote recorded for `cell`
+/// (`companion_suites.py --out` under [`RIG_COMPANIONS_DIRECTORY`]), with
+/// their public record placed in `run_root`. Results that cannot be
+/// recorded are reported and dropped, so the cell's planned suites stay
+/// unproved rather than the leg going unrecorded.
+fn rig_companions(before: &Session, cell: &CellKey, reports: &Path, run_root: &Path) -> Vec<capture::CompanionOutcome> {
+    let results = reports.join(RIG_COMPANIONS_DIRECTORY).join(format!("{}-{}.json", cell.package, cell.gate));
+    capture::staged_companions(before, cell, &results, run_root).unwrap_or_else(|error| {
+        let _ = writeln!(
+            std::io::stderr(),
+            "cross-check: the companion suites of {}/{}/{} are not recorded: {error}",
+            cell.package, cell.environment, cell.gate
+        );
+        Vec::new()
+    })
 }
 
 /// The checkout facts `finish` re-inspects, as the remote's after session
@@ -703,19 +749,55 @@ impl CheckoutInspector for UnchangedCheckout {
     }
 }
 
+/// What the remote's `capture observe` printed, or `None` when it observed
+/// nothing.
+fn observation(args: &PublishReceiptArgs) -> Result<Option<observe::Observation>, Declined> {
+    let Some(text) = args.observed.as_deref() else { return Ok(None) };
+    let value = load_strict(text.as_bytes(), MEMBER_LIMIT)
+        .map_err(|problem| Declined(format!("the remote's observation is not JSON: {problem}")))?;
+    observe::Observation::from_json(&value)
+        .map(Some)
+        .map_err(|problem| Declined(format!("the remote's observation is unusable: {problem}")))
+}
+
 /// The build settings the leg actually used: the verified archive's own
-/// identity in archive mode; in native mode the remote's flags, the test
-/// profile, no `--config`, and the target's default linker driver.
-fn actual_build(captured: &Captured, directory: &Path, args: &PublishReceiptArgs, target: &str) -> Result<ActualBuild, Declined> {
+/// identity in archive mode; in native mode what the remote's `capture
+/// observe` established in the checkout the tests built in, which must be
+/// the build of the expected listing's `target`. A leg written under
+/// [`ProofWrites::Legacy`] stages no proof, so a native leg whose remote
+/// withheld its settings is still recorded, with settings that match no
+/// contract.
+fn actual_build(
+    captured: &Captured,
+    directory: &Path,
+    args: &PublishReceiptArgs,
+    observed: Option<&observe::Observation>,
+    target: &str,
+    writes: ProofWrites,
+) -> Result<ActualBuild, Declined> {
     if captured.document.mode == ExecutionMode::Native {
-        let linker = if target.ends_with("-windows-msvc") { "link.exe" } else { "cc" };
-        return Ok(ActualBuild {
-            target: target.to_owned(),
-            profile: "test".to_owned(),
-            flags: args.rustflags.split_whitespace().map(str::to_owned).collect(),
-            config_sha256: capture::cargo_config_identity(&Json::Array(Vec::new())).map_err(Declined::from)?,
-            linker: linker.to_owned(),
-        });
+        let Some((_, observed)) = observed.and_then(|observation| observation.native.as_ref()) else {
+            if writes == ProofWrites::Legacy {
+                return Ok(ActualBuild {
+                    target: target.to_owned(),
+                    profile: "test".to_owned(),
+                    flags: Vec::new(),
+                    config_sha256: capture::cargo_config_identity(&Json::Array(Vec::new())).map_err(Declined::from)?,
+                    linker: "withheld".to_owned(),
+                });
+            }
+            return Err(Declined(
+                "the remote established no build settings (`capture observe` withheld or did not run), so the run's build is unknown"
+                    .to_owned(),
+            ));
+        };
+        if observed.build.target != target {
+            return Err(Declined(format!(
+                "the remote observed a build of {}, and its tests ran {target} binaries",
+                observed.build.target
+            )));
+        }
+        return Ok(observed.build.clone());
     }
     let path = directory.join("build-manifest.json");
     let unusable = |problem: String| Declined(format!("the verified build manifest {}: {problem}", path.display()));
@@ -738,6 +820,23 @@ fn actual_build(captured: &Captured, directory: &Path, args: &PublishReceiptArgs
         config_sha256: capture::cargo_config_identity(&config).map_err(Declined::from)?,
         linker: field("linker")?,
     })
+}
+
+/// The scope a remote leg records under, decided by where its head is
+/// ([`recording::tested_scope`]): `main` when this checkout's `origin/main`
+/// reaches it, otherwise the `--branch` it names. The producer and the
+/// rig it ran on decide nothing; ingestion verifies the scope again
+/// against the forge before anything is stored.
+async fn leg_scope(
+    context: &RepositoryContext,
+    repo: &Path,
+    git: &GixObjects,
+    head: &ObjectId,
+    branch: Option<&str>,
+) -> Result<(Scope, String), EvidenceError> {
+    let branch = branch_of(branch)?;
+    let main = rev_parse(repo, "refs/remotes/origin/main", "commit").ok();
+    recording::tested_scope(context, git, head, main.as_ref(), branch.as_ref().map(|(_, name)| name.as_str())).await
 }
 
 /// `observation_notes.publish_rig_cell`, judged by the leg's captured facts.
@@ -773,16 +872,7 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
         .into());
     };
     let git = GixObjects::open(&args.repo).map_err(Declined::from)?;
-    let main = rev_parse(&args.repo, "refs/remotes/origin/main", "commit").map_err(|_| {
-        Declined("origin/main does not resolve, so the head cannot be verified as main's history".to_owned())
-    })?;
-    if git.is_ancestor(&head, &main).await.map_err(Declined::from)? != Some(true) {
-        return Err(Declined(format!(
-            "{} is not a verified ancestor of origin/main; a rig records main evidence only for main's history",
-            &head.0[..9]
-        ))
-        .into());
-    }
+    let (scope, reference) = leg_scope(&context, &args.repo, &git, &head, args.branch.as_deref()).await.map_err(Declined::from)?;
     let report_source = inputs.reports.join(gate).join(format!("{package}.xml"));
     if !report_source.is_file() {
         return Err(Declined("the remote run produced no JUnit report".to_owned()).into());
@@ -796,6 +886,13 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
         return Err(Rig::Refused(not_authoritative(&reading, "publish-receipt")));
     }
 
+    let chain = match &args.retry_of {
+        Some(predecessor) => {
+            carried_chain(&context, &scope, &cell, &head, &tree, predecessor, captured.document.filter.as_deref()).await
+        }
+        None => None,
+    };
+
     let evidence_dir = absolute_dir(&inputs.evidence_dir.display().to_string(), "--evidence-dir").map_err(Declined::from)?;
     let retained = evidence_dir.join(&head.0).join(environment).join(format!("{package}-{gate}-{}", inputs.run_id));
     // A run ID names one run: replacing its directory never touches the
@@ -804,37 +901,46 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
     let finished = async {
         std::fs::create_dir_all(&retained).map_err(|error| Declined(format!("{}: {error}", retained.display())))?;
         let stage = RigStage { plan_value: &plan_value, plan: &plan, planned, git: &git, head: &head, base: &base, tree: &tree, retained: &retained };
-        let staged = stage_rig(args, inputs, &stage, captured.document.filter.as_deref()).await?;
+        let staged = stage_rig(args, inputs, &stage, captured.document.filter.as_deref(), chain.as_ref()).await?;
         let Some(nextest) = staged.nextest.clone() else {
             return Err(Declined("the expected manifest names no nextest version, so the run's tools are unknown".to_owned()));
         };
         let directory = args.capture.as_deref().expect("captured_facts checked the capture directory");
-        let build = actual_build(&captured, directory, args, &staged.target)?;
+        let observed = observation(args)?;
+        let build = actual_build(&captured, directory, args, observed.as_ref(), &staged.target, writes)?;
         let archive = (captured.document.mode == ExecutionMode::Archive).then(|| ArchiveProof {
             verdict: ArchiveVerdict::Verified,
             build_key: args.build_key.clone(),
             archive_sha256: args.archive_sha256.clone().unwrap_or_default(),
         });
         let public = retained.join("public");
+        let run_root = if public.is_dir() { public } else { retained.clone() };
+        let companions = rig_companions(&captured.before, &cell, inputs.reports, &run_root);
         let request = FinishRequest {
             staging: captured.staging.clone(),
             session: captured.session.clone(),
             context: context.clone(),
-            scope: Scope::Main,
-            reference: "refs/heads/main".to_owned(),
+            scope,
+            reference,
             collection: Some(staged.collection),
             commands: Vec::new(),
-            run_root: if public.is_dir() { public } else { retained.clone() },
+            run_root,
             outcome: AttemptOutcome::Completed,
-            tools: Tools { rust, nextest: Some(nextest), others: Vec::new() },
+            tools: Tools { rust, nextest: Some(nextest), others: observed.map(|observation| observation.tools).unwrap_or_default() },
             build,
             archive,
-            companions: Vec::new(),
+            companions,
             writes,
+            retried: chain.iter().cloned().collect(),
         };
         let inspector = UnchangedCheckout { head: head.clone(), tree: tree.clone() };
         let pending = pending_store(&context).map_err(Declined::from)?;
         let finished = capture::finish(&request, &inspector, &git, &NativeFiles, &pending).await.map_err(Declined::from)?;
+        // A planned companion suite the remote did not run, or that failed,
+        // leaves the cell recorded but not reusable; say why.
+        for line in &finished.unproved {
+            let _ = writeln!(std::io::stderr(), "cross-check: unproved: {line}");
+        }
         Ok((finished, staged.outcome))
     }
     .await;
@@ -852,6 +958,36 @@ async fn rig(args: &PublishReceiptArgs, inputs: &RigInputs<'_>) -> Result<Publis
         Ok(()) => Ok((outcome, head)),
         Err(reason) => Err((outcome, reason)),
     })
+}
+
+/// The recorded chain of the predecessor the leg named before it ran, which
+/// its collection must carry for the retry link to resolve
+/// ([`recording::recorded_retry_chain`]). `None`, with the reason on stderr,
+/// when the chain cannot be read or carried: the leg is then recorded
+/// without a retry link, so it supersedes nothing and its predecessor stays
+/// visible, rather than as an attempt no reader can accept.
+async fn carried_chain(
+    context: &RepositoryContext,
+    scope: &Scope,
+    cell: &CellKey,
+    head: &ObjectId,
+    tree: &ObjectId,
+    predecessor: &str,
+    filter: Option<&str>,
+) -> Option<recording::RetryChain> {
+    let found = match store() {
+        Ok(store) => recording::recorded_retry_chain(&store, context, scope, cell, head, tree, predecessor, filter).await,
+        Err(error) => Err(error),
+    };
+    found
+        .inspect_err(|error| {
+            let _ = writeln!(
+                std::io::stderr(),
+                "cross-check: unlinked: the leg named predecessor {} before it ran, but its recorded evidence cannot be carried ({error}); it is recorded without a retry link and clears nothing",
+                short(predecessor)
+            );
+        })
+        .ok()
 }
 
 struct RigStage<'a> {
@@ -878,12 +1014,15 @@ struct RigStaged {
 /// directory on. `filter` is the captured run's filter, which only a
 /// reusable capture of the planner's narrowing reaches here with; each
 /// observation records it as the cell's `test_filter`, as a narrowed hook
-/// cell does, so the record never claims the whole tier.
+/// cell does, so the record never claims the whole tier. With `retry`, each
+/// new observation names its predecessor and the collection carries the
+/// recorded chain unchanged beside them.
 async fn stage_rig(
     args: &PublishReceiptArgs,
     inputs: &RigInputs<'_>,
     stage: &RigStage<'_>,
     filter: Option<&str>,
+    retry: Option<&recording::RetryChain>,
 ) -> Result<RigStaged, Declined> {
     let (package, gate, environment) = (inputs.package, "L1", args.environment.as_str());
     let copy = |from: &Path, to: &Path| {
@@ -1021,13 +1160,13 @@ async fn stage_rig(
         .and_then(Json::as_array)
         .unwrap_or_default()
         .to_vec();
-    if args.retry_of.is_some() || filter.is_some() {
+    if retry.is_some() || filter.is_some() {
         observations = observations
             .iter()
             .map(|observation| {
                 let mut body = observation.as_object().cloned().unwrap_or_default();
-                if let Some(retry) = &args.retry_of {
-                    body.insert("retry_of", Json::string(retry));
+                if let Some(retry) = retry {
+                    body.insert("retry_of", Json::string(retry.predecessor()));
                 }
                 if let Some(filter) = filter {
                     let mut cell = body.get("cell").and_then(Json::as_object).cloned().unwrap_or_default();
@@ -1047,6 +1186,8 @@ async fn stage_rig(
         .and_then(Json::as_str)
         .unwrap_or("fail")
         .to_owned();
+    let carried = retry.map_or(&[][..], recording::RetryChain::observations);
+    observations.extend(carried.iter().map(|observation| Json::Object(observation.value().clone())));
     Ok(RigStaged {
         collection: collection_of(environment, stage.head, stage.tree, observations)?,
         outcome,
@@ -1142,8 +1283,26 @@ async fn retry_predecessor(args: &RetryPredecessorArgs) -> ExitCode {
     let found = async {
         crate::support::require_r2("retry-predecessor").await?;
         let store = store()?;
+        let context = RepositoryContext::rusty_biscuit();
+        let git = GixObjects::open(&args.repo)?;
+        let (scope, _) = leg_scope(&context, &args.repo, &git, &head, args.branch.as_deref()).await?;
         let cell = CellKey { package: args.package.clone(), environment: args.environment.clone(), gate: args.gate.clone() };
-        recording::main_retry_predecessor(&store, &RepositoryContext::rusty_biscuit(), &cell, &head, &tree).await
+        let Some(predecessor) = recording::recorded_retry_predecessor(&store, &context, &scope, &cell, &head, &tree).await? else {
+            return Ok(None);
+        };
+        // Named only when the leg's publication can carry it; otherwise
+        // the leg runs unlinked rather than as an unrecordable retry.
+        match recording::recorded_retry_chain(&store, &context, &scope, &cell, &head, &tree, &predecessor, None).await {
+            Ok(_) => Ok(Some(predecessor)),
+            Err(error) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "retry-predecessor: naming no predecessor: observation {} cannot be carried by a retry ({error}), so the leg is recorded without a retry link",
+                    short(&predecessor)
+                );
+                Ok(None)
+            }
+        }
     }
     .await;
     match found {
@@ -1154,6 +1313,80 @@ async fn retry_predecessor(args: &RetryPredecessorArgs) -> ExitCode {
         Err(error) => {
             println!();
             failed(&error)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use evidence_client::contracts::Isolation;
+    use evidence_client::recording::capture::{BeginRequest, HostFacts, HostPlatform};
+
+    struct Linux;
+
+    impl HostFacts for Linux {
+        fn platform(&self) -> Result<HostPlatform, EvidenceError> {
+            HostPlatform::new("linux", false, "amd64")
+        }
+    }
+
+    /// A before session of a Linux rig leg whose plan attaches the
+    /// registry's two `test-audit-*` suites to the cell.
+    fn session(temp: &Path) -> (Session, CellKey) {
+        let (head, tree) = ("a".repeat(40), "b".repeat(40));
+        let cell = CellKey { package: "alpha".into(), environment: "ubuntu-latest".into(), gate: "L1".into() };
+        let plan = serde_json::json!({
+            "schema_version": 8, "head": head,
+            "cells": [{"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true, "companions": [
+                {"name": "test-audit-typecheck", "environment": "ubuntu-latest", "recipe": "pnpm --dir tools/test-audit typecheck",
+                 "counts": null, "counts_reason": "typecheck gate reports no test counts"},
+                {"name": "test-audit-vitest", "environment": "ubuntu-latest", "recipe": "pnpm --dir tools/test-audit test",
+                 "counts": "vitest", "counts_args": "--reporter=json --outputFile={out}"},
+            ]}],
+        });
+        std::fs::create_dir_all(temp.join("checkout")).expect("checkout");
+        let request = BeginRequest {
+            plan: plan.to_string().into_bytes(),
+            cells: vec![cell.clone()],
+            mode: ExecutionMode::Archive,
+            checkout: temp.join("checkout"),
+            isolation: Isolation::DisposableCheckout,
+            predecessors: Vec::new(),
+            filter: None,
+            features: None,
+            outputs: vec!["target".into()],
+            staging: temp.join("capture"),
+        };
+        let inspector = UnchangedCheckout { head: ObjectId(head), tree: ObjectId(tree) };
+        (capture::begin(&request, &inspector, &Linux).expect("begun"), cell)
+    }
+
+    #[test]
+    fn a_rig_leg_carries_the_companion_results_its_remote_staged() {
+        let temp = tempfile::tempdir().expect("temp");
+        let (before, cell) = session(temp.path());
+        let (reports, run_root) = (temp.path().join("reports"), temp.path().join("run"));
+        std::fs::create_dir_all(reports.join(RIG_COMPANIONS_DIRECTORY)).expect("reports");
+        std::fs::create_dir_all(&run_root).expect("run root");
+
+        assert!(rig_companions(&before, &cell, &reports, &run_root).is_empty(), "nothing staged, nothing carried");
+
+        let staged = reports.join(RIG_COMPANIONS_DIRECTORY).join("alpha-L1.json");
+        std::fs::write(&staged, "not json").expect("garbage");
+        assert!(rig_companions(&before, &cell, &reports, &run_root).is_empty(), "unusable results are dropped");
+
+        let results = serde_json::json!({
+            "test-audit-typecheck": {"outcome": "success", "duration_s": 4.2, "reason": "typecheck gate reports no test counts"},
+            "test-audit-vitest": {"outcome": "failure", "duration_s": 0.0, "reason": "pnpm is not on PATH"},
+        });
+        std::fs::write(&staged, results.to_string()).expect("results");
+        let carried = rig_companions(&before, &cell, &reports, &run_root);
+        let outcomes: Vec<(&str, &str)> = carried.iter().map(|activity| (activity.name.as_str(), activity.outcome.as_str())).collect();
+        assert_eq!(outcomes, [("test-audit-typecheck", "pass"), ("test-audit-vitest", "fail")]);
+        for activity in &carried {
+            assert_eq!(activity.reports.len(), 1);
+            assert!(run_root.join(&activity.reports[0]).is_file(), "the cited record is in the run root: {:?}", activity.reports);
         }
     }
 }

@@ -46,6 +46,21 @@ impl Host {
         self.path("repo")
     }
 
+    /// `git <args>` in the repository; its trimmed stdout.
+    pub fn git(&self, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .arg("-C")
+            .arg(self.repo())
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .env("HOME", self.path("home"))
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .expect("git runs");
+        assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        String::from_utf8_lossy(&output.stdout).trim().to_owned()
+    }
+
     /// `evidence-client <args>` with no storage configured and every path
     /// it reads or writes under this host.
     pub fn run(&self, args: &[&str]) -> Output {
@@ -116,6 +131,7 @@ fn a_hook_publish_refuses_a_receipt_that_is_not_record_cells_output() {
     let retry = publish(&["--receipt", &receipt_flag, "--retry-of", &"b".repeat(64)]);
     assert_eq!(retry.status.code(), Some(2));
     assert!(stderr(&retry).contains("a hook receipt retries nothing"), "{}", stderr(&retry));
+    assert!(stderr(&retry).contains("a deliberate retry is a `just cross-check` leg"), "{}", stderr(&retry));
 }
 
 #[test]
@@ -241,8 +257,13 @@ impl RigPlan {
 }
 
 /// The decline a leg whose captured facts qualify reaches next: the fixture
-/// repository has no `origin/main`, checked only after the facts.
-const PAST_THE_FACTS: &str = "origin/main does not resolve";
+/// repository has no `origin/main` and the leg names no branch, so its head
+/// has no scope; the scope is decided only after the facts.
+const PAST_THE_FACTS: &str = "has no verified scope: origin/main does not resolve";
+
+/// The decline a leg that has a scope reaches next: the fixture leg ran
+/// no tests, so it fetched no JUnit report.
+const PAST_THE_SCOPE: &str = "the remote run produced no JUnit report";
 
 fn declined(output: &std::process::Output, environment: &str, reason: &str) {
     assert_eq!(output.status.code(), Some(3), "{}", stderr(output));
@@ -263,6 +284,25 @@ fn a_rig_leg_is_judged_by_its_captured_facts_not_by_its_producer() {
         "--capture-session", &before, "--capture-after", &after, "--proof-writes", "attempt-proof",
     ]);
     declined(&admitted, rig.environment, PAST_THE_FACTS);
+
+    // The scope follows the head, never the producer: an unmerged
+    // same-repository branch head records under its branch, including
+    // with attempt proofs, and a head `origin/main` reaches records on main.
+    let facts = ["--capture-session", before.as_str(), "--capture-after", after.as_str(), "--proof-writes", "attempt-proof"];
+    let on = |extra: &[&str]| rig.publish(&host, "alpha", rig.environment, &[&facts[..], extra].concat());
+    declined(&on(&["--branch", "refs/heads/feature"]), rig.environment, PAST_THE_SCOPE);
+    declined(&on(&["--branch", "refs/heads/main"]), rig.environment, "so it is not main's history");
+    let short = on(&["--branch", "feature"]);
+    assert_eq!(short.status.code(), Some(2), "{}", stderr(&short));
+    assert!(stderr(&short).contains("--branch feature is not a full refs/heads/<name> ref"), "{}", stderr(&short));
+    let tree = host.git(&["rev-parse", "HEAD^{tree}"]);
+    let unrelated = host.git(&["commit-tree", &tree, "-m", "another main"]);
+    host.git(&["update-ref", "refs/remotes/origin/main", &unrelated]);
+    declined(&on(&[]), rig.environment, "has no verified scope: origin/main does not reach it");
+    declined(&on(&["--branch", "refs/heads/feature"]), rig.environment, PAST_THE_SCOPE);
+    host.git(&["update-ref", "refs/remotes/origin/main", &host.head]);
+    declined(&on(&[]), rig.environment, PAST_THE_SCOPE);
+    host.git(&["update-ref", "-d", "refs/remotes/origin/main"]);
 
     // A version-1 record has no proof of where it ran, so it keeps the two
     // environments its readers credit, before any fact is read.

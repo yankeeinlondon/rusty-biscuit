@@ -700,17 +700,22 @@ fn command_decision(
         ));
         return refuse(reasons, None, None);
     }
-    let archive_only = request.plan().execution_contract(&cell.environment).is_ok_and(|contract| contract.archive_only);
-    let native = match l1_evidence.execution {
-        Some(mode) => mode == ExecutionMode::Native,
-        None => !archive_only,
-    };
-    if !native {
-        reasons.push(format!(
-            "check-not-covered: {label}'s passing L1 ran from an archive, which compiled nothing on {}",
-            cell.environment
-        ));
-        return refuse(reasons, None, None);
+    match l1_evidence.execution {
+        Some(ExecutionMode::Native) => {}
+        Some(_) => {
+            reasons.push(format!(
+                "check-not-covered: {label}'s passing L1 ran from an archive, which compiled nothing on {}",
+                cell.environment
+            ));
+            return refuse(reasons, None, None);
+        }
+        None => {
+            reasons.push(format!(
+                "check-not-covered: {label}'s passing L1 carries no attempt proof that it compiled natively on {}",
+                cell.environment
+            ));
+            return refuse(reasons, None, None);
+        }
     }
     CellDecision {
         cell: cell.clone(),

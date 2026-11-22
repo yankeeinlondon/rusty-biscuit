@@ -1283,6 +1283,40 @@ fn scheduling_needs_a_qualifying_native_proof_and_release_keeps_exact_head_depen
     assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
 }
 
+#[test]
+fn a_command_proof_is_compared_with_its_planned_toolchain_profile_flags_and_linker() {
+    let target = key("alpha", "ubuntu-latest", "check");
+    let plan = command_plan(|plan| {
+        plan["cells"][0]["dependents"] = serde_json::json!([]);
+        plan["environments"] = crate::execution::environments();
+        plan["rust_toolchain"] = serde_json::json!(crate::execution::TOOLCHAIN);
+    });
+    let body = || {
+        let mut body = command_body("pass");
+        body.invocation.dependents = Vec::new();
+        body
+    };
+    let control = crate::execution::command_proof(&target, &["lib", "test"]);
+    let decided = scheduled(&plan, body(), Some(control.clone()), CommandPolicy::Scheduling);
+    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
+
+    type Edit = fn(&mut evidence_client::contracts::AttemptProof);
+    let cases: [(&str, Edit); 5] = [
+        ("execution-toolchain", |proof| proof.execution.tools.rust = "1.90.0".to_owned()),
+        // The test profile is the test cells' build, not `cargo check`'s.
+        ("execution-build", |proof| proof.execution.build.profile = "test".to_owned()),
+        ("execution-build", |proof| proof.execution.build.linker = "lld".to_owned()),
+        ("execution-build", |proof| proof.execution.build.flags = vec!["-Copt-level=3".to_owned()]),
+        ("execution-build", |proof| proof.execution.build.config_sha256 = "f".repeat(64)),
+    ];
+    for (code, edit) in cases {
+        let mut proof = control.clone();
+        edit(&mut proof);
+        let decided = scheduled(&plan, body(), Some(proof), CommandPolicy::Scheduling);
+        assert_eq!(reason_codes(&decided.reasons), [code], "{decided:?}");
+    }
+}
+
 pub(crate) struct NoteAvailabilityNone;
 
 impl Availability for NoteAvailabilityNone {

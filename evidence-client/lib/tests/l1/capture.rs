@@ -21,7 +21,8 @@ use evidence_client::recording::capture::{
     Session, SmokeCode,
 };
 use evidence_client::recording::{self, NativeFiles, TestOutcome};
-use evidence_client::{CellKey, EvidenceError, LocalBytes, RepositoryContext, Scope};
+use evidence_client::qualification::Retained;
+use evidence_client::{CellKey, CellState, EvidenceError, LocalBytes, RepositoryContext, Scope, VerificationResult};
 use serde_json::{Value, json};
 
 use crate::common::{plan_sample, ready};
@@ -141,7 +142,7 @@ fn alpha() -> Vec<CellKey> {
 }
 
 fn tools() -> Tools {
-    Tools { rust: "1.97.1".into(), nextest: Some("0.9.100".into()), others: Vec::new() }
+    Tools { rust: crate::execution::TOOLCHAIN.into(), nextest: Some("0.9.100".into()), others: Vec::new() }
 }
 
 fn build() -> ActualBuild {
@@ -170,6 +171,7 @@ fn finish_request(dirs: &Dirs, session: &Session, collection: Option<Vec<u8>>) -
         archive: None,
         companions: Vec::new(),
         writes: ProofWrites::AttemptProof,
+        retried: Vec::new(),
     }
 }
 
@@ -407,6 +409,74 @@ fn an_edit_inside_the_snapshot_is_caught_after_the_run_and_retained_without_a_pa
     assert_eq!(finished.test, TestOutcome::Passed, "the tests passed; the proof is what refuses it");
 }
 
+/// What a staged record rests on, read back from the run root by name: each
+/// report and each proof member the run wrote.
+struct RunFiles(PathBuf);
+
+impl evidence_client::qualification::Availability for RunFiles {
+    fn report(&self, _: &evidence_client::contracts::Observation, report: &evidence_client::contracts::ReportReference) -> Retained {
+        self.read(&report.path)
+    }
+    fn proof(&self, _: &evidence_client::contracts::Observation, _: evidence_client::qualification::ProofFile) -> Retained {
+        Retained::Unchecked
+    }
+    fn supplemental(&self, _: &evidence_client::contracts::Observation, reference: &evidence_client::contracts::SupplementalRef) -> Retained {
+        self.read(&reference.name)
+    }
+}
+
+impl RunFiles {
+    fn read(&self, name: &str) -> Retained {
+        std::fs::read(self.0.join(name)).map_or(Retained::Unretained { holder: "nobody".into() }, Retained::Bytes)
+    }
+}
+
+/// Captures one passing `alpha` L1 run from a checkout `isolation`
+/// describes, with or without its expected listing, and decides the staged
+/// record under the version-9 plan.
+fn captured_and_decided(isolation: Isolation, listing: bool) -> (Finished, CellRecord, VerificationResult) {
+    let dirs = Dirs::new();
+    let mut begin = begin_request(&dirs, HEAD, alpha());
+    begin.isolation = isolation;
+    let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+    let (_, collection) = passing_run(&dirs, HEAD, TREE);
+    if !listing {
+        std::fs::remove_file(dirs.path("run").join("alpha-L1.expected.json")).expect("the listing step failed");
+    }
+    let finished = finish_with(&finish_request(&dirs, &session, Some(collection)), &Scripted::new(&[clean()]), &dirs).expect("finished");
+    let record = only_record(&finished);
+    let result = crate::execution::decide_v9(crate::execution::record_candidates(&record), &RunFiles(dirs.path("run")));
+    (finished, record, result)
+}
+
+#[test]
+fn an_unavailable_listing_leaves_a_captured_pass_unproved_through_record_and_qualification() {
+    let target = cell("alpha", ENVIRONMENT, "L1");
+    let accepted = |result: &VerificationResult| result.accepted_evidence.iter().any(|accepted| accepted.cell == target);
+    let reasons = |result: &VerificationResult| {
+        result.decisions.iter().find(|decision| decision.cell == target).expect("decided").reasons.clone()
+    };
+
+    let (finished, record, result) = captured_and_decided(Isolation::DisposableCheckout, true);
+    assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+    assert_eq!(record.attempt_proofs().len(), 1);
+    assert!(accepted(&result), "the control qualifies: {:?}", reasons(&result));
+
+    for isolation in [Isolation::Shared, Isolation::DisposableCheckout] {
+        let (finished, record, result) = captured_and_decided(isolation, false);
+        assert!(!finished.reusable, "{isolation:?}: an attempt with an unproved observation earns no reuse");
+        assert!(finished.unproved.iter().any(|line| line.contains("no expected listing")), "{:?}", finished.unproved);
+        assert_eq!(finished.test, TestOutcome::Passed, "the tests passed; the missing proof is what refuses it");
+        assert!(record.attempt_proofs().is_empty(), "{isolation:?}");
+        assert!(!accepted(&result), "{isolation:?}: {result:?}");
+        assert!(
+            reasons(&result).iter().any(|reason| reason.starts_with("execution-unproved: ")),
+            "{isolation:?}: {:?}",
+            reasons(&result)
+        );
+    }
+}
+
 #[test]
 fn an_accidental_ignored_input_is_refused_and_a_declared_build_output_accepted() {
     let dirs = Dirs::new();
@@ -431,6 +501,38 @@ fn an_accidental_ignored_input_is_refused_and_a_declared_build_output_accepted()
     std::fs::remove_file(checkout.join("generated.log")).expect("cleanup");
     let undeclared = capture::begin(&request, &GitCheckout, &Linux).expect("smoke");
     assert_eq!(undeclared.document().before.ignored, CheckOutcome::Fail, "an undeclared target/ is contamination");
+}
+
+/// A declared output covers its own directory, never a same-named one
+/// nested elsewhere: a companion's `tools/test-audit/node_modules` is
+/// contamination under a root `node_modules` declaration, and generated
+/// output once its exact directory is declared.
+#[test]
+fn a_nested_dependency_directory_is_accepted_only_when_declared_by_its_exact_path() {
+    let dirs = Dirs::new();
+    let checkout = dirs.path("repo");
+    let head = repository(&checkout);
+    std::fs::write(checkout.join(".git/info/exclude"), "node_modules/\n").expect("exclude");
+    for install in ["node_modules", "tools/test-audit/node_modules"] {
+        std::fs::create_dir_all(checkout.join(install)).expect("install");
+        std::fs::write(checkout.join(install).join("x.js"), b"dependency").expect("install");
+    }
+    let mut request = begin_request(&dirs, &head, alpha());
+    request.checkout = checkout.clone();
+    request.outputs = vec!["target".into(), "node_modules".into()];
+    let root_only = capture::begin(&request, &GitCheckout, &Linux).expect("smoke");
+    assert_eq!(root_only.document().before.ignored, CheckOutcome::Fail);
+    assert_eq!(codes(&root_only), [SmokeCode::DirtyCheckout]);
+    assert!(
+        root_only.document().smoke[0].detail.contains("tools/test-audit/node_modules"),
+        "{:?}",
+        root_only.document().smoke
+    );
+
+    request.outputs.push("tools/test-audit/node_modules".into());
+    request.staging = dirs.path("staging-2");
+    let exact = capture::begin(&request, &GitCheckout, &Linux).expect("declared output");
+    assert!(exact.reusable(), "the nested install is declared: {:?}", exact.document().smoke);
 }
 
 // --- finish ------------------------------------------------------------------
@@ -564,7 +666,7 @@ fn failed_cancelled_and_incomplete_attempts_are_retained_and_never_pass() {
     let (lint, status) = failing_lint(HEAD, TREE);
     dirs.write_run("lint-status.json", &status);
     let mut request = finish_request(&dirs, &session, None);
-    request.commands = vec![CommandCapture { observation: lint.canonical().into_bytes(), argv: vec!["just".into(), "lint".into()] }];
+    request.commands = vec![CommandCapture { observation: lint.canonical().into_bytes(), argv: vec!["just".into(), "lint".into()], build: None }];
     request.outcome = AttemptOutcome::Failed;
     let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("a lint with no completion is recorded");
     let record = only_record(&finished);
@@ -657,12 +759,11 @@ fn attempt_proof_writes_key_each_proof_by_its_original_id_and_bind_the_original_
         let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
         dirs.write_run("lint-status.json", &status);
         let mut request = finish_request(&dirs, &session, None);
-        request.commands = vec![CommandCapture { observation: retrying.canonical().into_bytes(), argv: vec!["just".into(), "lint".into()] }];
+        request.commands = vec![CommandCapture { observation: retrying.canonical().into_bytes(), argv: vec!["just".into(), "lint".into()], build: None }];
         let error = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect_err("not recordable");
-        assert_eq!(
-            error.to_string().contains("did not bind before launch"),
-            !bound,
-            "a bound predecessor passes capture and is left to the record's own retry rules: {error}"
+        assert!(
+            error.to_string().contains("a command retry stays within its original run"),
+            "bound or not, a command observation retries only within its own run: {error}"
         );
     }
 
@@ -804,4 +905,523 @@ fn the_session_reader_refuses_absent_null_wrong_type_and_empty_load_bearing_fiel
     assert!(SessionDocument::load(duplicate.as_bytes()).is_err(), "a duplicate key");
     let trailing = format!("{text} {{}}");
     assert!(SessionDocument::load(trailing.as_bytes()).is_err(), "trailing content");
+}
+
+// --- Local commands and companions --------------------------------------------
+
+/// Gives `alpha`'s ubuntu `gate` cell, and its reporting requirement, the
+/// one companion suite `frontend` in place of any other.
+fn owing_frontend(gate: &'static str) -> impl Fn(&mut Value) {
+    move |plan: &mut Value| {
+        for row in plan["cells"].as_array_mut().expect("cells") {
+            if row["package"] == "alpha" && row["environment"] == ENVIRONMENT && row["gate"] == gate {
+                row["companions"] = json!([{"counts": null, "counts_reason": "fixture", "environment": ENVIRONMENT,
+                    "name": "frontend", "recipe": "just frontend"}]);
+            }
+        }
+        for row in plan["reporting_requirements"].as_array_mut().expect("requirements") {
+            if row["package"] == "alpha" && row["environment"] == ENVIRONMENT && row["gate"] == gate {
+                row["coverage"]["companions"] = json!(["frontend"]);
+            }
+        }
+    }
+}
+
+/// `companion_suites.py --out` for one passing or failing `frontend` run.
+fn frontend_results(outcome: &str) -> Vec<u8> {
+    json!({"frontend": {"outcome": outcome, "duration_s": 3, "counts": null}}).to_string().into_bytes()
+}
+
+fn write_members(dirs: &Dirs, members: &[(String, Vec<u8>)]) {
+    for (name, bytes) in members {
+        let path = dirs.path("run").join(name);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("member dir");
+        std::fs::write(path, bytes).expect("member");
+    }
+}
+
+/// A hook test cell owing a companion suite: its activity, citing the
+/// public companion record, qualifies the pass; without it the capture says
+/// the cell is unproved and the verifier refuses it.
+#[test]
+fn a_companion_bearing_test_cell_qualifies_with_its_companions_and_is_refused_without_them() {
+    let target = cell("alpha", ENVIRONMENT, "L1");
+    let run = |companions: Option<&str>| {
+        let dirs = Dirs::new();
+        let mut begin = begin_request(&dirs, HEAD, alpha());
+        begin.plan = serde_json::to_vec(&crate::execution::v9_plan_document(owing_frontend("L1"))).expect("plan");
+        let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+        let (_, collection) = passing_run(&dirs, HEAD, TREE);
+        let mut request = finish_request(&dirs, &session, Some(collection));
+        if let Some(outcome) = companions {
+            let (activities, record) = capture::local_companions(&session, &target, &frontend_results(outcome)).expect("projected");
+            write_members(&dirs, std::slice::from_ref(&record));
+            request.companions = activities;
+        }
+        let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
+        let record = only_record(&finished);
+        let result = crate::execution::decide_v9_with(
+            owing_frontend("L1"),
+            crate::execution::record_candidates(&record),
+            &RunFiles(dirs.path("run")),
+        );
+        let decision = result.decisions.iter().find(|decision| decision.cell == target).expect("decided").clone();
+        (finished, decision)
+    };
+
+    let (finished, decision) = run(Some("success"));
+    assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+    let proof = finished.proofs.values().next().expect("proof");
+    assert_eq!(proof.coverage.companions[0].references, ["companions-alpha-L1-ubuntu-latest.json"]);
+    assert_eq!(decision.state, CellState::Accepted, "{:?}", decision.reasons);
+
+    for companions in [None, Some("failure")] {
+        let (finished, decision) = run(companions);
+        assert!(!finished.reusable, "{companions:?}");
+        assert_ne!(decision.state, CellState::Accepted, "{companions:?}");
+        assert!(decision.reasons.iter().any(|reason| reason.starts_with("execution-companions: ")), "{:?}", decision.reasons);
+        if companions.is_none() {
+            assert!(
+                finished.unproved.iter().any(|line| line.contains("requires companion suite frontend")),
+                "{:?}",
+                finished.unproved
+            );
+        }
+    }
+}
+
+/// The two companion records the planner attaches to `test-toolkit`'s
+/// `ubuntu-latest` L1 cell, as `affected_scope.companion_records` writes
+/// them for the registry's `test-audit-*` suites (here on `alpha`).
+fn owing_test_audit(plan: &mut Value) {
+    for row in plan["cells"].as_array_mut().expect("cells") {
+        if row["package"] == "alpha" && row["environment"] == ENVIRONMENT && row["gate"] == "L1" {
+            row["companions"] = json!([
+                {"counts": null, "counts_reason": "typecheck gate reports no test counts", "environment": ENVIRONMENT,
+                 "name": "test-audit-typecheck", "recipe": "pnpm --dir tools/test-audit typecheck"},
+                {"counts": "vitest", "counts_args": "--reporter=json --outputFile={out}", "environment": ENVIRONMENT,
+                 "name": "test-audit-vitest", "recipe": "pnpm --dir tools/test-audit test"},
+            ]);
+        }
+    }
+    for row in plan["reporting_requirements"].as_array_mut().expect("requirements") {
+        if row["package"] == "alpha" && row["environment"] == ENVIRONMENT && row["gate"] == "L1" {
+            row["coverage"]["companions"] = json!(["test-audit-typecheck", "test-audit-vitest"]);
+        }
+    }
+}
+
+/// The shared producer path of the hook and a rig leg: the results document
+/// `companion_suites.py` staged for the registry's test-audit suites
+/// (`staged_companions`), carried into the capture and judged by the
+/// verifier. Both recorded passes qualify; a suite the producer did not run,
+/// or no staged results at all, leave the cell unproved and refused.
+#[test]
+fn staged_registry_companions_qualify_only_when_every_planned_suite_passed() {
+    let target = cell("alpha", ENVIRONMENT, "L1");
+    let typecheck = json!({"outcome": "success", "duration_s": 4.2, "reason": "typecheck gate reports no test counts"});
+    let vitest = json!({"outcome": "success", "duration_s": 2.0,
+        "counts": {"total": 4, "passed": 4, "failed": 0, "skipped": 0, "errored": 0}});
+    let run = |results: Option<Value>| {
+        let dirs = Dirs::new();
+        let mut begin = begin_request(&dirs, HEAD, alpha());
+        begin.plan = serde_json::to_vec(&crate::execution::v9_plan_document(owing_test_audit)).expect("plan");
+        let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+        let (_, collection) = passing_run(&dirs, HEAD, TREE);
+        let staged = dirs.path("evidence").join("companions").join("alpha-L1.json");
+        if let Some(results) = &results {
+            std::fs::create_dir_all(staged.parent().expect("parent")).expect("dir");
+            std::fs::write(&staged, results.to_string()).expect("results");
+        }
+        let mut request = finish_request(&dirs, &session, Some(collection));
+        request.companions = capture::staged_companions(&session, &target, &staged, &dirs.path("run")).expect("staged");
+        let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
+        let record = only_record(&finished);
+        let result = crate::execution::decide_v9_with(
+            owing_test_audit,
+            crate::execution::record_candidates(&record),
+            &RunFiles(dirs.path("run")),
+        );
+        let decision = result.decisions.iter().find(|decision| decision.cell == target).expect("decided").clone();
+        (request.companions.len(), finished, decision)
+    };
+
+    let (activities, finished, decision) =
+        run(Some(json!({"test-audit-typecheck": typecheck, "test-audit-vitest": vitest})));
+    assert_eq!(activities, 2);
+    assert!(finished.reusable && finished.unproved.is_empty(), "{:?}", finished.unproved);
+    assert_eq!(decision.state, CellState::Accepted, "{:?}", decision.reasons);
+
+    for (label, results) in [("one suite unrun", Some(json!({"test-audit-vitest": vitest}))), ("nothing staged", None)] {
+        let (_, finished, decision) = run(results);
+        assert!(!finished.reusable, "{label}");
+        assert!(
+            finished.unproved.iter().any(|line| line.contains("requires companion suite test-audit-typecheck")),
+            "{label}: {:?}",
+            finished.unproved
+        );
+        assert_ne!(decision.state, CellState::Accepted, "{label}");
+        assert!(decision.reasons.iter().any(|reason| reason.starts_with("execution-companions: ")), "{label}: {:?}", decision.reasons);
+    }
+}
+
+/// A hook lint cell run inside the capture: its local command observation,
+/// built by `local_command` from `ci-local`'s status and `completion.py`'s
+/// record, qualifies through the command decision with its companion, and
+/// is refused without it.
+#[test]
+fn a_hook_lint_cell_qualifies_through_the_command_decision_with_its_companions() {
+    use evidence_client::qualification::{CommandArtifacts, CommandPolicy, Plan, resolve_command_proofs};
+    use std::collections::BTreeMap;
+
+    let target = cell("alpha", ENVIRONMENT, "lint");
+    let plan_document = crate::execution::v9_plan_document(owing_frontend("lint"));
+    let run = |companions: bool| {
+        let dirs = Dirs::new();
+        let mut begin = begin_request(&dirs, HEAD, vec![target.clone()]);
+        begin.plan = serde_json::to_vec(&plan_document).expect("plan");
+        begin.outputs = Vec::new();
+        let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+        let status = json!({"package": "alpha", "job": "lint", "environment": ENVIRONMENT, "result": "success"}).to_string();
+        let completion = json!({
+            "schema_version": 1, "package": "alpha", "environment": ENVIRONMENT, "gate": "lint", "complete": true,
+            "head": HEAD, "run": session.id(), "attempt": 1, "reports": [],
+        })
+        .to_string();
+        let lint_build = ActualBuild { profile: "dev".into(), flags: vec!["-D".into(), "warnings".into()], ..build() };
+        let local = ready(capture::local_command(
+            &session,
+            &RepositoryContext::rusty_biscuit(),
+            &EmptyTree,
+            &target,
+            status.as_bytes(),
+            Some(completion.as_bytes()),
+            vec!["just".into(), "lint".into()],
+            Some(lint_build),
+        ))
+        .expect("a local command");
+        write_members(&dirs, &local.members);
+        let mut request = finish_request(&dirs, &session, None);
+        request.commands = vec![local.capture.clone()];
+        let mut supplemental = BTreeMap::new();
+        if companions {
+            let (activities, (name, bytes)) =
+                capture::local_companions(&session, &target, &frontend_results("success")).expect("projected");
+            write_members(&dirs, &[(name.clone(), bytes.clone())]);
+            supplemental.insert(name, bytes);
+            request.companions = activities;
+        }
+        let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
+        // A command cell is staged under its gate-input identity and its tree.
+        let target_record = &finished.bundle.manifest().targets[0];
+        let record = finished.bundle.record(target_record).expect("staged record");
+        let observation = record.command_groups()[0].observations()[0].clone();
+        assert_eq!(observation.body().run.workflow, evidence_client::recording::staged::LOCAL_COMMAND_WORKFLOW);
+        assert_eq!(observation.body().run.run_id, session.id(), "the capture session is the run");
+        let proof = record.attempt_proof(observation.id()).expect("a proof").clone();
+        assert_eq!((proof.execution.build.profile.as_str(), proof.execution.build.flags.as_slice()), ("dev", &["-D".to_owned(), "warnings".to_owned()][..]));
+        let member = |name: &str| std::fs::read(dirs.path("run").join(name)).expect("member");
+        let artifacts = BTreeMap::from([(
+            observation.id().to_owned(),
+            CommandArtifacts {
+                status: Some(member(&observation.body().status.reference)),
+                completion: Some(member(&observation.body().completion.as_ref().expect("a pass cites its completion").reference)),
+                proof: Some(proof),
+                supplemental,
+            },
+        )]);
+        let groups = record.command_groups().to_vec();
+        let plan = Plan::from_value(&crate::execution::lossless(&plan_document), "plan.json").expect("plan");
+        let decided = ready(resolve_command_proofs(
+            &plan,
+            &ObjectId(HEAD.into()),
+            &target,
+            &groups,
+            &artifacts,
+            &EmptyTree,
+            CommandPolicy::Scheduling,
+        ))
+        .expect("decided");
+        (finished, decided)
+    };
+
+    let (finished, decided) = run(true);
+    assert!(finished.unproved.is_empty(), "{:?}", finished.unproved);
+    assert_eq!(decided.state, CellState::Accepted, "{:?}", decided.reasons);
+
+    let (finished, decided) = run(false);
+    assert!(finished.unproved.iter().any(|line| line.contains("requires companion suite frontend")), "{:?}", finished.unproved);
+    assert_ne!(decided.state, CellState::Accepted);
+    assert!(decided.reasons.iter().any(|reason| reason.starts_with("execution-companions: ")), "{:?}", decided.reasons);
+}
+
+// --- deliberate retries across runs ------------------------------------------
+
+/// `value` with its `observation_id` recomputed from its content.
+fn reidentified(mut value: Value) -> Value {
+    value.as_object_mut().expect("object").remove("observation_id");
+    let body = crate::recording::lossless(&value).as_object().expect("object").clone();
+    value["observation_id"] = evidence_client::canonical::observation_identity(&body).into();
+    value
+}
+
+/// An `alpha` observation with the producer host a public submission
+/// carries, as a rig leg stages it.
+fn public_observation(outcome: &str, report: &[u8], retry_of: Option<&str>) -> Value {
+    let mut value = observation(&Observed::new("alpha", outcome, report));
+    value["producer"]["host"] = json!({"kernel": "public-inbox", "os": "Linux", "report_dir": "reports"});
+    if let Some(predecessor) = retry_of {
+        value["retry_of"] = json!(predecessor);
+    }
+    reidentified(value)
+}
+
+/// One captured `alpha` run in its own directories, recorded under `main/`:
+/// its report and listing in its own run root, `predecessors` bound at
+/// begin, and `retried` carried at finish.
+fn main_run(
+    dirs: &Dirs,
+    report: &[u8],
+    observations: &[Value],
+    predecessors: Vec<String>,
+    retried: Vec<recording::RetryChain>,
+) -> Result<Finished, EvidenceError> {
+    dirs.write_run("alpha-L1.xml", report);
+    dirs.write_run("alpha-L1.expected.json", br#"{"tests":["alpha::works"]}"#);
+    let mut begin = begin_request(dirs, HEAD, alpha());
+    begin.predecessors = predecessors;
+    let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+    let mut request = finish_request(dirs, &session, Some(collection_at(HEAD, TREE, observations)));
+    request.scope = Scope::Main;
+    request.reference = "refs/heads/main".into();
+    request.retried = retried;
+    finish_with(&request, &Scripted::new(&[clean()]), dirs)
+}
+
+fn json_of(observation: &evidence_client::contracts::Observation) -> Value {
+    serde_json::from_slice(observation.canonical_bytes()).expect("an observation")
+}
+
+struct Recorded {
+    store: std::sync::Arc<crate::common::memory::MemoryStore>,
+    failure: Value,
+    report: Vec<u8>,
+}
+
+/// A first, failing execution at [`HEAD`], appended to a fresh `main/`.
+fn failed_first() -> Recorded {
+    let store = std::sync::Arc::new(crate::common::memory::MemoryStore::new());
+    let report = report_bytes("alpha");
+    let failure = public_observation("fail", &report, None);
+    let dirs = Dirs::new();
+    let first = main_run(&dirs, &report, std::slice::from_ref(&failure), Vec::new(), Vec::new()).expect("the failure records");
+    ready(crate::recording::client(store.clone()).append(&first.bundle)).expect("appended");
+    Recorded { store, failure, report }
+}
+
+fn main_record(store: &crate::common::memory::MemoryStore) -> CellRecord {
+    let context = RepositoryContext::rusty_biscuit();
+    let inputs = evidence_client::keys::InputDescriptor::Tree(ObjectId(TREE.into()));
+    ready(recording::read_record(store, &evidence_client::keys::Keys::new(&context), &Scope::Main, &cell("alpha", ENVIRONMENT, "L1"), &inputs))
+        .expect("read")
+        .expect("a main record")
+}
+
+fn chain_of(store: &crate::common::memory::MemoryStore, head: &str, predecessor: &str, filter: Option<&str>) -> Result<recording::RetryChain, EvidenceError> {
+    ready(recording::recorded_retry_chain(
+        store,
+        &RepositoryContext::rusty_biscuit(),
+        &Scope::Main,
+        &cell("alpha", ENVIRONMENT, "L1"),
+        &ObjectId(head.into()),
+        &ObjectId(TREE.into()),
+        predecessor,
+        filter,
+    ))
+}
+
+/// Two separate executions at one commit: the second names the recorded
+/// failure before it starts, carries its chain, and once both are stored
+/// the retry clears the failure. An unlinked second pass is the control: a
+/// matching cell key alone orders nothing.
+#[test]
+fn a_retry_in_a_later_run_carries_its_recorded_predecessor_and_clears_it() {
+    let target = cell("alpha", ENVIRONMENT, "L1");
+    let decided = |record: &CellRecord, run: &Dirs| {
+        let result = crate::execution::decide_v9(crate::execution::record_candidates(record), &RunFiles(run.path("run")));
+        result.decisions.iter().find(|decision| decision.cell == target).expect("decided").clone()
+    };
+    let context = RepositoryContext::rusty_biscuit();
+    let (head, tree) = (ObjectId(HEAD.into()), ObjectId(TREE.into()));
+
+    let Recorded { store, failure, report } = failed_first();
+    let predecessor = ready(recording::recorded_retry_predecessor(store.as_ref(), &context, &Scope::Main, &target, &head, &tree))
+        .expect("read")
+        .expect("the failure is the predecessor");
+    assert_eq!(predecessor, id_of(&failure));
+    let chain = chain_of(&store, HEAD, &predecessor, None).expect("the chain is carried");
+    assert_eq!(chain.observations().iter().map(json_of).collect::<Vec<_>>(), std::slice::from_ref(&failure), "byte for byte");
+    assert!(chain.attachments().iter().all(|attachment| attachment.reference_kind != ReferenceKind::AttemptProofMember));
+
+    let second = Dirs::new();
+    let retry = public_observation("pass", &report, Some(&predecessor));
+    let finished = main_run(&second, &report, &[failure.clone(), retry.clone()], vec![predecessor.clone()], vec![chain.clone()])
+        .expect("a retry carrying its predecessor records");
+    let staged = only_record(&finished);
+    assert!(staged.attempt_proof(&id_of(&retry)).is_some(), "the retry is this run's and is proved");
+    assert!(staged.attempt_proof(&predecessor).is_none(), "the predecessor keeps the proof of its own run");
+    assert!(finished.unproved.is_empty(), "{:?}", finished.unproved);
+    ready(crate::recording::client(store.clone()).append(&finished.bundle)).expect("appended");
+
+    let stored = main_record(&store);
+    assert_eq!(stored.groups().len(), 2, "the original group is untouched beside the retry's");
+    assert!(stored.attempt_proof(&predecessor).is_some(), "the original proof stays bound to its own group");
+    let accepted = decided(&stored, &second);
+    assert_eq!(accepted.state, CellState::Accepted, "{:?}", accepted.reasons);
+    assert_eq!(
+        ready(recording::recorded_retry_predecessor(store.as_ref(), &context, &Scope::Main, &target, &head, &tree)).expect("read"),
+        Some(id_of(&retry)),
+        "the next retry names this one"
+    );
+    let retry_id = id_of(&retry);
+    let kept: std::collections::BTreeSet<&str> = [predecessor.as_str(), retry_id.as_str()].into();
+    stored.retain(&kept).expect("compaction keeps the retry with its predecessor and their evidence");
+
+    let Recorded { store, failure, report } = failed_first();
+    let unlinked = public_observation("pass", &report, None);
+    let other = Dirs::new();
+    let finished = main_run(&other, &report, &[unlinked], Vec::new(), Vec::new()).expect("an unlinked pass records");
+    ready(crate::recording::client(store.clone()).append(&finished.bundle)).expect("appended");
+    let conflicted = decided(&main_record(&store), &other);
+    assert_eq!(conflicted.state, CellState::Rejected, "{conflicted:?}");
+    assert!(conflicted.reasons.iter().any(|reason| reason.starts_with("conflicting-evidence")), "{:?}", conflicted.reasons);
+    assert!(chain_of(&store, HEAD, &id_of(&failure), None).is_ok(), "the failure is still a retry's to clear");
+}
+
+/// A predecessor whose evidence cannot be carried is refused before any
+/// run (the producer then names none), and capture refuses a chain it did
+/// not bind or a carried copy that is not the recorded bytes.
+#[test]
+fn a_retry_chain_is_refused_when_unavailable_of_another_context_or_altered() {
+    let Recorded { store, failure, report } = failed_first();
+    let predecessor = id_of(&failure);
+    let refused = |result: Result<recording::RetryChain, EvidenceError>| result.expect_err("refused").to_string();
+
+    assert!(refused(chain_of(&store, &"e".repeat(40), &predecessor, None)).contains("is not recorded"), "another head");
+    assert!(refused(chain_of(&store, HEAD, &"e".repeat(64), None)).contains("is not recorded"), "an unknown ID");
+    assert!(refused(chain_of(&store, HEAD, &predecessor, Some(NARROWED))).contains("test filter"), "other coverage");
+    let empty = crate::common::memory::MemoryStore::new();
+    assert!(refused(chain_of(&empty, HEAD, &predecessor, None)).contains("holds no record"));
+
+    let chain = chain_of(&store, HEAD, &predecessor, None).expect("carried");
+    let retry = public_observation("pass", &report, Some(&predecessor));
+    let unbound = main_run(&Dirs::new(), &report, &[failure.clone(), retry.clone()], Vec::new(), vec![chain.clone()]);
+    assert!(unbound.expect_err("unbound").to_string().contains("did not bind before launch"));
+    let mut altered = failure.clone();
+    altered["cell"]["duration_s"] = json!(36);
+    let altered = reidentified(altered);
+    let forged = public_observation("pass", &report, Some(&id_of(&altered)));
+    let result = main_run(&Dirs::new(), &report, &[altered, forged], vec![predecessor.clone()], vec![chain.clone()]);
+    assert!(result.expect_err("altered").to_string().contains("as it was recorded"));
+
+    let blob = chain.attachments()[0].proof().expect("an available report").sha256.clone();
+    let key = evidence_client::keys::Keys::new(&RepositoryContext::rusty_biscuit()).blob(&blob).expect("key").0;
+    store.with(|objects| objects.remove(&key)).expect("the stored report");
+    assert!(refused(chain_of(&store, HEAD, &predecessor, None)).contains("does not hold"), "a blob the store lost");
+
+    // A predecessor whose producer metadata a public submission refuses
+    // (here a hook host's own paths) is not carried.
+    let store = std::sync::Arc::new(crate::common::memory::MemoryStore::new());
+    let private = observation(&Observed::new("alpha", "fail", &report));
+    let dirs = Dirs::new();
+    let first = main_run(&dirs, &report, std::slice::from_ref(&private), Vec::new(), Vec::new()).expect("recorded");
+    ready(crate::recording::client(store.clone()).append(&first.bundle)).expect("appended");
+    assert!(refused(chain_of(&store, HEAD, &id_of(&private), None)).contains("cannot carry"));
+}
+
+/// A command retry within its own run is recorded beside its predecessor
+/// and the command decision accepts the retry over the failure it names.
+#[test]
+fn a_command_retry_within_its_run_is_recorded_and_clears_its_failure() {
+    use evidence_client::qualification::{CommandArtifacts, CommandPolicy, Plan, resolve_command_proofs};
+    use std::collections::BTreeMap;
+
+    let target = cell("alpha", ENVIRONMENT, "lint");
+    let plan_document = crate::execution::v9_plan_document(owing_frontend("lint"));
+    let dirs = Dirs::new();
+    let mut begin = begin_request(&dirs, HEAD, vec![target.clone()]);
+    begin.plan = serde_json::to_vec(&plan_document).expect("plan");
+    begin.outputs = Vec::new();
+    let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
+    let lint_build = ActualBuild { profile: "dev".into(), flags: vec!["-D".into(), "warnings".into()], ..build() };
+    let local = |result: &str, completion: Option<&str>| {
+        let status = json!({"package": "alpha", "job": "lint", "environment": ENVIRONMENT, "result": result}).to_string();
+        ready(capture::local_command(
+            &session,
+            &RepositoryContext::rusty_biscuit(),
+            &EmptyTree,
+            &target,
+            status.as_bytes(),
+            completion.map(str::as_bytes),
+            vec!["just".into(), "lint".into()],
+            Some(lint_build.clone()),
+        ))
+        .expect("a local command")
+    };
+    // Two executions of one cell in one run would cite one public status
+    // name, so the failure cites its own.
+    let (lint, status) = failing_lint(HEAD, TREE);
+    let run = CommandRun { workflow: evidence_client::recording::staged::LOCAL_COMMAND_WORKFLOW.into(), run_id: session.id().into(), attempt: 1 };
+    let completion = json!({
+        "schema_version": 1, "package": "alpha", "environment": ENVIRONMENT, "gate": "lint", "complete": true,
+        "head": HEAD, "run": session.id(), "attempt": 1, "reports": [],
+    })
+    .to_string();
+    let passed = local("success", Some(&completion));
+    let loaded = |bytes: &[u8]| evidence_client::canonical::load_strict(bytes, 1 << 20).expect("json").as_object().expect("object").clone();
+    let mut body = loaded(&passed.capture.observation).without("observation_id");
+    let identity = body.get("gate_input_identity").and_then(Json::as_str).expect("an identity").to_owned();
+    let failed = CommandObservation::new(CommandObservationBody { run, gate_input_identity: identity, ..lint.body().clone() })
+        .expect("the failure");
+    dirs.write_run("lint-status.json", &status);
+    // The pass, re-identified as the retry of the failure: an ID is the
+    // identity of the canonical body without it.
+    body.insert("retry_of", Json::string(failed.id()));
+    let id = evidence_client::canonical::identity(&evidence_client::canonical::canonical(&Json::Object(body.clone())));
+    body.insert("observation_id", Json::string(&id));
+    let retry = evidence_client::canonical::canonical(&Json::Object(body));
+    write_members(&dirs, &passed.members);
+    let (activities, (name, bytes)) = capture::local_companions(&session, &target, &frontend_results("success")).expect("projected");
+    write_members(&dirs, &[(name.clone(), bytes.clone())]);
+    let mut request = finish_request(&dirs, &session, None);
+    request.companions = activities;
+    request.commands = vec![
+        CommandCapture { observation: failed.canonical().into_bytes(), ..passed.capture.clone() },
+        CommandCapture { observation: retry.into_bytes(), ..passed.capture.clone() },
+    ];
+    let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("a retry within the run records");
+    let target_record = &finished.bundle.manifest().targets[0];
+    let record = finished.bundle.record(target_record).expect("staged record");
+    let groups = record.command_groups().to_vec();
+    assert_eq!(groups.len(), 1, "one run");
+    assert_eq!(groups[0].observations().len(), 2, "the retry keeps its predecessor");
+
+    let member = |name: &str| std::fs::read(dirs.path("run").join(name)).expect("member");
+    let artifacts: BTreeMap<String, CommandArtifacts> = groups[0]
+        .observations()
+        .iter()
+        .map(|observation| {
+            let body = observation.body();
+            (observation.id().to_owned(), CommandArtifacts {
+                status: Some(member(&body.status.reference)),
+                completion: body.completion.as_ref().map(|completion| member(&completion.reference)),
+                proof: record.attempt_proof(observation.id()).cloned(),
+                supplemental: BTreeMap::from([(name.clone(), bytes.clone())]),
+            })
+        })
+        .collect();
+    let plan = Plan::from_value(&crate::execution::lossless(&plan_document), "plan.json").expect("plan");
+    let decided = ready(resolve_command_proofs(&plan, &ObjectId(HEAD.into()), &target, &groups, &artifacts, &EmptyTree, CommandPolicy::Scheduling))
+        .expect("decided");
+    assert_eq!(decided.state, CellState::Accepted, "{:?}", decided.reasons);
 }

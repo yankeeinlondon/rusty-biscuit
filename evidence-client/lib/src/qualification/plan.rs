@@ -20,6 +20,7 @@
 //! | `cells[].build` | absent or a string |
 //! | `cells[].companions` | absent or a list of objects with a string `name` |
 //! | `builds[]` | absent or a list of `{key: string, identity: {features?: string}}` |
+//! | `rust_toolchain` | absent, or a non-empty string: the committed `rust-toolchain.toml` channel the plan was resolved with |
 //! | `environments[]`, `reporting_environments[]` | not validated here; [`environment`] derives each record's execution contract, and a record it cannot read yields no contract |
 //!
 //! A `{package, environment, gate}` key may appear once among `cells`.
@@ -134,6 +135,7 @@ pub struct Plan {
     builds: Vec<PlannedBuild>,
     reporting: Option<Reporting>,
     contracts: std::collections::BTreeMap<String, Result<ExecutionContract, String>>,
+    rust_toolchain: Option<String>,
 }
 
 impl Plan {
@@ -165,6 +167,12 @@ impl Plan {
 
     pub fn generation(&self) -> PlanGeneration {
         self.generation
+    }
+
+    /// The committed toolchain channel (`rust-toolchain.toml`) the plan was
+    /// resolved with; the planner states it from version 9.
+    pub fn rust_toolchain(&self) -> Option<&str> {
+        self.rust_toolchain.as_deref()
     }
 
     /// The pre-reuse requirements and guard selection, separate from the
@@ -291,6 +299,14 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
     let packages = optional_list(root, "", "packages", problems, read_package).unwrap_or_default();
     let cells = required_list(root, "", "cells", problems, read_cell);
     let builds = optional_list(root, "", "builds", problems, read_build).unwrap_or_default();
+    let rust_toolchain = match root.get("rust_toolchain").map(Json::as_str) {
+        None => None,
+        Some(Some(channel)) if !channel.is_empty() => Some(channel.to_owned()),
+        Some(_) => {
+            problem(problems, "/rust_toolchain", "must be a non-empty string when present");
+            None
+        }
+    };
     let cells = cells?;
     let mut seen = BTreeSet::new();
     for (index, planned) in cells.iter().enumerate() {
@@ -327,6 +343,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
         builds,
         reporting,
         contracts: environment::read(root),
+        rust_toolchain,
     })
 }
 

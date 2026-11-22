@@ -80,6 +80,13 @@ let outcome = recording::publish(&client, &recorded).await;
 So a passing run on a host that cannot reach the bucket is still a passing
 run; its evidence waits on disk.
 
+Hosts and rigs hold no bucket writer. When the authority is `r2`, the
+pre-push hook and `publish-receipt` publish a bundle by **submitting** it
+to the public Git inbox, and protected ingestion appends it later (see
+[inbox.md](inbox.md)). A submission that fails to push leaves the bundle
+pending and is reported as local only, never as published; see
+[a failed push and its retry](inbox.md#a-failed-push-and-its-retry).
+
 ## From a staged hook run to a collection
 
 The pre-push hook does not write a collection itself. It leaves a
@@ -136,12 +143,128 @@ Each command observation must be of the request's repository, head, and
 tree, of a plan cell, and its `status` and `completion` bytes must be the
 ones it cites; otherwise nothing is staged. It is recorded under the cell's
 exact tree and, when its gate-input identity is provable and equal to the
-one it recorded, under that identity. Hosted ingestion is the producer that
-uses this today (see [hosted.md](hosted.md)).
+one it recorded, under that identity. Hosted ingestion and the pre-push
+hook are the producers that use this today (see [hosted.md](hosted.md) and
+[Local commands](#local-commands)).
 
-`recording::main_retry_predecessor` reads back the `main/` record of a
-cell's exact tree and returns the observation a new run at the same head
-retries, which is what `retry-predecessor` prints.
+### Local commands
+
+A host that runs a lint or check inside a capture session records it with
+`capture::local_command`. The observation's run is the capture session
+itself, never a CI workflow run:
+
+```text
+run = { workflow: "local:capture", run_id: <session ID>, attempt: 1 }
+```
+
+`local:capture` (`staged::LOCAL_COMMAND_WORKFLOW`) is the only run a public
+inbox submission admits for a command observation, so a local producer can
+never claim a hosted run's identity. Hosted ingestion builds its command
+observations from the hosted run's own identity and never goes through the
+inbox.
+
+```rust,ignore
+let local = capture::local_command(
+    &session, &context, &git, &cell,   // a lint or check cell the session bound
+    &status,                           // {package, job, environment, result[, dependents]}
+    Some(&completion),                 // completion.py's record, written with --run <session ID> --attempt 1
+    argv,                              // what ran, e.g. ["just", "_lint", "alpha"]
+    Some(build),                       // what it built: `dev`, and for lint CI's `-D warnings`
+).await?;
+for (name, bytes) in &local.members { /* write each into the run root */ }
+let request = FinishRequest { commands: vec![local.capture], /* ... */ };
+```
+
+The status must record `success` or `failure`; a pass needs the completion
+record. The observation cites the public projections of both under the
+hosted artifact names (`status-{package}-{gate}-{environment}/status.json`,
+`completion-{package}-{gate}-{environment}/completion.json`), so several
+commands of one capture never collide in the run root. A `CommandCapture`
+whose `build` is set is proved with that build instead of the run's test
+build, which is how one capture holds both its test and its lint proofs.
+
+`capture::local_companions` turns the companion results a run wrote
+(`companion_suites.py --out`) into one `CompanionOutcome` per planned suite
+the results record, each citing the cell's public companion record
+`companions-{package}-{gate}-{environment}.json`: the suites' names and
+outcomes, nothing else. Write that record into the run root too. A planned
+suite the results do not record gets no activity and stays unproved.
+`capture::staged_companions` does both from a results file a producer
+staged, and is what the pre-push hook and a `cross-check` rig leg call; a
+missing file is no activity at all.
+
+### Which scope a run records under
+
+A run's `scope` and source `reference` describe where its tested commit is,
+never which producer ran it. `recording::tested_scope(context, git, head,
+main, branch)` makes that decision for a run that is not tied to one pushed
+branch, such as a `just cross-check` rig leg:
+
+| `main` (the verified `origin/main` commit) | `branch` | Scope and source ref |
+| --- | --- | --- |
+| reaches `head` | any | `main`, `refs/heads/main` |
+| absent or does not reach `head` | `feature` | the branch digest of `feature`, `refs/heads/feature` |
+| absent or does not reach `head` | `main` or none | refused (`InvalidInput`): the head has no scope it can claim |
+
+The pre-push hook records the pushed branch's scope, so an unmerged
+branch head and a rig leg of the same head are recorded alike. Either kind
+of branch submission is still stored under `main/` by protected ingestion
+once `main` reaches its commit ([the inbox](inbox.md#which-scope-a-submission-lands-in)).
+
+`recording::recorded_retry_predecessor(store, context, scope, cell, head,
+tree)` reads back `scope`'s record of a cell's exact tree and returns the
+observation a new run at the same head retries, which is what
+`retry-predecessor` prints. Pass the scope the retry will record under, so a
+branch leg retries its branch's earlier failure.
+
+### Recording a retry of an earlier run
+
+A test observation's `retry_of` must name an observation of the same cell
+and test filter *in its own collection*, and a record keeps each original
+collection as its own group. A retry recorded as a collection of only its
+new run would name an absent predecessor, and every reader refuses it. So a
+retry in a later run carries its predecessor:
+
+```mermaid
+flowchart LR
+    F["run 1: collection A<br/>f1 (fail)"] -->|appended| R["record in the run's scope<br/>group A: f1 + proof"]
+    R -->|recorded_retry_chain| C["RetryChain<br/>f1, its attachments and bytes"]
+    C --> N["run 2: collection B<br/>f1 (carried) + p2 (retry_of f1)"]
+    N -->|appended| M["record in the run's scope<br/>group A: f1 + proof<br/>group B: f1, p2 + proof"]
+```
+
+1. Before the run, name the predecessor (`recorded_retry_predecessor`) and
+   bind it in `BeginRequest::predecessors`.
+2. Read its chain with `recording::recorded_retry_chain(store, context,
+   scope, cell, head, tree, predecessor, filter)`, in the scope the retry
+   records under. The chain is the predecessor and every
+   observation its `retry_of` reaches, byte for byte as one collection of
+   `head` holds them, with their report, listing, and completion
+   attachments and the stored bytes of each. It is refused when the
+   predecessor is not recorded at this head and tree, when an observation
+   of the chain is of another cell or test filter, when one has producer
+   metadata a public inbox submission refuses (a hosted run's), or when a
+   cited file is unavailable or missing from the store.
+3. Write the new collection with the chain's observations unchanged beside
+   the run's own, which name the predecessor in `retry_of`, and pass the
+   chain as `FinishRequest::retried`.
+
+`finish` then requires each chain to be of a bound predecessor and of the
+session's environment, head, and tree, and each carried observation to be
+in the collection exactly as recorded. A run's own observation may retry
+only a bound predecessor, not a deeper member of its chain. Carried
+observations get no new attempt proof, and their bytes come from the chain,
+never the run root (which holds only this run's files under the same
+names). The original group, and the attempt proof bound to it, are never
+rewritten; the stored record ends up holding the predecessor in both
+groups, and its proof stays valid because it names the original group.
+Compaction keeps a retained retry's predecessor in every group that holds
+it, with its attachments and proof.
+
+The rig leg of `just cross-check` is the producer that does this. A hook run
+binds no predecessors, and a command observation retries only within its
+own run (a hosted re-run attempt), so `finish` refuses a command retry of
+anything outside its own capture.
 
 ## Capturing a run
 
@@ -219,7 +342,24 @@ The checkout check runs six tests, before the run and again after it:
 
 A declared output must be the ignored directory itself: with `outputs:
 ["target"]`, `target/debug/x` passes, a stray `generated.log` fails, and
-declaring `build/out` does not cover an ignored `build/` directory.
+declaring `build/out` does not cover an ignored `build/` directory. Nor
+does a declaration cover a same-named directory elsewhere: `node_modules`
+covers the root one only, so a run that installs into
+`tools/test-audit/node_modules` declares that path too.
+
+A cache an interpreter scatters beside its sources cannot be declared, so a
+producer keeps it out instead. Python is the case that matters: tests and CI
+helpers run `scripts/ci/*.py` in the captured checkout, and the
+`scripts/ci/__pycache__/` they would write fails the `ignored` check:
+
+```text
+capture: smoke: dirty-checkout: ignored paths lie outside the declared outputs: scripts/ci/__pycache__/
+```
+
+Every producer in this repository therefore sets `PYTHONDONTWRITEBYTECODE=1`
+for the whole captured run: the pre-push hook for each gate child,
+`just cross-check` in its remote script, and the hosted workflows at workflow
+level (forwarded into the WSL2 guest through `WSLENV`).
 
 The preflight prints the cells, the mode, and either `capture: reusable` or
 one `capture: smoke: <code>: <detail>` line per reason the attempt cannot
@@ -237,6 +377,29 @@ proves a pass.
 | `contract-unknown` | the plan has no execution contract for the environment |
 | `host-mismatch` | this host's OS, WSL2 status, or architecture is not the environment's |
 
+For example, capturing a run in a checkout with an uncommitted edit (here to
+`src/lib.rs`) still lets the run go ahead, and says before launch that it
+cannot earn reuse:
+
+```sh
+evidence-client capture begin --plan plan.json --cell sniff/macos-latest/L1 \
+  --mode native --checkout "$PWD" --isolation shared --output target \
+  --staging "$TMPDIR/capture-sniff"
+```
+
+```text
+capture: cells sniff/macos-latest/L1
+capture: mode native
+capture: smoke: dirty-checkout: tracked files differ from the index: src/lib.rs
+capture: smoke: shared-checkout: a shared checkout is not isolation, whatever its checks say
+```
+
+Stdout then carries `"reusable":false` and both reasons in `smoke`. After
+the run, `capture finish` stages the attempt with a proof that records the
+failed `tracked` check and the shared checkout, so the verifier refuses it
+with `execution-checkout`, while a failure it recorded stays visible as a
+failure.
+
 ### Isolating a run: `snapshot`
 
 A clean developer checkout is still a shared one: you can edit and restore a
@@ -252,7 +415,12 @@ snapshot.remove()?; // removes exactly this worktree; keep it to inspect contami
 ```
 
 The hook, rig, and hosted runners already run in a checkout nothing else
-writes; they pass `Isolation::DisposableCheckout`.
+writes; they pass `Isolation::DisposableCheckout`. A standalone
+`just ci-local` takes no snapshot of its own: on a clean, committed branch
+it hands itself to the pre-push hook, which validates the head in its own
+private worktree and records it as that push would, and every other
+standalone run is smoke, says why, and records nothing (see
+[the CI evidence guide](../../docs/cicd/evidence.md)).
 
 ### After the run: `finish`
 
@@ -261,7 +429,7 @@ let finished = capture::finish(&FinishRequest {
     staging, session: session.id().to_owned(),
     context, scope, reference,        // as for recording::record
     collection: Some(collection),     // the version-3 collection; None for commands only
-    commands,                         // CommandCapture { observation, argv } for lint/check
+    commands,                         // CommandCapture { observation, argv, build } for lint/check
     run_root,                         // where the run's relative references resolve
     outcome: AttemptOutcome::Completed,
     tools,                            // rust, nextest (required with a collection), others
@@ -269,13 +437,17 @@ let finished = capture::finish(&FinishRequest {
     archive: None,                    // Some(ArchiveProof) exactly in archive mode
     companions,                       // CompanionOutcome per companion activity and its reports
     writes: ProofWrites::Legacy,
+    retried: Vec::new(),              // RetryChain per bound predecessor the collection carries
 }, &GitCheckout, &git, &NativeFiles, &pending).await?;
 ```
 
 `finish` reads the session back and refuses it unless its bytes still have
 the session ID, then refuses observations of cells, an environment, a head,
-or a tree the session did not bind, and a command observation that retries
-an observation neither in the same run nor named in `predecessors`. It runs
+or a tree the session did not bind, a test observation that retries an
+observation neither of this run nor named in `predecessors`, a carried
+retry chain it did not bind (see
+[Recording a retry of an earlier run](#recording-a-retry-of-an-earlier-run)),
+and a command observation that retries one outside its own run. It runs
 the after check, then copies each report, expected listing, completion
 record, companion report, and command status or completion the run cites
 from the run root into `members/` in staging. The copy is read back and
@@ -294,7 +466,10 @@ features the run used (the override, or the plan's); its coverage the
 filter, the expected listing `{package}-{gate}.expected.json`, the
 backends the observation records, and the companion activities. A test
 observation with no expected listing in the run root gets no proof, and
-`finished.unproved` says so.
+`finished.unproved` says so. So does every planned companion suite of a
+proved cell that the run recorded no activity of, or whose activity did not
+pass: an adapter that ran only the Rust suite (the native Windows rig leg,
+for example) records the attempt, but never as reusable.
 
 Proofs record facts, never verdicts. Each smoke reason is something the
 verifier refuses: a failed check, a shared checkout, the filter, features,
@@ -304,7 +479,73 @@ through to a completion that could be checked, and its test outcome is
 never `Passed`. Failed, cancelled, and incomplete attempts are staged like
 any other, so they stay visible and replayable; none can prove a pass.
 `finished.reusable` is true only for a reusable session whose attempt
-completed with every after check passing.
+completed with every after check passing and every observation proved, so
+an attempt with any `finished.unproved` line is never reported reusable. Its
+staged record carries no proof for that observation, which a version-9 plan
+leaves unproved (`execution-unproved`): a run whose listing step failed
+never earns reuse, however its checkout was isolated.
+
+### Observing the execution
+
+The tools and build settings `finish` records are what the run used, as the
+host that ran it observed them, never the plan's values. Every producer
+observes through one module, `recording::observe`, which the verifier's
+comparison also reads, so a fact is spelled the same way where it is
+recorded and where it is checked:
+
+| Producer | How it observes |
+| --- | --- |
+| The pre-push hook | `just ci-local` records the compiler, nextest version, target, and the gate environment's Cargo-related variables (`CARGO_*`, `RUSTC*`, `RUSTFLAGS`, `HOME`, `USERPROFILE`) in `build-facts.json`; the hook observes the build from those variables and the worktree's Cargo configuration |
+| A rig leg (`just cross-check`) | the remote runs [`capture observe`](cli.md#capture-observe) in the checkout its tests use and prints the result as a `cross-check-observed:` line, which the local side passes to `publish-receipt --kind rig --observed` |
+| A hosted job | the job runs `capture observe` after its provisioning steps and passes the result to `hosted emit` or `hosted command-proof` |
+| An archive consumer (WSL2, an archive rig leg, an archive test job) | its build settings are the verified manifest's; it observes only its runner tools (`--tools-only`) |
+
+What is observed, following Cargo's own rules:
+
+- **Compiler**: the release `$RUSTC -vV` (or `rustc -vV`) reports in the
+  checkout, so `rust-toolchain.toml` and `RUSTUP_TOOLCHAIN` select it as
+  they select Cargo's.
+- **Flags**: the first of `CARGO_ENCODED_RUSTFLAGS`, `RUSTFLAGS`,
+  `CARGO_TARGET_<TRIPLE>_RUSTFLAGS`, `CARGO_BUILD_RUSTFLAGS` that is set.
+- **Linker**: `CARGO_TARGET_<TRIPLE>_LINKER`, else the last `-C linker=`
+  flag, else rustc's default (`link.exe` for an MSVC target, `cc`
+  elsewhere). With nothing set, a Linux host records `cc`, the spelling of
+  the environment table.
+- **Cargo configuration**: the `.cargo/config.toml` and `.cargo/config`
+  files inside the checkout, recorded as the identity of their sorted
+  relative paths (the spelling of an environment's `build.cargo_config`).
+- **Runner tools**: the tools the cells require (see
+  [qualification.md](qualification.md#execution-qualification)), each a
+  capability the caller provides, a version the caller passes, or the
+  program's own `--version`. A browser cell records the browser the headless
+  recipe would launch: `$CHROME` when it names a file, then the
+  conventional install paths, then the first `chromium-*` entry of
+  Playwright's macOS cache (`~/Library/Caches/ms-playwright`) that holds
+  its `Chromium` executable, the order the browser harness searches.
+
+A setting a proof cannot spell is **withheld**: the producer records no
+build settings, so the run carries no proof-bearing pass, rather than a
+planned value that may match by accident. A hosted envelope is then written
+without a proof, an attempt-proof rig leg is declined, and the hook stages
+no attempt-proof bundle (a version-1 record carries no build settings, so
+the hook and a rig leg still stage that). The build is withheld when any of
+these is set: a `CARGO_PROFILE_*` or `CARGO_UNSTABLE_*` variable,
+`CARGO_BUILD_TARGET`, a workspace wrapper, or `CARGO_TARGET_<TRIPLE>_RUNNER`;
+a compiler flag contains whitespace; or a Cargo configuration file outside
+the checkout (an ancestor directory, or the Cargo home) sets anything that
+can change the build. Outside settings that only schedule, cache, or reach
+the network are neutral: the `alias`, `cache`, `cargo-new`,
+`credential-alias`, `future-incompat-report`, `http`, `install`, `net`,
+`registries`, `registry`, and `term` tables, and `build.build-dir`,
+`build.incremental`, `build.jobs`, `build.rustc-wrapper`, and
+`build.target-dir`. For example, a developer's `~/.cargo/config.toml` that
+holds only `[build] rustc-wrapper = "kache"` leaves the hook's proof
+intact, and one that adds `[target.x86_64-unknown-linux-gnu] linker =
+"clang"` withholds it:
+
+```text
+the build settings are withheld: Cargo configuration /home/me/.cargo/config.toml sets target, which can change what is built
+```
 
 ### Which generation is written
 

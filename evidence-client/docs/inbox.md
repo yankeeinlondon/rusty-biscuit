@@ -36,6 +36,55 @@ The runtime reader needs GitHub repository metadata, contents, and collaborator
 permission reads. The repository administrator verifies the full rulesets,
 including bypass actors, separately during setup.
 
+## Which scope a submission lands in
+
+A verified submission is evidence for the commit it tested. Where that commit
+is in this repository decides the storage scope, the same way for every
+producer: a pre-push hook, a `just cross-check` rig leg, or any other host.
+The producer label and the spelling of the submission's source ref decide
+nothing.
+
+1. **`main/`** when the canonical `main` branch reaches the tested commit.
+   A submission from `refs/heads/feature` whose commit `main` already holds
+   (for example, `main` was fast-forwarded to it, or a merge commit has it as
+   a parent) is main evidence. No merged pull request is needed.
+2. **The source branch's scope** when `main` does not reach the commit but
+   the source branch's tip does: an unmerged pull-request or branch head.
+3. **The source branch's scope** also when the branch has moved on or been
+   deleted, if a merged same-repository pull request from that branch
+   carried the tested commit. A squash or rebase merge leaves that commit
+   off `main`, so it is not stored on `main` directly. Promotion copies it
+   there later, after checking the merge and that the inputs still match.
+4. **Pending** otherwise: the source has not landed anywhere yet, for
+   example a branch that has not been pushed.
+
+A submission whose source ref is `refs/heads/main` lands only by rule 1.
+When the ancestry that decides between `main/` and the branch cannot be read,
+ingestion stops with `Unavailable` and leaves the ref open rather than
+guessing the narrower scope, because `main` readers never read a branch's
+evidence.
+
+An open submission is used by readers on the same terms:
+
+| Reader | Takes an open submission when |
+| --- | --- |
+| A branch or pull-request reader of the submission's own branch | it has landed in any scope (rules 1 to 3) |
+| A `main` reader | `main` reaches the tested commit (rule 1), or a merged same-repository pull request from the source branch, whose merge commit the read head reaches, carried it |
+| Any other reader | never |
+
+```mermaid
+flowchart TD
+    S[Verified submission] --> M{Does main reach the tested commit?}
+    M -->|yes| Main[Stored under main/]
+    M -->|unreadable| U[Unavailable: ref stays open]
+    M -->|no| B{Does the source branch tip reach it?}
+    B -->|yes| Branch[Stored under the branch scope]
+    B -->|no| P{Merged same-repository PR carried it?}
+    P -->|yes| Branch
+    P -->|no| Pending[Pending]
+    Branch -.->|after merge, merge and input checks| Promoted[Promotion copies it to main/]
+```
+
 Each planning request can inspect 100 candidate ref visits and read up to
 512 MiB of proof across three discovery rounds. A ref that moved or disappeared
 may be rediscovered within that same budget. Work whose proof remains unavailable
@@ -100,8 +149,14 @@ members and verifies every cited blob against the original report or proof.
 The producer projects JUnit to selected suite and case names, outcomes, and
 counts before recording the report digest. The projection discards captured
 output, failure messages, properties, and host-specific metadata. Command
-proof uses the typed invocation and the matching status fields. Original
-logs stay in local staging. If earlier evidence cites private report bytes,
+proof uses the typed invocation and the matching status fields. A command
+observation in a submission must name the local capture run
+`{workflow: "local:capture", run_id: <capture session ID>, attempt: 1}`: a
+submission is always a local producer's, so one that claims a CI workflow
+run (`.github/workflows/ci.yml`, or any other workflow) is refused as
+non-public invocation metadata, however intact its bytes. Hosted command
+observations reach the store through hosted ingestion, never the inbox.
+Original logs stay in local staging. If earlier evidence cites private report bytes,
 those bytes stay local and producing public proof requires a fresh run.
 
 ### Attempt proofs in a submission
@@ -139,8 +194,17 @@ version-2 submission unless every proof passes these checks:
   head, and tree. The cell must be one of the manifest's cells, and the head
   and tree must be the manifest's source.
 - **It cites only public bytes.** Each reference names a digest the
-  observation already cites, at the same size. A proof cannot bring a new
-  file into the inbox.
+  observation already cites, at the same size, or the cell's public
+  companion record. A companion record is admitted only when companion
+  activities alone cite it, it is exactly its own projection (each suite's
+  name and outcome, nothing else), and it records each citing activity's
+  outcome (`success` for `pass`, `failure` for `fail`):
+
+  ```json
+  {"frontend":{"outcome":"success"}}
+  ```
+
+  No other file can enter the inbox through a proof.
 - **Its strings are public.** Command arguments, tool names, feature names,
   and filters may use only letters, digits, and ` ._+-:,@=()`, are at most
   256 bytes, and cannot start with a `NAME=` assignment. Paths, home
@@ -162,9 +226,11 @@ and then checked against both its Git object ID and the manifest's SHA-256.
 [GitHub Git trees](https://docs.github.com/en/rest/git/trees#get-a-tree) ·
 [GitHub Git blobs](https://docs.github.com/en/rest/git/blobs#get-a-blob)
 
-A saved bundle retains its first create attempt. If that ref subsequently
-disappears, replay needs its durable lifetime disposition to distinguish a
-successful ingestion from a refusal.
+A saved bundle records what its pushes established about its ref: a push
+whose outcome is not known yet, or a ref seen at the submission's commit. A
+push the remote rejected records nothing. If a ref the bundle created, or may
+have created, later disappears, replay needs its durable lifetime
+disposition to distinguish a successful ingestion from a refusal.
 
 `inbox submit` reports one of two states, in the JSON `state` field and the
 heading:
@@ -181,3 +247,85 @@ heading:
 In Rust, `submit_saved` and `submit_saved_with_recovery` return a
 `SubmitReceipt { reference, commit, state }`. The bundle is never removed by
 submitting, and a retry prepares the same bytes, so it reaches the same ref.
+
+### A failed push and its retry
+
+A submission that cannot be pushed is never reported as published. The
+bundle stays pending on the host, with its attempt proofs, and
+`evidence-client inspect` lists it. For example, a rig leg whose push the
+remote rejects ends with exit 4, and names the retry:
+
+```text
+publish-receipt: local only - evidence unavailable: inbox git push [remote rejected] (pre-receive hook declined); retry with `evidence-client inbox submit --bundle <bundle id>`
+```
+
+The pre-push hook prints the same retry command after
+`Inbox submission failed (…)`. With `--json`, `publish-receipt` prints
+`"published":false` and the same reason as `error`. To retry, submit the
+saved bundle explicitly; the bundle ID is the one `record-cells` or
+`capture finish` printed:
+
+```sh
+evidence-client inbox submit --bundle <bundle id> --output json
+```
+
+```json
+{"state":"submitted","ref":"refs/heads/evidence/inbox/…","commit":"…"}
+```
+
+Before each push the bundle records an attempt. Git's own report of the push
+then settles what the attempt established:
+
+| Push report for the ref | Saved state | What it proves |
+| --- | --- | --- |
+| created, or already at this commit | **created** | the ref existed at this submission's commit |
+| `[rejected]` (Git never sent the update) or `[remote rejected]` | the attempt is removed | this push created nothing |
+| no report, or `[remote failure]` (a lost connection, a crash, a remote error) | **attempted** | unknown: the ref may have been created |
+
+A push that cannot reach the remote at all records nothing, because the
+retry first reads the ref and fails before pushing.
+
+A retry first looks at the ref. If it exists with this submission's
+manifest and tree, the earlier push did land and the retry reports
+`submitted` without pushing again (and records **created**). If the ref is
+absent, the outcome depends on the saved state:
+
+```mermaid
+flowchart TD
+    A[ref absent on retry] --> B{saved state}
+    B -- none --> P[push the ref]
+    B -- created or attempted --> C{bucket reader and GitHub access?}
+    C -- no --> R[refused, exit 7]
+    C -- yes --> D{durable disposition of the last closed lifetime}
+    D -- ingestion receipt --> S[stored]
+    D -- refusal receipt --> P
+    D -- none readable --> R
+```
+
+- **No saved state** (nothing was pushed, or every push was rejected): the
+  retry pushes the ref.
+- **Created or attempted, with a bucket reader and GitHub access**: the
+  retry looks for the durable disposition of the ref's last lifetime. An
+  ingestion receipt reports `stored`; a refusal receipt lets the retry
+  create the ref again.
+- **Created or attempted, and no disposition to read**: the retry is refused
+  (exit 7), because the ref might have been ingested and deleted, and
+  recreating it would reopen a closed lifetime:
+
+  ```text
+  error: evidence unavailable: refs/heads/evidence/inbox/… was created by an earlier submission and is now absent; this absent previously submitted ref needs its durable lifetime acknowledgment
+  ```
+
+  An **attempted** state says instead that the earlier push
+  `ended without a status from the remote, so it may have created the ref`.
+  With a bucket reader the same case adds
+  `cannot verify the last closed inbox lifetime` (GitHub shows no closed
+  lifetime of the ref), or
+  `no unambiguous durable inbox disposition exists for the last creation`
+  (a closed lifetime with no receipt yet).
+
+An **attempted** push that in fact never reached the remote (for example, the
+connection dropped after the ref was read) cannot be resubmitted, because
+nothing on the host or the remote proves that it created nothing. The cell's
+evidence must then come from a new run. The pending bundle is kept, so
+nothing is lost.

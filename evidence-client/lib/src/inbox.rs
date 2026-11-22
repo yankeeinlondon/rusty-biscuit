@@ -17,6 +17,7 @@ use crate::keys::CellKey;
 use crate::pending::{MemberRef, PendingBundle};
 
 pub use manifest::{FIRST_SUBMISSION_GENERATION, InboxCell, InboxManifest, PROOF_SUBMISSION_GENERATION, REF_PREFIX};
+pub(crate) use payload::safe_metadata as public_metadata;
 
 /// Git's object database, with bounded preflight reads in addition to the
 /// normal committed-input APIs.

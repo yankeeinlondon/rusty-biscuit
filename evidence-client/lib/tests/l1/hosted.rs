@@ -17,7 +17,8 @@ use evidence_client::canonical::{Json, load_strict};
 use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
 use evidence_client::hosted::{
     ArtifactFacts, Collected, EmitRequest, EnvelopeGeneration, IngestFailure, RunArtifacts, RunContext, RunFacts,
-    WORKFLOW_PATH, archive_members, build_envelope, build_envelope_with, collect_run, publish_collected, recent_runs,
+    WORKFLOW_PATH, WRITES_REFUSED_ARTIFACT, archive_members, build_envelope, build_envelope_with, collect_run,
+    publish_collected, recent_runs,
 };
 use evidence_client::pending::{BundleStatus, PendingStore};
 use evidence_client::{EvidenceError, RepositoryContext, Scope};
@@ -448,6 +449,29 @@ fn a_run_is_refused_unless_github_reports_this_repositorys_ci_pull_request_run()
         };
         assert!(reason.contains(wanted), "{expected}: {reason}");
     }
+}
+
+/// A run whose scope job withheld evidence writes still uploads its status
+/// and completion records for the area audits; none of them is imported.
+#[test]
+fn a_run_whose_activation_withheld_evidence_writes_is_refused_whole() {
+    let mut refused = scenario();
+    refused.artifacts.push((
+        WRITES_REFUSED_ARTIFACT.to_owned(),
+        vec![("refused.json".to_owned(), br#"{"reason":"runtime-not-capable","state":"refused"}"#.to_vec())],
+    ));
+    let reason = refusal(collect(&refused, None));
+    assert!(reason.contains("withheld evidence writes"), "{reason}");
+
+    let mut elsewhere = scenario();
+    elsewhere.artifacts.push((WRITES_REFUSED_ARTIFACT.to_owned(), Members::new()));
+    elsewhere.listing = Box::new(|name, artifact| {
+        if name == WRITES_REFUSED_ARTIFACT {
+            artifact["workflow_run"]["id"] = json!(RUN + 1);
+        }
+    });
+    let collected = collect(&elsewhere, None).expect("another run's marker does not refuse this one");
+    assert_eq!(observations(&collected), 1);
 }
 
 #[test]
@@ -1167,6 +1191,7 @@ fn captured_bundle(run: &str) -> Arc<MemoryStore> {
         archive: None,
         companions: Vec::new(),
         writes: capture::ProofWrites::AttemptProof,
+        retried: Vec::new(),
     };
     let pending = PendingStore::open(&attempt.path("evidence"), &RepositoryContext::rusty_biscuit()).expect("pending");
     let finished = ready(capture::finish(&request, &Clean, &EmptyTree, &evidence_client::recording::NativeFiles, &pending)).expect("finished");

@@ -69,6 +69,12 @@ pub const MAIN_EVENTS: [&str; 3] = ["push", "schedule", "workflow_dispatch"];
 /// The artifact `ci.yml`'s scope job uploads the resolved plan as.
 pub const PLAN_ARTIFACT: &str = "ci-resolved-plan";
 pub const PLAN_MEMBER: &str = "resolved-plan.json";
+/// The artifact `ci.yml`'s scope job uploads when its activation decision
+/// withheld evidence writes (`refused`, or a decision it could not read).
+/// Its producers still upload status and completion records for the area
+/// audits, so [`collect_run`] refuses the whole run when this is listed;
+/// its members are never read.
+pub const WRITES_REFUSED_ARTIFACT: &str = "ci-evidence-writes-refused";
 pub const COMPLETION_FILE: &str = "completion.json";
 pub const STATUS_FILE: &str = "status.json";
 /// The one member of [`attempt_proof_artifact`].
@@ -651,6 +657,7 @@ async fn finish_hosted(
         archive: capture.archive.clone(),
         companions,
         writes: ProofWrites::Legacy,
+        retried: Vec::new(),
     };
     capture::finish(&request, inspector, git, &NativeFiles, &pending).await
 }
@@ -801,7 +808,7 @@ pub async fn captured_command_proof(
     if let Some(bytes) = &completion {
         place(&run_root, &format!("{completion_name}/{COMPLETION_FILE}"), bytes)?;
     }
-    let commands = vec![CommandCapture { observation: observation.canonical().into_bytes(), argv: request.argv.clone() }];
+    let commands = vec![CommandCapture { observation: observation.canonical().into_bytes(), argv: request.argv.clone(), build: None }];
     let attempt = if outcome == "pass" { AttemptOutcome::Completed } else { AttemptOutcome::Failed };
     let companions = companion_outcomes(&plan, &key, Some(&status));
     let mut finished = finish_hosted(capture, None, commands, run_root, attempt, companions, git, inspector).await?;
@@ -1474,6 +1481,9 @@ pub async fn collect_run(
             bound
         })
         .collect();
+    if listing.iter().any(|artifact| artifact.name == WRITES_REFUSED_ARTIFACT) {
+        return refuse(format!("its activation decision withheld evidence writes ({WRITES_REFUSED_ARTIFACT}), so none of its artifacts is evidence"));
+    }
     let mut archives = Archives { source, listing, unpacked: BTreeMap::new(), digests: Vec::new() };
     let mut collected = Collected {
         run: run.clone(),
@@ -1847,7 +1857,7 @@ async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, nam
 /// `completion`: what import records, and what a producer's capture proves
 /// before its completion record exists.
 #[allow(clippy::too_many_arguments)]
-async fn command_body(
+pub(crate) async fn command_body(
     git: &dyn GitObjects,
     context: &RepositoryContext,
     plan: &Plan,

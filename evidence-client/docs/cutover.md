@@ -113,9 +113,10 @@ Some cases a reader will meet:
 - **A rollback** pauses the authority with the capable pin still on main.
   The decision becomes `legacy` (`authority-paused`), and the `paused`
   authority separately refuses reuse and publication, as it always does.
-- **A launcher whose client predates the command** reads its usage error as
-  `legacy` (`client-unavailable`); see the
-  [launcher](cli.md#launchers).
+- **A launcher whose client cannot answer** (it predates the command, fails,
+  or prints an invalid decision) reads that as `refused`
+  (`client-unavailable`) once main commits a pin, and as `legacy` only where
+  the rule needs no client; see the [launcher](cli.md#launchers).
 
 Rust callers use `evidence_client::activation::read_activation` with an
 injected `MainAuthority`, or `github_activation` with the process

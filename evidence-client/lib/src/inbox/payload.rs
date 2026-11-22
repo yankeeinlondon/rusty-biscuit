@@ -10,7 +10,8 @@ use crate::contracts::{
 use crate::error::EvidenceError;
 use crate::keys::{CellKey, InputDescriptor};
 use crate::recording::public_proof::{
-    fixed_name, project_public_command, project_public_completion, project_public_listing, public_filter, read_listing, relative_name, validate_public_report,
+    fixed_name, project_public_command, project_public_companions, project_public_completion, project_public_listing, public_filter,
+    read_listing, relative_name, validate_public_report,
 };
 use crate::recording::staged::junit_counts;
 
@@ -72,7 +73,7 @@ pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<
         }
     }
     if let Some(proofs) = &manifest.attempt_proofs {
-        attempt_proofs(manifest, members, proofs, &subjects, &commands)?;
+        attempt_proofs(manifest, members, proofs, &subjects, &commands, &mut proof.used)?;
     }
     for command in commands.values() {
         let body = command.body();
@@ -125,7 +126,10 @@ fn field<'a>(value: &'a Object, name: &str) -> Option<&'a str> {
     value.get(name).and_then(Json::as_str)
 }
 
-fn safe_metadata(observation: &Observation, environment: &str) -> bool {
+/// Whether `observation`'s producer and cell metadata are what a public
+/// submission of `environment` admits: fixed host fields, public tokens,
+/// and relative names only.
+pub(crate) fn safe_metadata(observation: &Observation, environment: &str) -> bool {
     let producer = observation.producer();
     let Some(host) = producer.get("host").and_then(Json::as_object) else { return false };
     let os = match environment {
@@ -319,11 +323,13 @@ struct Subjects {
 /// A version-2 submission's proofs: each is keyed by an observation of the
 /// submission and agrees with it through the cell record's own validator,
 /// names a planned cell and the tested source, cites only bytes that
-/// observation already carries under its public projection, and holds no
-/// private value. Any failure refuses the whole submission.
+/// observation already carries under its public projection or a public
+/// companion record ([`companion_record`]), and holds no private value. Any
+/// failure refuses the whole submission. Each companion record a proof
+/// cites is added to `used`.
 fn attempt_proofs(
     manifest: &InboxManifest, members: &BTreeMap<String, Vec<u8>>, proofs: &BTreeMap<String, AttemptProof>,
-    subjects: &Subjects, commands: &BTreeMap<String, CommandObservation>,
+    subjects: &Subjects, commands: &BTreeMap<String, CommandObservation>, used: &mut BTreeSet<String>,
 ) -> Result<(), EvidenceError> {
     let source = &manifest.source;
     for (id, proof) in proofs {
@@ -346,12 +352,17 @@ fn attempt_proofs(
         }
         let cited = subjects.cited.get(id).expect("a bound observation was checked");
         for reference in &proof.coverage.references {
-            let held = members.get(&attachment_path(&reference.sha256)).map(Vec::len);
-            if !cited.contains(&reference.sha256) || held != Some(reference.bytes as usize) {
+            let held = members.get(&attachment_path(&reference.sha256));
+            if held.map(Vec::len) != Some(reference.bytes as usize)
+                || !(cited.contains(&reference.sha256) || companion_record(proof, &reference.name, held.expect("sized")))
+            {
                 return Err(invalid(format!(
-                    "manifest.json: the attempt proof of {id} cites {}, which is not a member its observation carries with that digest and size",
+                    "manifest.json: the attempt proof of {id} cites {}, which is not a member its observation carries, or a public companion record of its activities, with that digest and size",
                     reference.name
                 )));
+            }
+            if !cited.contains(&reference.sha256) {
+                used.insert(reference.sha256.clone());
             }
         }
         if !public_proof(proof) {
@@ -361,6 +372,24 @@ fn attempt_proofs(
         }
     }
     Ok(())
+}
+
+/// Whether `bytes`, cited by `proof` as `name`, is a public companion
+/// record of exactly the activities that cite it: only companion activities
+/// name it, it is its own public projection, and it records each citing
+/// activity's suite with the same outcome (`success` for `pass`).
+fn companion_record(proof: &AttemptProof, name: &str, bytes: &[u8]) -> bool {
+    let citing: Vec<_> = proof.coverage.companions.iter()
+        .filter(|activity| activity.references.iter().any(|reference| reference == name)).collect();
+    if citing.is_empty() || project_public_companions(bytes).ok().as_deref() != Some(bytes) {
+        return false;
+    }
+    let Ok(record) = load_strict(bytes, MEMBER_LIMIT) else { return false };
+    let outcome = |suite: &str| record.as_object().and_then(|record| record.get(suite))
+        .and_then(Json::as_object).and_then(|entry| field(entry, "outcome")).map(str::to_owned);
+    citing.iter().all(|activity| {
+        outcome(&activity.name).as_deref() == Some(if activity.outcome == "pass" { "success" } else { "failure" })
+    })
 }
 
 /// Whether every free-form value of `proof` is a public token: no path, home

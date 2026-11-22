@@ -9,10 +9,14 @@
 //! prove. See `evidence-client/docs/recording.md`.
 
 pub mod capture;
+pub mod observe;
 pub mod staged;
 pub mod public_staging;
 
 pub(crate) mod public_proof;
+mod retry;
+
+pub use retry::{RetryChain, recorded_retry_chain};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -134,6 +138,27 @@ pub async fn record_with_commands(
     local: &dyn LocalBytes,
     pending: &PendingStore,
 ) -> Result<Recorded, EvidenceError> {
+    record_carrying(request, commands, &[], git, local, pending).await
+}
+
+/// [`record_with_commands`] for a collection that also carries recorded
+/// retry chains ([`RetryChain`]): each carried observation is attached as
+/// its stored record attached it, and its bytes become bundle members,
+/// instead of being read from the run root, which holds only this run's
+/// files. Capture binds the chains to the session's predecessors.
+///
+/// # Errors
+///
+/// As [`record_with_commands`]; also `InvalidInput` when the collection does
+/// not hold a carried observation byte for byte as it was recorded.
+pub(crate) async fn record_carrying(
+    request: &RecordingRequest,
+    commands: &[CommandEvidence],
+    carried: &[RetryChain],
+    git: &dyn GitObjects,
+    local: &dyn LocalBytes,
+    pending: &PendingStore,
+) -> Result<Recorded, EvidenceError> {
     validate_context(request)?;
     let parsed = parse_collection(&request.collection, COLLECTION_SIZE_LIMIT).map_err(|problems| {
         let joined: Vec<String> = problems.iter().map(ToString::to_string).collect();
@@ -150,12 +175,35 @@ pub async fn record_with_commands(
         )));
     }
 
+    let mut carried_attachments: BTreeMap<&str, Vec<Attachment>> = BTreeMap::new();
+    for chain in carried {
+        for observation in chain.observations() {
+            let held = parsed.observations().iter().find(|held| held.id() == observation.id());
+            if held.is_none_or(|held| held.canonical_bytes() != observation.canonical_bytes()) {
+                return Err(EvidenceError::InvalidInput(format!(
+                    "the collection does not hold the carried observation {} as it was recorded",
+                    observation.id()
+                )));
+            }
+            carried_attachments.entry(observation.id()).or_default();
+        }
+        for attachment in chain.attachments() {
+            carried_attachments.entry(attachment.observation_id.as_str()).or_default().push(attachment.clone());
+        }
+    }
     let mut files = LocalFiles::new(&request.run_root, local);
     let mut attachments: BTreeMap<&str, Vec<Attachment>> = BTreeMap::new();
     for observation in parsed.observations() {
-        attachments.insert(observation.id(), files.attachments(observation).await?);
+        let found = match carried_attachments.get(observation.id()) {
+            Some(stored) => stored.clone(),
+            None => files.attachments(observation).await?,
+        };
+        attachments.insert(observation.id(), found);
     }
-    let blobs = files.into_blobs();
+    let mut blobs = files.into_blobs();
+    for chain in carried {
+        blobs.extend(chain.blobs().iter().map(|(digest, bytes)| (digest.clone(), bytes.clone())));
+    }
 
     let mut by_cell: BTreeMap<CellKey, Vec<&Observation>> = BTreeMap::new();
     for observation in parsed.observations() {
@@ -623,27 +671,28 @@ pub async fn read_record(
 }
 
 /// `observation_notes.retry_predecessor` over the bucket: the one
-/// unsuperseded whole-tier observation of `cell` that main's exact-tree
+/// unsuperseded whole-tier observation of `cell` that `scope`'s exact-tree
 /// record holds from a run at `head`, which a run of the cell starting
 /// now retries. `None` when there is no record, no such observation, or
 /// several (which are themselves unordered).
 ///
-/// Only main is read: a rig, the one caller that names a predecessor,
-/// records main observations only.
+/// `scope` is the one the retry records under ([`tested_scope`]), so the
+/// chain it carries resolves inside the record it joins.
 ///
 /// # Errors
 ///
 /// As [`read_record`].
-pub async fn main_retry_predecessor(
+pub async fn recorded_retry_predecessor(
     store: &dyn ObjectStore,
     context: &RepositoryContext,
+    scope: &Scope,
     cell: &CellKey,
     head: &ObjectId,
     tree: &ObjectId,
 ) -> Result<Option<String>, EvidenceError> {
     let keys = Keys::new(context);
     let inputs = InputDescriptor::Tree(tree.clone());
-    let Some(record) = read_record(store, &keys, &Scope::Main, cell, &inputs).await? else {
+    let Some(record) = read_record(store, &keys, scope, cell, &inputs).await? else {
         return Ok(None);
     };
     let observations: Vec<Observation> = record
@@ -653,6 +702,46 @@ pub async fn main_retry_predecessor(
         .flat_map(|group| group.observations().iter().cloned())
         .collect();
     Ok(retry_predecessor(&observations, &cell.package, &cell.gate))
+}
+
+/// The scope and source ref a run of `head` records under, from the
+/// commit's repository context rather than from who produced it: `main`
+/// when `main` (the caller's verified `origin/main` commit) reaches `head`,
+/// otherwise the named same-repository `branch`'s scope. A branch
+/// submission is still stored on `main` by ingestion once `main` reaches
+/// its commit, and under its branch only once that branch does.
+///
+/// # Errors
+///
+/// `InvalidInput` when `main` does not reach `head` and no branch other
+/// than `main` is named: such a head has no scope it can truthfully claim.
+/// `git`'s own errors are returned as they are.
+pub async fn tested_scope(
+    context: &RepositoryContext,
+    git: &dyn GitObjects,
+    head: &ObjectId,
+    main: Option<&ObjectId>,
+    branch: Option<&str>,
+) -> Result<(Scope, String), EvidenceError> {
+    let short = &head.0[..head.0.len().min(9)];
+    if let Some(main) = main
+        && git.is_ancestor(head, main).await? == Some(true)
+    {
+        return Ok((Scope::Main, "refs/heads/main".to_owned()));
+    }
+    let reach = if main.is_some() { "origin/main does not reach it" } else { "origin/main does not resolve" };
+    match branch {
+        Some("main") => Err(EvidenceError::InvalidInput(format!(
+            "{short} is on a local main that {reach}, so it is not main's history; push it or test a branch"
+        ))),
+        Some(name) if !name.is_empty() => Ok((
+            Scope::Branch { digest: branch_digest(context.repository_id, name) },
+            format!("refs/heads/{name}"),
+        )),
+        _ => Err(EvidenceError::InvalidInput(format!(
+            "{short} has no verified scope: {reach} and the run names no branch"
+        ))),
+    }
 }
 
 /// [`LocalBytes`] over this host's filesystem.

@@ -12,12 +12,22 @@ The area has two packages:
 - `evidence-client-cli` — the `evidence-client` binary, for callers that are
   not Rust (Just recipes, workflows, the Python planner).
 
+A passing run can stand in for a cell wherever it ran: on a developer
+host, a test rig, or a hosted runner. What counts is an **attempt proof**
+captured with the run, which the client checks against the plan: clean
+committed inputs, the environment's OS and architecture, a native run or a
+verified archive as the environment requires (native Windows qualifies;
+WSL2 takes only an archive), and the planned coverage. Whether callers
+write these proofs is decided by canonical main's evidence authority and
+its committed client pin (`evidence-client activation`).
+
 The library is being built in stages. Evaluation, recording and replay,
 the R2 transport, promotion, coverage anchors, retention, release
 readiness and authorization, hosted ingestion, scope receipts, local
-inspection, and the evidence authority are implemented. Read the current
-authority before planning or publishing. The protected cutover guide covers
-the transition from Git notes to R2.
+inspection, the evidence authority, attempt-proof capture and
+qualification, and the activation decision are implemented. Read the
+current authority before planning or publishing. The protected cutover
+guide covers the transition from Git notes to R2.
 
 ## Install
 

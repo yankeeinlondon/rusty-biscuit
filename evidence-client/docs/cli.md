@@ -115,12 +115,15 @@ one JSON value, and projects the result.
   [activation decision](#the-activation-decision) after checking its exact
   key set, types, and values. When the binary cannot start, exits nonzero
   (an older client without the command exits 2), or prints anything else,
-  it prints a `legacy` decision with reason `client-unavailable`, the error
-  as `detail`, `credit` and `writes` true, and authority `paused` unless
-  `--authority` named one. A client that predates the command cannot
-  advertise the required generations, and the setup action has verified the
-  installed client against its pin, so the previous path is the one that
-  pin selects.
+  it prints a decision with reason `client-unavailable`, the error as
+  `detail`, plan generation 8, and authority `paused` unless `--authority`
+  named one. It is `legacy`, with `credit` and `writes` true, only where the
+  rule answers without reading the runtime: `--authority notes`,
+  `--authority paused`, and `--authority r2` without `--pin`. Every other
+  case (`--authority r2 --pin F`, or no `--authority`, where the binary
+  would have read main itself) is `refused`, with `credit` and `writes`
+  false: whether main's pin enabled the attempt-proof generations is
+  unknown, so the work runs and earns no credit.
   - **`--github-output FILE`** (requires `--authority`) is the CI scope
     job's form. It also appends the decision to `FILE` as the step outputs
     `plan_generation`, `evidence_proof` (the `proof_writes` value),
@@ -174,15 +177,16 @@ and `verify(plan, base, head, repo)` give the same answers;
 | --- | --- | --- | --- |
 | `compatibility` | — | no | Prints the document-generation table. |
 | `activation` | — | no (reads GitHub) | Prints the [activation decision](#the-activation-decision); exit 0 for any decision, 2 for `--pin` without `--authority`. |
-| `verify` | `local_evidence.py verify --cells` | reads | Decision JSON (below). New: `--repo`, `--pull-request N`, `--branch REF`. |
+| `verify` | `local_evidence.py verify --cells` | reads | Decision JSON (below). New: `--repo`, `--pull-request N`, `--branch REF`, `--advisory FILE`, `--migration-comparison`. |
 | `inputs` | — | no | Each planned cell's input keys at `--head`. |
 | `scope-record` | `local_evidence.py scope-record` | no (Git) | Stdout byte-identical. |
 | `scope-verify` | `local_evidence.py scope-verify` | no (Git) | Exit 3 on a miss, reason as before. |
 | `inspect` | `evidence_index.py` | no (local) | Retained, pending, and unpublished runs. |
 | `record-cells` | `local_evidence.py record-cells` | no (local) | Stages a pending bundle; see [producers](#record-cells-and-publish-receipt). New: `--pull-request N` or `--branch REF` (one required), `--repo`. |
-| `publish-receipt` | `observation_notes.py publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. New: `--retry-of ID`, `--repo`. |
-| `retry-predecessor` | `observation_notes.py retry-predecessor` | reads | Prints an observation ID or an empty line. New: `--repo`. |
+| `publish-receipt` | `observation_notes.py publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. New: `--retry-of ID`, `--branch REF` (rig), `--repo`. |
+| `retry-predecessor` | `observation_notes.py retry-predecessor` | reads | Prints an observation ID or an empty line. New: `--branch REF`, `--repo`. |
 | `capture begin` | — | no | Binds a run before launch and prints its preflight; see [capture](#capture-begin-and-capture-finish). |
+| `capture observe` | — | no | Prints the compiler, build settings, and runner tools a run uses on this host; see [capture](#capture-observe). |
 | `capture finish` | — | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
 | `inbox submit` | — | Git | Replays one locally staged public bundle. |
 | `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
@@ -271,10 +275,10 @@ Stdout is one `decision` document, version 1:
 
 | Exit | Meaning |
 | --- | --- |
-| 0 | evaluated, even when no cell is accepted |
+| 0 | evaluated, even when no cell is accepted. A bucket or inbox that cannot be read, or evidence that kept changing in all three rounds, is still exit 0: the affected cells are `unavailable`, the failures that were read stay in the decision (unless evidence kept changing), and `rejections` names the outage (see [Outcomes](qualification.md#outcomes)) |
 | 2 | an unreadable or invalid plan, a base or head that is not a full commit ID, a head not in `--repo`, an invalid `--branch`, both scopes, or a pull request that is not this repository's or whose head differs |
 | 6 | a stored document of a generation this client does not read |
-| 7 | storage or GitHub could not answer, evidence kept changing, or the authority is not `r2`; nothing is reusable |
+| 7 | GitHub or Git could not answer, or the authority is not `r2`; nothing is reusable |
 
 `evidence_client::qualification::decision_document` builds the same
 document in-process, and `accepted_text` and `rejections_file_text` give
@@ -350,9 +354,9 @@ evidence-client publish-receipt --receipt record-cells.json --plan plan.json --h
 evidence-client publish-receipt --kind rig --plan plan.json --package <pkg> --reports-dir <dir> \
   --evidence-dir <abs dir> --run-id <id> --base <rev> --head <rev> --environment <env> \
   --exit-code <n> [--duration S] --capture <dir> --capture-session ID --capture-after ID \
-  --rust VERSION [--rustflags TEXT] [--archive-verdict verified|rejected] [--archive-sha256 SHA] \
+  --rust VERSION [--observed JSON] [--archive-verdict verified|rejected] [--archive-sha256 SHA] \
   [--host-label TEXT] [--build-key SHA --build-digest SHA] [--retry-of ID] \
-  [--proof-writes legacy|attempt-proof] [--repo .]
+  [--branch refs/heads/<name>] [--proof-writes legacy|attempt-proof] [--repo .]
 ```
 
 These record a finished hook run or rig leg; see `recording.md` for the
@@ -373,9 +377,21 @@ receipt they build and the bundle they stage.
   `--receipt` (a file holding `record-cells`' stdout) names. `--head` and
   `--environment` must be the bundle's. With `--json` it prints
   `{"attempts":<0|1>,"error":<null|text>,"local":true,"published":<bool>}`.
-- **`publish-receipt --kind rig`** records one rig leg's L1 cell under
-  `main/`. The leg is judged by the facts the remote captured, not by which
-  host or producer ran it. The remote runs `capture begin` twice in the
+  A hook run retries nothing, so `--retry-of` is refused (exit 2): a
+  same-head hook attempt stays unordered beside the earlier one, and a
+  deliberate retry is a `just cross-check` leg.
+- **`publish-receipt --kind rig`** records one rig leg's L1 cell. The leg is
+  judged by the facts the remote captured, not by which host or producer ran
+  it, and so is its scope, which follows where the tested head is:
+  `main/` (source `refs/heads/main`) when this checkout's `origin/main`
+  reaches the head, otherwise the scope of the branch `--branch
+  refs/heads/<name>` names (source `refs/heads/<name>`), as `record-cells
+  --branch` records a hook run. An unmerged pull-request or branch head is
+  therefore submitted under its branch, under either `--proof-writes`;
+  protected ingestion stores it on `main/` instead if `main` reaches the
+  commit by then (see [the inbox](inbox.md#which-scope-a-submission-lands-in)).
+  `just cross-check` passes the current branch, and nothing for a detached
+  checkout. The remote runs `capture begin` twice in the
   checkout its tests read: once right before the tests and once after them.
   It ships both staging directories under `--capture` (`before/`, `after/`,
   and, for an archive leg, the verified `build-manifest.json`), and passes
@@ -396,8 +412,17 @@ receipt they build and the bundle they stage.
   - a checkout the after session shows changed during the run;
   - an archive leg without `--archive-verdict verified`, the build key and
     digest, and `--archive-sha256`;
-  - a plan without the cell, a head that is not an ancestor of
-    `origin/main`, a missing report, or no `--rust`.
+  - a plan without the cell; a head with no scope: `origin/main` does not
+    resolve or does not reach it, and no `--branch` is named, or the named
+    branch is `main` (a local `main` ahead of `origin/main` is not main's
+    history); a missing report; or no `--rust`;
+  - under `--proof-writes attempt-proof`, a native leg without `--observed`
+    build settings (the remote's
+    [`capture observe`](#capture-observe) output, which it prints as
+    `cross-check-observed: unavailable` when it withheld them), or one that
+    observed a build of another target than its tests ran. An archive leg's
+    build settings are its verified manifest's; `--observed` supplies only its
+    runner tools.
 
   It then reads the authority, copies the report into
   `<evidence-dir>/<head>/<env>/<pkg>-L1-<run-id>/`, and certifies it with the
@@ -407,7 +432,31 @@ receipt they build and the bundle they stage.
   version-2 attempt proof. A leg run with the planner's narrowing records
   that filter as the cell's `test_filter`, so the record proves only that
   narrowing and never the whole tier. A declined leg leaves no proof
-  directory.
+  directory. When the plan row also names companion suites, a Unix leg runs
+  them at the remote and leaves their results in the staging directory as
+  `companions/<package>-L1.json` (what `companion_suites.py --out` writes);
+  the command records each suite's outcome with the leg's proof, as the
+  pre-push hook records its own. Only a cell whose every planned suite passed
+  is reusable. A suite that failed, was not run (the native Windows leg runs
+  none), or whose results cannot be read leaves the cell recorded without
+  being reusable, and stderr says why (`cross-check: unproved: <cell>
+  requires companion suite <name>, and this run recorded no activity of
+  it`).
+
+  With `--retry-of ID` (the predecessor `retry-predecessor` printed before
+  the leg started, which the remote's `capture begin --retry-of` bound), the
+  command reads that observation's recorded chain from the leg's own scope
+  (`main/` or its branch) and records a
+  new collection holding the chain unchanged beside the leg's observation,
+  which names it in `retry_of`. A retry link resolves only inside its own
+  collection, so this is what lets the retry supersede the predecessor
+  once both are stored. For example, a failure `f1` recorded at a head and a
+  later passing leg at the same head produce a second collection holding
+  `f1` and the pass (with `retry_of: f1`); the record keeps both
+  collections, and the pass clears `f1`. When the chain cannot be read or
+  carried at publication, stderr says so (`cross-check: unlinked: …`) and
+  the leg is recorded without a retry link: it then clears nothing, and the
+  predecessor stays visible.
   Success prints `cross-check: published a passing|a FAILING <env>
   observation for <pkg> at <head9>.`; a leg kept locally prints `cross-check:
   recorded … locally; it could not be pushed (<reason>)` on stderr.
@@ -423,14 +472,26 @@ receipt they build and the bundle they stage.
 ### `retry-predecessor`
 
 ```sh
-evidence-client retry-predecessor --head <rev> --environment <env> --package <pkg> [--gate L1] [--repo .]
+evidence-client retry-predecessor --head <rev> --environment <env> --package <pkg> [--gate L1] \
+  [--branch refs/heads/<name>] [--repo .]
 ```
 
 - **`retry-predecessor`** prints, byte for byte as the Python did, the ID of
-  the one unsuperseded observation of the cell at `--head` in `main/` (read
-  under the head's exact tree), or an empty line when there is none. Exit 0;
-  7 with an empty line when the authority is not `r2` or storage cannot
-  answer; 2 with nothing printed when `--head` does not resolve.
+  the one unsuperseded whole-tier observation of the cell at `--head` in the
+  scope the leg will record under, decided as for `publish-receipt --kind rig`
+  from `origin/main` and `--branch` (read under the head's exact tree), or an
+  empty line when there is none. A branch leg therefore retries its branch's
+  earlier failure, never `main/`'s. It names one only when a rig leg's public submission can carry its
+  recorded chain: every observation of the chain has producer metadata the
+  inbox admits (a rig or hook observation, never a hosted one) and every
+  report and proof file it cites is stored. Otherwise it prints an empty
+  line and says why on stderr (`retry-predecessor: naming no predecessor:
+  …`), and the leg runs unlinked. A hosted failure is retried by re-running
+  its job, which links attempts of one workflow run. Exit 0; 7 with an empty
+  line when the authority is not `r2` or storage cannot answer; 2 with
+  nothing printed when `--head` does not resolve, and 2 with an empty line
+  for an invalid `--branch` or a head that has no scope. `just cross-check` asks
+  for no predecessor for a filtered leg, which covers less than the tier.
 
 ### `capture begin` and `capture finish`
 
@@ -487,6 +548,38 @@ or the bucket.
 | 2 | invalid flags, a selection the plan does not hold, a changed session, or an observation the session did not bind; nothing new is staged |
 | 7 | Git, the host, GitHub, or the disk could not answer |
 
+### `capture observe`
+
+```sh
+evidence-client capture observe --plan plan.json --cell <pkg>/<env>/<gate> [--cell ...] \
+  --checkout <abs dir> --profile test|dev [--provides NAME ...] [--tool NAME=VERSION ...] [--tools-only]
+```
+
+Prints, as one canonical JSON line, what a run of the cells uses on this
+host, in the spelling `capture finish` records (see
+[recording.md](recording.md#observing-the-execution)). Run it in the
+environment the run itself will have, after any provisioning step:
+
+```json
+{"cargo_config":[],"linker":"cc","profile":"test","rust":"1.98.1","rustflags":"","target":"x86_64-unknown-linux-gnu","tools":[{"name":"l2-serial","version":"provided"}]}
+```
+
+- `--profile` is the profile the run's command builds: `test` for nextest,
+  `dev` for `cargo check` and `cargo clippy`.
+- `--provides` names a capability the caller's recipe provides
+  (`ai-provider-stubs`, `l2-serial`); `--tool` passes a version only the
+  caller knows, such as a pinned download's commit. Only the tools the cells
+  require are printed; a required tool that is neither provided, given, nor
+  found on `PATH` is left out, so the attempt proves no cell that needs it.
+- `--tools-only` prints `{"tools":[…]}` alone, for an archive consumer whose
+  build settings are its verified manifest's.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | printed |
+| 2 | invalid flags, a malformed cell, or a plan that does not read |
+| 7 | the build settings are withheld (`the build settings are withheld: <reason>` on stderr), or the compiler could not be asked |
+
 ### Inbox commands
 
 ```sh
@@ -495,9 +588,12 @@ evidence-client inbox inspect [--reference <full-ref>] [--repo .] --output json
 evidence-client inbox ingest [--reference <full-ref>] [--expected-main SHA] [--acknowledge] [--repo .] --output json
 ```
 
-`submit` uses a create-only lease and preserves the bundle for replay.
-`inspect` shows verified entries and reports pending, refused, and
-unavailable submissions. With live `r2` authority and a protected writer
+`submit` uses a create-only lease and preserves the bundle for replay; it
+reports `submitted` or `stored` (see [inbox.md](inbox.md#submitting-submitted-and-stored)),
+and [a failed push and its retry](inbox.md#a-failed-push-and-its-retry)
+explains when an explicit retry can push again. It needs the `r2`
+authority. `inspect` shows verified entries and reports pending, refused,
+and unavailable submissions. With live `r2` authority and a protected writer
 credential, `ingest` appends eligible evidence and rereads the receipt it
 writes. Automatic lease deletion after acknowledgment is planned.
 

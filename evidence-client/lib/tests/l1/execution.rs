@@ -12,6 +12,7 @@ use evidence_client::contracts::{
     Observation, Selection, SupplementalRef, ToolVersion,
 };
 use evidence_client::git_inputs::ObjectId;
+use evidence_client::recording::observe;
 use evidence_client::qualification::{
     Availability, Candidate, CandidateDocument, CommandCandidates, Plan, ProofFile, Retained,
     Source, decide_with,
@@ -24,6 +25,8 @@ use crate::common::{Commits, ready};
 
 pub(crate) const HEAD: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 pub(crate) const TREE: &str = "cccccccccccccccccccccccccccccccccccccccc";
+/// The committed toolchain the fixture plans state (`rust_toolchain`).
+pub(crate) const TOOLCHAIN: &str = "1.98.1";
 const REPORT: &str = "<testsuites tests=\"10\"/>";
 
 /// The four `environments.json` version-3 records, as a plan carries them.
@@ -53,7 +56,7 @@ pub(crate) fn environments() -> Value {
 
 /// `(os, wsl2, architecture, target, linker)` an attempt on `environment`
 /// must report.
-fn platform_of(environment: &str) -> (&'static str, bool, &'static str, &'static str, &'static str) {
+pub(crate) fn platform_of(environment: &str) -> (&'static str, bool, &'static str, &'static str, &'static str) {
     match environment {
         "macos-latest" => ("macos", false, "aarch64", "aarch64-apple-darwin", "cc"),
         "windows-latest" => ("windows", false, "x86_64", "x86_64-pc-windows-msvc", "link.exe"),
@@ -67,6 +70,7 @@ fn platform_of(environment: &str) -> (&'static str, bool, &'static str, &'static
 /// it consumed a verified archive.
 pub(crate) fn qualifying(record: &CellRecord, id: &str) -> AttemptProof {
     let mut proof = proof_of(record, id);
+    proof.execution.tools.rust = TOOLCHAIN.to_owned();
     let (os, wsl2, architecture, target, linker) = platform_of(&proof.binding.cell.environment);
     let platform = &mut proof.execution.platform;
     platform.os = os.to_owned();
@@ -92,12 +96,12 @@ pub(crate) fn qualifying(record: &CellRecord, id: &str) -> AttemptProof {
     proof
 }
 
-fn lossless(value: &Value) -> Json {
+pub(crate) fn lossless(value: &Value) -> Json {
     load_strict(value.to_string().as_bytes(), usize::MAX).expect("loads")
 }
 
 fn plan(cells: Value, extra: impl FnOnce(&mut Value)) -> Plan {
-    let mut plan = json!({"schema_version": 8, "cells": cells, "environments": environments()});
+    let mut plan = json!({"schema_version": 8, "cells": cells, "environments": environments(), "rust_toolchain": TOOLCHAIN});
     extra(&mut plan);
     Plan::from_value(&lossless(&plan), "plan.json").expect("a valid plan")
 }
@@ -118,12 +122,18 @@ pub(crate) fn collection(environment: &str, outcome: &str, filter: Option<&str>)
 
 /// [`collection`] whose observation records exercising `backends`.
 fn collection_with(environment: &str, outcome: &str, filter: Option<&str>, backends: &[&str]) -> Value {
+    collection_of("alpha", "L1", environment, outcome, filter, backends)
+}
+
+/// One `package` `gate` observation on `environment`, otherwise as
+/// [`collection_with`].
+fn collection_of(package: &str, gate: &str, environment: &str, outcome: &str, filter: Option<&str>, backends: &[&str]) -> Value {
     let passed = outcome == "pass";
     let mut cell = json!({
         "backends": backends, "completion": "complete",
         "counts": {"errored": 0, "failed": if passed { 0 } else { 1 }, "passed": if passed { 9 } else { 8 }, "skipped": 1, "total": 10},
-        "duration_s": 35, "exit_code": if passed { 0 } else { 100 }, "gate": "L1",
-        "gate_input_identity": "deadbeefcafe", "outcome": outcome, "package": "alpha", "report": "alpha-L1.xml",
+        "duration_s": 35, "exit_code": if passed { 0 } else { 100 }, "gate": gate,
+        "gate_input_identity": "deadbeefcafe", "outcome": outcome, "package": package, "report": "alpha-L1.xml",
     });
     if !passed {
         cell["failed_tests"] = json!(["alpha::tests::broken"]);
@@ -182,7 +192,14 @@ fn candidate_with(document: &Value, environment: &str, proof: Option<AttemptProo
         environment: environment.to_owned(),
         commit: ObjectId(HEAD.to_owned()),
         rank: 0,
-        source: Source::Record { index_key: format!("rb/main/alpha/{environment}/L1/tree-{TREE}.json"), revision: "rev".into() },
+        source: Source::Record {
+            index_key: format!(
+                "rb/main/{}/{environment}/{}/tree-{TREE}.json",
+                document["observations"][0]["cell"]["package"].as_str().expect("package"),
+                document["observations"][0]["cell"]["gate"].as_str().expect("gate"),
+            ),
+            revision: "rev".into(),
+        },
         document: CandidateDocument::Value(lossless(document)),
         found_for: Vec::new(),
         proofs: proof.map(|proof| BTreeMap::from([(id, proof)])).unwrap_or_default(),
@@ -209,7 +226,11 @@ fn record_of(document: &Value, environment: &str) -> CellRecord {
     let header = CellRecordHeader {
         repository_id: RepositoryContext::rusty_biscuit().repository_id,
         scope: "main".to_owned(),
-        cell: cell(environment, "L1"),
+        cell: CellKey {
+            package: document["observations"][0]["cell"]["package"].as_str().expect("package").to_owned(),
+            environment: environment.to_owned(),
+            gate: document["observations"][0]["cell"]["gate"].as_str().expect("gate").to_owned(),
+        },
         inputs: match document["observations"][0]["cell"]["test_filter"].as_str() {
             Some(filter) => evidence_client::keys::InputDescriptor::narrowed(filter, ObjectId(TREE.to_owned()))
                 .segments()
@@ -361,21 +382,93 @@ fn a_plan_without_the_environment_record_credits_no_proof_bearing_pass() {
 }
 
 #[test]
-fn a_legacy_pass_without_proof_keeps_its_standing_and_a_failing_proof_never_hides_a_failure() {
+fn a_pass_without_proof_keeps_its_standing_only_under_an_older_plan_and_a_failing_proof_never_hides_a_failure() {
     let pass = collection("ubuntu-latest", "pass", None);
     let result = decide(plan(json!([l1("ubuntu-latest")]), |_| {}), vec![candidate_with(&pass, "ubuntu-latest", None)], &Bytes);
-    assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "no proof is the earlier contract: {result:?}");
+    assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "a version-8 plan is the earlier contract: {result:?}");
     assert_eq!(result.accepted_evidence[0].execution, None);
 
-    let failure = collection("ubuntu-latest", "fail", None);
-    let broken = proof_for(&failure, "ubuntu-latest", |proof| proof.checkout.isolation = Isolation::Shared);
-    let result = decide(
-        plan(json!([l1("ubuntu-latest")]), |_| {}),
-        vec![candidate_with(&failure, "ubuntu-latest", Some(broken))],
-        &NoMembers,
+    let result = decide(v9_plan(), vec![candidate_with(&pass, "ubuntu-latest", None)], &Bytes);
+    let target = cell("ubuntu-latest", "L1");
+    assert_ne!(state(&result, &target), CellState::Accepted, "{result:?}");
+    assert!(result.accepted_evidence.iter().all(|accepted| accepted.cell != target), "{result:?}");
+    assert!(
+        reasons(&result, &target).iter().any(|reason| reason.starts_with("execution-unproved: ")),
+        "{:?}",
+        reasons(&result, &target)
     );
-    assert!(result.failures.contains(&cell("ubuntu-latest", "L1")), "a failure with unusable proof still blocks: {result:?}");
-    assert_eq!(result.outcomes[0].outcome.as_str(), "failed");
+    let outcome = result.outcomes.iter().find(|outcome| outcome.cell == target).expect("an outcome");
+    assert_eq!((outcome.outcome.as_str(), outcome.reason.as_deref()), ("unproved", Some("execution-unproved")));
+    let check = cell("ubuntu-latest", "check");
+    assert_ne!(state(&result, &check), CellState::Accepted, "an unproved L1 stands in for no check: {result:?}");
+
+    for plan in [plan(json!([l1("ubuntu-latest")]), |_| {}), v9_plan()] {
+        let failure = collection("ubuntu-latest", "fail", None);
+        let broken = proof_for(&failure, "ubuntu-latest", |proof| proof.checkout.isolation = Isolation::Shared);
+        for proof in [Some(broken), None] {
+            let result = decide(plan.clone(), vec![candidate_with(&failure, "ubuntu-latest", proof)], &NoMembers);
+            assert!(result.failures.contains(&target), "a failure with unusable or absent proof still blocks: {result:?}");
+            let outcome = result.outcomes.iter().find(|outcome| outcome.cell == target).expect("an outcome");
+            assert_eq!(outcome.outcome.as_str(), "failed");
+        }
+    }
+}
+
+#[test]
+fn a_receipt_without_proof_is_unproved_under_a_version_9_plan() {
+    let receipt = |version: u64| {
+        json!({
+            "base": "a".repeat(40),
+            "cells": [{"backends": [], "completion": "complete",
+                       "counts": {"errored": 0, "failed": 0, "passed": 9, "skipped": 1, "total": 10},
+                       "duration_s": 35, "exit_code": 0, "gate": "L1", "gate_input_identity": "deadbeefcafe",
+                       "outcome": "pass", "package": "alpha", "report": "alpha-L1.xml"}],
+            "completion": "complete", "environment": "ubuntu-latest", "head": HEAD,
+            "host": {"kernel": "fixture", "os": "fixture", "report_dir": "/evidence/run"},
+            "schema_version": version, "scope_identity": "0123456789abcdef", "tree": TREE,
+        })
+    };
+    let target = cell("ubuntu-latest", "L1");
+    for (version, source) in [
+        (1, Source::Legacy { key: format!("legacy/ubuntu-latest/{TREE}.json") }),
+        (2, Source::Note),
+    ] {
+        let candidate = || Candidate {
+            environment: "ubuntu-latest".to_owned(),
+            commit: ObjectId(HEAD.to_owned()),
+            rank: 0,
+            source: source.clone(),
+            document: CandidateDocument::Value(lossless(&receipt(version))),
+            found_for: Vec::new(),
+            proofs: BTreeMap::new(),
+        };
+        let result = decide(plan(json!([l1("ubuntu-latest")]), |_| {}), vec![candidate()], &Bytes);
+        assert_eq!(state(&result, &target), CellState::Accepted, "version {version} under a version-8 plan: {result:?}");
+        let result = decide(v9_plan(), vec![candidate()], &Bytes);
+        assert_ne!(state(&result, &target), CellState::Accepted, "version {version}: {result:?}");
+        assert!(
+            reasons(&result, &target).iter().any(|reason| reason.starts_with("execution-unproved: ")),
+            "version {version}: {:?}",
+            reasons(&result, &target)
+        );
+    }
+}
+
+#[test]
+fn an_advisory_reports_a_proofless_pass_as_unproved_and_a_proven_one_as_passed() {
+    use evidence_client::qualification::{Advisory, AdvisoryBinding, Outcome};
+    let pass = collection("ubuntu-latest", "pass", None);
+    let target = cell("ubuntu-latest", "L1");
+    let binding = || AdvisoryBinding { plan_sha256: "a".repeat(64), head: ObjectId(HEAD.to_owned()) };
+    for (proof, expected) in [
+        (None, (Outcome::Unproved, Some("execution-unproved"))),
+        (Some(proof_for(&pass, "ubuntu-latest", |_| {})), (Outcome::Passed, None)),
+    ] {
+        let result = decide_v9(vec![candidate_with(&pass, "ubuntu-latest", proof)], &Bytes);
+        let advisory = Advisory::from_result(&result, &v9_plan(), binding()).expect("an advisory");
+        let reported = advisory.outcomes.iter().find(|outcome| outcome.cell == target).expect("reported");
+        assert_eq!((reported.outcome, reported.reason.as_deref()), expected, "{:?}", result.rejections);
+    }
 }
 
 #[test]
@@ -424,6 +517,12 @@ pub(crate) fn command_proof(target: &CellKey, target_kinds: &[&str]) -> AttemptP
     let mut proof = qualifying(&record_of(&document, &target.environment), &id);
     proof.binding.cell = target.clone();
     proof.execution.tools.nextest = None;
+    // `cargo check` and `cargo clippy` build `dev`; the planned lint adds its
+    // warning flags.
+    proof.execution.build.profile = observe::COMMAND_PROFILE.to_owned();
+    if target.gate == "lint" {
+        proof.execution.build.flags = observe::LINT_FLAGS.iter().map(|flag| (*flag).to_owned()).collect();
+    }
     proof.coverage.selection = Selection::Command {
         argv: vec!["just".to_owned(), target.gate.clone()],
         target_kinds: target_kinds.iter().map(|kind| (*kind).to_owned()).collect(),
@@ -436,6 +535,16 @@ pub(crate) fn command_proof(target: &CellKey, target_kinds: &[&str]) -> AttemptP
 /// into its environment records and `alpha`'s ubuntu L1 widened to the whole
 /// tier, so a check there can be covered by it.
 fn v9_plan() -> Plan {
+    v9_plan_with(|_| {})
+}
+
+/// [`v9_plan`] with `edit` applied to its document last.
+fn v9_plan_with(edit: impl FnOnce(&mut Value)) -> Plan {
+    Plan::from_value(&lossless(&v9_plan_document(edit)), "plan.json").expect("a valid plan")
+}
+
+/// The document [`v9_plan_with`] reads, for a capture that binds it.
+pub(crate) fn v9_plan_document(edit: impl FnOnce(&mut Value)) -> Value {
     let mut plan: Value = serde_json::from_str(include_str!(
         "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
     ))
@@ -455,7 +564,8 @@ fn v9_plan() -> Plan {
             }
         }
     }
-    Plan::from_value(&lossless(&plan), "plan.json").expect("a valid plan")
+    edit(&mut plan);
+    plan
 }
 
 #[test]
@@ -482,6 +592,50 @@ fn only_a_native_full_tier_l1_pass_on_its_own_environment_stands_in_for_its_chec
     assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "a verified archive proves the L1");
     assert_ne!(state(&result, &check), CellState::Accepted, "{result:?}");
     assert!(reasons(&result, &check).iter().any(|reason| reason.starts_with("check-not-covered: ")), "{result:?}");
+}
+
+/// `record`'s groups as the durable lookup projects them: one candidate per
+/// group, carrying the record's proof of each observation it holds one for.
+pub(crate) fn record_candidates(record: &CellRecord) -> Vec<Candidate> {
+    record
+        .groups()
+        .iter()
+        .map(|group| {
+            let observations: Vec<Value> = group
+                .observations()
+                .iter()
+                .map(|observation| serde_json::from_str(&canonical(&Json::Object(observation.value().clone()))).expect("JSON"))
+                .collect();
+            let document = json!({
+                "schema_version": 3, "environment": group.environment(), "head": group.head(), "tree": group.tree(),
+                "observations": observations,
+            });
+            let proofs = group
+                .observations()
+                .iter()
+                .filter_map(|observation| record.attempt_proof(observation.id()).map(|proof| (observation.id().to_owned(), proof.clone())))
+                .collect();
+            Candidate {
+                commit: ObjectId(group.head().to_owned()),
+                proofs,
+                ..candidate_with(&document, group.environment(), None)
+            }
+        })
+        .collect()
+}
+
+/// Decides `candidates` against the version-9 [`v9_plan`].
+pub(crate) fn decide_v9(candidates: Vec<Candidate>, availability: &dyn Availability) -> VerificationResult {
+    decide(v9_plan(), candidates, availability)
+}
+
+/// [`decide_v9`] under [`v9_plan_with`]`(edit)`.
+pub(crate) fn decide_v9_with(
+    edit: impl FnOnce(&mut Value),
+    candidates: Vec<Candidate>,
+    availability: &dyn Availability,
+) -> VerificationResult {
+    decide(v9_plan_with(edit), candidates, availability)
 }
 
 /// One `alpha` L1 collection on ubuntu at `head` holding `outcomes` in
@@ -564,4 +718,168 @@ fn retries_order_attempts_only_through_valid_links_or_ancestry() {
     }
     let decision = decided_at(HEAD, &[(HEAD, dangling)], git());
     assert_eq!((decision.state, decision.candidates.len()), (CellState::Missing, 0), "a dangling link refuses the collection: {decision:?}");
+}
+
+#[test]
+fn the_compiler_is_compared_with_the_committed_toolchain() {
+    for environment in ["ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu"] {
+        let target = cell(environment, "L1");
+        let spelled = judged(environment, |proof| proof.execution.tools.rust = format!("rustc {TOOLCHAIN} (0123abcd 2026-10-01)"));
+        assert_eq!(state(&spelled, &target), CellState::Accepted, "`rustc --version` names the same release: {spelled:?}");
+        let overridden = judged(environment, |proof| proof.execution.tools.rust = "1.90.0".into());
+        assert_ne!(state(&overridden, &target), CellState::Accepted, "{environment}");
+        assert!(
+            reasons(&overridden, &target).iter().any(|reason| reason.starts_with("execution-toolchain: ") && reason.contains("\"1.90.0\"")),
+            "{environment}: {:?}",
+            reasons(&overridden, &target)
+        );
+    }
+
+    // A version-8 plan states no toolchain; its proofs keep their standing.
+    let document = collection("ubuntu-latest", "pass", None);
+    let older = proof_for(&document, "ubuntu-latest", |proof| proof.execution.tools.rust = "1.90.0".into());
+    let unstated = plan(json!([l1("ubuntu-latest")]), |plan| {
+        plan.as_object_mut().expect("object").remove("rust_toolchain");
+    });
+    let result = decide(unstated, vec![candidate_with(&document, "ubuntu-latest", Some(older.clone()))], &Bytes);
+    assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "{result:?}");
+
+    // A version-9 plan that states none proves no compiler at all.
+    let control = proof_for(&document, "ubuntu-latest", |_| {});
+    let unstated = v9_plan_with(|plan| {
+        plan.as_object_mut().expect("object").remove("rust_toolchain");
+    });
+    let result = decide(unstated, vec![candidate_with(&document, "ubuntu-latest", Some(control))], &Bytes);
+    assert!(
+        reasons(&result, &cell("ubuntu-latest", "L1")).iter().any(|reason| reason.starts_with("execution-toolchain: ")),
+        "{result:?}"
+    );
+}
+
+/// The version-9 fixture with `alpha`'s ubuntu L1 requirement declaring
+/// `tools` and the ubuntu environment provisioning Node and pnpm or not.
+fn tooled_plan(tools: &[&str], node_pnpm: bool) -> Plan {
+    v9_plan_with(|plan| {
+        for row in plan["reporting_requirements"].as_array_mut().expect("rows") {
+            if row["package"] == "alpha" && row["environment"] == "ubuntu-latest" && row["gate"] == "L1" {
+                row["coverage"]["invocation"]["runner_tools"] = json!(tools);
+            }
+        }
+        for list in ["environments", "reporting_environments"] {
+            for record in plan[list].as_array_mut().expect("records") {
+                if record["name"] == "ubuntu-latest" {
+                    record["capabilities"]["node_pnpm"] = json!(node_pnpm);
+                }
+            }
+        }
+    })
+}
+
+#[test]
+fn runner_tools_and_capabilities_are_proved_in_their_own_form_where_the_gate_uses_them() {
+    let target = cell("ubuntu-latest", "L1");
+    let document = collection("ubuntu-latest", "pass", None);
+    let decided = |tools: &[&str], node_pnpm: bool, recorded: &[(&str, &str)]| {
+        let proof = proof_for(&document, "ubuntu-latest", |proof| {
+            proof.execution.tools.others =
+                recorded.iter().map(|(name, version)| ToolVersion { name: (*name).into(), version: (*version).into() }).collect();
+        });
+        decide(tooled_plan(tools, node_pnpm), vec![candidate_with(&document, "ubuntu-latest", Some(proof))], &Bytes)
+    };
+    let accepted = |result: &VerificationResult| state(result, &target) == CellState::Accepted;
+    let refused = |result: &VerificationResult, needle: &str| {
+        reasons(result, &target).iter().any(|reason| reason.starts_with("execution-tools: ") && reason.contains(needle))
+    };
+
+    // Control: nothing declared, nothing recorded.
+    assert!(accepted(&decided(&[], true, &[])));
+    // An L2-only capability and the L2-only Neovim are not asked of an L1.
+    assert!(accepted(&decided(&["l2-serial", "neovim"], true, &[])));
+
+    // A capability is present or absent; it has no version.
+    let missing = decided(&["ai-provider-stubs"], true, &[]);
+    assert!(refused(&missing, "ai-provider-stubs"), "{missing:?}");
+    assert!(accepted(&decided(&["ai-provider-stubs"], true, &[("ai-provider-stubs", observe::CAPABILITY)])));
+    let versioned = decided(&["ai-provider-stubs"], true, &[("ai-provider-stubs", "1.0.0")]);
+    assert!(refused(&versioned, "capability"), "{versioned:?}");
+
+    // An executable needs a version of the planned major, and only where the
+    // environment provisions it.
+    assert!(accepted(&decided(&["node-22"], false, &[])), "no Node is provisioned there, so none is required");
+    assert!(refused(&decided(&["node-22"], true, &[]), "node-22"));
+    assert!(accepted(&decided(&["node-22", "pnpm-10"], true, &[("node-22", "v22.11.0"), ("pnpm-10", "10.4.1")])));
+    assert!(refused(&decided(&["node-22"], true, &[("node-22", "v20.18.0")]), "major version 22"));
+    assert!(refused(&decided(&["node-22"], true, &[("node-22", observe::CAPABILITY)]), "without its version"));
+
+    // A declared tool this client cannot compare proves nothing.
+    assert!(refused(&decided(&["mystery-tool"], true, &[("mystery-tool", "1.0")]), "cannot compare"));
+}
+
+#[test]
+fn a_browser_cell_proves_the_browser_family_its_recipe_drives() {
+    let target = CellKey { package: "gamma".into(), environment: "ubuntu-latest".into(), gate: "browser".into() };
+    let document = collection_of("gamma", "browser", "ubuntu-latest", "pass", None, &[]);
+    let decided = |browser: Option<&str>| {
+        let proof = proof_for(&document, "ubuntu-latest", |proof| {
+            proof.execution.tools.others = browser
+                .map(|version| vec![ToolVersion { name: observe::BROWSER.into(), version: version.into() }])
+                .unwrap_or_default();
+        });
+        decide(v9_plan(), vec![candidate_with(&document, "ubuntu-latest", Some(proof))], &Bytes)
+    };
+    let code = |result: &VerificationResult| {
+        reasons(result, &target).iter().any(|reason| reason.starts_with("execution-browser: "))
+    };
+
+    for version in ["Google Chrome 131.0.6778.85", "Chromium 131.0.6778.85"] {
+        let result = decided(Some(version));
+        assert_eq!(state(&result, &target), CellState::Accepted, "{version}: {result:?}");
+    }
+    let unobserved = decided(None);
+    assert!(code(&unobserved), "an unobserved browser leaves the cell unproved: {unobserved:?}");
+    let other = decided(Some("Mozilla Firefox 133.0"));
+    assert!(code(&other), "{other:?}");
+}
+
+#[test]
+fn a_hook_observation_of_its_own_environment_qualifies_and_an_override_does_not() {
+    // `observe_build` is what the hook, `capture observe`, and a rig leg
+    // record; its result for an unconfigured host is the contract's spelling.
+    use evidence_client::recording::observe::{Probe, observe_build};
+    struct Host(Vec<(String, String)>);
+    impl Probe for Host {
+        fn vars(&self) -> Vec<(String, String)> {
+            self.0.clone()
+        }
+        fn output(&self, _: &str, _: &[&str], _: &std::path::Path) -> Option<String> {
+            None
+        }
+        fn read(&self, _: &std::path::Path) -> Option<Vec<u8>> {
+            None
+        }
+        fn list(&self, _: &std::path::Path) -> Vec<std::path::PathBuf> {
+            Vec::new()
+        }
+    }
+    let checkout = std::path::Path::new("/nonexistent/checkout");
+    for environment in ["ubuntu-latest", "windows-latest", "macos-latest"] {
+        let (_, _, _, target, _) = platform_of(environment);
+        let observed = observe_build(checkout, target, "test", &Host(Vec::new())).expect("observed");
+        let result = judged(environment, |proof| {
+            let build = &mut proof.execution.build;
+            build.profile = observed.build.profile.clone();
+            build.flags = observed.build.flags.clone();
+            build.config_sha256 = observed.build.config_sha256.clone();
+            build.linker = observed.build.linker.clone();
+        });
+        assert_eq!(state(&result, &cell(environment, "L1")), CellState::Accepted, "{environment}: {result:?}");
+
+        let linker = format!("CARGO_TARGET_{}_LINKER", target.to_ascii_uppercase().replace('-', "_"));
+        let overridden = observe_build(checkout, target, "test", &Host(vec![(linker, "clang".into())])).expect("observed");
+        let result = judged(environment, |proof| proof.execution.build.linker = overridden.build.linker.clone());
+        assert!(
+            reasons(&result, &cell(environment, "L1")).iter().any(|reason| reason.starts_with("execution-build: ")),
+            "{environment}: {result:?}"
+        );
+    }
 }

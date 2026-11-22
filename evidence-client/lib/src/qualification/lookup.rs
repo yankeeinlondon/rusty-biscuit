@@ -65,9 +65,11 @@ pub(crate) async fn evaluate(
 /// Without an inbox reader (anchors and release readiness, which require
 /// durable evidence) churn in every round is an
 /// [`EvidenceError::Unavailable`], as is any durable read failure. With
-/// one, churn makes every cell unavailable and a durable outage makes every
-/// cell no failure blocks unavailable; verified inbox failures stay visible
-/// either way. A missing durable capability leaves passes unproved. An inbox
+/// one, churn makes every cell unavailable, failures included, because no
+/// round read them stably; a durable outage makes every cell no failure
+/// blocks unavailable, and verified inbox failures stay visible. A missing durable capability (no bucket reader) is decided
+/// as a durable outage: no inbox pass is credited without durable ordering,
+/// and the source is reported `not-configured`. An inbox
 /// that could not be listed in full makes every cell no failure blocks
 /// unavailable; an inbox the reader is not configured for is reported, and
 /// durable evidence alone is decided.

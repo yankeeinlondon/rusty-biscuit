@@ -16,6 +16,7 @@ use evidence_client::contracts::{
 };
 use evidence_client::git_inputs::GixObjects;
 use evidence_client::recording::TestOutcome;
+use evidence_client::recording::observe;
 use evidence_client::recording::capture::{
     self, ActualBuild, AttemptOutcome, BeginRequest, CommandCapture, CompanionOutcome, FinishRequest, GitCheckout,
     HostFacts, HostPlatform, ProofWrites,
@@ -30,6 +31,9 @@ pub enum Command {
     Begin(BeginArgs),
     /// Record a finished run with its attempt proofs as a pending bundle.
     Finish(Box<FinishArgs>),
+    /// Print the compiler, effective build settings, and runner tools this
+    /// host's run of the cells uses, as `capture finish` takes them.
+    Observe(ObserveArgs),
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug)]
@@ -96,6 +100,34 @@ pub struct BeginArgs {
     /// A new, absolute staging directory outside the checkout.
     #[arg(long, value_name = "DIR")]
     staging: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct ObserveArgs {
+    /// The resolved plan the run executes.
+    #[arg(long, value_name = "FILE")]
+    plan: PathBuf,
+    /// A cell the run executes as PACKAGE/ENVIRONMENT/GATE; repeat for each.
+    #[arg(long = "cell", value_name = "CELL", required = true)]
+    cells: Vec<String>,
+    /// The checkout the run builds in.
+    #[arg(long, value_name = "DIR")]
+    checkout: PathBuf,
+    /// The Cargo profile the run's command builds (`test` for nextest,
+    /// `dev` for `cargo check` and `cargo clippy`).
+    #[arg(long)]
+    profile: String,
+    /// A runner capability the caller's recipe provides; repeat for each.
+    #[arg(long = "provides", value_name = "NAME")]
+    provides: Vec<String>,
+    /// A tool version only the caller knows (a pinned download) as
+    /// NAME=VERSION; repeat for each.
+    #[arg(long = "tool", value_name = "NAME=VERSION")]
+    tools: Vec<String>,
+    /// Print only the runner tools: the build settings come from a verified
+    /// archive's manifest.
+    #[arg(long)]
+    tools_only: bool,
 }
 
 #[derive(Args, Debug)]
@@ -190,6 +222,10 @@ pub fn dispatch(command: &Command) -> ExitCode {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => failed(&error),
         },
+        Command::Observe(args) => match observe(args) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => failed(&error),
+        },
         Command::Finish(args) => {
             let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
                 Ok(runtime) => runtime,
@@ -225,6 +261,33 @@ fn cell_of(text: &str) -> Result<CellKey, EvidenceError> {
 
 fn strings(items: impl IntoIterator<Item = String>) -> Json {
     Json::Array(items.into_iter().map(|item| Json::string(&item)).collect())
+}
+
+/// One JSON object on stdout: `rust`, `target`, `profile`, `rustflags`,
+/// `cargo_config`, `linker`, and `tools` (`[{name, version}]`), or `tools`
+/// alone with `--tools-only`. A setting that cannot be established fails the
+/// command, so the caller records no proof rather than an assumed value.
+fn observe(args: &ObserveArgs) -> Result<(), EvidenceError> {
+    let cells = args.cells.iter().map(|cell| cell_of(cell)).collect::<Result<Vec<_>, _>>()?;
+    let plan = evidence_client::qualification::Plan::from_bytes(&read(&args.plan)?, &args.plan.display().to_string())?;
+    let given = args.tools.iter().map(|tool| tool_of(tool)).collect::<Result<Vec<_>, _>>()?;
+    let probe = observe::HostProbe;
+    let mut required: Vec<String> = cells
+        .iter()
+        .flat_map(|cell| observe::required_tools(&plan, cell, &cell.environment))
+        .collect();
+    required.sort();
+    required.dedup();
+    let tools = observe::observe_tools(&required, &args.provides, &given, &args.checkout, &probe);
+    let native = if args.tools_only {
+        None
+    } else {
+        let unavailable = |reason: String| EvidenceError::Unavailable(format!("the build settings are withheld: {reason}"));
+        let (rust, host) = observe::observe_rust(&args.checkout, &probe).map_err(unavailable)?;
+        Some((rust, observe::observe_build(&args.checkout, &host, &args.profile, &probe).map_err(unavailable)?))
+    };
+    println!("{}", canonical(&observe::Observation { native, tools }.to_json()));
+    Ok(())
 }
 
 fn begin(args: &BeginArgs) -> Result<(), EvidenceError> {
@@ -347,7 +410,7 @@ async fn finish(args: &FinishArgs) -> Result<(), EvidenceError> {
     let companions = args.companions.iter().map(|companion| companion_of(companion)).collect::<Result<Vec<_>, _>>()?;
     let mut commands = Vec::new();
     for (path, argv) in args.commands.iter().zip(&args.command_argv) {
-        commands.push(CommandCapture { observation: read(path)?, argv: argv_of(argv)? });
+        commands.push(CommandCapture { observation: read(path)?, argv: argv_of(argv)?, build: None });
     }
     let collection = args.collection.as_deref().map(read).transpose()?;
     let run_root = std::path::absolute(&args.run_root).map_err(|error| invalid(format!("--run-root: {error}")))?;
@@ -377,6 +440,7 @@ async fn finish(args: &FinishArgs) -> Result<(), EvidenceError> {
             WritesArg::Legacy => ProofWrites::Legacy,
             WritesArg::AttemptProof => ProofWrites::AttemptProof,
         },
+        retried: Vec::new(),
     };
     let finished = capture::finish(&request, &GitCheckout, &git, &evidence_client::recording::NativeFiles, &pending_store(&context)?).await?;
     for line in &finished.after_failures {

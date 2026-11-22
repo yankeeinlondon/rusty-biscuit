@@ -272,24 +272,72 @@ pub fn project_public_completion(bytes: &[u8], cell: &ProofCell) -> Result<Vec<u
     Ok(canonical(&Json::Object(result)).into_bytes())
 }
 
-/// Stage a typed command observation with public status and completion
-/// bytes. The result has new artifact and observation digests.
+/// The run identity of a command observation a host captured: its
+/// `run.workflow`, with the capture session's identity as `run_id` and
+/// attempt 1. It names no workflow file, so it can never be read as a
+/// hosted run; the public inbox admits a command observation of this
+/// identity only, because hosted command evidence enters through the
+/// verified import of its run, never through an inbox submission.
+pub const LOCAL_COMMAND_WORKFLOW: &str = "local:capture";
+
+/// The run-root name of a cell's public companion record
+/// ([`project_public_companions`]).
+pub fn companion_record_name(package: &str, gate: &str, environment: &str) -> String {
+    format!("companions-{package}-{gate}-{environment}.json")
+}
+
+/// Project `companion_suites.py`'s results onto each suite's outcome: an
+/// object of suite name to `{"outcome": "success" | "failure"}`, canonical.
+/// Counts, durations, and reasons are dropped; they are free-form producer
+/// output. The consumer compares exact bytes.
 ///
 /// # Errors
 ///
-/// An invalid original binding, an unknown command, or private invocation
-/// metadata. A caller recording retries binds them to the projected IDs.
+/// A document that is not an object of public suite names to results with a
+/// `success` or `failure` outcome, or an empty one.
+pub fn project_public_companions(bytes: &[u8]) -> Result<Vec<u8>, EvidenceError> {
+    let value = load_strict(bytes, MEMBER_LIMIT).map_err(|problem| invalid(&format!("companion results: {problem}")))?;
+    let results = value.as_object().filter(|results| !results.is_empty())
+        .ok_or_else(|| invalid("companion results: must be a non-empty object of suite results"))?;
+    let mut projected = Object::new();
+    for (name, result) in results.sorted() {
+        let name = name.to_string_lossy();
+        let outcome = result.as_object().and_then(|result| result.get("outcome")).and_then(Json::as_str)
+            .filter(|outcome| matches!(*outcome, "success" | "failure"));
+        let (true, Some(outcome)) = (fixed_name(&name), outcome) else {
+            return Err(invalid("companion results: each entry must be a public suite name with a success or failure outcome"));
+        };
+        let mut entry = Object::new();
+        entry.insert("outcome", outcome);
+        projected.insert(&name, entry);
+    }
+    Ok(canonical(&Json::Object(projected)).into_bytes())
+}
+
+/// Stage a typed command observation with public status and completion
+/// bytes. The result has new artifact and observation digests, and its
+/// status and completion are named as the cell's hosted artifacts name them
+/// (`status-…/status.json`, `completion-…/completion.json`), so the commands
+/// of one run never share a name.
+///
+/// # Errors
+///
+/// An invalid original binding, an unknown command, a run identity other
+/// than [`LOCAL_COMMAND_WORKFLOW`] (a hosted workflow included), or private
+/// invocation metadata. A caller recording retries binds them to the
+/// projected IDs.
 pub fn project_public_command(
     observation: &crate::contracts::CommandObservation, status: &[u8], completion: Option<&[u8]>,
 ) -> Result<super::CommandEvidence, EvidenceError> {
     use crate::contracts::{CommandObservation, command_artifact_problems};
+    use crate::hosted::{COMPLETION_FILE, STATUS_FILE, completion_artifact, status_artifact};
 
     if let Some(problem) = command_artifact_problems(observation, status, completion).first() {
         return Err(invalid(&format!("command observation: {problem}")));
     }
     let mut body = observation.body().clone();
     if body.invocation.command != body.gate
-        || body.run.workflow != ".github/workflows/ci.yml"
+        || body.run.workflow != LOCAL_COMMAND_WORKFLOW
         || !fixed_name(&body.run.run_id)
         || !fixed_name(&body.package)
         || !body.invocation.dependents.iter().all(|package| fixed_name(package))
@@ -312,7 +360,7 @@ pub fn project_public_command(
         status.insert("dependents", Json::Array(body.invocation.dependents.iter().map(|package| Json::string(package)).collect()));
     }
     let status = canonical(&Json::Object(status)).into_bytes();
-    body.status.reference = "status.json".to_owned();
+    body.status.reference = format!("{}/{STATUS_FILE}", status_artifact(&body.package, &body.gate, &body.environment));
     body.status.bytes = status.len() as u64;
     body.status.sha256 = biscuit_hash::sha256_hash_bytes(&status);
     let completion = if let Some((reference, bytes)) = body.completion.as_mut().zip(completion) {
@@ -322,7 +370,7 @@ pub fn project_public_command(
             run_id: Some(body.run.run_id.clone()), attempt: Some(body.run.attempt),
         };
         let projected = project_public_completion(bytes, &cell)?;
-        reference.reference = "completion.json".to_owned();
+        reference.reference = format!("{}/{COMPLETION_FILE}", completion_artifact(&body.package, &body.gate, &body.environment));
         reference.bytes = projected.len() as u64;
         reference.sha256 = biscuit_hash::sha256_hash_bytes(&projected);
         Some(projected)
