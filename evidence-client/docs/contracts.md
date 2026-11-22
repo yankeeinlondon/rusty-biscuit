@@ -449,7 +449,7 @@ receipt back before acknowledgment. See [Public evidence inbox](inbox.md).
 ## ci-evidence-advisory
 
 The advisory document (`kind: "ci-evidence-advisory"`, `schema_version: 1`)
-says what one evaluation found for every requirement of a version-9 plan.
+says what one evaluation found for every requirement of a version-11 (or historical version-9) plan.
 `evidence-client verify --advisory FILE` writes it, and
 `qualification::Advisory::from_bytes` reads it back. It is built only from
 the validated result, and every reason is a code, so no error text, path,
@@ -494,5 +494,5 @@ problem is reported at its JSON pointer with the code `invalid-advisory`.
 | `outcomes[].reason` | `null` for `passed`; otherwise a code of lowercase letters, digits, and hyphens |
 
 Refs, keys, and ETags are refused unless they are plain spellings, so the
-writer refuses a result that would carry anything else. A version 7 or 8
-plan states no requirements, so it has no advisory.
+writer refuses a result that would carry anything else. A version 10 plan,
+or a historical version 7 or 8 one, states no requirements, so it has no advisory.

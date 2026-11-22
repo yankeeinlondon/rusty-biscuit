@@ -481,7 +481,7 @@ any other, so they stay visible and replayable; none can prove a pass.
 `finished.reusable` is true only for a reusable session whose attempt
 completed with every after check passing and every observation proved, so
 an attempt with any `finished.unproved` line is never reported reusable. Its
-staged record carries no proof for that observation, which a version-9 plan
+staged record carries no proof for that observation, which a version-11 plan
 leaves unproved (`execution-unproved`): a run whose listing step failed
 never earns reuse, however its checkout was isolated.
 

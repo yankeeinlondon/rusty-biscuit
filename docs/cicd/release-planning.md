@@ -50,7 +50,7 @@ legacy scope document that ordinary runs print by default.
 
 Release mode takes no diff and no event, so it can be combined only with
 `--base`, `--head`, `--plan-out`, and `--resolved-plan`. A changed-file list,
-`--all`, `--event`, `--all-environments`, `--proven-event`, `--anchors`,
+`--all`, `--event`, `--all-environments`, `--proven-event`, `--environment`, `--anchors`,
 `--accepted-cells`, `--accepted-environment`, `--constraints`, `--apply-to`,
 `--deleted`, `--renamed-from`, or `--evidence-rejections` is refused. A
 release is judged against the stored evidence records, so the planner does

@@ -50,8 +50,10 @@ order. Each decision carries:
 
 The result also carries the whole-run projections callers already consume:
 `accepted_evidence` (every accepted entry the resolver found),
-`rejections` (every problem string, in order), and `blocked` (cells that
-must run because of evidence, such as a newer failure). It also carries
+`rejections` (every problem string, in order), `blocked` (cells that
+must run because of evidence, such as a newer failure), and
+`blocking_evidence`, the typed form of the blocked cells that qualifying
+evidence decided. It also carries
 `policy_digest`, the digest of the gate-input policy used; `consulted`,
 every index and legacy key read with the version seen; and `rounds`, how
 many evaluation rounds ran.
@@ -66,6 +68,43 @@ failures it did read stay reportable. The exception is evidence that kept
 changing in every round: no reading was stable, so every cell, failing or
 not, is `Unavailable` (`freshness-exhausted`). Either way no cell is skipped
 on a partial read.
+
+### Blocking evidence
+
+Of everything that can block a cell, only two outcomes are conclusions
+drawn from qualifying evidence, and only those get a `blocking_evidence`
+entry:
+
+| `kind` | When |
+| --- | --- |
+| `failure` | every surviving qualifying attempt for the cell failed |
+| `conflict` | passing and failing attempts survive and nothing orders them |
+
+A cell that is blocked for any other reason (no evidence, inputs that
+changed, a narrowed run of other tests, an unreadable record, evidence that
+could not be read or kept changing) has no entry, even though `blocked`
+names it. Each entry repeats the cell's `blocked` reason and lists
+`references`: one `{identifier, source}` per surviving attempt, unique, in
+the order the resolver sorted them (newest first, then by identifier).
+`identifier` is the full observation ID; `source` is the locator an
+accepted entry's `evidence.ref` would carry for the same attempt
+(`r2:<index key>#<id>`, `inbox:<ref>@<commit>#<id>`, `r2:<legacy key>`, or
+`refs/notes/ci-local/<environment>`).
+
+```json
+{"kind": "failure",
+ "reason": "a later qualifying failure on 8fa24cff2 (34e00b6a70ec) that no passing retry supersedes",
+ "references": [{"identifier": "34e00b6a70ec…", "source": "r2:rb/main/beta/…#34e00b6a70ec…"}]}
+```
+
+Entries are keyed by the cell the evidence itself names, after the input
+and narrowing checks, so a failed L1 never produces an entry for its
+package's `check`. A lint or check cell of a reporting plan gets an entry
+from its own command failure or conflict, citing each surviving command
+observation by the locator it was read from; a survivor without a locator
+is not cited, and a cell with nothing to cite has no entry. A check that
+compiles unchanged dependents never qualifies its own command evidence for
+scheduling, so it has no entry and executes.
 
 The result also states what the evaluation rested on, for reports:
 
@@ -89,6 +128,16 @@ plan.json: /cells/0/environment: invalid-plan: must be one of ubuntu-latest, win
 Fields qualification does not read are ignored, so a plan that grows new
 fields stays readable.
 
+The reader accepts resolved-plan versions 7 through 11. The planner writes
+10, or 11 when the [activation](cutover.md#activate-the-attempt-proof-generations)
+is `active`; 11 is 10 plus the reporting arrays. Versions 7, 8, and 9 are
+historical: they appear only in stored plans and still carry the retired
+`archive_guard` member, which nothing here interprets. Historical 9 carries
+the reporting arrays, so it reads like 11, and 7 and 8 read like 10. Below,
+"a version-11 plan" includes historical 9, and "a version-10 plan" includes
+7 and 8. See [schema versions](../../docs/cicd/schema-versions.md) for the
+full history.
+
 | Field | Rule |
 | --- | --- |
 | the plan | a JSON object of at most 8 MiB, loaded strictly (no duplicate keys, no trailing data) |
@@ -106,7 +155,7 @@ fields stays readable.
 | `cells[].companions` | absent or a list of objects with a string `name` |
 | `builds` | absent, or a list of `{key: string, identity: {features?: string}}` |
 | `environments`, `reporting_environments` | read only for [execution qualification](#execution-qualification); a record without a usable contract credits no proof-bearing pass on its environment |
-| `rust_toolchain` | absent, or a non-empty string: the committed toolchain an attempt's compiler is compared with (written only in version 9) |
+| `rust_toolchain` | absent, or a non-empty string: the committed toolchain an attempt's compiler is compared with (written only in version 11) |
 | duplicate cells | a `{package, environment, gate}` key appears once |
 
 The request itself checks that the head is 40 lowercase hex digits, that a
@@ -324,7 +373,7 @@ it runs only archives (`capabilities.archive_only`), and the build target,
 profile, `rustflags`, `cargo_config`, linker, nextest version, and
 architecture of the record named by its `native_key`. A proof records the
 Cargo configuration as the SHA-256 identity of the canonical JSON of that
-`cargo_config` list. A version-9 plan also states `rust_toolchain`, the
+`cargo_config` list. A version-11 plan also states `rust_toolchain`, the
 channel of the committed `rust-toolchain.toml`, which every attempt's
 compiler must match.
 
@@ -348,7 +397,7 @@ nextest, and a proof records each in `execution.tools.others`:
 | `zed-extension` | the pinned commit the provisioning step installed | lint cells of a package that declares it |
 | `browser` | the browser's `--version` (`Google Chrome …` or `Chromium …`) | every browser cell |
 
-The package's declarations reach the verifier through the version-9
+The package's declarations reach the verifier through the version-11
 requirement rows (`coverage.runner_tools`); an older plan states none, so
 only a browser cell's `browser` is required there. A capability's version is
 always `provided`: it is there or not, and has nothing to compare.
@@ -362,13 +411,13 @@ A narrowed cell's exact filter may be proved from any environment, but the
 attempt must still satisfy the contract of the environment it ran on.
 
 A pass without a proof (an observation no proof supplements, a receipt, or a
-version-1 receipt) proves nothing under a version-9 plan: no field it
+version-1 receipt) proves nothing under a version-11 plan: no field it
 carries establishes checkout isolation or execution compatibility, so the
 cell is unproved with `execution-unproved`, or with `execution-companions`
-when the cell owes companion suites. Under a version-8 or older plan the
+when the cell owes companion suites. Under a version-10 plan the
 same pass keeps the standing it had before proofs existed. For example, a
 passing `alpha/ubuntu-latest/L1` observation whose record holds no attempt
-proof is accepted for a version-8 plan and refused for a version-9 one,
+proof is accepted for a version-10 plan and refused for a version-11 one,
 whether it is read from the bucket or from an open inbox submission.
 A failure is never checked: it stays visible whatever its proof says, and
 whether or not it has one.
@@ -382,7 +431,7 @@ Each mismatch has its own code:
 | `execution-mode` | ran natively where only an archive is admitted, or a test where native compilation is required |
 | `execution-archive` | consumed an archive whose verification failed, or another build than the plan's |
 | `execution-platform` | ran on another OS, WSL classification, architecture, or target |
-| `execution-toolchain` | was built by another compiler than the plan's `rust_toolchain`, or (version 9) under a plan that states none |
+| `execution-toolchain` | was built by another compiler than the plan's `rust_toolchain`, or (version 11) under a plan that states none |
 | `execution-tools` | records no nextest version, another pinned one, or a required runner tool missing or in the wrong form or major version |
 | `execution-browser` | (a browser cell) records no browser, or one the headless recipe does not drive |
 | `execution-build` | used another profile, flags, Cargo configuration, or linker |
@@ -391,13 +440,13 @@ Each mismatch has its own code:
 | `execution-backends`, `execution-companions` | did not exercise a planned backend or prove a planned companion suite |
 | `execution-target-kinds` | (a command) checked other target kinds |
 | `execution-proof-unavailable` | cites a proof member whose bytes cannot be retrieved |
-| `execution-unproved` | carries no attempt proof: a test pass under a version-9 plan, or a scheduled command |
+| `execution-unproved` | carries no attempt proof: a test pass under a version-11 plan, or a scheduled command |
 
 Some facts are deliberately not compared:
 
 - **A nextest setting of `latest`.** Every current environment record says
   `latest`, which any recorded nextest version satisfies.
-- **The toolchain of a version-8 or older plan.** Such a plan states no
+- **The toolchain of a version-10 plan.** Such a plan states no
   `rust_toolchain`, and its attempts keep the standing they had before the
   toolchain was compared.
 - **The version of a tool with no required major** (`neovim`,
@@ -496,12 +545,12 @@ environment it ran on.
 | Cell | Decision |
 | --- | --- |
 | a `check` that also compiles unchanged dependents | `Missing` with `not-reusable`: no recorded run builds the dependents, so it executes |
-| any cell the plan marks `reusable: false` (in a version 7 or 8 plan: lint, a cell running companion suites) | never accepted; `Missing` with `not-reusable` (or `Rejected` when evidence blocks it) |
+| any cell the plan marks `reusable: false` (in a version-10 plan: lint, a cell running companion suites) | never accepted; `Missing` with `not-reusable` (or `Rejected` when evidence blocks it) |
 | any other `check` | accepted only through the package's passing, full-tier, modern L1 on the same environment; the entry says `covered_by: L1`. Otherwise `Missing` with `check-not-covered` |
 | a narrowed cell | accepted only through exact-tree evidence of the same filter; a full-tier cell never accepts narrowed evidence (`Rejected` with `narrowed-mismatch` either way) |
 | anything else | `Accepted` when the resolver accepted it; `Rejected` when it found evidence and refused it; `Missing` otherwise |
 
-A version-9 plan's lint and check cells are decided here in full, whatever
+A version-11 plan's lint and check cells are decided here in full, whatever
 their `reusable` flag says:
 
 | Cell | Decision |
@@ -516,7 +565,7 @@ their `reusable` flag says:
 ### Typed outcomes
 
 Every evaluated cell gets exactly one outcome in `outcomes`. For a
-version-9 plan that is every dispatch cell and every other reporting
+version-11 plan that is every dispatch cell and every other reporting
 requirement (`dispatch: false`), evaluated in the same window; a
 reporting-only requirement never becomes a decision or an acceptance.
 
@@ -551,7 +600,7 @@ working.
 | `malformed-record` | an index or record in the bucket exists and does not validate |
 | `not-reusable` | the plan says evidence never stands in for this cell |
 | `check-not-covered` | a check has no passing per-cell L1 to stand in for it |
-| `missing-receipt` | (a version-9 lint) no qualifying passing command evidence |
+| `missing-receipt` | (a version-11 lint) no qualifying passing command evidence |
 | `command-invocation-mismatch` | a command observation ran another invocation than the plan cell's |
 | `command-proof-missing` | a passing command observation lacks its original status or completion record, or they do not match it |
 | `narrowed-mismatch` | the accepted evidence is of another selection: another filter, or narrowed evidence for a full tier |
@@ -568,7 +617,7 @@ command was proven at a head, under one of two policies:
 | Policy | Used by | A pass must also |
 | --- | --- | --- |
 | `CommandPolicy::Release` | release readiness | nothing more; a check that compiles dependents proves only the exact head and its exact dependent list |
-| `CommandPolicy::Scheduling` | version-9 reuse | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
+| `CommandPolicy::Scheduling` | version-11 reuse | carry an attempt proof of a native run on the planned environment with the planned invocation, tools, build settings, target kinds, and every companion activity; a check that compiles dependents is never reused |
 
 A command observation qualifies for a plan cell when all of these hold:
 
@@ -632,7 +681,7 @@ sources, refused submissions, and unavailable capability. Reuse results
 identify the inbox ref and exact synthetic commit, or the durable index
 and its exact revision.
 
-For a version-9 plan, the command observations a submission carries are
+For a version-11 plan, the command observations a submission carries are
 candidates for its lint and check cells too. No producer submits one today:
 the pre-push hook records no lint or check observation, and a public
 submission admits a command observation only when its run names the

@@ -103,10 +103,15 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
   gate-input identity is unchanged:** the `git ls-tree` entries of the
   package's build closure plus that gate's global inputs, recomputed over both
   trees rather than read from the receipt.
-- **A push to `main` cancels the in-flight `main` run**
-  (`concurrency.group` in `.github/workflows/ci.yml` is keyed on the ref, and
-  `main`'s ref is constant). Pull requests use their own merge ref and the
-  nightly its own group, so they are unaffected; queue merges.
+- **A push to `main` never cancels the in-flight `main` run.** Pushes and
+  main re-checks share the `ci-post-merge` group without cancellation: the
+  active run finishes, GitHub keeps one pending request and replaces it on
+  the next arrival, and the run that starts tests `main`'s tip then, so a
+  replaced request's changes are planned by its successor. A Windows or WSL2
+  failure after merge is read in the push run on `main` (and its
+  `ci-post-merge-record-<attempt>` artifact), then fixed forward. Pull
+  requests and `mode: full` dispatches keep per-ref groups that do cancel
+  superseded runs.
 - **Merge-gate bypass.** The `protect-your-bacon` ruleset requires `ci-gate`;
   its bypass actors are recorded in `.github/ci/README.md`. Using or granting a
   bypass (`gh pr merge --admin`) is Ken's decision, never an agent's.

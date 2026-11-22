@@ -28,7 +28,7 @@ reused.
   - a WSL2 receipt for one package does not hide an earlier one for another;
   - a macOS receipt alone **never** suppresses WSL2 or Windows.
 - **Once the activation is `active`** (authority `r2` and a pin on `main`
-  advertising resolved-plan 9 and the attempt-proof generations), a pass
+  advertising resolved-plan 11 and the attempt-proof generations), a pass
   counts for the environment its attempt proof shows it ran in, whichever
   host produced it: a developer machine, a rig, or a hosted runner. The
   verifier compares the proof's Sniff platform, execution mode, build
@@ -157,8 +157,12 @@ reused.
 
 ## Post-merge anchors
 
-Post-merge CI anchors each environment separately, to the newest successful
-post-merge run that proved *that* environment.
+Post-merge CI anchors each environment separately, to the newest scoped
+post-merge attempt (a push or re-check) whose certification proved *that*
+environment. `evidence-ingest.yml` certifies each environment on its own and
+never from `ci-gate`, so a Windows failure does not hold back WSL2 or the
+reverse; a failed shared Linux archive build blocks WSL2, which consumes it.
+A cancelled attempt and the notes path advance nothing.
 
 - History from when the former nightly ran WSL2 alone is never native Windows proof;
   without a qualifying anchor, Windows runs the full gated workspace.

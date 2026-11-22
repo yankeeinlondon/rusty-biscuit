@@ -132,9 +132,13 @@ unknown (other projects see the same on Windows runners).
 
 - Treat it as an unexplained failure, not noise; do not amend criteria or
   rerun by hand to clear it.
-- `.github/workflows/ci-infra-retry.yml` reruns the job once automatically,
-  only when every failure in the run was a lost runner. Fix any real failure
-  first.
+- `.github/workflows/ci-infra-retry.yml` retries once automatically, only on
+  attempt 1 and only when every failure in the run was a lost runner. A pull
+  request or `mode: full` dispatch reruns its failed jobs; a post-merge push
+  or re-check reruns its admission job (and everything after it) only while
+  the admitted head is still `main`'s tip, and otherwise leaves the cell to
+  the next push or `gh workflow run ci.yml --ref main -f mode=recheck`. Fix
+  any real failure first.
 - Find the dying phase from the job's step list (`gh api
   .../actions/jobs/<id>` survives the loss); record it here when it recurs.
 

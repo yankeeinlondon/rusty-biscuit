@@ -245,6 +245,11 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   `read_to_string` over 6,040 `.rs` files (112 MB) in the test process, while
   a standalone Rust program started from PowerShell read them in 0.36 s
   (`files_git_clears` in `tools/test-toolkit/src/archive_guard.rs`).
+  Clear only what Git actually grepped: an `ls-files -v -s` entry tagged `H`
+  with mode `100644`/`100755`, whose working-tree entry is not a symlink.
+  `git grep` skips `120000` entries and does not read through a working-tree
+  symlink the index still lists as regular, so a negative result says nothing
+  about either; tracked `.rs` symlinks were once counted as checked unread.
   `cross-check --os windows` tests a fresh `git worktree add`, so every run
   is a first open.
 - **A freshly copied executable costs about 0.3 s on its first run** on
@@ -278,9 +283,30 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   (`sniff cpu` plus `jq`) costs about 0.45 s per package unless
   `NEXTEST_TEST_THREADS` is set. test-toolkit's JUnit staging fixture
   (`just test` over a two-crate workspace importing `just/devops.just`, real
-  nextest) went from 6.3 s to 4.0 s alone with those changes; its other
-  contracts use a scripted nextest (`BISCUIT_NEXTEST_BIN`) or call the staging
-  recipes directly.
+  nextest) went from 6.3 s to 4.0 s alone with those changes, then to 3.2 s
+  alone and 4.3–4.6 s in the package run after the next two items and
+  keeping the inherited `BISCUIT_RECIPE_BASH_BIN` when it scrubs `BISCUIT_*`; its
+  other contracts use a scripted nextest (`BISCUIT_NEXTEST_BIN`) or call the
+  staging recipes directly.
+- **Every external command and every `$(...)` in a recipe is a process
+  start, and a shebang recipe is three.** A Windows process-start trace of
+  that fixture (`Win32_ProcessStartTrace`, one run) counted 163 starts: 42
+  `bash.exe` (each `$(...)` and each external command forks the shell first),
+  13 `cygpath.exe` and 14 `env.exe` (just translating each
+  `#!/usr/bin/env bash`), 12 `just.exe`, 11 `kache.exe`. Printing a line
+  through a nested `just _report_elapsed` cost about 0.1 s per package;
+  `$(date +%s)` and plural-suffix subshells in `_test_run_scope` about 0.1 s
+  per run. Prefer bash builtins (`${EPOCHSECONDS:-$(date +%s)}` keeps bash
+  3.2 working) and print in the calling recipe.
+- **Cygwin's bash drops an empty variable from a native child's
+  environment; MSYS (Git Bash) keeps it.** A test that sets
+  `RUSTC_WRAPPER=""` to turn off the host's `build.rustc-wrapper = "kache"`
+  reaches Cargo with the variable unset when a Cygwin bash recipe sits
+  between them, so Cargo falls back to the host config and runs `kache` for
+  every `rustc`. Bash itself still sees the empty value (`${RUSTC_WRAPPER-unset}`
+  prints nothing); `env` in the same shell does not list it. Write the
+  override into the fixture workspace's `.cargo/config.toml`
+  (`rustc-wrapper = ""`), which outranks the host config.
 - **A Python helper process costs far more than its interpreter start.**
   Measured on `build-win` (Python 3.13): `python -c pass` about 21 ms, about
   45 ms when a Git Bash recipe starts it. With `PYTHONDONTWRITEBYTECODE=1` and

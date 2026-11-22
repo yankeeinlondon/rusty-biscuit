@@ -30,7 +30,7 @@ spaces), version 1:
 | --- | --- |
 | `schema_version` | `1` |
 | `base`, `head`, `tree` | the exact comparison base, head, and head tree, as full commit and tree IDs |
-| `plan_schema_version` | the carried plan's version, which must equal the plan's own `schema_version`; `8` and `9` are current, and `7` is read for historical replay |
+| `plan_schema_version` | the carried plan's version, which must equal the plan's own `schema_version`; `10` and `11` are current, and `7`, `8`, and `9` are historical (stored plans that still carry the retired `archive_guard` member, which is required there and never interpreted) |
 | `plan` | the resolved plan, exactly as written to `--plan-out` |
 | `scope` | the plan's legacy scope projection; it must carry every projection member and name the plan's packages |
 
@@ -102,16 +102,22 @@ for what the caller needs:
 
 | Need | Replays | Recalculates (a `scope-schema` miss) |
 | --- | --- | --- |
-| `PlanNeed::Dispatch` | version 8 and 9 plans | version 7 |
-| `PlanNeed::Reporting` | version 9 plans | versions 7 and 8, whose reporting facts are unknown |
+| `PlanNeed::Dispatch` | version 10 and 11 plans | historical versions 7, 8, and 9 |
+| `PlanNeed::Reporting` | version 11 plans | version 10, whose reporting facts are unknown, and historical versions 7, 8, and 9 |
 
-For example, a reporting reader handed a version 8 receipt misses with:
+For example, a dispatch reader handed a receipt carrying a historical
+version 9 plan misses with:
 
 ```text
-scope-schema: scope receipt carries a version 8 plan, this tool reads 9 for its reporting facts
+scope-schema: scope receipt carries a version 9 plan, this tool reads 10 and 11
 ```
 
-`scope-verify` asks for `Dispatch`, so the workflow replays version 8 and 9
-receipts. An older plan on the scope ref leaves both output files unwritten
-and the planner recalculates scope from the exact tree. The library can still
-read version 7 receipts for historical replay.
+`scope-verify` asks for `Dispatch`, so the workflow replays version 10 and 11
+receipts. A historical plan on the scope ref leaves both output files
+unwritten and the planner recalculates scope once from the exact tree; the
+old receipt is never rewritten in place. The library can still read version
+7, 8, and 9 receipts for historical replay, so a receipt carrying one of them
+is checked structurally first: a historical plan that is also malformed misses
+as `scope-malformed`, not `scope-schema`. A receipt whose
+`plan_schema_version` is unreadable, or names no generation from 7 to 11,
+misses as `scope-schema`.

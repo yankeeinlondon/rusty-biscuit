@@ -33,12 +33,15 @@
   `ci:all-os` opting into all four. Pushes to `main` and a main
   `workflow_dispatch` in the default `recheck` mode share
   `ci-post-merge` without cancellation and admit main's tip when they start.
-  That queue plans all four environments with per-environment coverage on
-  R2. Notes-mode pushes can still reuse the exact successful PR validation.
-  Explicit `mode: full` validates the selected revision in full. Windows
-  and WSL2 failures after merge are fixed forward. `just ci-seed` can
-  supply reusable proof before the merge. Use the main `recheck` dispatch
-  to recover retained evidence and run unresolved cells. A pull request's
+  That queue plans all four environments from the evidence available when
+  scope resolves (it never waits for the pull request's run), carries
+  unproved coverage forward from each environment's anchor, and certifies
+  each environment on its own results on R2. Explicit `mode: full`
+  validates the selected revision in full, without reuse. Windows and WSL2
+  failures after merge are fixed forward. `just ci-seed` can supply
+  reusable Level 1 proof before the merge. A superseded or lost post-merge
+  request is covered by the next push; dispatch `ci.yml` on main with
+  `mode: recheck` to recover sooner. A pull request's
   run report lists its deferred Windows and WSL2 cells in an advisory
   "Evidence coverage" section that never affects `ci-gate`.
 - **Evidence authority.** `python3 scripts/ci/evidence_client.py authority`
@@ -63,8 +66,8 @@
   an environment satisfies its check cell there, so the pushing host's OS is
   not compile-checked again; a *scheduled* check cell that compiles dependents
   always runs, because no local L1 receipt compiles the unchanged consumers;
-  an environment the event does not schedule (a push proven by its pull
-  request) plans no such cell.
+  an environment the event does not schedule (Windows or WSL2 on an
+  ordinary pull request) plans no such cell.
 - **A changed file schedules the code that reads it, and nothing more.** A
   non-source change selects no package, except where compiled code names the
   path: embedded into shipped code it is that package's source; read by a
@@ -139,12 +142,13 @@ Two runs in the middle band took 66 and 83 min, so give the band as the
 estimate and allow up to about 1.5 h before treating a run as stuck.
 
 By event across all outcomes (same period): pull request median 34 min (p90
-83) and push to `main` median 40 min (p90 78). The former WSL2 nightly
-ran the full workspace in 114–140 min. The main re-check now shares the
-post-merge queue and its environment plan. Pull requests before 2026-09-18, which ran
-every environment, had a median of 2.5 h (p90 4.6 h); those figures no longer
-apply. Refresh the figures with `gh run list --workflow ci.yml --status
-completed` when the schedule or runners change.
+83) and push to `main` median 40 min (p90 78); those pushes predate the
+scoped post-merge lane, which plans all four environments and has no
+measured figures yet. The retired WSL2 nightly (history, not a post-merge
+estimate) ran the full workspace in 114–140 min. Pull requests before
+2026-09-18, which ran every environment, had a median of 2.5 h (p90 4.6 h);
+those figures no longer apply. Refresh the figures with `gh run list
+--workflow ci.yml --status completed` when the event plan or runners change.
 
 ## Evidence Reuse and Execution Constraints
 

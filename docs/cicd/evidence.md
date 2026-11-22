@@ -26,7 +26,7 @@ another observation and explicitly names the observation it retries.
 
 Version-1 receipts remain readable under legacy rules but are not described
 by this catalog. Plans, scope receipts, expected-test manifests, completion
-records, and nightly coverage certifications are separate documents; their
+records, and per-environment coverage certifications are separate documents; their
 owners and versions are listed in [CI schema versions](schema-versions.md).
 
 ## Read and use the grammar
@@ -141,7 +141,7 @@ will do:
 
 ```bash
 python3 scripts/ci/evidence_client.py activation
-# {"authority":"r2","credit":true,...,"plan_generation":8,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
+# {"authority":"r2","credit":true,...,"plan_generation":10,"proof_writes":"legacy","reason":"pin-absent","state":"legacy","writes":true}
 ```
 
 The decision is made from two things read at the same canonical `main`
@@ -171,8 +171,8 @@ unknown, so the work runs, earns no credit, and records nothing.
 
 | State | Pre-push hook, `just cross-check`, `just ci-seed`, `just ci-local --plan`, hosted CI |
 | --- | --- |
-| `legacy` | Plan generation 8 and version-1 records: no new flag is passed. |
-| `active` | `--plan-generation 9` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
+| `legacy` | Plan generation 10 and version-1 records: no new flag is passed. |
+| `active` | `--plan-generation 11` for the planner and the `--apply-to` overlay, version-2 records (`--proof-writes attempt-proof` for a rig leg). |
 | `refused` | Nothing is verified, so every planned cell runs; nothing is recorded or published, and the reason is printed. The gates' exit status is unchanged. Release admission refuses instead, because readiness is read from evidence. |
 
 Only canonical main's pin can select `active`: building a branch whose client
@@ -316,8 +316,11 @@ recorded. A WSL2 result never stands in for native Windows, nor the reverse.
 
 ### Seeding with only the inbox
 
-`just ci-seed` proves the Windows and WSL2 cells of a `main` revision by
-running one cross-check leg per package that still owes a cell. Verifying a
+`just ci-seed` proves the Windows and WSL2 Level 1 cells of a `main` revision
+by running one cross-check leg per package that still owes a cell, so the
+push or re-check that follows on `main` reuses the proof instead of running
+it on hosted runners (see
+[the post-merge queue](../topics/ci-cd.md#the-post-merge-queue)). Verifying a
 pass needs read access to the bucket. On a host without that reader
 (no `EVIDENCE_R2_*` variable and no
 `~/.rusty-biscuit/evidence-client/config.json`), the legs can submit to the
@@ -447,8 +450,13 @@ on it, and nothing else changes:
   scope job warns that the plan runs unmodified and no cell is reused, writes
   no advisory, and the report's evidence section says it is unavailable with
   `verifier-failed`.
+- **The coverage anchors cannot be read.** On a push to `main` or a main
+  re-check, a failed `evidence-client anchors read` plans every environment
+  in full with the reason `api-failure`; the per-cell verifier still credits
+  whatever qualifies. The environments' anchors are unchanged, so the next
+  request plans from them again.
 
-In both cases every planned cell runs on a hosted runner. The advisory is
+In the first two cases every planned cell runs on a hosted runner. The advisory is
 reporting only: `ci-reporting` is not in `ci-gate`'s needs, so an outage
 never changes what is dispatched or what the merge gate decides. Locally,
 the pre-push hook schedules every planned cell when the bucket cannot

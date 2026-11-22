@@ -12,7 +12,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 
 | Document | Version | Owner (writer and validator) | Mirrors that must move with it |
 |---|---|---|---|
-| [Resolved plan](#resolved-plan) | 8 (reads 9; writes 9 only when the [activation decision](#attempt-proof-generations-and-their-rollout) is `active`) | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION` (the default written), `REPORTING_PLAN_SCHEMA_VERSION` (read, and written on request) | `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, `test_toolkit::archive_guard::PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures and `scripts/ci/fixtures/pre-push/affected_scope_stub.py`; for the version read, `REPORTING_PLAN_SCHEMA_VERSION` in `ci-rollup.rs`, `test_toolkit::archive_guard`, `ci-push/documents.rs`, and `evidence_client::contracts` (which advertises it as `resolved-plan` in the compatibility document), and `scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json` |
+| [Resolved plan](#resolved-plan) | 10 (reads 11; writes 11 only when the [activation decision](#attempt-proof-generations-and-their-rollout) is `active`) | `scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION` (the default written), `REPORTING_PLAN_SCHEMA_VERSION` (read, and written on request) | `.github/ci/schemas/contract.json` (regenerated), `ci-rollup.rs::PLAN_SCHEMA_VERSION`, `evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION`, the `scripts/ci/fixtures/pre-push/plans/plan-*.json` fixtures and `scripts/ci/fixtures/pre-push/affected_scope_stub.py`; for the version read, `REPORTING_PLAN_SCHEMA_VERSION` in `ci-rollup.rs` and `evidence_client::contracts` (which advertises it as `resolved-plan` in the compatibility document), and `scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json`. `scripts/ci-push/documents.rs` takes both versions from `evidence_client::contracts`, and the archive-path guard mirrors none |
 | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
 | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
 | [Coverage certification](#coverage-certification) | 1 | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
@@ -20,6 +20,11 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Expected-test manifest](#expected-test-manifest) | 2 | `schema.py::EXPECTED_MANIFEST_SCHEMA_VERSION` | `ci-rollup.rs::EXPECTED_MANIFEST_SCHEMA_VERSION` stays **1** on purpose (see below) |
 | [Completion record](#completion-record) | 1 | `schema.py::COMPLETION_RECORD_SCHEMA_VERSION` | `ci-rollup.rs::COMPLETION_RECORD_SCHEMA_VERSION` |
 | [Result document](#result-document) (`ci-results.json`) | 5 | `ci-rollup.rs::RESULT_SCHEMA_VERSION` | — |
+| [Coverage proof](#coverage-proof) (`coverage-proof.json`) | 1 | `ci-rollup.rs::COVERAGE_PROOF_SCHEMA_VERSION` | the readers' own checks: `scripts/ci/post_merge_report.py::PROOF_SCHEMA_VERSION` and `evidence_client::anchors::SliceProof` (`contracts::INTRODUCED`) |
+| [Admission](#attempt-bound-run-documents) (`admission.json`) | 1 | `scripts/ci/post_merge_report.py::ADMISSION_SCHEMA_VERSION` | `evidence_client::run_records::Admission` (`contracts::INTRODUCED`); both read `scripts/ci/fixtures/run-records/admission-v1.json` |
+| [Artifact binding](#attempt-bound-run-documents) (`binding.json`) | 1 | `scripts/ci/artifact_binding.py::BINDING_SCHEMA_VERSION` | `evidence_client::run_records::ArtifactBinding` (`contracts::INTRODUCED`); both read `evidence-client/tests/fixtures/run-records/binding-v1.json` |
+| [Post-merge run record](#attempt-bound-run-documents) (`post-merge-record.json`) | 1 | `scripts/ci/post_merge_report.py::RECORD_SCHEMA_VERSION` (writer and strict reader) | — |
+| [Certification outcome](#attempt-bound-run-documents) (`outcome.json`) | 1 | `evidence_client::anchors::OUTCOME_SCHEMA_VERSION` | — |
 | [Skip baseline](#skip-baseline) (`.github/ci/ci-baseline.toml`) | 3 | `ci-rollup.rs::BASELINE_SCHEMA_VERSION` | `affected_scope.py::BASELINE_SCHEMA_VERSION`, the file's own `schema_version` |
 | [Environment table](#environment-table) (`.github/ci/environments.json`) | 3 | `affected_scope.py::ENVIRONMENTS_SCHEMA_VERSION` | `ci-rollup.rs::ENVIRONMENTS_SCHEMA_VERSION` |
 | [Build archive documents](#build-archive-documents) | 3 (manifest); status, verdict, sidecar 1 | `ci-build-archive.rs` | sidecar: `affected_scope.py::SIDECAR_SCHEMA_VERSION` |
@@ -27,7 +32,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Execution constraint record](#execution-constraint-record) | unversioned | `scripts/ci/constraints.py::validate_record` and `scripts/ci-push/documents.rs::parse_constraint_record` | each other: both read `scripts/ci/fixtures/pre-push/constraints/parity.json` and must give its every case the same outcome |
 | [Cell record](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::CellRecord` | `contracts::INTRODUCED` |
 | [Attempt proof](#evidence-store-documents) | 1 | `evidence_client::contracts::AttemptProof` (only inside a version-2 cell record) | `contracts::INTRODUCED` |
-| [CI evidence advisory](../../evidence-client/docs/contracts.md#ci-evidence-advisory) (`ci-evidence-advisory`) | 1 | `evidence_client::qualification::advisory` (written by `evidence-client verify --advisory`) | the strict reader in `ci-rollup.rs`; both read `scripts/ci/fixtures/ci-evidence-advisory/advisory-v9-reporting.json` |
+| [CI evidence advisory](../../evidence-client/docs/contracts.md#ci-evidence-advisory) (`ci-evidence-advisory`) | 1 | `evidence_client::qualification::advisory` (written by `evidence-client verify --advisory`) | the strict reader in `ci-rollup.rs`; both read `scripts/ci/fixtures/ci-evidence-advisory/advisory-v11-reporting.json` |
 | [Command observation](#evidence-store-documents) | 1 | `evidence_client::contracts::CommandObservation` | `contracts::INTRODUCED` |
 | [Cell index and main pointer](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::{CellIndex, MainPointer}` | `contracts::INTRODUCED` |
 | [Attachment manifest](#evidence-store-documents) | 1 | `evidence_client::contracts::AttachmentManifest` | `contracts::INTRODUCED` |
@@ -57,12 +62,12 @@ at a time.
 
 | Document | Generation | Written by | Read by |
 |---|---|---|---|
-| Resolved plan | 9 | `affected_scope.py --plan-generation 9`, called by the CI scope and promotion jobs, the pre-push hook, `just cross-check`, `just ci-seed`, and release admission when the decision is `active` | `schema.py`, `completion.py`, `publish_gaps.py`, the evidence client, `ci-rollup`, `ci-push`, the archive-path guard (all also read 8) |
+| Resolved plan | 11 | `affected_scope.py --plan-generation 11`, called by the CI scope and promotion jobs, the pre-push hook, `just cross-check`, `just ci-seed`, and release admission when the decision is `active` | `schema.py`, `completion.py`, `publish_gaps.py`, the evidence client, `ci-rollup`, `ci-push` (all also read 10) |
 | `cell_record` | 2 | `evidence-client capture finish --proof-writes attempt-proof` (the hook, a rig leg) and `hosted ingest` for a hosted group with proofs | the verifier, promotion, retention, and release readiness (all also read 1) |
 | `attempt_proof` | 1 | the same writers, inside a version-2 cell record | the same readers |
 | `inbox_submission` | 2 | the hook, a rig leg, and `inbox submit`, exactly when a staged record is a version-2 cell record | protected inbox ingestion and the verifier's open-inbox read (both also read 1) |
 | `hosted_observation_envelope` | 2 | `hosted emit --envelope-version 2` in a producer job whose `evidence-proof` input is `attempt-proof` | `hosted ingest` (also reads 1) |
-| `ci-evidence-advisory` | 1 | `evidence-client verify --advisory` in the CI scope job, for a version-9 plan under `r2` with credit allowed | `ci-rollup summarize --evidence-advisory`, for the run report only |
+| `ci-evidence-advisory` | 1 | `evidence-client verify --advisory` in the CI scope job, for a version-11 plan under `r2` with credit allowed | `ci-rollup summarize --evidence-advisory`, for the run report only |
 
 **One decision selects them.** `evidence-client activation` (or
 `python3 scripts/ci/evidence_client.py activation`) decides from two inputs
@@ -70,19 +75,19 @@ read at the same canonical `main` commit: the evidence authority
 (`notes`, `paused`, or `r2`) and the client pin
 `.github/ci/evidence-client-pin.json`. The decision is `active` only when the
 authority is `r2` and the pin's compatibility document advertises
-`resolved-plan` 9 under `existing` and `cell_record` 2, `attempt_proof` 1,
+`resolved-plan` 11 under `existing` and `cell_record` 2, `attempt_proof` 1,
 `inbox_submission` 2, and `hosted_observation_envelope` 2 under `introduced`,
-each at exactly that version. Otherwise it is `legacy` (plan 8, version-1
+each at exactly that version. Otherwise it is `legacy` (plan 10, version-1
 records and envelopes), or `refused` when main's pin cannot be read or enables
 generations this client lacks. The advisory has no switch of its own: it is
-written only for a version-9 plan. The full rule is in the
+written only for a version-11 plan. The full rule is in the
 [cutover guide](../../evidence-client/docs/cutover.md#activate-the-attempt-proof-generations).
 
 **Rollout order.** Readers ship first, then main's pin, then writers switch:
 
 ```mermaid
 flowchart LR
-    R["1. Readers: every reader accepts plan 8 and 9, record 1 and 2, inbox and envelope 1 and 2"] --> P["2. Pin: main commits a client pin that advertises the new generations"]
+    R["1. Readers: every reader accepts plan 10 and 11, record 1 and 2, inbox and envelope 1 and 2"] --> P["2. Pin: main commits a client pin that advertises the new generations"]
     P --> W["3. Writers: the decision is active under r2, so planners, captures, and hosted jobs write the new generations"]
     W -. "rollback: pause the authority" .-> L["legacy writes; version-2 records stay readable"]
 ```
@@ -177,16 +182,23 @@ Version 8 adds an omitted `known-failure` cell that cites the verified
 observation and its reason. The cell keeps its area audit and cannot certify
 coverage. Hosted recovery and stored anchors retain access to historical plans.
 
-Version 9 is written only on request: `affected_scope.py --plan-generation 9`
-(the default stays 8), which every caller passes only when the
+Version 9 added three required arrays — the reporting view, its pre-reuse
+requirement rows, and the selected fresh-output guards — and the package flag
+`reporting_only`, written only on request beside the default 8.
+
+Versions 10 and 11 are versions 8 and 9 without the `archive_guard` scan scope:
+the archive-path guard always scans the full eligible tree, and whether it runs
+is the `archive-path-guard` companion of an `ubuntu-latest` lint cell. Version
+11 is written only on request: `affected_scope.py --plan-generation 11` (the
+default stays 10), which every caller passes only when the
 [activation decision](#attempt-proof-generations-and-their-rollout) is
 `active`. Every current reader accepts both, so a pinned reader can read
-whichever one the planner writes. Version 9 adds three required arrays — the reporting view, its pre-reuse requirement
-rows, and the selected fresh-output guards — and the package flag
-`reporting_only`. A version-8 or -7 plan that carries one is refused, and a
-version-9 plan missing one is refused. A version-8 or -7 plan's reporting and
+whichever one the planner writes, and refuses 7, 8, and 9 by version. A
+version-10 plan that carries a reporting array is refused, and a version-11
+plan missing one is refused. A version-10 plan's reporting and fresh-output
 guard facts are unknown, never empty: a reader that needs the guard selection
 from one selects the producer of every `schematic-gen` test cell instead.
+Versions 7, 8, and 9 stay readable only as stored history.
 
 The document that describes everything one run will do. Field contract:
 [`.github/ci/schemas/README.md`](../../.github/ci/schemas/README.md#resolved-plan).
@@ -206,6 +218,10 @@ The document that describes everything one run will do. Field contract:
 | 8 | An omitted `known-failure` cell, as described above. | — |
 | 9 | The required `reporting_environments`, `reporting_requirements`, and `fresh_output_guards`, and the package `reporting_only`. A bump rather than an amendment, because absence has to mean "unknown" and an amended version-8 plan could not say that. Readers were taught it before any writer, so that switching the planner strands no pinned reader. The planner writes it only under `--plan-generation 9`, which callers pass only when the activation decision is `active`. The strict readers that check the generation and the arrays' presence before reading on: `validate_resolved_plan` and `plan_generation_problem` (used by `completion.py` and `publish_gaps.py`), the evidence client's plan and scope-receipt readers, `ci-rollup`'s `--plan` loader, `ci-push`'s plan reader, and the archive-path guard. | — |
 | 9 (amended) | The optional top-level `rust_toolchain`: the committed `rust-toolchain.toml` channel the plan was resolved with, which the evidence client compares every attempt proof's compiler with (`execution-toolchain`). Only the version-9 planner writes it, so a version-8 plan's bytes are unchanged and its attempts are not compared with a toolchain; a version-9 plan without it refuses every proof-bearing pass. No bump: version 9 is written only when the activation decision is `active`, and the closed field list (`schema.py::RESOLVED_PLAN_FIELDS`, mirrored by `evidence_client::scope`) and `.github/ci/schemas/contract.json` moved with it. | — |
+| 10 | Version 8 without the required `archive_guard` scan scope. The guard scans the full eligible tree on every run, so the planner decides only whether it runs, and that decision is already the lint cell's `archive-path-guard` companion; the scanner's Rust reader of the plan (`test_toolkit::archive_guard`) and its version mirror are gone, and the hand-authored `archive_guard_cases.json` corpus with them. `change_inventory.deleted` is retained: it belongs to the declared change inventory, not to scan scope. The default writer generation. Both writer generations moved together, because each carried the field. Versions 7, 8, and 9 are read only as history (`validate_resolved_plan(..., historical=True)` and the evidence client's historical readers), each still carrying `archive_guard`, which is required there and never interpreted; every current reader refuses them by version, before the field set. A scope receipt carrying 8 or 9 misses once as `scope-schema`. | `2026-10-06-archive-guard-full-tree` |
+| 11 | Version 9 without `archive_guard`, for the same reason: the reporting arrays, `reporting_only`, and the optional `rust_toolchain` are unchanged, and historical 9 keeps their meaning. Written only under `--plan-generation 11`, which callers pass only when the activation decision is `active`; main's client pin must advertise `resolved-plan` 11 for the decision to be `active`. | `2026-10-06-archive-guard-full-tree` |
+| 10/11 (amended) | The optional per-cell `blocking_evidence: {kind, reason, references}`, the evidence verifier's typed disposition applied by `affected_scope.py --apply-to --blocking-evidence FILE`. Kind `failure` makes the cell an omitted `known-failure` with that disposition in place of the `evidence` locator (`failure_reason` equals its `reason`); kind `conflict` rides on a cell that still executes, as context. `references` is a nonempty, unique list of `{identifier, source}`. No bump: absence means exactly what every version-10 and -11 cell already meant, the Rust plan readers (`ci-rollup`, the evidence client) keep cell fields open, and `schema.py::CELL_FIELDS` and `.github/ci/schemas/contract.json` moved with the field. Historical 7, 8, and 9 refuse it. | — |
+| 10/11 (amended again) | Two optional members of each `coverage_anchors` row, so certification can verify an inherited cell: `source.certification_sha256` and `source.plan_sha256` (both or neither; `null` when the source kind is `none` or `nightly-legacy`, otherwise 64 lowercase hex), the exact certification and stored plan of the anchor the row was planned from; and `inherited_probe` `{packages, cells, builds}`, the would-be inherited candidates filtered to the row's final `inherited_cells` and the packages and builds they reference, which the certifier re-evaluates against durable evidence. The current planner always writes both (a full row has `null` digests and an empty probe). No bump: absence keeps today's meaning for every reader but the certifier, which blocks the inherited cells of a row that lacks them, so an older plan loads and its environments simply do not advance until a newer plan supplies them. Certification version 1 leaves both out of `anchors_used` (`schema.certification_anchor`). | — |
 
 A scope receipt from any earlier generation misses once as `scope-schema`.
 
@@ -244,12 +260,15 @@ last-wins.
 
 ## Coverage certification
 
-What a scheduled nightly publishes per environment so a later nightly can use it
-as that environment's comparison anchor: an artifact named by environment, head,
+What protected ingestion builds per environment for one attempt of a scoped
+`main` request (a push or a main re-check) so a later request can use it as
+that environment's comparison anchor: an artifact named by environment, head,
 and the identity of the environment's scheduling policy, holding the cells the
 environment is proven for and the audit counts that justify `certified`. The
-resolved plan stays at its version: its `coverage_anchors` is optional and
-present only on a nightly, so no other plan changes by a byte. The format and the
+retired scheduled nightly wrote the first ones, which stay readable with event
+`schedule`. The resolved plan stays at its version: its `coverage_anchors` is
+optional and present only on a plan that anchors environments, so no other
+plan changes by a byte. The format and the
 anchor reasons are in the
 [evidence documentation](../../.github/ci/schemas/README.md#coverage-certification-and-anchors).
 
@@ -258,6 +277,7 @@ anchor reasons are in the
 | 1 | Introduced. `COVERAGE_POLICY_VERSION` (1) is the certification contract's own policy version; a certification below it earns no credit. | `2026-10-08-windows-to-nightly` |
 | 1 (amended) | Each `covered_cells` entry gains a required `contract`, the cell's coverage contract digest, so a later nightly inherits a cell only while what it must prove is unchanged; `anchors_used` entries omit the plan's new `required_cells`. The plan's optional `coverage_anchors` entries gain `required_cells`, and the planner's anchor input carries the contracts on `covered_cells`. No bump, because no certification had been published yet: the document had no reader outside the change that defined it. A document of the earlier shape is refused as malformed, which costs one full-scope nightly for that environment. | `2026-10-08-windows-to-nightly` |
 | 1 (amended again) | `anchors_used` entries, like the plan's optional `coverage_anchors` entries, gain a required `reopened_cells`: the cells the anchor covers that the plan selects anyway because published evidence (a later qualifying failure, or results nothing orders) requires them to execute. A reopened cell is a plan cell and never also inherited, and the writer refuses an anchor that both inherits and reopens one cell. No bump, for the same reason: still nothing published. | `2026-10-08-windows-to-nightly` |
+| 1 (unchanged by per-attempt certification) | A certification is now decided from what one attempt observed, environment by environment, instead of from the final gate: `certified` means every requirement of that environment was met, and `audits` counts the area slices it needed and those that were valid. Its `event` may also be `workflow_dispatch` (a re-check). The field set is unchanged: `anchors_used` keeps the version-1 entry shape by leaving out the plan's newer `inherited_probe` and source digests, and `advance_anchor` reproduces a certification with the same projection, so stored anchors and frozen fixtures keep their bytes. | — |
 
 ## Scope receipt
 
@@ -269,6 +289,7 @@ match.
 |---|---|---|
 | 1 | Introduced. It carries the plan it selected, plus that plan's version as `plan_schema_version`, and that inner version is what makes it miss after a plan bump. Keys the plan has since retired (`matrix`, `area_matrix`) are ignored rather than refused, because the check requires keys and ignores extras. | `2026-09-10-local-affected-scope` |
 | 1 (amended) | A receipt may carry a version-8 or -9 plan, and `plan_schema_version` must equal the carried plan's `schema_version`. A reader that needs the reporting facts misses a version-8 receipt as `scope-schema` and plans again from the exact tree; dispatch readers replay either generation. | — |
+| 1 (amended again) | The carried plan is version 10 or 11. A receipt carrying 8 or 9 misses as `scope-schema`, checked before anything else, and CI resolves one fresh plan; no receipt is rewritten in place. A reader that needs the reporting facts misses a version-10 receipt the same way. Validation-receipt versions do not move. | `2026-10-06-archive-guard-full-tree` |
 
 ## Expected-test manifest
 
@@ -310,6 +331,34 @@ it.
 
 A reader refuses a document from another generation before interpreting any
 cell.
+
+## Coverage proof
+
+`coverage-proof.json`, written by `ci-rollup rollup` beside its `--out` result
+document, before the area's verdict runs. It projects that verdict onto each
+plan cell of the slice so a certifier never infers proof from a green job.
+Field contract and vocabulary:
+[`.github/ci/schemas/README.md`](../../.github/ci/schemas/README.md#coverage-proof).
+
+| Version | Change |
+|---|---|
+| 1 | `kind: ci_slice_proof`; one `{package, environment, gate, disposition, findings}` per plan cell, sorted by key, and `global_findings` for the blocking findings no cell owns. The result document stays at 5. |
+
+## Attempt-bound run documents
+
+The documents that tie one attempt of a scoped `main` request (a push or a
+main re-check) to what it tested and observed. Each names itself with
+`kind` and `schema_version`, and every reader checks both before any other
+field, refuses unknown fields and duplicate keys, and treats `null` as
+distinct from absent. Who writes and reads each, and what their fields
+mean: [`.github/ci/schemas/README.md`](../../.github/ci/schemas/README.md#attempt-bound-run-documents).
+
+| Document | Version | Change |
+|---|---|---|
+| `ci_admission` (`admission.json` in `ci-admission-<attempt>`) | 1 | Introduced. The admitted head an attempt tests, with the triggering head, event, mode, run, attempt, and admission time. Written before any evidence is read, so every admitted attempt leaves one. |
+| `ci_artifact_binding` (`binding.json`) | 1 | Introduced. Which run, source attempt, admitted head, plan digest, area, and producer job an artifact's members belong to, with each member's SHA-256, so a rerun can tell a retained job's output from a stale one. The status documents beside it keep their versions and member names. |
+| `ci_post_merge_record` (`post-merge-record.json` in `ci-post-merge-record-<attempt>`) | 1 | Introduced. What one attempt observed: admission and run facts, the plan digest or why there is none, per-environment coverage, per-cell disposition, provenance, and failure class, builds, and latency. Advisory; it predicts no durable write. |
+| `anchor_certification_outcome` (`outcome.json`) | 1 | Introduced. One certification run's result: whether the attempt is a validated scoped request, and each environment's outcome, reasons, and covered and blocked cells. |
 
 ## Skip baseline
 

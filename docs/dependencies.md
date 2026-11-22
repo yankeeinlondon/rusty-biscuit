@@ -422,9 +422,9 @@
   `clap`/`sysinfo`: it resolves to `rustix`/`windows-sys`, which every
   dev-dependent already builds. Its adopters — `playa-cli`, `biscuit-speaks/lib`,
   `claudine/lib`, and `claudine-cli` — dropped their own `fs4` dev dependencies
-  and their divergent local copies of the guard. `serde_json` moved from a
-  development dependency to a regular one for `archive_guard`, which reads the
-  CI planner's canonical resolved plan from library code; the crate's existing
+  and their divergent local copies of the guard. `serde_json` is a regular
+  rather than a development dependency because `fake_editor` writes and reads
+  its JSON report from library code; the crate's existing
   `biscuit-test-harness` dependency already builds it, so the graph is
   unchanged. `toml` 1.x is a regular dependency for `test_layout`, the layout
   gate each consolidated package's Level 1 binary calls to read its

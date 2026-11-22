@@ -50,7 +50,7 @@ run `scripts/ci/evidence_client.py authority` for the selected word.
 ## Activate the attempt-proof generations
 
 Moving to R2 does not by itself change what producers write. Until
-canonical main enables more, the planner writes resolved-plan 8, captures
+canonical main enables more, the planner writes resolved-plan 10, captures
 write version-1 cell records, and hosted jobs write version-1 envelopes.
 Readers already accept both generations, so a mixed deployment, where some
 hosts write the old generation and some the new, reads correctly. The
@@ -66,7 +66,7 @@ same main commit:
 
 - the authority (above) is `r2`;
 - the committed pin, `.github/ci/evidence-client-pin.json`, carries a
-  compatibility document that advertises `resolved-plan` 9 under `existing`,
+  compatibility document that advertises `resolved-plan` 11 under `existing`,
   and `cell_record` 2, `attempt_proof` 1, `inbox_submission` 2, and
   `hosted_observation_envelope` 2 under `introduced`.
 

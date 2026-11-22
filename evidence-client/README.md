@@ -43,12 +43,15 @@ $ evidence-client compatibility
 $ evidence-client operator cutover --output json
 {"authority":"notes","commit":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","kind":"cutover_reading","reason":"Bootstrap and migration staging","repository_id":1131837348,"schema_version":1,"source":"canonical_main"}
 $ evidence-client activation --authority notes
-{"authority":"notes","credit":true,"detail":"the evidence authority is notes, so the previous generations stay in use","envelope_version":1,"plan_generation":8,"proof_writes":"legacy","reason":"authority-notes","state":"legacy","writes":true}
+{"authority":"notes","credit":true,"detail":"the evidence authority is notes, so the previous generations stay in use","envelope_version":1,"plan_generation":10,"proof_writes":"legacy","reason":"authority-notes","state":"legacy","writes":true}
 ```
 
-On GitHub Actions, a main re-check recovers hosted results and drains the
-public inbox. Protected ingestion records what it verified and can
-acknowledge the exact inbox ref. See the
+On GitHub Actions, a push to `main` or a main re-check recovers hosted
+results and drains the public inbox before it plans. Protected ingestion
+records what it verified and can acknowledge the exact inbox ref. It then
+certifies each environment from what that exact attempt observed, never
+from the run's gate, so one environment's coverage anchor can advance
+while another's stays. See the
 [CI recovery guide](../docs/cicd/evidence-ingestion.md).
 
 ## Documentation
@@ -69,8 +72,8 @@ acknowledge the exact inbox ref. See the
 - [Promotion](docs/promotion.md): carrying merged pull-request evidence
   onto `main`
 - [Coverage anchors and whole-run reuse](docs/anchors.md): each
-  environment's certified coverage boundary, and reusing a pull request's
-  run after merge
+  environment's certified coverage boundary, how one CI attempt certifies
+  it, and the whole-run reuse no workflow calls any more
 - [Retention](docs/retention.md): what is kept, compacted, and deleted
 - [Release readiness and authorization](docs/release.md): clearing a
   reviewed release, pinning its proven base and accepted revision, recovery, and the `release` and `plan put`

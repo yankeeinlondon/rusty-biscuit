@@ -77,6 +77,7 @@ environment's cell and how to record an execution ban.
 | A native-Windows harness test hangs to its timeout while capturing, or the developer's WezTerm `sock` no longer reaches their GUI's mux | a `wezterm cli` client without `--no-auto-start` started a mux server that held the client's pipes and took the default socket | [windows.md](windows.md#environment-and-processes) |
 | A push from native Windows refused for Python, or a `ci-push-review-*` directory left in `%TEMP%` | `ci-push` probes `python3`, `py -3`, `python` (3.10+) and skips stubs; a force-killed run cleans nothing | [windows.md](windows.md#pushing-from-native-windows) |
 | Red on Windows only when the agent ran it, a git child exiting `0xC0000005` with empty stderr | the run descended from Git Bash (the agent's Bash tool); rerun from PowerShell | [windows.md](windows.md#environment-and-processes) |
+| A test sets an empty variable (`RUSTC_WRAPPER=""`) to switch something off, and on native Windows it is still on (`kache.exe` in a process trace) | Cygwin bash drops empty variables when it starts a native program (MSYS keeps them); put the override in the fixture's `.cargo/config.toml` | [windows.md](windows.md#environment-and-processes) |
 | Python-gated test passes almost instantly on BUILD_WIN over SSH, nothing ran | `python3`/`python` resolve to WindowsApps aliases; prepend the real interpreter on a process-scoped `PATH` | [windows.md](windows.md#environment-and-processes) |
 | Red only on Windows, "still checking" or another wait expiring, many small git commands in `GIT_TRACE` | every git process is expensive on Windows; read metadata in-process instead of raising the wait | [windows.md](windows.md#environment-and-processes) |
 | An L1 test driving Python helpers is over 5 s only on native Windows, though each helper looks cheap | every helper start recompiles its imports without `__pycache__`, `platform` runs WMI, and each `git` child costs ~20–30 ms; count processes, batch `git` reads | [windows.md](windows.md#environment-and-processes) |
@@ -122,8 +123,9 @@ environment's cell and how to record an execution ban.
 
 - **CI cadence:** pull requests cover Linux/macOS (`ci:all-os` opts into
   all four); the post-merge queue (pushes to `main`, the main `recheck`
-  dispatch) covers native Windows and WSL2. A Windows failure surfaces after
-  merge and is fixed forward; before that, a pull request's run report lists
+  dispatch) plans all four, native Windows and WSL2 included; there is no
+  nightly. A Windows or WSL2 failure surfaces in the push run on `main` and
+  is fixed forward; before that, a pull request's run report lists
   the deferred Windows/WSL2 cells in its advisory evidence-coverage section,
   which never affects `ci-gate`. `just ci-seed` proves the post-merge cells
   on the rigs at a pinned `main` checkout, resumably; post-merge CI reuses

@@ -129,7 +129,7 @@ failed finishes a **failing** proof, which is kept like a passing one. When
 the capture cannot finish (for example the checkout changed), the envelope
 is still written, without a proof, and the reason is printed as a
 `::warning` annotation: the observation is never lost to its proof, though
-under a version-9 plan a pass without one is unproved.
+under a version-11 plan a pass without one is unproved.
 
 The emitter refuses a proof that does not fit its envelope:
 
@@ -277,6 +277,32 @@ flowchart LR
     T -->|ancestor of or equal to| M[main's tip from GitHub]
     T --> W[evidence written to main/ at T]
 ```
+
+#### Which plan a rerun `main` run is read with
+
+A pull-request run, and any run that lists it, keeps its plan in the
+artifact `ci-resolved-plan`. A scoped `main` run (a push or a manual
+re-check) can be rerun, so its scope job uploads the plan once per attempt
+as `ci-resolved-plan-<attempt>`. When a `main` run lists no
+`ci-resolved-plan` but does list a `ci-resolved-plan-<k>`, the import asks
+GitHub which attempt the scope job (`Choose required work`) last ran in,
+using the job listing of the attempt being imported (`--attempt`, or the
+run's latest):
+
+| Scope job in the imported attempt | Plan read |
+| --- | --- |
+| ran in this attempt | `ci-resolved-plan-<this attempt>` |
+| retained from attempt `k` (a partial rerun) | `ci-resolved-plan-<k>` |
+| ran in this attempt, but only an older attempt's plan is listed | none: rejected, never the older plan |
+| absent, listed twice, or its plan listed twice or expired | none: rejected |
+
+```text
+ci-resolved-plan: the producer ran again in attempt 2 and ci-resolved-plan-2 is missing; an earlier attempt's upload is stale
+```
+
+A rejected plan leaves nothing of the run to import. A plan that is read
+still passes every head check above, which is what binds a retained plan
+to this run.
 
 ### What rejects one artifact
 

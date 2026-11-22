@@ -9,22 +9,29 @@ This page covers two ways CI avoids repeating work it already proved:
   does not cover.
 - **Whole-run reuse** lets a push to `main` reuse its pull request's
   complete CI run when that run tested exactly the merged tree against the
-  same base.
+  same base. No workflow calls it any more: a push now plans from the
+  anchors like a re-check. The library and its commands stay for the frozen
+  parity tests.
 
 Read it before you call `EvidenceClient::resolve_anchors`,
-`advance_anchor`, or `plan_coverage`, or change the coverage certification
-or anything under `rb/anchors/`.
+`validate_attempt`, `certify_attempt`, `advance_anchor`, or
+`plan_coverage`, or change the coverage certification or anything under
+`rb/anchors/`.
 
 Some background terms:
 
-- A **certification** is the version-1 document a finished run writes for
-  each environment it planned. Two kinds of run may write one: the
-  merge-triggered `push` run on `main` and the nightly `schedule` recovery
-  run (`CERTIFICATION_EVENTS`); the certification's `event` names which. It lists the **covered cells** (each
-  `{package, gate}` with its **coverage contract**, a digest of what the
-  cell must prove: target kinds, backends, test features, and so on) and
-  whether the run is **certified**: its final gate passed and every area's
-  audit job succeeded.
+- A **certification** is the version-1 document protected ingestion builds
+  for each environment one attempt of a scoped `main` request planned: a
+  push (`event` `push`) or a main re-check (`workflow_dispatch`). Stored
+  certifications of the retired nightly carry `schedule`, which
+  `CERTIFICATION_EVENTS` still admits so they stay readable. It lists the
+  **covered cells** (each `{package, gate}` with its **coverage contract**,
+  a digest of what the cell must prove: target kinds, backends, test
+  features, and so on) and whether the environment is **certified**: every
+  requirement it has was met in that attempt (see
+  [how an attempt is certified](#how-an-attempt-is-certified)). Its
+  `audits` count the area slices the environment needed and those that
+  were valid.
 - A **plan** is the resolved plan the planner wrote for that run. Its
   `coverage_anchors` entry for the environment says which anchor it was
   built on, which cells it **inherited** from that anchor, and which it
@@ -37,13 +44,19 @@ Some background terms:
 ```rust,ignore
 use evidence_client::anchors::{AnchorAdvance, EnvironmentPolicy, anchor_input_document};
 
-let wsl2 = EnvironmentPolicy::new("wsl2-ubuntu", &["schedule", "workflow_dispatch"]);
+let wsl2 = EnvironmentPolicy::new("wsl2-ubuntu", &["push", "workflow_dispatch"]);
 
 // Planning: where does each environment's comparison start?
 let anchors = client.resolve_anchors(&head, &[wsl2.clone()]).await?;
 let planner_input = anchor_input_document(&anchors); // the planner's anchor input JSON
 
-// After a finished run: move the anchor to the run's certification.
+// After a finished attempt: judge each environment, advancing the complete ones.
+let Ok(attempt) = client.validate_attempt(&actions, run_id, attempt_number).await else {
+    return; // not a validated scoped request: nothing is evaluated or written
+};
+let report = client.certify_attempt(&actions, &attempt, &table).await; // one outcome per environment
+
+// The primitive underneath: move one anchor to a certification.
 let outcome = client
     .advance_anchor(&AnchorAdvance { environment: wsl2, certification: certification_bytes, plan: plan_bytes })
     .await?;
@@ -52,19 +65,23 @@ let outcome = client
 `resolve_anchors` never fails because of storage, Git, or a bad stored
 document; each of those resolves that environment to **full recovery**.
 `advance_anchor` either writes nothing and says why, or writes one anchor.
+`certify_attempt` never stops at one environment: it reports an outcome for
+every environment, even after another is blocked or its write fails.
 
 | Operation | Use it to | Returns |
 |---|---|---|
 | `resolve_anchors(head, environments)` | find each environment's anchor for planning `head` | one `AnchorResolution` per environment: `Anchored` or `FullRecovery { reason }` |
 | `anchor_input_document(resolutions)` | hand the result to the planner | the planner's anchor input (`schema_version` 1, one entry per environment) |
+| `validate_attempt(source, run_id, attempt)` | check that one exact attempt is a completed, admitted scoped `main` request whose plan tests the admitted head | `ValidatedAttempt`, or `AttemptRefusal::{Refused, Unavailable}` |
+| `certify_attempt(source, attempt, table)` | judge and, where complete, advance every environment the `push` event schedules | `AttemptReport { scoped_request, environments }`; its `to_json()` is `outcome.json` |
 | `advance_anchor(request)` | record a finished run's certification | `Created`, `Advanced`, `Unchanged`, or `Refused(why)` |
-| `certification_document_for(plan, environment, run, event, table, audits, gate_passed)` | build the certification a `push` or `schedule` run earns (`certification_document` is the `schedule` form) | the version-1 certification JSON |
-| `certify_run(plan, source, run, event, table, jobs, gate_passed)` | build every certification of a finished run, one per coverage anchor of its plan | `CertificationArtifact { environment, name, certified, bytes }` each |
-| `run_jobs(api, repo, run_id)` / `count_audits(jobs, required)` | read a finished run's jobs and count its passed audit jobs | the jobs / `(required, passed)` |
+| `certification_document_for(plan, environment, run, event, table, audits, gate_passed)` | build the certification an environment earns; `gate_passed` is whether every requirement was met (`certification_document` is the historical `schedule` form) | the version-1 certification JSON |
+| `certify_run(plan, source, run, event, table, jobs, gate_passed)` | the legacy fixture form: every certification of a run from its plan and final gate result | `CertificationArtifact { environment, name, certified, bytes }` each |
+| `run_jobs(api, repo, run_id)` / `count_audits(jobs, required)` | read a finished run's jobs and count its passed audit jobs (the legacy form) | the jobs / `(required, passed)` |
 | `certification_name(environment, head, digest)` | name the artifact a certification is uploaded as | `ci-coverage-v1-<environment>-<head>-<digest[..16]>` |
 | `EnvironmentPolicy::table(bytes, source)` | read `.github/ci/environments.json` | one policy (name, events) per row |
 | `coverage_delta(...)` / `plan_coverage(request)` | decide which required cells the anchor still covers | `CoverageDelta { policy_delta, inherited, reopened }` |
-| `reuse::check_validation(...)` | decide whether a push to `main` reuses its pull request's run | `Validation { run_id, reason }` |
+| `reuse::check_validation(...)` | decide whether a push to `main` reuses its pull request's run (no workflow calls it) | `Validation { run_id, reason }` |
 
 ## What an anchor holds
 
@@ -103,13 +120,66 @@ hashes to `certification_sha256`, and when every cited cell is a covered
 cell. The field-by-field rules are in
 [input validation](input-validation.md#anchor-envelope-anchorenvelope-anchor_envelope-version-1).
 
+## How an attempt is certified
+
+Protected ingestion certifies one exact attempt of a scoped `main` request
+(a push or a main re-check), never a run's conclusion. It is two calls:
+
+1. **`validate_attempt`** checks the attempt as a whole: completed and not
+   cancelled, a same-repository `ci.yml` run on `main`, an admission
+   (`run_records::read_admission`) bound to this attempt with mode `push`
+   or `recheck`, and a plan that tests the admitted head on `main`'s
+   history. Any failure is an `AttemptRefusal`, and nothing is read
+   further or written. The `ci-gate` result is never read.
+2. **`certify_attempt`** judges every environment the `push` event
+   schedules, in table order, each on its own. The environment's one
+   coverage-anchor row lists its whole-cell requirements
+   (`required_cells`), and each needs exactly one classification:
+
+   - **inherited**: the row lends it, the current anchor is still the one
+     the plan recorded (`source.certification_sha256`, `source.plan_sha256`,
+     run, and head), that certification covers it under the same contract,
+     and a durable, inbox-free evaluation of the row's `inherited_probe`
+     finds no failure or conflict superseding it;
+   - **executed**: the area slice's `coverage-proof.json` (`ci_slice_proof`
+     1) says `proven` with no global findings, and the producer status and
+     every consumed build status are bound successes with matching digests;
+     a reusable cell also needs a durable qualified pass;
+   - **reused**: a durable qualified pass on `main` at the admitted head;
+   - **accepted gap**: the slice says `accepted-gap`; it covers nothing.
+
+   A narrowed cell's `proven-narrowed` never satisfies a whole-cell
+   requirement, and a `known-failure` cell always blocks. An environment
+   with every requirement met goes through `advance_anchor`; any other is
+   `Blocked` and nothing is written for it.
+
+Every artifact is read through its `binding.json` and the attempt's job
+listing: an earlier attempt's upload counts only when its producer job was
+retained from that attempt, and two artifacts that both validate are
+ambiguous and count as neither.
+
+| `OutcomeKind` | From |
+|---|---|
+| `Created`, `Advanced`, `Unchanged` | the matching `AdvanceOutcome`; `Unchanged` also when the anchor already certifies the admitted head, which is checked before anything is evaluated |
+| `Refused` | `AdvanceOutcome::Refused` of a complete certification |
+| `Blocked` | an unmet requirement, a plan row that is missing, repeated, or malformed, or a certification that could not be built |
+| `Error` | an evaluation or write error; the other environments are still attempted |
+
+The certification stays at version 1: `anchors_used` is the plan's
+coverage anchor without `required_cells`, `inherited_probe`, and the two
+source digests, and `advance_anchor` reproduces the certification with the
+same projection. A plan written before `inherited_probe` and the digests
+existed still loads, but its inherited cells block. The operator view of
+the same rules, with an `outcome.json` example, is in
+[evidence ingestion](../../docs/cicd/evidence-ingestion.md#certify-each-environment).
+
 ## How an anchor advances and when it is refused
 
 ```mermaid
 stateDiagram-v2
     [*] --> Validate: advance_anchor(certification, plan)
     Validate --> InvalidInput: certification invalid, another environment or policy,\nplan not the one it names, plan does not reproduce it,\nhead not a commit with the certified tree
-    Validate --> Refused: not certified (gate failed or canceled, audit not passed)
+    Validate --> Refused: not certified (a requirement unmet, audit not passed)
     Validate --> Qualify: certified
     Qualify --> Refused: an executed or reused cell has no qualifying\nevidence on main (partial or failing producer)
     Qualify --> Read: every cell qualifies; plan stored by content
@@ -137,8 +207,8 @@ Each rule, with what you would see:
 | the stored head descends from this head | `Refused(OlderHead)`: an anchor never moves backward |
 | the heads are on different branches | `Refused(Diverged)` |
 | Git cannot order them | `Refused(AncestryUnknown)` |
-| the gate failed or was canceled, or an audit did not pass | `Refused(NotCertified)` |
-| the certification was written for an event other than `push` or `schedule` | `InvalidInput` (and, read back from storage, `policy-uncertified`) |
+| the certification is not certified: a requirement was unmet, or a required audit did not pass | `Refused(NotCertified)` |
+| the certification was written for an event other than `push`, `workflow_dispatch`, or `schedule` | `InvalidInput` (and, read back from storage, `policy-uncertified`) |
 | a run that claims success but whose evidence fails or was never published | `Refused(EvidenceNotQualified(decisions))` |
 | the certification claims an accepted gap, or any cell its plan does not yield | `InvalidInput`: the certification is recomputed from the plan and must match exactly |
 | another writer changed the anchor between the read and the write | re-read and decide again by ancestry, at most `ANCHOR_ROUNDS` (5) times, then `Unavailable` |
@@ -196,6 +266,11 @@ certification proved it. A reopened cell is covered afterwards only by the
 new run's own result.
 
 ## Whole-run reuse
+
+`ci.yml` no longer calls this: a push to `main` is a scoped request that
+plans from the anchors and reuses per-cell evidence instead. The rules
+below are what the library and the `reuse` commands still decide, for the
+frozen parity cases.
 
 A push to `main` reuses its pull request's run only when:
 
@@ -276,10 +351,13 @@ The protected workflows run these operations through `evidence-client`
 | Command | Replaces | What it does |
 |---|---|---|
 | `anchors read` | `reuse_validation.py nightly-anchors` | prints the planner's anchor input for the environments an event plans |
-| `anchors certify` | `reuse_validation.py certify` | writes each environment's certification artifact, then advances its anchor |
-| `reuse check` | `reuse_validation.py check` | decides whole-run reuse and writes `reuse=` and `run_id=` to `GITHUB_OUTPUT` |
-| `reuse record` | `reuse_validation.py record` | writes the pull request run's `ci-validation-v1-…` receipt |
+| `anchors certify --run-id ID --attempt N` | `reuse_validation.py certify` | validates one attempt, judges each environment, writes `outcome.json` and each certification, and advances every complete environment's anchor |
+| `anchors historical` | — | reports a historical scheduled run's audit-only context; grants no covered cells |
+| `reuse check` | `reuse_validation.py check` | decides whole-run reuse and writes `reuse=` and `run_id=` to `GITHUB_OUTPUT` (no workflow calls it) |
+| `reuse record` | `reuse_validation.py record` | writes the pull request run's `ci-validation-v1-…` receipt (no workflow calls it) |
 
-A run that is not certified, or an anchor that may not move, is reported
-on stderr and in the step summary and is not an error: the anchor simply
-stays where it was, and the next run plans more.
+A blocked or refused environment, or an anchor that may not move, is
+reported in `outcome.json`, on stderr, and in the step summary and is not
+an error: the anchor simply stays where it was, and the next scoped
+request plans more. An attempt that is not a scoped request exits 1 and
+writes no anchor.
