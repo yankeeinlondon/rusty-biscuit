@@ -253,10 +253,11 @@ fn write(path: &Path, contents: &str) {
     fs::write(path, contents).expect("write fixture file");
 }
 
-/// A dependency-free crate with two tests, plus a third behind the `extra`
+/// A dependency-free crate with one test, plus one behind the `extra`
 /// feature, so the unmocked run can prove that per-package extra args reach
 /// only their own package — the mechanism `sniff` (`--features remote`) and
-/// `messenger` (`--features desktop`) rely on.
+/// `messenger` (`--features desktop`) rely on. Every test is a process start
+/// on Windows, so there are no others.
 fn crate_at(root: &Path, name: &str) {
     write(
         &root.join(name).join("Cargo.toml"),
@@ -270,8 +271,6 @@ fn crate_at(root: &Path, name: &str) {
         "#[cfg(test)]\nmod tests {\n\
          \x20   #[test]\n\
          \x20   fn case_one() {}\n\n\
-         \x20   #[test]\n\
-         \x20   fn case_two() {}\n\n\
          \x20   #[cfg(feature = \"extra\")]\n\
          \x20   #[test]\n\
          \x20   fn case_behind_extra_feature() {}\n\

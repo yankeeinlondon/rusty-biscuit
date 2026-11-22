@@ -265,16 +265,22 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   0.04 s for `just --summary` or `bash -c true`.** The run evaluates the
   load-time backticks (`_recipe_bash_bin` in `just/shell.just`,
   `KACHE_MIN_VERSION` in the root justfile), each a recipe shell, before the
-  recipe's own script starts. A tier recipe nests about ten such calls
-  (`_storage_preflight` alone is 0.6 s), so one `just _test` in archive mode
-  costs about 3.5 s before nextest itself, and a test that loops over the
-  three tier recipes pays it three times: stamp one test per recipe.
-  test-toolkit's JUnit staging fixture (`just test` over a two-crate
-  workspace importing `just/devops.just`) takes 5.6 s warm there and 6.4 s
-  cold, so compiling is only 0.7 s of it; each nested shebang recipe is about
-  0.11 s even when its body only prints (`cygpath`, `env`, the backtick's
-  bash, then the recipe's bash), and `_test_threads` (`sniff cpu` plus `jq`)
-  about 0.45 s per package unless `NEXTEST_TEST_THREADS` is set.
+  recipe's own script starts. A nested `just` inherits `_recipe_bash_bin`
+  through the exported `BISCUIT_RECIPE_BASH_BIN` and skips its backtick, which
+  brought a nested start to about 0.15 s. A tier recipe nests about ten such
+  calls (`_storage_preflight` alone is 0.6 s), so one `just _test` in archive
+  mode costs about 3.5 s before nextest itself, and a test that loops over the
+  three tier recipes pays it three times: stamp one test per recipe. Each
+  nested shebang recipe is about 0.11 s even when its body only prints
+  (`cygpath`, `env`, then the recipe's bash); prefer a recipe dependency, which
+  runs in the same `just`, over a `just <recipe>` line where order allows, and
+  check a callee's no-op conditions before starting it. `_test_threads`
+  (`sniff cpu` plus `jq`) costs about 0.45 s per package unless
+  `NEXTEST_TEST_THREADS` is set. test-toolkit's JUnit staging fixture
+  (`just test` over a two-crate workspace importing `just/devops.just`, real
+  nextest) went from 6.3 s to 4.0 s alone with those changes; its other
+  contracts use a scripted nextest (`BISCUIT_NEXTEST_BIN`) or call the staging
+  recipes directly.
 - **A Python helper process costs far more than its interpreter start.**
   Measured on `build-win` (Python 3.13): `python -c pass` about 21 ms, about
   45 ms when a Git Bash recipe starts it. With `PYTHONDONTWRITEBYTECODE=1` and

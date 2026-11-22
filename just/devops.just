@@ -1659,7 +1659,10 @@ _build_messenger_desktop_stubs:
         --bin stub_terminal_notifier \
         --bin stub_alerter
 
-_test pkg *args="": _storage_preflight
+# `_stage_junit_reset` is a dependency rather than a nested `just` call: it
+# only discards a stale report before nextest runs, and a nested start costs
+# about 0.15 s per package on native Windows.
+_test pkg *args="": _storage_preflight _stage_junit_reset
     #!/usr/bin/env bash
     set -euo pipefail
     # Under `_test_all`, inside nextest, or on Actions `_test_run_scope` prints
@@ -1726,8 +1729,6 @@ _test pkg *args="": _storage_preflight
         just _archive_file_check "${archive_file}"
     fi
 
-    just _stage_junit_reset
-
     exit_code=0
     if "${nextest_bin[@]}" --version >/dev/null 2>&1; then
         echo -e "ℹ️ using {{ green }}${nextest_bin[*]} run{{ reset }}"
@@ -1784,7 +1785,6 @@ _test pkg *args="": _storage_preflight
     duration=$SECONDS
     just _stage_junit L1 "{{ pkg }}" "${exit_code}" "${duration}"
     just _report_elapsed L1 "${duration}"
-    commit_hash=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
 
     case $exit_code in
         0) result="pass" ;;
@@ -1793,6 +1793,7 @@ _test pkg *args="": _storage_preflight
     esac
 
     if [[ "${BISCUIT_TEST_RECORD_TIMING:-0}" == "1" ]]; then
+        commit_hash=$(git rev-parse HEAD 2>/dev/null || echo "unknown")
         if [[ -n "{{ args }}" ]]; then
             params_json=$(to_json_array {{ args }})
             echo "{\"duration\": $duration, \"result\": \"$result\", \"last_commit\": \"$commit_hash\", \"params\": $params_json}" >> "test-{{ pkg }}-timing.jsonl"
