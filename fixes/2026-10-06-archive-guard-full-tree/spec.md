@@ -4,21 +4,21 @@ name: archive-guard-full-tree
 date: 2026-10-06
 status: finalized-spec
 depends-on:
-  - 2026-11-06-any-host-evidence
+- 2026-11-06-any-host-evidence
 next_spec: 2026-11-06-merge-triggered-os-runs
 related:
-  - 2026-09-19-less-brittle
-  - 2026-10-05-worker-git-processes
-  - 2026-10-06-archive-key-helper
-  - 2026-11-13-r2-evidence
-  - 2026-11-17-too-much-work
+- 2026-09-19-less-brittle
+- 2026-10-05-worker-git-processes
+- 2026-10-06-archive-key-helper
+- 2026-11-13-r2-evidence
+- 2026-11-17-too-much-work
 reviewed: true
 reviewed_by: codex/gpt-6.1-sol
-reviewed_on: "2026-11-19"
-review_iterations: 0
+reviewed_on: 2026-11-19
+review_iterations: 2
 needs_rulings: false
 clarified: false
-implemented: false
+implemented: true
 human_review: true
 $schema:
   status: |-
@@ -40,6 +40,8 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
+implemented_by: claude/opus
+completed: true
 ---
 
 # The archive-path guard always scans the full tree
