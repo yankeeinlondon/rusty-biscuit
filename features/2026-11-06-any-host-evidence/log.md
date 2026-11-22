@@ -2,6 +2,7 @@
 feature: 2026-11-06-any-host-evidence
 implementation_1: "2026-11-21T13:52:24-08:00"
 implementation_2: "2026-11-21T18:14:01-08:00"
+implementation_3: "2026-11-21T21:26:38-08:00"
 ---
 
 # Review Fix Log
@@ -385,34 +386,36 @@ seconds. Those macOS results do not clear the recorded Windows failures.
 
 | ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
 | --- | --- | --- | --- |
-| R2-F3 | Release-command verification retains an uncleared Windows speed failure | pending | |
-| R2-F3.1 | Bootstrap successors within budget; inventory guard kept | pending | |
-| R2-F3.2 | `release_path_commands_act_only_on_the_clients_authorization` ≤ 5 s in the Windows package run (or valid loaded-host clearance) | pending | |
-| R2-F3.3 | Recovery-group successors within budget | pending | |
-| R2-F3.4 | Publication-group successors within budget | pending | |
-| R2-F3.5 | Refusal-group successors within budget | pending | |
-| R2-F3.6 | Dry-run commands within budget | pending | |
-| R2-F3.7 | Remote tags within budget | pending | |
-| R2-F3.8 | Revision selection within budget | pending | |
-| R2-F3.9 | Remaining driver controls and inventory within budget | pending | |
-| R3-F1 | Windows JUnit staging and differential tests exceed the Level 1 budget | pending | |
-| R3-F1.1 | JUnit `two_package_success_stages_one_report_per_package` ≤ 5 s alone and in suite | pending | |
-| R3-F1.2 | JUnit `first_package_failure_still_runs_and_stages_the_rest` ≤ 5 s; failure propagation kept | pending | |
-| R3-F1.3 | JUnit `per_package_flags_reach_only_their_own_package` ≤ 5 s; flag isolation kept | pending | |
-| R3-F1.4 | JUnit `the_stage_dir_override_and_the_ci_environment_shape_the_staged_reports` ≤ 5 s; both contracts kept | pending | |
-| R3-F1.5 | JUnit `repo_ci_profile_writes_the_report_path_staging_expects` preserved | pending | |
-| R3-F1.6 | Differential `main-tip-terminal` ≤ 5 s in suite or valid clearance | pending | |
-| R3-F1.7 | Differential `main-tip-claudine` preserved within budget | pending | |
-| R3-F1.8 | Differential `main-tip-workspace` preserved within budget | pending | |
-| R3-F1.9 | Differential `main-tip-models` preserved within budget | pending | |
-| R3-F1.10 | Differential `merge-146-terminal` preserved | pending | |
-| R3-F1.11 | Differential `merge-146-claudine` preserved | pending | |
-| R3-F1.12 | Differential `merge-146-workspace` preserved | pending | |
-| R3-F1.13 | Differential `merge-146-models` preserved | pending | |
-| R3-F1.14 | Differential `main-tip-nightly` preserved within budget | pending | |
-| R3-F1.15 | Differential `main-tip-pruned` preserved within budget | pending | |
-| R3-F1.16 | Differential inventory and whole-run reuse preserved | pending | |
-| R3-F1.17 | Archive full-tree scan, allowlist maintenance, declared-tier scan preserved | pending | |
+| R2-F3 | Release-command verification retains an uncleared Windows speed failure | fixed | every child verified; Windows test-toolkit package runs after the final change (`/tmp/xc-win-tt-r3d.log`, `r3e`, `r3f`): 504 passed, none ≥ 5 s; macOS `just test test-toolkit` 617 passed, none ≥ 5 s |
+| R2-F3.1 | Bootstrap successors within budget; inventory guard kept | clean | bootstrap successors 2.969/2.528/2.519 s in the Windows final package run `/tmp/xc-win-tt-r3f.log`; inventory guard `release_path_case_groups_cover_every_driver_case` 0.436 s |
+| R2-F3.2 | `release_path_commands_act_only_on_the_clients_authorization` ≤ 5 s in the Windows package run (or valid loaded-host clearance) | fixed | authorization case 60 → 40 spawns, later-head no-op split into `release_path_commands_release_nothing_untagged_at_a_later_head` (17 spawns); Windows suite 5.362 → 4.150 s (r3f; 3.986/4.525/4.080/4.344 s in the other runs), new case 1.580 s; select 1.951 s, refusal 2.488 s |
+| R2-F3.3 | Recovery-group successors within budget | fixed | recorder reads `.git` files; partial batch 54 → 45 spawns, 4.657 → 4.349 s Windows suite; missing release 3.052 s; failing status 2.661 s |
+| R2-F3.4 | Publication-group successors within budget | fixed | fresh clone 2.592 s, recorded writes 45 → 36 spawns and 4.342 → 3.875 s, rerun 1.408 s (Windows final package run `/tmp/xc-win-tt-r3f.log`) |
+| R2-F3.5 | Refusal-group successors within budget | fixed | missing-authorization rows share one repository/forge/selection (56 → 14 spawns, 4.461 → 1.410 s); inconsistent state 2.689 s, mismatch 1.375 s, ancestry 2.551 s |
+| R2-F3.6 | Dry-run commands within budget | clean | dry run 2.379 s (Windows final package run `/tmp/xc-win-tt-r3f.log`) |
+| R2-F3.7 | Remote tags within budget | fixed | bare origin built once per driver process, 35 → 22 spawns; 4.547 → 3.310 s |
+| R2-F3.8 | Revision selection within budget | clean | revision selection 2.743 s |
+| R2-F3.9 | Remaining driver controls and inventory within budget | clean | selection/fields/config/forge/drafts/inventory all ≤ 0.578 s, forge 2.871 s; case-group coverage guard passes with 26 tests |
+| R3-F1 | Windows JUnit staging and differential tests exceed the Level 1 budget | fixed | every child verified; Windows test-toolkit 504 passed none ≥ 5 s (three final runs) and Windows evidence-client 672 passed none ≥ 5 s (`/tmp/xc-win-ec-r3.log`); macOS evidence-client 739, test-toolkit 617, repo-deps 1116, none ≥ 5 s |
+| R3-F1.1 | JUnit `two_package_success_stages_one_report_per_package` ≤ 5 s alone and in suite | fixed | one real end-to-end run; Windows alone 5.992 → 3.968 s (`/tmp/xc-win-tt-r3-alone3.log`), suite 9.149 → 4.944/4.994/4.983 s in three runs after the final change (thin margin, see report); macOS 2.07–2.42 s |
+| R3-F1.2 | JUnit `first_package_failure_still_runs_and_stages_the_rest` ≤ 5 s; failure propagation kept | fixed | scripted nextest through the full recipe chain; Windows suite 9.111 → 3.768 s, alone 2.511 s; failure propagation, both reports, `<failure` and exit codes asserted |
+| R3-F1.3 | JUnit `per_package_flags_reach_only_their_own_package` ≤ 5 s; flag isolation kept | fixed | assertions merged into R3-F1.1 (real build of `alpha --features extra; beta`: alpha report has `case_behind_extra_feature`, beta does not, bare names in the manifest); no separate test, so its 9.082 s cost is gone |
+| R3-F1.4 | JUnit `the_stage_dir_override_and_the_ci_environment_shape_the_staged_reports` ≤ 5 s; both contracts kept | fixed | calls `_stage_junit` directly; Windows suite 9.193 → 0.876 s; both contracts kept plus verbatim and order checks; `cargo metadata` path derivation moved to the new `staging_derives_its_paths_from_cargo_metadata_when_none_are_given` (1.559 s Windows) |
+| R3-F1.5 | JUnit `repo_ci_profile_writes_the_report_path_staging_expects` preserved | clean | 0.019 s Windows, unchanged |
+| R3-F1.6 | Differential `main-tip-terminal` ≤ 5 s in suite or valid clearance | fixed | shared fixture repository + single-read pending bundles; Windows suite 5.041 → 4.350 s; macOS 0.90–1.02 s |
+| R3-F1.7 | Differential `main-tip-claudine` preserved within budget | fixed | same repair; Windows suite 4.780 → 3.821 s |
+| R3-F1.8 | Differential `main-tip-workspace` preserved within budget | fixed | same repair; Windows suite 4.715 → 3.884 s |
+| R3-F1.9 | Differential `main-tip-models` preserved within budget | fixed | same repair; Windows suite 4.711 → 3.696 s |
+| R3-F1.10 | Differential `merge-146-terminal` preserved | clean | Windows suite 2.772 → 2.362 s |
+| R3-F1.11 | Differential `merge-146-claudine` preserved | clean | Windows suite 2.914 → 2.674 s |
+| R3-F1.12 | Differential `merge-146-workspace` preserved | clean | Windows suite 2.419 → 2.259 s |
+| R3-F1.13 | Differential `merge-146-models` preserved | clean | Windows suite 2.630 → 2.358 s |
+| R3-F1.14 | Differential `main-tip-nightly` preserved within budget | fixed | same repair; Windows suite 4.921 → 3.786 s |
+| R3-F1.15 | Differential `main-tip-pruned` preserved within budget | fixed | same repair; Windows suite 4.926 → 3.639 s; durable-report check unchanged |
+| R3-F1.16 | Differential inventory and whole-run reuse preserved | clean | inventory guard 0.083 s, whole-run reuse 0.065 s Windows; unchanged |
+| R3-F1.17 | Archive full-tree scan, allowlist maintenance, declared-tier scan preserved | clean | unchanged code; macOS archive full-tree 0.539 s, allowlist 0.527 s, declared-tier 0.907 s; none ≥ 5 s in any Windows test-toolkit run |
+| R3-F1.18 | (sweep, production) pending-bundle readers load each bundle more than once (`perform`, `pending_entries`, `inspection.rs` pending listing) | fixed | `PendingBundle::load` reads/verifies each member once; `bundle_with_acknowledgments` / `bundles_with_acknowledgments` replace `bundle()`/`bundles()` + `acknowledgments()`; evidence-client `just test` 739 passed, Windows 672 passed |
+| R3-F1.19 | (sweep, production) the shared `_test` recipe chain starts redundant processes per package on every Windows run | fixed | `just/shell.just` nested `just` inherits `BISCUIT_RECIPE_BASH_BIN` and skips its load-time backtick; `_test` skips a no-op `_test_run_scope`, runs `_stage_junit_reset` as a dependency, and spawns `git rev-parse` only for timing records; `_stage_junit` checks `_record_slow_tests`' no-op conditions first; macOS test-toolkit 617 and repo-deps 1116 passed, Windows test-toolkit 504 passed |
 
 ### Progress
 
@@ -449,3 +452,35 @@ seconds. Those macOS results do not clear the recorded Windows failures.
                 - `cargo nextest run -p evidence-client -E 'test(/pending|migration|import|recording|inbox|inspection|differential|cutover|export/)'`: 119/119, none SLOW
                 - `just _lint test-toolkit`, `just _lint evidence-client`, `just _lint evidence-client-cli`: clean
         - changed: `tools/test-toolkit/tests/junit_staging_contracts.rs`, `evidence-client/lib/tests/l1/differential.rs`, `evidence-client/lib/src/pending.rs`, `evidence-client/lib/src/migration/import.rs`, `evidence-client/lib/src/inspection.rs`
+- work completed for 'R2-F3 release-command authorization speed' at 22:52:10
+        - Windows test-toolkit package runs after the final change: authorization case 4.080, 4.344 and 4.150 s; every release_path case under 5 s
+- R3-F1 follow-up after the subagent (orchestrator)
+        - first Windows package run after the subagent (`/tmp/xc-win-tt-r3.log`): JUnit success 7.188 s, failure 5.151 s, so still red; alone (`/tmp/xc-win-tt-r3-alone.log`) success 6.341 s, failure 3.792 s
+        - Windows profile of the success test (temporary `BASH_ENV` timestamp hook, since removed): nextest 1.22 s for alpha and 0.57 s for beta; about 1.0 s of recipe overhead per package, almost all nested `just` starts (0.15–0.3 s each)
+        - production cuts in the shared chain (R3-F1.19), each behavior-preserving: nested `just` inherits `BISCUIT_RECIPE_BASH_BIN` and skips the Windows-only backtick; `_test` skips the no-op `_test_run_scope` start when nested, in nextest, or on Actions; `_stage_junit_reset` is a recipe dependency of `_test`; `git rev-parse HEAD` runs only when `BISCUIT_TEST_RECORD_TIMING=1` reads it; `_stage_junit` skips starting `_record_slow_tests` when its own no-op conditions hold
+        - test cuts: the success test runs with the WSL leg's `BISCUIT_JUNIT_*` paths (no `cargo metadata` calls), and `cargo metadata` derivation is pinned by the new `staging_derives_its_paths_from_cargo_metadata_when_none_are_given`; fixture runs set `BISCUIT_SLOW_TESTS=off`; the fixture crates drop the unused `case_two`
+        - sibling sweep (R3-F1.18): `pending_entries` and the pending listing in `inspection.rs` had the same double bundle load; fixed
+        - `.claude/skills/os/windows.md` updated with the nested-`just` cost facts and the fixture's new timings
+- work completed for 'R3-F1 JUnit staging and differential speed' at 22:52:40
+
+### Completion Report
+
+- outcome: **complete**; elapsed 1 h 26 min (21:26:38 → 22:53)
+- parent findings: **2 total = 2 fixed + 0 already fixed + 0 blocked + 0 unresolved + 0 disputed**
+        - R2-F3 fixed: the release driver's recorder, refusal rows and remote-tag fixture stopped repeating `git` work, and the authorization case was split into two cases; on Windows the authorization case is 4.08–4.34 s in the package run (was 5.362 s)
+        - R3-F1 fixed: one real end-to-end JUnit run remains; the failure, stage-dir and `cargo metadata` contracts drive a scripted nextest or the stager directly; the shared `_test` chain and pending-bundle loads no longer repeat work; the differential fixture repository is built once per test binary
+- instance rows: R2-F3.1–R2-F3.9 (5 fixed, 4 clean), R3-F1.1–R3-F1.19 (12 fixed, 7 clean); none open
+- risk noted, not open: `two_package_success_stages_one_report_per_package` is 3.968 s alone but 4.944, 4.994 and 4.983 s in the three Windows package runs after the final change. It passes the 5 s bar each time, but with under 0.1 s of margin, and it finishes last while the release-path drivers still run. The next lever, if it tips over, is the remaining nested `just` starts in `_test` (`_tier_filter`, `_stage_junit`, `_report_elapsed`; about 0.15 s each per package on Windows)
+- no deferred performance measurement; no human-review item; no `_unscheduled` work
+- the author's tooling committed the work in progress at 22:34 (`24777f353`); the later `just/devops.just` change (`git rev-parse` placement), the fixture trim, and the `os` skill update are uncommitted
+- changed files
+        - R2-F3: `tools/test-toolkit/tests/fixtures/release_path/driver.py`, `tools/test-toolkit/tests/ci_workflow_contracts.rs`
+        - R3-F1: `tools/test-toolkit/tests/junit_staging_contracts.rs`, `evidence-client/lib/tests/l1/differential.rs`, `evidence-client/lib/src/pending.rs`, `evidence-client/lib/src/migration/import.rs`, `evidence-client/lib/src/inspection.rs`, `just/devops.just`, `just/shell.just`, `.claude/skills/os/windows.md`
+- final verification (after the last change)
+        - macOS `just test test-toolkit`: 617 passed, 4 skipped, none ≥ 5 s (R2-F3, R3-F1.1–F1.5, F1.17, F1.19)
+        - macOS `just test repo-deps`: 1116 passed, 1 skipped, none ≥ 5 s (R3-F1.19: the recipe chain its archive fixtures drive)
+        - macOS `evidence-client` `just test`: 739 passed, 1 skipped, none ≥ 5 s; `just lint` clean (R3-F1.6–F1.16, F1.18)
+        - `just _lint test-toolkit`, `just _lint repo-deps`: exit 0
+        - Windows `just cross-check test-toolkit --os windows`: three runs after the final change set (`/tmp/xc-win-tt-r3d.log`, `r3e`, `r3f`), each 504 passed, none ≥ 5 s, captures `reusable`
+        - Windows isolated (`--test-threads 1`, `/tmp/xc-win-tt-r3-alone3.log`): JUnit success 3.968 s, failure 2.511 s
+        - Windows `just cross-check evidence-client --os windows` (`/tmp/xc-win-ec-r3.log`): 672 passed, none ≥ 5 s; slowest differential 4.350 s
