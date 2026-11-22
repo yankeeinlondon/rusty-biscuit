@@ -4,9 +4,9 @@ name: any-host-evidence
 date: 2026-11-06
 status: human-in-the-loop
 depends-on:
-  - 2026-11-13-r2-evidence
+- 2026-11-13-r2-evidence
 related:
-  - 2026-11-18-evidence-pipeline-readiness
+- 2026-11-18-evidence-pipeline-readiness
 next_spec: 2026-10-06-archive-guard-full-tree
 $schema:
   status: |-
@@ -29,78 +29,42 @@ $schema:
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
 reviewed: true
-reviewed_by: "codex/gpt-6.2-sol"
-reviewed_on: "2026-11-19"
-review_iterations: 0
-implemented: false
+reviewed_by: codex/gpt-6.2-sol
+reviewed_on: 2026-11-19
+review_iterations: 3
+implemented: true
 needs_rulings: false
 rulings:
-  - id: merge-evidence-policy
-    decided_by: Ken Snyder
-    decided_on: 2026-11-08
-    decision: >-
-      Keep the current merge policy. Linux and macOS decide whether a pull
-      request may merge; Windows and WSL2 evidence visible on a pull request is
-      reported, never blocking. Windows and WSL2 are proven after merge, failures
-      are fixed forward, and all-OS evidence on a main commit opens the release
-      pull request.
-  - id: accepted-gap-readiness
-    decided_by: Ken Snyder
-    decided_on: 2026-11-08
-    decision: >-
-      In this feature an accepted capability gap is reported as a gap and never
-      as a pass. Whether a gap satisfies all-OS release readiness is decided by
-      2026-10-27-release-process.
-  - id: evidence-outage-readiness
-    decided_by: Ken Snyder
-    decided_on: 2026-11-08
-    decision: >-
-      No new blocking check is added, so a store outage cannot block a merge.
-      Unavailable evidence is reported as unavailable and the required Linux
-      and macOS work executes.
-
-  - id: merge-evidence-policy-release-pr
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Restates merge-evidence-policy. Keep the current merge policy. Linux and
-      macOS decide whether a pull request may merge; Windows and WSL2 evidence
-      visible on a pull request is reported, never blocking. Windows and WSL2
-      are proven after merge and failures are fixed forward. When every OS is
-      proven at main's current commit, the post-merge workflow opens a draft
-      Release PR, and publication starts only when the author accepts it
-      (ruling release-pr-approval of 2026-11-13-r2-evidence).
-
-  - id: new-proof-format-home
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The new checkout, execution, activity, and coverage proof is stored as a
-      separately versioned section of r2's cell_record wrapper, tied to the
-      original observation ID. Observation version 3 records, their bytes,
-      and their IDs are unchanged; there is no observation version 4.
-
-  - id: ci-all-os-blocking
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Keep today's behavior: when a pull request carries the ci:all-os
-      label, its Windows and WSL2 jobs feed ci-gate and a failure blocks
-      that pull request. This is the one documented exception to merge-
-      evidence-policy; unlabeled pull requests merge on Linux and macOS
-      alone.
-
-  - id: resolved-plan-version
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The resolved plan moves from version 7 to version 8. A version 8
-      plan always carries the pre-reuse reporting requirements and the
-      selected fresh-output guards, including empty selections; a reader
-      that receives version 7 treats those facts as unknown and runs the
-      guards. Readers and mirrors change together under the CI schema-
-      version rules. This is separate from new-proof-format-home, which
-      concerns the cell record, not the plan.
+- id: merge-evidence-policy
+  decided_by: Ken Snyder
+  decided_on: 2026-11-08
+  decision: Keep the current merge policy. Linux and macOS decide whether a pull request may merge; Windows and WSL2 evidence visible on a pull request is reported, never blocking. Windows and WSL2 are proven after merge, failures are fixed forward, and all-OS evidence on a main commit opens the release pull request.
+- id: accepted-gap-readiness
+  decided_by: Ken Snyder
+  decided_on: 2026-11-08
+  decision: In this feature an accepted capability gap is reported as a gap and never as a pass. Whether a gap satisfies all-OS release readiness is decided by 2026-10-27-release-process.
+- id: evidence-outage-readiness
+  decided_by: Ken Snyder
+  decided_on: 2026-11-08
+  decision: No new blocking check is added, so a store outage cannot block a merge. Unavailable evidence is reported as unavailable and the required Linux and macOS work executes.
+- id: merge-evidence-policy-release-pr
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Restates merge-evidence-policy. Keep the current merge policy. Linux and macOS decide whether a pull request may merge; Windows and WSL2 evidence visible on a pull request is reported, never blocking. Windows and WSL2 are proven after merge and failures are fixed forward. When every OS is proven at main's current commit, the post-merge workflow opens a draft Release PR, and publication starts only when the author accepts it (ruling release-pr-approval of 2026-11-13-r2-evidence).
+- id: new-proof-format-home
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: The new checkout, execution, activity, and coverage proof is stored as a separately versioned section of r2's cell_record wrapper, tied to the original observation ID. Observation version 3 records, their bytes, and their IDs are unchanged; there is no observation version 4.
+- id: ci-all-os-blocking
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'Keep today''s behavior: when a pull request carries the ci:all-os label, its Windows and WSL2 jobs feed ci-gate and a failure blocks that pull request. This is the one documented exception to merge- evidence-policy; unlabeled pull requests merge on Linux and macOS alone.'
+- id: resolved-plan-version
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: The resolved plan moves from version 7 to version 8. A version 8 plan always carries the pre-reuse reporting requirements and the selected fresh-output guards, including empty selections; a reader that receives version 7 treats those facts as unknown and runs the guards. Readers and mirrors change together under the CI schema- version rules. This is separate from new-proof-format-home, which concerns the cell record, not the plan.
+implemented_by: claude/opus
+os_failing: windows
 ---
 
 # Evidence counts wherever it was produced
