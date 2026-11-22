@@ -68,7 +68,7 @@ const ALLOWLIST: &[(&str, usize)] = &[
     ("darkmatter/lib/src/markdown/compose/tests/lazy_roots.rs", 2),
     // This guard: the module doc, `NEEDLES`, the annotations above, and the
     // fixtures below.
-    ("darkmatter/lib/tests/l1/current_root_migration_guard.rs", 24),
+    ("darkmatter/lib/tests/l1/current_root_migration_guard.rs", 25),
 ];
 
 fn workspace_root() -> PathBuf {
@@ -151,6 +151,9 @@ fn scoped_files(root: &Path) -> Vec<PathBuf> {
 /// `git grep` reads the same bytes in about 2 s. Only entries `ls-files -v`
 /// tags `H` qualify: Git greps the index blob rather than the working file
 /// for assume-unchanged and skip-worktree entries, so those are read here.
+/// So does only a regular-file index mode (`100644`, `100755`): Git never
+/// greps a symlink (`120000`) entry, even when the working-tree entry under
+/// that name is a regular file the scope rule admits.
 /// The pathspecs only narrow both commands to a superset of the scope rule;
 /// a scoped file they omit is read.
 fn clean_tracked_files_without_a_needle(root: &Path) -> HashSet<String> {
@@ -174,7 +177,8 @@ fn clean_tracked_files_without_a_needle(root: &Path) -> HashSet<String> {
             .map(|path| String::from_utf8_lossy(path).into_owned())
             .collect()
     };
-    let Some(listed) = git(root, &["ls-files", "-z", "-v", "--"], &PATHSPECS) else {
+    // `-v -s` prints `<tag> <mode> <object> <stage>\t<path>`.
+    let Some(listed) = git(root, &["ls-files", "-z", "-v", "-s", "--"], &PATHSPECS) else {
         return HashSet::new();
     };
     // `grep.fullName` would print paths from the top of the repository
@@ -190,7 +194,14 @@ fn clean_tracked_files_without_a_needle(root: &Path) -> HashSet<String> {
     let matching: HashSet<String> = paths(matching).into_iter().collect();
     paths(listed)
         .into_iter()
-        .filter_map(|entry| entry.strip_prefix("H ").map(str::to_string))
+        .filter_map(|entry| {
+            let (stat, path) = entry.split_once('\t')?;
+            let mut fields = stat.split(' ');
+            let regular = fields.next() == Some("H")
+                && matches!(fields.next(), Some("100644" | "100755"))
+                && fields.nth(1) == Some("0");
+            regular.then(|| path.to_string())
+        })
         .filter(|path| !matching.contains(path))
         .collect()
 }
@@ -338,22 +349,35 @@ fn the_git_prefilter_skips_only_clean_tracked_files_without_a_needle() {
     write("edited.md", "nothing yet\n");
     write("skip_worktree.rs", "nothing yet\n");
     write("assumed.rs", "nothing yet\n");
+    // Out of scope; staging it stores the empty blob `link_mode.rs` names.
+    write("empty.txt", "");
     write("features/x/spec.md", "current.env.ignored: planning document\n");
-    git(&["init", "-q"]);
+    git(&["init", "-q", "--object-format=sha1"]);
     git(&["add", "-A"]);
-    git(&["update-index", "--skip-worktree", "skip_worktree.rs"]);
-    git(&["update-index", "--assume-unchanged", "assumed.rs"]);
+    // A regular working file the index records as a symlink, as an unstaged
+    // typechange leaves it: Git never greps a symlink entry.
+    git(&[
+        "update-index",
+        "--skip-worktree",
+        "skip_worktree.rs",
+        "--assume-unchanged",
+        "assumed.rs",
+        "--add",
+        "--cacheinfo",
+        "120000,e69de29bb2d1d6434b8b29ae775ad8c2e48c5391,link_mode.rs",
+    ]);
     write("edited.md", "current.env.A\n");
     write("skip_worktree.rs", "current.ctx.b\n");
     write("assumed.rs", "current.env.C\n");
     write("untracked.toml", "current.ctx.d\n");
+    write("link_mode.rs", "current.ctx.e\n");
 
     let skippable = clean_tracked_files_without_a_needle(root.path());
     let scanned = scan(root.path());
 
     assert_eq!(skippable, HashSet::from(["clean.md".to_string()]));
     let expected = BTreeMap::from(
-        ["assumed.rs", "edited.md", "skip_worktree.rs", "tracked.rs", "untracked.toml"].map(|key| (key.to_string(), vec![1])),
+        ["assumed.rs", "edited.md", "link_mode.rs", "skip_worktree.rs", "tracked.rs", "untracked.toml"].map(|key| (key.to_string(), vec![1])),
     );
     assert_eq!(scanned, expected);
     assert_eq!(scan_skipping(root.path(), &HashSet::new()), expected);
