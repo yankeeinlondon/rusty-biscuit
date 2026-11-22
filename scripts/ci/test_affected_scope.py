@@ -4863,19 +4863,20 @@ class ToolingPathOwnershipTests(unittest.TestCase):
             self.assert_selects(path, ["repo-deps"])
 
     def test_a_cross_language_schema_document_selects_both_readers(self) -> None:
-        # Both documents exist so a Rust reader can assert against the Python
+        # The document exists so a Rust reader can assert against the Python
         # contract without running Python; a change that ran only the Python
-        # suite would leave the agreement they encode unverified on the side
-        # that consumes them.
-        for path in (
-            ".github/ci/schemas/contract.json",
-            ".github/ci/schemas/archive_guard_cases.json",
-        ):
-            self.assert_selects(path, ["repo-deps", "test-toolkit"])
+        # suite would leave the agreement it encodes unverified on the side
+        # that consumes it.
+        self.assert_selects(".github/ci/schemas/contract.json", ["repo-deps", "test-toolkit"])
+
+    def test_the_retired_guard_corpus_has_no_cross_language_owner(self) -> None:
+        # Its Rust and Python readers are gone, so the path falls back to the
+        # `.github/ci/` prefix like any other policy document.
+        self.assert_selects(".github/ci/schemas/archive_guard_cases.json", ["repo-deps"])
 
     def test_schemas_documentation_selects_repo_deps_alone(self) -> None:
-        # The two cross-language documents are named one by one rather than by
-        # a `schemas/` prefix. This is the other half of that rule: the
+        # The cross-language document is named exactly rather than by a
+        # `schemas/` prefix. This is the other half of that rule: the
         # directory's own README is not an input the Rust suite reads, so it
         # keeps the `.github/ci/` selection every other policy document gets.
         self.assert_selects(".github/ci/schemas/README.md", ["repo-deps"])
@@ -5301,57 +5302,48 @@ class AreaDriftFlagTests(unittest.TestCase):
         self.assertNotIn("ci_tooling", tooling_only["flags"])
 
 
-class ArchiveGuardScopeTests(unittest.TestCase):
-    """The archive-path guard is selected by the source it SCANS, and the plan
-    carries the scope it must scan.
+class ArchiveGuardSelectionTests(unittest.TestCase):
+    """The archive-path guard is selected by the source it scans and by its own
+    inputs, on an event that schedules its Linux lint environment.
 
     Scoped in both directions on purpose, like the area-drift flag above. Too
     narrow and a violation reaches `main` unchecked, because nothing else
     selects a repository-wide scan; too broad and every documentation edit pays
-    for a Linux cell. The mode half matters just as much: an empty changed-file
-    scan and a full-tree scan both report zero violations, so a plan that made
-    them indistinguishable would let a partial scan read as a complete one.
+    for a Linux cell. The scan itself always covers the whole tree, so the
+    only answer here is whether the guard runs and which trigger says so.
     """
 
-    def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name)
-        seed_build_inputs(self.root)
-        packages = [package(self.root, "alpha-core", "alpha/lib/Cargo.toml")]
-        self.metadata = {
-            "workspace_members": [item["id"] for item in packages],
-            "packages": packages,
-            "resolve": None,
-        }
-        self.policy = package_ci_policy(
-            workspace_packages_from(self.metadata),
-            runner_labels={"ubuntu-latest", "windows-latest", "macos-latest"},
-            root=self.root,
-            today=TODAY,
-        )
+    LINUX = {"ubuntu-latest"}
 
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
-
-    def guard(self, files: list[str], **kwargs: object) -> dict[str, object]:
-        environments = kwargs.pop("environments", None) or environments_for_tests()
-        plan = calculate_scope(
+    def reason(
+        self,
+        files: list[str],
+        *,
+        full_scope: bool = False,
+        deleted: list[str] | None = None,
+        scheduled: set[str] | None = None,
+    ) -> str | None:
+        return affected_scope.archive_guard_selection_reason(
             files,
-            self.root,
-            self.metadata,  # type: ignore[arg-type]
-            environments,  # type: ignore[arg-type]
-            self.policy,
-            **kwargs,  # type: ignore[arg-type]
+            full_scope,
+            deleted or [],
+            self.LINUX if scheduled is None else scheduled,
         )
-        self.assertEqual([], schema.validate_resolved_plan(plan))
-        return plan["archive_guard"]  # type: ignore[index,return-value]
 
-    # -- what selects a scan --------------------------------------------------
+    @staticmethod
+    def scheduled_names(event: str, proven_event: str | None = None) -> set[str]:
+        environments = load_environments(ENVIRONMENTS_CONFIG, today=TODAY)
+        planned, _, _ = affected_scope.schedule_environments(
+            environments, event, proven_event=proven_event
+        )
+        return {environment["name"] for environment in planned}
+
+    # -- what selects the guard -----------------------------------------------
 
     def test_rust_source_anywhere_selects_the_guard(self) -> None:
-        # Across package areas AND outside every workspace member: a
-        # member-only trigger would leave part of the scanned corpus unchecked,
-        # which is the gap this fix exists to close.
+        # Inside a workspace member AND outside every member: a member-only
+        # trigger would leave part of the scanned corpus unchecked, which is
+        # the gap this selection exists to close.
         for path in [
             "alpha/lib/src/lib.rs",
             "claudine/cli/tests/compose_initialize_acceptance.rs",
@@ -5360,23 +5352,17 @@ class ArchiveGuardScopeTests(unittest.TestCase):
             "tools/test-toolkit/src/lib.rs",
         ]:
             with self.subTest(path=path):
-                guard = self.guard([path])
-                self.assertTrue(guard["selected"], guard["reason"])
-                self.assertEqual([path], guard["paths"])
+                self.assertEqual(f"changed path {path}", self.reason([path]))
 
     def test_each_guard_owned_input_selects_the_guard(self) -> None:
-        # The narrow owned list: the matcher, its fixture corpus, the driver,
-        # the canonical recipe, this selection rule, the registry binding, and
-        # the two workflow files carrying the guard's execution controls. Three
-        # of them are excluded from SCANNING and are still owned inputs.
+        # Three of them are excluded from SCANNING and are still owned inputs.
         for path in sorted(affected_scope.ARCHIVE_GUARD_OWN_INPUTS):
             with self.subTest(path=path):
-                self.assertTrue(self.guard([path])["selected"])
+                self.assertEqual(f"changed path {path}", self.reason([path]))
 
     def test_a_skipped_directory_or_build_script_selects_nothing(self) -> None:
-        # Every skipped directory the scanner declares, plus the build script
-        # rule. A path the planner selected and the scanner then refused is a
-        # cell that ran nothing.
+        # Every skipped directory the scanner declares, plus the build-script
+        # rule: a change the scanner would never check selects no scan.
         for path in [
             "target/debug/build/generated.rs",
             ".git/hooks/sample.rs",
@@ -5385,13 +5371,12 @@ class ArchiveGuardScopeTests(unittest.TestCase):
             "scripts/ci-rollup.rs",
             "alpha/lib/examples/demo.rs",
             "alpha/fuzz/fuzz_targets/target.rs",
+            "features/2026-01-01-x/sketch.rs",
+            "fixes/2026-01-01-x/sketch.rs",
             "alpha/lib/build.rs",
         ]:
             with self.subTest(path=path):
-                guard = self.guard([path])
-                self.assertFalse(guard["selected"], guard["reason"])
-                self.assertNotIn("mode", guard)
-                self.assertNotIn("paths", guard)
+                self.assertIsNone(self.reason([path]))
 
     def test_documentation_and_unrelated_configuration_select_nothing(self) -> None:
         # NOT a rule that every configuration edit selects the guard.
@@ -5401,28 +5386,48 @@ class ArchiveGuardScopeTests(unittest.TestCase):
             "Cargo.lock",
             "Cargo.toml",
             ".github/workflows/ci.yml",
+            ".github/workflows/release-plz.yml",
             ".github/ci/environments.json",
             "clippy.toml",
         ]:
             with self.subTest(path=path):
-                self.assertFalse(self.guard([path])["selected"])
+                self.assertIsNone(self.reason([path]))
+
+    def test_an_ignored_path_does_not_hide_a_trigger(self) -> None:
+        self.assertEqual(
+            "changed path alpha/lib/src/lib.rs",
+            self.reason(["Cargo.lock", "alpha/lib/src/lib.rs", "docs/topics/ci-cd.md"]),
+        )
+
+    def test_a_full_scope_request_selects_the_guard_without_a_trigger(self) -> None:
+        self.assertEqual("full-scope request", self.reason([], full_scope=True))
+        self.assertEqual(
+            "full-scope request", self.reason(["docs/topics/ci-cd.md"], full_scope=True)
+        )
 
     # -- deletions and renames ------------------------------------------------
 
-    def test_a_deleted_rust_file_triggers_but_is_not_scanned(self) -> None:
+    def test_a_deletion_alone_triggers_maintenance(self) -> None:
         # Exemption maintenance has to run when an exempted file disappears,
-        # and there is nothing left to read at the path itself.
-        guard = self.guard(["alpha/lib/src/gone.rs"], deleted=["alpha/lib/src/gone.rs"])
-        self.assertTrue(guard["selected"])
-        self.assertEqual("changed", guard["mode"])
-        self.assertEqual([], guard["paths"])
+        # even though nothing is left of it to scan. Whether or not the caller
+        # also lists the path among the changed files, the deletion is the
+        # witness.
+        gone = "alpha/lib/src/gone.rs"
+        self.assertEqual(f"changed path {gone}", self.reason([], deleted=[gone]))
+        self.assertEqual(f"changed path {gone}", self.reason([gone], deleted=[gone]))
 
-    def test_a_rename_scans_the_destination_and_not_the_source(self) -> None:
-        guard = self.guard(
-            ["alpha/lib/src/before.rs", "alpha/lib/src/after.rs"],
-            deleted=["alpha/lib/src/before.rs"],
+    def test_a_deleted_path_outside_the_scan_domain_selects_nothing(self) -> None:
+        self.assertIsNone(self.reason([], deleted=["alpha/lib/build.rs", "docs/old.md"]))
+
+    def test_a_rename_is_witnessed_by_its_destination(self) -> None:
+        # The surviving name sorts first here, and both names are triggers.
+        self.assertEqual(
+            "changed path alpha/lib/src/after.rs",
+            self.reason(
+                ["alpha/lib/src/before.rs", "alpha/lib/src/after.rs"],
+                deleted=["alpha/lib/src/before.rs"],
+            ),
         )
-        self.assertEqual(["alpha/lib/src/after.rs"], guard["paths"])
 
     def test_the_inventory_records_deletions_exactly_when_it_has_a_diff(self) -> None:
         inventory = affected_scope.change_inventory(
@@ -5431,109 +5436,34 @@ class ArchiveGuardScopeTests(unittest.TestCase):
         self.assertEqual(["a/c.rs"], inventory["deleted"])
         self.assertNotIn("deleted", affected_scope.change_inventory([], True, ["a/c.rs"]))
 
-    # -- the mode decision table ----------------------------------------------
+    # -- scheduled environments -----------------------------------------------
 
-    def test_a_pull_request_with_an_inventory_scans_the_changed_files(self) -> None:
-        guard = self.guard(["alpha/lib/src/lib.rs"], event="pull_request")
-        self.assertEqual("changed", guard["mode"])
-        self.assertEqual(["alpha/lib/src/lib.rs"], guard["paths"])
-
-    def test_a_push_scans_the_whole_corpus(self) -> None:
-        # Changed-file evidence from a pull request proves nothing about the
-        # files it omitted, so a merge does not inherit it.
-        guard = self.guard(["alpha/lib/src/lib.rs"], event="push")
-        self.assertEqual("full", guard["mode"])
-        self.assertNotIn("paths", guard)
-
-    def test_a_manual_full_workspace_run_scans_the_whole_corpus(self) -> None:
-        guard = self.guard([], force_all=True, event="workflow_dispatch")
-        self.assertEqual("full", guard["mode"])
-        self.assertNotIn("paths", guard)
-
-    def test_an_unavailable_diff_scans_the_whole_corpus(self) -> None:
-        # Reached through the scope function directly: the inventory reports
-        # `diff_available: false` only for a full-scope request today, and the
-        # rule must hold for any other producer of an absent diff.
-        guard = affected_scope.archive_guard_scope(
-            ["alpha/lib/src/lib.rs"],
-            full_scope=False,
-            deleted=[],
-            scheduled={"ubuntu-latest"},
-            event="pull_request",
-            diff_available=False,
-        )
-        self.assertEqual("full", guard["mode"])
-        self.assertNotIn("paths", guard)
-
-    def test_an_explicitly_empty_inventory_is_not_a_full_scan(self) -> None:
-        # The distinction the guard refuses to guess at: nothing eligible
-        # changed is a real, complete answer, and is never upgraded.
-        guard = self.guard(
-            ["alpha/lib/src/gone.rs", "docs/topics/ci-cd.md"],
-            deleted=["alpha/lib/src/gone.rs"],
-            event="pull_request",
-        )
-        self.assertEqual("changed", guard["mode"])
-        self.assertEqual([], guard["paths"])
-        self.assertNotEqual("full", guard["mode"])
+    def test_no_linux_lint_environment_selects_nothing(self) -> None:
+        # The guard runs on Linux alone and never forces Linux into a run that
+        # omits it, whatever changed — a full-scope request included.
+        for scheduled in (set(), {"macos-latest", "windows-latest", "wsl2-ubuntu"}):
+            with self.subTest(scheduled=sorted(scheduled)):
+                self.assertIsNone(self.reason(["alpha/lib/src/lib.rs"], scheduled=scheduled))
+                self.assertIsNone(self.reason([], full_scope=True, scheduled=scheduled))
 
     def test_the_nightly_adds_no_linux_for_the_guard(self) -> None:
-        # The shipped table schedules WSL2 alone for `schedule`, and the guard
-        # is hosted on Linux only. It does not force Linux into an event that
-        # excludes it; the reason has to name the event so a reader can tell
-        # this apart from "nothing changed".
-        environments = load_environments(ENVIRONMENTS_CONFIG, today=TODAY)
-        plan = calculate_scope(
-            ["alpha/lib/src/lib.rs"],
-            self.root,
-            self.metadata,  # type: ignore[arg-type]
-            environments,
-            self.policy,
-            event="schedule",
-        )
-        guard = plan["archive_guard"]
-        self.assertFalse(guard["selected"], guard["reason"])
-        self.assertIn("schedule", guard["reason"])
-        self.assertEqual(
-            [],
-            [
-                cell
-                for cell in plan["cells"]
-                if cell["environment"] == "ubuntu-latest"
-            ],
-            "the nightly must gain no Linux cell for a Linux-only guard",
-        )
+        # The shipped table's `schedule` event plans no ubuntu-latest cell.
+        scheduled = self.scheduled_names("schedule")
+        self.assertNotIn("ubuntu-latest", scheduled)
+        self.assertIsNone(self.reason(["alpha/lib/src/lib.rs"], scheduled=scheduled))
 
-    def test_a_proven_linux_environment_gains_no_guard_execution(self) -> None:
-        # The other half of the nightly rule. A pull request that already
-        # proved ubuntu-latest leaves the follow-up push only Windows and
-        # WSL2, with Linux as WSL2's producer; the guard is hosted on Linux
-        # alone, so it must accept that the scan already ran rather than
-        # invent the extra run the specification's "without inventing an
-        # extra Linux run" forbids.
-        environments = load_environments(ENVIRONMENTS_CONFIG, today=TODAY)
-        plan = calculate_scope(
-            ["alpha/lib/src/lib.rs"],
-            self.root,
-            self.metadata,  # type: ignore[arg-type]
-            environments,
-            self.policy,
-            event="push",
-            proven_event="pull_request",
-        )
-        self.assertEqual(
-            ["macos-latest"], [item["name"] for item in plan["proven_environments"]]
-        )
-        self.assertEqual(
-            [{"name": "ubuntu-latest", "for": ["wsl2-ubuntu"]}], plan["producing_environments"]
-        )
-        guard = plan["archive_guard"]
-        self.assertFalse(guard["selected"], guard["reason"])
-        self.assertIn("ubuntu-latest", guard["reason"])
-        self.assertEqual(
-            [],
-            [cell for cell in plan["cells"] if cell["environment"] == "ubuntu-latest"],
-        )
+    def test_a_push_whose_linux_work_is_proven_gains_no_guard_execution(self) -> None:
+        # A pull request that already proved ubuntu-latest leaves the
+        # follow-up push only the environments it deferred; Linux at most
+        # produces archives for WSL2 there and plans no lint cell.
+        scheduled = self.scheduled_names("push", proven_event="pull_request")
+        self.assertNotIn("ubuntu-latest", scheduled)
+        self.assertIsNone(self.reason(["alpha/lib/src/lib.rs"], scheduled=scheduled))
+
+    def test_a_pull_request_schedules_linux_and_selects_the_guard(self) -> None:
+        # The control for the two cases above, from the same table.
+        scheduled = self.scheduled_names("pull_request")
+        self.assertEqual("changed path alpha/lib/src/lib.rs", self.reason(["alpha/lib/src/lib.rs"], scheduled=scheduled))
 
     # -- path spelling --------------------------------------------------------
 
@@ -5542,30 +5472,27 @@ class ArchiveGuardScopeTests(unittest.TestCase):
         # Windows-spelled diff and a POSIX-spelled one select the same scan.
         for spelling in ("./alpha/lib/src/lib.rs", "alpha\\lib\\src\\lib.rs"):
             with self.subTest(spelling=spelling):
+                self.assertEqual("changed path alpha/lib/src/lib.rs", self.reason([spelling]))
                 self.assertEqual(
-                    ["alpha/lib/src/lib.rs"], self.guard([spelling])["paths"]
+                    "changed path alpha/lib/src/lib.rs", self.reason([], deleted=[spelling])
                 )
 
-    def test_the_path_list_is_sorted_and_deduplicated(self) -> None:
-        guard = self.guard(
-            [
-                "beta/src/lib.rs",
-                "alpha/lib/src/lib.rs",
-                "./beta/src/lib.rs",
-                "beta\\src\\lib.rs",
-            ]
-        )
-        self.assertEqual(["alpha/lib/src/lib.rs", "beta/src/lib.rs"], guard["paths"])
-
-    def test_every_scope_states_a_reason(self) -> None:
-        for files, kwargs in (
-            (["docs/topics/ci-cd.md"], {}),
-            (["alpha/lib/src/lib.rs"], {}),
-            (["alpha/lib/src/lib.rs"], {"event": "push"}),
-            ([], {"force_all": True}),
+    def test_the_witness_is_the_first_trigger_in_sorted_order(self) -> None:
+        # One input, one reason, whatever order or spelling the diff used.
+        for files in (
+            ["beta/src/lib.rs", "alpha/lib/src/lib.rs"],
+            ["./beta/src/lib.rs", "beta\\src\\lib.rs", "alpha/lib/src/lib.rs"],
         ):
-            with self.subTest(files=files, kwargs=kwargs):
-                self.assertTrue(self.guard(files, **kwargs)["reason"].strip())
+            with self.subTest(files=files):
+                self.assertEqual("changed path alpha/lib/src/lib.rs", self.reason(files))
+        self.assertEqual(
+            "changed path alpha/lib/src/gone.rs",
+            self.reason(["beta/src/lib.rs"], deleted=["alpha/lib/src/gone.rs"]),
+        )
+
+    def test_an_empty_or_blank_change_selects_nothing(self) -> None:
+        self.assertIsNone(self.reason([]))
+        self.assertIsNone(self.reason(["", "   "], deleted=[""]))
 
 
 class ArchiveGuardOnlyCellTests(unittest.TestCase):
@@ -5622,8 +5549,12 @@ class ArchiveGuardOnlyCellTests(unittest.TestCase):
             ["archive-path-guard"], [entry["name"] for entry in cell["companions"]]
         )
         self.assertIs(True, cell["companions_only"])
-        self.assertIn("archive-path guard", cell["selection_reason"])
-        self.assertIn("claudine/lib/src/lib.rs", cell["selection_reason"])
+        self.assertEqual(
+            "archive-path guard selected by changed path claudine/lib/src/lib.rs; "
+            "this lint cell runs the guard alone and no other test-toolkit work",
+            cell["selection_reason"],
+        )
+        self.assertNotIn("dependents", cell, "a guard-only cell compiles no dependent")
 
     def test_a_guard_only_selection_claims_no_package_work(self) -> None:
         record = next(
@@ -5681,6 +5612,62 @@ class ArchiveGuardOnlyCellTests(unittest.TestCase):
         self.assertEqual("true", contract["companions_only"])
         self.assertEqual(["archive-path-guard"], json.loads(contract["companion_suites"]))
 
+    def test_a_deletion_alone_selects_the_guard_only_cell(self) -> None:
+        gone = "claudine/lib/src/gone.rs"
+        plan = self.plan(gone, deleted=[gone])
+        self.assertEqual([gone], plan["change_inventory"]["deleted"])  # type: ignore[index]
+        [cell] = self.toolkit_cells(plan)
+        self.assertEqual(self.GUARD_CELL, (cell["package"], cell["environment"], cell["gate"]))
+        self.assertIs(True, cell["companions_only"])
+        self.assertIn(f"changed path {gone};", cell["selection_reason"])
+
+    def test_a_rename_selects_the_guard_only_cell_by_its_destination(self) -> None:
+        before, after = "claudine/lib/src/before.rs", "claudine/lib/src/after.rs"
+        plan = self.plan(before, after, deleted=[before])
+        self.assertEqual([before], plan["change_inventory"]["deleted"])  # type: ignore[index]
+        [cell] = self.toolkit_cells(plan)
+        self.assertIs(True, cell["companions_only"])
+        self.assertIn(f"changed path {after};", cell["selection_reason"])
+
+    def test_a_full_scope_request_keeps_the_ordinary_owner_lint(self) -> None:
+        # Every package is selected, so the owner's own lint cell carries the
+        # guard and no guard-only shape exists to compete with it.
+        lint = [
+            cell
+            for cell in self.toolkit_cells(self.plan(force_all=True))
+            if cell["environment"] == "ubuntu-latest" and cell["gate"] == "lint"
+        ]
+        self.assertEqual(1, len(lint))
+        self.assertEqual(
+            ["archive-path-guard"],
+            [
+                entry["name"]
+                for entry in lint[0]["companions"]
+                if entry["name"] == affected_scope.ARCHIVE_GUARD_SUITE
+            ],
+        )
+        self.assertNotIn("companions_only", lint[0])
+
+    def test_an_event_without_linux_lint_gains_no_guard_cell(self) -> None:
+        # The nightly plans no ubuntu-latest cell, and a push whose pull
+        # request already proved Linux keeps Linux as an archive producer
+        # alone; neither may grow a guard execution.
+        for kwargs in ({"event": "schedule"}, {"event": "push", "proven_event": "pull_request"}):
+            with self.subTest(**kwargs):
+                plan = self.plan("claudine/lib/src/lib.rs", **kwargs)
+                self.assertEqual(
+                    [],
+                    [
+                        cell
+                        for cell in plan["cells"]  # type: ignore[index]
+                        if cell["environment"] == "ubuntu-latest"
+                        or any(
+                            entry["name"] == affected_scope.ARCHIVE_GUARD_SUITE
+                            for entry in cell.get("companions", [])
+                        )
+                    ],
+                )
+
     def test_an_already_selected_owner_gains_no_second_lint_cell(self) -> None:
         # The other half of the contract: the guard rides the owner's ordinary
         # lint cell, and `companions_only` stays absent because Clippy is still
@@ -5699,7 +5686,6 @@ class ArchiveGuardOnlyCellTests(unittest.TestCase):
 
     def test_a_documentation_change_schedules_no_guard_cell(self) -> None:
         plan = self.plan("docs/topics/ci-cd.md")
-        self.assertFalse(plan["archive_guard"]["selected"])  # type: ignore[index]
         # The document is a test input of `test-toolkit`'s CI-documentation
         # contracts, so it selects their narrowed L1 cell — and nothing that
         # resembles the guard's lint cell.
@@ -5708,11 +5694,22 @@ class ArchiveGuardOnlyCellTests(unittest.TestCase):
             [(cell["environment"], cell["gate"]) for cell in self.toolkit_cells(plan)],
         )
         self.assertIn("test_filter", self.toolkit_cells(plan)[0])
+        self.assertEqual(
+            [],
+            [
+                cell
+                for cell in plan["cells"]  # type: ignore[index]
+                if any(
+                    entry["name"] == affected_scope.ARCHIVE_GUARD_SUITE
+                    for entry in cell.get("companions", [])
+                )
+            ],
+        )
 
     def test_the_guard_cell_is_never_satisfied_by_reuse(self) -> None:
-        # The spec's "initially prefer non-reusable guard execution": no
-        # evidence identity here can represent a scan's inputs, so a passing
-        # receipt for this cell must not stand in for the scan.
+        # The scan reads the whole checkout, which no evidence identity here
+        # represents, so a passing receipt for this cell must not stand in
+        # for the scan.
         accepted = [
             {
                 "package": "test-toolkit",
@@ -5731,20 +5728,18 @@ class ArchiveGuardOnlyCellTests(unittest.TestCase):
 
 
 class ArchiveGuardConfigurationInputTests(unittest.TestCase):
-    """The guard's registry and execution configuration selects a real scan.
+    """The guard's registry and execution configuration selects the guard.
 
     Run against the shipped tree because the claim is about the real files.
     `tools/test-toolkit/Cargo.toml` is the guard's registry binding only
     because THAT manifest declares `archive-path-guard` in `companion-suites`,
-    and the two workflow files are owned inputs only because they carry the
-    guard's own execution controls; a fixture would prove neither.
+    and `_package-ci.yml` is an owned input only because it carries the
+    guard's own execution control; a fixture would prove neither.
 
-    All three already select `test-toolkit` through `SUITE_OWNER_*`, so the
-    lint cell and its attached companion exist either way. What used to be
-    missing was the PLAN's account of it: `selected: false` left the companion
-    reading an unselected scope and running an empty changed-file scan, which
-    is a cell that ran incidentally rather than the plan-owned execution the
-    contract requires.
+    Both already select `test-toolkit` through `SUITE_OWNER_*`, so the owner's
+    ordinary lint cell carries the guard either way, and so does any other
+    path that selects the owner. The guard-specific trigger is what keeps that
+    true if the ownership rule ever stops selecting them.
     """
 
     @classmethod
@@ -5784,26 +5779,34 @@ class ArchiveGuardConfigurationInputTests(unittest.TestCase):
         self.assertIn("[package.metadata.ci.tests]", manifest)
         self.assertIn(affected_scope.ARCHIVE_GUARD_SUITE, manifest)
 
-    def test_the_registry_binding_selects_a_scan_on_a_pull_request(self) -> None:
-        guard = self.plan(
-            "tools/test-toolkit/Cargo.toml", event="pull_request"
-        )["archive_guard"]
-        self.assertTrue(guard["selected"], guard["reason"])
-        # Changed mode with an explicitly empty list: the manifest carries no
-        # `.rs` file, and an empty inventory is a complete answer that is never
-        # upgraded to a full scan. The scan the change actually needs — is the
-        # exemption list still live — is the driver's full-tree half, which
-        # runs in either mode.
-        self.assertEqual("changed", guard["mode"])
-        self.assertEqual([], guard["paths"])
+    def guard_lint(self, plan: dict[str, object]) -> list[dict[str, object]]:
+        return [
+            cell
+            for cell in plan["cells"]  # type: ignore[index]
+            if cell["package"] == "test-toolkit"
+            and cell["environment"] == "ubuntu-latest"
+            and cell["gate"] == "lint"
+            and any(
+                entry["name"] == affected_scope.ARCHIVE_GUARD_SUITE
+                for entry in cell.get("companions", [])
+            )
+        ]
 
-    def test_each_configuration_input_selects_a_scan(self) -> None:
+    def test_each_configuration_input_triggers_the_guard(self) -> None:
         for path in self.CONFIGURATION_INPUTS:
             with self.subTest(path=path):
-                guard = self.plan(path, event="pull_request")["archive_guard"]
-                self.assertTrue(guard["selected"], guard["reason"])
-                self.assertEqual("changed", guard["mode"])
-                self.assertEqual([], guard["paths"])
+                self.assertEqual(
+                    f"changed path {path}",
+                    affected_scope.archive_guard_selection_reason(
+                        [path], False, [], {"ubuntu-latest"}
+                    ),
+                )
+
+    def test_each_configuration_input_attaches_the_guard_to_the_owners_lint(self) -> None:
+        for path in self.CONFIGURATION_INPUTS:
+            with self.subTest(path=path):
+                [lint] = self.guard_lint(self.plan(path, event="pull_request"))
+                self.assertNotIn("companions_only", lint)
 
     def test_a_configuration_input_adds_no_cell_at_all(self) -> None:
         # The containment rule for this half of the owned list. Each of these
@@ -5842,7 +5845,7 @@ class ArchiveGuardConfigurationInputTests(unittest.TestCase):
         )
         self.assertNotIn("companions_only", lint[0])
 
-    def test_an_unrelated_manifest_or_workflow_selects_no_scan(self) -> None:
+    def test_an_unrelated_manifest_or_workflow_triggers_no_guard(self) -> None:
         # Real files, so the narrowness is proved against the shipped tree and
         # not a fixture: a manifest that binds no suite, the release workflow,
         # and the top-level caller — which carries no guard-specific
@@ -5853,9 +5856,31 @@ class ArchiveGuardConfigurationInputTests(unittest.TestCase):
             ".github/workflows/ci.yml",
         ):
             with self.subTest(path=path):
-                guard = self.plan(path, event="pull_request")["archive_guard"]
-                self.assertFalse(guard["selected"], guard["reason"])
-                self.assertNotIn("mode", guard)
+                self.assertIsNone(
+                    affected_scope.archive_guard_selection_reason(
+                        [path], False, [], {"ubuntu-latest"}
+                    )
+                )
+
+    def test_a_workflow_without_a_trigger_keeps_the_ordinary_attachment(self) -> None:
+        # The trigger-false half of the ordinary route: `SUITE_OWNER_PREFIXES`
+        # selects `test-toolkit` for any workflow file, and its manifest
+        # policy attaches the guard to that lint cell regardless of the
+        # guard-specific trigger. One attachment, Clippy still required.
+        path = ".github/workflows/release-plz.yml"
+        self.assertIsNone(
+            affected_scope.archive_guard_selection_reason([path], False, [], {"ubuntu-latest"})
+        )
+        [lint] = self.guard_lint(self.plan(path, event="pull_request"))
+        self.assertEqual(
+            [affected_scope.ARCHIVE_GUARD_SUITE],
+            [
+                entry["name"]
+                for entry in lint["companions"]  # type: ignore[index]
+                if entry["name"] == affected_scope.ARCHIVE_GUARD_SUITE
+            ],
+        )
+        self.assertNotIn("companions_only", lint)
 
     def test_every_owned_input_still_exists(self) -> None:
         # The policy is a list of path literals and nothing on this side
@@ -12059,20 +12084,29 @@ class ReportingCliTests(ApplyFixture):
     def test_apply_to_refuses_another_generation_as_a_scope_schema_miss(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             cwd = Path(temporary)
-            (cwd / "v8.json").write_text(schema.canonical(self.plan()), encoding="utf-8")
-            (cwd / "v9.json").write_text(
+            (cwd / "default.json").write_text(schema.canonical(self.plan()), encoding="utf-8")
+            (cwd / "reporting.json").write_text(
                 schema.canonical(self.plan(plan_generation=REPORTING)), encoding="utf-8"
             )
-            refused = self.run_planner("--apply-to", "v8.json", "--plan-generation", "9", cwd=cwd)
+            refused = self.run_planner(
+                "--apply-to", "default.json", "--plan-generation", str(REPORTING), cwd=cwd
+            )
             self.assertNotEqual(0, refused.returncode)
             self.assertIn("scope-schema:", refused.stderr)
             accepted = self.run_planner(
-                "--apply-to", "v9.json", "--plan-generation", "9", "--plan-out", "out.json", cwd=cwd,
+                "--apply-to", "reporting.json", "--plan-generation", str(REPORTING),
+                "--plan-out", "out.json", cwd=cwd,
             )
             self.assertEqual(0, accepted.returncode, accepted.stderr)
             self.assertEqual(REPORTING, json.loads((cwd / "out.json").read_text())["schema_version"])
-            unknown = self.run_planner("--apply-to", "v9.json", "--plan-generation", "7", cwd=cwd)
-            self.assertEqual(2, unknown.returncode)
+            # Every retired generation is refused at the argument boundary,
+            # the two the archive-guard scope member last appeared in included.
+            for retired in schema.HISTORICAL_PLAN_SCHEMA_VERSIONS:
+                with self.subTest(retired=retired):
+                    unknown = self.run_planner(
+                        "--apply-to", "reporting.json", "--plan-generation", str(retired), cwd=cwd
+                    )
+                    self.assertEqual(2, unknown.returncode)
 
     def test_the_synthetic_workspace_projects_alike_in_both_generations(self) -> None:
         # The fixture's companion L1 and lint cells: reusable from the

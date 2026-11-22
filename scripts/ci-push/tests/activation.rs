@@ -56,15 +56,15 @@ fn an_older_pin_keeps_the_planner_arguments_and_version_1_records_even_when_this
 }
 
 #[test]
-fn an_enabling_pin_routes_plan_generation_9_and_stages_version_2_records() {
+fn an_enabling_pin_routes_plan_generation_11_and_stages_version_2_records() {
     let mut fake = bucket_fake(&MemoryStore::with_state("r2"));
     fake.pin = capable_pin();
     let (outcome, fake) = push(fake, "strict", None, &feature(HEAD));
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, "Evidence generations: active (enabled)"), "{:#?}", fake.emitted);
-    let nine = vec![vec!["--plan-generation".to_owned(), "9".to_owned()]];
-    assert_eq!(generation_flags(&fake, "affected_scope.py --event"), nine);
-    assert_eq!(generation_flags(&fake, "affected_scope.py --apply-to"), nine);
+    let eleven = vec![vec!["--plan-generation".to_owned(), "11".to_owned()]];
+    assert_eq!(generation_flags(&fake, "affected_scope.py --event"), eleven);
+    assert_eq!(generation_flags(&fake, "affected_scope.py --apply-to"), eleven);
     let versions = record_versions(&fake);
     assert!(!versions.is_empty() && versions.iter().all(|version| *version == 2), "{versions:?}");
     assert_eq!(fake.inbox_attempts, 1);

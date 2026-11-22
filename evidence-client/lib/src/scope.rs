@@ -25,7 +25,13 @@ pub const RESOLVED_PLAN_SCHEMA_VERSION: u64 = crate::contracts::RESOLVED_PLAN_SC
 /// The plan generation that carries the reporting facts.
 pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = crate::contracts::REPORTING_PLAN_SCHEMA_VERSION as u64;
 
-const HISTORICAL_PLAN_SCHEMA_VERSION: u64 = 7;
+/// `schema.HISTORICAL_PLAN_SCHEMA_VERSIONS`: generations a receipt may carry
+/// only as stored history. Each carries [`HISTORICAL_PLAN_FIELDS`]; a current
+/// path recalculates rather than replaying one ([`current_scope`]).
+pub const HISTORICAL_PLAN_SCHEMA_VERSIONS: &[u64] = &[7, 8, 9];
+/// `schema.HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION`: the historical
+/// generation that carries [`REPORTING_PLAN_FIELDS`].
+const HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION: u64 = crate::contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION as u64;
 /// `schema.SCOPE_REJECTIONS`: the code every miss reason begins with.
 pub const SCOPE_REJECTIONS: &[&str] = &[
     "scope-missing",
@@ -82,7 +88,6 @@ const RESOLVED_PLAN_FIELDS: Fields = &[
     ("head", true),
     ("change_class", true),
     ("change_inventory", true),
-    ("archive_guard", true),
     ("full_scope", true),
     ("full_scope_gates", true),
     ("areas", true),
@@ -112,13 +117,17 @@ const RESOLVED_PLAN_FIELDS: Fields = &[
     ("release_comparison", false),
 ];
 
-/// `schema.REPORTING_PLAN_FIELDS`: required in a version-9 plan, refused in
-/// any other.
+/// `schema.REPORTING_PLAN_FIELDS`: required in a version 11 or historical 9
+/// plan, refused in any other.
 const REPORTING_PLAN_FIELDS: Fields = &[
     ("reporting_environments", true),
     ("reporting_requirements", true),
     ("fresh_output_guards", true),
 ];
+
+/// `schema.HISTORICAL_PLAN_FIELDS`: required in a historical generation and
+/// never interpreted (the retired archive-path guard scan scope).
+const HISTORICAL_PLAN_FIELDS: Fields = &[("archive_guard", true)];
 
 /// Revision names to object IDs, as `git rev-parse --verify` answers them.
 #[async_trait]
@@ -181,9 +190,9 @@ pub enum ScopeVerification {
 /// What a current execution path reads from a replayed plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PlanNeed {
-    /// The dispatch view: a version 8 or 9 plan serves.
+    /// The dispatch view: a version 10 or 11 plan serves.
     Dispatch,
-    /// The pre-reuse requirements or guard selection: only version 9 states
+    /// The pre-reuse requirements or guard selection: only version 11 states
     /// them.
     Reporting,
 }
@@ -364,10 +373,11 @@ pub fn validate_scope_receipt(document: &Json) -> Vec<String> {
         )];
     }
     let generation = field("plan_schema_version").as_u64();
-    if !matches!(
-        generation,
-        Some(RESOLVED_PLAN_SCHEMA_VERSION | REPORTING_PLAN_SCHEMA_VERSION | HISTORICAL_PLAN_SCHEMA_VERSION)
-    ) {
+    let admitted = generation.is_some_and(|generation| {
+        matches!(generation, RESOLVED_PLAN_SCHEMA_VERSION | REPORTING_PLAN_SCHEMA_VERSION)
+            || HISTORICAL_PLAN_SCHEMA_VERSIONS.contains(&generation)
+    });
+    if !admitted {
         return vec![format!(
             "scope-schema: scope receipt carries a version {} plan, this tool reads \
              {RESOLVED_PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION}",
@@ -437,7 +447,8 @@ fn plan_problems(plan: &Json, generation: u64) -> Vec<String> {
             repr(Some(version))
         )];
     }
-    let reporting = generation == REPORTING_PLAN_SCHEMA_VERSION;
+    let reporting = matches!(generation, REPORTING_PLAN_SCHEMA_VERSION | HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION);
+    let historical = HISTORICAL_PLAN_SCHEMA_VERSIONS.contains(&generation);
     if let Some(object) = plan.as_object()
         && !reporting
     {
@@ -458,6 +469,7 @@ fn plan_problems(plan: &Json, generation: u64) -> Vec<String> {
     let fields: Vec<(&str, bool)> = RESOLVED_PLAN_FIELDS
         .iter()
         .chain(if reporting { REPORTING_PLAN_FIELDS } else { &[] })
+        .chain(if historical { HISTORICAL_PLAN_FIELDS } else { &[] })
         .copied()
         .collect();
     let mut problems = keys("resolved plan", Some(plan), &fields, "malformed-receipt");

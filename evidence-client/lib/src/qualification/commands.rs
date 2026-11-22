@@ -4,7 +4,7 @@
 //! [`CommandPolicy::Release`] is release readiness (plan rule 27): it reads
 //! no attempt proof, and a check that compiles dependents is accepted only
 //! from the exact admitted head with the exact dependent list.
-//! [`CommandPolicy::Scheduling`] lets a version-9 plan's scheduled lint or
+//! [`CommandPolicy::Scheduling`] lets a reporting plan's scheduled lint or
 //! check be satisfied: a pass must also carry an attempt proof of a native
 //! run on the planned environment with the planned invocation, tools, build
 //! settings, target kinds, and every companion activity. Scheduling never

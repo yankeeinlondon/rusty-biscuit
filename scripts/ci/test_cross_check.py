@@ -118,7 +118,7 @@ elif sys.argv[1:2] == ['activation']:
         reason = {'active': 'enabled', 'refused': 'runtime-not-capable'}.get(
             state, 'pin-not-capable' if answers['authority'] == 'r2' else 'authority-' + answers['authority'])
         print(json.dumps({'state': state, 'reason': reason, 'detail': 'fixture decision',
-                          'authority': answers['authority'], 'plan_generation': 9 if active else 8,
+                          'authority': answers['authority'], 'plan_generation': 11 if active else 10,
                           'proof_writes': 'attempt-proof' if active else 'legacy',
                           'envelope_version': 2 if active else 1, 'credit': not refused, 'writes': not refused}))
 elif sys.argv[1:2] == ['retry-predecessor']:
@@ -232,7 +232,6 @@ def planner_stub(
             "change_inventory": affected_scope.change_inventory(
                 [f"{package}/src/lib.rs"], False
             ),
-            "archive_guard": plan_fixtures.archive_guard([f"{package}/src/lib.rs"]),
             "full_scope": True,
             "full_scope_gates": [],
             "areas": [
@@ -1592,10 +1591,10 @@ class RigPublicationRunTests(CrossCheckHarness):
         (publish,) = self.client_calls(run, "publish-receipt")
         self.assertNotIn("--proof-writes", publish, "a client older than the flag still publishes")
 
-    def test_an_active_activation_plans_generation_9_and_writes_attempt_proofs(self) -> None:
+    def test_an_active_activation_plans_generation_11_and_writes_attempt_proofs(self) -> None:
         run = self.leg("wsl", client={"authority": "r2", "activation": "active", "predecessor": "obs-9"})
         self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
-        self.assertEqual(["--plan-generation", "9"], self.planner_generation(run))
+        self.assertEqual(["--plan-generation", "11"], self.planner_generation(run))
         (publish,) = self.client_calls(run, "publish-receipt")
         self.assertEqual("attempt-proof", publish[publish.index("--proof-writes") + 1])
         self.assertEqual("obs-9", publish[publish.index("--retry-of") + 1])

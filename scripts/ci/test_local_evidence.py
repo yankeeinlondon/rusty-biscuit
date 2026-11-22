@@ -160,7 +160,6 @@ class ScopeReceiptTests(RepositoryFixture):
             # The real producer, so a fixture plan cannot describe a shape the
             # planner no longer emits.
             "change_inventory": change_inventory(["alpha/src/lib.rs"], False),
-            "archive_guard": plan_fixtures.archive_guard(["alpha/src/lib.rs"]),
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [{"area": "pkg", "selection_reason": "source change", "packages": ["alpha"]}],
@@ -358,13 +357,17 @@ class ScopeReceiptTests(RepositoryFixture):
         document, reason = verify_scope(self.base, self.head, plan_generation=schema.REPORTING_PLAN_SCHEMA_VERSION)
         self.assertIsNone(document)
         self.assertTrue(reason.startswith("scope-schema:"), reason)
-        self.assertIn("this run plans version 9", reason)
-        newer = json.loads(self.receipt())
-        newer["plan_schema_version"] = schema.REPORTING_PLAN_SCHEMA_VERSION
-        self.add_scope_note(schema.canonical(newer))
-        _, reason = verify_scope(self.base, self.head)
-        self.assertTrue(reason.startswith("scope-schema:"), reason)
-        self.assertIn("this run plans version 8", reason)
+        self.assertIn(f"this run plans version {schema.REPORTING_PLAN_SCHEMA_VERSION}", reason)
+        # The reporting generation, and the retired generations a receipt
+        # written before the guard's scope left the plan still carries.
+        for carried in (schema.REPORTING_PLAN_SCHEMA_VERSION, 8, 9):
+            with self.subTest(carried=carried):
+                newer = json.loads(self.receipt())
+                newer["plan_schema_version"] = carried
+                self.add_scope_note(schema.canonical(newer))
+                _, reason = verify_scope(self.base, self.head)
+                self.assertTrue(reason.startswith("scope-schema:"), reason)
+                self.assertIn(f"this run plans version {schema.RESOLVED_PLAN_SCHEMA_VERSION}", reason)
 
     def test_a_malformed_note_is_scope_malformed(self) -> None:
         self.add_scope_note("{not json")
@@ -424,7 +427,7 @@ class ScopeReceiptTests(RepositoryFixture):
         self.assertEqual(schema.canonical(self.plan), Path("plan-out.json").read_text(encoding="utf-8"))
         self.assertEqual(schema.canonical(legacy_scope_document(self.plan)), Path("scope-out.json").read_text(encoding="utf-8"))
         Path("plan-out.json").unlink()
-        newer = run("scope-verify", "--base", self.base, "--head", self.head, "--plan-generation", "9", *outputs)
+        newer = run("scope-verify", "--base", self.base, "--head", self.head, "--plan-generation", "11", *outputs)
         self.assertEqual(3, newer.returncode, newer.stderr)
         self.assertTrue(Path("reason.txt").read_text(encoding="utf-8").startswith("scope-schema:"))
         self.assertFalse(Path("plan-out.json").exists())

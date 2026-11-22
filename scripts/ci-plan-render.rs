@@ -34,11 +34,6 @@ struct Plan {
     /// written before schema 3 still renders the cells it does carry.
     #[serde(default)]
     change_inventory: ChangeInventory,
-    /// The archive-path guard's scan scope. Defaulted so a plan written before
-    /// schema 5 still renders; an absent block reads as "not selected", which
-    /// is what a plan that never resolved one means.
-    #[serde(default)]
-    archive_guard: ArchiveGuard,
     #[serde(default)]
     areas: Vec<Area>,
     #[serde(default)]
@@ -126,6 +121,17 @@ struct Cell {
     gap: Option<Governance>,
     #[serde(default)]
     prohibition: Option<Governance>,
+    /// Omitted means no attachment. Present, it must be a list of records
+    /// that each carry a string `name`: an explicit `null` or a malformed
+    /// record is refused rather than read as "no guard".
+    #[serde(default)]
+    companions: Vec<Companion>,
+}
+
+/// A companion suite attached to a cell; only its name is displayed.
+#[derive(Debug, Deserialize)]
+struct Companion {
+    name: String,
 }
 
 /// One immutable compile configuration and the cells that execute it.
@@ -146,39 +152,6 @@ struct Build {
 struct Consumer {
     environment: String,
     gate: String,
-}
-
-/// Whether the archive-path guard runs, and over how much.
-///
-/// The file count is rendered beside the mode because an empty changed-file
-/// scan and a full-tree scan both report zero violations, and only the count
-/// tells a reviewer which one the run is about to perform.
-#[derive(Debug, Default, Deserialize)]
-struct ArchiveGuard {
-    #[serde(default)]
-    selected: bool,
-    #[serde(default)]
-    mode: Option<String>,
-    #[serde(default)]
-    paths: Option<Vec<String>>,
-    #[serde(default)]
-    reason: String,
-}
-
-impl ArchiveGuard {
-    fn summary(&self) -> String {
-        if !self.selected {
-            return format!("**Archive-path guard** — not selected: {}", self.reason);
-        }
-        let scope = match (self.mode.as_deref(), self.paths.as_deref()) {
-            (Some("changed"), Some(paths)) => {
-                format!("changed-file scan of {} file(s)", paths.len())
-            }
-            (Some("full"), _) => "full-tree scan of the eligible corpus".to_owned(),
-            (mode, _) => format!("scan mode {}", mode.unwrap_or("unstated")),
-        };
-        format!("**Archive-path guard** — {scope}: {}", self.reason)
-    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -230,6 +203,32 @@ impl Cell {
             };
         }
         self.selection_reason.clone()
+    }
+}
+
+/// The registered name of the archive-path guard companion suite.
+const ARCHIVE_GUARD: &str = "archive-path-guard";
+
+/// What the plan intends for the archive-path guard, from the cells CI
+/// dispatches: the ubuntu-latest lint cells that carry the guard.
+///
+/// The planner attaches companions before applying a prohibition, so a
+/// prohibited cell still names the guard it would have run. The sentence
+/// describes the plan, never a scan result, and `just ci-local`'s `jq`
+/// fallback prints the same three sentences from the same cells.
+fn guard_intent(plan: &Plan) -> &'static str {
+    let guarded = plan
+        .cells
+        .iter()
+        .filter(|cell| cell.gate == "lint" && cell.environment == "ubuntu-latest")
+        .filter(|cell| cell.companions.iter().any(|companion| companion.name == ARCHIVE_GUARD))
+        .collect::<Vec<_>>();
+    if guarded.iter().any(|cell| cell.execution == "execute") {
+        "Archive-path guard — full-tree scan of the eligible corpus planned."
+    } else if guarded.iter().any(|cell| cell.state == "prohibited") {
+        "Archive-path guard — full-tree scan prohibited."
+    } else {
+        "Archive-path guard — no guard execution planned."
     }
 }
 
@@ -430,7 +429,7 @@ fn render(plan: &Plan, term: &Terminal) -> String {
         out.push('\n');
     }
 
-    out.push_str(&Prose::new(plan.archive_guard.summary()).render(term));
+    out.push_str(&Prose::new(guard_intent(plan)).render(term));
     out.push('\n');
 
     // Spec section 7: the absence of scheduled work is a decision a reviewer

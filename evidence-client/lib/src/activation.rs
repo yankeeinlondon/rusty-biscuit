@@ -1,6 +1,6 @@
 //! The one capability decision that selects the attempt-proof generations.
 //!
-//! Planning writes resolved-plan 8, captures write version-1 cell records,
+//! Planning writes resolved-plan 10, captures write version-1 cell records,
 //! and hosted jobs write version-1 envelopes until canonical main enables
 //! more: its authority is `r2` and its trusted pin's compatibility document
 //! advertises every [`REQUIRED_EXISTING`] and [`REQUIRED_INTRODUCED`]
@@ -128,9 +128,9 @@ pub enum PinReading {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ActivationState {
-    /// The previous generations: plan 8, version-1 records and envelopes.
+    /// The previous generations: plan 10, version-1 records and envelopes.
     Legacy,
-    /// The attempt-proof generations: plan 9, version-2 records and envelopes.
+    /// The attempt-proof generations: plan 11, version-2 records and envelopes.
     Active,
     /// Main may have moved past this client: no evidence credit and no new
     /// writes.

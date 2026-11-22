@@ -225,7 +225,6 @@ class HostedFixture(unittest.TestCase):
             "change_inventory": affected_scope.change_inventory(
                 ["alpha/src/lib.rs", "beta/src/lib.rs"], False
             ),
-            "archive_guard": plan_fixtures.archive_guard(["alpha/src/lib.rs"]),
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [

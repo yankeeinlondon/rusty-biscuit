@@ -197,9 +197,9 @@ class CiLocalTests(unittest.TestCase):
             }
             (root / "scope.json").write_text(json.dumps(scope), encoding="utf-8")
             # The recipe hands the planner `--plan-out`; the canonical plan it
-            # writes there is what the loop and the archive-path guard's scan
-            # scope come from, so the stub has to produce it rather than only
-            # stdout.
+            # writes there is what the loop and the archive-path guard's
+            # attachment come from, so the stub has to produce it rather than
+            # only stdout.
             (root / "plan.json").write_text(
                 json.dumps({"packages": packages, "cells": cells, **(plan_fields or {})}),
                 encoding="utf-8",
@@ -214,23 +214,17 @@ class CiLocalTests(unittest.TestCase):
                 "print(Path('scope.json').read_text())\n",
                 encoding="utf-8",
             )
-            # Records the invocation and the plan the recipe pointed it at.
-            # The RECIPE each suite runs is `companion_suites.py`'s to resolve
-            # from `SUITE_REGISTRY`, which
-            # `test_the_guard_runs_through_the_registrys_canonical_recipe`
+            # Records each invocation's arguments, one line per invocation, so
+            # the log's length is the invocation count. The RECIPE each suite
+            # runs is `companion_suites.py`'s to resolve from `SUITE_REGISTRY`,
+            # which `test_the_guard_runs_through_the_registrys_canonical_recipe`
             # pins against the real module.
             (scripts / "companion_suites.py").write_text(
                 "#!/usr/bin/env python3\n"
                 "import json, os, sys\n"
                 "argv = sys.argv[1:]\n"
-                "from pathlib import Path\n"
-                'named = os.environ.get("BISCUIT_ARCHIVE_GUARD_PLAN")\n'
-                "# Read here, not in the test: the recipe deletes its scratch\n"
-                "# plan on exit, and the contract is what the guard WOULD have\n"
-                "# scanned at the moment it was invoked.\n"
-                'plan = Path(named).read_text(encoding="utf-8") if named and Path(named).is_file() else None\n'
                 'with open(os.environ["TEST_COMPANION_LOG"], "a", encoding="utf-8") as log:\n'
-                '    log.write(json.dumps({"args": argv, "plan": named, "plan_text": plan}) + "\\n")\n'
+                '    log.write(json.dumps({"args": argv}) + "\\n")\n'
                 'out = argv[argv.index("--out") + 1]\n'
                 'open(out, "w", encoding="utf-8").write("{}\\n")\n',
                 encoding="utf-8",
@@ -586,12 +580,6 @@ GUARD_PLAN = {
             "companions": [{"name": "archive-path-guard"}],
         }
     ],
-    "archive_guard": {
-        "selected": True,
-        "mode": "changed",
-        "paths": ["darkmatter/dmls/src/lib.rs"],
-        "reason": "this run carries a change inventory",
-    },
 }
 
 
@@ -605,21 +593,30 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
     and a silent local pass would read as if it had.
     """
 
-    def guard_run(self, capture: dict) -> list[dict]:
-        """One `ci-local --all --l2` over the ordinary fixture plus the guard cell."""
+    def guard_run(
+        self,
+        capture: dict,
+        guard_cell: dict | None = None,
+        arguments: Sequence[str] = ("--all", "--l2"),
+    ) -> list[dict]:
+        """One `ci-local` over the ordinary fixture plus one guard-owner cell.
+
+        `guard_cell` replaces `GUARD_PLAN`'s executing guard cell.
+        """
         ordinary = [gate_loop_package(name) for name in ("parallel", "serial")]
         return CiLocalTests.run_recipe(
             self,
             packages=[*ordinary, GUARD_PACKAGE],
             cells=[
                 *(cell for record in ordinary for cell in gate_loop_cells(record["package"])),
-                *GUARD_PLAN["cells"],
+                guard_cell if guard_cell is not None else GUARD_PLAN["cells"][0],
             ],
             plan_fields={key: value for key, value in GUARD_PLAN.items() if key != "cells"},
+            arguments=arguments,
             output=capture,
         )
 
-    def test_a_planned_guard_cell_runs_against_the_plan_this_run_resolved(self) -> None:
+    def test_a_planned_guard_cell_runs_once_with_the_canonical_arguments(self) -> None:
         capture: dict = {}
         self.guard_run(capture)
 
@@ -628,23 +625,48 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
             len(capture["companions"]),
             f"the guard must run exactly once: {capture['companions']}",
         )
-        invocation = capture["companions"][0]
-        arguments = dict(zip(invocation["args"][0::2], invocation["args"][1::2]))
-        self.assertEqual(["archive-path-guard"], json.loads(arguments["--suites"]))
-        self.assertEqual("ubuntu-latest", arguments["--environment"])
-        self.assertEqual("lint", arguments["--gate"])
-
-        # The scan scope is the plan this run just resolved, not a diff the
-        # guard re-derived: the file the variable names IS the plan document.
-        self.assertTrue(invocation["plan"], "BISCUIT_ARCHIVE_GUARD_PLAN must be set")
-        self.assertIsNotNone(
-            invocation["plan_text"],
-            f"the variable named {invocation['plan']}, which did not exist",
-        )
+        arguments = capture["companions"][0]["args"]
         self.assertEqual(
-            GUARD_PLAN["archive_guard"],
-            json.loads(invocation["plan_text"])["archive_guard"],
+            [
+                "--suites", '["archive-path-guard"]',
+                "--environment", "ubuntu-latest",
+                "--gate", "lint",
+                "--out",
+            ],
+            arguments[:-1],
         )
+        self.assertTrue(arguments[-1].endswith("/archive-path-guard.json"), arguments)
+
+    def test_no_guard_runs_without_the_lint_gate(self) -> None:
+        capture: dict = {}
+        self.guard_run(capture, arguments=("--all", "--test-only"))
+        self.assertEqual([], capture["companions"])
+
+    def test_no_guard_runs_without_an_executing_ubuntu_guard_attachment(self) -> None:
+        executing = GUARD_PLAN["cells"][0]
+        cases = {
+            # A lint cell the guard is not attached to.
+            "no attachment": {**executing, "companions": []},
+            "omitted companions": {
+                key: value for key, value in executing.items() if key != "companions"
+            },
+            # The planner attaches companions before applying a prohibition,
+            # so a prohibited cell still names the guard it must not launch.
+            "prohibited": {
+                **executing,
+                "execution": "omit",
+                "origin": "none",
+                "state": "prohibited",
+                "prohibition": {"owner": "ken", "reason": "fixture", "expiry": "2099-01-01"},
+            },
+            "another environment": {**executing, "environment": "macos-latest"},
+        }
+        for name, cell in cases.items():
+            with self.subTest(name):
+                capture: dict = {}
+                self.guard_run(capture, guard_cell=cell)
+                self.assertEqual([], capture["companions"])
+                self.assertNotIn("OUTSTANDING", capture["stdout"])
 
     def test_the_guard_runs_through_the_registrys_canonical_recipe(self) -> None:
         # The recipe string itself is `companion_suites.py`'s to resolve, from
@@ -1067,7 +1089,6 @@ class PlanSurfaceTests(unittest.TestCase):
             "change_inventory": change_inventory(
                 ["docs/topics/ci-cd.md", "alpha/README.md"], False
             ),
-            "archive_guard": plan_fixtures.archive_guard(),
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [],
@@ -1172,7 +1193,6 @@ class PlanSurfaceTests(unittest.TestCase):
             # The real producer, so a fixture plan cannot describe a shape the
             # planner no longer emits.
             "change_inventory": change_inventory(["alpha/src/lib.rs"], False),
-            "archive_guard": plan_fixtures.archive_guard(["alpha/src/lib.rs"]),
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [
@@ -1409,6 +1429,59 @@ class PlanSurfaceTests(unittest.TestCase):
             "the rendered inventory must be the written plan's, not a second one",
         )
 
+    def guard_plan(self, attachment: str) -> dict:
+        """The package plan plus one ubuntu-latest lint cell for `alpha`.
+
+        `attachment` is `executing`, `prohibited`, or `absent` (the cell omits
+        `companions`, as every cell no companion attaches to does).
+        """
+        document = self.resolved_plan(True)
+        lint = {
+            "package": "alpha",
+            "area": "pkg",
+            "environment": "ubuntu-latest",
+            "gate": "lint",
+            "execution": "execute",
+            "origin": "ci",
+            "state": "pending",
+            "reusable": False,
+            "target_kinds": ["lib", "test"],
+            "compile_coverage_from": None,
+            "selection_reason": "source change",
+        }
+        if attachment != "absent":
+            lint["companions"] = affected_scope.companion_records(
+                [affected_scope.ARCHIVE_GUARD_SUITE], "ubuntu-latest", "lint"
+            )
+        if attachment == "prohibited":
+            lint.update(
+                execution="omit",
+                origin="none",
+                state="prohibited",
+                prohibition={"owner": "ken", "reason": "fixture", "expiry": "2099-01-01"},
+            )
+            document["prohibited_cells"] = ["alpha/ubuntu-latest/lint"]
+        document["cells"].append(lint)
+        document["packages"][0]["gates"].append("lint")
+        document["job_estimate"] = len(document["cells"])
+        return plan_fixtures.finalize_plan(document)
+
+    def test_the_fallback_states_the_guard_intent_of_the_dispatch_cells(self) -> None:
+        # The same three sentences `ci-plan`'s `guard_intent` renders, from the
+        # same cells: the jq fallback runs because no `ci-plan` binary is built
+        # in the fixture root.
+        cases = (
+            ("executing", "Archive-path guard — full-tree scan of the eligible corpus planned."),
+            ("prohibited", "Archive-path guard — full-tree scan prohibited."),
+            ("absent", "Archive-path guard — no guard execution planned."),
+        )
+        for attachment, sentence in cases:
+            with self.subTest(attachment):
+                result = self.run_plan(document=self.guard_plan(attachment))
+                lines = [line for line in result.stdout.splitlines() if "Archive-path guard" in line]
+                self.assertEqual([sentence], lines, result.stdout + result.stderr)
+                self.assertEqual(attachment == "prohibited", result.returncode != 0, result.stderr)
+
     def test_a_documentation_only_plan_names_its_documents_and_requires_no_test(
         self,
     ) -> None:
@@ -1505,14 +1578,14 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
     #: one makes on `r2`, keyed by state.
     DECISIONS = {
         "legacy": {"state": "legacy", "reason": "pin-not-capable", "detail": "fixture", "authority": "r2",
-                   "plan_generation": 8, "proof_writes": "legacy", "envelope_version": 1,
-                   "credit": True, "writes": True},
+                   "plan_generation": schema.RESOLVED_PLAN_SCHEMA_VERSION, "proof_writes": "legacy",
+                   "envelope_version": 1, "credit": True, "writes": True},
         "active": {"state": "active", "reason": "enabled", "detail": "fixture", "authority": "r2",
-                   "plan_generation": 9, "proof_writes": "attempt-proof", "envelope_version": 2,
-                   "credit": True, "writes": True},
+                   "plan_generation": schema.REPORTING_PLAN_SCHEMA_VERSION, "proof_writes": "attempt-proof",
+                   "envelope_version": 2, "credit": True, "writes": True},
         "refused": {"state": "refused", "reason": "runtime-not-capable", "detail": "fixture", "authority": "r2",
-                    "plan_generation": 8, "proof_writes": "legacy", "envelope_version": 1,
-                    "credit": False, "writes": False},
+                    "plan_generation": schema.RESOLVED_PLAN_SCHEMA_VERSION, "proof_writes": "legacy",
+                    "envelope_version": 1, "credit": False, "writes": False},
     }
 
     def preview(self, authority: str | None, verify_exit: str = "",
@@ -1594,15 +1667,22 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         (verify,) = [c for c in calls if c[:2] == ["evidence-client", "verify"]]
         self.assertIn("--head", verify)
         self.assertTrue(self.overlaid(calls), calls)
-        self.assertEqual([False, False], self.planned_generations(calls), "a legacy decision plans generation 8")
+        self.assertEqual([False, False], self.planned_generations(calls), "a legacy decision plans generation 10")
 
-    def test_an_active_decision_previews_generation_9_with_reuse(self) -> None:
+    def test_an_active_decision_previews_generation_11_with_reuse(self) -> None:
         result, calls = self.preview("r2", activation="active")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertTrue([c for c in calls if c[:2] == ["evidence-client", "verify"]], calls)
-        self.assertEqual([True, True], self.planned_generations(calls), "the plan and its overlay are generation 9")
+        self.assertEqual([True, True], self.planned_generations(calls), "the plan and its overlay are generation 11")
         for call in (c for c in calls if c[0] == "planner"):
-            self.assertEqual("9", call[call.index("--plan-generation") + 1])
+            self.assertEqual("11", call[call.index("--plan-generation") + 1])
+
+    def test_an_active_decision_naming_retired_generation_9_asks_for_no_generation(self) -> None:
+        # The reporting generation before the scan-scope member was retired.
+        retired = json.dumps({**self.DECISIONS["active"], "plan_generation": 9})
+        result, calls = self.preview("r2", activation=retired)
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual([False, False], self.planned_generations(calls), calls)
 
     def test_a_refused_or_unreadable_decision_previews_no_reuse_and_says_so(self) -> None:
         for activation, why in (("refused", "refused (runtime-not-capable)"),
@@ -1727,9 +1807,6 @@ class PlanFedRunTests(unittest.TestCase):
             # planner no longer emits.
             "change_inventory": change_inventory(
                 ["alpha/src/lib.rs", "beta/src/lib.rs"], False
-            ),
-            "archive_guard": plan_fixtures.archive_guard(
-                ["alpha/src/lib.rs", "beta/src/lib.rs"]
             ),
             "full_scope": False,
             "full_scope_gates": [],
@@ -2826,14 +2903,14 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertTrue(inventory["diff_available"])
         self.assertEqual([DELETED_FILE], inventory["deleted"])
         changed = {path for paths in inventory["paths"].values() for path in paths}
-        # A deletion changed: it is in its bucket AND declared removed.
+        # A deletion changed: it is in its bucket AND declared removed, while
+        # the rename's destination is an ordinary changed path.
         self.assertIn(DELETED_FILE, changed)
-        # The guard therefore scans the file that still exists and skips the
-        # one that does not, rather than reading both absences the same way.
-        guard = run.plan["archive_guard"]
-        self.assertEqual("changed", guard["mode"])
-        self.assertIn(RENAMED_TO, guard["paths"])
-        self.assertNotIn(DELETED_FILE, guard["paths"])
+        self.assertIn(RENAMED_TO, changed)
+        self.assertNotIn(RENAMED_TO, inventory["deleted"])
+        for call in run.planner_calls:
+            if "--deleted" in call:
+                self.assertEqual(DELETED_FILE, call[call.index("--deleted") + 1], call)
 
     def test_a_renames_source_is_neither_changed_nor_deleted(self) -> None:
         # The unexpectedly-missing path, produced the only way a real diff

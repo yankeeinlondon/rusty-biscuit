@@ -93,14 +93,19 @@ pub struct Generation {
 
 /// The plan generation the planner writes
 /// (`schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 8;
+pub const RESOLVED_PLAN_SCHEMA_VERSION: u32 = 10;
 
 /// The plan generation that carries the reporting facts
 /// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`). The highest this client
 /// reads, so it is the `resolved-plan` generation [`EXISTING`] advertises: a
 /// pin that advertises it can read every plan the planner may be switched to
 /// write.
-pub const REPORTING_PLAN_SCHEMA_VERSION: u32 = 9;
+pub const REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
+
+/// The stored generation that carried the reporting arrays before version 11
+/// (`schema.py::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION`). Read as history,
+/// never written.
+pub const HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION: u32 = 9;
 
 /// Existing generations, unchanged by the move to R2.
 pub const EXISTING: &[Generation] = &[

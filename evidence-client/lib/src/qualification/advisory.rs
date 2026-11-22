@@ -1,5 +1,5 @@
 //! The `ci-evidence-advisory` document (version 1): what one checked
-//! evaluation says about every requirement of a version-9 plan, for the
+//! evaluation says about every requirement of a reporting plan, for the
 //! advisory report.
 //!
 //! It is built only from validated decision data ([`VerificationResult`]):
@@ -20,7 +20,7 @@ use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, Scope};
 use crate::storage::{ETag, ObjectKey};
 
-use super::plan::{PLAN_SIZE_LIMIT, Plan, PlanGeneration};
+use super::plan::{PLAN_SIZE_LIMIT, Plan};
 use super::{
     CellOutcome, ConsultedInboxRef, ConsultedVersion, FRESHNESS_ROUNDS, Outcome, SourceAvailability,
     SourceOutage, SourceState, VerificationResult,
@@ -126,7 +126,7 @@ fn problem(problems: &mut Vec<Problem>, pointer: &str, detail: &str) {
 
 /// The plan cells an advisory must report, dispatch cells first.
 fn expected_cells(plan: &Plan) -> Result<Vec<(CellKey, bool)>, String> {
-    if plan.generation() != PlanGeneration::V9 {
+    if !plan.generation().reports() {
         return Err(format!(
             "a version {} plan states no reporting requirements, so it has no advisory",
             plan.generation().number()
@@ -141,7 +141,7 @@ impl Advisory {
     ///
     /// # Errors
     ///
-    /// [`EvidenceError::InvalidInput`] when `plan` is not version 9, the
+    /// [`EvidenceError::InvalidInput`] when `plan` carries no reporting arrays, the
     /// result was evaluated for another head or for other cells, or a
     /// consulted ref, key, or ETag is not a plain spelling.
     pub fn from_result(
@@ -243,7 +243,7 @@ impl Advisory {
     }
 
     /// Loads and validates advisory bytes bound to `binding` against the
-    /// version-9 `plan` they report on. `source` names the file in an error.
+    /// reporting `plan` they report on. `source` names the file in an error.
     ///
     /// # Errors
     ///

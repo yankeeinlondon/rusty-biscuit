@@ -275,8 +275,8 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
     # Lint-only on purpose, and the one entry with no `recipe`: a source-policy
     # scan has no test half to attach to an L1 cell. Without that omission the
     # guard would run twice on Linux — once as `test-toolkit`'s L1 companion and
-    # once in its lint cell — and its changed-file scope would be applied to a
-    # cell whose evidence rules are the package's, not the scan's.
+    # once in its lint cell — and the scan would run in a cell whose evidence
+    # rules are the package's, not the scan's.
     "archive-path-guard": {
         "owner": "test-toolkit",
         "kind": "companion",
@@ -342,13 +342,12 @@ SUITE_OWNER_PREFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (
 SUITE_OWNER_PATHS: dict[str, tuple[str, ...]] = {
     # Cross-language by construction: `test_schema.py` and
     # `tools/test-toolkit/tests/ci_workflow_contracts.rs` read the same bytes,
-    # which is the only reason these two documents are shipped at all. A change
-    # that selected the Python half alone would let the two readers disagree
-    # unobserved. Named one by one, not by a `schemas/` prefix: that directory
+    # which is the only reason this document is shipped at all. A change that
+    # selected the Python half alone would let the two readers disagree
+    # unobserved. Named exactly, not by a `schemas/` prefix: that directory
     # also holds documentation and is where an unrelated future schema would
     # land, and neither is an input the Rust suite reads. Those keep the
     # `.github/ci/` prefix's `repo-deps` selection.
-    ".github/ci/schemas/archive_guard_cases.json": ("repo-deps", "test-toolkit"),
     ".github/ci/schemas/contract.json": ("repo-deps", "test-toolkit"),
     "pnpm-lock.yaml": ("test-toolkit",),
     "pnpm-workspace.yaml": ("test-toolkit",),
@@ -406,16 +405,19 @@ AREA_DRIFT_PATHS = {
 # that `ci-gate` folds; the miss it prevents is silent.
 AREA_DRIFT_MANIFEST = "Cargo.toml"
 
-# The archive-path guard (fixes/2026-09-19-less-brittle). It scans repository
-# source for compile-time paths that do not survive an archived run, so the
-# files it checks are almost never its owner's: package ownership selects it
-# nowhere, and violations accumulated until an unrelated change happened to
-# select `test-toolkit`. Selection follows the scanned source instead.
+# The archive-path guard (fixes/2026-09-19-less-brittle). It scans every
+# eligible Rust file in the checkout for compile-time paths that do not survive
+# an archived run, so the files that make it worth running are almost never its
+# owner's: package ownership alone would select it only when an unrelated
+# change happened to select `test-toolkit`. Selection follows changes to
+# eligible source and to the guard's own inputs instead; what it scans is
+# always the whole tree, and the plan records no scan scope.
 ARCHIVE_GUARD_SUITE = "archive-path-guard"
 
 # Mirrors `test_toolkit::archive_guard::SKIPPED_DIRS`. The two are one policy —
-# a path the planner selects and the scanner then refuses is a cell that ran
-# nothing — and `tools/test-toolkit/tests/ci_workflow_contracts.rs` asserts the
+# a file the scanner checks but whose change selects no scan lets a violation
+# land unchecked, and one the scanner skips selects a scan with nothing new to
+# check — and `tools/test-toolkit/tests/ci_workflow_contracts.rs` asserts the
 # agreement across the language boundary. Matched against any path component,
 # so `examples` excludes every package's.
 ARCHIVE_GUARD_SKIPPED_DIRS = frozenset({
@@ -425,12 +427,11 @@ ARCHIVE_GUARD_SKIPPED_DIRS = frozenset({
 
 # The guard's own inputs, by exact path: the matcher, its fixture corpus, the
 # driver, the exemption list, the canonical recipe, this selection rule, and
-# the registry and execution configuration that decide whether the scan runs
-# and under which scope.
+# the registry and execution configuration that decide whether the scan runs.
 #
 # The admission rule is ownership, not topic: a file belongs here when it
 # carries configuration whose ONLY consumer is this guard, so a change to it
-# can silently alter whether the guard runs or what it scans while every other
+# can silently alter whether the guard runs or what it reports while every other
 # check stays green. That is what keeps this a narrow list rather than a rule
 # that every workflow, manifest, or lockfile edit selects the guard.
 #
@@ -443,14 +444,12 @@ ARCHIVE_GUARD_SKIPPED_DIRS = frozenset({
 #   `[package.metadata.ci.tests] companion-suites` is the only declaration that
 #   attaches `archive-path-guard` to an owner. Drop the entry and every other
 #   gate stays green while the scan never runs again.
-# - `_package-ci.yml` holds the guard's two execution controls — the
-#   `BISCUIT_ARCHIVE_GUARD_PLAN` export, whose only reader is the guard, and
-#   the companions-only status fold that makes a guard-only cell's verdict its
+# - `_package-ci.yml` holds the guard's execution control: the
+#   companions-only status fold that makes a guard-only cell's verdict its
 #   companion's. It already selects `test-toolkit` through
 #   `SUITE_OWNER_PREFIXES`, so its lint cell and the attached companion exist
-#   either way; what the entry buys is a plan that says the scan was selected
-#   and under which mode, instead of an empty unselected scan running
-#   incidentally.
+#   either way; what the entry buys is a cell whose selection reason says the
+#   guard was selected, instead of a scan running incidentally.
 # - `cell_contract.py` is the sole conduit for a cell's `companions_only`: the
 #   lint job reads it from `steps.cell.outputs`, never from a workflow input.
 #   Like `affected_scope.py` it lives under the skipped `scripts/` directory.
@@ -464,11 +463,13 @@ ARCHIVE_GUARD_SKIPPED_DIRS = frozenset({
 # - `.github/ci/environments.json` decides whether Linux is scheduled at all.
 #   When it is not, the guard cannot run anywhere, so selecting it from that
 #   change would schedule nothing.
-# - `scripts/ci/schema.py` and its generated `contract.json` VALIDATE the
-#   `archive_guard` block; the emitter is `archive_guard_scope` in this file,
-#   already owned. A validator-only change the emitter does not follow fails
-#   the planner and `test_schema.py` / `test_resolved_plan.py`, which
-#   `scripts/` ownership already selects.
+# - `scripts/ci/schema.py` and its generated `contract.json` validate the
+#   cells and companions the guard's selection is recorded in, but no
+#   guard-specific field; the selection rule is
+#   `archive_guard_selection_reason` in this file, already owned. A
+#   validator-only change the planner does not follow fails the planner and
+#   `test_schema.py` / `test_resolved_plan.py`, which `scripts/` ownership
+#   already selects.
 # - `just/ci-local.just` drives the guard locally. No CI guard execution runs
 #   it, so scheduling one answers nothing about it; `ci_workflow_contracts` and
 #   `test_ci_local.py` are what cover that path.
@@ -3132,8 +3133,8 @@ def never_reusable(cell: dict[str, Any]) -> bool:
 
     A check that compiles unchanged dependents proves their consumer closure,
     which is not the package cell's reuse identity; a cell carrying the
-    archive-path guard proves a scan of the plan's selected files, which no
-    report records. Both keep executing in every generation.
+    archive-path guard proves a scan of the whole checkout, which no evidence
+    identity covers. Both keep executing in every generation.
     """
     if cell["gate"] == "check" and cell.get("dependents"):
         return True
@@ -4084,8 +4085,9 @@ def guard_owner_accounting(plan: dict[str, Any]) -> dict[str, Any]:
 def fresh_output_guard_demand(plan: dict[str, Any]) -> list[dict[str, Any]]:
     """The `{producer, native}` owners that must run Schematic's fresh-output guard.
 
-    A version-9 plan states its selection, and an empty list schedules no
-    guard. A version-8 or -7 plan does not, and its `builds` are pruned by
+    A reporting-generation plan (the current one or historical version 9)
+    states its selection, and an empty list schedules no guard. Any other
+    readable or historical plan does not, and its `builds` are pruned by
     reuse, so the selection is unknown and is answered conservatively: once on
     the producer of every environment where the plan carries a
     `schematic-gen` test cell, whatever that cell's execution or state.
@@ -4095,14 +4097,20 @@ def fresh_output_guard_demand(plan: dict[str, Any]) -> list[dict[str, Any]]:
     Raises ``ValueError`` for any other generation.
     """
     version = plan.get("schema_version")
-    if schema.is_version(version, schema.REPORTING_PLAN_SCHEMA_VERSION):
+    if any(
+        schema.is_version(version, reporting)
+        for reporting in (
+            schema.REPORTING_PLAN_SCHEMA_VERSION,
+            schema.HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION,
+        )
+    ):
         return [
             {"producer": entry["producer"], "native": list(entry["native"])}
             for entry in plan["fresh_output_guards"]
         ]
     if not any(
         schema.is_version(version, known)
-        for known in (schema.RESOLVED_PLAN_SCHEMA_VERSION, schema.HISTORICAL_PLAN_SCHEMA_VERSION)
+        for known in (schema.RESOLVED_PLAN_SCHEMA_VERSION, *schema.HISTORICAL_PLAN_SCHEMA_VERSIONS)
     ):
         raise ValueError(f"resolved plan version {version!r} states no fresh-output guard rule")
     natives = next(
@@ -4225,8 +4233,8 @@ def merge_selections(selections: Sequence[dict[str, Any]]) -> dict[str, Any]:
 
     Groups plan disjoint environments, so their cells never collide; a package
     selected by two groups keeps one record whose gates cover both. The change
-    inventory and archive guard describe the diff, so they come from the first
-    group that has one (an incremental group), falling back to the first. A
+    inventory describes the diff, so it comes from the first group that has
+    one (an incremental group), falling back to the first. A
     plan is `full_scope` only when every group is: a full-scope environment
     beside an incremental one must not relabel the incremental one's areas.
     """
@@ -4267,7 +4275,6 @@ def merge_selections(selections: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "full_scope": all_full,
         "full_gates": set(selections[0]["full_gates"]) if all_full else set(),
         "inventory": described["inventory"],
-        "guard": described["guard"],
     }
 
 
@@ -4625,9 +4632,9 @@ def calculate_scope(
 
     `deleted` is the subset of `files` the diff reports as removed. It is a
     separate input because a name-only diff cannot distinguish a deletion from
-    a missing file; the change inventory and the archive-path guard's scope
-    both read it, the guard because a removed Rust file triggers exemption
-    maintenance and has nothing left to scan.
+    a missing file; the change inventory and the archive-path guard's
+    selection both read it, the guard because a removed Rust file triggers
+    exemption maintenance even though nothing of it is left to scan.
 
     `renamed_from` is the old name of each renamed path. It is in neither list
     above — the path set describes the tree after the change — and is read
@@ -4912,13 +4919,11 @@ def calculate_scope(
             if release_packages is not None
             else change_inventory(files, full_scope, deleted)
         )
-        guard = archive_guard_scope(
+        guard_reason = archive_guard_selection_reason(
             files,
             full_scope,
             deleted,
             {environment["name"] for environment in cell_environments},
-            event,
-            inventory["diff_available"],
         )
         guard_owner = SUITE_REGISTRY[ARCHIVE_GUARD_SUITE]["owner"]
         # Already-selected is the other half of the contract and needs no code: the
@@ -4928,19 +4933,17 @@ def calculate_scope(
         # that lost it is caught by `validate_suite_registry`, which is where an
         # unclaimed suite belongs.
         if (
-            guard["selected"]
+            guard_reason is not None
             and guard_owner not in set(impacted)
             and policy.get(guard_owner, {}).get("gates")
         ):
             owner_id = packages_by_name[guard_owner]["id"]
-            scanned = guard.get("paths") or []
-            trigger = f"changed path {scanned[0]}" if scanned else guard["reason"]
             record, owned = archive_guard_only_selection(
                 policy[guard_owner],
                 package_area(manifest_directory(root, packages[owner_id])),
                 cell_environments,
-                f"archive-path guard selected by {trigger}; this lint cell runs the "
-                f"guard alone and no other {guard_owner} work",
+                f"archive-path guard selected by {guard_reason}; this lint cell runs "
+                f"the guard alone and no other {guard_owner} work",
                 native_closure(owner_id, graph, packages, policy),
                 closure_directories(owner_id, root, graph, packages),
                 plan_generation,
@@ -4949,7 +4952,8 @@ def calculate_scope(
                 package_records.append(record)
                 cells.extend(owned)
                 # The area's selection reason must not claim a source change it
-                # never saw: what selected the guard was source in another area.
+                # never saw: what selected the guard was a trigger outside the
+                # owner's own source.
                 suite_ids = suite_ids | {owner_id}
                 # `reverse_ids` was settled before this selection existed. An owner
                 # that is also an unchanged direct dependent now holds a record, and
@@ -4981,7 +4985,6 @@ def calculate_scope(
             "full_scope": full_scope,
             "full_gates": full_gates,
             "inventory": inventory,
-            "guard": guard,
         }
 
     by_name = {environment["name"]: environment for environment in cell_environments}
@@ -5071,7 +5074,6 @@ def calculate_scope(
     full_scope = selection["full_scope"]
     full_gates = selection["full_gates"]
     inventory = selection["inventory"]
-    guard = selection["guard"]
     files = selection["files"]
 
     reporting: dict[str, Any] = {}
@@ -5168,7 +5170,6 @@ def calculate_scope(
         "head": head,
         "change_class": outcomes["change_class"],
         "change_inventory": inventory,
-        "archive_guard": guard,
         "full_scope": full_scope,
         "full_scope_gates": sorted(full_gates, key=GATES.index),
         "areas": area_records(
@@ -5205,8 +5206,8 @@ def calculate_scope(
     if event is not None:
         plan["event"] = event
     # The committed toolchain an attempt proof's compiler is compared with.
-    # Only the reporting generation carries it, so a version-8 plan's bytes
-    # are unchanged.
+    # Only the reporting generation carries it, so the default generation's
+    # bytes are unchanged.
     if select_first:
         plan["rust_toolchain"] = rust_channel(root)
     if deferred_environments:
@@ -5643,8 +5644,9 @@ def archive_guard_eligible(path: str) -> bool:
     correct answer.
 
     The guard's own three sources are deliberately NOT excluded here. The
-    scanner refuses them and reports them as ineligible, which is visible; a
-    second exclusion list on this side would be a second thing to keep in step.
+    scanner skips them, but they are owned inputs ([`ARCHIVE_GUARD_OWN_INPUTS`])
+    and select the guard either way; a second exclusion list on this side would
+    be a second thing to keep in step.
     """
     if not path.endswith(".rs"):
         return False
@@ -5664,102 +5666,33 @@ def archive_guard_triggered(path: str) -> bool:
     return archive_guard_eligible(path) or path in ARCHIVE_GUARD_OWN_INPUTS
 
 
-def archive_guard_scope(
+def archive_guard_selection_reason(
     files: Sequence[str],
     full_scope: bool,
     deleted: Sequence[str],
     scheduled: set[str],
-    event: str | None,
-    diff_available: bool,
-) -> dict[str, Any]:
-    """The archive-path guard's scan scope for one event.
+) -> str | None:
+    """Why this run selects the archive-path guard, or `None` when it does not.
 
-    The plan's one answer to "does the guard run, and over what". Exactly one
-    of three shapes, each carrying a non-empty `reason`:
-
-    - `{"selected": false, "reason": …}`
-    - `{"selected": true, "mode": "full", "reason": …}`
-    - `{"selected": true, "mode": "changed", "paths": [...], "reason": …}`
-
-    `paths` is present exactly in `changed` mode, and an explicitly empty list
-    is a real state — nothing eligible changed — that is never upgraded to a
-    full scan. Deleted paths still TRIGGER, because exemption maintenance has
-    to run when an exempted file disappears, but they are not listed for
-    scanning: there is nothing left to read.
-
-    The environment check comes before every mode decision. The guard is
-    Linux-only and must not force Linux into an event that excludes it; under
-    the current table a `schedule` run schedules WSL2 alone, so the nightly
-    records `selected: false` rather than adding a runner to it.
+    The guard always scans the whole eligible tree; this decides only whether
+    it runs. It runs on [`LINT_ENVIRONMENT`] alone and never forces that
+    environment into a run whose `scheduled` environments omit it, so without
+    it nothing is selected whatever changed. Otherwise a full-scope request
+    selects it, and so does any changed or deleted path that
+    [`archive_guard_triggered`] admits; the reason names the first such path
+    in sorted order, so one input yields one witness. A deletion triggers on
+    its own because exemption maintenance must run when an exempted file
+    disappears, even though nothing is left of it to scan.
     """
-    changed = normalized_paths(files)
-    removed = normalized_paths(deleted)
-    triggers = [path for path in changed + removed if archive_guard_triggered(path)]
-
-    # A full-workspace request selects every package, so it selects the guard
-    # too — there is no diff for a trigger to match against.
-    if not full_scope and not triggers:
-        return {
-            "selected": False,
-            "reason": (
-                "no scanned source and no owned guard input changed; a "
-                "documentation or unrelated configuration change selects no scan"
-            ),
-        }
-
     if LINT_ENVIRONMENT not in scheduled:
-        occasion = f"the {event} event" if event else "this run"
-        return {
-            "selected": False,
-            "reason": (
-                f"{occasion} schedules no {LINT_ENVIRONMENT} cell; the guard is "
-                f"hosted there alone and does not force it into an event that "
-                f"excludes it"
-            ),
-        }
-
+        return None
     if full_scope:
-        return {
-            "selected": True,
-            "mode": "full",
-            "reason": (
-                "explicit full-scope request; the whole eligible corpus is scanned"
-            ),
-        }
-    if not diff_available:
-        return {
-            "selected": True,
-            "mode": "full",
-            "reason": (
-                "no change inventory is available, so the eligible corpus cannot "
-                "be narrowed and is scanned whole"
-            ),
-        }
-    if event == "push":
-        return {
-            "selected": True,
-            "mode": "full",
-            "reason": (
-                "a push scans the whole eligible corpus; changed-file evidence "
-                "from a pull request proves nothing about the files it omitted"
-            ),
-        }
-
-    scanned = [
-        path
-        for path in changed
-        if archive_guard_eligible(path) and path not in set(removed)
-    ]
-    occasion = f"the {event} event" if event else "this run"
-    return {
-        "selected": True,
-        "mode": "changed",
-        "paths": scanned,
-        "reason": (
-            f"{occasion} carries a change inventory; {len(scanned)} eligible "
-            f"source path(s) are in scope and untouched files are not rescanned"
-        ),
-    }
+        return "full-scope request"
+    trigger = next(
+        (path for path in normalized_paths([*files, *deleted]) if archive_guard_triggered(path)),
+        None,
+    )
+    return None if trigger is None else f"changed path {trigger}"
 
 
 def archive_guard_only_selection(
@@ -5782,11 +5715,13 @@ def archive_guard_only_selection(
     `companions_only` marks that cell's required work as its companions rather
     than the package's own Clippy, which this selection did not ask for.
 
-    A cell carrying the guard is never reusable (`never_reusable`), which is
-    what the specification's "initially prefer non-reusable guard execution"
-    asks for: a changed-file pull request scan must never be presented as a
-    completed full-tree push scan, and no evidence identity here can represent
-    a scan's inputs.
+    `reason` is the whole selection reason the record and its cell carry;
+    the caller builds it from [`archive_guard_selection_reason`], so it names
+    the trigger and never claims a changed-file scan.
+
+    A cell carrying the guard is never reusable (`never_reusable`): the scan
+    reads every eligible file in the checkout, and no evidence identity here
+    represents those inputs.
     """
     lint_only = {**record, "tiers": [], "companion_suites": [ARCHIVE_GUARD_SUITE]}
     cells = package_cells(lint_only, area, [], environments, {}, generation=generation)

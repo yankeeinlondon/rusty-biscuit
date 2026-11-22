@@ -26,7 +26,7 @@ use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, bran
 use crate::storage::{ETag, ObjectBody, ObjectKey, ObjectStore};
 
 use super::inbox::{InboxReader, InboxSnapshot, VerifiedInbox, parsed, references};
-use super::plan::{Plan, PlanGeneration, PlannedCell};
+use super::plan::{Plan, PlannedCell};
 use super::{
     Availability, Candidate, CandidateDocument, CellState, CommandArtifacts, CommandCandidates,
     ConsultedInboxRef, ConsultedVersion, ProofFile, Retained, Source, SourceAvailability, SourceOutage,
@@ -114,7 +114,7 @@ pub async fn evaluate_sources(
     };
     let scopes = reader_scopes(forge, context, request.scope()).await?;
     let lookups = lookups(git, &evaluation, &head_tree).await?;
-    let commands = evaluation.plan().generation() == PlanGeneration::V9;
+    let commands = evaluation.plan().generation().reports();
     let mut reader = store.map(|store| Reader {
         store, keys: Keys::new(context), context, blobs: HashMap::new(), commands,
     });
@@ -486,7 +486,7 @@ struct Found {
     consulted: BTreeMap<ObjectKey, Option<ETag>>,
     /// Records that exist and do not validate, by the cells they concern.
     integrity: Vec<(Vec<CellKey>, String)>,
-    /// Command observations of a version-9 plan's lint and check cells.
+    /// Command observations of a reporting plan's lint and check cells.
     commands: CommandCandidates,
 }
 
@@ -641,7 +641,7 @@ struct Reader<'a> {
     /// Blobs read and verified in this evaluation, by SHA-256; `None` when
     /// absent. Never kept beyond one evaluation.
     blobs: HashMap<String, Option<Vec<u8>>>,
-    /// Whether command groups are read (a version-9 plan's lint and check).
+    /// Whether command groups are read (a reporting plan's lint and check).
     commands: bool,
 }
 

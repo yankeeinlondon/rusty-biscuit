@@ -7,7 +7,7 @@
 //!
 //! | Field | Rule |
 //! | --- | --- |
-//! | `schema_version` | the integer 7, 8, or 9 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
+//! | `schema_version` | the integer 7, 8, 9, 10, or 11 ([`PlanGeneration`]); read first, so another generation is refused before its shape is |
 //! | `packages` | absent (no closures) or a list of objects |
 //! | `packages[].package` | string |
 //! | `packages[].input_paths` | absent or `[]`: no closure (exact tree only); otherwise a list of strings; `null` is invalid |
@@ -25,10 +25,11 @@
 //!
 //! A `{package, environment, gate}` key may appear once among `cells`.
 //!
-//! Version 9 also carries the reporting arrays, read by [`reporting`] and
-//! exposed through [`Plan::reporting`]; a version 7 or 8 plan carrying any of
-//! them, or a `packages[].reporting_only`, is refused. An older generation's
-//! reporting facts are [`ReportingFacts::Unknown`], never an empty selection.
+//! Versions 11 and historical 9 also carry the reporting arrays
+//! ([`PlanGeneration::reports`]), read by [`reporting`] and exposed through
+//! [`Plan::reporting`]; a version 7, 8, or 10 plan carrying any of them, or a
+//! `packages[].reporting_only`, is refused. Such a generation's reporting
+//! facts are [`ReportingFacts::Unknown`], never an empty selection.
 
 use std::collections::BTreeSet;
 
@@ -74,10 +75,11 @@ pub struct PlannedCell {
     pub target_kinds: Vec<String>,
     pub dependents: Vec<String>,
     pub companions: Vec<PlannedCompanion>,
-    /// A version-9 plan's requirement features for the cell, which outlive
-    /// a pruned build record; `None` before version 9.
+    /// A reporting plan's requirement features for the cell, which outlive
+    /// a pruned build record; `None` for a generation without reporting
+    /// arrays.
     pub requirement_features: Option<String>,
-    /// Carried only as a version-9 reporting requirement: evaluated for the
+    /// Carried only as a reporting requirement: evaluated for the
     /// advisory, never dispatched or accepted for dispatch.
     pub reporting_only: bool,
 }
@@ -90,27 +92,44 @@ pub struct PlannedBuild {
 }
 
 /// A resolved-plan generation this reader accepts.
+///
+/// Versions 7, 8, and 9 are stored history: they also carry the retired
+/// `archive_guard` scan scope, which no reader here interprets. Versions 10
+/// and 11 are 8 and 9 without it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PlanGeneration {
     /// Historical: read for stored plans and hosted recovery.
     V7,
-    /// What the planner writes.
+    /// Historical: what the planner wrote before version 10.
     V8,
-    /// Version 8 plus the reporting arrays.
+    /// Historical: version 8 plus the reporting arrays.
     V9,
+    /// What the planner writes.
+    V10,
+    /// Version 10 plus the reporting arrays.
+    V11,
 }
 
 impl PlanGeneration {
     pub fn number(self) -> u32 {
         match self {
             Self::V7 => 7,
-            Self::V8 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
-            Self::V9 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V8 => 8,
+            Self::V9 => crate::contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION,
+            Self::V10 => crate::contracts::RESOLVED_PLAN_SCHEMA_VERSION,
+            Self::V11 => crate::contracts::REPORTING_PLAN_SCHEMA_VERSION,
         }
     }
 
+    /// Whether the generation carries the reporting arrays (version 11, or
+    /// historical 9), and with them the decided lint/check acceptance,
+    /// command observations, and stated fresh-output guards.
+    pub fn reports(self) -> bool {
+        matches!(self, Self::V9 | Self::V11)
+    }
+
     fn of(number: u64) -> Option<Self> {
-        [Self::V7, Self::V8, Self::V9]
+        [Self::V7, Self::V8, Self::V9, Self::V10, Self::V11]
             .into_iter()
             .find(|generation| u64::from(generation.number()) == number)
     }
@@ -119,10 +138,10 @@ impl PlanGeneration {
 /// What a plan says about pre-reuse requirements and fresh-output guards.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReportingFacts<'a> {
-    /// A version 7 or 8 plan states neither. A consumer runs every guard its
+    /// A version 7, 8, or 10 plan states neither. A consumer runs every guard its
     /// plan could need and reports no requirement as satisfied or absent.
     Unknown { generation: PlanGeneration },
-    /// A version 9 plan's statement; each list may be empty.
+    /// A version 11 (or historical 9) plan's statement; each list may be empty.
     Known(&'a Reporting),
 }
 
@@ -170,7 +189,7 @@ impl Plan {
     }
 
     /// The committed toolchain channel (`rust-toolchain.toml`) the plan was
-    /// resolved with; the planner states it from version 9.
+    /// resolved with; the planner states it in a reporting plan.
     pub fn rust_toolchain(&self) -> Option<&str> {
         self.rust_toolchain.as_deref()
     }
@@ -203,7 +222,7 @@ impl Plan {
     }
 
     /// `local_evidence._planned_features`: the features of the build the
-    /// cell names, or `""`. A version-9 cell's requirement features take
+    /// cell names, or `""`. A reporting plan's requirement features take
     /// precedence, because a reused cell's build record is pruned.
     pub fn planned_features<'a>(&'a self, planned: &'a PlannedCell) -> &'a str {
         if let Some(features) = &planned.requirement_features {
@@ -216,7 +235,7 @@ impl Plan {
             .map_or("", |build| build.features.as_str())
     }
 
-    /// The version-9 requirement row of `cell`, if the plan states one.
+    /// The reporting requirement row of `cell`, if the plan states one.
     pub fn requirement(&self, cell: &CellKey) -> Option<&Requirement> {
         self.reporting.as_ref()?.requirements().iter().find(|row| &row.cell == cell)
     }
@@ -231,7 +250,7 @@ impl Plan {
         }
     }
 
-    /// The plan qualification evaluates: for version 9, the dispatch cells
+    /// The plan qualification evaluates: for a reporting plan, the dispatch cells
     /// plus a [`PlannedCell::reporting_only`] cell for every requirement no
     /// dispatch cell covers; otherwise the plan itself.
     pub(crate) fn evaluation_plan(&self) -> Plan {
@@ -320,7 +339,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
     }
     let mut cells = cells;
     let reporting = match generation {
-        PlanGeneration::V9 => {
+        reporting if reporting.reports() => {
             let reporting = reporting::read(root, &cells, problems)?;
             for planned in &mut cells {
                 planned.requirement_features = reporting
@@ -348,7 +367,7 @@ fn read_plan(value: &Json, problems: &mut Vec<Problem>) -> Option<Plan> {
 }
 
 fn read_generation(root: &Object, problems: &mut Vec<Problem>) -> Option<PlanGeneration> {
-    let readable = "7, 8, or 9";
+    let readable = "7, 8, 9, 10, or 11";
     let detail = match root.get("schema_version") {
         None => format!("is required; this reader reads versions {readable}"),
         Some(value) => match value.as_u64() {

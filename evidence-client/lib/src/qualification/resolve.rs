@@ -24,7 +24,7 @@ use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, Unproved, gate_inpu
 use crate::keys::CellKey;
 
 use super::execution::{Expectation, test_refusal};
-use super::plan::{Plan, PlanGeneration};
+use super::plan::Plan;
 
 const NOTES_PREFIX: &str = "refs/notes/ci-local";
 /// `schema.UNRECORDED_MEASUREMENT`.
@@ -955,7 +955,7 @@ async fn qualification(
 /// With an attempt proof, the proof is compared with the plan
 /// ([`test_refusal`]). Without one (an observation no proof supplements, a
 /// receipt, or a version-1 receipt) an older plan keeps the entry's earlier
-/// standing, while a version-9 plan leaves it unproved: no observation or
+/// standing, while a reporting plan leaves it unproved: no observation or
 /// receipt field establishes checkout isolation or execution compatibility.
 fn execution_refusal(
     entry: &Entry,
@@ -971,7 +971,7 @@ fn execution_refusal(
         None => format!("{label} receipt"),
     };
     let (Some(proof), Some(observation)) = (&entry.proof, &entry.observation) else {
-        if plan.generation() != PlanGeneration::V9 {
+        if !plan.generation().reports() {
             return None;
         }
         if !planned.companions.is_empty() {

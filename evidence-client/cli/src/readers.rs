@@ -11,7 +11,7 @@ use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId};
 use evidence_client::inspection::{self, PendingRun, Run};
 use evidence_client::keys::branch_digest;
 use evidence_client::qualification::{
-    AdvisoryBinding, DecisionBinding, InboxReader, InboxRound, Plan, PlanGeneration, SourceOutage, SourceState,
+    AdvisoryBinding, DecisionBinding, InboxReader, InboxRound, Plan, SourceOutage, SourceState,
     VerificationRequest, VerificationResult, advisory_document, decision_document, evaluate_sources,
     input_descriptors, rejections_file_text,
 };
@@ -70,7 +70,7 @@ pub struct VerifyArgs {
     #[arg(long, conflicts_with_all = ["pull_request", "branch"])]
     migration_comparison: bool,
     /// Also write the `ci-evidence-advisory` document of the same
-    /// evaluation here (a version-9 plan only). Failing to write it is a
+    /// evaluation here (a reporting plan only). Failing to write it is a
     /// warning; the decision and exit status do not change.
     #[arg(long, value_name = "FILE", conflicts_with = "migration_comparison")]
     advisory: Option<PathBuf>,
@@ -191,9 +191,9 @@ async fn verify(args: &VerifyArgs) -> Result<(Rendered, u8), EvidenceError> {
         (None, None) => Scope::Main,
     };
     let plan = Plan::from_bytes(&plan_bytes, &args.plan.display().to_string())?;
-    if args.advisory.is_some() && plan.generation() != PlanGeneration::V9 {
+    if args.advisory.is_some() && !plan.generation().reports() {
         return Err(EvidenceError::InvalidInput(format!(
-            "{}: --advisory needs a version 9 plan, which states its reporting requirements; this is version {}",
+            "{}: --advisory needs a version 11 (or historical 9) plan, which states its reporting requirements; this is version {}",
             args.plan.display(),
             plan.generation().number()
         )));

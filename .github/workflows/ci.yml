@@ -287,8 +287,8 @@ jobs:
           set -euo pipefail
           rustup show
           generation_args=()
-          if [[ "${PLAN_GENERATION:-}" == "9" ]]; then
-            generation_args=(--plan-generation 9)
+          if [[ "${PLAN_GENERATION:-}" == "11" ]]; then
+            generation_args=(--plan-generation "$PLAN_GENERATION")
           fi
           python3 scripts/ci/affected_scope.py --all --resolved-plan "${generation_args[@]}" \
             --base 0000000000000000000000000000000000000000 --head "$HEAD" \
@@ -528,13 +528,13 @@ jobs:
             notes|paused|r2) ;;
             *) AUTHORITY=paused ;;
           esac
-          # Generation 9 is asked of the planner, the receipt check, and the
+          # Generation 11 is asked of the planner, the receipt check, and the
           # overlay only when the activation decision is `active`. Otherwise
-          # nothing is passed: generation 8 is every tool's default, and a
+          # nothing is passed: generation 10 is every tool's default, and a
           # trusted release planner that predates the flag still plans.
           generation_args=()
-          if [[ "${PLAN_GENERATION:-}" == "9" ]]; then
-            generation_args=(--plan-generation 9)
+          if [[ "${PLAN_GENERATION:-}" == "11" ]]; then
+            generation_args=(--plan-generation "$PLAN_GENERATION")
           fi
           scope_args=()
           if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_MODE" == "full" ]]; then
@@ -737,10 +737,10 @@ jobs:
                 scope_flags=(--pull-request "$PR_NUMBER")
               fi
               # The advisory comes from the same evaluation. It is asked for
-              # only when the written plan is generation 9, the one plan
+              # only when the written plan is generation 11, the one plan
               # `--advisory` accepts, and verify's exit never depends on
               # writing it, so asking cannot change what is scheduled.
-              if jq -e '.schema_version == 9' resolved-plan.json >/dev/null 2>&1; then
+              if jq -e '.schema_version == 11' resolved-plan.json >/dev/null 2>&1; then
                 advisory_args=(--advisory evidence-advisory.json)
               fi
               evidence-client verify \
@@ -944,7 +944,7 @@ jobs:
             echo "|---|---|"
             echo "| event | ${EVENT_NAME} |"
             echo "| scope source | ${scope_source} |"
-            echo "| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread}), plan generation ${PLAN_GENERATION:-8}: ${ACTIVATION_DETAIL//|/\\|} |"
+            echo "| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread}), plan generation ${PLAN_GENERATION:-10}: ${ACTIVATION_DETAIL//|/\\|} |"
             echo "| evidence advisory | ${advisory_row} |"
             if [[ -n "$evidence_failure" ]]; then
               echo "| evidence processing | ${evidence_failure}; no cell reused |"

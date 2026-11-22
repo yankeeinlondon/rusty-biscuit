@@ -222,11 +222,11 @@ class VerifyTests(FakeBinary):
 
 
 ACTIVE = {"state": "active", "reason": "enabled", "detail": "enabled", "authority": "r2",
-          "plan_generation": 9, "proof_writes": "attempt-proof", "envelope_version": 2,
+          "plan_generation": 11, "proof_writes": "attempt-proof", "envelope_version": 2,
           "credit": True, "writes": True}
-REFUSED = {**ACTIVE, "state": "refused", "reason": "runtime-not-capable", "plan_generation": 8,
+REFUSED = {**ACTIVE, "state": "refused", "reason": "runtime-not-capable", "plan_generation": 10,
            "proof_writes": "legacy", "envelope_version": 1, "credit": False, "writes": False}
-LEGACY = {**ACTIVE, "state": "legacy", "reason": "pin-not-capable", "plan_generation": 8,
+LEGACY = {**ACTIVE, "state": "legacy", "reason": "pin-not-capable", "plan_generation": 10,
           "proof_writes": "legacy", "envelope_version": 1}
 
 
@@ -237,7 +237,7 @@ class ActivationTests(FakeBinary):
     def assert_fallback(self, decided: dict, authority: str = "paused", *, legacy: bool = False) -> None:
         """The `client-unavailable` decision: `refused` unless the rule needs no binary."""
         self.assertEqual({"state": "legacy" if legacy else "refused", "reason": "client-unavailable",
-                          "authority": authority, "plan_generation": 8, "proof_writes": "legacy",
+                          "authority": authority, "plan_generation": 10, "proof_writes": "legacy",
                           "envelope_version": 1, "credit": legacy, "writes": legacy},
                          {key: value for key, value in decided.items() if key != "detail"})
         self.assertTrue(decided["detail"])
@@ -266,12 +266,14 @@ class ActivationTests(FakeBinary):
         "unknown authority": json.dumps({**ACTIVE, "authority": "git"}),
         "empty reason": json.dumps({**ACTIVE, "reason": ""}),
         "detail not a string": json.dumps({**ACTIVE, "detail": None}),
-        "quoted generation": json.dumps({**ACTIVE, "plan_generation": "9"}),
+        "quoted generation": json.dumps({**ACTIVE, "plan_generation": "11"}),
         "boolean generation": json.dumps({**REFUSED, "envelope_version": True}),
-        "float generation": json.dumps({**ACTIVE, "plan_generation": 9.0}),
+        "float generation": json.dumps({**ACTIVE, "plan_generation": 11.0}),
         "credit not a boolean": json.dumps({**ACTIVE, "credit": 1}),
         "writes not a boolean": json.dumps({**ACTIVE, "writes": "true"}),
-        "active on the old plan": json.dumps({**ACTIVE, "plan_generation": 8}),
+        "active on the old plan": json.dumps({**ACTIVE, "plan_generation": 10}),
+        "active on the retired reporting plan": json.dumps({**ACTIVE, "plan_generation": 9}),
+        "legacy on the retired plan": json.dumps({**LEGACY, "plan_generation": 8}),
         "refused with writes": json.dumps({**REFUSED, "writes": True}),
         "legacy without credit": json.dumps({**LEGACY, "credit": False, "writes": False}),
         "unknown proof writes": json.dumps({**ACTIVE, "proof_writes": "attempt_proof"}),
@@ -341,7 +343,7 @@ class ScopeActivationTests(FakeBinary):
         self.assertEqual(json.loads(stdout.getvalue())["state"], projected["activation_state"])
         return projected
 
-    def expect(self, projected: dict[str, str], state: str, reason: str, *, generation: str = "8",
+    def expect(self, projected: dict[str, str], state: str, reason: str, *, generation: str = "10",
                proof: str = "legacy", credit: str = "true") -> None:
         self.assertEqual(
             {"plan_generation": generation, "evidence_proof": proof, "evidence_credit": credit,
@@ -364,7 +366,7 @@ class ScopeActivationTests(FakeBinary):
 
     def test_an_active_deployment_plans_generation_9_and_writes_attempt_proofs(self) -> None:
         self.answer(json.dumps(ACTIVE))
-        self.expect(self.project("r2", pin=True), "active", "enabled", generation="9", proof="attempt-proof")
+        self.expect(self.project("r2", pin=True), "active", "enabled", generation="11", proof="attempt-proof")
 
     def test_a_client_missing_an_enabled_generation_reuses_and_writes_nothing(self) -> None:
         self.answer(json.dumps(REFUSED))

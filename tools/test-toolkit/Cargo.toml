@@ -22,9 +22,8 @@ fs4 = "0.13"
 # tempfile, and unicode-width, all of which every dev-dependent already builds.
 biscuit-test-harness = { path = "../../biscuit-test-harness" }
 
-# `archive_guard` reads the CI planner's canonical resolved plan, which is
-# library code the guard's test target and (in time) other consumers call, so
-# this moved up from `[dev-dependencies]`. It adds nothing to the graph:
+# `fake_editor` writes and reads its JSON report from library code, so this
+# is a regular rather than dev dependency. It adds nothing to the graph:
 # `biscuit-test-harness` above already builds it.
 serde_json = "1"
 

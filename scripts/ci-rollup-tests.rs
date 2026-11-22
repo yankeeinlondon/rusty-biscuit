@@ -4724,6 +4724,12 @@ fn plan_fields_match_the_frozen_contract() {
         Some(u64::from(PLAN_SCHEMA_VERSION)),
         "this tool reads a plan generation the contract no longer describes"
     );
+    assert_eq!(plan["reporting_schema_version"].as_u64(), Some(u64::from(REPORTING_PLAN_SCHEMA_VERSION)));
+    assert_eq!(
+        plan["readable_schema_versions"],
+        json!([PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION]),
+        "this tool reads exactly the generations the contract calls readable"
+    );
     for field in ["packages", "cells"] {
         assert!(
             plan["document"].get(field).is_some(),
@@ -7482,8 +7488,8 @@ fn a_plan_from_another_schema_generation_is_refused_rather_than_audited() {
     assert!(plan_expected_cells(&plan_of(vec![])).is_ok());
     let mut reporting = plan_of(vec![]);
     reporting.schema_version = REPORTING_PLAN_SCHEMA_VERSION;
-    assert!(plan_expected_cells(&reporting).is_ok(), "version 9 is read alongside 8");
-    for version in [PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
+    assert!(plan_expected_cells(&reporting).is_ok(), "version 11 is read alongside 10");
+    for version in [8, PLAN_SCHEMA_VERSION - 1, REPORTING_PLAN_SCHEMA_VERSION + 1] {
         let mut plan = plan_of(vec![]);
         plan.schema_version = version;
         let error = format!(
@@ -7829,11 +7835,18 @@ fn an_omitted_known_failure_keeps_the_area_audit_red() {
 }
 
 // ---------------------------------------------------------------------------
-// Plan generations: version 9 is read beside 8, through one strict loader
+// Plan generations: version 11 is read beside 10, through one strict loader
 // ---------------------------------------------------------------------------
 
-const REPORTING_FIXTURE: &str = include_str!("ci/fixtures/resolved-plan/plan-v9-reporting.json");
-const V8_FIXTURE: &str = include_str!("ci/fixtures/pre-push/plans/plan-wsl-executing.json");
+const REPORTING_FIXTURE: &str = include_str!("ci/fixtures/resolved-plan/plan-v11-reporting.json");
+const PLAIN_FIXTURE: &str = include_str!("ci/fixtures/pre-push/plans/plan-wsl-executing.json");
+// TODO(archive-guard-full-tree join): the advisory module still names the
+// plain-generation control by its old generation; delete once it reads
+// `PLAIN_FIXTURE`.
+const V8_FIXTURE: &str = PLAIN_FIXTURE;
+/// The last writer's reporting plan, still carrying the retired
+/// `archive_guard`: the old-generation refusal control.
+const OLD_REPORTING_FIXTURE: &str = include_str!("ci/fixtures/resolved-plan/plan-v9-reporting.json");
 
 /// `load_plan` over `text` written to a temporary file; the error names it.
 fn load_plan_text(temp: &TempDir, text: &str) -> (PathBuf, Result<ResolvedPlan>) {
@@ -7852,12 +7865,13 @@ fn edited_plan(text: &str, edit: impl FnOnce(&mut serde_json::Map<String, serde_
 #[test]
 fn both_readable_plan_generations_load_and_audit() {
     let temp = TempDir::new("plan-generations");
-    for (text, version) in [(REPORTING_FIXTURE, REPORTING_PLAN_SCHEMA_VERSION), (V8_FIXTURE, PLAN_SCHEMA_VERSION)] {
+    for (text, version) in [(REPORTING_FIXTURE, REPORTING_PLAN_SCHEMA_VERSION), (PLAIN_FIXTURE, PLAN_SCHEMA_VERSION)] {
         let (_, loaded) = load_plan_text(&temp, text);
         let plan = loaded.expect("a readable generation loads");
         assert_eq!(plan.schema_version, version);
         assert!(plan_expected_cells(&plan).is_ok());
     }
+    assert_eq!((PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION), (10, 11));
 }
 
 #[test]
@@ -7866,16 +7880,52 @@ fn the_reporting_arrays_follow_the_plan_generation() {
     for name in REPORTING_PLAN_FIELDS {
         let missing = edited_plan(REPORTING_FIXTURE, |root| drop(root.remove(name)));
         let (path, loaded) = load_plan_text(&temp, &missing);
-        let error = format!("{:#}", loaded.expect_err("a version 9 plan carries every array"));
+        let error = format!("{:#}", loaded.expect_err("a version 11 plan carries every array"));
         assert!(error.contains(&path.display().to_string()) && error.contains(name), "{error}");
 
         let null = edited_plan(REPORTING_FIXTURE, |root| drop(root.insert(name.to_owned(), serde_json::Value::Null)));
         assert!(load_plan_text(&temp, &null).1.is_err(), "{name}: null is not a list");
 
-        let older = edited_plan(V8_FIXTURE, |root| drop(root.insert(name.to_owned(), json!([]))));
+        let older = edited_plan(PLAIN_FIXTURE, |root| drop(root.insert(name.to_owned(), json!([]))));
         let (path, loaded) = load_plan_text(&temp, &older);
-        let error = format!("{:#}", loaded.expect_err("a version 8 plan carries none"));
-        assert!(error.contains(&path.display().to_string()) && error.contains("only in a version 9"), "{error}");
+        let error = format!("{:#}", loaded.expect_err("a version 10 plan carries none"));
+        assert!(error.contains(&path.display().to_string()) && error.contains("only in a version 11"), "{error}");
+    }
+}
+
+/// Generations 8 and 9 carry the retired `archive_guard`. Each case below also
+/// breaks a field [`ResolvedPlan`] deserializes, so a reader that interpreted
+/// the shape first would report a serde error; the generation must win, in
+/// `rollup` and `summarize` alike.
+#[test]
+fn an_old_plan_generation_is_refused_before_its_shape_is_read() {
+    let temp = TempDir::new("plan-old-generation");
+    assert!(OLD_REPORTING_FIXTURE.contains(r#""archive_guard""#));
+    let reporting_v9 = edited_plan(OLD_REPORTING_FIXTURE, |root| drop(root.insert("cells".to_owned(), json!("cells"))));
+    let plain_v8 = edited_plan(OLD_REPORTING_FIXTURE, |root| {
+        root.insert("schema_version".to_owned(), json!(8));
+        for name in REPORTING_PLAN_FIELDS {
+            root.remove(name);
+        }
+        root.insert("packages".to_owned(), json!({"package": "a"}));
+    });
+    for (text, version) in [(reporting_v9, 9), (plain_v8, 8)] {
+        let (path, loaded) = load_plan_text(&temp, &text);
+        let error = format!("{:#}", loaded.expect_err("an old generation is refused"));
+        assert!(
+            error.contains(&format!("{}: schema_version is {version},", path.display()))
+                && error.contains("affected_scope.py")
+                && !error.contains("invalid type"),
+            "{error}"
+        );
+
+        let summary = temp.path().join("summary.md");
+        let args = Args::parse(
+            ["--plan", path.to_str().unwrap(), "--summary", summary.to_str().unwrap()].into_iter().map(str::to_owned),
+        )
+        .unwrap();
+        let error = format!("{:#}", cmd_summarize(&args).expect_err("summarize refuses it too"));
+        assert!(error.contains(&format!("schema_version is {version},")), "{error}");
     }
 }
 
@@ -7883,14 +7933,22 @@ fn the_reporting_arrays_follow_the_plan_generation() {
 fn a_plan_is_loaded_strictly_and_its_version_must_be_an_integer() {
     let temp = TempDir::new("plan-strict");
     let cases = [
-        REPORTING_FIXTURE.replacen('{', r#"{"schema_version": 9,"#, 1),
+        REPORTING_FIXTURE.replacen('{', r#"{"schema_version": 11,"#, 1),
+        REPORTING_FIXTURE.replacen('{', r#"{"cells": [],"#, 1),
+        REPORTING_FIXTURE.replacen('{', r#"{"packages": [],"#, 1),
+        REPORTING_FIXTURE.replacen('{', r#"{"reporting_requirements": [],"#, 1),
         REPORTING_FIXTURE.replacen(r#""capabilities": {"#, r#""capabilities": {"tmux": true,"#, 1),
         format!("{REPORTING_FIXTURE}{{}}"),
+        format!("{REPORTING_FIXTURE}garbage"),
         REPORTING_FIXTURE.replacen(r#""job_estimate": 8"#, r#""job_estimate": NaN"#, 1),
+        format!("{},\n}}", REPORTING_FIXTURE.trim_end().strip_suffix('}').unwrap().trim_end()),
         format!("// plan\n{REPORTING_FIXTURE}"),
-        REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": "9""#, 1),
-        REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": 9.0"#, 1),
-        REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": true"#, 1),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 11"#, r#""schema_version": "11""#, 1),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 11"#, r#""schema_version": 11.0"#, 1),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 11"#, r#""schema_version": true"#, 1),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 11"#, r#""schema_version": null"#, 1),
+        REPORTING_FIXTURE.replacen(r#""schema_version": 11"#, r#""schema_version": 12"#, 1),
+        edited_plan(REPORTING_FIXTURE, |root| drop(root.remove("schema_version"))),
     ];
     for text in cases {
         assert_ne!(text, REPORTING_FIXTURE);
@@ -7900,14 +7958,10 @@ fn a_plan_is_loaded_strictly_and_its_version_must_be_an_integer() {
     }
     let (_, loaded) = load_plan_text(&temp, &format!(" \n{REPORTING_FIXTURE}\n "));
     loaded.expect("JSON whitespace is valid");
-    let future = REPORTING_FIXTURE.replacen(r#""schema_version": 9"#, r#""schema_version": 10"#, 1);
-    let (_, loaded) = load_plan_text(&temp, &future);
-    let error = format!("{:#}", plan_expected_cells(&loaded.expect("shape loads")).expect_err("an unknown generation"));
-    assert!(error.contains("schema_version 10"), "{error}");
 }
 
 #[test]
-fn summarize_reads_a_version_9_plan_and_refuses_a_mislabeled_one() {
+fn summarize_reads_a_version_11_plan_and_refuses_a_mislabeled_one() {
     let temp = TempDir::new("plan-summarize");
     let summarize = |text: &str| {
         let plan = temp.path().join("resolved-plan.json");

@@ -97,9 +97,18 @@ validated cell.
 
 Version 8 adds the omitted `known-failure` cell. Version 9 adds the three
 reporting arrays (`REPORTING_PLAN_FIELDS`): the pre-reuse requirements across
-the reporting view and the selected fresh-output guards. The planner still
-writes version 8; every current reader also reads 9, and a version-8 or -7
-plan's reporting and guard facts are unknown, never empty.
+the reporting view and the selected fresh-output guards. The planner wrote
+version 8 by default and 9 only under an active evidence activation, and a
+version-8 or -7 plan's reporting and guard facts are unknown, never empty.
+
+Versions 10 and 11 are versions 8 and 9 without the `archive_guard` scope
+(`2026-10-06-archive-guard-full-tree`): the guard always scans the full
+eligible tree, so the planner decides only whether it runs, and that decision
+is the lint cell's `companions`. Both writer generations move together because
+each carried the field. Versions 7, 8, and 9 stay readable only as stored
+history (`HISTORICAL_PLAN_SCHEMA_VERSIONS`), where `archive_guard` is required
+but never interpreted, and a scope receipt carrying 8 or 9 misses once as
+`scope-schema`.
 
 The direct-cell-execution work adds two producer-side documents on their own
 version lines. `EXPECTED_MANIFEST_SCHEMA_VERSION` moves 1 → 2: a v1 manifest
@@ -125,14 +134,18 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTRACT_PATH = ROOT / ".github" / "ci" / "schemas" / "contract.json"
 
 #: The plan generation the planner writes.
-RESOLVED_PLAN_SCHEMA_VERSION = 8
+RESOLVED_PLAN_SCHEMA_VERSION = 10
 #: The generation that carries the reporting arrays. Read by every current
 #: reader; written once the planner's reporting projection is selected.
-REPORTING_PLAN_SCHEMA_VERSION = 9
-#: The generations a current reader accepts. Version 7 is read only where a
-#: historical plan is (`validate_resolved_plan(..., historical=True)`).
+REPORTING_PLAN_SCHEMA_VERSION = 11
+#: The generations a current reader accepts.
 READABLE_PLAN_SCHEMA_VERSIONS = (RESOLVED_PLAN_SCHEMA_VERSION, REPORTING_PLAN_SCHEMA_VERSION)
-HISTORICAL_PLAN_SCHEMA_VERSION = 7
+#: Generations read only where a stored plan is
+#: (`validate_resolved_plan(..., historical=True)`). Each carries the retired
+#: `HISTORICAL_PLAN_FIELDS`.
+HISTORICAL_PLAN_SCHEMA_VERSIONS = (7, 8, 9)
+#: The historical generation that carried the reporting arrays.
+HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION = 9
 RECEIPT_SCHEMA_VERSION = 2
 
 #: The observation collection a note under `refs/notes/ci-local/<environment>`
@@ -470,12 +483,6 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     #: gating packages a change selects, so the two are allowed to disagree and
     #: a reader is seeing the truth when they do.
     "change_inventory": True,
-    #: The archive-path guard's scan scope: whether the planner selected it and,
-    #: if so, whether the scan is the full eligible corpus or an explicit path
-    #: list. Required because an absent field and "nothing eligible changed" are
-    #: different claims, and the guard refuses to guess which one it is looking
-    #: at (fixes/2026-09-19-less-brittle).
-    "archive_guard": True,
     "full_scope": True,
     "full_scope_gates": True,
     "areas": True,
@@ -531,8 +538,9 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     "event": False,
     #: The committed `rust-toolchain.toml` channel the plan was resolved
     #: with: an attempt proof's compiler is compared with it. Written by the
-    #: version-9 planner; absent from a version-8 plan, so that plan's bytes
-    #: are unchanged and its attempts are not compared with a toolchain.
+    #: reporting-generation planner (version 11, historically 9); absent from
+    #: a version-10 plan, so that plan's attempts are not compared with a
+    #: toolchain.
     "rust_toolchain": False,
     "deferred_environments": False,
     "proven_environments": False,
@@ -674,20 +682,12 @@ CHANGE_INVENTORY_FIELDS: dict[str, bool] = {
     "reason": False,
 }
 
-#: Exactly one of three shapes, each carrying a non-empty `reason`. `mode` and
-#: `paths` are absent when `selected` is false: an unselected guard has no scope
-#: to describe, and an empty list there would be indistinguishable from the real
-#: "nothing eligible changed" state.
-ARCHIVE_GUARD_FIELDS: dict[str, bool] = {
-    "selected": True,
-    "mode": False,
-    "paths": False,
-    "reason": True,
+#: Top-level fields only a historical generation carries. Required there, so a
+#: stored plan keeps its exact shape, and never interpreted: the guard's scan
+#: scope it held no longer reaches any reader.
+HISTORICAL_PLAN_FIELDS: dict[str, bool] = {
+    "archive_guard": True,
 }
-
-#: The scan scopes a selected guard can have. `changed` always carries `paths`,
-#: even when empty; `full` never does.
-ARCHIVE_GUARD_MODES = ("changed", "full")
 
 AREA_FIELDS: dict[str, bool] = {
     "area": True,
@@ -777,9 +777,9 @@ PACKAGE_FIELDS: dict[str, bool] = {
     #: `tests_found` is false the package has no test tier and no test cell;
     #: once true it is scheduled normally and the marker is stale.
     "unimplemented": False,
-    #: Version 9 only, and present only as `true`: the package is in the
-    #: reporting view and holds no dispatch work — no cell, no area membership,
-    #: no row. Its record carries the metadata a reporting requirement's input
+    #: Version 11 (and historical 9) only, and present only as `true`: the
+    #: package is in the reporting view and holds no dispatch work — no cell,
+    #: no area membership, no row. Its record carries the metadata a reporting requirement's input
     #: closure needs, nothing more.
     "reporting_only": False,
 }
@@ -846,7 +846,8 @@ CELL_FIELDS: dict[str, bool] = {
     "test_filter": False,
 }
 
-#: The top-level arrays version 9 requires and versions 7 and 8 never carry.
+#: The top-level arrays version 11 (and historical 9) requires and versions
+#: 7, 8, and 10 never carry.
 #: Each is required even when empty: an empty array is an explicit "none",
 #: and absence is what an older generation means by "unknown".
 REPORTING_PLAN_FIELDS: dict[str, bool] = {
@@ -1238,7 +1239,9 @@ def contract() -> dict[str, Any]:
             "schema_version": RESOLVED_PLAN_SCHEMA_VERSION,
             "reporting_schema_version": REPORTING_PLAN_SCHEMA_VERSION,
             "readable_schema_versions": list(READABLE_PLAN_SCHEMA_VERSIONS),
-            "historical_schema_version": HISTORICAL_PLAN_SCHEMA_VERSION,
+            "historical_schema_versions": list(HISTORICAL_PLAN_SCHEMA_VERSIONS),
+            "historical_reporting_schema_version": HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION,
+            "historical_document": HISTORICAL_PLAN_FIELDS,
             "document": RESOLVED_PLAN_FIELDS,
             "reporting_document": REPORTING_PLAN_FIELDS,
             "reporting_requirement": REPORTING_REQUIREMENT_FIELDS,
@@ -1258,7 +1261,6 @@ def contract() -> dict[str, Any]:
             "skip_entry": SKIP_ENTRY_FIELDS,
             "row": list(ROW_FIELDS),
             "row_sets": list(ROW_SET_NAMES),
-            "archive_guard": ARCHIVE_GUARD_FIELDS,
             "coverage_anchor": COVERAGE_ANCHOR_FIELDS,
             "coverage_source": COVERAGE_SOURCE_FIELDS,
             "release_scope": RELEASE_SCOPE_FIELDS,
@@ -1328,7 +1330,6 @@ def contract() -> dict[str, Any]:
             "execution_paths": list(EXECUTION_PATHS),
             "ci_profile": CI_PROFILE,
             "change_buckets": list(CHANGE_BUCKETS),
-            "archive_guard_modes": list(ARCHIVE_GUARD_MODES),
             "accepted_gap_state": ACCEPTED_GAP_STATE,
             "completions": list(COMPLETIONS),
             "outcomes": list(OUTCOMES),
@@ -1450,58 +1451,6 @@ def _normalized_path_list(where: str, value: Any) -> list[str]:
     if len(set(value)) != len(value):
         problems.append(f"malformed-receipt: {where} repeats a path")
     return problems + _unnormalized(where, list(value))
-
-
-def _archive_guard(value: Any) -> list[str]:
-    """Every reason `value` is not a valid archive-path guard scope.
-
-    The rules the guard itself refuses to guess at: an unselected guard
-    describes no scope, a `changed` scan always names its paths (an explicitly
-    empty list is the real "nothing eligible changed" state and is never an
-    implicit full scan), and a `full` scan never carries a list a reader could
-    mistake for the whole of what was checked.
-    """
-    where = "resolved plan archive_guard"
-    problems = _keys(where, value, ARCHIVE_GUARD_FIELDS)
-    if problems:
-        return problems
-
-    selected = value["selected"]
-    if not isinstance(selected, bool):
-        return [f"malformed-receipt: {where} selected must be a boolean"]
-    if not isinstance(value["reason"], str) or not value["reason"].strip():
-        problems.append(
-            f"malformed-receipt: {where} must state why it holds the scope it does"
-        )
-
-    if not selected:
-        problems += [
-            f"malformed-receipt: {where} selected nothing and must not carry {name!r}"
-            for name in ("mode", "paths")
-            if name in value
-        ]
-        return problems
-
-    if "mode" not in value:
-        return problems + [
-            f"malformed-receipt: {where} is selected and must name a scan mode"
-        ]
-    problems += _member(f"{where} mode", value["mode"], ARCHIVE_GUARD_MODES, "malformed-receipt")
-
-    if value["mode"] == "changed":
-        if "paths" not in value:
-            problems.append(
-                f"malformed-receipt: {where} is a changed scan and must name its "
-                "paths; an empty scan is spelled as an explicit empty list"
-            )
-        else:
-            problems += _normalized_path_list(f"{where} paths", value["paths"])
-    elif value["mode"] == "full" and "paths" in value:
-        problems.append(
-            f"malformed-receipt: {where} is a full scan and must not carry paths; "
-            "a listed subset would read as the whole of what was checked"
-        )
-    return problems
 
 
 def _change_inventory(value: Any) -> list[str]:
@@ -1785,9 +1734,10 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
     Every cell, reused and omitted ones included, must name an environment in
     the plan's `environments` that is not a `producing_environments` entry.
 
-    Versions 8 and 9 are read; `historical` also admits version 7, for a stored
-    plan. Only version 9 carries `REPORTING_PLAN_FIELDS`, and it must carry
-    all three.
+    Versions 10 and 11 are read; `historical` also admits versions 7, 8, and
+    9, for a stored plan, each carrying `HISTORICAL_PLAN_FIELDS`. Only versions
+    11 and historical 9 carry `REPORTING_PLAN_FIELDS`, and they must carry all
+    three.
 
     ## Returns
 
@@ -1800,7 +1750,7 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
     # it lacks — sending the reader after a corrupt document when the answer is
     # that this tool moved on. Guarded on presence because the field check
     # below is what proves the key exists at all.
-    readable = READABLE_PLAN_SCHEMA_VERSIONS + ((HISTORICAL_PLAN_SCHEMA_VERSION,) if historical else ())
+    readable = READABLE_PLAN_SCHEMA_VERSIONS + (HISTORICAL_PLAN_SCHEMA_VERSIONS if historical else ())
     if isinstance(document, dict) and "schema_version" in document:
         version = document["schema_version"]
         if not any(is_version(version, known) for known in readable):
@@ -1810,9 +1760,11 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
                 f"{RESOLVED_PLAN_SCHEMA_VERSION} and reads "
                 f"{', '.join(str(known) for known in sorted(readable))}"
             ]
-    reporting = isinstance(document, dict) and is_version(
-        document.get("schema_version"), REPORTING_PLAN_SCHEMA_VERSION
+    version = document.get("schema_version") if isinstance(document, dict) else None
+    reporting = is_version(version, REPORTING_PLAN_SCHEMA_VERSION) or (
+        historical and is_version(version, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION)
     )
+    stored = historical and any(is_version(version, known) for known in HISTORICAL_PLAN_SCHEMA_VERSIONS)
     if isinstance(document, dict) and not reporting:
         # Named before the field check: an older generation carrying these is
         # a mislabeled newer plan, not a plan with a stray field.
@@ -1824,7 +1776,11 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
                 f"{REPORTING_PLAN_SCHEMA_VERSION} defines"
             ]
 
-    fields = {**RESOLVED_PLAN_FIELDS, **REPORTING_PLAN_FIELDS} if reporting else RESOLVED_PLAN_FIELDS
+    fields = {
+        **RESOLVED_PLAN_FIELDS,
+        **(REPORTING_PLAN_FIELDS if reporting else {}),
+        **(HISTORICAL_PLAN_FIELDS if stored else {}),
+    }
     problems = _keys("resolved plan", document, fields)
     if problems:
         return problems
@@ -1838,7 +1794,6 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
         "malformed-receipt",
     )
     problems += _change_inventory(document["change_inventory"])
-    problems += _archive_guard(document["archive_guard"])
 
     areas = {}
     for entry in document["areas"]:
@@ -2256,7 +2211,7 @@ def reporting_mode(gate: str, archive_only: bool) -> str:
 
 
 def _reporting(document: dict[str, Any], packages: dict[str, Any]) -> list[str]:
-    """Every reason a version-9 plan's reporting arrays are not valid.
+    """Every reason a version-11 (or historical 9) plan's reporting arrays are not valid.
 
     The dispatch arrays are checked by the caller; this checks the reporting
     view against them: the view contains the dispatch table verbatim, every
@@ -3335,8 +3290,8 @@ def _cell_consistency(label: str, entry: dict[str, Any]) -> list[str]:
 def plan_generation_problem(document: Any) -> str | None:
     """Why a current reader cannot take `document` as a plan generation, or `None`.
 
-    The version and the generation's top-level shape only: a version-9 plan
-    carries every `REPORTING_PLAN_FIELDS` array and an older one none. For a
+    The version and the generation's top-level shape only: a version-11 plan
+    carries every `REPORTING_PLAN_FIELDS` array and a version-10 one none. For a
     reader that acts on a plan without validating all of it, so a mislabeled
     generation is refused rather than read under the wrong rules.
     """

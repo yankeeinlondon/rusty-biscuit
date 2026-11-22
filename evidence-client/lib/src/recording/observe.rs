@@ -107,7 +107,7 @@ pub fn runner_tool(name: &str) -> Option<&'static RunnerTool> {
 /// environment, and [`BROWSER`] for a browser cell. A declared name this
 /// client does not know is kept, so the verifier refuses it by name.
 ///
-/// Only a version-9 plan states runner tools (its requirement rows); an
+/// Only a reporting plan states runner tools (its requirement rows); an
 /// older plan's attempt is asked for the browser alone.
 pub fn required_tools(plan: &Plan, cell: &CellKey, environment: &str) -> Vec<String> {
     let node_pnpm = plan.execution_contract(environment).is_ok_and(|contract| contract.node_pnpm);

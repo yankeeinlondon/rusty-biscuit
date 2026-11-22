@@ -1681,25 +1681,6 @@ jobs:
           # The lint half of the same capability: `lint-frontend` must fail
           # rather than self-skip on the cell that provisioned pnpm.
           BISCUIT_FRONTEND_REQUIRED: ${{ steps.cell.outputs.requires_node == 'true' && '1' || '' }}
-          # `companion_suites.py` runs every attached suite in ONE process and
-          # each recipe inherits this environment, so the variable reaches the
-          # other lint companions too. That is inert today and checked: the only
-          # other lint-half suite is `homelab-frontend`, whose `lint-frontend`
-          # recipe never reads it. A future lint companion that wants its own
-          # scan scope needs a per-suite environment in the registry rather than
-          # a second variable here.
-          #
-          # ABSOLUTE. The guard opens this path verbatim, and neither the
-          # recipe (`cd tools/test-toolkit && …`) nor nextest's test binary
-          # runs in the workspace directory the artifact landed in.
-          #
-          # A MISSING PLAN IS AN ERROR, deliberately. The job's first download
-          # step fails when `ci-resolved-plan` is absent, and this variable is
-          # exported unconditionally, so a file that arrived unreadable makes
-          # the guard hard error instead of quietly scanning the full tree — a
-          # full-tree result attributed to a run that never had a plan is
-          # exactly the false evidence this cell exists to prevent.
-          BISCUIT_ARCHIVE_GUARD_PLAN: ${{ github.workspace }}/ci-artifacts/ci-resolved-plan/resolved-plan.json
         run: |
           set -euo pipefail
           python3 scripts/ci/companion_suites.py \
@@ -1736,7 +1717,7 @@ jobs:
           # `skipped` outcome carries no information — reading it as a failure
           # would block every pull request that touches a Rust file, and
           # reading it as a pass would let a cell that ran NOTHING go green,
-          # which is the false full-tree evidence this cell exists to prevent.
+          # which is the false evidence this cell exists to prevent.
           # The ordinary branch is untouched: there `skipped` still means "not
           # this cell's work" and only an explicit `failure` downgrades.
           companion_uncovered=""

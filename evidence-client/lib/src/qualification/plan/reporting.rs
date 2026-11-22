@@ -1,4 +1,4 @@
-//! The version-9 reporting arrays: the pre-reuse requirements across the
+//! The reporting arrays of version 11 (and historical 9): the pre-reuse requirements across the
 //! reporting view and the selected fresh-output guards.
 //!
 //! `scripts/ci/schema.py::validate_resolved_plan` owns the whole contract
@@ -14,7 +14,7 @@ use crate::canonical::{Json, Object, Problem, canonical, child_pointer, identity
 use crate::contracts::{ENVIRONMENTS, GATES};
 use crate::keys::CellKey;
 
-/// `schema.REPORTING_PLAN_FIELDS`: required in version 9, absent before it.
+/// `schema.REPORTING_PLAN_FIELDS`: required in versions 11 and 9, absent in every other.
 pub const REPORTING_FIELDS: &[&str] = &["reporting_environments", "reporting_requirements", "fresh_output_guards"];
 
 /// `schema.BUILD_GATES`.
@@ -143,7 +143,7 @@ pub struct FreshOutputGuard {
     pub native: Vec<String>,
 }
 
-/// The facts a version-9 plan states. Each list may be empty, and empty is
+/// The facts a reporting plan states. Each list may be empty, and empty is
 /// a statement ("none"), unlike an older generation's absence.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reporting {
@@ -174,7 +174,7 @@ pub(super) fn refuse_in_older(root: &Object, generation: u32, problems: &mut Vec
             problem(
                 problems,
                 &child_pointer("", name),
-                &format!("a version {generation} plan cannot carry it; only version 9 defines it"),
+                &format!("a version {generation} plan cannot carry it; only versions 9 and 11 define it"),
             );
         }
     }
@@ -183,13 +183,13 @@ pub(super) fn refuse_in_older(root: &Object, generation: u32, problems: &mut Vec
             problem(
                 problems,
                 &child_pointer(&index_pointer("/packages", index), "reporting_only"),
-                &format!("a version {generation} plan cannot carry it; only version 9 defines it"),
+                &format!("a version {generation} plan cannot carry it; only versions 9 and 11 define it"),
             );
         }
     }
 }
 
-/// Reads the three arrays of a version-9 plan whose `cells` already read as
+/// Reads the three arrays of a reporting plan whose `cells` already read as
 /// `cells`. `None` when an array is structurally unreadable; every problem is
 /// reported either way.
 pub(super) fn read(root: &Object, cells: &[PlannedCell], problems: &mut Vec<Problem>) -> Option<Reporting> {
@@ -324,7 +324,7 @@ fn required_array<'a>(root: &'a Object, name: &str, problems: &mut Vec<Problem>)
     let at = child_pointer("", name);
     match root.get(name) {
         None => {
-            problem(problems, &at, "is required in a version 9 plan; an empty list states none");
+            problem(problems, &at, "is required in a version 9 or 11 plan; an empty list states none");
             None
         }
         Some(value) => match value.as_array() {

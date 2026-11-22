@@ -105,14 +105,17 @@ pub struct ResolvedPlan {
 /// The plan generations this reader accepts (`schema.py::READABLE_PLAN_SCHEMA_VERSIONS`).
 ///
 /// The hook always reads a plan its own checkout's planner just wrote, so the
-/// historical version 7 is not among them.
-pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 2] = [8, 9];
+/// historical versions 7, 8, and 9 are not among them.
+pub const READABLE_PLAN_SCHEMA_VERSIONS: [u64; 2] = [
+    evidence_client::contracts::RESOLVED_PLAN_SCHEMA_VERSION as u64,
+    REPORTING_PLAN_SCHEMA_VERSION,
+];
 
 /// The generation that carries [`REPORTING_PLAN_FIELDS`]
 /// (`schema.py::REPORTING_PLAN_SCHEMA_VERSION`).
-pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = 9;
+pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = evidence_client::contracts::REPORTING_PLAN_SCHEMA_VERSION as u64;
 
-/// Top-level arrays a version 9 plan requires and an older one never carries
+/// Top-level arrays the reporting generation requires and the other never carries
 /// (`schema.py::REPORTING_PLAN_FIELDS`). This reader passes them on in
 /// `document` without reading their members.
 pub const REPORTING_PLAN_FIELDS: [&str; 3] =
@@ -130,7 +133,7 @@ fn plan_generation(root: &serde_json::Map<String, Value>) -> Result<u64, Located
     let Some(stated) = root.get("schema_version") else {
         return Err(Located::new("schema_version", format!("is required; this reader reads {}", readable())));
     };
-    // `as_u64` is `None` for `9.0`, a negative number, and every non-number.
+    // `as_u64` is `None` for `11.0`, a negative number, and every non-number.
     let Some(version) = stated.as_u64() else {
         return Err(Located::new(
             "schema_version",

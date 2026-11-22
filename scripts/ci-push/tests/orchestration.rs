@@ -522,7 +522,7 @@ impl PushSession for Fake {
                         .collect(),
                 );
                 let review = if self.unreadable_review {
-                    format!("{{\"schema_version\": 8, \"base\": \"{MAIN_TIP}\", \"head\": \"{HEAD}\", \"cells\": 7}}")
+                    format!("{{\"schema_version\": 10, \"base\": \"{MAIN_TIP}\", \"head\": \"{HEAD}\", \"cells\": 7}}")
                 } else {
                     std::fs::read_to_string(value(&args, "--apply-to")).unwrap()
                 };

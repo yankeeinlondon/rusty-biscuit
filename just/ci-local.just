@@ -342,7 +342,7 @@ ci-local *args="":
     # its generation and credit from the decision the hook reads. Off `r2`
     # that decision is `legacy` without a client; on `r2` it is
     # `evidence_client.py activation` reading canonical main's authority and
-    # pin, whose unreadable answer withholds credit. Generation 9 is asked of
+    # pin, whose unreadable answer withholds credit. Generation 11 is asked of
     # the planner and the overlay only when the decision is `active`. A
     # smoke run records nothing and reuses nothing, so it needs no decision.
     preview_authority=""
@@ -365,8 +365,8 @@ ci-local *args="":
                 else
                     preview_credit="true"
                 fi
-                if [[ "${decided_authority:-}" == "r2" && "${decided_generation:-}" == "9" ]]; then
-                    generation_args=(--plan-generation 9)
+                if [[ "${decided_authority:-}" == "r2" && "${decided_generation:-}" == "11" ]]; then
+                    generation_args=(--plan-generation "${decided_generation}")
                 fi
                 ;;
         esac
@@ -562,17 +562,20 @@ ci-local *args="":
                     ($i.paths // {} | to_entries[] | select(.value | length > 0)
                       | "  \(.key) (\(.value | length)) — \(.value | join(", "))")
                   end' "${plan_view}"
-            # Parity with `ci-plan`'s `ArchiveGuard::summary`: a reviewer must
-            # be able to tell a changed-file scan from a full-tree one on both
-            # surfaces, because only the full-tree one is repository-wide proof.
+            # Parity with `ci-plan`'s `guard_intent`: the guard's intent comes
+            # from the ubuntu-latest lint cells that carry it, the same cells
+            # CI dispatches. It describes the plan, never a scan result. Only
+            # an omitted `companions` array defaults; the planner admitted the
+            # rest.
             echo
-            jq -r '.archive_guard as $g
-                | if ($g.selected // false) | not then
-                    "Archive-path guard: not selected — \($g.reason // "no reason recorded")"
-                  elif $g.mode == "changed" then
-                    "Archive-path guard: changed-file scan of \(($g.paths // []) | length) file(s) — \($g.reason // "")"
+            jq -r '[.cells[] | select(.gate == "lint" and .environment == "ubuntu-latest")
+                    | select(any((.companions // [])[]; .name == "archive-path-guard"))] as $guarded
+                | if any($guarded[]; .execution == "execute") then
+                    "Archive-path guard — full-tree scan of the eligible corpus planned."
+                  elif any($guarded[]; .state == "prohibited") then
+                    "Archive-path guard — full-tree scan prohibited."
                   else
-                    "Archive-path guard: full-tree scan of the eligible corpus — \($g.reason // "")"
+                    "Archive-path guard — no guard execution planned."
                   end' "${plan_view}"
             echo
             echo "Resolved plan (cell / execution / origin / state)"
@@ -894,7 +897,7 @@ ci-local *args="":
               ($record | if . == null then "" else .test_args // "" end),
               ($record | if . == null then "" else [.gates[] | if . == "lint" or . == "check" then . else "test" end] | unique | join(" ") end),
               ([.cells[] | select(.package == $p and .gate == "lint") | .companions_only // false] | any),
-              ([.cells[]? | select(.package == $p and .gate == "lint") | (.companions // [])[] | select(.name == "archive-path-guard")] | length > 0),
+              ([.cells[]? | select(.package == $p and .gate == "lint" and .environment == "ubuntu-latest" and .execution == "execute") | (.companions // [])[] | select(.name == "archive-path-guard")] | length > 0),
               ([.cells[]? | select(.package == $p and .gate == "L1" and .execution == "execute") | .test_filter // empty] | first // "")
         ' "${plan_file}")"
         package_fact=()
@@ -944,13 +947,10 @@ ci-local *args="":
             fi
         fi
         # The archive-path guard, whenever the plan attached it to this
-        # package's lint cell. `companion_suites.py` is the same runner CI's
-        # lint job uses, so the recipe it runs is the registry's one canonical
-        # string rather than a second spelling that could drift from it.
-        #
-        # `BISCUIT_ARCHIVE_GUARD_PLAN` names the plan THIS run just resolved:
-        # the scan covers the files the planner selected, and the recipe
-        # computes no diff of its own (the spec's "one scheduler").
+        # package's executing ubuntu-latest lint cell; a prohibited cell never
+        # launches it. `companion_suites.py` is the same runner CI's lint job
+        # uses, so the recipe it runs is the registry's one canonical string
+        # rather than a second spelling that could drift from it.
         #
         # No receipt machinery is needed to keep this out of CI's evidence: a
         # lint cell is already `reusable=False` in the plan, so nothing here can
@@ -964,7 +964,7 @@ ci-local *args="":
                 echo "  A pass here is a local check only; the planned ubuntu-latest execution of"
                 echo "  ${package}/ubuntu-latest/lint remains OUTSTANDING and no local result stands in for it."
             fi
-            if BISCUIT_ARCHIVE_GUARD_PLAN="${plan_file}" "${python[@]}" scripts/ci/companion_suites.py \
+            if "${python[@]}" scripts/ci/companion_suites.py \
                 --suites '["archive-path-guard"]' \
                 --environment ubuntu-latest \
                 --gate lint \

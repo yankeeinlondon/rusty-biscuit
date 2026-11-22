@@ -3,7 +3,7 @@
 //! tools and browser, build settings, and the coverage the cell asks for.
 //!
 //! Every check compares the proof with the plan — the environment's
-//! [`ExecutionContract`], the cell's coverage, and a version-9 requirement —
+//! [`ExecutionContract`], the cell's coverage, and a reporting requirement —
 //! and never with a producer name. Each refusal begins with its own
 //! `execution-*` code, so a report can say which part of the contract the
 //! attempt missed. Only a pass is checked: a failure stays visible whatever
@@ -18,7 +18,7 @@ use crate::recording::observe::{BROWSER, COMMAND_PROFILE, LINT_FLAGS, required_t
 
 use super::plan::environment::ExecutionContract;
 use super::plan::reporting::CoverageMode;
-use super::plan::{Plan, PlanGeneration, PlannedCell};
+use super::plan::{Plan, PlannedCell};
 
 /// The gates an attempt proves by running tests; the others are commands.
 const TEST_GATES: &[&str] = &["L1", "L2", "browser"];
@@ -116,9 +116,9 @@ fn build_refusal(proof: &AttemptProof, contract: &ExecutionContract, label: &str
     Some(format!("execution-build: {label} {mismatch}"))
 }
 
-/// The recorded compiler against the plan's committed toolchain. A version
-/// 7 or 8 plan states none, so its attempts keep their earlier standing; a
-/// version-9 plan that states none proves no compiler.
+/// The recorded compiler against the plan's committed toolchain. A plan
+/// without reporting arrays states none, so its attempts keep their earlier
+/// standing; a reporting plan that states none proves no compiler.
 fn toolchain_refusal(proof: &AttemptProof, expectation: &Expectation<'_>) -> Option<String> {
     let label = &expectation.label;
     let recorded = rust_release(&proof.execution.tools.rust);
@@ -127,7 +127,7 @@ fn toolchain_refusal(proof: &AttemptProof, expectation: &Expectation<'_>) -> Opt
         Some(pinned) => Some(format!(
             "execution-toolchain: {label} was built by Rust {recorded:?}, and the committed toolchain is {pinned:?}"
         )),
-        None if expectation.plan.generation() == PlanGeneration::V9 => Some(format!(
+        None if expectation.plan.generation().reports() => Some(format!(
             "execution-toolchain: {label} cannot be compared with a committed toolchain: the plan states no rust_toolchain"
         )),
         None => None,

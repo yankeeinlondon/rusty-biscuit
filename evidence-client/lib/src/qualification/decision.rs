@@ -99,7 +99,7 @@ pub fn decision_document(
 /// Without [`VerificationResult::decided_acceptance`] it is what `verify
 /// --cells` printed: every resolved cell's accepted entry, in key order,
 /// with no plan policy applied (the planner applies its own, including the
-/// check-by-L1 substitution). With it (a version-9 plan), it is the
+/// check-by-L1 substitution). With it (a reporting plan), it is the
 /// evidence of every accepted decision, in request order: the final
 /// per-cell answer, including accepted lint and check cells, which the
 /// planner applies as given.

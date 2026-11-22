@@ -164,12 +164,12 @@ impl VerificationRequest {
         &self.cells
     }
 
-    /// The request qualification evaluates: for a version-9 plan, the
+    /// The request qualification evaluates: for a reporting plan, the
     /// requested cells followed by every requirement no dispatch cell
     /// covers, so reporting shares the dispatch evaluation's freshness
     /// window; otherwise the request itself.
     pub(crate) fn evaluation(&self) -> Self {
-        if self.plan.generation() != PlanGeneration::V9 {
+        if !self.plan.generation().reports() {
             return self.clone();
         }
         let plan = self.plan.evaluation_plan();
@@ -327,7 +327,7 @@ impl Outcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CellOutcome {
     pub cell: CellKey,
-    /// A dispatch cell of the plan; `false` for a version-9 requirement the
+    /// A dispatch cell of the plan; `false` for a reporting requirement the
     /// event does not dispatch, which is advisory only.
     pub dispatch: bool,
     pub outcome: Outcome,
@@ -366,7 +366,7 @@ pub struct VerificationResult {
     pub consulted_inbox: Vec<ConsultedInboxRef>,
     pub availability: SourceAvailability,
     /// One outcome per requested cell, in request order, then one per
-    /// version-9 requirement no dispatch cell covers, in requirement order.
+    /// reporting requirement no dispatch cell covers, in requirement order.
     pub outcomes: Vec<CellOutcome>,
     /// Cells a surviving failure blocks.
     pub failures: BTreeSet<CellKey>,
@@ -375,7 +375,7 @@ pub struct VerificationResult {
     /// Cells a record that exists and does not validate concerns.
     pub unreadable: BTreeSet<CellKey>,
     /// `true` when [`Self::accepted_evidence`]'s projection for callers is
-    /// the final per-cell acceptance (a version-9 plan, whose lint and check
+    /// the final per-cell acceptance (a reporting plan, whose lint and check
     /// cells and check-by-L1 substitution are decided here); `false` when it
     /// is the resolution's entries, to which the planner applies its own
     /// cell policy.
@@ -418,7 +418,7 @@ pub struct CommandCandidates {
 /// (lint, a check compiling unchanged dependents, a cell running companion
 /// suites) is never accepted; a `check` cell is accepted only through the
 /// package's passing per-cell L1 on the same environment; a narrowed cell
-/// only through evidence of the same filter. A version-9 plan's lint and
+/// only through evidence of the same filter. A reporting plan's lint and
 /// check cells are decided here instead ([`decide_with`]).
 ///
 /// # Errors
@@ -435,13 +435,13 @@ pub async fn decide(
 
 /// [`decide`] with command candidates.
 ///
-/// For a version-9 plan every requested lint and check cell is decided in
+/// For a reporting plan every requested lint and check cell is decided in
 /// Rust under [`CommandPolicy::Scheduling`]: a direct, fully proven command
 /// pass is accepted; a check falls back to its package's passing, per-cell,
 /// whole-tier L1 on the same environment only when that L1 compiled
 /// natively and no direct check failure or conflict survives; a check that
 /// compiles dependents and any cell owing the `archive-path-guard`
-/// companion always execute. Every version-9 requirement no dispatch cell
+/// companion always execute. Every reporting requirement no dispatch cell
 /// covers is decided too, and reported only in
 /// [`VerificationResult::outcomes`].
 ///
@@ -471,7 +471,7 @@ pub(crate) async fn decide_evaluation(
     let wanted = evaluation.resolved_cells();
     let resolution = resolve(evaluation.plan(), evaluation.head(), &wanted, candidates, git, availability).await?;
     let mut decided = BTreeMap::new();
-    if evaluation.plan().generation() == PlanGeneration::V9 {
+    if evaluation.plan().generation().reports() {
         for cell in evaluation.cells().iter().filter(|cell| cell.gate == "lint" || cell.gate == "check") {
             let groups = commands.groups.get(cell).map_or(&[][..], Vec::as_slice);
             let decision = resolve_command_proofs(
@@ -539,7 +539,7 @@ fn project_commands(request: &VerificationRequest, resolution: Resolution, comma
         policy_digest: crate::git_inputs::policy_digest().to_owned(),
         failures,
         conflicts,
-        decided_acceptance: request.plan().generation() == PlanGeneration::V9,
+        decided_acceptance: request.plan().generation().reports(),
         ..VerificationResult::default()
     }
 }
@@ -608,15 +608,15 @@ fn label(cell: &CellKey) -> String {
 }
 
 /// Whether the cell owes a companion activity no recorded evidence can stand
-/// in for (the archive-path scan of the plan's selected files).
+/// in for (the archive-path scan of the checkout's full eligible tree).
 fn owes_archive_path_guard(planned: &PlannedCell) -> bool {
     planned.companions.iter().any(|companion| companion.name == ARCHIVE_PATH_GUARD)
 }
 
-/// The companion that scans the plan's selected archive paths.
+/// The companion that scans every eligible Rust file for baked-in archive paths.
 const ARCHIVE_PATH_GUARD: &str = "archive-path-guard";
 
-/// A version-9 lint or check cell, decided from its direct command
+/// A reporting plan's lint or check cell, decided from its direct command
 /// resolution and, for a check, its L1.
 fn command_decision(
     request: &VerificationRequest,
@@ -652,7 +652,7 @@ fn command_decision(
         return refuse(
             reasons,
             Some(format!(
-                "not-reusable: {label} owes the {ARCHIVE_PATH_GUARD} companion, which no recorded run proves for the plan's selected files; it executes"
+                "not-reusable: {label} owes the {ARCHIVE_PATH_GUARD} companion, which no recorded run proves for this checkout; it executes"
             )),
             blocker,
         );
@@ -852,11 +852,11 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
         };
     }
 
-    if request.plan().generation() == PlanGeneration::V9 && owes_archive_path_guard(planned) {
+    if request.plan().generation().reports() && owes_archive_path_guard(planned) {
         let state = if blocker.is_some() { CellState::Rejected } else { CellState::Missing };
         return refuse(
             format!(
-                "not-reusable: {label} owes the {ARCHIVE_PATH_GUARD} companion, which no recorded run proves for the plan's selected files; it executes"
+                "not-reusable: {label} owes the {ARCHIVE_PATH_GUARD} companion, which no recorded run proves for this checkout; it executes"
             ),
             state,
         );

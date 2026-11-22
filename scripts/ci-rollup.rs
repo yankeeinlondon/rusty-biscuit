@@ -13,7 +13,7 @@
 //!   non-zero when the run must not merge. It must run even when every producer
 //!   job failed.
 //! - `summarize` folds several area result documents into one reader-facing
-//!   view and, for a version 9 plan, renders the scope job's evidence
+//!   view and, for a version 11 plan, renders the scope job's evidence
 //!   advisory. It applies no policy at all.
 //!
 //! The split is observation versus judgement. `rollup` never consults the
@@ -95,17 +95,19 @@ const EXPECTED_MANIFEST_SCHEMA_VERSION: u32 = 1;
 /// other generation proves nothing here: it is reported, never interpreted.
 const COMPLETION_RECORD_SCHEMA_VERSION: u64 = 1;
 
-/// The resolved-plan generation the planner writes
+/// The resolved-plan generation the planner writes by default
 /// (`scripts/ci/schema.py::RESOLVED_PLAN_SCHEMA_VERSION`).
-const PLAN_SCHEMA_VERSION: u32 = 8;
+const PLAN_SCHEMA_VERSION: u32 = 10;
 
 /// The plan generation that adds the reporting arrays
 /// (`scripts/ci/schema.py::REPORTING_PLAN_SCHEMA_VERSION`). Read alongside
 /// [`PLAN_SCHEMA_VERSION`]; the audit reads dispatch cells only, and
 /// `summarize` reads the reporting environments and requirements for its
 /// evidence coverage section. A plan must carry the arrays exactly when its
-/// generation does.
-const REPORTING_PLAN_SCHEMA_VERSION: u32 = 9;
+/// generation does. Generations 8 and 9 are their predecessors with the
+/// retired top-level `archive_guard`; [`load_plan`] refuses them like any
+/// other generation.
+const REPORTING_PLAN_SCHEMA_VERSION: u32 = 11;
 
 /// `scripts/ci/schema.py::REPORTING_PLAN_FIELDS`.
 const REPORTING_PLAN_FIELDS: [&str; 3] =
@@ -1564,8 +1566,8 @@ struct ResolvedPlan {
     /// alone, to say which reporting environment the run blocks on.
     #[serde(default)]
     environments: Vec<PlanEnvironmentName>,
-    /// Version 9 only: [`load_plan`] requires both arrays there and refuses
-    /// them in a version 8 plan, so the default is only ever a version 8
+    /// Version 11 only: [`load_plan`] requires both arrays there and refuses
+    /// them in a version 10 plan, so the default is only ever a version 10
     /// plan's absence. Read by `summarize`'s evidence coverage section.
     #[serde(default)]
     reporting_environments: Vec<PlanEnvironmentName>,
@@ -1578,7 +1580,7 @@ struct PlanEnvironmentName {
     name: String,
 }
 
-/// One `{package, environment, gate}` a version 9 plan requires evidence for.
+/// One `{package, environment, gate}` a version 11 plan requires evidence for.
 #[derive(Clone, Debug, Deserialize)]
 struct ReportingRequirement {
     package: String,
@@ -1830,9 +1832,16 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
     Ok(())
 }
 
-/// Read a resolved plan strictly: one JSON value with no duplicate key, a
-/// generation this tool reads whose reporting arrays are present exactly when
-/// it defines them, then the fields declared on [`ResolvedPlan`].
+/// Read a resolved plan strictly: one JSON value with no duplicate key, then
+/// its generation, then its reporting arrays, then the fields declared on
+/// [`ResolvedPlan`]. `rollup` and `summarize` both read through here.
+///
+/// The generation is probed before anything else is interpreted, for the same
+/// reason [`parse_rollup`] probes first: a plan from another generation can
+/// carry fields of another shape (version 8 and 9 still carry the retired
+/// `archive_guard`), and its actual problem is its generation, not the first
+/// serde error its shape happens to produce. Only an exact integer generation
+/// is read; `9.0`, `"9"`, and `true` are refused like an unknown number.
 ///
 /// ## Errors
 ///
@@ -1844,14 +1853,37 @@ fn load_plan(path: &Path) -> Result<ResolvedPlan> {
         anyhow!("invalid resolved plan {}:{at} {problem}", path.display())
     };
     let value = strict_json::load(&bytes).map_err(|located| refuse(&located.location, &located.problem))?;
-    let version = value.get("schema_version").and_then(serde_json::Value::as_u64);
-    let reporting = version == Some(u64::from(REPORTING_PLAN_SCHEMA_VERSION));
-    if reporting || version == Some(u64::from(PLAN_SCHEMA_VERSION)) {
-        for name in REPORTING_PLAN_FIELDS {
-            match (reporting, value.get(name)) {
-                (true, Some(serde_json::Value::Array(_))) | (false, None) => {}
-                (true, _) => return Err(refuse(name, "must be a list in a version 9 plan")),
-                (false, Some(_)) => return Err(refuse(name, "is defined only in a version 9 plan")),
+    let reporting = match value.get("schema_version") {
+        None => return Err(refuse("schema_version", "is required")),
+        Some(found) => match found.as_u64().filter(|_| found.is_u64()) {
+            Some(version) if version == u64::from(REPORTING_PLAN_SCHEMA_VERSION) => true,
+            Some(version) if version == u64::from(PLAN_SCHEMA_VERSION) => false,
+            _ => {
+                return Err(refuse(
+                    "schema_version",
+                    &format!(
+                        "is {found}, not the {PLAN_SCHEMA_VERSION} or \
+                         {REPORTING_PLAN_SCHEMA_VERSION} this tool reads; regenerate it with \
+                         scripts/ci/affected_scope.py"
+                    ),
+                ));
+            }
+        },
+    };
+    for name in REPORTING_PLAN_FIELDS {
+        match (reporting, value.get(name)) {
+            (true, Some(serde_json::Value::Array(_))) | (false, None) => {}
+            (true, _) => {
+                return Err(refuse(
+                    name,
+                    &format!("must be a list in a version {REPORTING_PLAN_SCHEMA_VERSION} plan"),
+                ));
+            }
+            (false, Some(_)) => {
+                return Err(refuse(
+                    name,
+                    &format!("is defined only in a version {REPORTING_PLAN_SCHEMA_VERSION} plan"),
+                ));
             }
         }
     }
@@ -4907,7 +4939,7 @@ struct Advisory {
     outcomes: Vec<(AdvisoryCell, &'static str)>,
 }
 
-/// What a version 9 plan requires evidence for, in the order its advisory
+/// What a version 11 plan requires evidence for, in the order its advisory
 /// reports it: the dispatch cells in plan order, then the other reporting
 /// requirements in requirement order
 /// (`evidence_client::qualification::Plan::evaluation_plan`).
@@ -4977,7 +5009,7 @@ fn is_scope(text: &str) -> bool {
         || text.strip_prefix("branches/").is_some_and(|digest| is_hex(digest, 64))
 }
 
-/// Reads advisory bytes against the version 9 `plan` they report on: strict
+/// Reads advisory bytes against the version 11 `plan` they report on: strict
 /// JSON, the contract's closed field set at every level, and exactly the
 /// plan's requirements in order.
 ///
@@ -5222,7 +5254,7 @@ impl AdvisoryReader {
     ) -> Option<Vec<(AdvisoryCell, &'static str)>> {
         let entries = self.objects(value, "/outcomes")?;
         if plan.schema_version != REPORTING_PLAN_SCHEMA_VERSION {
-            self.problem("/outcomes", "has no requirements to report: only a version 9 plan states them");
+            self.problem("/outcomes", "has no requirements to report: only a version 11 plan states them");
             return None;
         }
         let mut all = Some(Vec::with_capacity(entries.len()));
@@ -5697,7 +5729,7 @@ SUMMARIZE OPTIONS:
 
   One of --plan or --results is required.
 
-  A version 9 plan, or any evidence flag, adds the evidence coverage section:
+  A version 11 plan, or any evidence flag, adds the evidence coverage section:
   per reporting environment, the required count and the verifier's outcome
   counts, each evidence source's availability, and the consulted R2 index
   versions and inbox refs. Its problems never fail the command.

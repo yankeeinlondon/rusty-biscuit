@@ -1261,8 +1261,9 @@ fn the_published_scope_receipt_binds_this_plan_generation() {
     let file = fixture.root().join("scope-receipt.json");
     std::fs::write(&file, receipt.to_string()).unwrap();
 
-    // The committed (real) `schema.py` validates the receipt, and refuses the
-    // previous plan generation whole, once, as `scope-schema:`.
+    // The committed (real) `schema.py` validates the receipt, and refuses each
+    // obsolete plan generation (8 and 9, which carried `archive_guard`) whole,
+    // once, as `scope-schema:`.
     let check = r#"
 import json, sys
 from pathlib import Path
@@ -1275,11 +1276,13 @@ assert receipt["plan_schema_version"] == version, receipt["plan_schema_version"]
 assert receipt["plan"]["schema_version"] == version, receipt["plan"]["schema_version"]
 problems = schema.validate_scope_receipt(receipt)
 assert not problems, problems
-stale = json.loads(path.read_text(encoding="utf-8"))
-stale["plan_schema_version"] = version - 1
-stale["plan"]["schema_version"] = version - 1
-problems = schema.validate_scope_receipt(stale)
-assert len(problems) == 1 and problems[0].startswith("scope-schema:"), problems
+assert version == 10, version
+for obsolete in (8, 9):
+    stale = json.loads(path.read_text(encoding="utf-8"))
+    stale["plan_schema_version"] = obsolete
+    stale["plan"]["schema_version"] = obsolete
+    problems = schema.validate_scope_receipt(stale)
+    assert len(problems) == 1 and problems[0].startswith("scope-schema:"), (obsolete, problems)
 "#;
     let output = fixture
         .python_command()

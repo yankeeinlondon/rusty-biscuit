@@ -193,7 +193,8 @@ def _activation_problem(document: Any) -> str | None:
         if type(document[name]) is not bool:
             return f"reported a non-boolean {name}"
     active = state == "active"
-    expected = (9 if active else 8, "attempt-proof" if active else "legacy", 2 if active else 1, state != "refused")
+    generation = schema.REPORTING_PLAN_SCHEMA_VERSION if active else schema.RESOLVED_PLAN_SCHEMA_VERSION
+    expected = (generation, "attempt-proof" if active else "legacy", 2 if active else 1, state != "refused")
     found = (document["plan_generation"], document["proof_writes"], document["envelope_version"], document["credit"])
     if found != expected or document["writes"] != document["credit"]:
         return f"reported outputs inconsistent with state {state!r}"
@@ -242,8 +243,8 @@ def unavailable_activation(detail: str, authority: str | None, pin: str | Path |
     stated = authority if authority in AUTHORITIES else None
     legacy = stated in ("notes", "paused") or (stated == "r2" and pin is None)
     return {"state": "legacy" if legacy else "refused", "reason": "client-unavailable", "detail": detail,
-            "authority": stated or "paused", "plan_generation": 8, "proof_writes": "legacy",
-            "envelope_version": 1, "credit": legacy, "writes": legacy}
+            "authority": stated or "paused", "plan_generation": schema.RESOLVED_PLAN_SCHEMA_VERSION,
+            "proof_writes": "legacy", "envelope_version": 1, "credit": legacy, "writes": legacy}
 
 
 def scope_activation(
@@ -265,8 +266,8 @@ def scope_activation(
     if authority != "r2":
         return {"state": "legacy", "reason": f"authority-{authority}",
                 "detail": f"the evidence authority is {authority}, so the previous generations stay in use",
-                "authority": authority, "plan_generation": 8, "proof_writes": "legacy",
-                "envelope_version": 1, "credit": True, "writes": True}
+                "authority": authority, "plan_generation": schema.RESOLVED_PLAN_SCHEMA_VERSION,
+                "proof_writes": "legacy", "envelope_version": 1, "credit": True, "writes": True}
     return activation(env, root, authority, pin)
 
 

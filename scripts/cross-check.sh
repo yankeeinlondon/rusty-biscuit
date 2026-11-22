@@ -463,7 +463,7 @@ feature_args=()
 EVIDENCE_AUTHORITY="paused"
 PROOF_WRITES="legacy"
 EVIDENCE_WRITES="false"
-PLAN_GENERATION="8"
+PLAN_GENERATION="10"
 ACTIVATION_SUMMARY="refused (client-unavailable): the activation decision could not be read"
 generation_args=()
 if ((captured)); then
@@ -484,7 +484,7 @@ except Exception:
     fi
     echo "evidence generations: ${ACTIVATION_SUMMARY}"
     # The planner's default generation is passed as no flag at all.
-    [[ "${PLAN_GENERATION}" != "8" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
+    [[ "${PLAN_GENERATION}" != "10" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
     if ! python3 scripts/ci/affected_scope.py --all --resolved-plan \
         "${generation_args[@]+"${generation_args[@]}"}" \
         --base "${base_sha}" --head "${tested_revision}" > "${plan_file}"; then
