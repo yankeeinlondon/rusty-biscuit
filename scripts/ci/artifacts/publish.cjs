@@ -80,10 +80,16 @@ function statusDir(out, {package: pkg, key}, producer) {
 // status. `jobStatus` is required only to synthesize the status of a record the
 // producer never reached; without it such a record is left outstanding.
 //
+// `bind(name, dir, members)`, given only on a scoped `main` run, writes the
+// status's `binding.json` into `dir` before each upload attempt: the status
+// name carries no attempt, so the binding is what lets a rerun attempt tell a
+// retained build job's status from a stale one. A binding failure fails the
+// status upload, never the archive.
+//
 // Returns false when the record failed or anything it needed could not be
 // published. The published status, once written, is what a later call retries:
 // a status upload never causes an archive to be uploaded again.
-async function publishRecord({record, producer, out, upload, ledger, verifierCopy, jobStatus, queueSeconds}) {
+async function publishRecord({record, producer, out, upload, ledger, verifierCopy, jobStatus, queueSeconds, bind}) {
   const {artifact, key, package: pkg, consumers} = record;
   const entry = ledger.records[artifact] || {};
   const dir = statusDir(out, record, producer);
@@ -145,7 +151,12 @@ async function publishRecord({record, producer, out, upload, ledger, verifierCop
   }
   let ok = status.result === 'success';
   try {
-    await upload(path.basename(dir), [file], dir, {retentionDays: 3});
+    const files = [file];
+    if (bind) {
+      await bind(path.basename(dir), dir, [path.basename(file)]);
+      files.push(path.join(dir, 'binding.json'));
+    }
+    await upload(path.basename(dir), files, dir, {retentionDays: 3});
     await mark(out, ledger, artifact, 'status');
   } catch (error) { ok = false; process.stderr.write(`${error}\n`); }
   return ok;
@@ -176,14 +187,14 @@ async function ownerMeasurement(records, producer, out) {
 // status, outstanding archives and statuses are uploaded, and the owner
 // measurement artifact is published once. Safe to run after a complete
 // coordinator, and more than once.
-async function finalizeOwner({plan, producer, out, verifier, upload, jobStatus, queueSeconds}) {
+async function finalizeOwner({plan, producer, out, verifier, upload, jobStatus, queueSeconds, bind}) {
   const records = plan.builds.filter(r => r.producer === producer);
   await fs.mkdir(out, {recursive: true});
   const ledger = await loadLedger(out);
   const verifierCopy = await stageVerifier(out, verifier);
   let ok = true;
   for (const record of records) {
-    if (!await publishRecord({record, producer, out, upload, ledger, verifierCopy, jobStatus, queueSeconds})) ok = false;
+    if (!await publishRecord({record, producer, out, upload, ledger, verifierCopy, jobStatus, queueSeconds, bind})) ok = false;
   }
   const owner = await ownerMeasurement(records, producer, out);
   if (owner && !ledger.owner_measurement) {

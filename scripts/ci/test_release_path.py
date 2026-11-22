@@ -15,12 +15,15 @@ import unittest.mock
 from pathlib import Path
 
 import release_path as rp
+import schema
+
+DEFAULT, REPORTING = schema.RESOLVED_PLAN_SCHEMA_VERSION, schema.REPORTING_PLAN_SCHEMA_VERSION
 
 
 def decision(state: str) -> dict:
     active = state == "active"
     return {"state": state, "reason": {"active": "enabled", "refused": "runtime-not-capable"}.get(state, "pin-absent"),
-            "detail": "fixture", "authority": "r2", "plan_generation": 9 if active else 8,
+            "detail": "fixture", "authority": "r2", "plan_generation": REPORTING if active else DEFAULT,
             "proof_writes": "attempt-proof" if active else "legacy", "envelope_version": 2 if active else 1,
             "credit": state != "refused", "writes": state != "refused"}
 
@@ -45,12 +48,20 @@ class PlanGenerationTests(unittest.TestCase):
         client = rp.EvidenceClientRunner(runner, "evidence-client", repo=Path("."), env={})
         return client.plan_generation(), runner.calls
 
-    def test_only_an_active_decision_selects_generation_9(self) -> None:
-        for state, expected in (("active", 9), ("legacy", 8)):
+    def test_only_an_active_decision_selects_the_reporting_generation(self) -> None:
+        for state, expected in (("active", REPORTING), ("legacy", DEFAULT)):
             with self.subTest(state):
                 generation, calls = self.generation((0, json.dumps(decision(state))))
                 self.assertEqual(expected, generation)
                 self.assertEqual([["evidence-client", "activation"]], calls, "main is read live, once")
+
+    def test_an_active_decision_naming_a_retired_generation_keeps_the_default(self) -> None:
+        # 9 was the reporting generation before the guard scope left the plan;
+        # the planner no longer writes it, so it is never handed through.
+        for retired in (9, 8, "11", True):
+            with self.subTest(retired=retired):
+                answer = (0, json.dumps({**decision("active"), "plan_generation": retired}))
+                self.assertEqual(DEFAULT, self.generation(answer)[0])
 
     def test_a_refused_decision_refuses_the_release(self) -> None:
         with self.assertRaises(rp.ReleasePathError) as raised:
@@ -75,19 +86,19 @@ class TrustedPlannerTests(unittest.TestCase):
 
     def test_the_default_generation_passes_no_flag(self) -> None:
         self.assertNotIn("--plan-generation", self.planned())
-        self.assertNotIn("--plan-generation", self.planned(generation=8))
+        self.assertNotIn("--plan-generation", self.planned(generation=DEFAULT))
 
     def test_an_activated_generation_is_handed_to_the_planner(self) -> None:
-        argv = self.planned(generation=9)
-        self.assertEqual("9", argv[argv.index("--plan-generation") + 1])
+        argv = self.planned(generation=REPORTING)
+        self.assertEqual(str(REPORTING), argv[argv.index("--plan-generation") + 1])
 
     def test_readiness_planning_uses_the_admissions_generation(self) -> None:
         with tempfile.TemporaryDirectory() as work, \
                 unittest.mock.patch.object(rp, "_git"), \
                 unittest.mock.patch.object(rp, "_run_planner") as planner:
-            rp._ready_plan(rp.Runner(), Path(work), Path(work), "a" * 40, 9)
+            rp._ready_plan(rp.Runner(), Path(work), Path(work), "a" * 40, REPORTING)
             rp._ready_plan(rp.Runner(), Path(work), Path(work), "a" * 40)
-        self.assertEqual([9, 8], [call.kwargs["generation"] for call in planner.call_args_list])
+        self.assertEqual([REPORTING, None], [call.kwargs["generation"] for call in planner.call_args_list])
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const {produceOwner, byPackageThenKey, directoryUpload} = require('./produce.cjs');
+const {produceOwner, byPackageThenKey, directoryUpload, bindingWriter} = require('./produce.cjs');
 const {finalizeOwner} = require('./publish.cjs');
 
 const exists = file => fs.access(file).then(() => true, () => false);
@@ -164,4 +164,26 @@ test('records the owner never reached get synthesized statuses, and the owner me
       'the verifier travels with every archive');
     assert(await exists(path.join(out, 'build-alpha-linux-k-alpha.manifest.json')));
   } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
+test("the hosted bind hook writes the shared Python writer's binding of the exact plan bytes", async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ci-bind-'));
+  try {
+    const status = path.join(dir, 'build-status-alpha-linux-k');
+    await fs.mkdir(status);
+    await fs.writeFile(path.join(status, 'build-status.json'), '{"result":"success"}');
+    const planPath = path.join(dir, 'resolved-plan.json');
+    await fs.writeFile(planPath, '{"head":"plan"}');
+    const env = {GITHUB_RUN_ID: '900', GITHUB_RUN_ATTEMPT: '2', ADMITTED_HEAD: '2'.repeat(40), JOB_CHECK_RUN_ID: ''};
+    const bind = bindingWriter({root: path.join(__dirname, '..', '..', '..'), planPath, env});
+    await bind(path.basename(status), status, ['build-status.json']);
+    const binding = JSON.parse(await fs.readFile(path.join(status, 'binding.json'), 'utf8'));
+    const sha256 = text => require('node:crypto').createHash('sha256').update(text).digest('hex');
+    assert.deepEqual(binding, {
+      kind: 'ci_artifact_binding', schema_version: 1, run_id: 900, source_attempt: 2, admitted_head: '2'.repeat(40),
+      plan_sha256: sha256('{"head":"plan"}'), artifact: 'build-status-alpha-linux-k', area: null,
+      producer_job_id: null, members: {'build-status.json': sha256('{"result":"success"}')},
+    });
+    await assert.rejects(bind('build-status-alpha-linux-k', path.join(dir, 'absent'), ['build-status.json']));
+  } finally { await fs.rm(dir, {recursive: true, force: true}); }
 });

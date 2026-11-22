@@ -4738,7 +4738,8 @@ fn plan_fields_match_the_frozen_contract() {
     }
     for field in [
         "package", "area", "environment", "gate", "execution", "origin", "state",
-        "target_kinds", "compile_coverage_from", "evidence", "gap",
+        "target_kinds", "compile_coverage_from", "evidence", "failure_reason", "blocking_evidence",
+        "gap", "test_filter",
     ] {
         assert!(
             plan["cell"].get(field).is_some(),
@@ -7840,10 +7841,6 @@ fn an_omitted_known_failure_keeps_the_area_audit_red() {
 
 const REPORTING_FIXTURE: &str = include_str!("ci/fixtures/resolved-plan/plan-v11-reporting.json");
 const PLAIN_FIXTURE: &str = include_str!("ci/fixtures/pre-push/plans/plan-wsl-executing.json");
-// TODO(archive-guard-full-tree join): the advisory module still names the
-// plain-generation control by its old generation; delete once it reads
-// `PLAIN_FIXTURE`.
-const V8_FIXTURE: &str = PLAIN_FIXTURE;
 /// The last writer's reporting plan, still carrying the retired
 /// `archive_guard`: the old-generation refusal control.
 const OLD_REPORTING_FIXTURE: &str = include_str!("ci/fixtures/resolved-plan/plan-v9-reporting.json");
@@ -7977,6 +7974,303 @@ fn summarize_reads_a_version_11_plan_and_refuses_a_mislabeled_one() {
     let (path, result) = summarize(&edited_plan(REPORTING_FIXTURE, |root| drop(root.remove("fresh_output_guards"))));
     let error = format!("{:#}", result.expect_err("refused"));
     assert!(error.contains(&format!("{}: fresh_output_guards", path.display())), "{error}");
+}
+
+// ---------------------------------------------------------------------------
+// Typed known failures (`blocking_evidence`) and the coverage proof
+// ---------------------------------------------------------------------------
+
+const BLOCKING_REASON: &str = "a later qualifying failure on 0123abcd that no passing retry supersedes";
+const BLOCKING_SOURCE: &str = "r2:rb/main/claudine/0123abcd.json#obs-1";
+
+fn blocking_json(kind: &str) -> serde_json::Value {
+    json!({
+        "kind": kind,
+        "reason": BLOCKING_REASON,
+        "references": [{"identifier": "obs-1", "source": BLOCKING_SOURCE}],
+    })
+}
+
+/// An omitted cell the planner's `--blocking-evidence` overlay made a known failure.
+fn typed_known_failure_json(environment: &str, gate: &str) -> serde_json::Value {
+    let mut cell = plan_cell_json("claudine", environment, gate, false);
+    cell["execution"] = json!("omit");
+    cell["origin"] = json!("local");
+    cell["state"] = json!("known-failure");
+    cell["failure_reason"] = json!(BLOCKING_REASON);
+    cell["blocking_evidence"] = blocking_json("failure");
+    cell
+}
+
+/// `rollup --out` then `verdict`, both judged with `baseline`; returns the
+/// two exits, the verdict summary, and the results path.
+fn judge_with_baseline(temp: &TempDir, plan: &serde_json::Value, baseline: &str) -> (i32, i32, String, PathBuf) {
+    let artifacts = temp.path().join("ci-artifacts");
+    fs::create_dir_all(&artifacts).unwrap();
+    let plan_path = temp.path().join("resolved-plan.json");
+    fs::write(&plan_path, plan.to_string()).unwrap();
+    let environments = temp.path().join("environments.json");
+    fs::write(&environments, json!({"schema_version": ENVIRONMENTS_SCHEMA_VERSION, "environments": []}).to_string())
+        .unwrap();
+    let baseline_path = temp.path().join("ci-baseline.toml");
+    fs::write(&baseline_path, baseline).unwrap();
+    let results = temp.path().join("results.json");
+    let summary = temp.path().join("summary.md");
+    let arguments = |pairs: &[(&str, &Path)]| {
+        Args::parse(pairs.iter().flat_map(|(flag, path)| [format!("--{flag}"), path.to_str().unwrap().to_owned()]))
+            .unwrap()
+    };
+    let rolled = cmd_rollup(&arguments(&[
+        ("artifacts", &artifacts),
+        ("plan", &plan_path),
+        ("environments", &environments),
+        ("baseline", &baseline_path),
+        ("out", &results),
+        ("summary", &summary),
+    ]))
+    .unwrap();
+    let verdict = cmd_verdict(&arguments(&[("results", &results), ("baseline", &baseline_path), ("summary", &summary)]))
+        .unwrap();
+    (rolled, verdict, fs::read_to_string(&summary).unwrap_or_default(), results)
+}
+
+/// The proof beside `results`, read strictly: one JSON value with no duplicate
+/// key, then the closed shape.
+fn proof_beside(results: &Path) -> (String, CoverageProof) {
+    let text = fs::read_to_string(results.with_file_name(COVERAGE_PROOF_FILE)).expect("the proof is written");
+    let value = strict_json::load(text.as_bytes()).expect("the proof is strict JSON");
+    (text, serde_json::from_value(value).expect("the proof has the closed shape"))
+}
+
+fn proof_cell<'a>(proof: &'a CoverageProof, environment: &str, gate: &str) -> &'a ProofCell {
+    proof
+        .cells
+        .iter()
+        .find(|cell| cell.environment == environment && cell.gate == gate)
+        .expect("the plan cell has a proof row")
+}
+
+#[rstest]
+#[case::test_cell("windows-latest", "L1")]
+#[case::command_cell("ubuntu-latest", "check")]
+fn a_typed_known_failure_rolls_up_failed_and_owes_no_producer(#[case] environment: &str, #[case] gate: &str) {
+    let temp = TempDir::new(&format!("typed-known-failure-{gate}"));
+    let baseline = "schema_version = 3\n";
+    let plan = nightly_plan(vec![typed_known_failure_json(environment, gate)]);
+    let (rolled, verdict, summary, results) = judge_with_baseline(&temp, &plan, baseline);
+    assert_eq!((EXIT_BLOCKED, EXIT_BLOCKED), (rolled, verdict), "{summary}");
+    assert_eq!(vec!["cell-failed".to_owned()], blocking_rules(&summary), "{summary}");
+    assert!(summary.contains(BLOCKING_REASON), "{summary}");
+
+    let rollup = load_rollup(&results).unwrap();
+    let cell = &rollup.cells[0];
+    assert_eq!(CellState::Fail, cell.state);
+    assert!(cell.completion.is_none(), "a known failure launched no producer and owes no record");
+    let evidence = cell.evidence.as_ref().expect("the failure cites its reference");
+    assert_eq!((BLOCKING_SOURCE, BLOCKING_REASON), (evidence.reference.as_str(), evidence.measurements.as_str()));
+    assert_eq!(Disposition::Failed, proof_beside(&results).1.cells[0].disposition);
+}
+
+#[test]
+fn a_skip_baseline_cannot_excuse_a_typed_known_failure() {
+    let temp = TempDir::new("typed-known-failure-baseline");
+    let baseline = "schema_version = 3\n[[skip]]\npackage = \"claudine\"\nenvironment = \"windows-latest\"\n\
+                    tier = \"L1\"\ntests = [\"claudine::a\"]\nowner = \"@o\"\nreason = \"r\"\nsource_run = \"1\"\n";
+    let plan = nightly_plan(vec![typed_known_failure_json("windows-latest", "L1")]);
+    let (_, verdict, summary, _) = judge_with_baseline(&temp, &plan, baseline);
+    assert_eq!(EXIT_BLOCKED, verdict, "{summary}");
+    assert!(blocking_rules(&summary).contains(&"cell-failed".to_owned()), "{summary}");
+}
+
+#[rstest]
+#[case::failure_on_an_executing_cell("execute", "failure", None, "omits an off-run known-failure")]
+#[case::conflict_on_an_omitted_cell("omit", "conflict", None, "does not execute")]
+#[case::no_reference("omit", "failure", Some(("references", json!([]))), "cites no reference")]
+#[case::repeated_reference("omit", "failure", Some(("references", json!([
+    {"identifier": "obs-1", "source": BLOCKING_SOURCE}, {"identifier": "obs-1", "source": BLOCKING_SOURCE}
+]))), "repeats reference")]
+#[case::empty_reason("omit", "failure", Some(("reason", json!(""))), "empty reason")]
+#[case::unknown_member("omit", "failure", Some(("rank", json!(0))), "unknown field `rank`")]
+fn blocking_evidence_its_cell_cannot_carry_is_refused(
+    #[case] execution: &str,
+    #[case] kind: &str,
+    #[case] edit: Option<(&str, serde_json::Value)>,
+    #[case] fragment: &str,
+) {
+    let temp = TempDir::new("typed-known-failure-refused");
+    let mut cell = typed_known_failure_json("windows-latest", "L1");
+    if execution == "execute" {
+        cell = plan_cell_json("claudine", "windows-latest", "L1", false);
+    }
+    cell["blocking_evidence"] = blocking_json(kind);
+    if let Some((field, value)) = edit {
+        cell["blocking_evidence"][field] = value;
+    }
+    let error = refusal_of(&nightly_plan(vec![cell]), &temp);
+    assert!(error.contains(fragment), "{error}");
+}
+
+#[test]
+fn a_null_disposition_and_a_doubly_proven_known_failure_are_refused() {
+    let temp = TempDir::new("typed-known-failure-shape");
+    let mut null = typed_known_failure_json("windows-latest", "L1");
+    null["blocking_evidence"] = serde_json::Value::Null;
+    let mut both = typed_known_failure_json("windows-latest", "L1");
+    both["evidence"] = receipt_evidence("claudine", "L1", "fail", 2, 1);
+    let mut drifted = typed_known_failure_json("windows-latest", "L1");
+    drifted["failure_reason"] = json!("another reason");
+    for (cell, fragment) in [
+        (null, "invalid type: null"),
+        (both, "both evidence and blocking_evidence"),
+        (drifted, "does not match its blocking_evidence reason"),
+    ] {
+        let error = refusal_of(&nightly_plan(vec![cell]), &temp);
+        assert!(error.contains(fragment), "{error}");
+    }
+}
+
+#[test]
+fn a_conflict_cell_still_executes_and_shows_its_context() {
+    let temp = TempDir::new("typed-conflict");
+    let fixture = completion_fixture(&temp, Some(completion_record(json!({}))), None);
+    let mut plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(&fixture.plan).unwrap()).unwrap();
+    plan["cells"][0]["blocking_evidence"] = blocking_json("conflict");
+    fs::write(&fixture.plan, plan.to_string()).unwrap();
+    let (rolled, verdict, summary) = audit_of(&fixture, &temp, &[], &[]);
+    assert_eq!((0, 0), (rolled, verdict), "a fresh, proven pass is this run's result: {summary}");
+    let rollup = load_rollup(&temp.path().join("claudine-results.json")).unwrap();
+    assert_eq!(CellState::Pass, rollup.cells[0].state);
+    assert!(rollup.cells[0].reasons.iter().any(|reason| reason.contains(BLOCKING_REASON)), "{:?}", rollup.cells[0]);
+}
+
+/// The proof for the completion fixture's one executing L1 cell, after `edit`
+/// adjusts the fixture; returns the verdict exit too.
+fn completion_proof(
+    tag: &str,
+    completion: Option<serde_json::Value>,
+    edit: impl FnOnce(&CompletionFixture, &mut serde_json::Value),
+) -> (i32, CoverageProof) {
+    let temp = TempDir::new(tag);
+    let fixture = completion_fixture(&temp, completion, None);
+    let mut plan: serde_json::Value = serde_json::from_str(&fs::read_to_string(&fixture.plan).unwrap()).unwrap();
+    edit(&fixture, &mut plan);
+    fs::write(&fixture.plan, plan.to_string()).unwrap();
+    let baseline = fixture.baseline.to_str().unwrap().to_owned();
+    let (_, verdict, _) = audit_of(&fixture, &temp, &["--baseline", &baseline], &[]);
+    (verdict, proof_beside(&temp.path().join("claudine-results.json")).1)
+}
+
+#[test]
+fn the_proof_marks_a_proven_cell_and_is_a_strict_round_trip() {
+    let temp = TempDir::new("proof-proven");
+    let fixture = completion_fixture(&temp, Some(completion_record(json!({}))), None);
+    let baseline = fixture.baseline.to_str().unwrap().to_owned();
+    let (_, verdict, _) = audit_of(&fixture, &temp, &["--baseline", &baseline], &[]);
+    assert_eq!(0, verdict);
+    let (text, proof) = proof_beside(&temp.path().join("claudine-results.json"));
+    assert_eq!(serde_json::to_string_pretty(&proof).unwrap(), text, "the file is exactly the typed document");
+    assert_eq!((COVERAGE_PROOF_KIND, 1), (proof.kind.as_str(), proof.schema_version));
+    assert_eq!(
+        vec![ProofCell {
+            package: "claudine".into(),
+            environment: "ubuntu-latest".into(),
+            gate: "L1".into(),
+            disposition: Disposition::Proven,
+            findings: Vec::new(),
+        }],
+        proof.cells
+    );
+    assert!(proof.global_findings.is_empty(), "{proof:?}");
+}
+
+#[test]
+fn the_proof_is_written_when_the_verdict_fails_on_a_missing_completion() {
+    let (verdict, proof) = completion_proof("proof-no-completion", None, |_, _| {});
+    assert_eq!(EXIT_BLOCKED, verdict);
+    let cell = proof_cell(&proof, "ubuntu-latest", "L1");
+    assert_eq!((Disposition::Unproved, vec!["completion-unproven".to_owned()]), (cell.disposition, cell.findings.clone()));
+}
+
+#[test]
+fn unexpected_evidence_invalidates_the_slice_globally() {
+    let (verdict, proof) = completion_proof("proof-unplanned", Some(completion_record(json!({}))), |fixture, _| {
+        write_completion(
+            &fixture.artifacts,
+            "completion-claudine-L1-macos-latest",
+            &completion_record(json!({ "environment": "macos-latest" })).to_string(),
+        );
+    });
+    assert_eq!(EXIT_BLOCKED, verdict);
+    assert_eq!(vec!["completion-unplanned".to_owned()], proof.global_findings);
+    assert_eq!(Disposition::Proven, proof_cell(&proof, "ubuntu-latest", "L1").disposition);
+}
+
+#[test]
+fn a_genuine_failure_is_failed() {
+    let (verdict, proof) = completion_proof("proof-failure", None, |fixture, _| {
+        let report = fixture.artifacts.join("junit-claudine-L1-ubuntu-latest").join("L1").join("claudine.xml");
+        fs::write(report, junit("claudine", &format!("{}{}", passing_case("claudine::a"), failing_case("claudine::b"))))
+            .unwrap();
+    });
+    assert_eq!(EXIT_BLOCKED, verdict);
+    let cell = proof_cell(&proof, "ubuntu-latest", "L1");
+    assert_eq!((Disposition::Failed, vec!["cell-failed".to_owned()]), (cell.disposition, cell.findings.clone()));
+}
+
+#[test]
+fn a_narrowed_l1_never_claims_the_whole_cell() {
+    let (verdict, proof) = completion_proof("proof-narrowed", Some(completion_record(json!({}))), |_, plan| {
+        plan["cells"][0]["test_filter"] = json!("test(=claudine::a)");
+    });
+    assert_eq!(0, verdict);
+    assert_eq!(Disposition::ProvenNarrowed, proof_cell(&proof, "ubuntu-latest", "L1").disposition);
+}
+
+#[rstest]
+#[case::unexpired("2999-01-01", Disposition::AcceptedGap, "policy-gap-accepted")]
+#[case::expired("2000-01-01", Disposition::Unproved, "policy-gap-expired")]
+fn a_gap_is_accepted_only_while_unexpired(#[case] expiry: &str, #[case] disposition: Disposition, #[case] code: &str) {
+    let temp = TempDir::new(&format!("proof-gap-{expiry}"));
+    let mut plan = nightly_plan(vec![accepted_gap_cell_json(true, expiry)]);
+    plan["packages"] = json!([{"package": "claudine-cli"}]);
+    let (_, _, summary, results) = judge_with_baseline(&temp, &plan, "schema_version = 3\n");
+    let (_, proof) = proof_beside(&results);
+    let cell = proof_cell(&proof, "windows-latest", "L2");
+    assert_eq!((disposition, vec![code.to_owned()]), (cell.disposition, cell.findings.clone()), "{summary}");
+}
+
+#[test]
+fn exact_skip_exceptions_are_projected_from_the_skip_rules() {
+    let key = cell_key("pkg", "ubuntu-latest", Tier::L1);
+    let skipped = |completion: Option<Completion>| Cell {
+        state: CellState::Pass,
+        scheduled: true,
+        skipped_tests: vec!["pkg::flaky".to_owned()],
+        completion,
+        ..blank_cell(key.clone())
+    };
+    let empty = Baseline { schema_version: BASELINE_SCHEMA_VERSION, skip: Vec::new() };
+    let project = |cell: Cell| {
+        let proof = coverage_proof(&rollup_of(vec![cell], &["pkg"]), &empty, None, std::slice::from_ref(&key), &BTreeSet::new(), Vec::new());
+        let cell = proof.cells.into_iter().next().unwrap();
+        (cell.disposition, cell.findings)
+    };
+    assert_eq!(
+        (Disposition::Proven, vec!["skip-certified".to_owned()]),
+        project(skipped(Some(Completion::default()))),
+        "a skip its producer approved is reported, and the cell is proven"
+    );
+    assert_eq!((Disposition::Unproved, vec!["skip-new".to_owned()]), project(skipped(None)));
+}
+
+#[test]
+fn the_proof_cannot_vouch_without_its_baseline() {
+    let temp = TempDir::new("proof-no-baseline");
+    let (rolled, _, _) = audit_plan(&temp, &nightly_plan(vec![reused_windows_cell()]), &[], &["--baseline", "absent.toml"]);
+    assert_eq!(0, rolled.unwrap(), "the rollup's own exit is unchanged");
+    let (_, proof) = proof_beside(&temp.path().join("results.json"));
+    assert_eq!(vec!["baseline-unreadable".to_owned()], proof.global_findings);
+    assert_eq!(Disposition::Proven, proof.cells[0].disposition);
 }
 
 #[path = "ci-rollup-advisory-tests.rs"]

@@ -30,7 +30,6 @@ def plan(**overrides: object) -> dict:
         "head": SHA_B,
         "change_class": "package",
         "change_inventory": change_inventory(),
-        "archive_guard": archive_guard(),
         "full_scope": False,
         "full_scope_gates": [],
         "areas": [
@@ -92,17 +91,6 @@ def change_inventory(**overrides: object) -> dict:
             "total": 1,
         },
         "deleted": [],
-    }
-    document.update(overrides)
-    return document
-
-
-def archive_guard(**overrides: object) -> dict:
-    document = {
-        "selected": True,
-        "mode": "changed",
-        "paths": ["claudine/lib/src/lib.rs"],
-        "reason": "the pull_request event carries a change inventory",
     }
     document.update(overrides)
     return document
@@ -308,14 +296,15 @@ class ContractArtifactTests(unittest.TestCase):
     # R9: `RESOLVED_PLAN_SCHEMA_VERSION` moves when the plan's required field
     # set does. It reached 4 because build records and the change inventory
     # each claimed 3 on separate branches, so the merged shape needed a version
-    # of its own, and 5 when the archive-path guard's scan scope joined them.
+    # of its own, 5 when the archive-path guard's scan scope joined them, and
+    # 10 (with the reporting generation's 11) when that scope left again.
     # `RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION`, and
     # `SCOPE_RECEIPT_SCHEMA_VERSION` do NOT move; the scope receipt's embedded
     # `plan_schema_version` check is what produces the one intended miss.
     # -----------------------------------------------------------------------
 
-    def test_the_plan_schema_carries_the_guard_inventory_and_builds(self):
-        for field in ("builds", "change_inventory", "archive_guard"):
+    def test_the_plan_schema_carries_the_inventory_and_builds(self):
+        for field in ("builds", "change_inventory"):
             self.assertIs(
                 True,
                 schema.RESOLVED_PLAN_FIELDS.get(field),
@@ -327,7 +316,18 @@ class ContractArtifactTests(unittest.TestCase):
             shipped["resolved_plan"]["schema_version"],
         )
         self.assertIn("change_inventory", shipped["resolved_plan"]["document"])
-        self.assertIn("archive_guard", shipped["resolved_plan"]["document"])
+
+    def test_the_guard_scope_is_only_a_historical_field(self):
+        # The guard always scans the full tree, so no current generation
+        # carries a scope; only a stored plan of a retired generation does.
+        shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["resolved_plan"]
+        for current in ("document", "reporting_document"):
+            self.assertNotIn("archive_guard", shipped[current])
+        self.assertEqual({"archive_guard": True}, shipped["historical_document"])
+        self.assertEqual([7, 8, 9], shipped["historical_schema_versions"])
+        self.assertEqual([10, 11], shipped["readable_schema_versions"])
+        vocabulary = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["vocabulary"]
+        self.assertNotIn("archive_guard_modes", vocabulary)
 
     def test_a_plan_without_the_inventory_is_rejected(self):
         document = plan()
@@ -579,17 +579,13 @@ class SchemaChangelogVersionTests(unittest.TestCase):
             self.rust_constant("scripts/ci-rollup.rs", "PLAN_SCHEMA_VERSION"),
         )
         self.assertEqual(
-            schema.RESOLVED_PLAN_SCHEMA_VERSION,
-            self.rust_constant("tools/test-toolkit/src/archive_guard.rs", "PLAN_SCHEMA_VERSION"),
-        )
-        self.assertEqual(
             schema.COMPLETION_RECORD_SCHEMA_VERSION,
             self.rust_constant("scripts/ci-rollup.rs", "COMPLETION_RECORD_SCHEMA_VERSION"),
         )
+        # `scripts/ci-push/documents.rs` derives its generations from
+        # `evidence-client/lib/src/contracts.rs`, so it cannot drift alone.
         for mirror in (
             "scripts/ci-rollup.rs",
-            "tools/test-toolkit/src/archive_guard.rs",
-            "scripts/ci-push/documents.rs",
             "evidence-client/lib/src/contracts.rs",
         ):
             with self.subTest(mirror=mirror):
@@ -803,188 +799,6 @@ class ChangeInventoryValidationTests(unittest.TestCase):
         )
 
 
-class ArchiveGuardValidationTests(unittest.TestCase):
-    """The guard's scope is refused here rather than guessed at by the scanner.
-
-    An empty changed-file scan and a full-tree scan both report zero
-    violations. Every rule below exists so the two can never be confused: a
-    `changed` scan always names its paths, a `full` scan never carries a list a
-    reader could take for the whole of what was checked, and an unselected
-    guard describes no scope at all.
-    """
-
-    def problems(self, **overrides: object) -> list[str]:
-        return schema.validate_resolved_plan(plan(archive_guard=archive_guard(**overrides)))
-
-    def assert_named(self, problems: list[str], fragment: str) -> None:
-        self.assertTrue(problems, "the defect was accepted")
-        self.assertTrue(
-            all(problem.startswith("malformed-receipt:") for problem in problems),
-            f"every guard problem carries a code: {problems}",
-        )
-        self.assertTrue(
-            any(fragment in problem for problem in problems),
-            f"no problem named {fragment!r}: {problems}",
-        )
-
-    def test_the_three_valid_shapes_validate(self):
-        for scope in (
-            {"selected": False, "reason": "documentation-only change"},
-            {"selected": True, "mode": "full", "reason": "a push scans everything"},
-            {
-                "selected": True,
-                "mode": "changed",
-                "paths": ["a/b.rs"],
-                "reason": "pull request inventory",
-            },
-            # The real state an empty list spells, and the one a full scan
-            # must never be substituted for.
-            {
-                "selected": True,
-                "mode": "changed",
-                "paths": [],
-                "reason": "nothing eligible changed",
-            },
-        ):
-            with self.subTest(scope=scope):
-                self.assertEqual([], schema.validate_resolved_plan(plan(archive_guard=scope)))
-
-    def test_an_unselected_guard_may_not_describe_a_scope(self):
-        for field in ("mode", "paths"):
-            with self.subTest(field=field):
-                self.assert_named(
-                    schema.validate_resolved_plan(
-                        plan(
-                            archive_guard={
-                                "selected": False,
-                                "reason": "nothing selected it",
-                                field: "full" if field == "mode" else [],
-                            }
-                        )
-                    ),
-                    f"must not carry {field!r}",
-                )
-
-    def test_a_selected_guard_must_name_a_mode(self):
-        self.assert_named(
-            schema.validate_resolved_plan(
-                plan(archive_guard={"selected": True, "reason": "selected"})
-            ),
-            "must name a scan mode",
-        )
-
-    def test_an_unknown_mode_is_rejected(self):
-        self.assert_named(self.problems(mode="partial"), "expected one of")
-
-    def test_a_changed_scan_must_name_its_paths(self):
-        scope = archive_guard()
-        del scope["paths"]
-        self.assert_named(
-            schema.validate_resolved_plan(plan(archive_guard=scope)),
-            "explicit empty list",
-        )
-
-    def test_a_full_scan_may_not_carry_paths(self):
-        self.assert_named(
-            self.problems(mode="full"),
-            "must not carry paths",
-        )
-
-    def test_paths_must_be_sorted_deduplicated_and_normalized(self):
-        self.assert_named(self.problems(paths=["b.rs", "a.rs"]), "is not sorted")
-        self.assert_named(self.problems(paths=["a.rs", "a.rs"]), "repeats a path")
-        self.assert_named(
-            self.problems(paths=["a\\b.rs"]),
-            "not a normalized repository-relative path",
-        )
-        self.assert_named(
-            self.problems(paths=["./a/b.rs"]),
-            "not a normalized repository-relative path",
-        )
-
-    def test_a_path_that_leaves_the_checkout_is_rejected(self):
-        """The guard resolves each path against the checkout root.
-
-        An absolute path discards that root outright, a drive prefix does the
-        same on Windows, and a `..` component walks out without ever looking
-        absolute. All three would have the guard read — or report as an
-        ordinary deletion — a file outside the repository.
-        """
-        for spelling in (
-            "/etc/passwd.rs",
-            "C:/windows/system32.rs",
-            "C:relative.rs",
-            "//host/share/a.rs",
-            "../outside.rs",
-            "claudine/../../outside.rs",
-        ):
-            with self.subTest(path=spelling):
-                self.assert_named(
-                    self.problems(paths=[spelling]),
-                    "not a normalized repository-relative path",
-                )
-
-    def test_every_scope_must_state_a_reason(self):
-        self.assert_named(self.problems(reason="   "), "must state why")
-
-    def test_an_unknown_guard_field_is_rejected(self):
-        self.assert_named(self.problems(files=["a.rs"]), "unknown field")
-
-    def test_a_plan_without_the_guard_scope_is_rejected(self):
-        document = plan()
-        del document["archive_guard"]
-        self.assertIn(
-            "malformed-receipt: resolved plan is missing required field 'archive_guard'",
-            schema.validate_resolved_plan(document),
-        )
-
-
-GUARD_CASES_PATH = schema.ROOT / ".github" / "ci" / "schemas" / "archive_guard_cases.json"
-
-
-def guard_cases() -> list[dict]:
-    return json.loads(GUARD_CASES_PATH.read_text(encoding="utf-8"))["cases"]
-
-
-class ArchiveGuardSharedCorpusTests(unittest.TestCase):
-    """The accept/reject table this validator shares with the guard's own reader.
-
-    `BISCUIT_ARCHIVE_GUARD_PLAN` hands
-    `test_toolkit::archive_guard::GuardPlan::from_plan_json` a document this
-    validator never saw, so the two must agree on every shape or the guard
-    executes under semantics the planner was refused. Each side keeps its own
-    tests for the wording it produces; this one fixes only what the two accept.
-    A case added to the table fails both suites until both readers implement
-    it.
-    """
-
-    def test_every_case_is_named_once_and_states_its_rule(self):
-        cases = guard_cases()
-        self.assertTrue(cases, "an empty table synchronizes nothing")
-        names = [case["name"] for case in cases]
-        self.assertEqual(sorted(set(names)), sorted(names), f"a name is reused: {names}")
-        for case in cases:
-            with self.subTest(case=case["name"]):
-                self.assertIsInstance(case["valid"], bool)
-                self.assertTrue(case["rule"].strip())
-                self.assertIn("archive_guard", case)
-
-    def test_the_validator_agrees_with_the_shared_corpus(self):
-        for case in guard_cases():
-            with self.subTest(case=case["name"]):
-                problems = schema.validate_resolved_plan(
-                    plan(archive_guard=deepcopy(case["archive_guard"]))
-                )
-                if case["valid"]:
-                    self.assertEqual([], problems, case["rule"])
-                    continue
-                self.assertTrue(problems, f"the defect was accepted: {case['rule']}")
-                self.assertTrue(
-                    all(problem.startswith("malformed-receipt:") for problem in problems),
-                    f"every guard problem carries a code: {problems}",
-                )
-
-
 CONTRACT_A, CONTRACT_B = "c" * 64, "d" * 64
 
 
@@ -1069,8 +883,9 @@ class CoverageAnchorValidationTests(unittest.TestCase):
     def test_every_field_shape_and_contradiction_is_rejected(self):
         edits = {}
         control = coverage_anchor()
-        for field in schema.COVERAGE_ANCHOR_FIELDS:
-            edits[f"{field} absent"] = {k: v for k, v in control.items() if k != field}
+        for field, required in schema.COVERAGE_ANCHOR_FIELDS.items():
+            if required:
+                edits[f"{field} absent"] = {k: v for k, v in control.items() if k != field}
             edits[f"{field} null"] = {**control, field: None}
             edits[f"{field} wrong type"] = {**control, field: 3}
         edits.update({
@@ -1114,6 +929,158 @@ class CoverageAnchorValidationTests(unittest.TestCase):
 
     def test_two_anchors_for_one_environment_are_refused(self):
         self.assertTrue(schema.validate_resolved_plan(self.valid(coverage_anchor(), coverage_anchor())))
+
+
+DIGEST_A, DIGEST_B = "d" * 64, "e" * 64
+
+
+def probe_for(*packages: str, environment: str = "wsl2-ubuntu") -> dict:
+    """The minimal inherited probe of `packages`' L1 cells, one build each."""
+    cells, records, builds = [], [], []
+    for index, name in enumerate(packages):
+        key = f"{index:016x}"
+        cells.append(cell(package=name, area=name, environment=environment, build=key))
+        records.append(package(package=name, area=name))
+        builds.append(build(key=key, package=name, consumers=[{"environment": environment, "gate": "L1"}]))
+    return {"packages": records, "cells": cells, "builds": builds}
+
+
+class AnchorProbeAndDigestTests(unittest.TestCase):
+    """`inherited_probe` and the source digests a coverage anchor row carries.
+
+    The control is the row the current planner writes; the historical row,
+    without either, is the second control.
+    """
+
+    def row(self, **overrides: object) -> dict:
+        source = {"kind": "nightly-certified", "run_id": 7, "head": SHA_A,
+                  "certification_sha256": DIGEST_A, "plan_sha256": DIGEST_B}
+        return coverage_anchor(source=source, inherited_probe=probe_for("sniff")) | overrides
+
+    @staticmethod
+    def problems(row: dict) -> list[str]:
+        return schema.validate_resolved_plan(plan(coverage_anchors=[row]))
+
+    def test_the_current_and_the_historical_rows_validate(self):
+        self.assertEqual([], self.problems(self.row()))
+        historical = coverage_anchor()
+        self.assertNotIn("inherited_probe", historical)
+        self.assertEqual([], self.problems(historical))
+        unbound = self.row(source={**self.row()["source"], "certification_sha256": None, "plan_sha256": None})
+        self.assertEqual([], self.problems(unbound), "a plan records null when its input had no digests")
+        full = coverage_anchor(
+            environment="windows-latest", mode="full", anchor=None, reason="bootstrap-no-run",
+            source={"kind": "none", "run_id": None, "head": None,
+                    "certification_sha256": None, "plan_sha256": None},
+            policy_delta=[], inherited_cells=[], reopened_cells=[], required_cells=[],
+            inherited_probe={"packages": [], "cells": [], "builds": []},
+        )
+        self.assertEqual([], self.problems(full), "an empty probe is a real empty")
+
+    def test_every_probe_shape_and_contradiction_is_refused(self):
+        control = self.row()
+        probe = control["inherited_probe"]
+        two = probe_for("sniff", "claudine")
+        edits = {
+            "probe unknown field": {**probe, "extra": []},
+            "probe cell from another environment": probe_for("sniff", environment="windows-latest"),
+            "probe misses an inherited cell": {"packages": [], "cells": [], "builds": []},
+            "probe holds a cell the row does not inherit": two,
+            "probe repeats a cell": {**probe, "cells": probe["cells"] * 2},
+            "probe cell unknown gate": {**probe, "cells": [{**probe["cells"][0], "gate": "fuzz"}]},
+            "probe cell unknown field": {**probe, "cells": [{**probe["cells"][0], "extra": 1}]},
+            "probe package unreferenced": {**probe, "packages": probe["packages"] + [package()]},
+            "probe package missing": {**probe, "packages": []},
+            "probe build unreferenced": {**probe, "builds": probe["builds"] + [two["builds"][1]]},
+            "probe build missing": {**probe, "builds": []},
+            "probe build without a key": {**probe, "builds": [{**probe["builds"][0], "key": 3}]},
+        }
+        for name in schema.INHERITED_PROBE_FIELDS:
+            edits[f"probe {name} absent"] = {k: v for k, v in probe.items() if k != name}
+            edits[f"probe {name} null"] = {**probe, name: None}
+            edits[f"probe {name} wrong type"] = {**probe, name: {}}
+            edits[f"probe {name} one bad element"] = {**probe, name: [*probe[name], 5]}
+            edits[f"probe {name} all bad elements"] = {**probe, name: [5, "x"]}
+        for label, value in edits.items():
+            with self.subTest(edit=label):
+                problems = self.problems({**control, "inherited_probe": value})
+                self.assertTrue(problems, "a malformed probe must never validate")
+                self.assertTrue(
+                    any("inherited_probe" in problem for problem in problems),
+                    f"the problem is located at the probe: {problems}",
+                )
+
+    def test_every_source_digest_shape_is_refused(self):
+        control = self.row()
+        source = control["source"]
+        none = {"kind": "none", "run_id": None, "head": None}
+        full = dict(mode="full", anchor=None, reason="bootstrap-no-run", policy_delta=[],
+                    inherited_cells=[], inherited_probe={"packages": [], "cells": [], "builds": []})
+        edits = {
+            "certification digest not hex": {**source, "certification_sha256": "g" * 64},
+            "plan digest uppercase": {**source, "plan_sha256": "D" * 64},
+            "plan digest short": {**source, "plan_sha256": "d" * 40},
+            "certification digest wrong type": {**source, "certification_sha256": 5},
+            "one digest without the other": {k: v for k, v in source.items() if k != "plan_sha256"},
+            "one digest null": {**source, "plan_sha256": None},
+            "a legacy source carries a digest": {**source, "kind": "nightly-legacy"},
+        }
+        for label, value in edits.items():
+            with self.subTest(edit=label):
+                row = {**control, "source": value}
+                if value.get("kind") == "nightly-legacy":
+                    row["reason"] = "legacy-wsl2-ancestor"
+                self.assertTrue(
+                    any("source" in problem for problem in self.problems(row)), label,
+                )
+        with self.subTest(edit="a 'none' source carries a digest"):
+            row = coverage_anchor(**full, source={**none, "certification_sha256": DIGEST_A,
+                                                  "plan_sha256": None})
+            self.assertIn(
+                "malformed-receipt: resolved plan coverage_anchors entry source certification_sha256 "
+                f"must be null for a 'none' source, not {DIGEST_A!r}",
+                self.problems(row),
+            )
+        with self.subTest(edit="control: a 'none' source with null digests"):
+            row = coverage_anchor(**full, source={**none, "certification_sha256": None, "plan_sha256": None})
+            self.assertEqual([], self.problems(row))
+
+    def anchor_input(self, source: dict) -> dict:
+        entry = {key: value for key, value in self.row(source=source).items()
+                 if key in schema.ANCHOR_INPUT_ENTRY_FIELDS}
+        entry["covered_cells"] = coverage_anchor()["required_cells"]
+        return {"schema_version": 1, "anchors": [entry]}
+
+    def test_an_anchor_input_carries_real_digests_or_none(self):
+        bound = self.row()["source"]
+        self.assertEqual([], schema.validate_anchor_input(self.anchor_input(bound)))
+        historical = {"kind": "nightly-certified", "run_id": 7, "head": SHA_A}
+        self.assertEqual([], schema.validate_anchor_input(self.anchor_input(historical)))
+        for label, source in {
+            "null on a certified source": {**bound, "certification_sha256": None, "plan_sha256": None},
+            "not hex": {**bound, "certification_sha256": "x"},
+            "half present": {**historical, "plan_sha256": DIGEST_B},
+        }.items():
+            with self.subTest(edit=label):
+                problems = schema.validate_anchor_input(self.anchor_input(source))
+                self.assertTrue(any("anchor input entry source" in p for p in problems), problems)
+        probe = self.anchor_input(bound)
+        probe["anchors"][0]["inherited_probe"] = probe_for("sniff")
+        self.assertIn(
+            "malformed-receipt: anchor input entry has unknown field 'inherited_probe'",
+            schema.validate_anchor_input(probe),
+        )
+
+    def test_a_certification_anchor_is_the_v1_projection(self):
+        projected = schema.certification_anchor(self.row())
+        self.assertEqual(used_anchor(), projected)
+        self.assertEqual([], schema.validate_certification(certification(anchors_used=[projected])))
+        for label, entry in {
+            "inherited_probe": {**used_anchor(), "inherited_probe": probe_for("sniff")},
+            "source digests": {**used_anchor(), "source": self.row()["source"]},
+        }.items():
+            with self.subTest(carries=label):
+                self.assertTrue(schema.validate_certification(certification(anchors_used=[entry])))
 
 
 class CertificationValidationTests(unittest.TestCase):
@@ -1232,7 +1199,7 @@ class ResolvedPlanValidationTests(unittest.TestCase):
         self.assertEqual(len(problems), 1)
         self.assertEqual(
             "unknown-schema-version: resolved plan is version 3, this tool writes "
-            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} and reads 8, 9",
+            f"{schema.RESOLVED_PLAN_SCHEMA_VERSION} and reads 10, 11",
             problems[0],
         )
 
@@ -2640,13 +2607,14 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         document.update(overrides)
         return document
 
-    def test_version_8_is_the_plans_schema_and_the_receipts_do_not_move(self):
+    def test_version_10_is_the_plans_schema_and_the_receipts_do_not_move(self):
         self.assertEqual(
-            8,
+            10,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "the direct-cell-execution fields (rows, the skip policy, and an "
             "executing L2 cell's backends) reached 6 on their own branch while "
-            "the archive-path guard's scope first joined in v7; v8 carries failed evidence",
+            "the archive-path guard's scope first joined in v7; v8 carries failed "
+            "evidence, and v10 is v8 without the guard's scope",
         )
         self.assertEqual([], schema.validate_resolved_plan(self.v5_plan(), today="2026-09-20"))
         # The version-5 plan schema moves alone: validation receipts stay
@@ -2656,11 +2624,11 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(1, schema.LEGACY_RECEIPT_SCHEMA_VERSION)
         self.assertEqual(1, schema.SCOPE_RECEIPT_SCHEMA_VERSION)
         shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(8, shipped["resolved_plan"]["schema_version"])
+        self.assertEqual(10, shipped["resolved_plan"]["schema_version"])
 
     def test_a_version_4_plan_is_refused_by_version_before_field_set(self):
         self.assertEqual(
-            8,
+            10,
             schema.RESOLVED_PLAN_SCHEMA_VERSION,
             "a version-4 refusal only exists once the tool writes a later plan schema",
         )
@@ -2674,7 +2642,7 @@ class DirectExecutionSchemaOracleTests(unittest.TestCase):
         self.assertEqual(
             [
                 "unknown-schema-version: resolved plan is version 4, this tool "
-                "writes 8 and reads 8, 9"
+                "writes 10 and reads 10, 11"
             ],
             problems,
         )
@@ -2939,15 +2907,27 @@ class PendingHarnessTests(unittest.TestCase):
         self.assertIn("Remove the @pending decorator", str(caught.exception))
 
 
-REPORTING_FIXTURE = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v9-reporting.json"
-V8_FIXTURE = schema.ROOT / "scripts" / "ci" / "fixtures" / "pre-push" / "plans" / "plan-wsl-executing.json"
-V7_FIXTURE = schema.ROOT / "evidence-client" / "tests" / "fixtures" / "hosted" / "emit" / "pass" / "plan.json"
+REPORTING_FIXTURE = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v11-reporting.json"
+#: The retired reporting generation, frozen with its `archive_guard` scope: the
+#: historical-read and old-generation-refusal control.
+V9_FIXTURE = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v9-reporting.json"
+V10_FIXTURE = schema.ROOT / "scripts" / "ci" / "fixtures" / "pre-push" / "plans" / "plan-wsl-executing.json"
+#: A stored plan's scan scope, in the shape the retired generations wrote.
+RETIRED_GUARD_SCOPE = {"selected": True, "mode": "changed", "paths": ["alpha/src/lib.rs"], "reason": "stored"}
 REPORTING_ARRAYS = tuple(schema.REPORTING_PLAN_FIELDS)
 JUDGED = "2026-11-21"
 
 
 def reporting_plan() -> dict:
     return json.loads(REPORTING_FIXTURE.read_text(encoding="utf-8"))
+
+
+def retired_plan(version: int) -> dict:
+    """The version-10 fixture as a stored plan of a retired generation."""
+    document = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
+    document["schema_version"] = version
+    document["archive_guard"] = deepcopy(RETIRED_GUARD_SCOPE)
+    return document
 
 
 def requirement(document: dict, package: str, environment: str, gate: str) -> dict:
@@ -2959,7 +2939,7 @@ def requirement(document: dict, package: str, environment: str, gate: str) -> di
 
 
 class ReportingPlanValidationTests(unittest.TestCase):
-    """Version 9's reporting arrays, one edit to the valid fixture per case."""
+    """Version 11's reporting arrays, one edit to the valid fixture per case."""
 
     def problems(self, document: Any, historical: bool = False) -> list[str]:
         return schema.validate_resolved_plan(document, JUDGED, historical=historical)
@@ -2971,12 +2951,12 @@ class ReportingPlanValidationTests(unittest.TestCase):
             f"expected a problem naming {fragment!r}, got {problems}",
         )
 
-    def test_the_version_9_fixture_and_older_baselines_validate(self):
+    def test_the_version_11_fixture_and_older_baselines_validate(self):
         self.assertEqual([], self.problems(reporting_plan()))
-        self.assertEqual([], self.problems(json.loads(V8_FIXTURE.read_text(encoding="utf-8"))))
-        v7 = json.loads(V7_FIXTURE.read_text(encoding="utf-8"))
-        self.assertEqual([], self.problems(v7, historical=True))
-        self.assert_refused(v7, "unknown-schema-version")
+        self.assertEqual([], self.problems(json.loads(V10_FIXTURE.read_text(encoding="utf-8"))))
+        v9 = json.loads(V9_FIXTURE.read_text(encoding="utf-8"))
+        self.assertEqual([], self.problems(v9, historical=True))
+        self.assert_refused(v9, "unknown-schema-version")
 
     def test_the_fixture_covers_the_reporting_shapes(self):
         document = reporting_plan()
@@ -2996,8 +2976,8 @@ class ReportingPlanValidationTests(unittest.TestCase):
         )
         self.assertEqual(4, len(document["reporting_environments"]))
 
-    def test_each_array_is_required_in_version_9_and_refused_before_it(self):
-        v8 = json.loads(V8_FIXTURE.read_text(encoding="utf-8"))
+    def test_each_array_is_required_in_version_11_and_refused_in_version_10(self):
+        v8 = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
         for name in REPORTING_ARRAYS:
             with self.subTest(field=name):
                 document = reporting_plan()
@@ -3005,7 +2985,7 @@ class ReportingPlanValidationTests(unittest.TestCase):
                 self.assert_refused(document, f"missing required field '{name}'")
                 older = deepcopy(v8)
                 older[name] = []
-                self.assert_refused(older, "which only version 9 defines")
+                self.assert_refused(older, "which only version 11 defines")
 
     def test_each_array_refuses_null_a_wrong_type_and_wrong_members(self):
         for name in REPORTING_ARRAYS:
@@ -3134,24 +3114,27 @@ class ReportingPlanValidationTests(unittest.TestCase):
         document = reporting_plan()
         document["areas"][0]["packages"].append("delta")
         self.assert_refused(document, "selects the reporting-only package 'delta'")
-        older = json.loads(V8_FIXTURE.read_text(encoding="utf-8"))
+        older = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
         older["packages"][0]["reporting_only"] = True
-        self.assert_refused(older, "which only a version 9 plan defines")
+        self.assert_refused(older, "which only a version 11 plan defines")
 
     def test_version_forms(self):
-        for version, valid in ((9, True), (8, False), (7, False), (10, False), ("9", False), (9.0, False), (True, False)):
+        for version, valid in (
+            (11, True), (10, False), (9, False), (8, False), (7, False), (12, False),
+            ("11", False), (11.0, False), (True, False),
+        ):
             with self.subTest(version=version):
                 document = reporting_plan()
                 document["schema_version"] = version
                 self.assertEqual(valid, not self.problems(document))
-        # A version-8 label on the fixture is refused by its arrays; the
-        # version-8 baseline itself is valid (above), and 7 only historically.
-        older = json.loads(V8_FIXTURE.read_text(encoding="utf-8"))
-        for version, historical, valid in ((8, False, True), (7, False, False), (7, True, True)):
+        # A version-10 label on the fixture is refused by its arrays; the
+        # version-10 baseline itself is valid (above).
+        older = json.loads(V10_FIXTURE.read_text(encoding="utf-8"))
+        for version, historical, valid in ((10, False, True), (10, True, True), (8, False, False), (7, False, False)):
             with self.subTest(version=version, historical=historical):
                 older["schema_version"] = version
                 self.assertEqual(valid, not self.problems(older, historical=historical))
-        for version in (10, "9", 9.0, True):
+        for version in (12, "11", 11.0, True):
             with self.subTest(version=version):
                 document = reporting_plan()
                 document["schema_version"] = version
@@ -3162,7 +3145,7 @@ class ReportingPlanValidationTests(unittest.TestCase):
         self.assertEqual([], self.problems(schema.loads_strict(text)))
         self.assertEqual(reporting_plan(), schema.loads_strict(" \n\t" + text + "\n "))
         for label, edited in (
-            ("root duplicate", text.replace("{", '{"schema_version": 9,', 1)),
+            ("root duplicate", text.replace("{", '{"schema_version": 11,', 1)),
             ("nested duplicate", text.replace('"capabilities": {', '"capabilities": {"tmux": true,', 1)),
             ("trailing", text + "{}"),
             ("nan", text.replace('"job_estimate": 8', '"job_estimate": NaN', 1)),
@@ -3174,7 +3157,7 @@ class ReportingPlanValidationTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     schema.loads_strict(edited)
 
-    def test_a_scope_receipt_reads_versions_8_and_9(self):
+    def test_a_scope_receipt_reads_versions_10_and_11(self):
         document = reporting_plan()
         scope = {name: [] for name in schema.SCOPE_PROJECTION_FIELDS}
         scope["packages"] = [entry["package"] for entry in document["packages"] if not entry.get("reporting_only")]
@@ -3183,15 +3166,264 @@ class ReportingPlanValidationTests(unittest.TestCase):
             "base": document["base"],
             "head": document["head"],
             "tree": SHA_T,
-            "plan_schema_version": 9,
+            "plan_schema_version": 11,
             "plan": document,
             "scope": scope,
         }
         self.assertEqual([], schema.validate_scope_receipt(receipt))
         receipt["plan_schema_version"] = 7
         self.assertTrue(schema.validate_scope_receipt(receipt)[0].startswith("scope-schema:"))
-        receipt["plan_schema_version"] = 8
-        self.assertIn("the receipt declares generation 8", schema.validate_scope_receipt(receipt)[0])
+        receipt["plan_schema_version"] = 10
+        self.assertIn("the receipt declares generation 10", schema.validate_scope_receipt(receipt)[0])
+
+
+class PlanGenerationMatrixTests(unittest.TestCase):
+    """The plan generation at the public readers, one input mutated per case.
+
+    Versions 10 and 11 are versions 8 and 9 without the archive-path guard's
+    scan scope. A current reader refuses the retired generations by version
+    before it reads a field; a historical read admits them only with the field
+    they always carried. Controls are the real fixtures.
+    """
+
+    #: Present but not a current generation: each is refused by version.
+    INVALID = (None, "10", True, 10.0, 8, 9, 12)
+
+    def current(self) -> list[tuple[str, dict]]:
+        return [("version 10", plan()), ("version 11", reporting_plan())]
+
+    def test_the_controls_validate(self):
+        for label, document in self.current():
+            with self.subTest(label):
+                self.assertEqual([], schema.validate_resolved_plan(document, JUDGED))
+
+    def test_a_missing_generation_uses_the_required_field_diagnostic(self):
+        for label, document in self.current():
+            with self.subTest(label):
+                del document["schema_version"]
+                self.assertIn(
+                    "malformed-receipt: resolved plan is missing required field 'schema_version'",
+                    schema.validate_resolved_plan(document, JUDGED),
+                )
+
+    def test_a_present_invalid_generation_is_an_unknown_version_alone(self):
+        for label, document in self.current():
+            for version in self.INVALID:
+                with self.subTest(label, version=version):
+                    document["schema_version"] = version
+                    problems = schema.validate_resolved_plan(document, JUDGED)
+                    self.assertEqual(1, len(problems), problems)
+                    self.assertTrue(problems[0].startswith("unknown-schema-version:"), problems)
+
+    def test_the_generation_refusal_wins_over_a_retired_shape(self):
+        # A real retired plan carries `archive_guard` and may lack a field a
+        # current generation requires; naming either would send the reader
+        # after a corrupt document when the answer is that the tool moved on.
+        for version in (8, 9):
+            with self.subTest(version=version):
+                document = (
+                    json.loads(V9_FIXTURE.read_text(encoding="utf-8")) if version == 9 else retired_plan(8)
+                )
+                self.assertIn("archive_guard", document)
+                del document["skip_policy"]
+                self.assertEqual(
+                    [
+                        f"unknown-schema-version: resolved plan is version {version}, this tool "
+                        "writes 10 and reads 10, 11"
+                    ],
+                    schema.validate_resolved_plan(document, JUDGED),
+                )
+
+    def test_a_current_plan_carrying_the_retired_scope_is_refused(self):
+        for label, document in self.current():
+            for historical in (False, True):
+                with self.subTest(label, historical=historical):
+                    document["archive_guard"] = deepcopy(RETIRED_GUARD_SCOPE)
+                    self.assertIn(
+                        "malformed-receipt: resolved plan has unknown field 'archive_guard'",
+                        schema.validate_resolved_plan(document, JUDGED, historical=historical),
+                    )
+
+    def test_a_historical_read_admits_each_retired_generation_with_its_scope(self):
+        stored = {7: retired_plan(7), 8: retired_plan(8), 9: json.loads(V9_FIXTURE.read_text(encoding="utf-8"))}
+        for version, document in stored.items():
+            with self.subTest(version=version):
+                self.assertEqual([], schema.validate_resolved_plan(document, JUDGED, historical=True))
+                # Its content is never interpreted, so any stored shape is read.
+                document["archive_guard"] = {"selected": "never read"}
+                self.assertEqual([], schema.validate_resolved_plan(document, JUDGED, historical=True))
+                del document["archive_guard"]
+                self.assertEqual(
+                    ["malformed-receipt: resolved plan is missing required field 'archive_guard'"],
+                    schema.validate_resolved_plan(document, JUDGED, historical=True),
+                )
+
+    def test_historical_9_still_requires_its_reporting_arrays_and_8_refuses_them(self):
+        for name in REPORTING_ARRAYS:
+            with self.subTest(field=name):
+                document = json.loads(V9_FIXTURE.read_text(encoding="utf-8"))
+                del document[name]
+                self.assertIn(
+                    f"malformed-receipt: resolved plan is missing required field '{name}'",
+                    schema.validate_resolved_plan(document, JUDGED, historical=True),
+                )
+                older = retired_plan(8)
+                older[name] = []
+                problems = schema.validate_resolved_plan(older, JUDGED, historical=True)
+                self.assertTrue(any("which only version 11 defines" in p for p in problems), problems)
+
+    def receipt(self, document: dict, carried: Any) -> dict:
+        scope = {name: [] for name in schema.SCOPE_PROJECTION_FIELDS}
+        scope["packages"] = [entry["package"] for entry in document["packages"] if not entry.get("reporting_only")]
+        return {
+            "schema_version": schema.SCOPE_RECEIPT_SCHEMA_VERSION,
+            "base": document["base"],
+            "head": document["head"],
+            "tree": SHA_T,
+            "plan_schema_version": carried,
+            "plan": document,
+            "scope": scope,
+        }
+
+    def test_a_scope_receipt_reads_only_a_current_carried_generation(self):
+        for label, document in self.current():
+            with self.subTest(label):
+                self.assertEqual(
+                    [], schema.validate_scope_receipt(self.receipt(document, document["schema_version"]))
+                )
+            for carried in self.INVALID:
+                with self.subTest(label, carried=carried):
+                    problems = schema.validate_scope_receipt(self.receipt(document, carried))
+                    self.assertEqual(1, len(problems), problems)
+                    self.assertTrue(problems[0].startswith("scope-schema:"), problems)
+
+    def test_a_scope_receipt_of_a_retired_generation_misses_as_written(self):
+        # The live migration case: the previous planner's receipt carries its
+        # own plan, `archive_guard` and all. One `scope-schema` miss, and the
+        # document is refused as found rather than rewritten.
+        for version in (8, 9):
+            with self.subTest(version=version):
+                document = (
+                    json.loads(V9_FIXTURE.read_text(encoding="utf-8")) if version == 9 else retired_plan(8)
+                )
+                receipt = self.receipt(document, version)
+                before = schema.canonical(receipt)
+                problems = schema.validate_scope_receipt(receipt)
+                self.assertEqual(1, len(problems), problems)
+                self.assertTrue(problems[0].startswith("scope-schema:"), problems)
+                self.assertEqual(before, schema.canonical(receipt))
+
+
+
+#: The verifier's typed disposition as a plan cell carries it.
+BLOCKING = {
+    "kind": "failure",
+    "reason": "a later qualifying failure that no passing retry supersedes",
+    "references": [{"identifier": "obs-1", "source": "r2:rb/main/claudine#obs-1"}],
+}
+
+
+class BlockingEvidenceValidationTests(unittest.TestCase):
+    """`blocking_evidence`, amended into versions 10 and 11 as an optional cell field."""
+
+    def known_failure(self, **overrides: object) -> dict:
+        fields: dict[str, object] = {
+            "execution": "omit", "origin": "local", "state": "known-failure", "build": None,
+            "failure_reason": BLOCKING["reason"], "blocking_evidence": deepcopy(BLOCKING),
+        }
+        return cell(**{**fields, **overrides})
+
+    def conflict(self) -> dict:
+        return cell(blocking_evidence={**deepcopy(BLOCKING), "kind": "conflict"})
+
+    def problems(self, *cells: dict) -> list[str]:
+        return schema.validate_resolved_plan(plan(cells=list(cells)), JUDGED)
+
+    def test_the_shared_validator_refuses_every_shape_once(self):
+        keys = ("package", "environment", "gate")
+        good = {"package": "claudine", "environment": "ubuntu-latest", "gate": "L1", **deepcopy(BLOCKING)}
+        self.assertEqual([], schema.blocking_evidence_problems("f /0", good, keys))
+        reference = BLOCKING["references"][0]
+        cases = {
+            "not an object": [],
+            "absent key": {name: value for name, value in good.items() if name != "package"},
+            "absent references": {name: value for name, value in good.items() if name != "references"},
+            "null reason": {**good, "reason": None},
+            "null kind": {**good, "kind": None},
+            "wrong type reason": {**good, "reason": 1},
+            "unknown kind": {**good, "kind": "pass"},
+            "empty reason": {**good, "reason": " "},
+            "wrong type references": {**good, "references": "obs-1"},
+            "empty references": {**good, "references": []},
+            "one bad element": {**good, "references": [reference, {"identifier": "", "source": "x"}]},
+            "all bad elements": {**good, "references": [1, None]},
+            "repeated reference": {**good, "references": [reference, dict(reference)]},
+            "unknown member": {**good, "outcome": "fail"},
+            "unknown reference member": {**good, "references": [{**reference, "rank": 0}]},
+        }
+        for label, value in cases.items():
+            with self.subTest(label):
+                problems = schema.blocking_evidence_problems("f /0", value, keys)
+                self.assertTrue(problems, label)
+                self.assertTrue(all(problem.startswith("f /0") for problem in problems), problems)
+        self.assertEqual(2, len(schema.blocking_evidence_problems("f /0", cases["all bad elements"], keys)))
+
+    def test_a_typed_known_failure_and_a_conflict_validate_in_both_generations(self):
+        self.assertEqual([], self.problems(self.known_failure()))
+        self.assertEqual([], self.problems(self.conflict()))
+        document = reporting_plan()
+        executing = next(entry for entry in document["cells"] if entry["execution"] == "execute")
+        executing["blocking_evidence"] = {**deepcopy(BLOCKING), "kind": "conflict"}
+        self.assertEqual([], schema.validate_resolved_plan(document, JUDGED))
+
+    def test_a_disposition_must_match_its_cell(self):
+        legacy = {
+            "package": "claudine", "environment": "ubuntu-latest", "gate": "L1", "outcome": "fail",
+            "origin": "local", "reason": BLOCKING["reason"],
+            "evidence": {"ref": "r2:rb/main/claudine#obs-1", "observation": "obs-1", "commit": SHA_B},
+        }
+        cases = {
+            "failure on an executing cell": (cell(blocking_evidence=deepcopy(BLOCKING)), "is not a known failure"),
+            "conflict on an omitted cell": (
+                self.known_failure(blocking_evidence={**deepcopy(BLOCKING), "kind": "conflict"}),
+                "does not execute",
+            ),
+            "both forms": (self.known_failure(evidence=legacy), "both evidence and blocking_evidence"),
+            "reason drift": (self.known_failure(failure_reason="another"), "must match its blocking_evidence"),
+            "null": (self.known_failure(blocking_evidence=None), "blocking_evidence must be an object"),
+            "no references": (
+                self.known_failure(blocking_evidence={**deepcopy(BLOCKING), "references": []}),
+                "blocking_evidence/references must be a nonempty list",
+            ),
+            "executing known failure": (
+                self.known_failure(execution="execute", origin="ci", build=BUILD_KEY, profile="ci"),
+                "known failure must omit",
+            ),
+        }
+        for label, (entry, fragment) in cases.items():
+            with self.subTest(label):
+                problems = self.problems(entry)
+                self.assertTrue(any(fragment in problem for problem in problems), problems)
+                self.assertTrue(all(problem.startswith("malformed-receipt:") for problem in problems), problems)
+        # The legacy locator form is unchanged.
+        legacy_cell = cell(
+            execution="omit", origin="local", state="known-failure", build=None,
+            failure_reason=BLOCKING["reason"], evidence=legacy,
+        )
+        self.assertEqual([], self.problems(legacy_cell))
+
+    def test_historical_plans_validate_unchanged_and_refuse_the_amendment(self):
+        stored = {7: retired_plan(7), 8: retired_plan(8), 9: json.loads(V9_FIXTURE.read_text(encoding="utf-8"))}
+        for version, document in stored.items():
+            with self.subTest(version=version):
+                self.assertEqual([], schema.validate_resolved_plan(document, JUDGED, historical=True))
+                executing = next(entry for entry in document["cells"] if entry["execution"] == "execute")
+                executing["blocking_evidence"] = {**deepcopy(BLOCKING), "kind": "conflict"}
+                self.assertIn(
+                    f"malformed-receipt: cell {executing['package']}/{executing['environment']}/"
+                    f"{executing['gate']} carries blocking_evidence, which only versions 10 and 11 define",
+                    schema.validate_resolved_plan(document, JUDGED, historical=True),
+                )
 
 
 if __name__ == "__main__":

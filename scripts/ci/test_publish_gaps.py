@@ -488,9 +488,17 @@ class CommandTests(CommandFixture):
         self.assertIn("no 'cells' list", result.stderr)
 
 
-    def test_a_version_9_plan_is_read_and_a_mislabeled_one_refused(self) -> None:
-        fixture = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v9-reporting.json"
-        document = json.loads(fixture.read_text(encoding="utf-8"))
+    def test_a_version_11_plan_is_read_and_a_mislabeled_one_refused(self) -> None:
+        fixtures = schema.ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan"
+        # The retired reporting generation, which still carries the guard's
+        # scan scope, is refused by its version before any cell is read.
+        retired = (fixtures / "plan-v9-reporting.json").read_text(encoding="utf-8")
+        self.plan_path.write_text(retired, encoding="utf-8")
+        result = self.run_publisher("--dry-run", area="gamma", env={"PATH": ""})
+        self.assertEqual(1, result.returncode)
+        self.assertIn("unknown-schema-version: resolved plan is version 9", result.stderr)
+
+        document = json.loads((fixtures / "plan-v11-reporting.json").read_text(encoding="utf-8"))
         self.plan_path.write_text(json.dumps(document), encoding="utf-8")
         out = self.root / "payloads.json"
         result = self.run_publisher("--dry-run", "--out", str(out), area="gamma", env={"PATH": ""})

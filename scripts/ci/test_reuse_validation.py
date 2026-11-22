@@ -605,6 +605,20 @@ class CertificationTests(unittest.TestCase):
         for entry in document["anchors_used"]:
             self.assertNotIn("required_cells", entry, "contracts live on covered_cells alone")
 
+    def test_anchors_used_keeps_the_v1_fields_of_a_current_plan(self) -> None:
+        historical = self.build()
+        current = self.plan()
+        anchor = current["coverage_anchors"][0]
+        anchor["source"] |= {"certification_sha256": "c" * 64, "plan_sha256": "d" * 64}
+        anchor["inherited_probe"] = {"packages": [{"package": "old"}], "cells": [], "builds": []}
+        document = certification_document(
+            current, WSL2, run_id=21, attempt=1, head="e" * 40, tree="9" * 40,
+            table=TABLE_NOW, audits=(2, 2), gate_passed=True,
+        )
+        self.assertEqual([], schema.validate_certification(document))
+        self.assertEqual(historical["anchors_used"], document["anchors_used"])
+        self.assertNotEqual(historical["plan_identity"], document["plan_identity"], "the plan still binds them")
+
     def test_a_cell_without_a_whole_cell_contract_is_never_certified(self) -> None:
         missing = self.plan()
         missing["coverage_anchors"][0]["required_cells"] = [

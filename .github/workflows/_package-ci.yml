@@ -92,6 +92,16 @@ on:
         description: "`false` when the scope job's activation decision withholds evidence writes (`refused`, or a decision that could not be read): no cell records an observation or an attempt proof, and no capture begins. Status and completion records are uploaded either way, because the area audit reads them; ingestion refuses such a run by its `ci-evidence-writes-refused` artifact."
         type: boolean
         required: true
+      plan-artifact:
+        description: "Physical name of the resolved-plan artifact every job downloads (`ci-resolved-plan-<attempt>` on a scoped `main` run). See the same input of `_area-ci.yml`."
+        type: string
+        required: false
+        default: ci-resolved-plan
+      attempt-bound:
+        description: "True only on a scoped `main` run: each producer status is uploaded with a `binding.json` naming this run, attempt, admitted head, exact plan bytes, and uploading job, which the area audit checks on a rerun attempt."
+        type: boolean
+        required: false
+        default: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -205,7 +215,7 @@ jobs:
       - name: Download the resolved execution plan
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ inputs.plan-artifact }}
           path: ci-artifacts/ci-resolved-plan
       - name: Resolve this cell's execution contract
         id: cell
@@ -409,6 +419,30 @@ jobs:
             '{package: $package, job: $job, environment: $environment, result: $result, dependents: $dependents}
              + (if $detail == "" then {} else {detail: $detail} end)' \
             >"$RUNNER_TEMP/status/status.json"
+      # SCOPED RUNS ONLY. The status's name carries no attempt, so a rerun
+      # attempt cannot tell it from an earlier attempt's upload by name; the
+      # binding says which run, attempt, plan, and job wrote it (see the
+      # coverage audit's `Drop producer statuses this attempt cannot bind`).
+      - name: Bind producer status to this attempt
+        if: ${{ always() && inputs.attempt-bound && steps.cell.outputs.status_artifact != '' }}
+        shell: bash
+        env:
+          ARTIFACT: ${{ steps.cell.outputs.status_artifact }}
+          ADMITTED_HEAD: ${{ inputs.tested-revision }}
+          # Through `toJSON` because the pinned actionlint does not know
+          # `job.check_run_id`; empty (written as `null`) where GitHub omits it.
+          JOB_CHECK_RUN_ID: ${{ fromJSON(toJSON(job)).check_run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/artifact_binding.py write \
+            --dir "$RUNNER_TEMP/status" \
+            --artifact "$ARTIFACT" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --admitted-head "$ADMITTED_HEAD" \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --producer-job-id "${JOB_CHECK_RUN_ID:-}" \
+            --member status.json
       # Named by the cell contract, so skipped when it never resolved: an empty
       # name would add a second, misleading error, and the failed resolution
       # step already blocks the gate.
@@ -544,7 +578,7 @@ jobs:
       - name: Download the resolved execution plan
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ inputs.plan-artifact }}
           path: ci-artifacts/ci-resolved-plan
       # The one reader. It names this cell's build record or refuses: a
       # consumer restores no Cargo cache and has no compiler to fall back to.
@@ -1235,6 +1269,30 @@ jobs:
                 else {build: {key: $key, producer: $producer, digest: $digest}} end)
              + (if $timings == {} then {} else {timings: $timings} end)' \
             >"$RUNNER_TEMP/status/status.json"
+      # SCOPED RUNS ONLY. The status's name carries no attempt, so a rerun
+      # attempt cannot tell it from an earlier attempt's upload by name; the
+      # binding says which run, attempt, plan, and job wrote it (see the
+      # coverage audit's `Drop producer statuses this attempt cannot bind`).
+      - name: Bind producer status to this attempt
+        if: ${{ always() && inputs.attempt-bound && steps.cell.outputs.status_artifact != '' }}
+        shell: bash
+        env:
+          ARTIFACT: ${{ steps.cell.outputs.status_artifact }}
+          ADMITTED_HEAD: ${{ inputs.tested-revision }}
+          # Through `toJSON` because the pinned actionlint does not know
+          # `job.check_run_id`; empty (written as `null`) where GitHub omits it.
+          JOB_CHECK_RUN_ID: ${{ fromJSON(toJSON(job)).check_run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/artifact_binding.py write \
+            --dir "$RUNNER_TEMP/status" \
+            --artifact "$ARTIFACT" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --admitted-head "$ADMITTED_HEAD" \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --producer-job-id "${JOB_CHECK_RUN_ID:-}" \
+            --member status.json
       # Named by the cell contract, so skipped when it never resolved: an empty
       # name would add a second, misleading error, and the failed resolution
       # step already blocks the gate.
@@ -1391,7 +1449,7 @@ jobs:
       - name: Download the resolved execution plan
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ inputs.plan-artifact }}
           path: ci-artifacts/ci-resolved-plan
       - name: Resolve this cell's execution contract
         id: cell
@@ -1766,6 +1824,30 @@ jobs:
              + (if $duration == "" then {} else {duration_s: ($duration | tonumber)} end)
              + (if ($companions | length) == 0 then {} else {companions: $companions} end)' \
             >"$RUNNER_TEMP/status/status.json"
+      # SCOPED RUNS ONLY. The status's name carries no attempt, so a rerun
+      # attempt cannot tell it from an earlier attempt's upload by name; the
+      # binding says which run, attempt, plan, and job wrote it (see the
+      # coverage audit's `Drop producer statuses this attempt cannot bind`).
+      - name: Bind producer status to this attempt
+        if: ${{ always() && inputs.attempt-bound && steps.cell.outputs.status_artifact != '' }}
+        shell: bash
+        env:
+          ARTIFACT: ${{ steps.cell.outputs.status_artifact }}
+          ADMITTED_HEAD: ${{ inputs.tested-revision }}
+          # Through `toJSON` because the pinned actionlint does not know
+          # `job.check_run_id`; empty (written as `null`) where GitHub omits it.
+          JOB_CHECK_RUN_ID: ${{ fromJSON(toJSON(job)).check_run_id }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/artifact_binding.py write \
+            --dir "$RUNNER_TEMP/status" \
+            --artifact "$ARTIFACT" \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --admitted-head "$ADMITTED_HEAD" \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --producer-job-id "${JOB_CHECK_RUN_ID:-}" \
+            --member status.json
       # Named by the cell contract, so skipped when it never resolved: an empty
       # name would add a second, misleading error, and the failed resolution
       # step already blocks the gate.
@@ -1873,6 +1955,8 @@ jobs:
       row: ${{ toJSON(matrix) }}
       evidence-proof: ${{ inputs.evidence-proof }}
       evidence-writes: ${{ inputs.evidence-writes }}
+      plan-artifact: ${{ inputs.plan-artifact }}
+      attempt-bound: ${{ inputs.attempt-bound }}
     secrets: inherit
 
   # THERE IS NO `classify` JOB HERE ANY MORE (retired D15 — judgement lives in

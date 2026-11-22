@@ -14,6 +14,7 @@ import affected_scope  # noqa: E402
 import local_evidence  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
+import test_evidence_reuse  # noqa: E402
 from affected_scope import change_inventory, legacy_scope_document
 from local_evidence import (  # noqa: E402
     NOTES_PREFIX,
@@ -431,6 +432,80 @@ class ScopeReceiptTests(RepositoryFixture):
         self.assertEqual(3, newer.returncode, newer.stderr)
         self.assertTrue(Path("reason.txt").read_text(encoding="utf-8").startswith("scope-schema:"))
         self.assertFalse(Path("plan-out.json").exists())
+
+
+class BlockingDispositionTests(test_evidence_reuse.ObservationFixture):
+    """`blocking_dispositions` is `blocking_evidence` typed: the failure or
+    conflict behind each blocked cell and the survivors it rests on."""
+
+    KEY = ("alpha", "macos-latest", "L1")
+
+    def dispositions(self) -> list[dict]:
+        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        return local_evidence.blocking_dispositions(plan, self.head)
+
+    def blocked(self) -> dict:
+        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
+        return local_evidence.blocking_evidence(plan, self.head)
+
+    def reference(self, observation: dict) -> dict:
+        return {"identifier": observation["observation_id"], "source": f"{NOTES_PREFIX}/macos-latest"}
+
+    def test_a_failure_cites_every_failing_survivor(self) -> None:
+        first = self.observation("alpha", outcome="fail")
+        second = self.observation("alpha", outcome="fail", duration_s=13)
+        self.add_note("macos-latest", self.collection([first, second]))
+        expected = sorted([self.reference(first), self.reference(second)], key=lambda r: r["identifier"])
+        self.assertEqual(
+            [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "kind": "failure",
+              "reason": self.blocked()[self.KEY], "references": expected}],
+            self.dispositions(),
+        )
+
+    def test_a_conflict_cites_the_pass_and_the_failure_in_survivor_order(self) -> None:
+        passed, failed = self.observation("alpha"), self.observation("alpha", outcome="fail")
+        self.add_note("macos-latest", self.collection([passed, failed]))
+        [disposition] = self.dispositions()
+        self.assertEqual("conflict", disposition["kind"])
+        self.assertEqual(self.blocked()[self.KEY], disposition["reason"])
+        expected = sorted([self.reference(passed), self.reference(failed)], key=lambda r: r["identifier"])
+        self.assertEqual(expected, disposition["references"])
+
+    def test_an_ordered_retry_or_a_descendant_pass_leaves_none(self) -> None:
+        failed = self.observation("alpha", outcome="fail")
+        self.add_note("macos-latest", self.collection([failed, self.observation("alpha", retry_of=failed["observation_id"])]))
+        self.assertEqual([], self.dispositions())
+
+        # Beta's inputs are unchanged since the base, so its failure there is
+        # qualifying and the pass on the head supersedes it by ancestry.
+        self.add_note("macos-latest", self.collection([self.observation("beta", outcome="fail")], commit=self.base), self.base)
+        self.add_note("macos-latest", self.collection([self.observation("beta")]))
+        self.assertEqual([], self.dispositions())
+
+    def test_a_failure_whose_gate_inputs_changed_leaves_none(self) -> None:
+        self.add_note("macos-latest", self.collection([self.observation("alpha", outcome="fail")], commit=self.base), self.base)
+        self.assertEqual({}, self.blocked())
+        self.assertEqual([], self.dispositions())
+
+    def test_the_cli_writes_the_array_only_when_asked(self) -> None:
+        self.add_note("macos-latest", self.collection([self.observation("alpha", outcome="fail")]))
+        tool = Path(__file__).resolve().parent / "local_evidence.py"
+        command = ["python3", str(tool), "verify", "--plan", str(self.plan_path), "--base", self.base,
+                   "--head", self.head, "--cells"]
+        target = self.root / "blocking.json"
+
+        plain = subprocess.run(command, capture_output=True, text=True, check=False)
+        self.assertEqual(0, plain.returncode, plain.stderr)
+        self.assertFalse(target.exists())
+
+        typed = subprocess.run([*command, "--blocking-evidence", str(target)], capture_output=True, text=True, check=False)
+        self.assertEqual(0, typed.returncode, typed.stderr)
+        self.assertEqual(plain.stdout, typed.stdout)
+        written = json.loads(target.read_text(encoding="utf-8"))
+        expected: list[dict] = []
+        verify_cells(str(self.plan_path), self.base, self.head, dispositions=expected)
+        self.assertEqual(expected, written)
+        self.assertEqual(["failure"], [entry["kind"] for entry in written])
 
 
 class OrchestrationExclusionTests(unittest.TestCase):

@@ -4,7 +4,7 @@
 
 use super::*;
 
-const ADVISORY_FIXTURE: &str = include_str!("ci/fixtures/ci-evidence-advisory/advisory-v9-reporting.json");
+const ADVISORY_FIXTURE: &str = include_str!("ci/fixtures/ci-evidence-advisory/advisory-v11-reporting.json");
 const LIVE: &str = "dddddddddddddddddddddddddddddddddddddddd";
 const MOVED: &str = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
 
@@ -254,18 +254,18 @@ fn the_pr_source_head_is_current_stale_or_unverified_and_labeled_apart_from_the_
     assert!(malformed.contains("**unverified**"), "{malformed}");
 }
 
-/// A version 8 plan states no requirements: with no evidence flag the report
+/// A version 10 plan states no requirements: with no evidence flag the report
 /// is the one it always was; with one, a single line says why there is none.
 #[test]
-fn a_version_8_plan_has_no_advisory() {
-    let plan: ResolvedPlan = serde_json::from_str(V8_FIXTURE).unwrap();
+fn a_version_10_plan_has_no_advisory() {
+    let plan: ResolvedPlan = serde_json::from_str(PLAIN_FIXTURE).unwrap();
     let before = render_report(Some(&plan), &[]);
-    let plain = summarize_with("advisory-v8-plain", V8_FIXTURE, None, &[]);
-    assert_eq!(plain, before, "no evidence flag leaves a version 8 report unchanged");
+    let plain = summarize_with("advisory-v10-plain", PLAIN_FIXTURE, None, &[]);
+    assert_eq!(plain, before, "no evidence flag leaves a version 10 report unchanged");
 
-    let flagged = summarize_with("advisory-v8-flagged", V8_FIXTURE, Some(ADVISORY_FIXTURE), &[]);
+    let flagged = summarize_with("advisory-v10-flagged", PLAIN_FIXTURE, Some(ADVISORY_FIXTURE), &[]);
     assert!(
-        flagged.contains("A version 8 plan states no reporting requirements, so this run has no evidence advisory."),
+        flagged.contains("A version 10 plan states no reporting requirements, so this run has no evidence advisory."),
         "{flagged}"
     );
     assert!(!flagged.contains("| environment | dispatched |"), "{flagged}");
@@ -309,8 +309,8 @@ fn the_plan_digest_is_format_checked_only() {
 }
 
 #[test]
-fn an_advisory_for_a_version_8_plan_is_invalid() {
-    let plan: ResolvedPlan = serde_json::from_str(V8_FIXTURE).unwrap();
+fn an_advisory_for_a_version_10_plan_is_invalid() {
+    let plan: ResolvedPlan = serde_json::from_str(PLAIN_FIXTURE).unwrap();
     let problems = read_advisory(ADVISORY_FIXTURE.as_bytes(), &plan).expect_err("refused");
     assert!(problems.iter().any(|problem| problem.pointer == "/outcomes"), "{problems:?}");
 }

@@ -16,8 +16,11 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import schema
 import seed
 from seed import Pass, SeedError
+
+DEFAULT, REPORTING = schema.RESOLVED_PLAN_SCHEMA_VERSION, schema.REPORTING_PLAN_SCHEMA_VERSION
 
 
 def plan_of(*cells: tuple[str, str, str, str]) -> dict:
@@ -43,32 +46,65 @@ def decision(authority: str, state: str = "legacy") -> dict:
     active, refused = state == "active", state == "refused"
     reason = {"active": "enabled", "refused": "runtime-not-capable"}.get(state, f"authority-{authority}")
     return {"state": state, "reason": reason, "detail": f"fixture {state} decision", "authority": authority,
-            "plan_generation": 9 if active else 8, "proof_writes": "attempt-proof" if active else "legacy",
+            "plan_generation": REPORTING if active else DEFAULT, "proof_writes": "attempt-proof" if active else "legacy",
             "envelope_version": 2 if active else 1, "credit": not refused, "writes": not refused}
 
 
 class PlanSelectionTests(unittest.TestCase):
-    def test_seeding_uses_post_merge_environment_policy(self) -> None:
+    def test_seeding_selects_windows_and_wsl2_explicitly_rather_than_by_event(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "plan.json"
             path.write_text(json.dumps(PLAN), encoding="utf-8")
             with unittest.mock.patch.object(seed.subprocess, "run") as planner:
                 self.assertEqual(PLAN, seed.resolve_plan(path))
             args = planner.call_args.args[0]
-            self.assertEqual("push", args[args.index("--event") + 1])
-            table = json.loads((seed.ROOT / ".github/ci/environments.json").read_text(encoding="utf-8"))
-            scheduled = {row["name"] for row in table["environments"] if "push" in row["events"]}
-            self.assertTrue({"windows-latest", "wsl2-ubuntu"} <= scheduled)
+            self.assertEqual(
+                ["windows-latest", "wsl2-ubuntu"],
+                [args[index + 1] for index, flag in enumerate(args) if flag == "--environment"],
+            )
+            self.assertIn("--all", args)
+            self.assertIn("--resolved-plan", args)
+            self.assertFalse({"--event", "--proven-event", "--all-environments"} & set(args))
             self.assertNotIn("--plan-generation", args, "the default generation passes no flag")
+
+    def test_os_and_package_filters_narrow_the_pass_after_both_environments_are_planned(self) -> None:
+        calls: list = []
+
+        def planner(args, **_kwargs):
+            calls.append(args)
+            Path(args[args.index("--plan-out") + 1]).write_text(json.dumps(PLAN), encoding="utf-8")
+
+        built: list = []
+        real_pass = seed.Pass
+        patches = [
+            unittest.mock.patch.object(seed, "pin_revision", return_value=("c" * 40, "d" * 40)),
+            unittest.mock.patch.object(seed, "fetch_notes", return_value=[]),
+            unittest.mock.patch.object(seed.subprocess, "run", side_effect=planner),
+            unittest.mock.patch.object(seed, "Pass", side_effect=lambda *a, **k: built.append(real_pass(*a, **k)) or built[-1]),
+            unittest.mock.patch.object(seed.evidence_client, "activation", return_value=decision("notes")),
+            unittest.mock.patch.object(seed.local_evidence, "verify_cells", return_value=([], [])),
+        ]
+        for patch in patches:
+            patch.start()
+            self.addCleanup(patch.stop)
+        with unittest.mock.patch("sys.stdout", io.StringIO()), unittest.mock.patch("sys.stderr", io.StringIO()):
+            code = seed.main(["--plan", "--os", "wsl", "--package", "beta"])
+        self.assertEqual(0, code)
+        self.assertEqual(1, len(calls))
+        self.assertEqual(
+            ["windows-latest", "wsl2-ubuntu"],
+            [calls[0][index + 1] for index, flag in enumerate(calls[0]) if flag == "--environment"],
+        )
+        self.assertEqual(["beta/wsl2-ubuntu/L1"], [cell.key for cell in built[0].cells])
 
     def test_an_activated_generation_is_handed_to_the_planner(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp) / "plan.json"
             path.write_text(json.dumps(PLAN), encoding="utf-8")
             with unittest.mock.patch.object(seed.subprocess, "run") as planner:
-                seed.resolve_plan(path, generation=9)
+                seed.resolve_plan(path, generation=REPORTING)
             args = planner.call_args.args[0]
-            self.assertEqual("9", args[args.index("--plan-generation") + 1])
+            self.assertEqual(str(REPORTING), args[args.index("--plan-generation") + 1])
 
 
 class Rigs:
@@ -418,7 +454,7 @@ class AuthorityTests(unittest.TestCase):
         self.generations: list = []
         real_pass = seed.Pass
 
-        def resolve(path: Path, cwd: Path = seed.ROOT, generation: int = 8) -> dict:
+        def resolve(path: Path, cwd: Path = seed.ROOT, generation: int = DEFAULT) -> dict:
             self.generations.append(generation)
             path.write_text(json.dumps(PLAN), encoding="utf-8")
             return PLAN
@@ -487,13 +523,13 @@ class AuthorityTests(unittest.TestCase):
     def test_a_legacy_activation_resolves_the_default_generation(self) -> None:
         code, _, _ = self.preview("r2", lambda *_args, **_kwargs: ([], [], {}))
         self.assertEqual(0, code)
-        self.assertEqual([8], self.generations)
+        self.assertEqual([DEFAULT], self.generations)
 
-    def test_an_active_activation_resolves_generation_9_and_reuses_what_the_client_verifies(self) -> None:
+    def test_an_active_activation_resolves_the_reporting_generation_and_reuses_what_the_client_verifies(self) -> None:
         accepted = [{"package": "alpha", "environment": "windows-latest", "gate": "L1"}]
         code, _, result = self.preview("r2", lambda *_args, **_kwargs: (accepted, [], {}), "active")
         self.assertEqual(0, code)
-        self.assertEqual([9], self.generations)
+        self.assertEqual([REPORTING], self.generations)
         self.assertEqual("reused", {cell.key: cell.status for cell in result.cells}["alpha/windows-latest/L1"])
 
     def test_a_refused_activation_verifies_nothing_and_says_why(self) -> None:
@@ -502,7 +538,7 @@ class AuthorityTests(unittest.TestCase):
 
         code, fetched, result = self.preview("r2", verify, "refused")
         self.assertEqual(0, code)
-        self.assertEqual([8], self.generations)
+        self.assertEqual([DEFAULT], self.generations)
         self.assertEqual([], fetched)
         self.assertIs(seed.nothing_verified, result.verify)
         self.assertNotIn("reused", {cell.status for cell in result.cells})

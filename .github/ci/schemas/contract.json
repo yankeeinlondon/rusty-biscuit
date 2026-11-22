@@ -131,6 +131,7 @@
       "selection_reason": true,
       "evidence": false,
       "failure_reason": false,
+      "blocking_evidence": false,
       "gap": false,
       "prohibition": false,
       "dependents": false,
@@ -219,12 +220,20 @@
       "policy_delta": true,
       "inherited_cells": true,
       "reopened_cells": true,
-      "required_cells": true
+      "required_cells": true,
+      "inherited_probe": false
     },
     "coverage_source": {
       "kind": true,
       "run_id": true,
-      "head": true
+      "head": true,
+      "certification_sha256": false,
+      "plan_sha256": false
+    },
+    "inherited_probe": {
+      "packages": true,
+      "cells": true,
+      "builds": true
     },
     "release_scope": {
       "packages": true,
@@ -290,7 +299,22 @@
       "nightly-certified",
       "nightly-legacy",
       "none"
-    ]
+    ],
+    "anchor": {
+      "environment": true,
+      "mode": true,
+      "anchor": true,
+      "reason": true,
+      "source": true,
+      "policy_delta": true,
+      "inherited_cells": true,
+      "reopened_cells": true
+    },
+    "anchor_source": {
+      "kind": true,
+      "run_id": true,
+      "head": true
+    }
   },
   "receipt": {
     "schema_version": 2,

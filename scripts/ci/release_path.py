@@ -1417,7 +1417,9 @@ class EvidenceClientRunner:
         """The resolved-plan generation canonical main's activation selects
         for this trusted client (`evidence-client activation`).
 
-        Only an `active` decision selects 9; a `legacy` one keeps 8.
+        Only an `active` decision selects the reporting generation
+        (`schema.REPORTING_PLAN_SCHEMA_VERSION`); a `legacy` one keeps the
+        default (`schema.RESOLVED_PLAN_SCHEMA_VERSION`).
 
         ## Errors
 
@@ -1438,9 +1440,11 @@ class EvidenceClientRunner:
             raise ReleasePathError(where, "printed no decision, so evidence credit cannot be established")
         if not decision["credit"]:
             raise ReleasePathError(where, f"withholds evidence credit ({decision['state']}, {decision.get('reason')})")
-        if decision["state"] == "active" and decision.get("plan_generation") == 9:
-            return 9
-        return 8
+        import schema
+        if decision["state"] == "active" and schema.is_version(
+                decision.get("plan_generation"), schema.REPORTING_PLAN_SCHEMA_VERSION):
+            return schema.REPORTING_PLAN_SCHEMA_VERSION
+        return schema.RESOLVED_PLAN_SCHEMA_VERSION
 
     def require_live_r2(self, head: str) -> None:
         where = "evidence-client operator cutover"
@@ -2540,13 +2544,17 @@ def _recovery_request(runner: Runner, repo: Path, forge: GitHubForge,
     return next(iter(pending.values()), None)
 
 
-def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str, generation: int = 8) -> dict[str, Any]:
+def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str,
+                 generation: int | None = None) -> dict[str, Any]:
     """Main's trusted planner over `checkout`, at the plan `generation` the
-    activation selects; the planner's default is passed as no flag at all."""
+    activation selects; the planner's default (`None`, or
+    `schema.RESOLVED_PLAN_SCHEMA_VERSION` itself) is passed as no flag at all."""
+    import schema
     clean = {key: value for key, value in _git_env().items() if not (
         key.startswith(("EVIDENCE_R2_", "GIT_CONFIG_", "RELEASE_APP_"))
         or key in {"GITHUB_TOKEN", "GH_TOKEN", "GIT_TOKEN", "ZAI_API_KEY"})}
-    selected = [] if generation == 8 else ["--plan-generation", str(generation)]
+    default = generation is None or generation == schema.RESOLVED_PLAN_SCHEMA_VERSION
+    selected = [] if default else ["--plan-generation", str(generation)]
     command = [sys.executable, str(source / "scripts/ci/affected_scope.py"), "--repo", str(checkout),
                "--resolved-plan", *selected, *argv]
     result = runner.run(command, cwd=source, env=clean)
@@ -2557,7 +2565,7 @@ def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str, gener
 
 def _compare_plan(runner: Runner, repo: Path, forge: GitHubForge, client: EvidenceClientRunner,
                   head: str, login: str, guard: str, directory: Path,
-                  generation: int = 8) -> tuple[dict[str, Any], Path | None]:
+                  generation: int | None = None) -> tuple[dict[str, Any], Path | None]:
     comparison = compare_release(runner, repo, forge, client, "push", head, None, login)
     if comparison["outcome"] != "verified":
         return comparison, None
@@ -2572,7 +2580,7 @@ def _compare_plan(runner: Runner, repo: Path, forge: GitHubForge, client: Eviden
     return verdict, accepted_plan
 
 
-def _ready_plan(runner: Runner, repo: Path, work: Path, head: str, generation: int = 8) -> None:
+def _ready_plan(runner: Runner, repo: Path, work: Path, head: str, generation: int | None = None) -> None:
     source = Path(__file__).resolve().parents[2]
     with tempfile.TemporaryDirectory(prefix="release-plan-") as temporary:
         checkout = Path(temporary) / "checkout"

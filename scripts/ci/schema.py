@@ -612,16 +612,54 @@ COVERAGE_ANCHOR_FIELDS: dict[str, bool] = {
     #: so a later nightly can tell a cell whose contract changed (a new
     #: backend or test feature) from one its anchor proved.
     "required_cells": True,
+    #: The would-be plan (`INHERITED_PROBE_FIELDS`) the planner asked the
+    #: evidence reader about, filtered to `inherited_cells` after reopening:
+    #: those cells as candidates, the package records they name, and the build
+    #: records they reference. A protected reader re-verifies exactly these
+    #: cells under the feature and build identities the planner judged; the
+    #: plan digest binds them. Written on every row by the current planner
+    #: (empty lists when nothing is inherited) and absent on older plans.
+    "inherited_probe": False,
 }
+
+INHERITED_PROBE_FIELDS: dict[str, bool] = {"packages": True, "cells": True, "builds": True}
+
+#: The digests binding an incremental source to the stored anchor envelope it
+#: was read from: the certification's and its stored plan's SHA-256. Optional
+#: members of a coverage source, so anchor inputs and plans written before
+#: them stay valid; each is 64 lowercase hex for a `nightly-certified` source
+#: and null for any other. The plan writes both on every row, null when its
+#: anchor input supplied none.
+ANCHOR_SOURCE_DIGESTS = ("certification_sha256", "plan_sha256")
 
 #: A certification's `anchors_used` entry: the plan's anchor without its
 #: `required_cells`, which the certification already carries as contracts on
-#: `covered_cells`.
+#: `covered_cells`, and without the fields added after certification v1
+#: (`inherited_probe` and the source digests), so a certification's bytes do
+#: not depend on which planner generation wrote its plan. The certification's
+#: `plan_identity` still binds the whole plan. Project with
+#: [`certification_anchor`].
 CERTIFICATION_ANCHOR_FIELDS: dict[str, bool] = {
-    key: value for key, value in COVERAGE_ANCHOR_FIELDS.items() if key != "required_cells"
+    key: value
+    for key, value in COVERAGE_ANCHOR_FIELDS.items()
+    if key not in ("required_cells", "inherited_probe")
 }
 
-COVERAGE_SOURCE_FIELDS: dict[str, bool] = {"kind": True, "run_id": True, "head": True}
+CERTIFICATION_SOURCE_FIELDS: dict[str, bool] = {"kind": True, "run_id": True, "head": True}
+COVERAGE_SOURCE_FIELDS: dict[str, bool] = CERTIFICATION_SOURCE_FIELDS | {
+    name: False for name in ANCHOR_SOURCE_DIGESTS
+}
+
+
+def certification_anchor(entry: dict[str, Any]) -> dict[str, Any]:
+    """`entry`, a plan's coverage anchor, projected to the certification v1 field set."""
+    projected = {key: value for key, value in entry.items() if key in CERTIFICATION_ANCHOR_FIELDS}
+    source = projected.get("source")
+    if isinstance(source, dict):
+        projected["source"] = {
+            key: value for key, value in source.items() if key in CERTIFICATION_SOURCE_FIELDS
+        }
+    return projected
 
 CERTIFICATION_FIELDS: dict[str, bool] = {
     "schema_version": True,
@@ -802,6 +840,13 @@ CELL_FIELDS: dict[str, bool] = {
     "selection_reason": True,
     "evidence": False,
     "failure_reason": False,
+    #: Versions 10 and 11 only, added in place: the verifier's typed blocking
+    #: disposition, `{kind, reason, references}` (see
+    #: [`blocking_evidence_problems`]). Kind `failure` rides only on a
+    #: `known-failure` cell, which then carries no legacy `evidence`; kind
+    #: `conflict` rides only on an executing cell, as context for the result
+    #: it still owes. Absent is every cell's meaning before the amendment.
+    "blocking_evidence": False,
     "gap": False,
     "prohibition": False,
     #: On a `check` cell only: the package record's `dependent_seam.dependents`,
@@ -1263,6 +1308,7 @@ def contract() -> dict[str, Any]:
             "row_sets": list(ROW_SET_NAMES),
             "coverage_anchor": COVERAGE_ANCHOR_FIELDS,
             "coverage_source": COVERAGE_SOURCE_FIELDS,
+            "inherited_probe": INHERITED_PROBE_FIELDS,
             "release_scope": RELEASE_SCOPE_FIELDS,
             "release_comparison": RELEASE_COMPARISON_FIELDS,
         },
@@ -1275,6 +1321,8 @@ def contract() -> dict[str, Any]:
             "anchor_modes": list(ANCHOR_MODES),
             "anchor_reasons": list(ANCHOR_REASONS),
             "anchor_source_kinds": list(ANCHOR_SOURCE_KINDS),
+            "anchor": CERTIFICATION_ANCHOR_FIELDS,
+            "anchor_source": CERTIFICATION_SOURCE_FIELDS,
         },
         "receipt": {
             "schema_version": RECEIPT_SCHEMA_VERSION,
@@ -1765,9 +1813,10 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
         historical and is_version(version, HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION)
     )
     stored = historical and any(is_version(version, known) for known in HISTORICAL_PLAN_SCHEMA_VERSIONS)
-    if isinstance(document, dict) and not reporting:
+    if isinstance(document, dict) and "schema_version" in document and not reporting:
         # Named before the field check: an older generation carrying these is
-        # a mislabeled newer plan, not a plan with a stray field.
+        # a mislabeled newer plan, not a plan with a stray field. A missing
+        # version is the field check's to name.
         carried = [name for name in REPORTING_PLAN_FIELDS if name in document]
         if carried:
             return [
@@ -1962,6 +2011,11 @@ def validate_resolved_plan(document: Any, today: Any = None, *, historical: bool
         problems += _cell_backends(label, entry, package)
         if is_version(document.get("schema_version"), 7) and (entry.get("state") == "known-failure" or "failure_reason" in entry):
             problems.append(f"malformed-receipt: {label} uses a v8 failure disposition in a v7 plan")
+        if stored and "blocking_evidence" in entry:
+            problems.append(
+                f"malformed-receipt: {label} carries blocking_evidence, which only versions "
+                f"{RESOLVED_PLAN_SCHEMA_VERSION} and {REPORTING_PLAN_SCHEMA_VERSION} define"
+            )
         problems += _cell_consistency(label, entry)
 
     problems += _build_records(document, packages)
@@ -2638,13 +2692,22 @@ def _contract_cells(where: str, cells: Any) -> list[str]:
 
 
 def _coverage_anchor(
-    where: str, entry: Any, fields: dict[str, bool] = COVERAGE_ANCHOR_FIELDS
+    where: str,
+    entry: Any,
+    fields: dict[str, bool] = COVERAGE_ANCHOR_FIELDS,
+    source_fields: dict[str, bool] = COVERAGE_SOURCE_FIELDS,
+    *,
+    unbound_certified: bool = True,
 ) -> list[str]:
     """Every reason `entry` is not one environment's coherent coverage anchor.
 
     Reason, mode, anchor, and source must agree: an incremental anchor names
     the commit and the run that earned it, and a full-scope fallback names
     neither, so a reader can never mistake a missing history for a short diff.
+
+    `unbound_certified` admits null source digests on a `nightly-certified`
+    source: a plan records null when its anchor input supplied none, while an
+    anchor input that carries them must carry the real digests.
     """
     problems = _keys(where, entry, fields)
     if problems:
@@ -2653,8 +2716,9 @@ def _coverage_anchor(
     problems += _member(f"{where} mode", entry["mode"], ANCHOR_MODES, "malformed-receipt")
     problems += _member(f"{where} reason", entry["reason"], ANCHOR_REASONS, "malformed-receipt")
     source = entry["source"]
-    problems += _keys(f"{where} source", source, COVERAGE_SOURCE_FIELDS)
-    if isinstance(source, dict) and set(source) == set(COVERAGE_SOURCE_FIELDS):
+    shape = _keys(f"{where} source", source, source_fields)
+    problems += shape
+    if not shape:
         problems += _member(f"{where} source kind", source["kind"], ANCHOR_SOURCE_KINDS, "malformed-receipt")
         has_run = source["kind"] != "none"
         if has_run:
@@ -2665,6 +2729,7 @@ def _coverage_anchor(
             problems.append(
                 f"malformed-receipt: {where} source of kind 'none' carries neither a run_id nor a head"
             )
+        problems += _source_digests(f"{where} source", source, unbound_certified)
     if entry["mode"] == "full":
         if entry["anchor"] is not None:
             problems.append(f"malformed-receipt: {where} is a full-scope fallback and cannot carry an anchor")
@@ -2717,6 +2782,8 @@ def _coverage_anchor(
             for cell in entry["reopened_cells"]
         ):
             problems.append(f"malformed-receipt: {where} both inherits and reopens a cell")
+    if "inherited_probe" in entry and "inherited_probe" in fields:
+        problems += _inherited_probe(f"{where} inherited_probe", entry["inherited_probe"], entry)
     if "required_cells" in fields:
         required = entry["required_cells"]
         shape = _contract_cells(f"{where} required_cells", required)
@@ -2732,6 +2799,107 @@ def _coverage_anchor(
                     problems.append(
                         f"malformed-receipt: {where} {field} names a cell absent from required_cells"
                     )
+    return problems
+
+
+def _source_digests(where: str, source: dict[str, Any], unbound_certified: bool) -> list[str]:
+    """Every reason `source`'s optional digests do not fit its kind.
+
+    Both or neither: one digest alone binds half an envelope.
+    """
+    present = [name for name in ANCHOR_SOURCE_DIGESTS if name in source]
+    if not present:
+        return []
+    if len(present) != len(ANCHOR_SOURCE_DIGESTS):
+        missing = next(name for name in ANCHOR_SOURCE_DIGESTS if name not in source)
+        return [f"malformed-receipt: {where} carries {present[0]} without {missing}"]
+    kind = source.get("kind")
+    problems: list[str] = []
+    for name in ANCHOR_SOURCE_DIGESTS:
+        value = source[name]
+        if kind != "nightly-certified":
+            if value is not None:
+                problems.append(
+                    f"malformed-receipt: {where} {name} must be null for a {kind!r} source, "
+                    f"not {value!r}"
+                )
+        elif value is None and unbound_certified:
+            continue
+        elif not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+            problems.append(
+                f"malformed-receipt: {where} {name} must be 64 lowercase hex digits, not {value!r}"
+            )
+    nulls = [source[name] is None for name in ANCHOR_SOURCE_DIGESTS]
+    if kind == "nightly-certified" and any(nulls) and not all(nulls) and not problems:
+        problems.append(f"malformed-receipt: {where} digests must be both null or both set")
+    return problems
+
+
+def _inherited_probe(where: str, probe: Any, entry: dict[str, Any]) -> list[str]:
+    """Every reason `probe` is not `entry`'s minimal inherited-cell projection.
+
+    Its cells are exactly the row's `inherited_cells`, all in the row's
+    environment; its package and build records are exactly those the cells
+    name. Fields are checked by name only: the probe is the planner's candidate
+    view, and the reader that verifies it validates its content.
+    """
+    problems = _keys(where, probe, INHERITED_PROBE_FIELDS)
+    if problems:
+        return problems
+    lists = {
+        "packages": (PACKAGE_FIELDS, "package"),
+        "cells": (CELL_FIELDS, "package"),
+        "builds": (BUILD_FIELDS, "key"),
+    }
+    for name, (fields, identifier) in lists.items():
+        items = probe[name]
+        if not isinstance(items, list):
+            problems.append(f"malformed-receipt: {where} {name} must be a list")
+            continue
+        for index, item in enumerate(items):
+            shape = _keys(f"{where} {name}[{index}]", item, fields)
+            if not shape and (not isinstance(item[identifier], str) or not item[identifier]):
+                shape = [f"malformed-receipt: {where} {name}[{index}] {identifier} must be a non-empty string"]
+            if not shape and name == "cells" and item["gate"] not in GATES:
+                shape = [f"malformed-receipt: {where} cells[{index}] gate {item['gate']!r} is not a known gate"]
+            if shape:
+                problems += shape
+                break
+    if problems:
+        return problems
+    cells, packages, builds = probe["cells"], probe["packages"], probe["builds"]
+    environment = entry["environment"]
+    keys = [(cell["package"], cell["gate"]) for cell in cells]
+    if len(set(keys)) != len(keys):
+        problems.append(f"malformed-receipt: {where} cells repeat a package/gate")
+    inherited = entry["inherited_cells"]
+    if isinstance(inherited, list) and all(isinstance(cell, dict) for cell in inherited):
+        expected = {(cell.get("package"), cell.get("gate")) for cell in inherited}
+        if set(keys) != expected:
+            problems.append(
+                f"malformed-receipt: {where} cells are {sorted(set(keys))!r}, but the row "
+                f"inherits {sorted(expected, key=repr)!r}"
+            )
+    for cell in cells:
+        if cell["environment"] != environment:
+            problems.append(
+                f"malformed-receipt: {where} cell {cell['package']}/{cell['gate']} is in "
+                f"{cell['environment']!r}, not the row's {environment!r}"
+            )
+    named = {cell["package"] for cell in cells}
+    recorded = [record["package"] for record in packages]
+    if len(set(recorded)) != len(recorded) or set(recorded) != named:
+        problems.append(
+            f"malformed-receipt: {where} packages are {recorded!r}, but its cells name "
+            f"{sorted(named)!r}"
+        )
+    referenced = {cell["build"] for cell in cells if "build" in cell}
+    keyed = [record["key"] for record in builds]
+    if len(set(keyed)) != len(keyed) or set(keyed) != referenced:
+        problems.append(
+            f"malformed-receipt: {where} builds are {keyed!r}, but its cells reference "
+            f"{sorted(referenced, key=repr)!r}"
+        )
     return problems
 
 
@@ -2762,7 +2930,9 @@ def validate_anchor_input(document: Any) -> list[str]:
         shaped["policy_delta"] = []
         shaped["inherited_cells"] = []
         shaped["reopened_cells"] = []
-        problems += _coverage_anchor("anchor input entry", shaped, CERTIFICATION_ANCHOR_FIELDS)
+        problems += _coverage_anchor(
+            "anchor input entry", shaped, CERTIFICATION_ANCHOR_FIELDS, unbound_certified=False
+        )
         if entry["environment"] in seen:
             problems.append(f"malformed-receipt: anchor input names {entry['environment']!r} twice")
         seen.add(entry["environment"])
@@ -2852,7 +3022,8 @@ def validate_certification(document: Any) -> list[str]:
     else:
         for entry in anchors:
             problems += _coverage_anchor(
-                "coverage certification anchors_used entry", entry, CERTIFICATION_ANCHOR_FIELDS
+                "coverage certification anchors_used entry", entry,
+                CERTIFICATION_ANCHOR_FIELDS, CERTIFICATION_SOURCE_FIELDS,
             )
     if not isinstance(document["certified"], bool):
         problems.append("malformed-receipt: coverage certification certified must be a boolean")
@@ -3168,6 +3339,54 @@ def _cell_backends(
     return problems
 
 
+BLOCKING_KINDS = ("failure", "conflict")
+BLOCKING_EVIDENCE_FIELDS = ("kind", "reason", "references")
+BLOCKING_REFERENCE_FIELDS = ("identifier", "source")
+
+
+def blocking_evidence_problems(label: str, value: Any, keys: tuple[str, ...] = ()) -> list[str]:
+    """Every reason `value` is not a blocking disposition, located under `label`.
+
+    The one validator for the shape, whether it rides on a plan cell or on an
+    entry of `affected_scope.py --blocking-evidence`, which also carries the
+    cell `keys`. Members are closed. `references` is nonempty and unique:
+    a disposition no observation stands behind cannot block or explain
+    anything. Problems carry no rejection code; a plan reader prefixes one.
+    """
+    if not isinstance(value, dict):
+        return [f"{label} must be an object, got {type(value).__name__}"]
+    problems = [
+        f"{label}/{name} is not a blocking-evidence member"
+        for name in sorted(set(value) - set(keys) - set(BLOCKING_EVIDENCE_FIELDS))
+    ]
+    for name in (*keys, "reason"):
+        if not isinstance(value.get(name), str) or not value[name].strip():
+            problems.append(f"{label}/{name} must be a nonempty string")
+    if value.get("kind") not in BLOCKING_KINDS:
+        problems.append(f"{label}/kind must be one of {', '.join(BLOCKING_KINDS)}, got {value.get('kind')!r}")
+    references = value.get("references")
+    if not isinstance(references, list) or not references:
+        return problems + [f"{label}/references must be a nonempty list"]
+    seen: set[tuple[Any, ...]] = set()
+    for index, reference in enumerate(references):
+        where = f"{label}/references/{index}"
+        if not isinstance(reference, dict):
+            problems.append(f"{where} must be an object, got {type(reference).__name__}")
+            continue
+        problems += [
+            f"{where}/{name} is not a reference member"
+            for name in sorted(set(reference) - set(BLOCKING_REFERENCE_FIELDS))
+        ]
+        for name in BLOCKING_REFERENCE_FIELDS:
+            if not isinstance(reference.get(name), str) or not reference[name].strip():
+                problems.append(f"{where}/{name} must be a nonempty string")
+        identity = tuple(repr(reference.get(name)) for name in BLOCKING_REFERENCE_FIELDS)
+        if identity in seen:
+            problems.append(f"{where} repeats an earlier reference")
+        seen.add(identity)
+    return problems
+
+
 def known_failure_problems(label: str, evidence: Any) -> list[str]:
     if not isinstance(evidence, dict):
         return [f"malformed-receipt: {label} known failure evidence must be an object"]
@@ -3232,9 +3451,28 @@ def _cell_consistency(label: str, entry: dict[str, Any]) -> list[str]:
         problems.append(
             f"malformed-receipt: {label} is in state 'reused' but its execution is {execution!r}"
         )
+    blocking = entry.get("blocking_evidence")
+    if "blocking_evidence" in entry:
+        problems += [
+            f"malformed-receipt: {problem}"
+            for problem in blocking_evidence_problems(f"{label} blocking_evidence", blocking)
+        ]
+        kind = blocking.get("kind") if isinstance(blocking, dict) else None
+        if kind == "failure" and state != "known-failure":
+            problems.append(f"malformed-receipt: {label} carries failure blocking_evidence but is not a known failure")
+        if kind == "conflict" and execution != "execute":
+            problems.append(f"malformed-receipt: {label} carries conflict blocking_evidence but does not execute")
     if state == "known-failure":
         if execution != "omit" or origin not in ("local", "prior-local") or entry.get("reusable") is not True:
             problems.append(f"malformed-receipt: {label} known failure must omit a reusable cell with an evidence origin")
+    if state == "known-failure" and "blocking_evidence" in entry:
+        # The typed form: the verifier's references stand where the legacy
+        # locator did, and one cell carries one form, never both.
+        if "evidence" in entry:
+            problems.append(f"malformed-receipt: {label} known failure carries both evidence and blocking_evidence")
+        if not isinstance(blocking, dict) or blocking.get("reason") != entry.get("failure_reason"):
+            problems.append(f"malformed-receipt: {label} failure_reason must match its blocking_evidence reason")
+    elif state == "known-failure":
         problems += known_failure_problems(label, entry.get("evidence"))
         evidence = entry.get("evidence")
         if not isinstance(evidence, dict) or evidence.get("reason") != entry.get("failure_reason"):

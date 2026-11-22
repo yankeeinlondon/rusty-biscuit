@@ -75,6 +75,13 @@ use change_inventory::{ChangeInventory, NO_PACKAGE_TESTS};
 /// refuse to interpret it.
 const RESULT_SCHEMA_VERSION: u32 = 5;
 
+/// Version of the sibling `coverage-proof.json` ([`CoverageProof`]), versioned
+/// independently of the result document it is written beside.
+const COVERAGE_PROOF_SCHEMA_VERSION: u32 = 1;
+const COVERAGE_PROOF_KIND: &str = "ci_slice_proof";
+/// The proof's file name, beside `rollup --out`.
+const COVERAGE_PROOF_FILE: &str = "coverage-proof.json";
+
 /// Version of `.github/ci/ci-baseline.toml`. Version 3 removed known-failure
 /// entries: producer jobs now fail visibly, so a downstream rollup cannot
 /// consistently pardon them. The remaining skip budget stays package-keyed.
@@ -1329,6 +1336,9 @@ struct ExpectedCell {
     accepted_gap: bool,
     /// The recorded execution constraint that stopped this cell, when one did.
     prohibition: Option<String>,
+    /// A conflict's blocking evidence, shown beside the result the cell still
+    /// owes. Context only: it never decides the cell's state.
+    blocking_context: Option<String>,
     /// Cargo target kinds the gate covers, from the plan.
     target_kinds: Vec<String>,
     /// Where the cell's compile coverage came from, from the plan.
@@ -1357,6 +1367,7 @@ impl ExpectedCell {
             reused: None,
             accepted_gap: false,
             prohibition: None,
+            blocking_context: None,
             target_kinds: Vec::new(),
             compile_coverage_from: String::new(),
             build: None,
@@ -1624,7 +1635,7 @@ struct PlanCell {
     /// `execute`, `reuse`, or `omit`.
     execution: String,
     origin: Origin,
-    /// `pending`, `reused`, `accepted-gap`, or `prohibited`.
+    /// `pending`, `reused`, `accepted-gap`, `prohibited`, or `known-failure`.
     state: String,
     #[serde(default)]
     target_kinds: Vec<String>,
@@ -1639,6 +1650,15 @@ struct PlanCell {
     evidence: Option<PlanEvidence>,
     #[serde(default)]
     failure_reason: Option<String>,
+    /// The verifier's typed disposition (`schema.py::blocking_evidence_problems`).
+    /// Absent on every cell planned before the field existed, which is the
+    /// only meaning `default` supplies: a present `null` is refused.
+    #[serde(default, deserialize_with = "present")]
+    blocking_evidence: Option<PlanBlockingEvidence>,
+    /// The filterset narrowing an L1 cell to the tests a changed input names.
+    /// Absent means the whole tier; a present `null` is refused.
+    #[serde(default, deserialize_with = "present")]
+    test_filter: Option<String>,
     #[serde(default)]
     gap: Option<PlanGap>,
     #[serde(default)]
@@ -1656,6 +1676,45 @@ struct PlanCell {
     /// companion, which is the distinction the diagnostic has to draw.
     #[serde(default)]
     companions_only: bool,
+}
+
+/// Deserialize a field that may be absent but, when present, is never `null`.
+/// Paired with `#[serde(default)]`, which alone supplies `None`.
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
+}
+
+/// What a blocking disposition says about its cell.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq)]
+#[serde(rename_all = "lowercase")]
+enum BlockingKind {
+    /// A qualifying failure no pass supersedes: the cell is an omitted
+    /// `known-failure`.
+    Failure,
+    /// Passing and failing results nothing orders: the cell still executes.
+    Conflict,
+}
+
+/// A plan cell's `blocking_evidence`. Closed, like the Python validator.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanBlockingEvidence {
+    kind: BlockingKind,
+    reason: String,
+    /// Nonempty and unique, in the verifier's survivor order.
+    references: Vec<PlanReference>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PlanReference {
+    identifier: String,
+    /// The locator an accepted entry would cite for the same observation.
+    source: String,
 }
 
 /// One companion suite as the plan attached it to a cell. Only the name is
@@ -1832,6 +1891,73 @@ fn check_reused_proof(cell: &PlanCell) -> Result<()> {
     Ok(())
 }
 
+/// Refuse a `blocking_evidence` its cell cannot carry.
+///
+/// The planner's validator (`schema.py::_cell_consistency`) already enforces
+/// these; a plan reaching the rollup unvalidated must not turn a disposition
+/// with no reference behind it into a FAIL that cites nothing, or let a
+/// failure ride on a cell that also executes.
+fn check_blocking_evidence(cell: &PlanCell, blocking: &PlanBlockingEvidence) -> Result<()> {
+    let name = format!("{}/{}/{}", cell.package, cell.environment, cell.gate);
+    if blocking.reason.trim().is_empty() {
+        bail!("cell {name} blocking_evidence has an empty reason");
+    }
+    if blocking.references.is_empty() {
+        bail!("cell {name} blocking_evidence cites no reference");
+    }
+    let mut seen = BTreeSet::new();
+    for reference in &blocking.references {
+        if reference.identifier.trim().is_empty() || reference.source.trim().is_empty() {
+            bail!("cell {name} blocking_evidence has a reference with an empty identifier or source");
+        }
+        if !seen.insert((&reference.identifier, &reference.source)) {
+            bail!("cell {name} blocking_evidence repeats reference {}", reference.identifier);
+        }
+    }
+    match blocking.kind {
+        BlockingKind::Failure => {
+            if cell.state != "known-failure" || cell.execution != "omit" || !cell.origin.is_reused() {
+                bail!(
+                    "cell {name} carries failure blocking_evidence but is `{}`/`{}` with origin `{}`; \
+                     a failure omits an off-run known-failure cell",
+                    cell.state,
+                    cell.execution,
+                    cell.origin
+                );
+            }
+            if cell.evidence.is_some() {
+                bail!("known failure {name} carries both evidence and blocking_evidence");
+            }
+            if cell.failure_reason.as_deref() != Some(blocking.reason.as_str()) {
+                bail!("known failure {name} failure_reason does not match its blocking_evidence reason");
+            }
+        }
+        BlockingKind::Conflict => {
+            if cell.execution != "execute" {
+                bail!("cell {name} carries conflict blocking_evidence but does not execute");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The off-run result a `blocking_evidence` failure stands for: a FAIL citing
+/// the verifier's first reference, with no measurement and no producer.
+fn typed_known_failure(cell: &PlanCell, blocking: &PlanBlockingEvidence) -> ReusedResult {
+    ReusedResult {
+        origin: cell.origin,
+        passed: false,
+        counts: None,
+        duration_s: None,
+        failed_tests: Vec::new(),
+        evidence: Evidence {
+            reference: blocking.references[0].source.clone(),
+            measurements: blocking.reason.clone(),
+            ..Evidence::default()
+        },
+    }
+}
+
 /// Read a resolved plan strictly: one JSON value with no duplicate key, then
 /// its generation, then its reporting arrays, then the fields declared on
 /// [`ResolvedPlan`]. `rollup` and `summarize` both read through here.
@@ -1974,14 +2100,25 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
             ));
         }
 
-        if cell.state == "known-failure" && (cell.execution != "omit"
+        if let Some(blocking) = &cell.blocking_evidence {
+            check_blocking_evidence(cell, blocking)?;
+            match blocking.kind {
+                BlockingKind::Failure => expectation.reused = Some(typed_known_failure(cell, blocking)),
+                BlockingKind::Conflict => {
+                    expectation.blocking_context = Some(format!(
+                        "executes despite blocking evidence: {} ({})",
+                        blocking.reason, blocking.references[0].source
+                    ));
+                }
+            }
+        } else if cell.state == "known-failure" && (cell.execution != "omit"
             || cell.evidence.as_ref().and_then(|evidence| evidence.outcome.as_deref()) != Some("fail")
             || cell.failure_reason.as_deref().is_none_or(str::is_empty))
         {
             bail!("known failure {}/{}/{} needs a failure reason and proof and must omit execution",
                 cell.package, cell.environment, cell.gate);
         }
-        if cell.execution == "reuse" || cell.state == "known-failure" {
+        if expectation.reused.is_none() && (cell.execution == "reuse" || cell.state == "known-failure") {
             check_reused_proof(cell)?;
             let evidence = cell.evidence.as_ref();
             let counts = evidence.and_then(|record| record.counts);
@@ -2947,6 +3084,9 @@ fn classify_one(
     if let Some(prohibition) = expectation.and_then(|cell| cell.prohibition.as_deref()) {
         reasons.push(prohibition.to_owned());
     }
+    if let Some(context) = expectation.and_then(|cell| cell.blocking_context.as_deref()) {
+        reasons.push(context.to_owned());
+    }
 
     let mut state = if let Some(result) = reused.filter(|_| !reuse_contested) {
         // A complete failed local result stays a failure (spec section 3.5):
@@ -3286,7 +3426,11 @@ fn status_cells(
             scheduled: true,
             dependents: status.map(|status| status.dependents.clone()).unwrap_or_default(),
             companions: companion_results(&expectation.companion_suites, status),
-            reasons: reason.into_iter().chain(status.and_then(dependents_note)).collect(),
+            reasons: reason
+                .into_iter()
+                .chain(status.and_then(dependents_note))
+                .chain(expectation.blocking_context.clone())
+                .collect(),
             ..blank_cell(expectation.key.clone())
         });
     }
@@ -4152,6 +4296,140 @@ fn skip_findings(
     }
 
     findings
+}
+
+// ---------------------------------------------------------------------------
+// Coverage proof
+// ---------------------------------------------------------------------------
+
+/// What an area's verdict judgments say about one plan cell, for the protected
+/// certifier. Closed; documented in `.github/ci/schemas/README.md`.
+///
+/// Only `proven` claims the whole cell. Every other value claims nothing, and
+/// a reader that does not recognize one must treat it as `unproved`.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Disposition {
+    /// `PASS` with no blocking finding, on a whole-tier cell.
+    Proven,
+    /// `PASS` with no blocking finding, on an L1 cell narrowed by
+    /// `test_filter`: it proves the narrowed selection, never the whole tier.
+    ProvenNarrowed,
+    /// `FAIL`, including an omitted known failure.
+    Failed,
+    /// `MISSING`: nothing this run reported stands for the cell.
+    Missing,
+    /// A governed, unexpired gap the verdict accepted.
+    AcceptedGap,
+    /// `SKIP` with no blocking finding: every observed skip is approved.
+    SkippedExcused,
+    /// `NOTHING TO RUN` with no blocking finding: the selection was empty.
+    NothingToRun,
+    /// Any other state, or any state with a blocking finding.
+    Unproved,
+}
+
+/// One plan cell of the slice, keyed exactly as the plan keys it.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ProofCell {
+    package: String,
+    environment: String,
+    gate: String,
+    disposition: Disposition,
+    /// The sorted, unique rule codes of every verdict finding about this cell,
+    /// notes included; only a `block` code changes the disposition.
+    findings: Vec<String>,
+}
+
+/// `coverage-proof.json`: the per-cell projection of the area verdict,
+/// written beside the result document before the verdict is enforced.
+///
+/// `global_findings` are the blocking codes no plan cell owns (unplanned
+/// completions, evidence for an unscheduled cell, an unreadable baseline,
+/// a rollup without a plan); any entry invalidates the whole slice's coverage.
+/// The producer call's own result is not judged here: the certifier reads it
+/// from the run's job facts.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+struct CoverageProof {
+    kind: String,
+    schema_version: u32,
+    cells: Vec<ProofCell>,
+    global_findings: Vec<String>,
+}
+
+/// Project `rollup`'s verdict onto `plan_cells`, the plan cells of this slice.
+///
+/// `narrowed` names the cells carrying a `test_filter`. `global` seeds
+/// `global_findings` with problems found before judging (for example an
+/// unreadable baseline). A finding is owned by the cell its subject names,
+/// `{key}` or `{key} :: {test}`, which is how every per-cell rule in
+/// [`verdict`] spells it.
+fn coverage_proof(
+    rollup: &Rollup,
+    baseline: &Baseline,
+    today: Option<&str>,
+    plan_cells: &[CellKey],
+    narrowed: &BTreeSet<CellKey>,
+    global: Vec<&'static str>,
+) -> CoverageProof {
+    let findings = verdict(rollup, baseline, today);
+    let owner = |finding: &Finding| {
+        plan_cells.iter().find(|key| {
+            let key = key.to_string();
+            finding.subject == key
+                || finding.subject.strip_prefix(key.as_str()).is_some_and(|rest| rest.starts_with(" :: "))
+        })
+    };
+    let mut global: BTreeSet<&'static str> = global.into_iter().collect();
+    let mut owned: BTreeMap<&CellKey, Vec<&Finding>> = BTreeMap::new();
+    for finding in &findings {
+        match owner(finding) {
+            Some(key) => owned.entry(key).or_default().push(finding),
+            None if finding.severity == Severity::Block => {
+                global.insert(finding.rule);
+            }
+            None => {}
+        }
+    }
+
+    let mut cells: Vec<ProofCell> = plan_cells
+        .iter()
+        .map(|key| {
+            let mine = owned.get(key).map(Vec::as_slice).unwrap_or_default();
+            let blocked = mine.iter().any(|finding| finding.severity == Severity::Block);
+            let state = rollup.cells.iter().find(|cell| &cell.key == key).map(|cell| cell.state);
+            let disposition = match state {
+                Some(CellState::Fail) => Disposition::Failed,
+                Some(CellState::Missing) | None => Disposition::Missing,
+                _ if blocked => Disposition::Unproved,
+                Some(CellState::Pass) if narrowed.contains(key) => Disposition::ProvenNarrowed,
+                Some(CellState::Pass) => Disposition::Proven,
+                Some(CellState::AcceptedGap | CellState::PolicyGap) => Disposition::AcceptedGap,
+                Some(CellState::Skip) => Disposition::SkippedExcused,
+                Some(CellState::NothingToRun) => Disposition::NothingToRun,
+                Some(CellState::NotScheduled) => Disposition::Unproved,
+            };
+            let codes: BTreeSet<&str> = mine.iter().map(|finding| finding.rule).collect();
+            ProofCell {
+                package: key.package.clone(),
+                environment: key.environment.clone(),
+                gate: key.tier.to_string(),
+                disposition,
+                findings: codes.into_iter().map(str::to_owned).collect(),
+            }
+        })
+        .collect();
+    cells.sort_by(|left, right| {
+        (&left.package, &left.environment, &left.gate).cmp(&(&right.package, &right.environment, &right.gate))
+    });
+    CoverageProof {
+        kind: COVERAGE_PROOF_KIND.to_owned(),
+        schema_version: COVERAGE_PROOF_SCHEMA_VERSION,
+        cells,
+        global_findings: global.into_iter().map(str::to_owned).collect(),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -5693,6 +5971,14 @@ ROLLUP OPTIONS:
   --summary <file>               append Markdown (default $GITHUB_STEP_SUMMARY)
   --run-id <id>                  record the producing CI run; every completion
                                  record must name it
+  --baseline <file>              the skip baseline the coverage proof is judged
+                                 with (default .github/ci/ci-baseline.toml)
+  --today <YYYY-MM-DD>           override today's date for the proof's expiry
+                                 evaluation
+
+  With --out, also writes coverage-proof.json beside it: one disposition and
+  the verdict's finding codes per plan cell of the slice, plus the findings no
+  cell owns. It is written before any verdict and never changes the exit code.
 
 VERDICT OPTIONS:
   --results <file>               a result document written by `rollup --out`
@@ -5994,11 +6280,19 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
         cells,
     };
 
-    let rollup = narrow(rollup, &args.list("area"))?;
+    let areas = args.list("area");
+    let rollup = narrow(rollup, &areas)?;
 
     if let Some(out) = args.one("out") {
         let json = serde_json::to_string_pretty(&rollup)?;
         write_out(Path::new(out), &json)?;
+        // Beside the result and before any verdict, so a slice whose verdict
+        // later fails still says which of its cells it proved.
+        let proof = slice_proof(args, &rollup, plan.as_ref(), &areas);
+        write_out(
+            &Path::new(out).with_file_name(COVERAGE_PROOF_FILE),
+            &serde_json::to_string_pretty(&proof)?,
+        )?;
     }
 
     let markdown = render_grid(&rollup);
@@ -6007,6 +6301,44 @@ fn cmd_rollup(args: &Args) -> Result<i32> {
 
     let blocked = rollup.cells.iter().any(|cell| cell.state.blocks());
     Ok(if blocked { EXIT_BLOCKED } else { 0 })
+}
+
+/// The coverage proof for `rollup`, judged with the baseline the verdict will
+/// use (`--baseline`, default `.github/ci/ci-baseline.toml`).
+///
+/// An unreadable baseline or an absent plan is a global finding rather than a
+/// tool error: the result document is still written, and the proof says it
+/// can vouch for nothing.
+fn slice_proof(args: &Args, rollup: &Rollup, plan: Option<&ResolvedPlan>, areas: &[String]) -> CoverageProof {
+    let mut global = Vec::new();
+    let baseline_path = args
+        .one("baseline")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(".github").join("ci").join("ci-baseline.toml"));
+    let baseline = load_baseline(&baseline_path).unwrap_or_else(|_| {
+        global.push("baseline-unreadable");
+        Baseline::default()
+    });
+    let today = args.one("today").map(str::to_owned).or_else(today_utc);
+    let selected = plan.map(|plan| {
+        plan.cells
+            .iter()
+            .filter(|cell| areas.is_empty() || areas.contains(&cell.area))
+            .collect::<Vec<_>>()
+    });
+    if selected.is_none() {
+        global.push("plan-absent");
+    }
+    let key = |cell: &PlanCell| CellKey {
+        package: cell.package.clone(),
+        environment: cell.environment.clone(),
+        tier: Tier::parse(&cell.gate),
+    };
+    let selected = selected.unwrap_or_default();
+    let plan_cells: Vec<CellKey> = selected.iter().map(|cell| key(cell)).collect();
+    let narrowed: BTreeSet<CellKey> =
+        selected.iter().filter(|cell| cell.test_filter.is_some()).map(|cell| key(cell)).collect();
+    coverage_proof(rollup, &baseline, today.as_deref(), &plan_cells, &narrowed, global)
 }
 
 /// Every owner leg that reported, in planned-key order.

@@ -938,7 +938,7 @@ class L1ThreadForwardingTests(unittest.TestCase):
                 justfile = root / "justfile"
                 justfile.write_text(
                     "".join(f'{name} := ""\n' for name in ("bold", "reset", "red", "green", "yellow"))
-                    + "_storage_preflight:\n    @true\n\n" + recipe,
+                    + "_storage_preflight:\n    @true\n\n_stage_junit_reset:\n    @true\n\n" + recipe,
                     encoding="utf-8",
                 )
                 stubs = {
@@ -1004,7 +1004,7 @@ class L1ThreadForwardingTests(unittest.TestCase):
             justfile = root / "justfile"
             justfile.write_text(
                 "".join(f'{name} := ""\n' for name in ("bold", "reset", "red", "green", "yellow"))
-                + "_storage_preflight:\n    @true\n\n" + recipe,
+                + "_storage_preflight:\n    @true\n\n_stage_junit_reset:\n    @true\n\n" + recipe,
                 encoding="utf-8",
             )
             stubs = {
@@ -1682,7 +1682,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         retired = json.dumps({**self.DECISIONS["active"], "plan_generation": 9})
         result, calls = self.preview("r2", activation=retired)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
-        self.assertEqual([False, False], self.planned_generations(calls), calls)
+        self.assertFalse(any(self.planned_generations(calls)), calls)
 
     def test_a_refused_or_unreadable_decision_previews_no_reuse_and_says_so(self) -> None:
         for activation, why in (("refused", "refused (runtime-not-capable)"),
@@ -2420,6 +2420,12 @@ def resolve_step_bash(
 STEP_BASH = resolve_step_bash()
 SCOPE_REF = "refs/notes/ci-local/scope"
 SCOPE_MARKER = "carried by the local scope receipt"
+#: The `mode` the validation job resolves each event to by default; a main
+#: re-check (`recheck`) is a `workflow_dispatch` that names its mode.
+EVENT_MODES = {"pull_request": "pull_request", "push": "push", "workflow_dispatch": "full"}
+#: The scope source of a scoped request under an authority that certifies no
+#: anchors (`notes`, `paused`).
+UNCERTIFIED_SCOPE_SOURCE = "CI (post-merge plan, every environment in full: policy-uncertified)"
 #: A real workspace source path, so a fixture commit touching it selects a
 #: real package and the plan owns cells a validation receipt can satisfy.
 SOURCE_FILE = "biscuit-hash/lib/src/lib.rs"
@@ -2448,6 +2454,10 @@ class StepRun:
     `result` is the scope step's own process. `calls` is the shared tool log
     in invocation order — every planner and `rustup` call any step made —
     with `planner_calls` and `rustup_calls` the two projections of it.
+    `evidence_calls` is every `local_evidence.py` invocation's arguments, kept
+    apart so a receipt consultation (`scope-verify`) is visible without
+    disturbing that order. `blocking_evidence` is the list the step handed the
+    overlay, or `None` when it wrote none.
     """
 
     def __init__(self, root: Path, result: subprocess.CompletedProcess, output: Path, summary: Path, call_log: Path) -> None:
@@ -2456,6 +2466,14 @@ class StepRun:
         self.calls = call_log.read_text(encoding="utf-8").splitlines() if call_log.is_file() else []
         self.planner_calls = [call[len(PLANNER_CALL):] for call in self.calls if call.startswith(PLANNER_CALL)]
         self.rustup_calls = [call for call in self.calls if call.startswith(RUSTUP_CALL)]
+        evidence_log = root / "evidence-calls.log"
+        self.evidence_calls = (
+            evidence_log.read_text(encoding="utf-8").splitlines() if evidence_log.is_file() else []
+        )
+        blocking_path = root / "blocking-evidence.json"
+        self.blocking_evidence = (
+            json.loads(blocking_path.read_text(encoding="utf-8")) if blocking_path.is_file() else None
+        )
         self.outputs = dict(
             line.split("=", 1)
             for line in output.read_text(encoding="utf-8").splitlines()
@@ -2488,9 +2506,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
     the step spells them as cwd-relative paths); `rustup` is a counting stub
     first on PATH, since the toolchain must not be materialized by a test.
     Only the Git repository the step diffs and verifies against is a fixture.
-    Three commits — `root`, `base`, `head` — give the diff-based events a
-    resolvable `base..head` and a second real base for a mismatched scope
-    receipt; the full-run events never look at them.
+    Three commits — `root`, `base`, `head` — give a pull request a resolvable
+    `base..head` and a second real base for a mismatched scope receipt; a
+    full dispatch and a scoped request (push, re-check) diff nothing.
 
     The step runs under the Bash that `resolve_step_bash` found, never a bare
     `bash` from PATH; `BISCUIT_TEST_BASH` names one explicitly and is then the
@@ -2532,7 +2550,8 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self,
         event: str,
         *,
-        push_base: str | None = None,
+        mode: str | None = None,
+        pr_base: str | None = None,
         scope_receipt=None,
         validation_receipt: bool = False,
         evidence: Sequence[dict] | None = None,
@@ -2545,6 +2564,12 @@ class WorkflowScopeStepTests(unittest.TestCase):
     ) -> StepRun:
         """The job's run steps through the scope step, for one event, over a
         fresh fixture repository.
+
+        `mode` is the validation job's `mode` output (`MODE`); it defaults to
+        the one the event resolves to (`pull_request`, `push`, and `full` for a
+        `workflow_dispatch`), so a main re-check is `workflow_dispatch` with
+        `mode="recheck"`. `pr_base="FIRST"` makes the pull request's base the
+        fixture's first commit rather than the `base` a receipt binds.
 
         `seed(root) -> (first, base, head)` builds that repository; the default
         is `seed_repository`, and every receipt fixture depends on the paths it
@@ -2610,6 +2635,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 else:
                     fault = (
                         "import os, sys\n"
+                        "if os.environ.get('TEST_EVIDENCE_LOG'):\n"
+                        "    with open(os.environ['TEST_EVIDENCE_LOG'], 'a', encoding='utf-8') as log:\n"
+                        "        log.write(' '.join(sys.argv[1:]) + '\\n')\n"
                         "mode = os.environ.get('TEST_VERIFIER_FAILURE')\n"
                         "if mode and sys.argv[1:2] == ['verify']:\n"
                         "    if mode == 'garbage':\n"
@@ -2658,27 +2686,27 @@ class WorkflowScopeStepTests(unittest.TestCase):
                     # Actions always sets it; the verifier names it as the
                     # repository whose hosted artifacts back an observation.
                     "GITHUB_REPOSITORY": "owner/repo",
+                    # Actions sets it too; a scoped request names its plan
+                    # artifacts after it.
+                    "GITHUB_RUN_ATTEMPT": "1",
                     "TEST_CALL_LOG": str(call_log),
+                    "TEST_EVIDENCE_LOG": str(root / "evidence-calls.log"),
                     "EVENT_NAME": event,
                     # The planner reads workspace metadata and CI policy
                     # from `--repo`; the fixture holds only the history.
                     "GITHUB_WORKSPACE": str(ROOT),
                     "RUNNER_TEMP": str(root),
-                    # A manual run here is the explicit full-scope dispatch.
-                    "DISPATCH_MODE": "full" if event == "workflow_dispatch" else "",
-                    # `github.event.before` is empty outside a push; the PR
-                    # fields are empty outside a pull request.
-                    "PUSH_BASE": (push_base if push_base is not None else base)
-                    if event == "push"
-                    else "",
+                    # A manual run defaults to the explicit full dispatch.
+                    "MODE": mode or EVENT_MODES[event],
+                    # The PR fields are empty outside a pull request.
                     "PUSH_HEAD": head,
                     "PR_BASE": base if event == "pull_request" else "",
                     "PR_HEAD": head if event == "pull_request" else "",
                     "ALL_ENVIRONMENTS": "true" if all_environments else "false",
                 }
             )
-            if push_base == "FIRST":
-                environment["PUSH_BASE"] = first
+            if pr_base == "FIRST":
+                environment["PR_BASE"] = first
             if authority is not None:
                 environment["AUTHORITY"] = authority
             if verifier_failure is not None:
@@ -2888,10 +2916,56 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertEqual("false", run.outputs["full_scope"])
         self.assertNotEqual(NULL_OID, run.plan["base"])
 
-    def test_a_push_with_a_real_base_diffs_it(self) -> None:
-        run = self.run_step("push")
-        self.assertEqual("false", run.outputs["full_scope"])
-        self.assertNotEqual(NULL_OID, run.plan["base"])
+    def assert_uncertified_scoped_plan(self, run: StepRun) -> None:
+        """A scoped request planned as `push` through the anchored path, every
+        environment in full because the authority certifies no anchors: no
+        diff, no file list, and no receipt consulted."""
+        self.assertEqual(UNCERTIFIED_SCOPE_SOURCE, run.scope_source())
+        self.assertEqual(NULL_OID, run.plan["base"])
+        self.assertEqual("push", run.plan["event"])
+        selection = [call for call in run.planner_calls if "--apply-to" not in call]
+        self.assertEqual(1, len(selection), run.planner_calls)
+        arguments = selection[0].split()
+        self.assertEqual("push", arguments[arguments.index("--event") + 1], selection[0])
+        self.assertEqual(
+            "policy-uncertified",
+            arguments[arguments.index("--full-recovery-anchors") + 1],
+            selection[0],
+        )
+        self.assertEqual(NULL_OID, arguments[arguments.index("--base") + 1], selection[0])
+        self.assertNotIn("--anchors", arguments)
+        self.assertNotIn("--deleted", arguments)
+        self.assertNotIn("--", arguments, "a scoped plan carries no file list")
+        self.assertNotIn(
+            "scope-verify",
+            [call.split()[0] for call in run.evidence_calls],
+            "a scoped request never consults a scope receipt",
+        )
+
+    def test_a_scoped_push_plans_every_push_environment_without_a_diff(self) -> None:
+        # Neither `notes` nor `paused` certifies coverage anchors, so the
+        # push plans each of its environments in full, with the coded reason.
+        for authority in ("notes", "paused"):
+            with self.subTest(authority=authority):
+                run = self.run_step("push", authority=authority)
+                self.assert_uncertified_scoped_plan(run)
+
+    def test_a_recheck_is_planned_exactly_as_a_scoped_push(self) -> None:
+        for authority in ("notes", "paused"):
+            with self.subTest(authority=authority):
+                push = self.run_step("push", authority=authority)
+                recheck = self.run_step("workflow_dispatch", mode="recheck", authority=authority)
+                self.assert_uncertified_scoped_plan(recheck)
+                self.assertEqual(push.outputs["full_scope"], recheck.outputs["full_scope"])
+                # Each run has its own fixture history, so only the head differs.
+                self.assertEqual(
+                    [call.replace(push.plan["head"], "HEAD") for call in push.planner_calls],
+                    [call.replace(recheck.plan["head"], "HEAD") for call in recheck.planner_calls],
+                )
+                self.assertEqual(
+                    [(cell["package"], cell["environment"], cell["gate"], cell["execution"]) for cell in push.plan["cells"]],
+                    [(cell["package"], cell["environment"], cell["gate"], cell["execution"]) for cell in recheck.plan["cells"]],
+                )
 
     def test_a_pull_request_declares_every_deletion_to_the_planner(self) -> None:
         run = self.run_step("pull_request", seed=self.seed_deletion_and_rename)
@@ -2908,7 +2982,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertIn(DELETED_FILE, changed)
         self.assertIn(RENAMED_TO, changed)
         self.assertNotIn(RENAMED_TO, inventory["deleted"])
-        for call in run.planner_calls:
+        for call in (call.split() for call in run.planner_calls):
             if "--deleted" in call:
                 self.assertEqual(DELETED_FILE, call[call.index("--deleted") + 1], call)
 
@@ -2926,16 +3000,10 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertNotIn(RENAMED_FROM, changed)
         self.assertNotIn(RENAMED_FROM, inventory["deleted"])
 
-    def test_a_branch_creating_push_runs_the_full_scope(self) -> None:
-        run = self.run_step("push", push_base=NULL_OID)
-        self.assertEqual("true", run.outputs["full_scope"])
-        self.assertEqual(NULL_OID, run.plan["base"])
-        self.assertEqual("CI (no comparison base)", run.scope_source())
-
     # -- local scope evidence (2026-09-10 spec R3) ---------------------------
 
     def test_a_matching_scope_receipt_is_the_plan_and_the_planner_never_runs(self) -> None:
-        run = self.run_step("push", scope_receipt=self.local_scope_receipt)
+        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt)
         self.assertEqual([], run.planner_calls, "the planner ran although the receipt matched")
         self.assertEqual([], run.rustup_calls, "a receipt hit needs no Rust, so no step may set up the toolchain (R9)")
         self.assertEqual(f"local ({SCOPE_REF} @ {run.plan['head'][:9]})", run.scope_source())
@@ -2976,10 +3044,25 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertEqual([], run.plan.get("deferred_environments", []), "nothing deferred")
 
     def test_a_receipt_for_another_base_falls_back_with_its_code(self) -> None:
-        run = self.run_step("push", push_base="FIRST", scope_receipt=self.local_scope_receipt)
+        run = self.run_step("pull_request", pr_base="FIRST", scope_receipt=self.local_scope_receipt)
         self.assertTrue(run.scope_source().startswith("CI fallback (scope-base-mismatch:"), run.scope_source())
         self.assertEqual(1, len(run.planner_calls), run.planner_calls)
         self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+
+    def test_a_scoped_request_never_consults_a_matching_receipt(self) -> None:
+        # The receipt binds exactly this `base..head` for the `push` event, as
+        # the hook published one before receipts became pull-request only. A
+        # scoped request plans from its anchors and must not take it.
+        for event, mode in (("push", "push"), ("workflow_dispatch", "recheck")):
+            with self.subTest(mode=mode):
+                def push_receipt(root: Path, base: str, head: str) -> str:
+                    self.receipt_event = "push"
+                    return self.local_scope_receipt(root, base, head)
+
+                run = self.run_step(event, mode=mode, scope_receipt=push_receipt)
+                self.assert_uncertified_scoped_plan(run)
+                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+                self.assertEqual(["rustup show"], run.rustup_calls)
 
     def test_a_missing_receipt_falls_back_with_its_code(self) -> None:
         run = self.run_step("pull_request")
@@ -3106,9 +3189,10 @@ class WorkflowScopeStepTests(unittest.TestCase):
         run = self.run_step("pull_request", scope_receipt=future)
         self.assertTrue(run.scope_source().startswith("CI fallback (scope-schema:"), run.scope_source())
 
-    def test_a_manual_run_never_consults_the_receipt(self) -> None:
+    def test_a_full_dispatch_never_consults_the_receipt(self) -> None:
         run = self.run_step("workflow_dispatch", scope_receipt=self.local_scope_receipt)
-        self.assertEqual("CI (workflow_dispatch ignores local scope)", run.scope_source())
+        self.assertEqual("CI (a full dispatch ignores local scope)", run.scope_source())
+        self.assertNotIn("scope-verify", [call.split()[0] for call in run.evidence_calls])
         self.assertEqual("true", run.outputs["full_scope"])
         self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
         self.assertEqual(1, len(run.planner_calls), run.planner_calls)
@@ -3286,6 +3370,61 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertNotIn("--accepted-cells", selection[0], "selection must not resolve evidence")
         self.assertEqual(["reuse"], self.reused_l1(run))
         self.assertEqual(legacy_scope_document(run.plan), run.scope)
+
+    # -- typed blocking evidence on scoped requests --------------------------
+
+    @staticmethod
+    def overlay_calls(run: StepRun) -> list[list[str]]:
+        return [call.split() for call in run.planner_calls if "--apply-to" in call]
+
+    def test_a_scoped_request_overlays_its_blocking_evidence_even_when_empty(self) -> None:
+        # No evidence at all: the verifier blocks nothing, and the overlay
+        # still runs with the (empty) typed list, never the old decision.
+        for event, mode in (("push", "push"), ("workflow_dispatch", "recheck")):
+            with self.subTest(mode=mode):
+                run = self.run_step(event, mode=mode)
+                (verify,) = [call.split() for call in run.evidence_calls if call.startswith("verify ")]
+                self.assertEqual("blocking-evidence.json", verify[verify.index("--blocking-evidence") + 1], verify)
+                (overlay,) = self.overlay_calls(run)
+                self.assertEqual("blocking-evidence.json", overlay[overlay.index("--blocking-evidence") + 1], overlay)
+                self.assertNotIn("--failure-decision", overlay)
+                self.assertEqual([], run.blocking_evidence)
+                self.assertFalse(any(cell.get("state") == "known-failure" for cell in run.plan["cells"]))
+
+    def test_a_scoped_requests_qualifying_failure_reaches_the_overlay_as_blocking(self) -> None:
+        run = self.run_step("push", evidence=[{"environment": "ubuntu-latest", "outcome": "fail"}])
+        (overlay,) = self.overlay_calls(run)
+        self.assertIn("--blocking-evidence", overlay)
+        self.assertNotIn("--failure-decision", overlay)
+        self.assertEqual(
+            {("biscuit-hash", "ubuntu-latest", "L1")},
+            {(entry["package"], entry["environment"], entry["gate"]) for entry in run.blocking_evidence},
+        )
+        (cell,) = [
+            cell for cell in run.plan["cells"]
+            if (cell["package"], cell["environment"], cell["gate"]) == ("biscuit-hash", "ubuntu-latest", "L1")
+        ]
+        self.assertEqual("known-failure", cell.get("state"), cell)
+
+    def test_a_pull_request_passes_no_blocking_evidence(self) -> None:
+        run = self.run_step(
+            "pull_request",
+            evidence=[{"environment": "macos-latest", "outcome": "pass"},
+                      {"environment": "ubuntu-latest", "outcome": "fail"}],
+        )
+        (verify,) = [call.split() for call in run.evidence_calls if call.startswith("verify ")]
+        self.assertNotIn("--blocking-evidence", verify)
+        (overlay,) = self.overlay_calls(run)
+        self.assertNotIn("--blocking-evidence", overlay)
+        self.assertNotIn("--failure-decision", overlay)
+        self.assertIsNone(run.blocking_evidence)
+        # The failing cell keeps executing on a pull request.
+        (cell,) = [
+            cell for cell in run.plan["cells"]
+            if (cell["package"], cell["environment"], cell["gate"]) == ("biscuit-hash", "ubuntu-latest", "L1")
+        ]
+        self.assertNotEqual("known-failure", cell.get("state"), cell)
+        self.assertNotEqual("omit", cell.get("execution"), cell)
 
     # -- evidence processing adds work, never removes it (R8, audit W4) ------
 

@@ -74,49 +74,152 @@ env:
   TESTED_REVISION: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
+  # ADMISSION. This job starts only once the run holds its concurrency slot,
+  # so on the post-merge queue (a push to `main`, a main re-check) the head is
+  # read here: a run that waited behind active work tests the current `main`
+  # tip, never a commit `main` has already moved past, and a delayed older
+  # request cannot move the tested head backward. The triggering commit is
+  # kept beside it in `ci-admission-<attempt>` when the two differ. Every
+  # other event tests its own revision and writes no admission.
+  #
+  # `mode` is the routing predicate every later job reads: `push` and
+  # `recheck` are the scoped post-merge modes, `full` a full dispatch, and
+  # `pull_request` a pull request. A re-check dispatched on any ref but
+  # `main` fails here, before anything is read.
+  #
+  # A RETRY (attempt > 1) of a scoped request admits nothing new: it binds
+  # attempt 1's admission to GitHub's facts of that attempt and runs only
+  # while that admitted head is still `main`'s tip. Otherwise this job fails
+  # with a stale (or unavailable) diagnostic and outputs no head, so nothing
+  # is planned or dispatched; the next push or re-check carries the unproved
+  # coverage forward from the anchors. `ci-infra-retry.yml` reruns this job
+  # (and so its dependents) for a scoped request, because GitHub's
+  # failed-jobs rerun would keep this job's outputs and bypass the check.
   validation:
-    if: github.event_name != 'workflow_dispatch' || github.ref == 'refs/heads/main' || inputs.mode == 'full'
-    name: Check prior pull request validation
+    name: Admit CI request
     runs-on: ubuntu-latest
-    # A PR merged before its own CI finished is waited for (up to 90 min, the
-    # long end of a pull request's duration) rather than re-run in full.
-    timeout-minutes: 100
+    timeout-minutes: 15
     permissions:
       contents: read
+      # Attempt 1's admission, downloaded by a retry of a scoped request.
       actions: read
-      pull-requests: read
     outputs:
-      reuse: ${{ steps.reuse.outcome == 'success' && steps.reuse.outputs.reuse || 'false' }}
-      run_id: ${{ steps.reuse.outputs.run_id }}
       # The admitted head: the revision every later job tests.
       head: ${{ steps.admit.outputs.head }}
+      mode: ${{ steps.request.outputs.mode }}
       # `notes`, `paused`, or `r2` (`evidence-client/docs/cutover.md`).
       authority: ${{ steps.authority.outputs.authority }}
+      # The attempt whose `ci-admission-<attempt>` this run's outputs come
+      # from; it stays the original attempt when a partial rerun retains this
+      # job. Empty when no admission was written.
+      admission_attempt: ${{ steps.admit.outputs.admission_attempt }}
     steps:
-      # ADMISSION. This job starts only once the run holds its concurrency
-      # slot, so on the post-merge queue (a push to `main`, the nightly) the
-      # head is read again here: a run that waited behind active work tests
-      # the current `main` tip, never a commit `main` has already moved past,
-      # and a delayed older request cannot move the tested head backward. The
-      # triggering commit stays in the summary when it differs. Every other
-      # event tests its own revision.
-      - name: Admit the tested head
-        id: admit
+      # The explicit full-dispatch marker. `ci-infra-retry.yml` identifies a
+      # full dispatch from this step's `success` in the exact attempt's job
+      # facts, because a `workflow_run` payload carries no dispatch inputs; a
+      # dispatch without it is never mistaken for a full one.
+      - name: mode-full
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'full'
+        run: echo "A full dispatch validates ${GITHUB_SHA} in full, without reuse."
+      - name: Resolve the request mode
+        id: request
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
           DISPATCH_MODE: ${{ inputs.mode }}
+        run: |
+          set -euo pipefail
+          case "$EVENT_NAME" in
+            pull_request) mode=pull_request ;;
+            push) mode=push ;;
+            workflow_dispatch)
+              if [[ "$DISPATCH_MODE" == "full" ]]; then
+                mode=full
+              elif [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+                mode=recheck
+              else
+                echo "::error title=CI admission::a re-check admits main only, but this dispatch targets ${GITHUB_REF}; dispatch it on main, or choose mode: full to validate this ref"
+                exit 1
+              fi
+              ;;
+            *)
+              echo "::error title=CI admission::${EVENT_NAME} is not a Continuous integration event"
+              exit 1
+              ;;
+          esac
+          echo "mode=$mode" >>"$GITHUB_OUTPUT"
+          if [[ "$mode" == "push" || "$mode" == "recheck" ]]; then
+            echo "scoped=true" >>"$GITHUB_OUTPUT"
+          else
+            echo "scoped=false" >>"$GITHUB_OUTPUT"
+          fi
+      # The admission writer, from the workflow's own revision. Only
+      # `scripts/ci` is checked out: nothing else is read before admission.
+      - name: Check out the admission writer
+        if: steps.request.outputs.scoped == 'true'
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.sha }}
+          path: admission-tools
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      - name: Download the original admission
+        if: steps.request.outputs.scoped == 'true' && github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-admission-1
+          path: original-admission
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+      - name: Admit the tested head
+        id: admit
+        shell: bash
+        env:
+          MODE: ${{ steps.request.outputs.mode }}
+          SCOPED: ${{ steps.request.outputs.scoped }}
+          EVENT_NAME: ${{ github.event_name }}
           EVENT_REVISION: ${{ env.TESTED_REVISION }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           head="$EVENT_REVISION"
-          if [[ "$EVENT_NAME" == "push" || ( "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_MODE" != "full" ) ]]; then
-            head="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$SCOPED" == "true" ]]; then
+            tip="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/main" --jq '.object.sha')"
+            if (( GITHUB_RUN_ATTEMPT == 1 )); then
+              head="$tip"
+            else
+              # A retry tests attempt 1's admitted head, and only while it is
+              # still main's tip.
+              if [[ ! -f original-admission/admission.json ]]; then
+                echo "::error title=CI admission::unavailable: attempt ${GITHUB_RUN_ATTEMPT} found no ci-admission-1, so no trusted head can be retested; nothing is dispatched, and the next push or re-check carries the unproved coverage forward"
+                exit 1
+              fi
+              gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/attempts/1" > original-attempt.json
+              status=0
+              head="$(python3 admission-tools/scripts/ci/post_merge_report.py admission recheck \
+                --admission original-admission/admission.json --run original-attempt.json \
+                --main-tip "$tip")" || status=$?
+              if (( status != 0 )); then
+                state=unavailable
+                if (( status == 3 )); then state=stale; fi
+                echo "::error title=CI admission::${state}: attempt ${GITHUB_RUN_ATTEMPT} retests nothing; main is at ${tip:0:9}, and the next push or re-check carries the unproved coverage forward"
+                exit 1
+              fi
+            fi
           fi
           if ! [[ "$head" =~ ^[0-9a-f]{40}$ ]]; then
             echo "::error title=CI admission::could not resolve the head to test (got '${head}')"
             exit 1
+          fi
+          if [[ "$SCOPED" == "true" ]]; then
+            python3 admission-tools/scripts/ci/post_merge_report.py admission write \
+              --repository "$GITHUB_REPOSITORY" --repository-id "$GITHUB_REPOSITORY_ID" \
+              --run-id "$GITHUB_RUN_ID" --attempt "$GITHUB_RUN_ATTEMPT" \
+              --event "$EVENT_NAME" --mode "$MODE" \
+              --triggering-head "$EVENT_REVISION" --admitted-head "$head" \
+              --out admission/admission.json
+            echo "admission_attempt=$GITHUB_RUN_ATTEMPT" >>"$GITHUB_OUTPUT"
           fi
           echo "head=$head" >>"$GITHUB_OUTPUT"
           {
@@ -125,12 +228,24 @@ jobs:
             echo "| field | value |"
             echo "|---|---|"
             echo "| event | ${EVENT_NAME} |"
+            echo "| mode | ${MODE} |"
+            echo "| attempt | ${GITHUB_RUN_ATTEMPT} |"
             echo "| triggering commit | ${EVENT_REVISION} |"
             echo "| tested head | ${head} |"
           } >>"$GITHUB_STEP_SUMMARY"
           if [[ "$head" != "$EVENT_REVISION" ]]; then
             echo "::notice title=CI admission::main moved from ${EVENT_REVISION:0:9} to ${head:0:9} while this request waited; this run tests ${head:0:9}"
           fi
+      # Uploaded as soon as the head is pinned, before authority, promotion,
+      # or scope can fail, so every admitted attempt leaves its record.
+      - name: Upload the admission
+        if: steps.request.outputs.scoped == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-admission-${{ github.run_attempt }}
+          path: admission/admission.json
+          retention-days: 90
+          if-no-files-found: error
       - uses: actions/checkout@v5
         with:
           ref: ${{ steps.admit.outputs.head }}
@@ -164,22 +279,16 @@ jobs:
           esac
           echo "authority=$authority" >>"$GITHUB_OUTPUT"
           echo "Evidence authority: $authority"
-      - name: Verify prior PR validation
-        if: github.event_name == 'push' && steps.authority.outputs.authority == 'notes'
-        id: reuse
-        continue-on-error: true
-        timeout-minutes: 95
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci/reuse_validation.py check --wait-minutes 90
 
   # PROMOTION, the first post-merge step on the R2 path (rule: promote, then
   # read anchors, then plan). Every pull request merged since the last
   # completed promotion boundary has its verified evidence copied into
   # `main/` at the admitted head, so the plan below reuses what the pull
-  # requests proved and executes only what is missing. A re-check recovers
-  # earlier runs' unpublished artifacts first, through the same validator
-  # `evidence-ingest.yml` uses.
+  # requests proved and executes only what is missing. Both scoped modes, a
+  # push and a re-check, first recover the newest completed runs' artifacts
+  # that ingestion has not yet recorded, through the same validator
+  # `evidence-ingest.yml` uses, so a replaced or interrupted request's proof
+  # is reused rather than run again.
   #
   # PROTECTED. This is the only `ci.yml` job holding the bucket's writer
   # credential, and it receives it through the `evidence-operator` environment,
@@ -194,7 +303,7 @@ jobs:
     needs: validation
     if: >-
       needs.validation.outputs.authority == 'r2' &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full'))
+      (needs.validation.outputs.mode == 'push' || needs.validation.outputs.mode == 'recheck')
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: evidence-operator
@@ -232,7 +341,7 @@ jobs:
           python3 scripts/ci/evidence_client.py activation \
             --authority r2 "${pin_args[@]}" --github-output "$GITHUB_OUTPUT"
       - name: Recover earlier runs' unpublished evidence
-        if: github.event_name == 'workflow_dispatch' && steps.activation.outputs.evidence_writes == 'true'
+        if: steps.activation.outputs.evidence_writes == 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -241,8 +350,9 @@ jobs:
           EVIDENCE_R2_BUCKET: ${{ secrets.EVIDENCE_R2_BUCKET }}
           EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
           EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
-        # The newest 20 pull-request runs and `main` push, schedule, and
-        # dispatch runs, each validated as the per-run ingestion would.
+        # The newest 20 pull-request runs and `main` push and dispatch runs
+        # (and archived schedule runs), each validated as the per-run
+        # ingestion would.
         # Pull-request heads are fetched as objects only (never checked out
         # or run) so gate-input identity keys can be computed; `main`'s
         # history is already here (`fetch-depth: 0`).
@@ -301,19 +411,13 @@ jobs:
     # evidence after promotion has copied the merged pull requests' into it.
     # A failed or skipped promotion leaves less to reuse, never less to run.
     needs: [validation, promote]
-    # Always, including on a reused PR validation: that reuse proves the
-    # environments the pull request event schedules, and the push event
-    # schedules more (Windows and WSL2). Scope plans exactly the difference.
-    # A failed admission resolved no head, so nothing is planned for it.
+    # A failed admission (a re-check of another ref, a stale or unverifiable
+    # retry) resolved no head, so nothing is planned for it.
     if: ${{ !cancelled() && needs.validation.outputs.head != '' }}
     runs-on: ubuntu-latest
-    # `actions: read` is for reading Actions data: the nightly's anchor lookup
-    # (the run list, the per-environment certification artifacts, and a legacy
-    # run's jobs), the hosted-artifact probe behind evidence verification, and
-    # the nightly's recovery of earlier runs' observation artifacts. Nothing
-    # here writes anything remote; that recovery writes notes in this runner's
-    # own checkout only. On the R2 path the bucket is read with the read-only
-    # credential and nothing else.
+    # `actions: read` is for the hosted-artifact probe behind evidence
+    # verification. Nothing here writes anything remote. On the R2 path the
+    # bucket is read with the read-only credential and nothing else.
     permissions:
       contents: read
       actions: read
@@ -342,10 +446,15 @@ jobs:
       # revision out, so a consumer's tree is the tree its archive was bound
       # to and `ci-build` has nothing to refuse.
       head: ${{ steps.scope.outputs.head }}
-      # The environments the plan anchored (a nightly, or an R2 post-merge
-      # run; `[]` otherwise), one certification each; read by
-      # `certify-nightly` on the Git-note path.
-      coverage_environments: ${{ steps.scope.outputs.coverage_environments }}
+      # The physical names of this run's plan and policy artifacts. A scoped
+      # request binds them to the attempt that planned it
+      # (`ci-resolved-plan-<attempt>`, `ci-scope-<attempt>`), so a retained
+      # plan and a replanned one are never confused; every other event keeps
+      # the historical `ci-resolved-plan` and `ci-scope`. `attempt_bound`
+      # tells the area fan-out to bind its slices and statuses the same way.
+      plan_artifact: ${{ steps.names.outputs.plan_artifact }}
+      scope_artifact: ${{ steps.names.outputs.scope_artifact }}
+      attempt_bound: ${{ steps.names.outputs.attempt_bound }}
       # When the plan became available. Every owner leg's queue time is measured
       # against it: an owner cannot start before the plan that names it exists,
       # so this — not the run's own creation — is the moment it became
@@ -370,6 +479,26 @@ jobs:
           ref: ${{ needs.validation.outputs.head }}
           fetch-depth: 0
           persist-credentials: false
+      - name: Name this attempt's plan artifacts
+        id: names
+        shell: bash
+        env:
+          MODE: ${{ needs.validation.outputs.mode }}
+        run: |
+          set -euo pipefail
+          if [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then
+            {
+              echo "plan_artifact=ci-resolved-plan-${GITHUB_RUN_ATTEMPT}"
+              echo "scope_artifact=ci-scope-${GITHUB_RUN_ATTEMPT}"
+              echo "attempt_bound=true"
+            } >>"$GITHUB_OUTPUT"
+          else
+            {
+              echo "plan_artifact=ci-resolved-plan"
+              echo "scope_artifact=ci-scope"
+              echo "attempt_bound=false"
+            } >>"$GITHUB_OUTPUT"
+          fi
       # On the R2 path only the scope receipts still live in notes.
       - name: Fetch local test evidence
         continue-on-error: true
@@ -424,8 +553,7 @@ jobs:
         id: release_probe
         if: >-
           needs.validation.outputs.authority == 'r2' &&
-          (github.event_name == 'pull_request' || github.event_name == 'push' ||
-           github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full')
+          needs.validation.outputs.mode != 'full'
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
@@ -490,8 +618,9 @@ jobs:
         shell: bash
         env:
           EVENT_NAME: ${{ github.event_name }}
-          DISPATCH_MODE: ${{ inputs.mode }}
-          PUSH_BASE: ${{ github.event.before }}
+          # `push` and `recheck` are the scoped post-merge modes; `full` and
+          # `pull_request` keep their own scope (`validation`'s `mode`).
+          MODE: ${{ needs.validation.outputs.mode }}
           # The admitted head, which is `main`'s tip when the run started
           # rather than the pushed commit when the two differ.
           PUSH_HEAD: ${{ needs.validation.outputs.head }}
@@ -512,11 +641,7 @@ jobs:
           # request. Read from the event payload, so it takes effect on the
           # next push after it is applied.
           ALL_ENVIRONMENTS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:all-os') }}
-          # A reused PR validation proves the environments the pull request
-          # event schedules; this push plans only the rest.
-          PROVEN_BY_PULL_REQUEST: ${{ needs.validation.outputs.reuse }}
-          # For `nightly-anchors`: the newest successful nightly that proved
-          # each environment is read from the Actions API.
+          # For the hosted-artifact probe behind evidence verification.
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -537,7 +662,10 @@ jobs:
             generation_args=(--plan-generation "$PLAN_GENERATION")
           fi
           scope_args=()
-          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_MODE" == "full" ]]; then
+          planner_event="$EVENT_NAME"
+          scoped=0
+          anchors_reason=""
+          if [[ "$MODE" == "full" ]]; then
             # A manual full run has no diff range. Its plan records the
             # all-zero "no such object" ID as the base, the same identity a
             # branch-creating push carries in `github.event.before`, and the
@@ -545,103 +673,66 @@ jobs:
             base="0000000000000000000000000000000000000000"
             head="$PUSH_HEAD"
             scope_args=(--all)
-          else
-            if [[ "$EVENT_NAME" == "pull_request" ]]; then
-              base="$PR_BASE"
-              head="$PR_HEAD"
-            elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$AUTHORITY" == "notes" ]]; then
-              # A re-check has no single comparison base: each scheduled
-              # environment is planned from the diff since the newest
-              # successful recovery run that proved that environment (or the full gated
-              # workspace, with a coded reason), so a WSL2-only history never
-              # shortens Windows' scope. The planner derives every diff
-              # itself from the anchors, and the plan records the all-zero
-              # "no single base" identity. A lookup failure degrades inside
-              # `nightly-anchors` to a visible full-scope fallback, never to
-              # a narrower plan.
-              python3 scripts/ci/reuse_validation.py nightly-anchors --recheck > nightly-anchors.json
-              # Earlier main runs' finished hosted cells whose run never
-              # reached `publish-observations` (force-cancelled, lost runner,
-              # timed out) exist only as `observation-*` artifacts. Record the
-              # newest runs' observations in THIS checkout's notes (no push:
-              # this job writes nothing remote) BEFORE planning: the planner
-              # reopens an anchored cell that a recovered failure contradicts,
-              # and the verifier below vouches for recovered passes like any
-              # other observation. A failure here only costs reuse, so it
-              # warns and carries on.
-              recovery_status=0
-              GIT_AUTHOR_NAME='github-actions[bot]' \
-              GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-              GIT_COMMITTER_NAME='github-actions[bot]' \
-              GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' \
-                python3 scripts/ci/hosted_observations.py publish \
-                  --repository "$GITHUB_REPOSITORY" --recent --main-recovery --no-push \
-                || recovery_status=$?
-              if (( recovery_status != 0 )); then
-                echo "::warning title=CI scope::recovering earlier main runs' hosted observations ended with exit ${recovery_status}; a cell it could not recover executes"
+          elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then
+            # THE SCOPED POST-MERGE PLAN, for a push and a main re-check
+            # alike, both planned as the `push` event (all four
+            # environments). Each environment is planned from its own
+            # coverage anchor to the admitted head, never from the push's
+            # own diff: a replaced pending request's changes lie between the
+            # anchor and this head, so they are planned here. No single base
+            # exists, so the plan records the all-zero identity.
+            #
+            # Only the R2 bucket lends anchors, read after `promote` moved
+            # the merged pull requests' evidence into `main`. A failed read,
+            # and every other authority, plans every push environment in
+            # full through the same anchored path, with a coded reason per
+            # environment: `api-failure` when the read failed, and
+            # `policy-uncertified` when no authority certifies anchors.
+            # The per-cell verifier below still credits what qualifies.
+            scoped=1
+            planner_event=push
+            base="0000000000000000000000000000000000000000"
+            head="$PUSH_HEAD"
+            if [[ "$AUTHORITY" == "r2" ]]; then
+              if evidence-client anchors read --event push > coverage-anchors.json; then
+                scope_args=(--anchors coverage-anchors.json)
+              else
+                rm -f coverage-anchors.json
+                anchors_reason=api-failure
+                echo "::warning title=CI scope::the coverage anchors could not be read; every push environment is planned in full (api-failure)"
               fi
-              base="0000000000000000000000000000000000000000"
-              head="$PUSH_HEAD"
-            elif [[ "$AUTHORITY" == "r2" && ( "$EVENT_NAME" == "push" || ( "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_MODE" != "full" ) ) ]]; then
-              # The R2 post-merge and recovery plan: every environment the
-              # event schedules is planned from its own coverage anchor in
-              # the bucket (or in full, with a coded reason), after `promote`
-              # moved the merged pull requests' evidence into `main`. A
-              # replaced pending request's changes lie between an anchor and
-              # this head, so they are planned here; Linux and macOS cells a
-              # fork's merge left unproved on `main` are selected the same way.
-              evidence-client anchors read --event "$EVENT_NAME" > nightly-anchors.json
-              base="0000000000000000000000000000000000000000"
-              head="$PUSH_HEAD"
-            elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-              # A paused authority lends no anchor's coverage: the re-check
-              # plans its environments in full.
-              base="0000000000000000000000000000000000000000"
-              head="$PUSH_HEAD"
             else
-              base="$PUSH_BASE"
-              head="$PUSH_HEAD"
+              anchors_reason=policy-uncertified
             fi
-
-            if [[ "$EVENT_NAME" == "workflow_dispatch" && "$AUTHORITY" == "notes" ]]; then
-              # The probe lets a hosted passing retry supersede a failure on
-              # a cell the anchor would otherwise lend this run.
-              scope_args=(--anchors nightly-anchors.json --artifact-repo "$GITHUB_REPOSITORY")
-            elif [[ -f nightly-anchors.json ]]; then
-              scope_args=(--anchors nightly-anchors.json)
-            elif [[ -z "$base" || "$base" =~ ^0+$ ]]; then
-              scope_args=(--all)
-            else
-              # One diff, two lists. `--name-status` is what separates a
-              # deletion from a path that is merely absent; `diff_scope.py`
-              # turns the stream into `--deleted <path>... -- <changed path>...`
-              # so the change inventory carries that identity and the
-              # archive-path guard never has to guess. The arguments land in a
-              # file rather than a process substitution: `pipefail` sees a
-              # failing diff or parse there, and would not see it there.
-              diff_arguments="$(mktemp)"
-              git diff --name-status -z "$base" "$head" | python3 scripts/ci/diff_scope.py > "$diff_arguments"
-              mapfile -d '' scope_args < "$diff_arguments"
-              rm -f "$diff_arguments"
+            if [[ -n "$anchors_reason" ]]; then
+              scope_args=(--full-recovery-anchors "$anchors_reason")
             fi
+          else
+            base="$PR_BASE"
+            head="$PR_HEAD"
+            # One diff, two lists. `--name-status` is what separates a
+            # deletion from a path that is merely absent; `diff_scope.py`
+            # turns the stream into `--deleted <path>... -- <changed path>...`
+            # so the change inventory carries that identity and the
+            # archive-path guard never has to guess. The arguments land in a
+            # file rather than a process substitution: `pipefail` sees a
+            # failing diff or parse there, and would not see it there.
+            diff_arguments="$(mktemp)"
+            git diff --name-status -z "$base" "$head" | python3 scripts/ci/diff_scope.py > "$diff_arguments"
+            mapfile -d '' scope_args < "$diff_arguments"
+            rm -f "$diff_arguments"
           fi
 
           # The event decides which environments are planned
           # (`environments.json` `events`); a scope receipt planned for
           # another event is refused below for the same reason.
-          event_args=(--event "$EVENT_NAME")
+          event_args=(--event "$planner_event")
           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             event_args+=(--all-environments)
           fi
-          # Whole-run reuse narrows only the Git-note path's push plan: the
-          # R2 plan is anchored (and an anchor already accounts for what the
-          # pull request proved), and a paused authority reuses nothing.
-          if [[ "$EVENT_NAME" == "push" && "${PROVEN_BY_PULL_REQUEST:-}" == "true" && "$AUTHORITY" == "notes" ]]; then
-            event_args+=(--proven-event pull_request)
-          fi
           # Ahead of the file list: after its `--` argparse reads everything,
-          # options included, as a path. (A nightly's `--anchors` is the whole
-          # selection input: it carries no file list.)
+          # options included, as a path. (A scoped plan's anchors are the
+          # whole selection input: it carries no file list.)
           planner=scripts/ci/affected_scope.py
           release_args=()
           if [[ -f "$RUNNER_TEMP/release-comparison.json" ]]; then
@@ -650,30 +741,31 @@ jobs:
           fi
           scope_args=(--repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}" --plan-out resolved-plan.json --base "$base" --head "$head" "${event_args[@]}" "${scope_args[@]}")
 
-          # A scope receipt on refs/notes/ci-local/scope that binds this
-          # event's exact {base, head, tree} IS the plan: selection never runs
-          # again for it, with or without validation evidence. Any miss — no
-          # note, another schema, head, tree, base, or event, or a malformed
-          # document — calculates scope exactly as before. A manual or nightly
-          # run and a branch-creating push carry no comparison base and never
-          # consult the note, and a push whose pull request validation is
-          # reused plans a narrower set than any receipt holds. A receipt is
-          # planned for the event's own environments, so a `ci:all-os` pull
-          # request never takes one: the hook publishes a receipt on every
-          # push, and taking it silently dropped the label. A receipt whose
-          # plan is not the generation this run plans misses too.
+          # A scope receipt on refs/notes/ci-local/scope that binds this pull
+          # request's exact {base, head, tree} IS the plan: selection never
+          # runs again for it, with or without validation evidence. Any miss
+          # — no note, another schema, head, tree, base, or event, or a
+          # malformed document — calculates scope exactly as before. Only an
+          # ordinary pull request consults the note: a scoped request plans
+          # from its anchors (a receipt planned one push's diff and cannot
+          # cover a replaced request's changes), and a full run has no
+          # comparison base. A receipt is planned for the event's own
+          # environments, so a `ci:all-os` pull request never takes one: the
+          # hook publishes a receipt on every push, and taking it silently
+          # dropped the label. A receipt whose plan is not the generation
+          # this run plans misses too.
           local_scope=0
           scope_source="CI (no comparison base)"
           if (( ${#release_args[@]} )); then
             scope_source="CI (trusted release comparison)"
-          elif [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
-            scope_source="CI ($EVENT_NAME ignores local scope)"
-          elif [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
-            scope_source="CI (ci:all-os plans every environment)"
-          elif [[ -f nightly-anchors.json ]]; then
+          elif [[ "$MODE" == "full" ]]; then
+            scope_source="CI (a full dispatch ignores local scope)"
+          elif (( scoped )) && [[ -n "$anchors_reason" ]]; then
+            scope_source="CI (post-merge plan, every environment in full: ${anchors_reason})"
+          elif (( scoped )); then
             scope_source="CI (post-merge plan from coverage anchors)"
-          elif [[ "$EVENT_NAME" == "push" && "${PROVEN_BY_PULL_REQUEST:-}" == "true" && "$AUTHORITY" == "notes" ]]; then
-            scope_source="CI (reused pull request validation narrows the plan)"
+          elif [[ "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
+            scope_source="CI (ci:all-os plans every environment)"
           elif [[ -n "$base" && ! "$base" =~ ^0+$ ]]; then
             if python3 scripts/ci/local_evidence.py scope-verify \
                 --base "$base" --head "$head" --event "$EVENT_NAME" "${generation_args[@]}" \
@@ -696,7 +788,10 @@ jobs:
             # the summary need no toolchain (R9: the valid-receipt path pays
             # for no Rust it does not use).
             rustup show
-            if [[ -f nightly-anchors.json ]]; then
+            # Only an anchored plan reads evidence while it plans: its
+            # inherited-cell probe reopens a cell whose current evidence
+            # failed or conflicts. Every other plan reads no credential.
+            if [[ -f coverage-anchors.json ]]; then
               scope_json="$(BISCUIT_CI_EVIDENCE_AUTHORITY="$AUTHORITY" python3 "$planner" "${scope_args[@]}")"
             else
               scope_json="$(env -u GH_TOKEN -u GITHUB_TOKEN -u EVIDENCE_R2_READ_ENDPOINT -u EVIDENCE_R2_READ_BUCKET \
@@ -706,9 +801,9 @@ jobs:
           fi
           evidence_failure=""
           verifier_status=0
-          failure_overlay=()
+          blocking_overlay=()
           advisory_args=()
-          if [[ "$EVENT_NAME" != "workflow_dispatch" || "$DISPATCH_MODE" != "full" ]]; then
+          if [[ "$MODE" != "full" ]]; then
             # Per CELL, across every environment's notes ref at once: a macOS
             # receipt and a prior WSL cross-check receipt both contribute.
             # Each accepted cell has its EXECUTION omitted while staying a
@@ -729,6 +824,15 @@ jobs:
             # `notes`, the pinned client on `r2`, and none while `paused`. An
             # activation decision that refuses credit (or could not be read)
             # runs none either, so every planned cell executes.
+            #
+            # A scoped request also overlays the verifier's typed blocking
+            # evidence: a cell with a conclusive qualifying failure at the
+            # same inputs becomes `known-failure` and is not run again (it
+            # stays visible, and its environment cannot certify), and a
+            # conflict rides on the cell that still executes. The list is
+            # always passed on a scoped request, empty included, so the
+            # overlay always runs there. Pull requests keep executing every
+            # unproved cell.
             if [[ "${EVIDENCE_CREDIT:-}" != "true" ]]; then
               :
             elif [[ "$AUTHORITY" == "r2" ]]; then
@@ -758,17 +862,33 @@ jobs:
                 python3 scripts/ci/evidence_client.py dispatch-acceptances \
                   --decision evidence-decision.json --plan resolved-plan.json \
                   > accepted-cells.json || verifier_status=$?
-                if [[ "$EVENT_NAME" != "pull_request" ]] &&
-                   jq -e '.known_failures | type == "array" and length > 0' evidence-decision.json >/dev/null; then
-                  failure_overlay=(--failure-decision evidence-decision.json)
+                if (( verifier_status == 0 && scoped )); then
+                  # A pinned client older than the typed output reports no
+                  # `blocking_evidence` at all: its failures simply execute
+                  # again. A present value that is not a list is a verifier
+                  # failure like any other malformed output.
+                  if jq -e 'has("blocking_evidence")' evidence-decision.json >/dev/null; then
+                    jq -e '.blocking_evidence | arrays' evidence-decision.json > blocking-evidence.json \
+                      || verifier_status=$?
+                  else
+                    echo "::warning title=CI scope::the pinned evidence client reports no typed blocking evidence; a known failure executes again"
+                    printf '[]' > blocking-evidence.json
+                  fi
+                  blocking_overlay=(--blocking-evidence blocking-evidence.json)
                 fi
               fi
             elif [[ "$AUTHORITY" == "notes" ]]; then
+              notes_blocking=()
+              if (( scoped )); then
+                notes_blocking=(--blocking-evidence blocking-evidence.json)
+                blocking_overlay=(--blocking-evidence blocking-evidence.json)
+              fi
               python3 scripts/ci/local_evidence.py verify --cells \
                 --plan resolved-plan.json \
                 --base "$base" \
                 --head "$head" \
                 --artifact-repo "$GITHUB_REPOSITORY" \
+                "${notes_blocking[@]}" \
                 --rejections evidence-rejections.json > accepted-cells.json \
                 || verifier_status=$?
             fi
@@ -780,7 +900,7 @@ jobs:
               evidence_failure="verifier failed (exit ${verifier_status})"
             elif ! jq -e 'type == "array"' accepted-cells.json >/dev/null 2>&1; then
               evidence_failure="verifier output is not a JSON list"
-            elif (( ${#failure_overlay[@]} )) || [[ "$(jq -r 'length' accepted-cells.json)" != "0" ]] \
+            elif (( ${#blocking_overlay[@]} )) || [[ "$(jq -r 'length' accepted-cells.json)" != "0" ]] \
                 || jq -e 'type == "array" and length > 0' evidence-rejections.json >/dev/null 2>&1; then
               # One evidence path for both scope sources: the accepted set is
               # overlaid on the plan already in hand and the projection is
@@ -796,7 +916,7 @@ jobs:
               overlaid_json="$(
                 python3 "$planner" \
                   --apply-to resolved-plan.json "${generation_args[@]}" \
-                  --accepted-cells accepted-cells.json "${failure_overlay[@]}" \
+                  --accepted-cells accepted-cells.json "${blocking_overlay[@]}" \
                   --evidence-rejections evidence-rejections.json \
                   --plan-out applied-plan.json
               )" || overlay_status=$?
@@ -810,7 +930,7 @@ jobs:
             if [[ -n "$evidence_failure" ]]; then
               # Nothing downstream may read a partial accepted set.
               printf '[]' > accepted-cells.json
-              rm -f applied-plan.json
+              rm -f applied-plan.json blocking-evidence.json
               echo "::warning title=CI scope::local evidence ${evidence_failure}; the plan runs unmodified and no cell is reused"
             fi
           fi
@@ -821,7 +941,7 @@ jobs:
           if [[ ! -f evidence-advisory.json ]]; then
             if [[ "$AUTHORITY" != "r2" ]]; then
               advisory_unavailable="authority-${AUTHORITY}"
-            elif [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_MODE" == "full" ]]; then
+            elif [[ "$MODE" == "full" ]]; then
               advisory_unavailable="full-run"
             elif [[ "${EVIDENCE_CREDIT:-}" != "true" ]]; then
               advisory_unavailable="credit-refused"
@@ -892,7 +1012,6 @@ jobs:
             # checkout that is not `plan.head`.
             echo "head=$(jq -r '.head' resolved-plan.json)"
             echo "release_comparison=$(jq -r '.release_comparison.outcome // "ordinary"' resolved-plan.json)"
-            echo "coverage_environments=$(jq -c '[(.coverage_anchors // [])[].environment]' resolved-plan.json)"
             echo "advisory_unavailable=${advisory_unavailable}"
           } >>"$GITHUB_OUTPUT"
 
@@ -916,7 +1035,7 @@ jobs:
               else "\($rejections | length) rejection(s): \(
                 [$rejections[] | split(":")[0]] | group_by(.) | map("\(.[0]) (\(length))") | join(", "))"
               end' resolved-plan.json)"
-          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$DISPATCH_MODE" == "full" ]]; then
+          if [[ "$MODE" == "full" ]]; then
             validation_environments="n/a ($EVENT_NAME runs no verifier)"
           elif [[ "$AUTHORITY" != "notes" ]]; then
             matched="$(jq -r '[.cells[] | select(.execution == "reuse") | .environment] | unique | join(", ")' resolved-plan.json)"
@@ -973,7 +1092,7 @@ jobs:
       - name: Upload the resolved package policy
         uses: actions/upload-artifact@v6
         with:
-          name: ci-scope
+          name: ${{ steps.names.outputs.scope_artifact }}
           path: scope.json
           retention-days: 3
           if-no-files-found: error
@@ -1016,7 +1135,7 @@ jobs:
       - name: Upload the resolved execution plan
         uses: actions/upload-artifact@v6
         with:
-          name: ci-resolved-plan
+          name: ${{ steps.names.outputs.plan_artifact }}
           path: resolved-plan.json
           retention-days: 3
           if-no-files-found: error
@@ -1037,20 +1156,6 @@ jobs:
         id: plan_published
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
-
-      - name: Record the tested PR head
-        id: receipt
-        if: github.event_name == 'pull_request'
-        run: python3 scripts/ci/reuse_validation.py record
-      - name: Upload PR validation receipt
-        if: github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v6
-        with:
-          name: ${{ steps.receipt.outputs.receipt }}
-          path: ci-validation.txt
-          retention-days: 7
-          overwrite: true
-          if-no-files-found: error
 
   # Bootstrap preflight (D3). Verifies a clean runner can initialize the shared
   # toolchain, discover scope, and pass the canonical-recipe guard on every
@@ -1088,7 +1193,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ needs.scope.outputs.plan_artifact }}
       - name: Report the planner's release verdict
         shell: bash
         run: |
@@ -1188,12 +1293,12 @@ jobs:
       - name: Download the resolved package policy
         uses: actions/download-artifact@v7
         with:
-          name: ci-scope
+          name: ${{ needs.scope.outputs.scope_artifact }}
           path: ci-artifacts/ci-scope
       - name: Download the resolved execution plan
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ needs.scope.outputs.plan_artifact }}
           path: ci-artifacts/ci-resolved-plan
       - name: Resolve this owner's build records
         id: slice
@@ -1352,6 +1457,14 @@ jobs:
           PRODUCER: ${{ matrix.build }}
           PLAN_EPOCH: ${{ needs.scope.outputs.plan_epoch }}
           JOB_EPOCH: ${{ steps.job_start.outputs.epoch }}
+          # A scoped request binds each build status to this attempt, its
+          # admitted head, the exact plan, and this job (`binding.json`).
+          # The job ID is read through `toJSON(job)` because the pinned
+          # actionlint does not know `job.check_run_id`; an absent value
+          # binds a null producer.
+          ATTEMPT_BOUND: ${{ needs.scope.outputs.attempt_bound }}
+          ADMITTED_HEAD: ${{ needs.scope.outputs.head }}
+          JOB_CHECK_RUN_ID: ${{ fromJSON(toJSON(job)).check_run_id }}
         with:
           script: |
             const owner = require(`${process.env.GITHUB_WORKSPACE}/scripts/ci/artifacts/produce.cjs`);
@@ -1377,6 +1490,9 @@ jobs:
           JOB_STATUS: ${{ job.status }}
           PLAN_EPOCH: ${{ needs.scope.outputs.plan_epoch }}
           JOB_EPOCH: ${{ steps.job_start.outputs.epoch }}
+          ATTEMPT_BOUND: ${{ needs.scope.outputs.attempt_bound }}
+          ADMITTED_HEAD: ${{ needs.scope.outputs.head }}
+          JOB_CHECK_RUN_ID: ${{ fromJSON(toJSON(job)).check_run_id }}
         with:
           script: |
             const root = process.env.GITHUB_WORKSPACE;
@@ -1474,6 +1590,11 @@ jobs:
       # Whether producers may record evidence at all: `false` for a `refused`
       # decision and for one that could not be read.
       evidence-writes: ${{ needs.scope.outputs.evidence_writes == 'true' }}
+      # This attempt's plan and policy artifacts, and whether the area binds
+      # its slice and statuses to the attempt (scoped requests only).
+      plan-artifact: ${{ needs.scope.outputs.plan_artifact }}
+      scope-artifact: ${{ needs.scope.outputs.scope_artifact }}
+      attempt-bound: ${{ needs.scope.outputs.attempt_bound == 'true' }}
     secrets: inherit
 
   # AC15 makes `sniff` the authority on package areas: `affected_scope.py`
@@ -1548,11 +1669,12 @@ jobs:
   # out, built, or run. A base that predates the checker (the bootstrap case)
   # or a missing base cannot be compared, and the report says so.
   #
-  # Scope: pull requests compare PR base/head, pushes `before`/`after`, and a
-  # schedule or manual run has no branch delta and compares nothing. A push
-  # whose pull request run is reused (same tree, already approved) skips too.
-  # The trusted checker compiles only when `scope` says `compare`; the cheap
-  # path check runs on every pull request and push.
+  # Scope: pull requests compare PR base/head and pushes the event's own
+  # `before`/`after` (never the admitted head: the report describes what this
+  # push changed), with the base commit's checker either way. A manual run
+  # has no branch delta and compares nothing. The trusted checker compiles
+  # only when `scope` says `compare`; the cheap path check runs on every pull
+  # request and push.
   permission-scope:
     name: Report permission changes
     needs: validation
@@ -1567,7 +1689,6 @@ jobs:
     env:
       RUSTC_WRAPPER: ""
       EVENT: ${{ github.event_name }}
-      REUSED: ${{ needs.validation.outputs.reuse }}
       BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
       HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -1580,9 +1701,9 @@ jobs:
           set -euo pipefail
           TRUSTED="$RUNNER_TEMP/permissions-trusted"
           echo "TRUSTED=${TRUSTED}" >>"$GITHUB_ENV"
-          if [ "$EVENT" != pull_request ] && [ "$EVENT" != push ] || [ "$REUSED" = true ]; then
+          if [ "$EVENT" != pull_request ] && [ "$EVENT" != push ]; then
             echo "skip=true" >>"$GITHUB_OUTPUT"
-            echo "No branch delta to compare (${EVENT}, reused=${REUSED})."
+            echo "No branch delta to compare (${EVENT})."
             exit 0
           fi
           echo "skip=false" >>"$GITHUB_OUTPUT"
@@ -1731,7 +1852,7 @@ jobs:
   #
   #   - `skipped` is accepted BY DESIGN: an unselected area's job is skipped
   #     through its `if:` and must not hang the pull request. The same holds
-  #     for every job downstream of a reused validation.
+  #     for every job a run with no scheduled area skips.
   #   - `failure` and `cancelled` block. A cancellation that interrupts a
   #     producer reaches this fold as `cancelled`; `if: always()` is what lets
   #     the fold run at all in that case, and when every producer failed.
@@ -1812,78 +1933,9 @@ jobs:
           fi
           echo "ci-gate: every blocking job succeeded or was skipped"
 
-  # Publishes what a finished re-check proved, one artifact per anchored
-  # environment, so the next nightly can plan from it (`nightly-anchors`).
-  # Git-note path only: on the R2 path `evidence-ingest.yml` certifies each
-  # environment's anchor in the bucket after this run's evidence is ingested,
-  # for post-merge runs and re-checks.
-  #
-  # It runs only for a main re-check after the final gate passed, so a
-  # failed, cancelled, or incomplete run publishes nothing and is never a
-  # baseline. It still runs on an EMPTY plan: an unchanged head is certified
-  # with zero new cells. It is deliberately NOT in `ci-gate`'s `needs` (the
-  # gate stays a policy-free fold); a failure here fails the run instead, so
-  # a nightly that could not certify is not mistaken for a baseline either.
-  # A literal `name:`: a skipped matrix job is never labelled from its matrix.
-  # An expanded leg still gets its value appended: `Publish nightly coverage
-  # evidence (wsl2-ubuntu)`.
-  # `actions: read` is for the audit-job count; nothing here writes checks or
-  # contents, which stay with the accepted-gaps publisher.
-  certify-nightly:
-    name: Publish nightly coverage evidence
-    needs: [validation, scope, ci-gate]
-    if: >-
-      always() &&
-      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full') &&
-      needs.validation.outputs.authority == 'notes' &&
-      needs.ci-gate.result == 'success' &&
-      needs.scope.result == 'success' &&
-      needs.scope.outputs.coverage_environments != '[]'
-    strategy:
-      fail-fast: false
-      matrix:
-        environment: ${{ fromJSON(needs.scope.outputs.coverage_environments) }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-    steps:
-      - uses: actions/checkout@v5
-        with:
-          ref: ${{ needs.scope.outputs.head }}
-      - name: Download the resolved execution plan
-        uses: actions/download-artifact@v7
-        with:
-          name: ci-resolved-plan
-          path: ci-artifacts/ci-resolved-plan
-      - name: Build this environment's certification
-        id: certify
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          ENVIRONMENT: ${{ matrix.environment }}
-          GATE_RESULT: ${{ needs.ci-gate.result }}
-        run: |
-          set -euo pipefail
-          written="$(python3 scripts/ci/reuse_validation.py certify \
-            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
-            --out certifications \
-            --gate-result "$GATE_RESULT")"
-          name="$(jq -er --arg environment "$ENVIRONMENT" \
-            '.[] | select(.environment == $environment) | .name' <<<"$written")"
-          echo "name=$name" >>"$GITHUB_OUTPUT"
-      # The artifact is looked up by exactly this name.
-      - name: Publish the certification
-        uses: actions/upload-artifact@v6
-        with:
-          name: ${{ steps.certify.outputs.name }}
-          path: certifications/${{ steps.certify.outputs.name }}/certification.json
-          retention-days: 90
-          if-no-files-found: error
-
-  # Turns the observations this post-merge or nightly run's hosted producers
-  # uploaded into notes (`refs/notes/ci-local/<environment>`), so a later run
+  # Turns the observations this post-merge run's (a push's or a main
+  # re-check's) hosted producers uploaded into notes
+  # (`refs/notes/ci-local/<environment>`), so a later run
   # can reuse a cell this one proved even when something else in this run
   # failed. Git-note path only: on the R2 path the protected
   # `evidence-ingest.yml` ingests every same-repository run's artifacts, and
@@ -1908,10 +1960,8 @@ jobs:
   # WHEN IT DOES NOT RUN. On a cancelled run `always()` still schedules this
   # job under a normal cancel, but a force-cancel, a lost runner, or the
   # 15-minute limit leaves the observations as artifacts (90 days) with no
-  # note. A main re-check records recent main runs' observations locally
-  # before planning, and the publisher pushes the recovered notes. Use
-  # `publish --run-id N` to reach an older run outside that window.
-  # Nothing is fabricated: an observation whose artifacts expired earns no
+  # note; `hosted_observations.py publish --run-id N` publishes such a run's
+  # observations by hand. Nothing is fabricated: an observation whose artifacts expired earns no
   # credit, and its cell executes.
   #
   # UNVERIFIED. Whether the repository's rulesets let `GITHUB_TOKEN` push
@@ -1924,10 +1974,10 @@ jobs:
     needs: [validation, scope, area-ci]
     if: >-
       always() &&
-      (github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full')) &&
+      (needs.validation.outputs.mode == 'push' || needs.validation.outputs.mode == 'recheck') &&
       needs.validation.outputs.authority == 'notes' &&
       needs.scope.result == 'success' &&
-      (needs.scope.outputs.has_packages == 'true' || github.event_name == 'workflow_dispatch')
+      needs.scope.outputs.has_packages == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -1956,30 +2006,11 @@ jobs:
           python3 scripts/ci/hosted_observations.py publish \
             --repository "$GITHUB_REPOSITORY" \
             --run-id "$GITHUB_RUN_ID"
-      # Pushes what the `scope` job could only record locally: earlier
-      # nightlies' observations whose own run never published them. `always()`
-      # so this run's publication failing does not also withhold theirs; the
-      # nightly alone recorded them.
-      - name: Publish earlier nightlies' unpublished observations
-        if: always() && (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.mode != 'full')
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GIT_AUTHOR_NAME: github-actions[bot]
-          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-          GIT_COMMITTER_NAME: github-actions[bot]
-          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/hosted_observations.py publish \
-            --repository "$GITHUB_REPOSITORY" \
-            --recent --main-recovery
 
-  # The run's reader-facing account of itself, in exactly three modes
-  # (specification section 6): a reused whole-PR validation, a successful scope,
-  # or a bootstrap that failed or was cancelled. Each step below belongs to one
-  # of them, and the guards are exclusive AND exhaustive: for any combination of
-  # the validation result, its reuse output, and the scope result, exactly one
+  # The run's reader-facing account of itself, in exactly two modes
+  # (specification section 6): a successful scope, or an admission or scope
+  # that failed or was cancelled. Each step below belongs to one of them, and
+  # the guards are exclusive AND exhaustive: for any scope result, exactly one
   # mode speaks.
   #
   # It deliberately makes NO run-level claim. The old "No gate reported a
@@ -2003,8 +2034,8 @@ jobs:
   # `needs` waits for the whole run, `ci-gate` included, so the report is
   # written once the decision it declines to make has been taken. `area-ci` is
   # waited on for its slices and never read as a result: each package gate is a
-  # cell in its own area's coverage audit. On reuse every one of those is
-  # skipped, which is why this job also runs then.
+  # cell in its own area's coverage audit. A run that schedules no area skips
+  # every one of those, which is why this job also runs then.
   ci-reporting:
     name: Report CI results (advisory)
     needs:
@@ -2024,24 +2055,7 @@ jobs:
       contents: read
       pull-requests: read
     steps:
-      - name: Reuse successful PR validation
-        if: ${{ needs.validation.result == 'success' && needs.validation.outputs.reuse == 'true' }}
-        shell: bash
-        env:
-          VALIDATED_RUN: ${{ needs.validation.outputs.run_id }}
-        run: |
-          {
-            echo "## Reused PR validation"
-            echo ""
-            echo "This push has the same Git tree and integration base as a successful PR validation."
-            echo ""
-            echo "The environments the pull request event schedules were proven there; this run planned only the environments the push event adds (the plan's \`proven_environments\` names the rest)."
-            echo ""
-            echo "[Original validation]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$VALIDATED_RUN)"
-          } >>"$GITHUB_STEP_SUMMARY"
-      # --- mode 2: a successful scope --------------------------------------
-      # Also on reuse: scope still ran, for the environments the pull request
-      # event did not schedule, and the report renders what it planned.
+      # --- mode 1: a successful scope --------------------------------------
       - name: Check out the repository
         if: ${{ needs.scope.result == 'success' }}
         uses: actions/checkout@v5
@@ -2051,12 +2065,14 @@ jobs:
         if: ${{ needs.scope.result == 'success' }}
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ needs.scope.outputs.plan_artifact }}
           path: ci-artifacts/ci-resolved-plan
       # A run that scheduled no package produces no slice, and a pattern that
       # matches nothing is that run's answer rather than an error — the report
       # states the absence. Every area uploads its slice under `always()`, so a
-      # missing one here means the area never started.
+      # missing one here means the area never started. A scoped request's slices
+      # are attempt-bound (`ci-results-<slug>-<attempt>`), so a retried area can
+      # leave one per attempt; the report reads each area's newest.
       - name: Download this run's area result slices
         if: ${{ needs.scope.result == 'success' }}
         continue-on-error: true
@@ -2107,10 +2123,22 @@ jobs:
         run: |
           set -euo pipefail
           args=()
-          while IFS= read -r slice; do
+          # Each slice artifact holds its `ci-results-<slug>.json` beside
+          # `coverage-proof.json` (and, when attempt-bound, `binding.json`);
+          # only the result is the report's input. Sorting by member name
+          # and then by the artifact's attempt keeps the newest attempt's
+          # slice last, and so the one kept, for each area.
+          declare -A newest=()
+          while IFS=$'\t' read -r member _ slice; do
             [ -n "$slice" ] || continue
-            args+=(--results "$slice")
-          done < <(find ci-artifacts -type f -path 'ci-artifacts/ci-results-*/*.json' | sort)
+            newest["$member"]="$slice"
+          done < <(find ci-artifacts -type f -path 'ci-artifacts/ci-results-*/ci-results-*.json' \
+            | awk -F/ '{ n = split($2, part, "-"); attempt = (part[n] ~ /^[0-9]+$/) ? part[n] : 0; printf "%s\t%d\t%s\n", $3, attempt, $0 }' \
+            | sort -t$'\t' -k1,1 -k2,2n)
+          while IFS= read -r member; do
+            [ -n "$member" ] || continue
+            args+=(--results "${newest[$member]}")
+          done < <(printf '%s\n' "${!newest[@]}" | sort)
           case "${AUTHORITY:-}" in
             notes|paused|r2) ;;
             *) AUTHORITY=paused ;;
@@ -2129,11 +2157,9 @@ jobs:
             --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
             "${evidence[@]}" \
             "${args[@]}"
-      # --- mode 3: a failed or cancelled bootstrap -------------------------
-      # Exactly the negation of mode 2, so the two are exhaustive as well as
-      # exclusive: scope now runs on every event, reuse included, and mode 1
-      # is an additional note on top of whichever of the two applies rather
-      # than a third branch of its own.
+      # --- mode 2: a failed or cancelled bootstrap -------------------------
+      # Exactly the negation of mode 1, so the two are exhaustive as well as
+      # exclusive.
       - name: Classify the first actionable failure
         if: ${{ needs.scope.result != 'success' }}
         shell: bash
@@ -2143,7 +2169,7 @@ jobs:
           # would only repeat it. `area-ci` is absent on purpose — every package
           # gate is a cell in its own area's coverage audit.
           RESULTS: |
-            bootstrap (reuse check):${{ needs.validation.result }}
+            bootstrap (admission):${{ needs.validation.result }}
             bootstrap (scope calculation):${{ needs.scope.result }}
         run: |
           set -euo pipefail
@@ -2179,3 +2205,114 @@ jobs:
             echo ""
             echo "This stage emits no result artifacts, so no area coverage audit can see it; \`ci-gate\` blocks on its result directly. Open that job first — later red jobs are usually the same root cause."
           } >>"$GITHUB_STEP_SUMMARY"
+
+  # THE RUN RECORD of a scoped request (a push to `main` or a main re-check):
+  # `ci-post-merge-record-<attempt>`, written by `post_merge_report.py record
+  # write` from this attempt's admission, plan, area slices, build statuses,
+  # and GitHub's facts of exactly this attempt. It records what CI observed,
+  # partial and failed work included, and predicts no durable write; protected
+  # ingestion copies it later. Try-to-report: a missing plan or slice still
+  # produces a record that says so, and only an unreadable admission, run, job
+  # listing, or plan writes none.
+  #
+  # The jobs listing is the exact attempt's (`/attempts/{attempt}/jobs`), so a
+  # slice is read only from the attempt its audit job last ran in, and a job
+  # that ran again never falls back to its older upload. Current-attempt
+  # artifacts come from the in-run service; a retained job's are overlaid
+  # run-wide on a rerun, as the area audit does, and are read only once their
+  # `binding.json` proves them.
+  #
+  # ADVISORY. `continue-on-error` and its absence from `ci-gate`'s `needs`
+  # keep a reporting failure out of the merge decision; it holds read scopes
+  # only, and `ci-infra-retry.yml` never counts it as a producer.
+  post-merge-record:
+    name: Record post-merge observations (advisory)
+    needs: [validation, scope, build, area-ci, ci-gate]
+    if: >-
+      always() &&
+      (needs.validation.outputs.mode == 'push' || needs.validation.outputs.mode == 'recheck') &&
+      needs.validation.outputs.head != '' &&
+      needs.validation.outputs.admission_attempt != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      # The writer at the admitted head, which every input below was produced
+      # for; a failed scope leaves no plan head to read instead.
+      - name: Check out the record writer
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.validation.outputs.head }}
+          path: record-tools
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+      # Run-wide: a partial rerun keeps an earlier attempt's admission.
+      - name: Download the admission
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: ci-admission-${{ needs.validation.outputs.admission_attempt }}
+          path: record-inputs/admission
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+      - name: Download the resolved execution plan
+        if: needs.scope.outputs.plan_artifact != ''
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.scope.outputs.plan_artifact }}
+          path: record-inputs/plan
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+      - name: Download current-attempt slices and build statuses
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: '{ci-results-*,build-status-*}'
+          path: record-inputs/artifacts
+          merge-multiple: false
+      - name: Overlay retained run-wide slices and build statuses
+        if: github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v7
+        with:
+          pattern: '{ci-results-*,build-status-*}'
+          path: record-inputs/artifacts
+          merge-multiple: false
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+      - name: Write the run record
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PLAN_ARTIFACT: ${{ needs.scope.outputs.plan_artifact }}
+        run: |
+          set -euo pipefail
+          mkdir -p record-inputs/artifacts post-merge-record
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT" \
+            >record-inputs/run.json
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            >record-inputs/jobs.json
+          plan=()
+          scope_attempt="${PLAN_ARTIFACT##*-}"
+          if [[ -f record-inputs/plan/resolved-plan.json && "$scope_attempt" =~ ^[0-9]+$ ]]; then
+            plan=(--plan record-inputs/plan/resolved-plan.json --scope-attempt "$scope_attempt")
+          fi
+          python3 record-tools/scripts/ci/post_merge_report.py record write \
+            --admission record-inputs/admission/admission.json \
+            --run record-inputs/run.json \
+            --jobs record-inputs/jobs.json \
+            "${plan[@]}" \
+            --artifacts record-inputs/artifacts \
+            --out post-merge-record/post-merge-record.json
+      - name: Upload the run record
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-post-merge-record-${{ github.run_attempt }}
+          path: post-merge-record/post-merge-record.json
+          retention-days: 90
+          if-no-files-found: error

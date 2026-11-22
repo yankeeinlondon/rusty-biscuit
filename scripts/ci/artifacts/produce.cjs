@@ -18,7 +18,7 @@ function byPackageThenKey(left, right) {
 // are left to `finalizeOwner`. Records are the plan's `builds` alone: an owner
 // that runs only the fresh-output guard holds none, and produces, stages, and
 // uploads nothing.
-async function produceOwner({plan, producer, out, verifier, upload, runRecord, queueSeconds, measure}) {
+async function produceOwner({plan, producer, out, verifier, upload, runRecord, queueSeconds, measure, bind}) {
   const records = plan.builds.filter(r => r.producer === producer).sort(byPackageThenKey);
   if (records.length === 0) return true;
   const started = Date.now();
@@ -31,7 +31,7 @@ async function produceOwner({plan, producer, out, verifier, upload, runRecord, q
     try { code = await runRecord(record); }
     catch (error) { code = 1; process.stderr.write(`${record.artifact}: ${error}\n`); }
     if (code !== 0) ok = false;
-    if (!await publishRecord({record, producer, out, upload, ledger, verifierCopy, queueSeconds})) ok = false;
+    if (!await publishRecord({record, producer, out, upload, ledger, verifierCopy, queueSeconds, bind})) ok = false;
   }
   if (measure) {
     await fsp.writeFile(path.join(out, 'owner-timing.json'),
@@ -65,7 +65,26 @@ function recordRunner({script, planPath, producer, out, measure, extraArgs = [],
   });
 }
 
+// A build status's `binding.json`, from `scripts/ci/artifact_binding.py`: the
+// one writer every attempt-bound artifact uses. Through `bash` so `python3`
+// resolves as it does in every other workflow step, Windows included.
+// `JOB_CHECK_RUN_ID` is the build job's ID; empty is written as `null`.
+function bindingWriter({root, planPath, env = process.env}) {
+  const bash = findBash();
+  return (name, dir, members) => new Promise((resolve, reject) => {
+    const args = ['-c', 'python3 "$@"', 'python3', path.join(root, 'scripts/ci/artifact_binding.py'), 'write',
+      '--dir', dir, '--artifact', name, '--run-id', env.GITHUB_RUN_ID, '--attempt', env.GITHUB_RUN_ATTEMPT,
+      '--admitted-head', env.ADMITTED_HEAD, '--plan', planPath, '--producer-job-id', env.JOB_CHECK_RUN_ID || '',
+      ...members.flatMap(member => ['--member', member])];
+    const child = spawn(bash, args, {cwd: root, stdio: 'inherit'});
+    child.on('error', reject);
+    child.on('exit', (code, signal) => (code === 0 && !signal ? resolve()
+      : reject(new Error(`${name}: artifact_binding.py write exited ${signal || code}`))));
+  });
+}
+
 // The build job's arguments, shared by its produce and finalize steps.
+// `ATTEMPT_BOUND=true` (a scoped `main` run) binds each build status.
 // `@actions/artifact` reads the runtime token GitHub gives only to JavaScript
 // actions, so it is loaded here, never by the local CLI.
 function hostedOptions(env = process.env) {
@@ -86,6 +105,7 @@ function hostedOptions(env = process.env) {
     upload: (...args) => client.uploadArtifact(...args),
     runRecord: recordRunner({script: path.join(root, 'scripts/ci/produce-owner.sh'), planPath,
       producer: env.PRODUCER, out, measure, cwd: root}),
+    bind: env.ATTEMPT_BOUND === 'true' ? bindingWriter({root, planPath, env}) : undefined,
   };
 }
 
@@ -141,4 +161,4 @@ if (require.main === module) {
     error => { process.stderr.write(`${error.stack || error}\n`); process.exitCode = 2; });
 }
 
-module.exports = {produceOwner, hostedOptions, recordRunner, directoryUpload, byPackageThenKey};
+module.exports = {produceOwner, hostedOptions, recordRunner, directoryUpload, byPackageThenKey, bindingWriter};

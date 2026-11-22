@@ -58,6 +58,21 @@ on:
         description: "Passed through to `_package-ci.yml`: whether the scope job's activation decision lets producers record evidence. Required, so a caller that forgets it fails at parse rather than recording what a refusal withheld."
         type: boolean
         required: true
+      plan-artifact:
+        description: "Physical name of the resolved-plan artifact to download. A scoped `main` run (a push or a re-check) names its scope attempt's `ci-resolved-plan-<attempt>`; every other run keeps the default. Downloaded to the same `ci-artifacts/ci-resolved-plan/` path either way."
+        type: string
+        required: false
+        default: ci-resolved-plan
+      scope-artifact:
+        description: "Physical name of the package-policy artifact the coverage audit downloads: `ci-scope-<attempt>` on a scoped `main` run, the default otherwise."
+        type: string
+        required: false
+        default: ci-scope
+      attempt-bound:
+        description: "True only on a scoped `main` run. The slice is then uploaded as `ci-results-<slug>-<run attempt>` with a `binding.json`, producer statuses carry their own `binding.json`, and a rerun attempt's audit drops every status whose binding does not prove it current or retained."
+        type: boolean
+        required: false
+        default: false
 
 env:
   # The repository tracks no rustc wrapper; cleared explicitly so a stray
@@ -113,6 +128,8 @@ jobs:
       measure-compiler-work: ${{ inputs.measure-compiler-work }}
       evidence-proof: ${{ inputs.evidence-proof }}
       evidence-writes: ${{ inputs.evidence-writes }}
+      plan-artifact: ${{ inputs.plan-artifact }}
+      attempt-bound: ${{ inputs.attempt-bound }}
     secrets: inherit
 
   # This area's accepted policy gaps, published the moment the area starts
@@ -157,7 +174,7 @@ jobs:
       - name: Download the resolved execution plan
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ inputs.plan-artifact }}
           path: ci-artifacts/ci-resolved-plan
       - name: Publish this area's accepted gaps as neutral check runs
         shell: bash
@@ -217,14 +234,14 @@ jobs:
       - name: Download the resolved package policy
         uses: actions/download-artifact@v7
         with:
-          name: ci-scope
+          name: ${{ inputs.scope-artifact }}
           path: ci-artifacts/ci-scope
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
       - name: Download the resolved execution plan
         uses: actions/download-artifact@v7
         with:
-          name: ci-resolved-plan
+          name: ${{ inputs.plan-artifact }}
           path: ci-artifacts/ci-resolved-plan
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
@@ -283,6 +300,36 @@ jobs:
           merge-multiple: false
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
+      # The overlay is newest-wins by NAME, so on a scoped rerun it would hand
+      # a job that ran again, and uploaded nothing, its previous attempt's
+      # status. Each status carries a `binding.json`, and GitHub's job listing
+      # for exactly this attempt says which attempt each job last ran in: a
+      # status is kept only when its binding names a listed job that ran in
+      # the attempt that uploaded it. Every other directory is deleted, so the
+      # rollup reports the cell MISSING instead of reading a stale result.
+      # Before the runner-loss step, so a lost runner's synthesized status is
+      # never judged here.
+      - name: Drop producer statuses this attempt cannot bind
+        if: ${{ inputs.attempt-bound && github.run_attempt > 1 }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ADMITTED_HEAD: ${{ inputs.tested-revision }}
+        run: |
+          set -euo pipefail
+          gh api --paginate --slurp \
+            "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs?per_page=100" \
+            >"$RUNNER_TEMP/attempt-jobs.json"
+          shopt -s nullglob
+          python3 scripts/ci/artifact_binding.py verify \
+            --run-id "$GITHUB_RUN_ID" \
+            --attempt "$GITHUB_RUN_ATTEMPT" \
+            --admitted-head "$ADMITTED_HEAD" \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --jobs "$RUNNER_TEMP/attempt-jobs.json" \
+            --remove \
+            ci-artifacts/status-* ci-artifacts/build-status-* \
+            >"$RUNNER_TEMP/binding-report.json"
       # A producer whose hosted runner died never reached its status step, so
       # it uploaded nothing and the rollup could only say "produced no report
       # at all". `--package` keeps the synthesis inside this area: a job name
@@ -336,13 +383,57 @@ jobs:
             --run-id '${{ github.run_id }}'
       # One slice per area. `ci-results` stays package-keyed inside; only the
       # artifact NAME carries the area, so the combined summary can fold the
-      # slices without re-keying anything.
+      # slices without re-keying anything. `coverage-proof.json`, which the
+      # rollup writes beside the result even when the verdict will fail, is
+      # what the protected certifier reads for each cell's disposition.
+      #
+      # A scoped run names the slice by the attempt that audited it and binds
+      # both members to this run, attempt, admitted head, and exact plan
+      # bytes, so a later attempt's reader can tell this slice from another
+      # attempt's. Staged apart from the checkout because the binding must
+      # list every JSON member of its directory.
+      - name: Stage this area's result slice
+        if: always()
+        shell: bash
+        env:
+          AREA: ${{ inputs.area }}
+          RESULTS: ci-results-${{ inputs.slug }}
+          ATTEMPT_BOUND: ${{ inputs.attempt-bound }}
+          ADMITTED_HEAD: ${{ inputs.tested-revision }}
+          # `job.check_run_id` is the job's ID in GitHub's jobs listing. The
+          # round trip through `toJSON` is because the pinned actionlint does
+          # not know the property yet; a runner that lacks it yields empty,
+          # which the writer records as `null`.
+          JOB_CHECK_RUN_ID: ${{ fromJSON(toJSON(job)).check_run_id }}
+        run: |
+          set -euo pipefail
+          slice="$RUNNER_TEMP/slice"
+          mkdir -p "$slice"
+          members=()
+          for member in "$RESULTS.json" coverage-proof.json; do
+            if [ -f "$member" ]; then
+              cp "$member" "$slice/"
+              members+=(--member "$member")
+            fi
+          done
+          if [ "$ATTEMPT_BOUND" = "true" ] && [ ${#members[@]} -gt 0 ]; then
+            python3 scripts/ci/artifact_binding.py write \
+              --dir "$slice" \
+              --artifact "$RESULTS" \
+              --run-id "$GITHUB_RUN_ID" \
+              --attempt "$GITHUB_RUN_ATTEMPT" \
+              --admitted-head "$ADMITTED_HEAD" \
+              --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+              --area "$AREA" \
+              --producer-job-id "${JOB_CHECK_RUN_ID:-}" \
+              "${members[@]}"
+          fi
       - name: Upload this area's result slice
         if: always()
         uses: actions/upload-artifact@v6
         with:
-          name: ci-results-${{ inputs.slug }}
-          path: ci-results-${{ inputs.slug }}.json
+          name: ${{ inputs.attempt-bound && format('ci-results-{0}-{1}', inputs.slug, github.run_attempt) || format('ci-results-{0}', inputs.slug) }}
+          path: ${{ runner.temp }}/slice
           if-no-files-found: ignore
       # The audit is enforced when the producers were green OR when no producer
       # call was made. A red or cancelled producer has already reached

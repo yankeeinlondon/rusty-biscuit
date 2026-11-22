@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "key": "d10c15003aefc8ac",
+  "package": "beta",
+  "producer": "ubuntu-latest",
+  "artifact": "build-beta-ubuntu-latest-d10c15003aefc8ac",
+  "result": "success",
+  "stage": "publish",
+  "digest": "9c2062f65cefeee25bed44edb6c8f9dd8eda24b2d0e24fae0caae15753415a89"
+}

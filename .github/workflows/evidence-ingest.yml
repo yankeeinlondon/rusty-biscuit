@@ -7,7 +7,7 @@ name: Evidence ingestion
 # `docs/cicd/evidence-ingestion.md`.
 #
 #   authority -> ingest -> certify (post-merge and re-check runs)
-#                       -> release (post-merge and re-check runs)
+#                       -> release (a validated scoped request, or manual recovery)
 #
 # TRUST BOUNDARY. `workflow_run` always executes the DEFAULT BRANCH's copy of
 # this file, whatever the triggering run tested, and every job here checks
@@ -258,24 +258,37 @@ jobs:
           name: inbox-ingest-${{ github.run_attempt }}
           path: inbox-ingest.json
 
-  # A post-merge or re-check run's per-environment coverage, certified only
-  # after its own evidence is in the bucket: an anchor advances only where
-  # every executed or reused cell has qualifying evidence on `main`. Each
-  # environment advances on its own certification.
+  # A post-merge or re-check run's per-environment coverage. The client
+  # validates the exact attempt itself (completed, not cancelled, its
+  # admission and plan bound to `main`'s history, and a scoped `push` or
+  # `recheck` mode read from the admission, since a `workflow_run` payload
+  # carries no dispatch inputs), then evaluates each environment on its own
+  # observed cells and durable evidence; the `ci-gate` conclusion is never
+  # proof. It runs after a failed or partial ingestion too, so an
+  # environment whose evidence is already durable can still advance.
+  #
+  # Exit 0: every environment was evaluated (refusals included). Exit 1: the
+  # attempt is not a validated scoped request; no anchor is written. Any other
+  # exit fails the job after the outcome is kept. `scoped_request` is the
+  # client's own verdict and is what admits the release call below.
   certify:
     name: Certify coverage anchors
     needs: [authority, ingest]
     if: >-
       !cancelled() &&
       needs.authority.outputs.authority == 'r2' &&
+      github.event_name == 'workflow_run' &&
+      github.event.workflow_run.path == '.github/workflows/ci.yml' &&
       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
-      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch')
+      (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: evidence-operator
     permissions:
       actions: read
       contents: read
+    outputs:
+      scoped_request: ${{ steps.certify.outputs.scoped_request }}
     steps:
       - name: Checkout the default branch
         uses: actions/checkout@v5
@@ -286,6 +299,7 @@ jobs:
       - name: Set up the evidence client
         uses: ./.github/actions/setup-evidence-client
       - name: Certify and advance each environment's anchor
+        id: certify
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -296,28 +310,37 @@ jobs:
           EVIDENCE_R2_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_ACCESS_KEY_ID }}
           EVIDENCE_R2_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_SECRET_ACCESS_KEY }}
         run: |
-          set -euo pipefail
-          evidence-client anchors certify --source-run "$RUN_ID" --source-attempt "$RUN_ATTEMPT" \
-            --out certifications --repo .
+          set -uo pipefail
+          git fetch --no-tags origin "+refs/heads/main:refs/remotes/origin/main" || exit 1
+          status=0
+          evidence-client anchors certify --run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" \
+            --repo . --out certifications || status=$?
+          case "$status" in
+            0) ;;
+            1) echo "::notice title=coverage anchors::run $RUN_ID attempt $RUN_ATTEMPT is not a validated scoped request; no anchor is certified" ;;
+            *) exit "$status" ;;
+          esac
       - name: Keep the certification audit
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v6
         with:
           name: coverage-audit-${{ github.run_attempt }}
           path: certifications
+          if-no-files-found: ignore
 
-  # Post-merge completion and manual recovery both reach the one release job.
-  # It runs whatever certification concluded: readiness reads the evidence
-  # itself, and reconciling an unfinished publication must not wait for a
-  # green anchor.
+  # The one release job. A CI run reaches it only when certification
+  # validated the attempt as a scoped `main` request, whatever coverage that
+  # attempt earned: readiness reads the evidence itself, and reconciling an
+  # unfinished publication must not wait for a green anchor. An unadmitted,
+  # invalid, cancelled, or full-dispatch attempt never authorizes it; this
+  # workflow's own manual recovery does, after a successful ingestion.
   release:
     needs: [authority, ingest, inbox, certify]
     if: >-
       !cancelled() &&
       needs.authority.outputs.authority == 'r2' &&
       (github.event_name == 'workflow_dispatch' && needs.ingest.result == 'success' ||
-       github.event.workflow_run.head_branch == github.event.repository.default_branch &&
-       (github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'))
+       github.event_name == 'workflow_run' && needs.certify.outputs.scoped_request == 'true')
     permissions:
       contents: read
       pull-requests: read

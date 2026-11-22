@@ -451,6 +451,8 @@ def verify_cells(
     base: str,
     head: str,
     report_probe: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
+    *,
+    dispositions: list[dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Every plan cell satisfied by published evidence, and why the rest were not.
 
@@ -514,10 +516,13 @@ def verify_cells(
     if problems:
         return [], [f"malformed-receipt: the resolved plan is invalid: {problems[0]}"]
 
+    typed: dict[tuple[str, str, str], dict[str, Any]] = {}
     try:
-        accepted, rejections, _ = _resolve(plan, base, head, report_probe)
+        accepted, rejections, _ = _resolve(plan, base, head, report_probe, dispositions=typed)
     except _Unresolvable:
         return [], ["missing-receipt: the base/head pair does not resolve in this repository"]
+    if dispositions is not None:
+        dispositions.extend(_disposition_list(typed))
     return accepted, rejections
 
 
@@ -552,6 +557,53 @@ def blocking_evidence(
         ) from None
 
 
+def blocking_dispositions(
+    plan: dict[str, Any],
+    head: str,
+    report_probe: Callable[[dict[str, Any], dict[str, Any]], bool] | None = None,
+) -> list[dict[str, Any]]:
+    """[`blocking_evidence`] typed, in the shape of the Rust decision's
+    top-level `blocking_evidence` array.
+
+    One `{package, environment, gate, kind, reason, references}` per cell
+    [`blocking_evidence`] names, sorted by cell. `kind` is `failure` (every
+    surviving qualifying candidate failed) or `conflict` (passes and failures
+    nothing orders); `reason` is [`blocking_evidence`]'s sentence;
+    `references` lists each survivor once as `{identifier, source}`, in
+    survivor order, where `source` is the `evidence.ref` an accepted entry of
+    that candidate carries.
+
+    ## Errors
+
+    As [`blocking_evidence`].
+    """
+    typed: dict[tuple[str, str, str], dict[str, Any]] = {}
+    try:
+        _resolve(plan, ZERO_REVISION, head, report_probe, dispositions=typed)
+    except _Unresolvable:
+        raise RuntimeError(
+            f"the head {head[:9]} does not resolve here, so no evidence about its "
+            "inherited cells can be read"
+        ) from None
+    return _disposition_list(typed)
+
+
+def _disposition(kind: str, reason: str, survivors: list[tuple[_Candidate, str, str | None]]) -> dict[str, Any]:
+    references: list[dict[str, str]] = []
+    for candidate, _origin, _refusal in survivors:
+        reference = {"identifier": candidate.identifier, "source": f"{NOTES_PREFIX}/{candidate.environment}"}
+        if reference not in references:
+            references.append(reference)
+    return {"kind": kind, "reason": reason, "references": references}
+
+
+def _disposition_list(typed: dict[tuple[str, str, str], dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {"package": package, "environment": environment, "gate": gate, **typed[(package, environment, gate)]}
+        for package, environment, gate in sorted(typed)
+    ]
+
+
 class _Unresolvable(Exception):
     """The base/head pair names no commit in this repository."""
 
@@ -561,10 +613,14 @@ def _resolve(
     base: str,
     head: str,
     report_probe: Callable[[dict[str, Any], dict[str, Any]], bool] | None,
+    *,
+    dispositions: dict[tuple[str, str, str], dict[str, Any]] | None = None,
 ) -> tuple[list[dict[str, Any]], list[str], dict[tuple[str, str, str], str]]:
     """`(accepted, rejections, blocked)` for `plan`'s cells; see [`verify_cells`].
 
     `blocked` maps each cell its qualifying evidence keeps scheduled to why.
+    `dispositions`, when given, receives each blocked cell's typed
+    `{kind, reason, references}` (see [`blocking_dispositions`]).
     """
     rejections: list[str] = []
     note_refs = {environment: f"{NOTES_PREFIX}/{environment}" for environment in ENVIRONMENTS}
@@ -637,6 +693,8 @@ def _resolve(
                 "evidence for the same inputs and nothing orders them; it executes"
             )
             blocked[key] = "passing and failing results for its inputs that nothing orders"
+            if dispositions is not None:
+                dispositions[key] = _disposition("conflict", blocked[key], survivors)
             continue
         if outcomes == {"fail"}:
             failure = survivors[0][0]
@@ -644,6 +702,8 @@ def _resolve(
                 f"a later qualifying failure on {failure.commit[:9]} "
                 f"({failure.identifier[:12]}) that no passing retry supersedes"
             )
+            if dispositions is not None:
+                dispositions[key] = _disposition("failure", blocked[key], survivors)
             continue
         candidate, origin, _ = survivors[0]
         accepted.append(_accepted_candidate(candidate, key, origin, bool(candidate.cell.get("test_filter"))))
@@ -1917,6 +1977,12 @@ def parse_args() -> argparse.Namespace:
         help="write the coded rejection reasons here",
     )
     verifier.add_argument(
+        "--blocking-evidence",
+        metavar="FILE",
+        help="with --cells, also write the typed failures and conflicts that block "
+        "cells here (the Rust decision's `blocking_evidence` array)",
+    )
+    verifier.add_argument(
         "--artifact-repo",
         metavar="OWNER/REPO",
         help="vouch for hosted `artifact` report references by fetching them from "
@@ -1993,9 +2059,12 @@ def main() -> None:
             import hosted_observations  # noqa: PLC0415  (only the nightly reaches the network)
 
             probe = hosted_observations.gh_probe(args.artifact_repo)
+        dispositions: list[dict[str, Any]] | None = [] if args.blocking_evidence else None
         accepted, rejections = verify_cells(
-            args.plan, args.base, args.head, report_probe=probe
+            args.plan, args.base, args.head, report_probe=probe, dispositions=dispositions
         )
+        if dispositions is not None:
+            Path(args.blocking_evidence).write_text(json.dumps(dispositions, indent=0), encoding="utf-8")
         if args.rejections:
             Path(args.rejections).write_text(
                 json.dumps(rejections, indent=0), encoding="utf-8"

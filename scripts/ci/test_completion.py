@@ -507,10 +507,13 @@ class CompletionValidatorOracleTests(ValidatorHarness):
         )
         code, stderr, _ = self.validate(plan=reporting)
         self.assertEqual(0, code, stderr)
-        code, stderr, _ = self.validate(plan=plan_document(schema_version=10))
-        self.assertNotEqual(0, code)
-        self.assertIn(str(self.root / "resolved-plan.json"), stderr)
-        self.assertIn("unknown-schema-version: resolved plan is version 10", stderr)
+        # The generations retired with the archive-path guard's scan scope.
+        for retired in (8, 9):
+            with self.subTest(retired=retired):
+                code, stderr, _ = self.validate(plan=plan_document(schema_version=retired))
+                self.assertNotEqual(0, code)
+                self.assertIn(str(self.root / "resolved-plan.json"), stderr)
+                self.assertIn(f"unknown-schema-version: resolved plan is version {retired}", stderr)
 
     # -- reports ------------------------------------------------------------
 

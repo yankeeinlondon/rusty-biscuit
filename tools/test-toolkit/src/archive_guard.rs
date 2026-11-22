@@ -990,6 +990,16 @@ fn relative(root: &Path, path: &Path) -> String {
 /// listed file is not opened here; [`scan`] reports one it cannot read. A
 /// scan that could not read its inputs is never a pass.
 pub fn collect_rust_files(root: &Path) -> Result<Vec<PathBuf>, GuardError> {
+    Ok(eligible_files(root)?
+        .into_iter()
+        .map(|(path, _)| path)
+        .collect())
+}
+
+/// [`collect_rust_files`], each path paired with whether its working-tree
+/// entry is itself a symlink. The flag comes from the directory listing the
+/// walk already made, so it costs no extra stat.
+fn eligible_files(root: &Path) -> Result<Vec<(PathBuf, bool)>, GuardError> {
     let boundary = canonical_root(root)?;
     let mut visited = BTreeSet::new();
     let mut out = Vec::new();
@@ -1024,7 +1034,7 @@ fn walk(
     root: &Path,
     boundary: &Path,
     visited: &mut BTreeSet<PathBuf>,
-    out: &mut Vec<PathBuf>,
+    out: &mut Vec<(PathBuf, bool)>,
 ) -> Result<(), GuardError> {
     if !canonical.starts_with(boundary) || !visited.insert(canonical.clone()) {
         return Ok(());
@@ -1086,7 +1096,7 @@ fn walk(
             let child_canonical = child_canonical.unwrap_or_else(|| canonical.join(&name));
             walk(&path, child_canonical, root, boundary, visited, out)?;
         } else if is_eligible(&relative(root, &path)) {
-            out.push(path);
+            out.push((path, listed.is_symlink()));
         }
     }
 
@@ -1103,9 +1113,10 @@ fn read_source(path: &Path) -> Result<String, GuardError> {
 /// Scan the full eligible tree under `root` and report what was checked and
 /// what was found.
 ///
-/// A tracked file Git reports free of every needle (`files_git_clears`) counts
-/// as checked without being opened; it cannot hold a form or a hosted-root
-/// literal.
+/// A regular, non-symlink file that `files_git_clears` reports free of every
+/// needle counts as checked without being opened: Git grepped exactly its
+/// working bytes, so it cannot hold a form or a hosted-root literal. Every
+/// other file, symlinks included, is read.
 ///
 /// ## Errors
 ///
@@ -1119,9 +1130,9 @@ pub fn scan(root: &Path) -> Result<ScanReport, GuardError> {
         violations: Vec::new(),
     };
 
-    for path in collect_rust_files(root)? {
+    for (path, symlink) in eligible_files(root)? {
         let file = relative(root, &path);
-        if cleared.contains(&file) {
+        if !symlink && cleared.contains(&file) {
             report.files_checked += 1;
             continue;
         }
@@ -1146,17 +1157,24 @@ pub fn scan(root: &Path) -> Result<ScanReport, GuardError> {
     Ok(report)
 }
 
-/// Repository-relative paths of tracked `.rs` files whose working-tree bytes
-/// Git reports free of every needle [`violations_in`] looks for, so a
-/// full-tree scan need not open them; empty when Git cannot answer (no
-/// repository, as in an extracted CI archive), which makes the scan read every
-/// file.
+/// Repository-relative paths of `.rs` files the index records as regular files
+/// (mode `100644` or `100755`) and whose working-tree bytes `git grep` reports
+/// free of every needle [`violations_in`] looks for; empty when Git cannot
+/// answer (no repository, as in an extracted CI archive), which makes the scan
+/// read every file.
+///
+/// The set says nothing about a path whose working-tree entry is a symlink,
+/// even one the index records as regular (an unstaged typechange): `git grep`
+/// does not read the pointed-to bytes. Callers must read such a path
+/// themselves.
 ///
 /// A test process's first open of each file costs about 0.8 ms on the native
 /// Windows rig, which over this repository's ~6,000 eligible files was most of
 /// the scan; one single-threaded `git grep` reads the same bytes faster. Only
 /// entries `ls-files -v` tags `H` qualify: for assume-unchanged and
-/// skip-worktree entries Git greps the index blob, not the working file.
+/// skip-worktree entries Git greps the index blob, not the working file. A
+/// symlink (`120000`) or gitlink (`160000`) entry is never grepped at all, so
+/// its absence from the matches proves nothing.
 fn files_git_clears(root: &Path) -> BTreeSet<String> {
     const PATHSPECS: [&str; 1] = [":(glob)**/*.rs"];
     let paths = |output: Vec<u8>| -> Vec<String> {
@@ -1166,7 +1184,8 @@ fn files_git_clears(root: &Path) -> BTreeSet<String> {
             .map(|path| String::from_utf8_lossy(path).into_owned())
             .collect()
     };
-    let Some(listed) = git_in(root, &["ls-files", "-z", "-v", "--"], &PATHSPECS) else {
+    // `-v -s` prints `<tag> <mode> <object> <stage>\t<path>`.
+    let Some(listed) = git_in(root, &["ls-files", "-z", "-v", "-s", "--"], &PATHSPECS) else {
         return BTreeSet::new();
     };
     // `grep.fullName` would print paths from the top of the repository
@@ -1194,7 +1213,14 @@ fn files_git_clears(root: &Path) -> BTreeSet<String> {
     let matching: BTreeSet<String> = paths(matching).into_iter().collect();
     paths(listed)
         .into_iter()
-        .filter_map(|entry| entry.strip_prefix("H ").map(str::to_owned))
+        .filter_map(|entry| {
+            let (stat, path) = entry.split_once('\t')?;
+            let mut fields = stat.split(' ');
+            let regular = fields.next() == Some("H")
+                && matches!(fields.next(), Some("100644" | "100755"))
+                && fields.nth(1) == Some("0");
+            regular.then(|| path.to_owned())
+        })
         .filter(|path| !matching.contains(path))
         .collect()
 }
@@ -1233,13 +1259,14 @@ fn git_in(root: &Path, args: &[&str], pathspecs: &[&str]) -> Option<Vec<u8>> {
 ///
 /// As [`scan`].
 pub fn raw_live_form_files(root: &Path) -> Result<BTreeSet<String>, GuardError> {
-    // A file Git clears holds none of the form variables `raw_forms` needs,
-    // so skipping it changes no result; the domain is still the full tree.
+    // A regular file Git clears holds none of the form variables `raw_forms`
+    // needs, so skipping it changes no result; symlinks are always read. The
+    // domain is still the full tree.
     let cleared = files_git_clears(root);
     let mut live = BTreeSet::new();
-    for path in collect_rust_files(root)? {
+    for (path, symlink) in eligible_files(root)? {
         let file = relative(root, &path);
-        if cleared.contains(&file) {
+        if !symlink && cleared.contains(&file) {
             continue;
         }
         if !raw_forms(&read_source(&path)?).is_empty() {
@@ -1536,73 +1563,161 @@ fn fixture_root() -> PathBuf {
         assert!(live.contains("harness/src/lib.rs"));
     }
 
-    /// Git clears only tracked files whose working bytes hold no needle:
-    /// a needle added after the commit, an untracked file, and a
-    /// skip-worktree entry are all still read.
+    /// The empty blob's object name, which `empty.txt` puts in a fixture's
+    /// object store so an index entry may point at it.
+    const EMPTY_BLOB: &str = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+
+    fn git(root: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@invalid"])
+            .args(["-c", "core.autocrlf=false", "-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(root)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .env_remove("GIT_INDEX_FILE")
+            .env_remove("GIT_COMMON_DIR")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {args:?}: {status}");
+    }
+
+    /// Commit everything under `root` into a fresh repository.
+    fn commit_all(root: &Path) {
+        git(root, &["init", "-q", "--object-format=sha1"]);
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-q", "--no-verify", "-m", "fixture"]);
+    }
+
+    fn sorted<'a>(paths: impl IntoIterator<Item = &'a str>) -> Vec<&'a str> {
+        paths.into_iter().collect::<BTreeSet<_>>().into_iter().collect()
+    }
+
+    /// Git clears only regular tracked files whose working bytes hold no
+    /// needle: a needle added after the commit, an untracked file, an
+    /// assume-unchanged or skip-worktree entry, and a regular file the index
+    /// records as a symlink are all still read.
     #[test]
     fn the_git_prefilter_skips_only_clean_tracked_files_without_a_form() {
         let tree = TempDir::new().expect("temp tree");
         let root = tree.path();
-        let git = |args: &[&str]| {
-            let status = std::process::Command::new("git")
-                .args(["-c", "user.name=t", "-c", "user.email=t@invalid", "-c", "core.autocrlf=false"])
-                .args(args)
-                .current_dir(root)
-                .env_remove("GIT_DIR")
-                .env_remove("GIT_WORK_TREE")
-                .env_remove("GIT_INDEX_FILE")
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .expect("run git");
-            assert!(status.success(), "git {args:?}: {status}");
-        };
+        write(root, "empty.txt", "");
         write(root, "clean/src/lib.rs", "fn main() {}\n");
         write(root, "tracked/src/lib.rs", UNSAFE_SITE);
-        write(root, "edited/src/lib.rs", "fn main() {}\n");
-        write(root, "skipped/src/lib.rs", "fn main() {}\n");
-        git(&["init", "-q"]);
-        git(&["add", "-A"]);
-        git(&["commit", "-q", "-m", "fixture"]);
-        git(&["update-index", "--skip-worktree", "skipped/src/lib.rs"]);
-        write(root, "edited/src/lib.rs", UNSAFE_SITE);
-        write(root, "skipped/src/lib.rs", UNSAFE_SITE);
-        write(root, "untracked/src/lib.rs", UNSAFE_SITE);
+        for edited in ["edited", "skipped", "assumed", "linkmode"] {
+            write(root, &format!("{edited}/src/lib.rs"), "fn main() {}\n");
+        }
+        commit_all(root);
+        git(
+            root,
+            &[
+                "update-index",
+                "--skip-worktree",
+                "skipped/src/lib.rs",
+                "--assume-unchanged",
+                "assumed/src/lib.rs",
+                "--cacheinfo",
+                &format!("120000,{EMPTY_BLOB},linkmode/src/lib.rs"),
+            ],
+        );
+        for edited in ["edited", "skipped", "assumed", "linkmode", "untracked"] {
+            write(root, &format!("{edited}/src/lib.rs"), UNSAFE_SITE);
+        }
+        let expected = [
+            "assumed/src/lib.rs",
+            "edited/src/lib.rs",
+            "linkmode/src/lib.rs",
+            "skipped/src/lib.rs",
+            "tracked/src/lib.rs",
+            "untracked/src/lib.rs",
+        ];
 
         let cleared = files_git_clears(root);
         let report = scan(root).expect("scan");
+        let live = raw_live_form_files(root).expect("raw scan");
 
+        assert_eq!(sorted(cleared.iter().map(String::as_str)), ["clean/src/lib.rs"]);
+        assert_eq!(report.files_checked, 7, "a cleared file still counts as checked");
         assert_eq!(
-            cleared.iter().map(String::as_str).collect::<Vec<_>>(),
-            ["clean/src/lib.rs"]
-        );
-        assert_eq!(report.files_checked, 5, "a cleared file still counts as checked");
-        let flagged: BTreeSet<&str> = report
-            .violations
-            .iter()
-            .map(|violation| violation.file.as_str())
-            .collect();
-        assert_eq!(
-            flagged.into_iter().collect::<Vec<_>>(),
-            [
-                "edited/src/lib.rs",
-                "skipped/src/lib.rs",
-                "tracked/src/lib.rs",
-                "untracked/src/lib.rs"
-            ]
+            sorted(report.violations.iter().map(|v| v.file.as_str())),
+            expected
         );
         // Exemption maintenance skips the same cleared files and still finds
         // every live form in the full tree.
+        assert_eq!(sorted(live.iter().map(String::as_str)), expected);
+    }
+
+    /// `git grep` never reads through a symlink, tracked or not, so a Rust
+    /// file symlink is read like any uncleared file. `std::os::windows::fs::
+    /// symlink_file` needs Developer Mode or elevation, which no CI runner
+    /// here guarantees; the mode filter it relies on is covered on every OS by
+    /// the `linkmode` entry above.
+    #[test]
+    #[cfg(unix)]
+    fn a_rust_file_symlink_is_read_whether_or_not_git_tracks_it() {
+        let tree = TempDir::new().expect("temp tree");
+        let root = tree.path();
+        let link = |dir: &str| {
+            std::os::unix::fs::symlink("lib.txt", root.join(dir).join("src/lib.rs"))
+                .expect("create file symlink");
+        };
+        for (dir, target) in [
+            ("unsafe-link", UNSAFE_SITE),
+            ("safe-link", SAFE_SITE),
+            ("retyped", UNSAFE_SITE),
+        ] {
+            write(root, &format!("{dir}/src/lib.txt"), target);
+        }
+        link("unsafe-link");
+        link("safe-link");
+        // Tracked as a regular file, then replaced by a symlink in the
+        // working tree only: an unstaged typechange Git still lists `100644`.
+        write(root, "retyped/src/lib.rs", "fn main() {}\n");
+        commit_all(root);
+        fs::remove_file(root.join("retyped/src/lib.rs")).expect("remove regular file");
+        link("retyped");
+        for (dir, target) in [("untracked-unsafe", UNSAFE_SITE), ("untracked-safe", SAFE_SITE)] {
+            write(root, &format!("{dir}/src/lib.txt"), target);
+            link(dir);
+        }
+        let exemptions = [
+            AllowEntry {
+                file: "safe-link/src/lib.rs",
+                reason: "never archive-executed",
+            },
+            AllowEntry {
+                file: "untracked-safe/src/lib.rs",
+                reason: "never archive-executed",
+            },
+        ];
+
+        let report = scan(root).expect("scan");
         let live = raw_live_form_files(root).expect("raw scan");
+        let problems = allowlist_problems(&exemptions, &live, root);
+
+        assert_eq!(report.files_checked, 5);
         assert_eq!(
-            live.iter().map(String::as_str).collect::<Vec<_>>(),
+            sorted(report.violations.iter().map(|v| v.file.as_str())),
             [
-                "edited/src/lib.rs",
-                "skipped/src/lib.rs",
-                "tracked/src/lib.rs",
-                "untracked/src/lib.rs"
+                "retyped/src/lib.rs",
+                "unsafe-link/src/lib.rs",
+                "untracked-unsafe/src/lib.rs"
             ]
         );
+        assert_eq!(
+            sorted(live.iter().map(String::as_str)),
+            [
+                "retyped/src/lib.rs",
+                "safe-link/src/lib.rs",
+                "unsafe-link/src/lib.rs",
+                "untracked-safe/src/lib.rs",
+                "untracked-unsafe/src/lib.rs"
+            ]
+        );
+        assert!(problems.is_empty(), "{problems:?}");
     }
 
     #[test]

@@ -73,6 +73,18 @@ impl Fixture {
             ),
         );
 
+        // A host compile cache (`kache` as `build.rustc-wrapper`) is not part
+        // of the staging contract and slows the fixture's cold build. The
+        // empty `RUSTC_WRAPPER` that `run_recipe` sets does not reach Cargo
+        // when the recipes run under Cygwin's bash (as on `build-win`): it
+        // drops an empty variable from a native child's environment, so Cargo
+        // fell back to the host config and started `kache` for every `rustc`.
+        // This workspace config outranks the host's.
+        write(
+            &root.join(".cargo").join("config.toml"),
+            "[build]\nrustc-wrapper = \"\"\nrustc-workspace-wrapper = \"\"\n",
+        );
+
         // The staging helper reads the report from
         // `<target>/nextest/<profile>/test-results.xml`, so the fixture has to
         // configure JUnit the same way the repo's own `ci` profile does.
@@ -151,9 +163,13 @@ impl Fixture {
         // Cargo and nextest export state describing *this* test run. Leaking it
         // into the nested build would redirect the fixture's target directory
         // (and therefore its report) somewhere shared.
+        //
+        // `BISCUIT_RECIPE_BASH_BIN` stays: it names the host's recipe bash,
+        // not this run, and without it the fixture's outer `just` spends a
+        // shell start finding that bash again on native Windows.
         for (key, _) in std::env::vars() {
-            let leaks = key.starts_with("NEXTEST")
-                || key.starts_with("BISCUIT_")
+            let leaks = (key.starts_with("BISCUIT_") && key != "BISCUIT_RECIPE_BASH_BIN")
+                || key.starts_with("NEXTEST")
                 || key.starts_with("CARGO_PKG_")
                 || key.starts_with("CARGO_BIN_")
                 || key.starts_with("CARGO_MANIFEST")
@@ -170,8 +186,9 @@ impl Fixture {
         cmd.env("NEXTEST_PROFILE", "ci");
         // A host compile cache (`kache` as `build.rustc-wrapper`) more than
         // doubled the fixture's cold build on macOS (0.24 s to 0.6 s) and is
-        // not part of the staging contract. Empty, not unset: host config or a
-        // `cargo` shim would otherwise switch the wrapper back on.
+        // not part of the staging contract. Empty, not unset, so an inherited
+        // `RUSTC_WRAPPER` cannot switch it back on; the fixture's
+        // `.cargo/config.toml` covers the host config (see `Fixture::new`).
         cmd.env("RUSTC_WRAPPER", "");
         cmd.env("RUSTC_WORKSPACE_WRAPPER", "");
         // Fixed, so `_test` skips its per-package host probe (`_test_threads`

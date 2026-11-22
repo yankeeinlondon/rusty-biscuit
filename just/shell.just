@@ -55,17 +55,21 @@ _test_run_scope:
         echo '_test_run_finish() { :; }'
         exit 0
     fi
+    # No `$(...)` where bash can answer itself (`EPOCHSECONDS`, bash 5; the
+    # `date` fallback serves bash 3.2): each is a process start, 15-30 ms
+    # under Cygwin or MSYS bash on native Windows.
     cat <<'SCOPE'
-    BISCUIT_TEST_RUN_STARTED="$(date +%s)"
+    BISCUIT_TEST_RUN_STARTED="${EPOCHSECONDS:-$(date +%s)}"
     export BISCUIT_TEST_RUN_STARTED
     _test_run_finish() {
-        local elapsed minutes seconds
-        elapsed=$(( $(date +%s) - BISCUIT_TEST_RUN_STARTED ))
+        local elapsed minutes seconds minute_unit=minutes second_unit=seconds
+        elapsed=$(( ${EPOCHSECONDS:-$(date +%s)} - BISCUIT_TEST_RUN_STARTED ))
         minutes=$(( elapsed / 60 ))
         seconds=$(( elapsed % 60 ))
-        printf '🕖 this test run took %d minute%s, %d second%s\n' \
-            "${minutes}" "$( (( minutes == 1 )) || echo s )" \
-            "${seconds}" "$( (( seconds == 1 )) || echo s )"
+        (( minutes != 1 )) || minute_unit=minute
+        (( seconds != 1 )) || second_unit=second
+        printf '🕖 this test run took %d %s, %d %s\n' \
+            "${minutes}" "${minute_unit}" "${seconds}" "${second_unit}"
     }
     trap _test_run_finish EXIT
     SCOPE

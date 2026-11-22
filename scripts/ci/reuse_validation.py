@@ -536,7 +536,7 @@ def certification_document(
         "environments_digest": schema.policy_digest(record),
         "plan_identity": schema.identity(schema.canonical(plan)),
         "anchors_used": [
-            {key: value for key, value in a.items() if key != "required_cells"}
+            schema.certification_anchor(a)
             for a in sorted(anchors, key=lambda entry: entry["environment"])
         ],
         "certified": bool(gate_passed and required == passed),

@@ -1,16 +1,20 @@
 #!/usr/bin/env python3
 """Seed post-merge Windows and WSL2 evidence on the test rigs.
 
-`just ci-seed` proves the cells a full post-merge plan would schedule on
-`windows-latest` and `wsl2-ubuntu` at one pinned `main` revision, using the
-rigs `BUILD_WIN` and `BUILD_WSL` name, so a bootstrap run does not have to
-run the whole workspace on hosted runners.
+`just ci-seed` proves, ahead of the post-merge run, the Level 1 cells a
+full plan schedules on `windows-latest` and `wsl2-ubuntu` at one pinned
+`main` revision, using the rigs `BUILD_WIN` and `BUILD_WSL` name, so the
+post-merge run reuses that proof instead of running the whole workspace on
+hosted runners.
 
 The pass is resumable by construction rather than by bookkeeping:
 
-1. One plan is resolved: `affected_scope.py --all --event push` at the
-   pinned revision, which must be the clean checkout and reachable from
-   `origin/main`.
+1. One plan is resolved: `affected_scope.py --all --environment
+   windows-latest --environment wsl2-ubuntu` at the pinned revision, which
+   must be the clean checkout and reachable from `origin/main`. The
+   selection is explicit rather than an event's, so it does not follow the
+   workflow's triggers; the Linux producer of the WSL2 archives joins the
+   plan cell-less.
 2. The cells already proved are found by the same verifier post-merge CI runs,
    with the all-zero bootstrap base, so a cell proved by any earlier pass, the
    pre-push hook, or another host is reused and never run again. Which
@@ -177,11 +181,16 @@ def resolve_plan(
     path: Path, cwd: Path = ROOT, generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION
 ) -> dict[str, Any]:
     """The pass's plan at `generation`, which the activation decides; the
-    planner's default generation is passed as no flag at all."""
+    planner's default generation is passed as no flag at all.
+
+    Both seed environments are always selected, whatever `--os` or `--package`
+    later narrows (`Pass`), so the plan's builds and the WSL2 archive's Linux
+    producer are those of a full Windows and WSL2 plan."""
     selected = [] if generation == schema.RESOLVED_PLAN_SCHEMA_VERSION else ["--plan-generation", str(generation)]
+    environments = [flag for name in SEED_ENVIRONMENTS.values() for flag in ("--environment", name)]
     subprocess.run(
-        [sys.executable, str(ROOT / "scripts/ci/affected_scope.py"), "--all", "--event",
-         "push", "--resolved-plan", *selected, "--plan-out", str(path)],
+        [sys.executable, str(ROOT / "scripts/ci/affected_scope.py"), "--all", *environments,
+         "--resolved-plan", *selected, "--plan-out", str(path)],
         cwd=cwd, check=True, stdout=subprocess.DEVNULL, timeout=600,
     )
     return schema.loads_strict(path.read_text(encoding="utf-8"))

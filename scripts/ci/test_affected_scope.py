@@ -4470,6 +4470,178 @@ class ApplyCliTests(ApplyFixture):
                     self.assertEqual(2, result.returncode, result.stderr)
                     self.assertIn("performs no selection", result.stderr)
 
+class BlockingEvidenceOverlayTests(ApplyFixture):
+    """`--apply-to --blocking-evidence`: the verifier's dispositions on a carried plan."""
+
+    run_planner = ApplyCliTests.run_planner
+
+    REASON = "a later qualifying failure on 0123abcd that no passing retry supersedes"
+
+    @classmethod
+    def entry(cls, package: str, environment: str, gate: str, kind: str = "failure") -> dict[str, object]:
+        return {
+            "package": package, "environment": environment, "gate": gate, "kind": kind,
+            "reason": cls.REASON,
+            "references": [{"identifier": f"obs-{environment}", "source": f"r2:rb/main/{package}#obs-{environment}"}],
+        }
+
+    def write(self, directory: Path, document: object) -> str:
+        path = directory / "blocking.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return str(path)
+
+    def cell(self, plan: dict[str, object], package: str, environment: str, gate: str) -> dict[str, object]:
+        return next(
+            cell for cell in plan["cells"]  # type: ignore[union-attr]
+            if (cell["package"], cell["environment"], cell["gate"]) == (package, environment, gate)
+        )
+
+    @staticmethod
+    def consumers(plan: dict[str, object], package: str, environment: str) -> list[dict[str, str]] | None:
+        for build in plan["builds"]:  # type: ignore[union-attr]
+            if (build["package"], build["producer"]) == (package, environment):
+                return build["consumers"]
+        return None
+
+    def test_a_failure_omits_its_cell_and_only_its_build_demand(self) -> None:
+        blocking = [
+            self.entry("alpha-core", "macos-latest", "L1"),
+            self.entry("web-server", "macos-latest", "L1"),
+        ]
+        applied = apply_accepted_cells(self.plan(), [], [], blocking_evidence=blocking)
+        self.assertEqual([], schema.validate_resolved_plan(applied))
+        failed = self.cell(applied, "web-server", "macos-latest", "L1")
+        self.assertEqual(("omit", "known-failure", "local"), (failed["execution"], failed["state"], failed["origin"]))
+        self.assertEqual(self.REASON, failed["failure_reason"])
+        self.assertEqual({name: blocking[1][name] for name in ("kind", "reason", "references")},
+                         failed["blocking_evidence"])
+        for absent in ("evidence", "build", "profile"):
+            self.assertNotIn(absent, failed)
+        # No producer row for either failure; the other cells on macOS still run.
+        self.assertNotIn(("macos-latest", "L1"), dispatched(applied, "alpha-core"))
+        self.assertNotIn(("macos-latest", "L1"), dispatched(applied, "web-server"))
+        self.assertIn(("macos-latest", "L2"), dispatched(applied, "alpha-core"))
+        self.assertIn(("windows-latest", "L1"), dispatched(applied, "web-server"))
+        # A build only the failure consumed is gone; a shared one keeps its other consumer.
+        self.assertIsNone(self.consumers(applied, "web-server", "macos-latest"))
+        self.assertEqual([{"environment": "macos-latest", "gate": "L2"}],
+                         self.consumers(applied, "alpha-core", "macos-latest"))
+        self.assertEqual([], applied["accepted_evidence"])
+        self.assertLess(applied["job_estimate"], self.plan()["job_estimate"])  # type: ignore[operator]
+
+    def test_an_area_whose_test_cells_all_failed_keeps_its_audit(self) -> None:
+        plan = self.plan()
+        blocking = [
+            self.entry(cell["package"], cell["environment"], cell["gate"])
+            for cell in plan["cells"]  # type: ignore[union-attr]
+            if cell["package"] == "alpha-core" and cell["reusable"]
+            and cell["state"] in ("pending", "prohibited")
+        ]
+        blocking.sort(key=lambda entry: (entry["package"], entry["environment"], entry["gate"]))
+        applied = apply_accepted_cells(plan, [], [], blocking_evidence=blocking)
+        self.assertEqual([], schema.validate_resolved_plan(applied))
+        scope = legacy_scope_document(applied)
+        self.assertIn("alpha", scope["scheduled_areas"])
+        self.assertEqual([], scope["area_rows"]["alpha"]["test"])
+        self.assertFalse(scope["area_rows"]["alpha"]["has_test_rows"])
+        self.assertEqual([], [build for build in applied["builds"] if build["package"] == "alpha-core"])
+
+    def test_a_conflict_keeps_its_cell_executing_and_carries_the_context(self) -> None:
+        conflict = self.entry("alpha-core", "ubuntu-latest", "L1", kind="conflict")
+        prohibited = self.entry("alpha-core", "wsl2-ubuntu", "L1", kind="conflict")
+        applied = apply_accepted_cells(self.plan(), [], [], blocking_evidence=[conflict, prohibited])
+        self.assertEqual([], schema.validate_resolved_plan(applied))
+        executing = self.cell(applied, "alpha-core", "ubuntu-latest", "L1")
+        self.assertEqual(("execute", "pending", "ci"),
+                         (executing["execution"], executing["state"], executing["origin"]))
+        self.assertEqual("conflict", executing["blocking_evidence"]["kind"])
+        self.assertIn(("ubuntu-latest", "L1"), dispatched(applied, "alpha-core"))
+        self.assertEqual(
+            self.cell(self.plan(), "alpha-core", "wsl2-ubuntu", "L1"),
+            self.cell(applied, "alpha-core", "wsl2-ubuntu", "L1"),
+            "a prohibited cell stays prohibited and carries no execution context",
+        )
+
+    def test_a_gap_and_an_accepted_pass_keep_their_projections(self) -> None:
+        gap = self.entry("alpha-core", "windows-latest", "L2")
+        applied = apply_accepted_cells(self.plan(), self.accepted, self.rejections, blocking_evidence=[gap])
+        self.assertEqual(
+            schema.canonical(apply_accepted_cells(self.plan(), self.accepted, self.rejections)),
+            schema.canonical(applied),
+        )
+
+    def test_an_empty_array_still_runs_the_overlay_and_reapplying_is_idempotent(self) -> None:
+        self.assertEqual(
+            schema.canonical(apply_accepted_cells(self.plan(), self.accepted, [])),
+            schema.canonical(apply_accepted_cells(self.plan(), self.accepted, [], blocking_evidence=[])),
+        )
+        blocking = [self.entry("alpha-core", "macos-latest", "L1"),
+                    self.entry("alpha-core", "ubuntu-latest", "L1", kind="conflict")]
+        once = apply_accepted_cells(self.plan(), [], [], blocking_evidence=blocking)
+        carried = json.loads(schema.canonical(once))
+        self.assertEqual([], schema.validate_resolved_plan(carried))
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.write(Path(temporary), blocking)
+            reread = affected_scope.read_blocking_evidence(source, carried, [])
+        self.assertEqual(schema.canonical(once),
+                         schema.canonical(apply_accepted_cells(carried, [], [], blocking_evidence=reread)))
+
+    def test_the_reader_refuses_a_located_bad_file(self) -> None:
+        plan = self.plan()
+        good = [self.entry("alpha-core", "macos-latest", "L1"), self.entry("web-server", "macos-latest", "L1")]
+        passed = {**self.accepted[0], "environment": "windows-latest"}
+        cases = {
+            "not a list": ({"entries": good}, [], "must be a JSON list"),
+            "one bad field": ([good[0], {**good[1], "reason": ""}], [], "/1/reason must be a nonempty string"),
+            "unknown member": ([{**good[0], "outcome": "fail"}], [], "/0/outcome is not a blocking-evidence member"),
+            "unsorted": (list(reversed(good)), [], "/1 is out of order"),
+            "duplicate key": ([good[0], {**good[0], "kind": "conflict"}], [], "/1 repeats"),
+            "not in the plan": ([self.entry("alpha-core", "macos-latest", "browser")], [], "not a cell of the plan"),
+            "also accepted": ([self.entry("alpha-core", "windows-latest", "L1")], [passed], "also pass"),
+        }
+        with tempfile.TemporaryDirectory() as temporary:
+            source = self.write(Path(temporary), good)
+            self.assertEqual(good, affected_scope.read_blocking_evidence(source, plan, self.accepted[1:]))
+            self.assertEqual([], affected_scope.read_blocking_evidence(self.write(Path(temporary), []), plan, []))
+            self.assertIsNone(affected_scope.read_blocking_evidence(None, plan, []))
+            for label, (document, accepted, fragment) in cases.items():
+                with self.subTest(label):
+                    source = self.write(Path(temporary), document)
+                    with self.assertRaises(RuntimeError) as raised:
+                        affected_scope.read_blocking_evidence(source, plan, accepted)
+                    self.assertIn(source, str(raised.exception))
+                    self.assertIn(fragment, str(raised.exception))
+
+    def test_the_cli_applies_a_good_file_and_writes_nothing_for_a_bad_one(self) -> None:
+        blocking = [self.entry("alpha-core", "macos-latest", "L1")]
+        with tempfile.TemporaryDirectory() as temporary:
+            cwd = Path(temporary)
+            (cwd / "plan.json").write_text(schema.canonical(self.plan()), encoding="utf-8")
+            source = self.write(cwd, blocking)
+            result = self.run_planner(
+                "--apply-to", "plan.json", "--blocking-evidence", source, "--plan-out", "out.json", cwd=cwd,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            expected = apply_accepted_cells(self.plan(), [], [], blocking_evidence=blocking)
+            self.assertEqual(schema.canonical(expected), (cwd / "out.json").read_text(encoding="utf-8"))
+
+            source = self.write(cwd, [{**blocking[0], "references": []}])
+            result = self.run_planner(
+                "--apply-to", "plan.json", "--blocking-evidence", source, "--plan-out", "bad.json", cwd=cwd,
+            )
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn(f"{source} /0/references must be a nonempty list", result.stderr)
+            self.assertFalse((cwd / "bad.json").exists())
+
+            for extra in (["--failure-decision", source], []):
+                with self.subTest(extra):
+                    arguments = ["--blocking-evidence", source, *extra]
+                    if extra:
+                        arguments = ["--apply-to", "plan.json", *arguments]
+                    result = self.run_planner(*arguments, cwd=cwd)
+                    self.assertEqual(2, result.returncode, result.stderr)
+                    self.assertIn("--blocking-evidence", result.stderr)
+
 
 # ---------------------------------------------------------------------------
 # Suite ownership, path-to-owner selection, and the change inventory
@@ -4555,6 +4727,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "distribution": "repo-deps",
         "homelab-frontend": "homelab-server",
         "test_affected_scope.py": "repo-deps",
+        "test_artifact_binding.py": "repo-deps",
         "test_build_key.py": "repo-deps",
         "test_build_status.py": "repo-deps",
         "test_ci_local.py": "repo-deps",
@@ -4568,6 +4741,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "test_hosted_observations.py": "repo-deps",
         "test_local_evidence.py": "repo-deps",
         "test_permission_scope.py": "repo-deps",
+        "test_post_merge_report.py": "repo-deps",
         "test_publish_gaps.py": "repo-deps",
         "test_release_path.py": "repo-deps",
         "test_resolved_plan.py": "repo-deps",
@@ -5802,22 +5976,20 @@ class ArchiveGuardConfigurationInputTests(unittest.TestCase):
                     ),
                 )
 
-    def test_each_configuration_input_attaches_the_guard_to_the_owners_lint(self) -> None:
-        for path in self.CONFIGURATION_INPUTS:
-            with self.subTest(path=path):
-                [lint] = self.guard_lint(self.plan(path, event="pull_request"))
-                self.assertNotIn("companions_only", lint)
-
     def test_a_configuration_input_adds_no_cell_at_all(self) -> None:
         # The containment rule for this half of the owned list. Each of these
-        # paths already selects the owner, so the guard's arrival must change
-        # the plan's ACCOUNT and not its work: the same three cells, no check
-        # cell, no second lint cell, no extra operating system.
+        # paths already selects the owner, so the guard-specific trigger must
+        # add no work of its own: the same three cells, no check
+        # cell, no second lint cell, no extra operating system — and the one
+        # lint cell carries the guard beside Clippy.
         for path in self.CONFIGURATION_INPUTS:
             with self.subTest(path=path):
+                plan = self.plan(path, event="pull_request")
+                [lint] = self.guard_lint(plan)
+                self.assertNotIn("companions_only", lint)
                 cells = [
                     (cell["environment"], cell["gate"])
-                    for cell in self.plan(path, event="pull_request")["cells"]  # type: ignore[index]
+                    for cell in plan["cells"]  # type: ignore[index]
                     if cell["package"] == "test-toolkit"
                 ]
                 self.assertEqual(
@@ -6828,11 +7000,13 @@ class WorkflowContractTests(unittest.TestCase):
             "uses: actions/download-artifact@v7"
         )[1:]
 
-        self.assertIn("name: ci-scope", policy)
+        # The physical names come from the caller (`ci.yml` binds a scoped
+        # request's plan and policy to its attempt); the paths never change.
+        self.assertIn("name: ${{ inputs.scope-artifact }}", policy)
         self.assertIn("path: ci-artifacts/ci-scope", policy)
         # The resolved plan is the only document naming the cells a receipt
         # already satisfied; rolling up without it reports them MISSING.
-        self.assertIn("name: ci-resolved-plan", plan)
+        self.assertIn("name: ${{ inputs.plan-artifact }}", plan)
         self.assertIn("path: ci-artifacts/ci-resolved-plan", plan)
         self.assertNotIn("github-token:", current)
         # Build statuses ride in the same union: a cell blocked by a named
@@ -11978,11 +12152,11 @@ class ReportingDeferredOnlyPackageTests(unittest.TestCase):
         self.assertEqual(["alpha"], scope["scheduled_areas"])
         self.assertEqual(["alpha-core"], [entry["package"] for entry in scope["policy"]])
 
-    def test_version_8_cannot_represent_the_package(self) -> None:
+    def test_the_default_generation_cannot_represent_the_package(self) -> None:
         # The compatible generation has no reporting-only record, and a gating
         # package that owns no cell is refused, so the event cannot be planned.
         with self.assertRaisesRegex(RuntimeError, "lint-only gates nothing"):
-            self.plan(8)
+            self.plan(schema.RESOLVED_PLAN_SCHEMA_VERSION)
 
     def test_a_dispatched_package_declares_its_deferred_gates(self) -> None:
         record = next(e for e in self.plan()["packages"] if e["package"] == "alpha-core")
@@ -12124,6 +12298,679 @@ class ReportingCliTests(ApplyFixture):
             ("web-server", "ubuntu-latest", "L1"): (False, True),
             ("web-server", "ubuntu-latest", "lint"): (False, True),
         }, flags)
+
+
+class SeedEnvironmentSelectionTests(unittest.TestCase):
+    """`--environment` plans an explicit environment set for `just ci-seed`.
+
+    The frozen projection was captured from the retired `--event schedule`
+    selection over this workspace, before the flag existed, and is never
+    regenerated: the explicit selection must plan what the schedule did.
+    """
+
+    SEEDED = ("windows-latest", "wsl2-ubuntu")
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.root = Path(self.temporary_directory.name)
+        seed_build_inputs(self.root)
+        (self.root / "homelab").mkdir()
+        (self.root / "homelab" / "justfile").write_text("test-frontend:\nlint-frontend:\n")
+        packages = [
+            package(
+                self.root, "alpha-core", "alpha/lib/Cargo.toml",
+                ci=ci_policy(tests={"tiers": ["L1", "L2"], "l2-backends": ["tmux", "wezterm"]}),
+                targets=["lib", "example"],
+            ),
+            package(
+                self.root, "featured", "featured/lib/Cargo.toml",
+                ci=ci_policy(tests={"features": ["ci-helper"]}), targets=["lib"],
+            ),
+            package(
+                self.root, "web-server", "web/server/Cargo.toml",
+                ci=ci_policy(tests={"companion-suites": ["homelab-frontend"]}), targets=["bin"],
+            ),
+            package(
+                self.root, "excluded", "tools/excluded/Cargo.toml",
+                ci=ci_policy(gates=False, reason="promotion pending", owner="@o",
+                             **{"exclusion-class": "promotion-pending"}),
+            ),
+        ]
+        self.metadata = {
+            "workspace_members": [item["id"] for item in packages],
+            "packages": packages,
+            "resolve": None,
+        }
+        self.policy = package_ci_policy(
+            workspace_packages_from(self.metadata),
+            runner_labels={"ubuntu-latest", "windows-latest", "macos-latest"},
+            root=self.root,
+            today=TODAY,
+        )
+
+    def plan(self, **kwargs: object) -> dict[str, object]:
+        plan = calculate_scope(
+            [], self.root, self.metadata, EventSchedulingTests.shipped_events(), self.policy,
+            force_all=True, **kwargs,  # type: ignore[arg-type]
+        )
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def projection(self, plan: dict[str, object]) -> dict[str, object]:
+        """The facts the seed depends on: its cells, each package's features
+        and cell profiles, and the builds feeding them, WSL2's owner included."""
+        cells = [cell for cell in plan["cells"] if cell["environment"] in self.SEEDED]  # type: ignore[union-attr]
+        test_args = {record["package"]: record["test_args"] for record in plan["packages"]}  # type: ignore[union-attr]
+        packages: dict[str, dict[str, object]] = {}
+        for cell in cells:
+            entry = packages.setdefault(cell["package"], {"features": test_args[cell["package"]], "profiles": set()})
+            if "profile" in cell:
+                entry["profiles"].add(cell["profile"])  # type: ignore[union-attr]
+        return {
+            "cells": sorted([cell["package"], cell["environment"], cell["gate"]] for cell in cells),
+            "packages": {
+                name: {"features": entry["features"], "profiles": sorted(entry["profiles"])}  # type: ignore[arg-type]
+                for name, entry in sorted(packages.items())
+            },
+            "builds": sorted(
+                (
+                    {
+                        "package": build["package"],
+                        "producer": build["producer"],
+                        "compatible_environments": build["compatible_environments"],
+                        "consumers": build["consumers"],
+                        "target": build["identity"]["target"],
+                        "profile": build["identity"]["profile"],
+                        "features": build["identity"]["features"],
+                    }
+                    for build in plan["builds"]  # type: ignore[union-attr]
+                ),
+                key=lambda build: (build["package"], build["producer"]),
+            ),
+            "producing_environments": plan["producing_environments"],
+            "build_owners": [owner["environment"] for owner in legacy_scope_document(plan)["build_owners"]],
+            "preflight_os": plan["preflight_os"],
+        }
+
+    def test_the_explicit_selection_plans_what_the_retired_schedule_planned(self) -> None:
+        frozen = json.loads(
+            (ROOT / "scripts/ci/fixtures/seed/schedule-windows-wsl2-projection.json").read_text(encoding="utf-8")
+        )
+        plan = self.plan(selected_environments=list(self.SEEDED))
+        self.assertEqual(frozen, self.projection(plan))
+        self.assertEqual(set(self.SEEDED), {cell["environment"] for cell in plan["cells"]})
+        self.assertNotIn("event", plan)
+        self.assertEqual(
+            [{"name": "macos-latest", "events": ["pull_request", "push", "workflow_dispatch"]}],
+            plan["deferred_environments"],
+        )
+
+    def test_the_selection_ignores_the_events_table(self) -> None:
+        # The shipped table no longer names `schedule`; the selection must not
+        # depend on which events schedule an environment.
+        table = EventSchedulingTests.shipped_events()
+        for environment in table:
+            environment["events"] = ["pull_request"]
+        plan = calculate_scope(
+            [], self.root, self.metadata, table, self.policy,
+            force_all=True, selected_environments=["wsl2-ubuntu"],
+        )
+        self.assertEqual({"wsl2-ubuntu"}, {cell["environment"] for cell in plan["cells"]})
+        self.assertEqual([{"name": "ubuntu-latest", "for": ["wsl2-ubuntu"]}], plan["producing_environments"])
+        self.assertEqual({"ubuntu-latest"}, {build["producer"] for build in plan["builds"]})
+
+    def test_an_unknown_or_repeated_environment_is_refused(self) -> None:
+        for selected, fragment in (
+            (["windows-latest", "solaris"], "'solaris' is not in the environment table"),
+            (["windows-latest", "windows-latest"], "repeats ['windows-latest']"),
+        ):
+            with self.subTest(selected=selected), self.assertRaises(RuntimeError) as raised:
+                calculate_scope(
+                    [], self.root, self.metadata, EventSchedulingTests.shipped_events(), self.policy,
+                    force_all=True, selected_environments=selected,
+                )
+            self.assertIn(fragment, str(raised.exception))
+
+    def test_a_selection_beside_an_event_input_is_refused_by_the_planner(self) -> None:
+        for kwargs in ({"event": "push"}, {"all_environments": True}, {"proven_event": "pull_request"}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(RuntimeError):
+                self.plan(selected_environments=["windows-latest"], **kwargs)
+
+    @staticmethod
+    def parse(*arguments: str) -> tuple[argparse.Namespace | None, str]:
+        stderr = io.StringIO()
+        with unittest.mock.patch.object(sys, "argv", ["affected_scope.py", *arguments]), \
+                contextlib.redirect_stderr(stderr):
+            try:
+                return affected_scope.parse_args(), ""
+            except SystemExit:
+                return None, stderr.getvalue()
+
+    def test_the_command_accepts_the_flag_with_all_and_resolved_plan(self) -> None:
+        args, _ = self.parse(
+            "--all", "--resolved-plan", "--environment", "windows-latest", "--environment",
+            "wsl2-ubuntu", "--plan-out", "p.json", "--plan-generation", str(REPORTING),
+        )
+        self.assertEqual(["windows-latest", "wsl2-ubuntu"], args.environment)  # type: ignore[union-attr]
+
+    def test_the_command_refuses_the_flag_without_all_and_resolved_plan(self) -> None:
+        for arguments in (["--all"], ["--resolved-plan"], []):
+            with self.subTest(arguments=arguments):
+                args, stderr = self.parse(*arguments, "--environment", "windows-latest")
+                self.assertIsNone(args)
+                self.assertIn("--environment selects the full workspace: it requires --all and --resolved-plan", stderr)
+
+    def test_the_command_refuses_a_repeated_environment(self) -> None:
+        args, stderr = self.parse(
+            "--all", "--resolved-plan", "--environment", "wsl2-ubuntu", "--environment", "wsl2-ubuntu",
+        )
+        self.assertIsNone(args)
+        self.assertIn("--environment repeats wsl2-ubuntu", stderr)
+
+    def test_the_command_refuses_each_event_anchor_release_and_receipt_input(self) -> None:
+        for extra, named in (
+            (["--event", "push"], "--event"),
+            (["--all-environments"], "--all-environments"),
+            (["--proven-event", "pull_request"], "--proven-event"),
+            (["--anchors", "a.json"], "--anchors"),
+            (["--anchors", "a.json", "--artifact-repo", "o/r"], "--artifact-repo"),
+            (["--release-packages-file", "l.json"], "--release-packages-file"),
+            (["--release-comparison", "c.json", "--release-guard", "g"], "--release-comparison"),
+            (["--apply-to", "p.json"], "--apply-to"),
+            (["--accepted-cells", "c.json"], "--accepted-cells"),
+            (["--accepted-environment", "macos-latest"], "--accepted-environment"),
+            (["--evidence-rejections", "r.json"], "--evidence-rejections"),
+            (["--deleted", "x"], "--deleted"),
+            (["--renamed-from", "x"], "--renamed-from"),
+            (["some/file.rs"], "a file list"),
+        ):
+            with self.subTest(extra=extra):
+                args, stderr = self.parse("--all", "--resolved-plan", "--environment", "windows-latest", *extra)
+                self.assertIsNone(args)
+                self.assertIn("--environment cannot be combined with", stderr)
+                self.assertIn(named, stderr.rsplit("combined with", 1)[1])
+
+
+class FullRecoveryAnchorTests(unittest.TestCase):
+    """`--full-recovery-anchors REASON` plans a failed anchor read in full.
+
+    The planner synthesizes one full-scope fallback per environment the event
+    schedules and plans it exactly as an `--anchors` document carrying the same
+    rows, so the plan still records `coverage_anchors` and `required_cells`.
+    """
+
+    ENVIRONMENTS = ("macos-latest", "ubuntu-latest", "windows-latest", "wsl2-ubuntu")
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.root = Path(self.temporary_directory.name) / "repo"
+        self.root.mkdir()
+        seed_build_inputs(self.root)
+        packages = [
+            package(self.root, "alpha-core", "alpha/lib/Cargo.toml", targets=["lib"]),
+            package(self.root, "beta-core", "beta/lib/Cargo.toml", targets=["lib"]),
+        ]
+        self.metadata = {
+            "workspace_members": [item["id"] for item in packages],
+            "packages": packages,
+            "resolve": None,
+        }
+        self.policy = package_ci_policy(
+            workspace_packages_from(self.metadata),
+            runner_labels={"ubuntu-latest", "windows-latest", "macos-latest"},
+            root=self.root,
+            today=TODAY,
+        )
+        self.table = environments_for_tests()
+        for environment in self.table:
+            environment["events"] = PostMergeSchedulingTests.EVENTS[environment["name"]]
+        (self.root / ".github" / "ci").mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(
+            ROOT / ".github" / "ci" / "environments.json",
+            self.root / ".github" / "ci" / "environments.json",
+        )
+        self.head = commit_fixture_repository(self.root)
+
+    @staticmethod
+    def row(environment: str, reason: str) -> dict[str, object]:
+        return {
+            "environment": environment, "mode": "full", "anchor": None, "reason": reason,
+            "source": {"kind": "none", "run_id": None, "head": None},
+            "covered_cells": None,
+        }
+
+    def plan(self, document: dict[str, object]) -> dict[str, object]:
+        groups = affected_scope.coverage_anchor_groups(document, self.head, self.root)
+        with unittest.mock.patch.object(affected_scope, "evidence_authority", return_value="notes"):
+            plan = calculate_scope(
+                [], self.root, self.metadata, self.table, self.policy,
+                base="0" * 40, head=self.head, event="push", coverage_groups=groups,
+            )
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def test_the_synthesized_rows_plan_as_an_anchor_file_carrying_them(self) -> None:
+        document = affected_scope.full_recovery_anchor_input(self.table, "push", "api-failure")
+        self.assertEqual(
+            {"schema_version": 1, "anchors": [self.row(name, "api-failure") for name in sorted(self.ENVIRONMENTS)]},
+            {**document, "anchors": sorted(document["anchors"], key=lambda row: row["environment"])},
+        )
+        self.assertEqual([], schema.validate_anchor_input(document))
+        synthesized = self.plan(document)
+        written = self.plan(
+            {"schema_version": 1, "anchors": [self.row(name, "api-failure") for name in self.ENVIRONMENTS]}
+        )
+        self.assertEqual(schema.canonical(written), schema.canonical(synthesized))
+        anchors = synthesized["coverage_anchors"]
+        self.assertEqual(list(self.ENVIRONMENTS), [entry["environment"] for entry in anchors])
+        for entry in anchors:
+            self.assertEqual(("full", None, "api-failure"), (entry["mode"], entry["anchor"], entry["reason"]))
+            self.assertEqual(
+                {(cell["package"], cell["gate"]) for cell in entry["required_cells"]},
+                {(c["package"], c["gate"]) for c in synthesized["cells"] if c["environment"] == entry["environment"]},
+            )
+            self.assertTrue(entry["required_cells"])
+
+    def test_only_the_environments_the_event_schedules_get_a_row(self) -> None:
+        document = affected_scope.full_recovery_anchor_input(self.table, "pull_request", "policy-uncertified")
+        self.assertEqual(
+            ["macos-latest", "ubuntu-latest"],
+            sorted(row["environment"] for row in document["anchors"]),
+        )
+
+    def test_only_a_full_scope_fallback_reason_is_accepted(self) -> None:
+        self.assertEqual(
+            ("bootstrap-no-run", "api-failure", "search-exhausted", "policy-uncertified", "no-qualifying-ancestor"),
+            affected_scope.FULL_RECOVERY_REASONS,
+        )
+        for reason in ("certified-ancestor", "legacy-wsl2-ancestor", "no-such-reason"):
+            with self.subTest(reason=reason), self.assertRaises(RuntimeError) as raised:
+                affected_scope.full_recovery_anchor_input(self.table, "push", reason)
+            self.assertIn("not a full-scope fallback reason", str(raised.exception))
+
+    @staticmethod
+    def parse(*arguments: str) -> tuple[argparse.Namespace | None, str]:
+        return SeedEnvironmentSelectionTests.parse(*arguments)
+
+    def test_the_command_accepts_each_fallback_reason_with_an_event(self) -> None:
+        for reason in ("api-failure", "policy-uncertified"):
+            with self.subTest(reason=reason):
+                args, stderr = self.parse(
+                    "--full-recovery-anchors", reason, "--event", "push", "--resolved-plan",
+                    "--artifact-repo", "o/r",
+                )
+                self.assertIsNotNone(args, stderr)
+                self.assertEqual(reason, args.full_recovery_anchors)  # type: ignore[union-attr]
+
+    def test_the_command_refuses_a_bad_reason_or_combination_before_planning(self) -> None:
+        for extra, fragment in (
+            (["--full-recovery-anchors", "certified-ancestor", "--event", "push"], "not a full-scope fallback reason"),
+            (["--full-recovery-anchors", "no-such-reason", "--event", "push"], "not a full-scope fallback reason"),
+            (["--full-recovery-anchors", "api-failure", "--event", "push", "--anchors", "a.json"], "excludes --anchors"),
+            (["--full-recovery-anchors", "api-failure"], "requires --event"),
+            (["--full-recovery-anchors", "api-failure", "--event", "push", "some/file.rs"], "derives every diff itself"),
+            (["--full-recovery-anchors", "api-failure", "--event", "push", "--all"], "derives every diff itself"),
+            (["--full-recovery-anchors", "api-failure", "--event", "push", "--proven-event", "pull_request"],
+             "derives every diff itself"),
+            (["--full-recovery-anchors", "api-failure", "--all", "--resolved-plan", "--environment", "windows-latest"],
+             "--environment cannot be combined with --full-recovery-anchors"),
+            (["--full-recovery-anchors", "api-failure", "--release-packages-file", "l.json"],
+             "--release-packages-file selects its packages by name"),
+        ):
+            with self.subTest(extra=extra):
+                out = Path(self.temporary_directory.name) / "plan.json"
+                stderr = io.StringIO()
+                argv = ["affected_scope.py", *extra, "--plan-out", str(out)]
+                with unittest.mock.patch.object(sys, "argv", argv), \
+                        unittest.mock.patch.object(affected_scope, "load_metadata") as metadata, \
+                        contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit):
+                    affected_scope.main()
+                self.assertIn(fragment, stderr.getvalue())
+                metadata.assert_not_called()
+                self.assertFalse(out.exists())
+
+    def run_planner(self, *args: str) -> subprocess.CompletedProcess:
+        # The fixture workspace's metadata, served by a stand-in `cargo`.
+        scratch = Path(self.temporary_directory.name)
+        (scratch / "metadata.json").write_text(json.dumps(self.metadata), encoding="utf-8")
+        bin_dir = scratch / "bin"
+        bin_dir.mkdir(exist_ok=True)
+        stub = bin_dir / "cargo"
+        stub.write_text(f"#!/bin/sh\ncat {shlex.quote(str(scratch / 'metadata.json'))}\n")
+        stub.chmod(0o755)
+        environment = {
+            **os.environ,
+            "PATH": str(bin_dir) + os.pathsep + os.environ.get("PATH", ""),
+            "BISCUIT_CI_EVIDENCE_AUTHORITY": "notes",
+        }
+        return subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci" / "affected_scope.py"),
+             "--repo", str(self.root), "--head", self.head, "--event", "push", "--resolved-plan", *args],
+            cwd=scratch, env=environment, capture_output=True, text=True, timeout=120,
+        )
+
+    @unittest.skipIf(os.name == "nt", "the stand-in cargo is a POSIX shell script")
+    def test_the_command_writes_the_plan_an_anchor_file_would(self) -> None:
+        scratch = Path(self.temporary_directory.name)
+        synthesized = self.run_planner("--full-recovery-anchors", "api-failure", "--plan-out", "recovery.json")
+        self.assertEqual(0, synthesized.returncode, synthesized.stderr)
+        scheduled, _, _ = affected_scope.schedule_environments(
+            affected_scope.load_environments(self.root / ".github" / "ci" / "environments.json"), "push"
+        )
+        (scratch / "anchors.json").write_text(json.dumps({
+            "schema_version": 1,
+            "anchors": [self.row(environment["name"], "api-failure") for environment in scheduled],
+        }), encoding="utf-8")
+        written = self.run_planner("--anchors", "anchors.json", "--plan-out", "anchored.json")
+        self.assertEqual(0, written.returncode, written.stderr)
+        recovery = (scratch / "recovery.json").read_text(encoding="utf-8")
+        self.assertEqual((scratch / "anchored.json").read_text(encoding="utf-8"), recovery)
+        self.assertEqual(
+            sorted(environment["name"] for environment in scheduled),
+            [entry["environment"] for entry in json.loads(recovery)["coverage_anchors"]],
+        )
+        for entry in json.loads(recovery)["coverage_anchors"]:
+            self.assertEqual(
+                {"kind": "none", "run_id": None, "head": None,
+                 "certification_sha256": None, "plan_sha256": None},
+                entry["source"],
+            )
+            self.assertEqual({"packages": [], "cells": [], "builds": []}, entry["inherited_probe"])
+        refused = self.run_planner("--full-recovery-anchors", "certified-ancestor", "--plan-out", "refused.json")
+        self.assertEqual(2, refused.returncode)
+        self.assertIn("not a full-scope fallback reason", refused.stderr)
+        self.assertFalse((scratch / "refused.json").exists())
+
+
+
+class InheritedProbeTests(unittest.TestCase):
+    """Each coverage anchor row keeps the inherited cells' candidate projection.
+
+    `inherited_probe` is what the evidence reader was asked about, narrowed to
+    the row's final `inherited_cells`; the row's source carries the anchor
+    envelope's digests, null when the anchor input supplied none.
+    """
+
+    WIN = "windows-latest"
+    CERTIFICATION, STORED_PLAN = "c" * 64, "d" * 64
+
+    def test_the_probe_keeps_only_inherited_cells_and_what_they_reference(self) -> None:
+        def candidate(name: str, gate: str, build: str) -> dict[str, object]:
+            return {"package": name, "environment": self.WIN, "gate": gate, "build": build}
+
+        projection = {
+            "cells": [candidate("alpha-core", "L1", "k1"), candidate("alpha-core", "L2", "k1"),
+                      candidate("beta-core", "L1", "k2")],
+            "packages": [{"package": "alpha-core"}, {"package": "beta-core"}],
+            "builds": [
+                {"key": "k1", "package": "alpha-core", "consumers": [
+                    {"environment": self.WIN, "gate": "L1"}, {"environment": self.WIN, "gate": "L2"}]},
+                {"key": "k2", "package": "beta-core", "consumers": [{"environment": self.WIN, "gate": "L1"}]},
+            ],
+        }
+        before = copy.deepcopy(projection)
+        # alpha L2 and beta L1 reopened: alpha's shared build stays for its L1
+        # alone, beta's build goes with its only consumer.
+        probe = affected_scope.inherited_probe(projection, {("alpha-core", "L1")})
+        self.assertEqual({
+            "packages": [{"package": "alpha-core"}],
+            "cells": [candidate("alpha-core", "L1", "k1")],
+            "builds": [{"key": "k1", "package": "alpha-core",
+                        "consumers": [{"environment": self.WIN, "gate": "L1"}]}],
+        }, probe)
+        self.assertEqual(before, projection, "the projection is not edited")
+        self.assertEqual(
+            {"packages": [], "cells": [], "builds": []}, affected_scope.inherited_probe(projection, set())
+        )
+        everything = {("alpha-core", "L1"), ("alpha-core", "L2"), ("beta-core", "L1")}
+        self.assertEqual(projection, affected_scope.inherited_probe(projection, everything), "control")
+
+    def setUp(self) -> None:
+        self.fixture = FullRecoveryAnchorTests("test_the_synthesized_rows_plan_as_an_anchor_file_carrying_them")
+        self.fixture.setUp()
+        self.addCleanup(self.fixture.doCleanups)
+
+    def main(self, document: dict[str, object], blocked: set[tuple[str, str, str]]) -> tuple[dict, list]:
+        """`affected_scope.py --anchors` on `document`, with `blocked` reopened by the reader."""
+        f = self.fixture
+        scratch = Path(f.temporary_directory.name)
+        (scratch / "anchors.json").write_text(json.dumps(document), encoding="utf-8")
+        out = scratch / "plan.json"
+        asked: list = []
+
+        def reader(cells, records, environments, root, head, report_probe, plan=None):
+            asked.append(plan)
+            return {
+                (c["package"], c["environment"], c["gate"]): "a later failure"
+                for c in cells if (c["package"], c["environment"], c["gate"]) in blocked
+            }
+
+        argv = ["affected_scope.py", "--repo", str(f.root), "--head", f.head, "--event", "push",
+                "--resolved-plan", "--anchors", str(scratch / "anchors.json"), "--plan-out", str(out)]
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.object(affected_scope, "load_metadata", return_value=f.metadata), \
+                unittest.mock.patch.object(affected_scope, "inherited_blockers", side_effect=reader), \
+                contextlib.redirect_stdout(io.StringIO()):
+            affected_scope.main()
+        plan = schema.loads_strict(out.read_text(encoding="utf-8"))
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan, asked
+
+    def document(self) -> dict[str, object]:
+        """A certified Windows anchor at the head, covering every Windows cell; the rest in full."""
+        f = self.fixture
+        rows = {name: f.row(name, "api-failure") for name in f.ENVIRONMENTS}
+        bootstrap = f.plan({"schema_version": 1, "anchors": list(rows.values())})
+        required = next(
+            entry["required_cells"] for entry in bootstrap["coverage_anchors"] if entry["environment"] == self.WIN
+        )
+        rows[self.WIN] = {
+            "environment": self.WIN, "mode": "incremental", "anchor": f.head, "reason": "certified-ancestor",
+            "source": {"kind": "nightly-certified", "run_id": 7, "head": f.head,
+                       "certification_sha256": self.CERTIFICATION, "plan_sha256": self.STORED_PLAN},
+            "covered_cells": required,
+        }
+        return {"schema_version": 1, "anchors": list(rows.values())}
+
+    def test_an_anchored_plan_records_the_digests_and_the_final_inherited_probe(self) -> None:
+        document = self.document()
+        covered = {(c["package"], c["gate"]) for c in document["anchors"][2]["covered_cells"]}
+        self.assertIn(("beta-core", "L1"), covered)
+        plan, asked = self.main(document, {("beta-core", self.WIN, "L1")})
+        self.assertEqual(1, len(asked), "one reader call for the one incremental environment")
+        rows = {entry["environment"]: entry for entry in plan["coverage_anchors"]}
+        win = rows[self.WIN]
+        self.assertEqual(
+            {"kind": "nightly-certified", "run_id": 7, "head": self.fixture.head,
+             "certification_sha256": self.CERTIFICATION, "plan_sha256": self.STORED_PLAN},
+            win["source"],
+        )
+        self.assertEqual([{"package": "beta-core", "gate": "L1"}], win["reopened_cells"])
+        inherited = {(c["package"], c["gate"]) for c in win["inherited_cells"]}
+        self.assertEqual(covered - {("beta-core", "L1")}, inherited)
+        probe = win["inherited_probe"]
+        self.assertEqual(inherited, {(c["package"], c["gate"]) for c in probe["cells"]})
+        self.assertEqual({self.WIN}, {c["environment"] for c in probe["cells"]})
+        self.assertEqual(["alpha-core"], [record["package"] for record in probe["packages"]])
+        self.assertTrue(probe["builds"], "the inherited L1 cell keeps its build identity")
+        self.assertEqual({"alpha-core"}, {record["package"] for record in probe["builds"]})
+        # The probe is the very projection the reader judged, narrowed.
+        self.assertEqual(affected_scope.inherited_probe(asked[0], inherited), probe)
+        beta = {(c["package"], c["gate"]) for c in asked[0]["cells"] if c["package"] == "beta-core"}
+        self.assertTrue(beta, "the reopened cell was asked about")
+        for name, entry in rows.items():
+            if name == self.WIN:
+                continue
+            with self.subTest(environment=name):
+                self.assertEqual((None, None), (entry["source"]["certification_sha256"], entry["source"]["plan_sha256"]))
+                self.assertEqual({"packages": [], "cells": [], "builds": []}, entry["inherited_probe"])
+
+    def test_a_row_with_nothing_blocked_probes_every_inherited_cell(self) -> None:
+        plan, _ = self.main(self.document(), set())
+        win = next(entry for entry in plan["coverage_anchors"] if entry["environment"] == self.WIN)
+        self.assertEqual([], win["reopened_cells"])
+        self.assertEqual(
+            {(c["package"], c["gate"]) for c in win["inherited_cells"]},
+            {(c["package"], c["gate"]) for c in win["inherited_probe"]["cells"]},
+        )
+        self.assertEqual(["alpha-core", "beta-core"], [r["package"] for r in win["inherited_probe"]["packages"]])
+
+    def test_an_anchor_input_without_digests_plans_null_digests(self) -> None:
+        document = self.document()
+        source = document["anchors"][2]["source"]
+        del source["certification_sha256"], source["plan_sha256"]
+        plan, _ = self.main(document, set())
+        win = next(entry for entry in plan["coverage_anchors"] if entry["environment"] == self.WIN)
+        self.assertEqual((None, None), (win["source"]["certification_sha256"], win["source"]["plan_sha256"]))
+
+
+class QueueCarryForwardTests(unittest.TestCase):
+    """A scoped request plans from each environment's coverage anchor, so a
+    merge whose own run never certified is planned by the next one.
+
+    Synthetic history on `main`: the anchor is certified at A0; A1 changes
+    xray, A2 changes yankee, A3 changes zulu. A1's run was cancelled by hand
+    and certified nothing; A2's request was pending in `ci-post-merge` when
+    A3's request replaced it, so it never ran. The run that admits A3 must
+    plan xray, yankee, and zulu, and leave the untouched quiet package to its
+    certified coverage. A plan from the previous push's diff alone (A2..A3)
+    would have dropped both merges whose runs never certified.
+    """
+
+    ENVIRONMENTS = ("macos-latest", "ubuntu-latest", "windows-latest", "wsl2-ubuntu")
+    PACKAGES = ("quiet-core", "xray-core", "yankee-core", "zulu-core")
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.root = Path(self.temporary_directory.name) / "repo"
+        self.root.mkdir()
+        seed_build_inputs(self.root)
+        packages = []
+        for name in self.PACKAGES:
+            directory = name.split("-")[0]
+            source = self.root / directory / "lib" / "src" / "lib.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text("// fixture\n", encoding="utf-8")
+            packages.append(package(self.root, name, f"{directory}/lib/Cargo.toml", targets=["lib"]))
+        self.metadata = {
+            "workspace_members": [item["id"] for item in packages],
+            "packages": packages,
+            "resolve": None,
+        }
+        self.policy = package_ci_policy(
+            workspace_packages_from(self.metadata),
+            runner_labels={"ubuntu-latest", "windows-latest", "macos-latest"},
+            root=self.root,
+            today=TODAY,
+        )
+        self.table = environments_for_tests()
+        for environment in self.table:
+            environment["events"] = PostMergeSchedulingTests.EVENTS[environment["name"]]
+        self.history = {"A0": commit_fixture_repository(self.root)}
+        for label, directory in (("A1", "xray"), ("A2", "yankee"), ("A3", "zulu")):
+            source = self.root / directory / "lib" / "src" / "lib.rs"
+            source.write_text(f"// changed by {label}\n", encoding="utf-8")
+            self.history[label] = self.commit(label)
+
+    def commit(self, message: str) -> str:
+        def git(*args: str) -> str:
+            return subprocess.run(
+                ["git", *args], cwd=self.root, check=True, capture_output=True, text=True
+            ).stdout.strip()
+
+        git("commit", "-q", "-a", "-m", message)
+        return git("rev-parse", "HEAD")
+
+    @staticmethod
+    def full_row(environment: str) -> dict[str, object]:
+        return {
+            "environment": environment, "mode": "full", "anchor": None, "reason": "bootstrap-no-run",
+            "source": {"kind": "none", "run_id": None, "head": None}, "covered_cells": None,
+        }
+
+    def plan(self, head: str, *, anchors: list[dict[str, object]] | None = None,
+             files: list[str] | None = None, base: str = "0" * 40) -> dict[str, object]:
+        groups = None
+        if anchors is not None:
+            groups = affected_scope.coverage_anchor_groups(
+                {"schema_version": 1, "anchors": anchors}, head, self.root
+            )
+        # No evidence is staged: the inherited-cell probe finds nothing to
+        # reopen, so the selection alone is under test.
+        with unittest.mock.patch.object(affected_scope, "evidence_authority", return_value="notes"):
+            plan = calculate_scope(
+                files or [], self.root, self.metadata, self.table, self.policy,
+                base=base, head=head, event="push", coverage_groups=groups,
+            )
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def certified_at(self, anchor: str, head: str) -> list[dict[str, object]]:
+        """Every push environment certified at `anchor` for every current cell."""
+        bootstrap = self.plan(head, anchors=[self.full_row(name) for name in self.ENVIRONMENTS])
+        return [
+            {
+                "environment": entry["environment"], "mode": "incremental", "anchor": anchor,
+                "reason": "certified-ancestor",
+                "source": {"kind": "nightly-certified", "run_id": 100, "head": anchor},
+                "covered_cells": [
+                    {"package": cell["package"], "gate": cell["gate"], "contract": cell["contract"]}
+                    for cell in entry["required_cells"]
+                ],
+            }
+            for entry in bootstrap["coverage_anchors"]
+        ]
+
+    @staticmethod
+    def selected(plan: dict[str, object]) -> dict[str, set[str]]:
+        by_environment: dict[str, set[str]] = {}
+        for cell in plan["cells"]:
+            by_environment.setdefault(cell["environment"], set()).add(cell["package"])
+        return by_environment
+
+    def test_the_admitted_tip_plans_every_merge_whose_run_never_certified(self) -> None:
+        head = self.history["A3"]
+        # The runs on `main` since the anchor. Only a run that certified may
+        # move an anchor, and none did: the cancelled A1 run and the replaced
+        # A2 request certified nothing, and A3's run is the one planning.
+        runs = [
+            {"head": self.history["A1"], "outcome": "cancelled", "certified": False},
+            {"head": self.history["A2"], "outcome": "replaced-while-pending", "certified": False},
+        ]
+        anchor = next(
+            (run["head"] for run in reversed(runs) if run["certified"]), self.history["A0"]
+        )
+        self.assertEqual(self.history["A0"], anchor)
+
+        plan = self.plan(head, anchors=self.certified_at(anchor, head))
+
+        changed = {"xray-core", "yankee-core", "zulu-core"}
+        self.assertEqual({name: changed for name in self.ENVIRONMENTS}, self.selected(plan))
+        self.assertEqual(sorted(changed), sorted(entry["package"] for entry in plan["packages"]))
+        for entry in plan["coverage_anchors"]:
+            self.assertEqual(("incremental", anchor), (entry["mode"], entry["anchor"]))
+            self.assertTrue(entry["inherited_cells"])
+            self.assertEqual(
+                {"quiet-core"},
+                {cell["package"] for cell in entry["inherited_cells"]},
+                "only the untouched package keeps its certified coverage",
+            )
+
+    def test_the_previous_push_diff_alone_would_drop_the_unproved_merges(self) -> None:
+        # The narrower plan a push-diff scheduler would make for A3: only its
+        # own change. Shown so the anchored plan above is not vacuous.
+        files, deleted, renamed = affected_scope.git_changes(
+            self.history["A2"], self.history["A3"], self.root
+        )
+        self.assertEqual((["zulu/lib/src/lib.rs"], [], []), (files, deleted, renamed))
+        narrow = self.plan(self.history["A3"], files=files, base=self.history["A2"])
+        self.assertEqual(
+            {"zulu-core"}, {cell["package"] for cell in narrow["cells"]},
+            "a diff from the previous push misses xray (cancelled) and yankee (replaced)",
+        )
 
 
 if __name__ == "__main__":

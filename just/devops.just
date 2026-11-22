@@ -1076,7 +1076,7 @@ _run_all recipe specs *args="":
     #!/usr/bin/env bash
     set -uo pipefail
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
-    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
+    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-${EPOCHSECONDS:-$(date +%s)}-$$}"
 
     passed_packages=()
     failed_packages=()
@@ -1386,6 +1386,7 @@ _slow_tests *args:
 
 # Print how long a test recipe's invocation took, compilation included.
 # Nextest's own `Summary [ …s]` counts only the time spent running tests.
+# `_test` prints the same line itself, without a nested `just`; keep them alike.
 _report_elapsed tier seconds:
     #!/usr/bin/env bash
     set -uo pipefail
@@ -1672,7 +1673,7 @@ _test pkg *args="": _storage_preflight _stage_junit_reset
         eval "$(just _test_run_scope)"
     fi
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
-    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
+    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-${EPOCHSECONDS:-$(date +%s)}-$$}"
 
     to_json_array() {
         local first=1
@@ -1718,7 +1719,14 @@ _test pkg *args="": _storage_preflight _stage_junit_reset
         just _build_messenger_desktop_stubs
     fi
 
-    if (( archive_mode == 1 )) && ! "${nextest_bin[@]}" --version >/dev/null 2>&1; then
+    # Probed once: each probe is a Cargo and a nextest start (about 0.1 s on
+    # native Windows), and the archive check below used to repeat it.
+    have_nextest=0
+    if "${nextest_bin[@]}" --version >/dev/null 2>&1; then
+        have_nextest=1
+    fi
+
+    if (( archive_mode == 1 && have_nextest == 0 )); then
         echo -e "❌ {{ red }}--archive-file requires cargo-nextest{{ reset }}" >&2
         echo "   '${nextest_bin[*]} --version' failed, and the cargo test fallback cannot" >&2
         echo "   consume an archive — it recompiles, which is the whole thing an archive avoids." >&2
@@ -1730,7 +1738,7 @@ _test pkg *args="": _storage_preflight _stage_junit_reset
     fi
 
     exit_code=0
-    if "${nextest_bin[@]}" --version >/dev/null 2>&1; then
+    if (( have_nextest == 1 )); then
         echo -e "ℹ️ using {{ green }}${nextest_bin[*]} run{{ reset }}"
         filter="$(just _tier_filter L1 '{{ pkg }}')"
         selection=(-p '{{ pkg }}')
@@ -1784,7 +1792,14 @@ _test pkg *args="": _storage_preflight _stage_junit_reset
 
     duration=$SECONDS
     just _stage_junit L1 "{{ pkg }}" "${exit_code}" "${duration}"
-    just _report_elapsed L1 "${duration}"
+    # `_report_elapsed`'s line, printed here: this runs once per package, and
+    # a nested `just` start costs about 0.1 s on native Windows.
+    if (( duration >= 60 )); then
+        took="$((duration / 60))m $((duration % 60))s"
+    else
+        took="${duration}s"
+    fi
+    echo -e "⏱️  L1 run took {{ bold }}${took}{{ reset }} (build and tests)"
 
     case $exit_code in
         0) result="pass" ;;
@@ -2414,7 +2429,7 @@ _sanity pkg *args="": _storage_preflight
     #!/usr/bin/env bash
     set -euo pipefail
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
-    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
+    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-${EPOCHSECONDS:-$(date +%s)}-$$}"
     if [[ "{{ pkg }}" == "messenger" ]]; then
         just _build_messenger_desktop_stubs
     fi
@@ -2517,7 +2532,7 @@ _test_l2 pkg *args="": _storage_preflight
     set -euo pipefail
     eval "$(just _test_run_scope)"
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
-    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
+    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-${EPOCHSECONDS:-$(date +%s)}-$$}"
     echo
     echo -e "🖥  Level-2 tests for {{ bold }}{{ pkg }}{{ reset }}"
     echo
@@ -2729,7 +2744,7 @@ _test_l3 pkg *args="": _storage_preflight
     set -euo pipefail
     eval "$(just _test_run_scope)"
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
-    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
+    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-${EPOCHSECONDS:-$(date +%s)}-$$}"
     if [ "${BISCUIT_L3_TAKE_FOCUS:-}" != "1" ]; then
         if [ ! -t 0 ]; then
             echo -e "⛔ {{ bold }}just test-l3 refuses to run unattended{{ reset }}" >&2
@@ -2778,7 +2793,7 @@ _test_browser pkg *args="": _storage_preflight
     set -euo pipefail
     eval "$(just _test_run_scope)"
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
-    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
+    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-${EPOCHSECONDS:-$(date +%s)}-$$}"
     echo
     echo -e "🌐 Browser tests for {{ bold }}{{ pkg }}{{ reset }}"
     echo
@@ -2833,7 +2848,7 @@ _test_real pkg *args="": _storage_preflight
     set -euo pipefail
     eval "$(just _test_run_scope)"
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
-    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
+    export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-${EPOCHSECONDS:-$(date +%s)}-$$}"
     echo
     echo -e "🔌 Real-resource tests for {{ bold }}{{ pkg }}{{ reset }}"
     echo

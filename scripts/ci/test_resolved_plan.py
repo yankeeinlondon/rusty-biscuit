@@ -843,7 +843,7 @@ class StoredPlanDocumentTests(unittest.TestCase):
 class FreshOutputGuardDemandTests(unittest.TestCase):
     """Which owners run Schematic's fresh-output guard, per plan generation."""
 
-    FIXTURE = ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v9-reporting.json"
+    FIXTURE = ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v11-reporting.json"
 
     def reporting(self) -> dict:
         return json.loads(self.FIXTURE.read_text(encoding="utf-8"))
@@ -857,11 +857,11 @@ class FreshOutputGuardDemandTests(unittest.TestCase):
         plan["schema_version"] = version
         return plan
 
-    def test_a_version_9_plan_is_read_as_stated(self):
+    def test_a_version_11_plan_is_read_as_stated(self):
         plan = self.reporting()
         self.assertEqual(plan["fresh_output_guards"], affected_scope.fresh_output_guard_demand(plan))
 
-    def test_an_empty_version_9_selection_schedules_nothing(self):
+    def test_an_empty_version_11_selection_schedules_nothing(self):
         plan = self.reporting()
         plan["fresh_output_guards"] = []
         self.assertEqual([], affected_scope.fresh_output_guard_demand(plan))
@@ -872,10 +872,10 @@ class FreshOutputGuardDemandTests(unittest.TestCase):
             {"producer": "macos-latest", "native": []},
             {"producer": "ubuntu-latest", "native": ["libssl-dev"]},
         ]
-        for version in (8, 7):
+        for version in (schema.RESOLVED_PLAN_SCHEMA_VERSION, 8, 7):
             with self.subTest(version=version):
                 plan = self.older(version)
-                if version == 8:
+                if version == schema.RESOLVED_PLAN_SCHEMA_VERSION:
                     self.assertEqual([], schema.validate_resolved_plan(plan, "2026-11-21"))
                 self.assertFalse(
                     any(b["package"] == "schematic-gen" and b["producer"] == "macos-latest" for b in plan["builds"])
@@ -883,13 +883,13 @@ class FreshOutputGuardDemandTests(unittest.TestCase):
                 self.assertEqual(expected, affected_scope.fresh_output_guard_demand(plan))
 
     def test_an_older_plan_without_schematic_cells_schedules_none(self):
-        plan = self.older(8)
+        plan = self.older(schema.RESOLVED_PLAN_SCHEMA_VERSION)
         plan["cells"] = [cell for cell in plan["cells"] if cell["package"] != "schematic-gen"]
         self.assertEqual([], affected_scope.fresh_output_guard_demand(plan))
 
     def test_an_unknown_generation_is_refused(self):
         plan = self.reporting()
-        plan["schema_version"] = 10
+        plan["schema_version"] = 12
         with self.assertRaises(ValueError):
             affected_scope.fresh_output_guard_demand(plan)
 
@@ -1613,6 +1613,22 @@ class ScopeReceiptMigrationTests(PlannerFixture):
         plan = self.plan("docs/testing-strategy.md")
         receipt = self.receipt(plan, schema.RESOLVED_PLAN_SCHEMA_VERSION)
         self.assertEqual([], schema.validate_scope_receipt(receipt))
+
+    def test_a_receipt_from_before_the_guard_scope_left_the_plan_misses_once(self) -> None:
+        # The live migration case for the archive-path guard's full-tree scan:
+        # a receipt the previous planner wrote carries a version-8 or -9 plan
+        # that still holds `archive_guard`. It misses as `scope-schema` alone
+        # and is left as found, never stripped and relabeled in place.
+        for retired in (8, 9):
+            with self.subTest(retired=retired):
+                receipt = self.receipt(self.plan("docs/testing-strategy.md"), retired)
+                receipt["plan"]["schema_version"] = retired
+                receipt["plan"]["archive_guard"] = {"selected": False, "reason": "previous generation"}
+                problems = schema.validate_scope_receipt(receipt)
+                self.assertEqual(1, len(problems), problems)
+                self.assertTrue(problems[0].startswith("scope-schema:"), problems)
+                self.assertEqual(retired, receipt["plan"]["schema_version"])
+                self.assertIn("archive_guard", receipt["plan"])
 
 
 class ChangeInventoryEndToEndTests(PlannerFixture):
@@ -2423,12 +2439,11 @@ class CellContractTests(PlannerFixture):
 
 
 class ArchiveGuardCorpusTests(PlannerFixture):
-    """The guard's scope against the shipped workspace and registry.
+    """The guard's registration against the shipped workspace.
 
     `test_affected_scope.py` pins the trigger table and the guard-only cell.
     These are the cases only the real checkout can answer: that the registered
-    suite has the owner it claims, that the real recipe it names exists, and
-    that a plan resolved over the real workspace still validates.
+    suite has the owner it claims and that the real recipe it names exists.
     """
 
     def test_the_registered_guard_is_owned_and_declared_by_test_toolkit(self) -> None:
@@ -2457,28 +2472,6 @@ class ArchiveGuardCorpusTests(PlannerFixture):
             with self.subTest(recipe=recipe):
                 justfile = (ROOT / directory / "justfile").read_text(encoding="utf-8")
                 self.assertRegex(justfile, rf"(?m)^{recipe}(?::|\s)")
-
-    def test_the_real_workspace_plan_carries_a_valid_guard_scope(self) -> None:
-        plan = self.plan("claudine/lib/src/lib.rs")
-        self.assertEqual([], schema.validate_resolved_plan(plan))
-        guard = plan["archive_guard"]
-        self.assertTrue(guard["selected"])
-        self.assertEqual("changed", guard["mode"])
-        self.assertEqual(["claudine/lib/src/lib.rs"], guard["paths"])
-
-    def test_the_guard_scope_survives_a_persist_read_persist_cycle(self) -> None:
-        # The scope describes what will be scanned, which applying evidence
-        # cannot alter, so it must reach the fan-out byte-identical.
-        first = schema.canonical(self.plan("claudine/lib/src/lib.rs"))
-        applied = apply_accepted_cells(json.loads(first), [], [])
-        second = schema.canonical(applied)
-        self.assertEqual(
-            json.loads(first)["archive_guard"], json.loads(second)["archive_guard"]
-        )
-        self.assertEqual(
-            second, schema.canonical(apply_accepted_cells(json.loads(second), [], []))
-        )
-
 
 
 REPORTING = schema.REPORTING_PLAN_SCHEMA_VERSION
@@ -2535,7 +2528,7 @@ class ReportingGenerationTests(PlannerFixture):
         {"event": "push"},
     )
 
-    def v9(self, *files: str, **resolution) -> dict:
+    def v11(self, *files: str, **resolution) -> dict:
         plan = self.plan(*files, plan_generation=REPORTING, **resolution)
         self.assertEqual([], schema.validate_resolved_plan(plan))
         return plan
@@ -2545,25 +2538,28 @@ class ReportingGenerationTests(PlannerFixture):
             for event in self.EVENTS:
                 yield files, {**extra, **event}
 
-    def test_version_8_stays_the_default_and_states_no_reporting_facts(self) -> None:
+    def test_version_10_stays_the_default_and_states_no_reporting_facts(self) -> None:
         default = self.plan("claudine/lib/src/lib.rs", event="pull_request")
-        explicit = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=8)
-        self.assertEqual(8, default["schema_version"])
+        explicit = self.plan(
+            "claudine/lib/src/lib.rs", event="pull_request", plan_generation=schema.RESOLVED_PLAN_SCHEMA_VERSION
+        )
+        self.assertEqual(schema.RESOLVED_PLAN_SCHEMA_VERSION, default["schema_version"])
         self.assertEqual(schema.canonical(default), schema.canonical(explicit))
         for name in schema.REPORTING_PLAN_FIELDS:
             self.assertNotIn(name, default)
-        with self.assertRaises(RuntimeError):
-            self.plan("claudine/lib/src/lib.rs", plan_generation=7)
+        for retired in (7, 8, 9):
+            with self.subTest(retired=retired), self.assertRaises(RuntimeError):
+                self.plan("claudine/lib/src/lib.rs", plan_generation=retired)
 
-    def test_every_reporting_plan_validates_and_dispatches_what_version_8_does(self) -> None:
+    def test_every_reporting_plan_validates_and_dispatches_what_version_10_does(self) -> None:
         # The one dispatch difference is Rule 9's eligibility flag: the
         # verifier proves lint and companion activity, so those cells become
         # reusable. Rows, builds, areas, and packages are the same document;
-        # version 9 alone also states the toolchain attempts are compared with.
+        # version 11 alone also states the toolchain attempts are compared with.
         for files, resolution in self.corpus():
             with self.subTest(files=files, **resolution):
                 old = self.plan(*files, **resolution)
-                new = self.v9(*files, **resolution)
+                new = self.v11(*files, **resolution)
                 stripped = {k: v for k, v in new.items() if k not in schema.REPORTING_PLAN_FIELDS}
                 stripped["schema_version"] = old["schema_version"]
                 self.assertEqual(new["rust_toolchain"], affected_scope.rust_channel(ROOT))
@@ -2575,7 +2571,7 @@ class ReportingGenerationTests(PlannerFixture):
                 self.assertEqual(schema.canonical(old), schema.canonical(stripped))
 
     def test_an_ordinary_pull_request_reports_every_environment_but_dispatches_two(self) -> None:
-        plan = self.v9(SCHEMATIC, event="pull_request")
+        plan = self.v11(SCHEMATIC, event="pull_request")
         names = [entry["name"] for entry in plan["reporting_environments"]]
         self.assertEqual(sorted(entry["name"] for entry in self.environments), names)
         deferred = {entry["name"] for entry in plan["deferred_environments"]}
@@ -2598,7 +2594,7 @@ class ReportingGenerationTests(PlannerFixture):
         self.assertEqual("archive", wsl["coverage"]["mode"])
 
     def test_an_all_os_pull_request_requires_exactly_what_it_dispatches(self) -> None:
-        plan = self.v9(SCHEMATIC, event="pull_request", all_environments=True)
+        plan = self.v11(SCHEMATIC, event="pull_request", all_environments=True)
         self.assertEqual(
             sorted(entry["name"] for entry in plan["environments"]),
             [entry["name"] for entry in plan["reporting_environments"]],
@@ -2606,7 +2602,7 @@ class ReportingGenerationTests(PlannerFixture):
         self.assertEqual(keys(plan["cells"]), keys(plan["reporting_requirements"]))
 
     def test_an_empty_plan_states_zero_requirements_explicitly(self) -> None:
-        plan = self.v9(event="pull_request")
+        plan = self.v11(event="pull_request")
         self.assertEqual([], plan["cells"])
         self.assertEqual([], plan["reporting_requirements"])
         self.assertEqual([], plan["fresh_output_guards"])
@@ -2614,16 +2610,16 @@ class ReportingGenerationTests(PlannerFixture):
 
     def test_planning_with_evidence_equals_overlaying_it_and_keeps_the_requirements(self) -> None:
         for files, resolution in self.corpus():
-            plain = self.v9(*files, **resolution)
+            plain = self.v11(*files, **resolution)
             for label, accepted in (("all", passes(plain)), ("tests", passes(plain, ("L1",)))):
                 with self.subTest(files=files, evidence=label, **resolution):
-                    direct = self.v9(*files, accepted_cells=accepted, **resolution)
+                    direct = self.v11(*files, accepted_cells=accepted, **resolution)
                     overlaid = apply_accepted_cells(plain, accepted, [])
                     self.assertEqual(schema.canonical(direct), schema.canonical(overlaid))
                     self.assertEqual(reporting_facts(plain), reporting_facts(overlaid))
 
     def test_all_reused_execution_keeps_requirements_and_guard_demand(self) -> None:
-        plain = self.v9(SCHEMATIC, event="pull_request")
+        plain = self.v11(SCHEMATIC, event="pull_request")
         reused = apply_accepted_cells(plain, passes(plain), [])
         executing = [cell for cell in reused["cells"] if cell["execution"] == "execute"]
         # Only what no attempt elsewhere can prove still runs: the guard's
@@ -2637,15 +2633,15 @@ class ReportingGenerationTests(PlannerFixture):
         constraint = {"owner": "ken", "reason": "busy", "expiry": "2099-01-01", "source": "c.json"}
         for files, resolution in self.corpus():
             with self.subTest(files=files, **resolution):
-                plain = self.v9(*files, **resolution)
-                constrained = self.v9(
+                plain = self.v11(*files, **resolution)
+                constrained = self.v11(
                     *files, prohibitions={"macos-latest": constraint, "ubuntu-latest": constraint},
                     **resolution,
                 )
                 self.assertEqual(reporting_facts(plain), reporting_facts(constrained))
 
     def test_an_accepted_deferred_result_creates_and_removes_no_work(self) -> None:
-        plain = self.v9(SCHEMATIC, event="pull_request")
+        plain = self.v11(SCHEMATIC, event="pull_request")
         advisory = [
             {"package": row["package"], "environment": row["environment"], "gate": row["gate"],
              "origin": "local", "outcome": "pass", "evidence": {"ref": "r2:fixture"}}
@@ -2658,22 +2654,24 @@ class ReportingGenerationTests(PlannerFixture):
         )
         self.assertEqual(
             schema.canonical(plain),
-            schema.canonical(self.v9(SCHEMATIC, event="pull_request", accepted_cells=advisory)),
+            schema.canonical(self.v11(SCHEMATIC, event="pull_request", accepted_cells=advisory)),
         )
 
-    def test_a_version_8_receipt_on_the_reporting_path_is_a_scope_schema_miss(self) -> None:
+    def test_a_version_10_receipt_on_the_reporting_path_is_a_scope_schema_miss(self) -> None:
         carried = self.plan(SCHEMATIC, event="pull_request")
         receipt_problems = schema.validate_scope_receipt(
-            ScopeReceiptMigrationTests.receipt(self, carried, 8)  # type: ignore[arg-type]
+            ScopeReceiptMigrationTests.receipt(self, carried, schema.RESOLVED_PLAN_SCHEMA_VERSION)  # type: ignore[arg-type]
         )
         self.assertEqual([], receipt_problems, "the receipt itself is a readable generation")
         with self.assertRaisesRegex(RuntimeError, r"^scope-schema:"):
             apply_accepted_cells(carried, [], [], plan_generation=REPORTING)
-        fresh = self.v9(SCHEMATIC, event="pull_request")
+        fresh = self.v11(SCHEMATIC, event="pull_request")
         self.assertEqual(REPORTING, fresh["schema_version"])
         self.assertEqual(keys(carried["cells"]), keys(fresh["cells"]))
         # Without a required generation the overlay keeps the carried one.
-        self.assertEqual(8, apply_accepted_cells(carried, [], [])["schema_version"])
+        self.assertEqual(
+            schema.RESOLVED_PLAN_SCHEMA_VERSION, apply_accepted_cells(carried, [], [])["schema_version"]
+        )
 
 
 class ReportingCommandEvidenceTests(PlannerFixture):
@@ -2836,14 +2834,14 @@ class GuardOwnerTests(PlannerFixture):
         )
 
     def test_an_empty_selection_schedules_no_owner(self) -> None:
-        for generation in (8, REPORTING):
+        for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, REPORTING):
             with self.subTest(generation=generation):
                 plan = self.plan(event="pull_request", plan_generation=generation)
                 self.assertEqual([], build_owner_matrix(plan))
                 self.assertEqual([], legacy_scope_document(plan)["build_owners"])
 
     def test_an_unrelated_change_selects_no_guard(self) -> None:
-        for generation in (8, REPORTING):
+        for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, REPORTING):
             with self.subTest(generation=generation):
                 plan = self.plan("claudine/lib/src/lib.rs", event="pull_request", plan_generation=generation)
                 owners = build_owner_matrix(plan)
@@ -2855,10 +2853,10 @@ class GuardOwnerTests(PlannerFixture):
         # The default generation states no guard selection, and its pruned
         # `builds` cannot say one existed: the conservative rule schedules it.
         plain = self.plan(SCHEMATIC, event="pull_request")
-        self.assertEqual(8, plain["schema_version"])
+        self.assertEqual(schema.RESOLVED_PLAN_SCHEMA_VERSION, plain["schema_version"])
         reused = self.reuse_tests(plain)
         self.assertEqual([], [b for b in reused["builds"] if b["package"] == "schematic-gen"])
-        for version in (8, 7):
+        for version in (schema.RESOLVED_PLAN_SCHEMA_VERSION, 8, 7):
             with self.subTest(version=version):
                 plan = copy.deepcopy(reused)
                 plan["schema_version"] = version

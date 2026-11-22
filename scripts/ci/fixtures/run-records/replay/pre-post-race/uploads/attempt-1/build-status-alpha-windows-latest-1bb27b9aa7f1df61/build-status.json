@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "key": "1bb27b9aa7f1df61",
+  "package": "alpha",
+  "producer": "windows-latest",
+  "artifact": "build-alpha-windows-latest-1bb27b9aa7f1df61",
+  "result": "success",
+  "stage": "publish",
+  "digest": "fef22a1afb474547d83cc09bfba23c127f1c5e0e9ce3d34a7b7af838e5dbc691"
+}

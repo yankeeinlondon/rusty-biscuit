@@ -328,3 +328,34 @@ test('an uploaded payload outside the output directory or behind a symbolic link
     await fs.rm(elsewhere, {recursive: true, force: true});
   }
 });
+
+test('a scoped run uploads each build status with the binding the bind hook writes, and only the status', async () => {
+  const {out, verifier, records, plan} = await producedOwner(['alpha']);
+  const [record] = records;
+  try {
+    const uploads = {};
+    const bound = [];
+    const bind = async (name, dir, members) => {
+      bound.push({name, members});
+      await fs.writeFile(path.join(dir, 'binding.json'), '{}');
+    };
+    const upload = async (name, files, root) => { uploads[name] = files.map(file => path.relative(root, file)); };
+    assert.equal(await publish({plan, producer: 'linux', out, verifier, upload, jobStatus: 'success', bind}), true);
+    assert.deepEqual(bound, [{name: 'build-status-alpha-linux-alpha', members: ['build-status.json']}]);
+    assert.deepEqual(uploads['build-status-alpha-linux-alpha'], ['build-status.json', 'binding.json']);
+    assert(!uploads[record.artifact].includes('binding.json'), 'the archive is bound by its status digest instead');
+  } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
+test('a binding that cannot be written fails the status upload and leaves it outstanding', async () => {
+  const {out, verifier, plan} = await producedOwner(['alpha']);
+  try {
+    const names = [];
+    const bind = async () => { throw new Error('binding refused'); };
+    const upload = async name => { names.push(name); };
+    assert.equal(await publish({plan, producer: 'linux', out, verifier, upload, jobStatus: 'success', bind}), false);
+    assert(!names.includes('build-status-alpha-linux-alpha'));
+    const ledger = JSON.parse(await fs.readFile(path.join(out, 'publication-ledger.json'), 'utf8'));
+    assert.equal(ledger.records['build-alpha-linux-alpha'].status, undefined);
+  } finally { await fs.rm(out, {recursive: true, force: true}); }
+});

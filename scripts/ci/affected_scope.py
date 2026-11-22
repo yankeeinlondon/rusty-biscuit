@@ -248,6 +248,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
         }
         for suite in (
             "test_affected_scope.py",
+            "test_artifact_binding.py",
             "test_build_key.py",
             "test_build_status.py",
             "test_ci_local.py",
@@ -261,6 +262,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_hosted_observations.py",
             "test_local_evidence.py",
             "test_permission_scope.py",
+            "test_post_merge_report.py",
             "test_publish_gaps.py",
             "test_release_path.py",
             "test_resolved_plan.py",
@@ -3236,6 +3238,24 @@ def mark_reused(cell: dict[str, Any], evidence: dict[str, Any]) -> None:
     cell.pop("backends", None)
 
 
+def mark_known_failure(cell: dict[str, Any], blocking: dict[str, Any]) -> None:
+    """Omit `cell` as a known failure the verifier's `blocking` names, in place.
+
+    The typed sibling of the legacy decision path: the cell carries the
+    disposition instead of an `evidence` locator, and sheds the execution
+    inputs as `mark_reused` does. Its origin is `local` because the failure
+    was observed off this run and `_cell_consistency` admits no other origin
+    for an omitted, evidence-backed cell.
+    """
+    cell["execution"] = "omit"
+    cell["origin"] = "local"
+    cell["state"] = "known-failure"
+    cell["failure_reason"] = blocking["reason"]
+    cell["blocking_evidence"] = blocking
+    for name in ("evidence", "prohibition", "profile", "requires_node", "backends"):
+        cell.pop(name, None)
+
+
 def project_cell(
     cell: dict[str, Any],
     accepted: dict[tuple[str, str, str], dict[str, Any]],
@@ -4163,6 +4183,7 @@ def schedule_environments(
     event: str | None,
     all_environments: bool = False,
     proven_event: str | None = None,
+    selected: Sequence[str] | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Split the table into the environments this run plans and those it does not.
 
@@ -4175,7 +4196,43 @@ def schedule_environments(
     plans only what the pull request could not — as `{name, event}`. With no
     `event`, or with `all_environments`, everything is scheduled and both
     lists are empty; a `proven_event` still applies.
+
+    `selected` (`--environment`, the seed's selection) schedules exactly the
+    named environments whatever their `events` say and defers the rest; it
+    takes no event input.
+
+    ## Errors
+
+    Raises ``RuntimeError`` for an unknown event, a `selected` name the table
+    does not declare or repeats, or `selected` beside an event input.
     """
+    if selected is not None:
+        if event is not None or all_environments or proven_event is not None:
+            raise RuntimeError(
+                "an explicit environment selection takes no event, all-environments, "
+                "or proven-event input"
+            )
+        names = [environment["name"] for environment in environments]
+        for name in selected:
+            if name not in names:
+                raise RuntimeError(
+                    f"--environment {name!r} is not in the environment table; "
+                    f"expected one of {names}"
+                )
+        repeated = sorted({name for name in selected if list(selected).count(name) > 1})
+        if repeated:
+            raise RuntimeError(f"--environment repeats {repeated}")
+        if not selected:
+            raise RuntimeError("an explicit environment selection names no environment")
+        return (
+            [environment for environment in environments if environment["name"] in selected],
+            [
+                {"name": environment["name"], "events": environment_events(environment)}
+                for environment in environments
+                if environment["name"] not in selected
+            ],
+            [],
+        )
     if event is not None and event not in EVENT_NAMES:
         raise RuntimeError(f"unknown event {event!r}; expected one of {list(EVENT_NAMES)}")
     if proven_event is not None and proven_event not in EVENT_NAMES:
@@ -4332,6 +4389,53 @@ def contract_cells(contracts: dict[tuple[str, str], str]) -> list[dict[str, str]
     ]
 
 
+def inherited_candidates(
+    cells: list[dict[str, Any]],
+    package_records: list[dict[str, Any]],
+    environments: list[dict[str, Any]],
+    root: Path,
+    head: str,
+) -> dict[str, Any]:
+    """`{cells, packages, builds}`: the plan the would-be inherited `cells` form if selected.
+
+    `cells` are copied, so the build references derivation attaches stay on
+    the projection.
+    """
+    candidates = copy.deepcopy(cells)
+    builds = derive_build_records(candidates, package_records, environments, root, head)
+    return {"cells": candidates, "packages": package_records, "builds": builds}
+
+
+def inherited_probe(projection: dict[str, Any], inherited: set[tuple[str, str]]) -> dict[str, Any]:
+    """`projection` narrowed to the `(package, gate)` keys finally `inherited`.
+
+    Keeps the package records and build records those cells reference, and a
+    kept build's `consumers` lists only kept cells, so the probe is a minimal
+    plan of exactly the inherited cells (`schema.INHERITED_PROBE_FIELDS`).
+    """
+    cells = [
+        copy.deepcopy(cell) for cell in projection["cells"]
+        if (cell["package"], cell["gate"]) in inherited
+    ]
+    named = {cell["package"] for cell in cells}
+    builds = []
+    for record in projection["builds"]:
+        consumers = sorted(
+            {(cell["environment"], cell["gate"]) for cell in cells if cell.get("build") == record["key"]}
+        )
+        if consumers:
+            builds.append(copy.deepcopy(record) | {
+                "consumers": [{"environment": e, "gate": g} for e, g in consumers],
+            })
+    return {
+        "packages": [
+            copy.deepcopy(record) for record in projection["packages"] if record["package"] in named
+        ],
+        "cells": cells,
+        "builds": builds,
+    }
+
+
 def inherited_blockers(
     cells: list[dict[str, Any]],
     package_records: list[dict[str, Any]],
@@ -4339,24 +4443,26 @@ def inherited_blockers(
     root: Path,
     head: str,
     report_probe: Callable[[dict[str, Any], dict[str, Any]], bool] | None,
+    plan: dict[str, Any] | None = None,
 ) -> dict[tuple[str, str, str], str]:
     """The would-be inherited `cells` that published evidence requires to execute.
 
     Asked over the plan these cells would form if they were selected, builds
-    included, so a result qualifies for an inherited cell exactly as it would
-    for a selected one: same tree or gate-input equivalence, same backends and
-    features, same supersession. The evidence authority picks the reader:
-    `notes` asks `local_evidence.blocking_evidence` over `root`'s notes (with
-    `report_probe`), `r2` takes the `blocked` projection of
-    `evidence-client verify`, which owns report availability itself. Under
-    `paused`, or when the client cannot answer, every cell is blocked: an
-    unreadable authority adds work and never removes it.
+    included (`plan`, the `inherited_candidates` of these arguments, derived
+    here when not supplied), so a result qualifies for an inherited cell
+    exactly as it would for a selected one: same tree or gate-input
+    equivalence, same backends and features, same supersession. The evidence
+    authority picks the reader: `notes` asks `local_evidence.blocking_evidence`
+    over `root`'s notes (with `report_probe`), `r2` takes the `blocked`
+    projection of `evidence-client verify`, which owns report availability
+    itself. Under `paused`, or when the client cannot answer, every cell is
+    blocked: an unreadable authority adds work and never removes it.
     """
     if not cells:
         return {}
-    candidates = copy.deepcopy(cells)
-    builds = derive_build_records(candidates, package_records, environments, root, head)
-    plan = {"cells": candidates, "packages": package_records, "builds": builds}
+    if plan is None:
+        plan = inherited_candidates(cells, package_records, environments, root, head)
+    candidates = plan["cells"]
     authority = evidence_authority(root)
     if authority == "notes":
         import contextlib
@@ -4412,7 +4518,8 @@ def apply_policy_delta(
     group: dict[str, Any],
     coverage_anchors: list[dict[str, Any]],
     blockers: Callable[
-        [list[dict[str, Any]], list[dict[str, Any]]], dict[tuple[str, str, str], str]
+        [list[dict[str, Any]], list[dict[str, Any]]],
+        tuple[dict[tuple[str, str, str], str], dict[str, Any]],
     ],
 ) -> None:
     """Add what current policy requires beyond the diff, and record each anchor.
@@ -4429,9 +4536,11 @@ def apply_policy_delta(
     A covered cell is still not inherited when `blockers(cells, records)`
     reports that published evidence for it (a later failure, or results
     nothing orders) requires execution: the certification proved the anchor,
-    not every commit since, and no later step verifies an inherited cell. It
-    is selected and listed in `reopened_cells`; the anchor and every other
-    inherited cell stand.
+    not every commit since. It is selected and listed in `reopened_cells`; the
+    anchor and every other inherited cell stand. `blockers` also returns the
+    candidate projection it asked about, which the row keeps, narrowed to its
+    final inherited cells, as `inherited_probe` for certification to
+    re-verify.
     """
     full_records = {record["package"]: record for record in required["package_records"]}
     for name in group["environments"]:
@@ -4453,7 +4562,7 @@ def apply_policy_delta(
         }
         proven = {key for key in need if held.get(key) == contracts[key]}
         delta = sorted(set(need) - proven - selected)
-        blocked = blockers(
+        blocked, projection = blockers(
             [need[key] for key in sorted(proven - selected)],
             [full_records[package] for package in sorted({p for p, _ in proven - selected})],
         )
@@ -4492,13 +4601,12 @@ def apply_policy_delta(
                 record = copy.deepcopy(full_records[package])
                 record["selection_reason"] = cell["selection_reason"]
                 selection["package_records"].append(record)
-        coverage_anchors.append({
-            key: value for key, value in entry.items() if key != "covered_cells"
-        } | {
+        coverage_anchors.append(anchor_row(entry) | {
             "policy_delta": [{"package": p, "gate": g} for p, g in delta],
             "inherited_cells": [{"package": p, "gate": g} for p, g in inherited],
             "reopened_cells": [{"package": p, "gate": g} for p, g in reopened],
             "required_cells": contract_cells(contracts),
+            "inherited_probe": inherited_probe(projection, set(inherited)),
         })
     owned: dict[str, set[str]] = {}
     for cell in selection["cells"]:
@@ -4506,6 +4614,17 @@ def apply_policy_delta(
     for record in selection["package_records"]:
         record["gates"] = [gate for gate in schema.GATES if gate in owned.get(record["package"], ())]
     selection["package_records"].sort(key=lambda record: record["package"])
+
+
+def anchor_row(entry: dict[str, Any]) -> dict[str, Any]:
+    """An anchor input `entry` as a plan's coverage anchor row begins.
+
+    The source always carries both `schema.ANCHOR_SOURCE_DIGESTS`, null when
+    the input supplied none.
+    """
+    row = {key: value for key, value in entry.items() if key != "covered_cells"}
+    row["source"] = row["source"] | {name: row["source"].get(name) for name in schema.ANCHOR_SOURCE_DIGESTS}
+    return row
 
 
 def git_changes(anchor: str, head: str, root: Path) -> tuple[list[str], list[str], list[str]]:
@@ -4576,6 +4695,51 @@ def coverage_anchor_groups(
     return groups
 
 
+#: The reasons `--full-recovery-anchors` accepts: those whose shape is a
+#: full-scope fallback with no source run.
+FULL_RECOVERY_REASONS = tuple(
+    reason for reason in schema.ANCHOR_REASONS
+    if schema.ANCHOR_REASON_SHAPES[reason] == ("full", "none")
+)
+
+
+def full_recovery_anchor_input(
+    environments: list[dict[str, Any]], event: str | None, reason: str
+) -> dict[str, Any]:
+    """An anchor input holding one full-scope fallback per environment `event` schedules.
+
+    Stands in for an anchor read that failed or an evidence authority that is
+    unavailable, so the plan still records `coverage_anchors` and
+    `required_cells`. The document is unvalidated here; `coverage_anchor_groups`
+    validates it exactly as it validates a document read with `--anchors`.
+
+    ## Errors
+
+    Raises ``RuntimeError`` for a reason outside `FULL_RECOVERY_REASONS`.
+    """
+    if reason not in FULL_RECOVERY_REASONS:
+        raise RuntimeError(
+            f"--full-recovery-anchors reason {reason!r} is not a full-scope fallback reason; "
+            f"expected one of {list(FULL_RECOVERY_REASONS)}"
+        )
+    values = {
+        "mode": "full", "anchor": None, "reason": reason,
+        "source": {"kind": "none", "run_id": None, "head": None},
+        "covered_cells": None,
+    }
+    scheduled, _, _ = schedule_environments(environments, event)
+    return {
+        "schema_version": schema.ANCHOR_INPUT_SCHEMA_VERSION,
+        "anchors": [
+            {
+                field: environment["name"] if field == "environment" else copy.deepcopy(values[field])
+                for field in schema.ANCHOR_INPUT_ENTRY_FIELDS
+            }
+            for environment in scheduled
+        ],
+    }
+
+
 def calculate_scope(
     files: list[str],
     root: Path,
@@ -4604,6 +4768,7 @@ def calculate_scope(
     release_packages: Sequence[str] | None = None,
     release_eligible: frozenset[str] = frozenset(),
     plan_generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
+    selected_environments: Sequence[str] | None = None,
 ) -> dict[str, Any]:
     """The canonical resolved plan for one event.
 
@@ -4629,6 +4794,12 @@ def calculate_scope(
     (the `ci:all-os` label). `proven_event` names an event whose run already
     validated this tree, so its environments are listed in
     `proven_environments` and planned nowhere. See `schedule_environments`.
+
+    `selected_environments` replaces the event split with an explicit set
+    (`--environment`): exactly those environments bear cells, every other one
+    is deferred, and a cell-less producer joins for a selected guest exactly
+    as under an event. The plan then records no `event`. It excludes every
+    event, anchor, and release input.
 
     `deleted` is the subset of `files` the diff reports as removed. It is a
     separate input because a name-only diff cannot distinguish a deletion from
@@ -4686,6 +4857,7 @@ def calculate_scope(
             files or force_all or deleted or renamed_from or coverage_groups is not None
             or event is not None or all_environments or proven_event is not None
             or accepted_cells or accepted_environments or prohibitions or evidence_rejections
+            or selected_environments is not None
         ):
             raise RuntimeError(
                 "a release-readiness plan selects its packages by name: it takes no "
@@ -4701,8 +4873,10 @@ def calculate_scope(
         ineligible = sorted(name for name in release_packages if name not in release_eligible)
     graph = member_dependency_graph(metadata)
     table = environments
+    if selected_environments is not None and coverage_groups is not None:
+        raise RuntimeError("an explicit environment selection takes no coverage anchors")
     cell_environments, deferred_environments, proven_environments = schedule_environments(
-        table, event, all_environments, proven_event
+        table, event, all_environments, proven_event, selected_environments
     )
     # Producers by demand: a scheduled archive-only guest keeps its producer
     # in the plan's table for builds and preflight, cell-less. Such a producer
@@ -5045,26 +5219,26 @@ def calculate_scope(
         for group, chosen in zip(groups, selections):
             if group["full"]:
                 for name in group["environments"]:
-                    coverage_anchors.append({
-                        key: value
-                        for key, value in group["anchors"][name].items()
-                        if key != "covered_cells"
-                    } | {
+                    coverage_anchors.append(anchor_row(group["anchors"][name]) | {
                         "policy_delta": [],
                         "inherited_cells": [],
                         "reopened_cells": [],
                         "required_cells": contract_cells(required_contracts(chosen, name)),
+                        "inherited_probe": {"packages": [], "cells": [], "builds": []},
                     })
                 continue
             required = project(select_group(
                 [], [], [], True, [by_name[name] for name in group["environments"]]
             ))
-            apply_policy_delta(
-                selection, chosen, required, group, coverage_anchors,
-                lambda cells, records: inherited_blockers(
-                    cells, records, environments, root, head, report_probe
-                ),
-            )
+            def blockers(
+                cells: list[dict[str, Any]], records: list[dict[str, Any]]
+            ) -> tuple[dict[tuple[str, str, str], str], dict[str, Any]]:
+                projection = inherited_candidates(cells, records, environments, root, head)
+                return inherited_blockers(
+                    cells, records, environments, root, head, report_probe, projection
+                ), projection
+
+            apply_policy_delta(selection, chosen, required, group, coverage_anchors, blockers)
     package_records = selection["package_records"]
     cells = selection["cells"]
     source_ids = selection["source_ids"]
@@ -5314,6 +5488,7 @@ def apply_accepted_cells(
     accepted_environments: list[str] | None = None,
     known_failures: list[dict[str, Any]] | None = None,
     plan_generation: int | None = None,
+    blocking_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """The resolved plan with verified evidence applied, selection untouched.
 
@@ -5328,7 +5503,12 @@ def apply_accepted_cells(
     A cell is resolved to reuse when it is `reusable`, is pending execution or
     prohibited, and the accepted set names a passing result for it (under the
     carried plan's generation's rules; see `cell_evidence`). Failing results
-    are diagnostic records, never execution substitutes. Every other cell is
+    are diagnostic records, never execution substitutes. A `blocking_evidence`
+    entry (`read_blocking_evidence`) applies to the same reusable, pending or
+    prohibited cells and is decided before accepted evidence: kind `failure`
+    omits the cell as a `known-failure` carrying the disposition, and kind
+    `conflict` leaves an executing cell executing with the disposition as
+    context (a prohibited cell stays prohibited). Every other cell is
     left exactly as carried, and the cell-derived fields are recomputed from
     the result. Only dispatch cells are touched: an accepted result for a
     requirement the event defers changes nothing, and the reporting
@@ -5370,9 +5550,23 @@ def apply_accepted_cells(
     failures = {
         (entry["package"], entry["environment"], entry["gate"]): entry for entry in (known_failures or [])
     }
+    blocking = {
+        (entry["package"], entry["environment"], entry["gate"]): entry for entry in (blocking_evidence or [])
+    }
     whole_environments = whole_environment_evidence(accepted_environments)
     for cell in applied["cells"]:
         if not cell["reusable"] or cell["state"] not in ("pending", "prohibited"):
+            continue
+        disposition = blocking.get((cell["package"], cell["environment"], cell["gate"]))
+        if disposition is not None:
+            typed = {name: disposition[name] for name in schema.BLOCKING_EVIDENCE_FIELDS}
+            if disposition["kind"] == "failure":
+                mark_known_failure(cell, typed)
+                continue
+            # A conflict is never satisfied by evidence, so no accepted pass
+            # reaches the cell either way.
+            if cell["execution"] == "execute":
+                cell["blocking_evidence"] = typed
             continue
         failure = failures.get((cell["package"], cell["environment"], cell["gate"]))
         if failure is not None and failure.get("test_filter") == cell.get("test_filter"):
@@ -6249,6 +6443,15 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--failure-decision", metavar="FILE", help="apply verified post-merge failures from this exact plan's decision")
     parser.add_argument(
+        "--blocking-evidence",
+        metavar="FILE",
+        help=(
+            "with --apply-to: the verifier's sorted blocking dispositions; a "
+            "failure omits its cell as a known failure, a conflict rides on the "
+            "executing cell. Excludes --failure-decision"
+        ),
+    )
+    parser.add_argument(
         "--accepted-cells",
         metavar="FILE",
         help=(
@@ -6319,10 +6522,22 @@ def parse_args() -> argparse.Namespace:
         ),
     )
     parser.add_argument(
+        "--full-recovery-anchors",
+        metavar="REASON",
+        help=(
+            "plan as --anchors would from a document holding one full-scope "
+            "fallback per environment --event schedules, each carrying REASON "
+            f"(one of {', '.join(FULL_RECOVERY_REASONS)}); for an anchor read "
+            "that failed or an unavailable evidence authority. Requires --event; "
+            "excludes --anchors and everything --anchors excludes"
+        ),
+    )
+    parser.add_argument(
         "--artifact-repo",
         metavar="OWNER/NAME",
         help=(
-            "with --anchors: the repository whose workflow artifacts back hosted "
+            "with --anchors or --full-recovery-anchors: the repository whose "
+            "workflow artifacts back hosted "
             "observations, so a passing retry can supersede a failure on an "
             "inherited cell (as `local_evidence.py verify --artifact-repo`). Read "
             "only while the evidence authority is `notes`"
@@ -6353,6 +6568,18 @@ def parse_args() -> argparse.Namespace:
         help=(
             "an event whose run already validated this tree; its environments "
             "are listed as proven and planned nowhere"
+        ),
+    )
+    parser.add_argument(
+        "--environment",
+        action="append",
+        default=[],
+        metavar="NAME",
+        help=(
+            "plan exactly this environment of the table, whatever its events; "
+            "repeatable (`just ci-seed`). A producer a selected guest needs "
+            "joins cell-less. Requires --all and --resolved-plan and excludes "
+            "every event, anchor, release, and receipt input"
         ),
     )
     parser.add_argument(
@@ -6395,16 +6622,43 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("files", nargs="*", help="changed repository-relative paths")
     args = parser.parse_args(expand_arguments_file(sys.argv[1:]))
+    if args.environment:
+        repeated = sorted({name for name in args.environment if args.environment.count(name) > 1})
+        if repeated:
+            parser.error(f"--environment repeats {', '.join(repeated)}")
+        excluded = [
+            flag for flag, present in (
+                ("--event", args.event), ("--all-environments", args.all_environments),
+                ("--proven-event", args.proven_event), ("--anchors", args.anchors),
+                ("--full-recovery-anchors", args.full_recovery_anchors),
+                ("--artifact-repo", args.artifact_repo),
+                ("--release-packages-file", args.release_packages_file),
+                ("--release-comparison", args.release_comparison),
+                ("--apply-to", args.apply_to), ("--accepted-cells", args.accepted_cells),
+                ("--accepted-environment", args.accepted_environment),
+                ("--evidence-rejections", args.evidence_rejections),
+                ("--deleted", args.deleted), ("--renamed-from", args.renamed_from),
+                ("a file list", args.files),
+            ) if present
+        ]
+        if excluded:
+            parser.error(f"--environment cannot be combined with {', '.join(excluded)}")
+        if not (args.all and args.resolved_plan):
+            parser.error("--environment selects the full workspace: it requires --all and --resolved-plan")
     if bool(args.release_comparison) != bool(args.release_guard):
         parser.error("--release-comparison and --release-guard require one another")
     if args.release_comparison and (args.apply_to or args.release_packages_file):
         parser.error("--release-comparison applies only to a fresh event plan")
     if args.failure_decision and not args.apply_to:
         parser.error("--failure-decision requires --apply-to")
+    if args.blocking_evidence and not args.apply_to:
+        parser.error("--blocking-evidence requires --apply-to")
+    if args.blocking_evidence and args.failure_decision:
+        parser.error("--blocking-evidence and --failure-decision are alternative failure inputs")
     if args.release_packages_file and (
         args.apply_to or args.all or args.files or args.deleted or args.renamed_from
         or args.event or args.all_environments or args.proven_event or args.anchors
-        or args.artifact_repo or args.constraints or args.accepted_cells
+        or args.full_recovery_anchors or args.artifact_repo or args.constraints or args.accepted_cells
         or args.accepted_environment or args.evidence_rejections
     ):
         parser.error(
@@ -6421,8 +6675,29 @@ def parse_args() -> argparse.Namespace:
             "--apply-to, --all, --all-environments, --proven-event, --deleted, "
             "--renamed-from, or a file list"
         )
-    if args.artifact_repo and not args.anchors:
-        parser.error("--artifact-repo probes inherited coverage and needs --anchors")
+    if args.full_recovery_anchors is not None:
+        if args.anchors:
+            parser.error("--full-recovery-anchors replaces the anchor document: it excludes --anchors")
+        if args.full_recovery_anchors not in FULL_RECOVERY_REASONS:
+            parser.error(
+                f"--full-recovery-anchors {args.full_recovery_anchors!r} is not a full-scope "
+                f"fallback reason; expected one of {', '.join(FULL_RECOVERY_REASONS)}"
+            )
+        if not args.event:
+            parser.error("--full-recovery-anchors plans the environments an event schedules: it requires --event")
+        if (
+            args.apply_to or args.all or args.files or args.deleted or args.renamed_from
+            or args.all_environments or args.proven_event
+        ):
+            parser.error(
+                "--full-recovery-anchors derives every diff itself: it cannot be combined "
+                "with --apply-to, --all, --all-environments, --proven-event, --deleted, "
+                "--renamed-from, or a file list"
+            )
+    if args.artifact_repo and not (args.anchors or args.full_recovery_anchors is not None):
+        parser.error(
+            "--artifact-repo probes inherited coverage and needs --anchors or --full-recovery-anchors"
+        )
     if args.apply_to and (
         args.all or args.files or args.constraints or args.deleted or args.renamed_from
         or args.event or args.all_environments or args.proven_event
@@ -6551,6 +6826,57 @@ def read_known_failures(source: str | None, plan_text: str, plan: dict[str, Any]
             raise RuntimeError(f"{source}: /known_failures/{index} repeats {key}")
         seen.add(key)
     return failures
+
+
+def read_blocking_evidence(
+    source: str | None, plan: Any, accepted_cells: list[dict[str, Any]] | None
+) -> list[dict[str, Any]] | None:
+    """The verifier's blocking dispositions for `plan`, or `None` without a file.
+
+    The file is the array the evidence client's decision publishes as its
+    top-level `blocking_evidence`: entries of `{package, environment, gate,
+    kind, reason, references}`, sorted and unique on the cell key. Every entry
+    must name a cell of `plan`, and none may also be an accepted pass: a cell
+    cannot be both satisfied and blocked by the same verification.
+
+    ## Errors
+
+    Raises ``RuntimeError`` naming `source` and the entry's location for the
+    first problem; nothing is applied from a file with any.
+    """
+    if source is None:
+        return None
+    problems = schema.validate_resolved_plan(plan)
+    if problems:
+        raise RuntimeError(f"the plan to apply evidence to is invalid: {problems[0]}")
+    document = schema.loads_strict(Path(source).read_text(encoding="utf-8"))
+    if not isinstance(document, list):
+        raise RuntimeError(f"{source}: blocking evidence must be a JSON list, got {type(document).__name__}")
+    keys = ("package", "environment", "gate")
+    planned = {tuple(cell[key] for key in keys) for cell in plan["cells"]}
+    accepted = {
+        tuple(entry.get(key) for key in keys)
+        for entry in (accepted_cells or [])
+        if entry.get("outcome") == "pass"
+    }
+    previous: tuple[str, ...] | None = None
+    for index, entry in enumerate(document):
+        where = f"{source} /{index}"
+        problems = schema.blocking_evidence_problems(where, entry, keys)
+        if problems:
+            raise RuntimeError(problems[0])
+        key = tuple(entry[name] for name in keys)
+        if previous is not None and key <= previous:
+            raise RuntimeError(
+                f"{where} {'repeats' if key == previous else 'is out of order after'} "
+                f"{'/'.join(previous)}; entries are sorted and unique by package, environment, gate"
+            )
+        previous = key
+        if key not in planned:
+            raise RuntimeError(f"{where} names {'/'.join(key)}, which is not a cell of the plan")
+        if key in accepted:
+            raise RuntimeError(f"{where} blocks {'/'.join(key)}, which the accepted cells also pass")
+    return document
 
 
 def read_prohibitions(directory: str | None) -> dict[str, dict[str, Any]]:
@@ -6720,6 +7046,7 @@ def main() -> None:
             evidence_rejections,
             accepted_environments=args.accepted_environment,
             known_failures=read_known_failures(args.failure_decision, plan_text, carried),
+            blocking_evidence=read_blocking_evidence(args.blocking_evidence, carried, accepted_cells),
             plan_generation=args.plan_generation,
         )
     else:
@@ -6730,9 +7057,11 @@ def main() -> None:
         policy = package_ci_policy(workspace_packages(metadata), runner_labels, root)
         groups = None
         probe = None
-        if args.anchors:
+        if args.anchors or args.full_recovery_anchors is not None:
             groups = coverage_anchor_groups(
-                schema.loads_strict(Path(args.anchors).read_text(encoding="utf-8")),
+                schema.loads_strict(Path(args.anchors).read_text(encoding="utf-8"))
+                if args.anchors
+                else full_recovery_anchor_input(environments, args.event, args.full_recovery_anchors),
                 args.head,
                 root,
             )
@@ -6742,7 +7071,7 @@ def main() -> None:
                 import hosted_observations  # noqa: PLC0415  (only the nightly reaches the network)
 
                 probe = hosted_observations.gh_probe(args.artifact_repo)
-        if args.release_comparison and not args.anchors and args.base != NULL_OID:
+        if args.release_comparison and groups is None and args.base != NULL_OID:
             args.files, args.deleted, args.renamed_from = git_changes(args.base, args.head, root)
         comparison = release_comparison(args, root, workspace_packages(metadata), policy)
         applied = release_diff(args, root, comparison, groups)
@@ -6764,6 +7093,7 @@ def main() -> None:
             event=args.event,
             all_environments=args.all_environments,
             proven_event=args.proven_event,
+            selected_environments=args.environment or None,
             deleted=args.deleted,
             renamed_from=args.renamed_from,
             coverage_groups=groups,

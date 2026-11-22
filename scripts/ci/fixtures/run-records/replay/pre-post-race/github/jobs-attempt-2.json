@@ -1,0 +1,218 @@
+[
+  {
+    "total_count": 16,
+    "jobs": [
+      {
+        "id": 7016,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "Admit CI request",
+        "status": "completed",
+        "conclusion": "failure",
+        "started_at": "2026-11-22T13:00:00Z",
+        "completed_at": "2026-11-22T13:01:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7016",
+        "steps": [
+          {
+            "number": 1,
+            "name": "Set up job",
+            "status": "completed",
+            "conclusion": "success"
+          },
+          {
+            "number": 2,
+            "name": "mode-full",
+            "status": "completed",
+            "conclusion": "skipped"
+          },
+          {
+            "number": 3,
+            "name": "Admit the tested head",
+            "status": "completed",
+            "conclusion": "failure"
+          }
+        ]
+      },
+      {
+        "id": 7017,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "Choose required work",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7017",
+        "steps": []
+      },
+      {
+        "id": 7018,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "build (macos-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7018",
+        "steps": []
+      },
+      {
+        "id": 7019,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "build (ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7019",
+        "steps": []
+      },
+      {
+        "id": 7020,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "build (windows-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7020",
+        "steps": []
+      },
+      {
+        "id": 7021,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / lint (alpha, lint, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7021",
+        "steps": []
+      },
+      {
+        "id": 7022,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / test (alpha, L1, macos-latest, macos-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7022",
+        "steps": []
+      },
+      {
+        "id": 7023,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / test (alpha, L1, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7023",
+        "steps": []
+      },
+      {
+        "id": 7024,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Run package work / test (alpha, L1, windows-latest, windows-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7024",
+        "steps": []
+      },
+      {
+        "id": 7025,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / lint (beta, lint, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7025",
+        "steps": []
+      },
+      {
+        "id": 7026,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / test (beta, L1, macos-latest, macos-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7026",
+        "steps": []
+      },
+      {
+        "id": 7027,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / test (beta, L1, ubuntu-latest, ubuntu-latest)",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7027",
+        "steps": []
+      },
+      {
+        "id": 7028,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Run package work / wsl2 (beta, L1, wsl2-ubuntu, windows-latest) / Run guest tests",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7028",
+        "steps": []
+      },
+      {
+        "id": 7029,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (alpha) / Check required results",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7029",
+        "steps": []
+      },
+      {
+        "id": 7030,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "area-ci (beta) / Check required results",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7030",
+        "steps": []
+      },
+      {
+        "id": 7031,
+        "run_id": 900,
+        "run_attempt": 2,
+        "name": "ci-gate",
+        "status": "completed",
+        "conclusion": "skipped",
+        "started_at": "2026-11-22T13:02:00Z",
+        "completed_at": "2026-11-22T13:02:00Z",
+        "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7031",
+        "steps": []
+      }
+    ]
+  }
+]
