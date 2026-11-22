@@ -68,6 +68,9 @@ pub struct CommandDecision {
     /// opposed to no qualifying evidence.
     pub failed: bool,
     pub conflict: bool,
+    /// The surviving qualifying observation IDs, sorted, when
+    /// [`Self::failed`] or [`Self::conflict`]; empty otherwise.
+    pub survivors: Vec<String>,
 }
 
 /// Resolves `cell`'s command proofs among `groups` at `head` under `policy`.
@@ -215,13 +218,14 @@ pub async fn resolve_command_proofs(
         qualifying.push(observation);
     }
 
-    let decision = |state, reasons, observation, failed, conflict| CommandDecision {
+    let decision = |state, reasons, observation, failed, conflict, survivors| CommandDecision {
         cell: cell.clone(),
         state,
         reasons,
         observation,
         failed,
         conflict,
+        survivors,
     };
     if qualifying.is_empty() {
         let state = if considered == 0 {
@@ -229,7 +233,7 @@ pub async fn resolve_command_proofs(
         } else {
             CellState::Rejected
         };
-        return Ok(decision(state, reasons, None, false, false));
+        return Ok(decision(state, reasons, None, false, false, Vec::new()));
     }
     let mut ancestry: HashMap<(String, String), bool> = HashMap::new();
     let mut survivors = Vec::new();
@@ -247,15 +251,16 @@ pub async fn resolve_command_proofs(
     }
     survivors.sort_by(|left, right| left.id().cmp(right.id()));
     let outcomes: BTreeSet<&str> = survivors.iter().map(|observation| observation.body().outcome.as_str()).collect();
+    let ids = || -> Vec<String> { survivors.iter().map(|observation| observation.id().to_owned()).collect() };
     if outcomes.len() > 1 {
         reasons.push(format!(
             "conflicting-evidence: {label} has both passing and failing command evidence for \
              the same inputs and nothing orders them"
         ));
-        return Ok(decision(CellState::Rejected, reasons, None, false, true));
+        return Ok(decision(CellState::Rejected, reasons, None, false, true, ids()));
     }
     if outcomes.contains("fail") {
-        return Ok(decision(CellState::Rejected, reasons, None, true, false));
+        return Ok(decision(CellState::Rejected, reasons, None, true, false, ids()));
     }
     Ok(decision(
         CellState::Accepted,
@@ -263,6 +268,7 @@ pub async fn resolve_command_proofs(
         Some(survivors[0].id().to_owned()),
         false,
         false,
+        Vec::new(),
     ))
 }
 

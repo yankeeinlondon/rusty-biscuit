@@ -208,7 +208,7 @@ fn l1_everywhere(package: &str) -> Vec<Value> {
 }
 
 fn plan(cells: Vec<Value>) -> Vec<u8> {
-    json!({"schema_version": 8, "cells": cells}).to_string().into_bytes()
+    json!({"schema_version": 10, "cells": cells}).to_string().into_bytes()
 }
 
 fn alpha() -> ReleaseCandidate {
@@ -1001,7 +1001,7 @@ fn the_distribution_proof_binds_the_manifest_head_to_the_tag_and_its_release() {
 
 fn reviewed_request() -> ReleaseRequest {
     let scope = json!({
-        "schema_version": 8, "head": HEAD, "release_scope": {"packages": ["alpha"]},
+        "schema_version": 10, "head": HEAD, "release_scope": {"packages": ["alpha"]},
         "cells": l1_everywhere("alpha"),
     });
     let comparison = json!({
@@ -1151,7 +1151,7 @@ fn authorization_pins_the_blobs_an_attempt_proof_cites() {
     let mut cells = l1_everywhere("alpha");
     cells.extend(l1_everywhere("beta"));
     // A proof is qualified against the plan's environment records.
-    let plan = json!({"schema_version": 8, "cells": cells, "environments": crate::execution::environments()});
+    let plan = json!({"schema_version": 10, "cells": cells, "environments": crate::execution::environments()});
     let scope = request(vec![alpha(), beta()], plan.to_string().into_bytes());
 
     let authorized = ready(world.client.authorize_release(&scope)).expect("authorizes");

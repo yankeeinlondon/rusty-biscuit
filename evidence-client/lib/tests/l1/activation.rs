@@ -106,7 +106,7 @@ fn pins() -> Vec<PinReading> {
 }
 
 fn runtimes() -> Vec<Capabilities> {
-    let mut runtimes = vec![capable(), at("existing", "resolved-plan", 8)];
+    let mut runtimes = vec![capable(), at("existing", "resolved-plan", 9)];
     runtimes.extend(required().map(|(section, generation)| without(section, generation.kind)));
     runtimes
 }
@@ -128,6 +128,10 @@ scenario! {
         Authority::Notes, PinReading::Read(Capabilities::default()), capable() => Legacy, AuthorityNotes;
     staged_readers_with_legacy_writes_until_the_pin_advertises_them:
         Authority::R2, PinReading::Read(without("existing", "resolved-plan")), capable() => Legacy, PinNotCapable;
+    // A pin released before the archive-guard scope was retired reads plan 9
+    // and cannot read the 11 an active planner writes.
+    a_pin_advertising_the_historical_reporting_plan_keeps_legacy_writes:
+        Authority::R2, PinReading::Read(at("existing", "resolved-plan", 9)), capable() => Legacy, PinNotCapable;
     active_when_authority_pin_and_runtime_all_advertise_the_generations:
         Authority::R2, PinReading::Read(capable()), capable() => Active, Enabled;
     missing_incompatible_client_is_refused_credit_and_writes:
@@ -204,7 +208,7 @@ fn a_capable_pin_refuses_a_runtime_missing_or_mismatching_any_required_generatio
 #[test]
 fn the_required_set_is_plan_rule_fifteen_and_this_build_advertises_it() {
     let named: Vec<_> = required().map(|(section, generation)| (section, generation.kind, generation.version)).collect();
-    assert_eq!(named, [("existing", "resolved-plan", 9), ("introduced", "cell_record", 2),
+    assert_eq!(named, [("existing", "resolved-plan", 11), ("introduced", "cell_record", 2),
                        ("introduced", "attempt_proof", 1), ("introduced", "inbox_submission", 2),
                        ("introduced", "hosted_observation_envelope", 2)]);
     assert_eq!(Capabilities::runtime().missing(), Vec::<String>::new());
@@ -238,13 +242,13 @@ fn a_malformed_pin_is_a_located_problem() {
         ("absent introduced", r#"{"compatibility":{"existing":{}}}"#.to_owned(), "invalid-pin-capabilities", "/compatibility/introduced"),
         ("table not an object", compat("[]", "{}"), "invalid-pin-capabilities", "/compatibility/existing"),
         ("null table", compat("{}", "null"), "invalid-pin-capabilities", "/compatibility/introduced"),
-        ("string version", compat(r#"{"resolved-plan":"9"}"#, "{}"), "invalid-pin-capabilities", "/compatibility/existing/resolved-plan"),
+        ("string version", compat(r#"{"resolved-plan":"11"}"#, "{}"), "invalid-pin-capabilities", "/compatibility/existing/resolved-plan"),
         ("every member wrong-typed", compat(r#"{"a":true,"b":null}"#, "{}"), "invalid-pin-capabilities", "/compatibility/existing/a"),
         ("negative version", compat("{}", r#"{"cell_record":-2}"#), "invalid-pin-capabilities", "/compatibility/introduced/cell_record"),
         ("float version", compat("{}", r#"{"cell_record":2.0}"#), "invalid-pin-capabilities", "/compatibility/introduced/cell_record"),
         ("zero version", compat("{}", r#"{"cell_record":0}"#), "invalid-pin-capabilities", "/compatibility/introduced/cell_record"),
         ("empty kind", compat(r#"{"":1}"#, "{}"), "invalid-pin-capabilities", "/compatibility/existing"),
-        ("duplicate key", compat(r#"{"resolved-plan":9,"resolved-plan":8}"#, "{}"), "duplicate-key", "/compatibility/existing"),
+        ("duplicate key", compat(r#"{"resolved-plan":11,"resolved-plan":10}"#, "{}"), "duplicate-key", "/compatibility/existing"),
         ("trailing content", format!("{} {{}}", compat("{}", "{}")), "trailing-content", ""),
         ("too large", " ".repeat(PIN_MAX_BYTES + 1), "document-too-large", ""),
     ];

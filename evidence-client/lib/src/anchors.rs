@@ -12,6 +12,7 @@
 
 mod certify;
 mod coverage;
+mod evaluate;
 mod historical;
 
 use std::collections::BTreeSet;
@@ -21,7 +22,12 @@ use bytes::Bytes;
 pub use certify::{
     CERTIFICATION_EVENTS, COVERAGE_POLICY_VERSION, CertificationArtifact, EnvironmentPolicy, JOBS_MAX_PAGES,
     JOBS_PAGE_SIZE, RunFacts, WORKFLOW_PATH, attempt_jobs, certification_document, certification_document_for,
-    certification_name, certify_protected_run, certify_run, count_audits, legacy_audits_passed, run_jobs,
+    certification_name, certify_run, count_audits, legacy_audits_passed, run_jobs,
+};
+pub use evaluate::{
+    AttemptRefusal, AttemptReport, BUILD_STATUS_MEMBER, BuildStatus, EnvironmentOutcome, OUTCOME_KIND,
+    OUTCOME_SCHEMA_VERSION, OutcomeKind, ProofCell, SCOPED_EVENT, SLICE_PROOF_MEMBER, SliceProof, ValidatedAttempt,
+    build_status_artifact, slice_artifact,
 };
 pub use historical::{ENVIRONMENTS_PATH, HistoricalAnchor, historical_anchors};
 pub use coverage::{CellRef, CoverageDelta, CoverageRequest, coverage_delta};
@@ -102,7 +108,11 @@ impl AnchorResolution {
 
     /// This environment's entry of the planner's anchor input
     /// (`schema.ANCHOR_INPUT_ENTRY_FIELDS`), the document
-    /// `reuse_validation.py nightly-anchors` used to print.
+    /// `reuse_validation.py nightly-anchors` used to print, plus the stored
+    /// envelope's `certification_sha256` and `plan_sha256` in `source` (both
+    /// `null` on full recovery). The planner copies them into the plan's
+    /// coverage anchor so certification can tell whether the anchor it
+    /// inherits from has since moved.
     pub fn anchor_input(&self) -> Json {
         let mut source = Object::new();
         let mut entry = Object::new();
@@ -112,7 +122,9 @@ impl AnchorResolution {
                 source
                     .insert("kind", "nightly-certified")
                     .insert("run_id", Json::uint(anchored.certification.run_id))
-                    .insert("head", Json::string(&anchored.head.0));
+                    .insert("head", Json::string(&anchored.head.0))
+                    .insert("certification_sha256", Json::string(&anchored.envelope.certification_sha256))
+                    .insert("plan_sha256", Json::string(&anchored.envelope.plan_sha256));
                 entry
                     .insert("mode", "incremental")
                     .insert("anchor", Json::string(&anchored.head.0))
@@ -124,7 +136,12 @@ impl AnchorResolution {
                     );
             }
             Self::FullRecovery { reason, .. } => {
-                source.insert("kind", "none").insert("run_id", Json::Null).insert("head", Json::Null);
+                source
+                    .insert("kind", "none")
+                    .insert("run_id", Json::Null)
+                    .insert("head", Json::Null)
+                    .insert("certification_sha256", Json::Null)
+                    .insert("plan_sha256", Json::Null);
                 entry
                     .insert("mode", "full")
                     .insert("anchor", Json::Null)
@@ -518,13 +535,20 @@ impl EvidenceClient {
                 cells.push(key);
             }
         }
-        let request = VerificationRequest::new(
-            self.context.clone(),
-            Scope::Main,
-            ObjectId(certification.head.clone()),
-            plan,
-            cells,
-        )?;
+        let (cited, refused) = self.durable_passes(plan, &ObjectId(certification.head.clone()), cells).await?;
+        Ok(if refused.is_empty() { Ok(cited) } else { Err(refused) })
+    }
+
+    /// Each of `cells`' qualifying durable evidence on main at `head` (a
+    /// `check` may stand on its package's L1), and the decisions of the cells
+    /// that have none. Inbox submissions are never read.
+    pub(crate) async fn durable_passes(
+        &self,
+        plan: Plan,
+        head: &ObjectId,
+        cells: Vec<CellKey>,
+    ) -> Result<(Vec<CitedEvidence>, Vec<CellDecision>), EvidenceError> {
+        let request = VerificationRequest::new(self.context.clone(), Scope::Main, head.clone(), plan, cells)?;
         let result = self.evaluate(&request).await?;
         let mut cited = Vec::new();
         let mut refused = Vec::new();
@@ -545,7 +569,7 @@ impl EvidenceClient {
             }
         }
         cited.sort();
-        Ok(if refused.is_empty() { Ok(cited) } else { Err(refused) })
+        Ok((cited, refused))
     }
 }
 

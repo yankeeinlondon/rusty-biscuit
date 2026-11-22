@@ -20,7 +20,7 @@ const SOURCE: &str = "advisory.json";
 
 fn plan() -> Plan {
     Plan::from_bytes(
-        include_bytes!("../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"),
+        include_bytes!("../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"),
         "plan.json",
     )
     .expect("a valid plan")
@@ -85,7 +85,7 @@ fn an_advisory_round_trips_with_one_typed_outcome_per_requirement() {
     assert_eq!(document["consulted"]["indexes"][1], json!({"key": "rb/main/alpha/b.json", "etag": null}));
     let outcomes = document["outcomes"].as_array().unwrap();
     let read_plan = plan();
-    let evidence_client::qualification::ReportingFacts::Known(reporting) = read_plan.reporting() else { panic!("version 9") };
+    let evidence_client::qualification::ReportingFacts::Known(reporting) = read_plan.reporting() else { panic!("version 11") };
     let reporting_only = reporting.requirements().iter().filter(|row| read_plan.cell(&row.cell).is_none()).count();
     assert_eq!(outcomes.len(), read_plan.cells().len() + reporting_only, "{outcomes:?}");
     assert!(outcomes.iter().any(|outcome| outcome["dispatch"] == false), "reporting-only requirements are reported");
@@ -223,7 +223,7 @@ fn the_reader_is_strict_json() {
 }
 
 #[test]
-fn only_a_version_9_evaluation_of_the_bound_head_is_written() {
+fn only_a_version_11_evaluation_of_the_bound_head_is_written() {
     let mut other = result();
     other.head = Some(ObjectId("e".repeat(40)));
     assert!(matches!(advisory_document(&other, &plan(), binding()), Err(EvidenceError::InvalidInput(_))));
@@ -233,8 +233,8 @@ fn only_a_version_9_evaluation_of_the_bound_head_is_written() {
     let mut unsafe_ref = result();
     unsafe_ref.consulted_inbox[0].reference = "refs/../x".into();
     assert!(matches!(advisory_document(&unsafe_ref, &plan(), binding()), Err(EvidenceError::InvalidInput(_))));
-    let v8 = Plan::from_bytes(json!({"schema_version": 8, "cells": []}).to_string().as_bytes(), "plan.json").expect("plan");
-    assert!(matches!(advisory_document(&result(), &v8, binding()), Err(EvidenceError::InvalidInput(_))));
+    let v10 = Plan::from_bytes(json!({"schema_version": 10, "cells": []}).to_string().as_bytes(), "plan.json").expect("plan");
+    assert!(matches!(advisory_document(&result(), &v10, binding()), Err(EvidenceError::InvalidInput(_))));
     let _: Json = advisory_document(&result(), &plan(), binding()).expect("the control writes");
 }
 
@@ -243,9 +243,9 @@ fn only_a_version_9_evaluation_of_the_bound_head_is_written() {
 /// contracts cannot drift apart.
 #[test]
 fn the_shared_rollup_fixture_reads_against_its_plan() {
-    const PLAN: &[u8] = include_bytes!("../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json");
+    const PLAN: &[u8] = include_bytes!("../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json");
     const FIXTURE: &[u8] =
-        include_bytes!("../../../../scripts/ci/fixtures/ci-evidence-advisory/advisory-v9-reporting.json");
+        include_bytes!("../../../../scripts/ci/fixtures/ci-evidence-advisory/advisory-v11-reporting.json");
     let bound = AdvisoryBinding { plan_sha256: biscuit_hash::sha256_hash_bytes(PLAN), head: ObjectId(HEAD.to_owned()) };
     let advisory = Advisory::from_bytes(FIXTURE, SOURCE, &plan(), &bound).expect("the shared fixture reads");
     let outcomes: Vec<Outcome> = advisory.outcomes.iter().map(|outcome| outcome.outcome).collect();

@@ -4,6 +4,7 @@
 
 pub mod memory;
 pub mod s3_fake;
+pub mod stub_forge;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
@@ -39,11 +40,11 @@ pub fn ready<F: Future>(future: F) -> F::Output {
 /// Qualification samples (and the shared Python corpus) carry only the
 /// fields qualification reads, with no `schema_version`. The production reader
 /// refuses an unversioned plan, so a fixture builder tags its sample as the
-/// version-8 plan it abbreviates before handing it over; an explicit version
+/// version-10 plan it abbreviates before handing it over; an explicit version
 /// is left alone.
 pub fn plan_sample(mut plan: Value) -> Value {
     if let Some(root) = plan.as_object_mut() {
-        root.entry("schema_version").or_insert_with(|| Value::from(8));
+        root.entry("schema_version").or_insert_with(|| Value::from(10));
     }
     plan
 }
@@ -60,7 +61,7 @@ pub fn plan_sample_bytes(bytes: &[u8]) -> Vec<u8> {
         return bytes.to_vec();
     };
     let empty = bytes[open + 1..].iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'}');
-    let tag: &[u8] = if empty { br#""schema_version":8"# } else { br#""schema_version":8,"# };
+    let tag: &[u8] = if empty { br#""schema_version":10"# } else { br#""schema_version":10,"# };
     [&bytes[..=open], tag, &bytes[open + 1..]].concat()
 }
 

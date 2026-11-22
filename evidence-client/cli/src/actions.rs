@@ -1,5 +1,5 @@
 //! The GitHub REST reads of hosted ingestion and pull-request scope
-//! selection: workflow runs, their paged artifacts, artifact archives,
+//! selection: workflow runs, their paged artifacts and attempt jobs, artifact archives,
 //! pull requests, branch tips, and commits. HTTPS only, on the library's ring TLS
 //! configuration, with the token from `GITHUB_TOKEN` or `GH_TOKEN`, which
 //! is sent as a header and never printed.
@@ -116,6 +116,10 @@ impl RunArtifacts for GitHubActions {
 
     async fn artifact_page(&self, run: u64, page: usize) -> Result<Json, EvidenceError> {
         self.get(&format!("/actions/runs/{run}/artifacts?per_page={PAGE_SIZE}&page={page}")).await
+    }
+
+    async fn attempt_jobs_page(&self, run: u64, attempt: u64, page: usize) -> Result<Json, EvidenceError> {
+        self.get(&format!("/actions/runs/{run}/attempts/{attempt}/jobs?per_page={PAGE_SIZE}&page={page}")).await
     }
 
     async fn pull_request(&self, number: u64) -> Result<Json, EvidenceError> {

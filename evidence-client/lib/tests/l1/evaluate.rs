@@ -244,7 +244,7 @@ fn plan_in(environments: &[&str]) -> Plan {
         .iter()
         .map(|environment| json!({"package": "alpha", "environment": environment, "gate": "L1", "reusable": true}))
         .collect();
-    Plan::from_value(&lossless(&json!({"schema_version": 8, "cells": cells})), "plan.json").expect("a valid plan")
+    Plan::from_value(&lossless(&json!({"schema_version": 10, "cells": cells})), "plan.json").expect("a valid plan")
 }
 
 fn lossless(value: &Value) -> Json {

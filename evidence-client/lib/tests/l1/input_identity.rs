@@ -400,7 +400,7 @@ fn a_pass_is_reused_across_docs_only_commits_and_merges_and_refused_when_an_inpu
         proofs: BTreeMap::new(),
     };
     let plan = serde_json::json!({
-        "schema_version": 8,
+        "schema_version": 10,
         "packages": [{"package": "alpha", "input_paths": ["alpha/", "dep/"]}],
         "cells": [{"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true}],
     });

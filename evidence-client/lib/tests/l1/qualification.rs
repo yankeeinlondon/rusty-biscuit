@@ -29,9 +29,10 @@ use evidence_client::contracts::{
 };
 use evidence_client::git_inputs::ObjectId;
 use evidence_client::qualification::{
-    Availability, Candidate, CandidateDocument, CellState, CommandArtifacts, CommandPolicy, Plan, ProofFile,
-    Retained, Source, VerificationRequest, VerificationResult, decide, merge_observations,
-    observation_refusal, resolve_command_proofs, retry_predecessor,
+    Availability, BlockingEvidence, BlockingKind, Candidate, CandidateDocument, CellState, CommandArtifacts,
+    CommandCandidates, CommandPolicy, EvidenceReference, Plan, ProofFile, Retained, Source, VerificationRequest,
+    VerificationResult, decide, decide_with, merge_observations, observation_refusal, resolve_command_proofs,
+    retry_predecessor,
 };
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
 use serde_json::Value;
@@ -1334,7 +1335,7 @@ impl Availability for NoteAvailabilityNone {
 
 fn valid_plan() -> Value {
     serde_json::json!({
-        "schema_version": 8,
+        "schema_version": 10,
         "packages": [{"package": "alpha", "input_paths": ["alpha/"]}],
         "cells": [{
             "package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true,
@@ -1439,7 +1440,7 @@ fn robustness_plan_bytes_are_bounded_and_strictly_loaded() {
     for bytes in [&b"{\"cells\": [], \"cells\": []}"[..], b"{\"cells\": []} trailing", b"", b"\xff"] {
         assert!(matches!(Plan::from_bytes(bytes, "plan.json"), Err(EvidenceError::InvalidInput(_))), "{bytes:?}");
     }
-    Plan::from_bytes(br#"{"schema_version": 8, "cells": []}"#, "plan.json").expect("a minimal plan");
+    Plan::from_bytes(br#"{"schema_version": 10, "cells": []}"#, "plan.json").expect("a minimal plan");
 }
 
 #[test]
@@ -1465,4 +1466,309 @@ fn robustness_every_validated_request_field_is_refused() {
     let empty = VerificationRequest::new(context(), Scope::Main, head, plan(), Vec::new()).expect("an empty request is valid");
     let result = ready(decide(&empty, &[], &commits(), &NoteAvailabilityNone)).expect("decides");
     assert!(result.decisions.is_empty() && result.accepted_evidence.is_empty() && result.rejections.is_empty());
+}
+
+// ---------------------------------------------------------------------------
+// Blocking evidence: the typed failure or conflict behind a blocker
+// ---------------------------------------------------------------------------
+
+const NEWER_FAILURE: &str = "ObservationCollectionTests.test_a_newer_failure_beats_an_older_pass_of_equivalent_inputs-000";
+const UNLINKED_CONFLICT: &str = "ObservationCollectionTests.test_unlinked_disagreeing_observations_on_one_commit_conflict-000";
+const LATER_PASS: &str = "ObservationCollectionTests.test_a_later_passing_commit_restores_reuse_over_an_older_failure-000";
+const CHANGED_INPUTS: &str = "ObservationCollectionTests.test_a_changed_gate_input_on_the_boundary_is_refused-000";
+const NOTES_REF: &str = "refs/notes/ci-local/macos-latest";
+
+/// The note candidate on `environment` holding an observation with `outcome`,
+/// its index, and its collection.
+fn note_with(candidates: &[Candidate], environment: &str, outcome: &str) -> (usize, Value) {
+    candidates
+        .iter()
+        .enumerate()
+        .filter(|(_, candidate)| candidate.environment == environment)
+        .find_map(|(index, candidate)| {
+            let CandidateDocument::Text(text) = &candidate.document else { return None };
+            let collection: Value = serde_json::from_str(text).expect("collection");
+            collection["observations"]
+                .as_array()?
+                .iter()
+                .any(|observation| observation["cell"]["outcome"] == outcome)
+                .then_some((index, collection))
+        })
+        .unwrap_or_else(|| panic!("no {outcome} note on {environment}"))
+}
+
+fn references(result: &VerificationResult, cell: &CellKey) -> Vec<(String, String)> {
+    result.blocking_evidence[cell]
+        .references
+        .iter()
+        .map(|reference| (reference.identifier.clone(), reference.source.clone()))
+        .collect()
+}
+
+fn ids_of(collection: &Value) -> Vec<String> {
+    collection["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .map(|observation| observation["observation_id"].as_str().expect("id").to_owned())
+        .collect()
+}
+
+#[test]
+fn blocking_a_qualifying_failure_cites_every_failing_survivor_with_its_source() {
+    let scenario = Scenario::of(NEWER_FAILURE);
+    let cell = key("beta", "macos-latest", "L1");
+    let (index, collection) = note_with(&scenario.candidates, "macos-latest", "fail");
+    let failure = collection["observations"][0].clone();
+    // A second failure of another run on the same commit: nothing orders the
+    // two, so both survive.
+    let other = variant(&failure, |observation| observation["cell"]["duration_s"] = 13.into());
+    let mut document = collection.clone();
+    document["observations"] = Value::Array(vec![other.clone()]);
+    let index_key = "rb/main/beta/macos-latest/L1/tree-x.json";
+    let mut candidates = scenario.candidates.clone();
+    candidates.push(Candidate {
+        document: CandidateDocument::Value(lossless(&document)),
+        source: Source::Record { index_key: index_key.to_owned(), revision: "rev".to_owned() },
+        ..scenario.candidates[index].clone()
+    });
+
+    let result = scenario.decide(&scenario.plan, &candidates);
+
+    let blocking = &result.blocking_evidence[&cell];
+    assert_eq!(blocking.kind, BlockingKind::Failure);
+    assert_eq!(blocking.kind.as_str(), "failure");
+    assert_eq!(Some(&blocking.reason), result.blocked.get(&cell));
+    assert_eq!(Some(&blocking.reason), decision(&result, &cell).blocker.as_ref());
+    let first = failure["observation_id"].as_str().expect("id").to_owned();
+    let second = other["observation_id"].as_str().expect("id").to_owned();
+    let mut expected = vec![(first.clone(), NOTES_REF.to_owned()), (second.clone(), format!("r2:{index_key}#{second}"))];
+    expected.sort();
+    assert_eq!(references(&result, &cell), expected, "same rank, so identifier order");
+    assert_eq!(result.blocking_evidence.len(), 1, "{:?}", result.blocking_evidence);
+}
+
+#[test]
+fn blocking_a_conflict_cites_passing_and_failing_survivors_in_survivor_order() {
+    let scenario = Scenario::of(UNLINKED_CONFLICT);
+    let cell = key("alpha", "macos-latest", "L1");
+    let (_, collection) = note_with(&scenario.candidates, "macos-latest", "fail");
+
+    let result = scenario.decide(&scenario.plan, &scenario.candidates);
+
+    let blocking = &result.blocking_evidence[&cell];
+    assert_eq!((blocking.kind, blocking.kind.as_str()), (BlockingKind::Conflict, "conflict"));
+    assert_eq!(Some(&blocking.reason), result.blocked.get(&cell));
+    let cited: Vec<String> = blocking.references.iter().map(|reference| reference.identifier.clone()).collect();
+    assert_eq!(cited, decision(&result, &cell).candidates, "every candidate qualified and survived");
+    let mut ids = ids_of(&collection);
+    ids.sort();
+    assert_eq!(cited, ids);
+    let outcomes: BTreeSet<&str> = collection["observations"]
+        .as_array()
+        .expect("observations")
+        .iter()
+        .map(|observation| observation["cell"]["outcome"].as_str().expect("outcome"))
+        .collect();
+    assert_eq!(outcomes, BTreeSet::from(["fail", "pass"]));
+    assert!(blocking.references.iter().all(|reference| reference.source == NOTES_REF));
+}
+
+#[test]
+fn blocking_an_ordered_retry_or_a_descendant_pass_leaves_none() {
+    for (id, package) in [(RETRY_PASSES, "alpha"), (LATER_PASS, "beta")] {
+        let scenario = Scenario::of(id);
+        let result = scenario.decide(&scenario.plan, &scenario.candidates);
+        let cell = key(package, "macos-latest", "L1");
+        assert_eq!(decision(&result, &cell).state, CellState::Accepted, "{id}");
+        assert!(result.blocking_evidence.is_empty(), "{id}: {:?}", result.blocking_evidence);
+    }
+}
+
+#[test]
+fn blocking_a_failure_whose_gate_inputs_changed_leaves_none() {
+    let scenario = Scenario::of(CHANGED_INPUTS);
+    let cell = key("alpha", "macos-latest", "L1");
+    let (index, mut collection) = note_with(&scenario.candidates, "macos-latest", "pass");
+    let failed = variant(&collection["observations"][0], |observation| {
+        let cell = &mut observation["cell"];
+        cell["outcome"] = "fail".into();
+        cell["exit_code"] = 100.into();
+        cell["counts"]["failed"] = 1.into();
+        cell["counts"]["passed"] = 3.into();
+        cell["failed_tests"] = serde_json::json!(["suite::boom"]);
+    });
+    collection["observations"] = Value::Array(vec![failed]);
+    let mut candidates = scenario.candidates.clone();
+    candidates[index].document = CandidateDocument::Value(lossless(&collection));
+
+    let result = scenario.decide(&scenario.plan, &candidates);
+
+    let decided = decision(&result, &cell);
+    assert!(codes(decided).contains(&"gate-inputs-changed"), "{decided:?}");
+    assert!(!result.blocked.contains_key(&cell), "{:?}", result.blocked);
+    assert!(result.blocking_evidence.is_empty(), "{:?}", result.blocking_evidence);
+}
+
+#[test]
+fn blocking_a_narrowed_failure_never_blocks_the_whole_cell() {
+    let scenario = Scenario::of(NEWER_FAILURE);
+    let cell = key("beta", "macos-latest", "L1");
+    let (index, mut collection) = note_with(&scenario.candidates, "macos-latest", "fail");
+    let narrowed = variant(&collection["observations"][0], |observation| {
+        observation["cell"]["test_filter"] = "test(beta::boom)".into();
+    });
+    collection["observations"] = Value::Array(vec![narrowed]);
+    let mut candidates = scenario.candidates.clone();
+    candidates[index].document = CandidateDocument::Value(lossless(&collection));
+
+    let result = scenario.decide(&scenario.plan, &candidates);
+
+    assert!(!result.blocked.contains_key(&cell), "{:?}", result.blocked);
+    assert!(result.blocking_evidence.is_empty(), "{:?}", result.blocking_evidence);
+}
+
+#[test]
+fn blocking_a_failed_l1_never_blocks_its_check() {
+    let scenario = Scenario::of(NEWER_FAILURE);
+    let mut plan = scenario.plan.clone();
+    let l1 = l1_index(&plan, "beta", "macos-latest");
+    add_cell(&mut plan, l1, |cell| {
+        cell["gate"] = "check".into();
+        cell["reusable"] = true.into();
+    });
+    let result = scenario.decide(&plan, &scenario.candidates);
+    let l1 = key("beta", "macos-latest", "L1");
+    let check = key("beta", "macos-latest", "check");
+    assert_eq!(result.blocking_evidence[&l1].kind, BlockingKind::Failure);
+    assert_ne!(decision(&result, &check).state, CellState::Accepted);
+    assert!(!result.blocking_evidence.contains_key(&check), "{:?}", result.blocking_evidence);
+
+    let mut dependents = scenario.plan.clone();
+    let l1_row = l1_index(&dependents, "beta", "macos-latest");
+    add_cell(&mut dependents, l1_row, |cell| {
+        cell["gate"] = "check".into();
+        cell["reusable"] = false.into();
+        cell["dependents"] = serde_json::json!(["gamma"]);
+    });
+    let result = scenario.decide(&dependents, &scenario.candidates);
+    assert!(!result.blocking_evidence.contains_key(&check), "{:?}", result.blocking_evidence);
+}
+
+#[test]
+fn blocking_one_observation_in_two_documents_is_cited_once() {
+    let scenario = Scenario::of(NEWER_FAILURE);
+    let cell = key("beta", "macos-latest", "L1");
+    let (index, collection) = note_with(&scenario.candidates, "macos-latest", "fail");
+    let mut candidates = scenario.candidates.clone();
+    candidates.push(Candidate {
+        source: Source::Record { index_key: "rb/main/beta/macos-latest/L1/tree-x.json".to_owned(), revision: "rev".to_owned() },
+        ..scenario.candidates[index].clone()
+    });
+
+    let result = scenario.decide(&scenario.plan, &candidates);
+
+    assert_eq!(references(&result, &cell), [(ids_of(&collection)[0].clone(), NOTES_REF.to_owned())]);
+}
+
+#[test]
+fn blocking_evidence_is_never_empty_and_unique_by_identifier_and_source() {
+    let reference = |identifier: &str, source: &str| EvidenceReference { identifier: identifier.to_owned(), source: source.to_owned() };
+    assert_eq!(BlockingEvidence::new(BlockingKind::Failure, "why".to_owned(), []), None);
+    let built = BlockingEvidence::new(
+        BlockingKind::Conflict,
+        "why".to_owned(),
+        [reference("b", "r2:k#b"), reference("a", "r2:k#a"), reference("b", "r2:k#b"), reference("b", "inbox:x@c#b")],
+    )
+    .expect("nonempty");
+    assert_eq!(built.references, [reference("b", "r2:k#b"), reference("a", "r2:k#a"), reference("b", "inbox:x@c#b")]);
+}
+
+/// A reporting plan decides lint and check cells from command evidence; a
+/// command failure or conflict cites the surviving command observations by
+/// the locator each was read from.
+#[test]
+fn blocking_a_reporting_check_cites_its_own_command_survivors_never_its_l1() {
+    let check = key("alpha", "ubuntu-latest", "check");
+    let l1 = key("alpha", "ubuntu-latest", "L1");
+    let plan = || {
+        Plan::from_value(&lossless(&crate::execution::v11_plan_document(|_| {})), "plan.json").expect("a valid plan")
+    };
+    let git = || Commits(BTreeMap::from([(crate::execution::HEAD.to_owned(), (crate::execution::TREE.to_owned(), Vec::new()))]));
+    let l1_failure = crate::execution::collection("ubuntu-latest", "fail", None);
+    let l1_id = l1_failure["observations"][0]["observation_id"].as_str().expect("id").to_owned();
+    let index_key = format!("rb/main/alpha/ubuntu-latest/L1/tree-{}.json", crate::execution::TREE);
+    let candidate = Candidate {
+        environment: "ubuntu-latest".to_owned(),
+        commit: ObjectId(crate::execution::HEAD.to_owned()),
+        rank: 0,
+        source: Source::Record { index_key: index_key.clone(), revision: "rev".to_owned() },
+        document: CandidateDocument::Value(lossless(&l1_failure)),
+        found_for: Vec::new(),
+        proofs: BTreeMap::new(),
+    };
+    let command = |outcome: &str, run: &str| {
+        let mut body = command_body(outcome);
+        body.invocation.dependents = Vec::new();
+        body.status = artifact("status-alpha-check-ubuntu-latest/status.json", &STATUS.replace(r#"["beta"]"#, "[]"));
+        body.run.run_id = run.to_owned();
+        CommandObservation::new(body).expect("a valid command observation")
+    };
+    let decide_commands_located = |observations: Vec<CommandObservation>, located: bool, artifacts: BTreeMap<String, CommandArtifacts>| {
+        let request = VerificationRequest::every_cell(context(), Scope::Main, ObjectId(crate::execution::HEAD.to_owned()), plan())
+            .expect("request");
+        let mut commands = CommandCandidates { artifacts, ..CommandCandidates::default() };
+        for observation in &observations {
+            if located {
+                commands.locators.insert(
+                    observation.id().to_owned(),
+                    (format!("r2:rb/main/alpha/ubuntu-latest/check/x.json#{}", observation.id()), Some("rev".to_owned())),
+                );
+            }
+        }
+        commands.groups.insert(
+            check.clone(),
+            observations.into_iter().map(|observation| CommandGroup::new(vec![observation]).expect("a group")).collect(),
+        );
+        ready(decide_with(&request, std::slice::from_ref(&candidate), &commands, &git(), &crate::execution::Bytes))
+            .expect("decides")
+    };
+    let decide_commands = |observations, located| decide_commands_located(observations, located, BTreeMap::new());
+    let decide_commands_with = |observations, artifacts| decide_commands_located(observations, true, artifacts);
+
+    let only_l1 = decide_commands(Vec::new(), true);
+    assert_eq!(only_l1.blocking_evidence[&l1].kind, BlockingKind::Failure);
+    assert_eq!(references(&only_l1, &l1), [(l1_id.clone(), format!("r2:{index_key}#{l1_id}"))]);
+    assert!(!only_l1.blocking_evidence.contains_key(&check), "{:?}", only_l1.blocking_evidence);
+
+    let failure = command("fail", "501");
+    let failure_id = failure.id().to_owned();
+    let failed = decide_commands(vec![failure.clone()], true);
+    let blocking = &failed.blocking_evidence[&check];
+    assert_eq!(blocking.kind, BlockingKind::Failure);
+    assert_eq!(Some(&blocking.reason), failed.blocked.get(&check));
+    assert_eq!(
+        references(&failed, &check),
+        [(failure_id.clone(), format!("r2:rb/main/alpha/ubuntu-latest/check/x.json#{failure_id}"))]
+    );
+
+    let pass = command("pass", "500");
+    let mut expected = vec![pass.id().to_owned(), failure_id.clone()];
+    expected.sort();
+    let mut artifacts = proven(&pass);
+    let status = STATUS.replace(r#"["beta"]"#, "[]");
+    artifacts.values_mut().for_each(|supplied| {
+        supplied.status = Some(status.clone().into_bytes());
+        supplied.proof = Some(crate::execution::command_proof(&check, &["lib", "test"]));
+    });
+    let conflict = decide_commands_with(vec![pass, failure.clone()], artifacts);
+    let blocking = &conflict.blocking_evidence[&check];
+    assert_eq!(blocking.kind, BlockingKind::Conflict, "{:?}", decision(&conflict, &check));
+    assert_eq!(Some(&blocking.reason), conflict.blocked.get(&check));
+    let cited: Vec<&str> = blocking.references.iter().map(|reference| reference.identifier.as_str()).collect();
+    assert_eq!(cited, expected);
+
+    let unlocated = decide_commands(vec![failure], false);
+    assert!(unlocated.blocked.contains_key(&check), "still blocked");
+    assert!(!unlocated.blocking_evidence.contains_key(&check), "no source, so nothing to cite");
 }

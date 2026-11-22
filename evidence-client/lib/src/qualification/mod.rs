@@ -31,7 +31,7 @@ use crate::storage::{ETag, ObjectKey};
 pub use advisory::{ADVISORY_KIND, ADVISORY_SCHEMA_VERSION, Advisory, AdvisoryBinding, advisory_document};
 pub use commands::{CommandArtifacts, CommandDecision, CommandPolicy, resolve_command_proofs};
 pub use decision::{
-    DECISION_SCHEMA_VERSION, DecisionBinding, accepted_json, accepted_text, blocked_json, decision_document,
+    DECISION_SCHEMA_VERSION, DecisionBinding, accepted_json, accepted_text, blocked_json, blocking_evidence_json, decision_document,
     rejections_file_text, rejections_json,
 };
 pub use inbox::{InboxReader, InboxRefVersion, InboxRound, InboxSnapshot, VerifiedInbox, persist_inbox};
@@ -46,8 +46,9 @@ pub use plan::reporting::{
     Coverage, CoverageGap, CoverageMode, FreshOutputGuard, Reporting, ReportingEnvironment, Requirement,
 };
 pub use resolve::{
-    AcceptedEvidence, Availability, Candidate, CandidateDocument, ProofFile, Rejection,
-    Resolution, Retained, Source, UNRECORDED_MEASUREMENT, observation_refusal, resolve,
+    AcceptedEvidence, Availability, BlockingEvidence, BlockingKind, Candidate, CandidateDocument,
+    EvidenceReference, ProofFile, Rejection, Resolution, Retained, Source, UNRECORDED_MEASUREMENT,
+    observation_refusal, resolve,
 };
 
 /// What to evaluate: a validated plan, the cells of it to decide, and the
@@ -350,6 +351,12 @@ pub struct VerificationResult {
     /// `blocking_evidence`, which `affected_scope.inherited_blockers` reads.
     pub blocked: BTreeMap<CellKey, String>,
     pub known_failures: BTreeMap<CellKey, Object>,
+    /// The typed failure or conflict behind a requested cell's blocker.
+    /// After [`finish`], every entry's cell has a decision whose blocker is
+    /// that entry's reason and is in [`Self::failures`] or
+    /// [`Self::conflicts`]; any other blocker (unavailability, integrity,
+    /// churn) has none.
+    pub blocking_evidence: BTreeMap<CellKey, BlockingEvidence>,
     /// `git_inputs::policy_digest()`: the gate-input policy decisions used.
     pub policy_digest: String,
     /// Every index and legacy key read, sorted by key, with the version seen.
@@ -517,17 +524,29 @@ fn project_commands(request: &VerificationRequest, resolution: Resolution, comma
     let mut blocked = resolution.blocked;
     let mut failures = resolution.failures;
     let mut conflicts = resolution.conflicts;
+    let mut blocking_evidence = resolution.blocking_evidence;
     for (cell, command) in &commands.decided {
         rejections.extend(command.reasons.iter().filter(|reason| !rejections.contains(reason)).cloned().collect::<Vec<_>>());
         if command.failed || command.conflict {
-            let reason = if command.conflict {
+            let (kind, reason) = if command.conflict {
                 conflicts.insert(cell.clone());
-                "passing and failing command results for its inputs that nothing orders"
+                (BlockingKind::Conflict, "passing and failing command results for its inputs that nothing orders")
             } else {
                 failures.insert(cell.clone());
-                "a qualifying command failure that no passing retry supersedes"
+                (BlockingKind::Failure, "a qualifying command failure that no passing retry supersedes")
             };
             blocked.insert(cell.clone(), reason.to_owned());
+            // A survivor without a locator names no source, so it is not cited.
+            let references = command.survivors.iter().filter_map(|identifier| {
+                commands.candidates.locators.get(identifier).map(|(source, _)| EvidenceReference {
+                    identifier: identifier.clone(),
+                    source: source.clone(),
+                })
+            });
+            match BlockingEvidence::new(kind, reason.to_owned(), references) {
+                Some(evidence) => blocking_evidence.insert(cell.clone(), evidence),
+                None => blocking_evidence.remove(cell),
+            };
         }
     }
     VerificationResult {
@@ -536,6 +555,7 @@ fn project_commands(request: &VerificationRequest, resolution: Resolution, comma
         accepted_evidence: resolution.accepted,
         blocked,
         known_failures: resolution.known_failures,
+        blocking_evidence,
         policy_digest: crate::git_inputs::policy_digest().to_owned(),
         failures,
         conflicts,
@@ -547,7 +567,7 @@ fn project_commands(request: &VerificationRequest, resolution: Resolution, comma
 /// Binds `result`, decided for `evaluation`, to `request`: classifies every
 /// evaluated cell's [`Outcome`], then keeps only the requested cells in the
 /// dispatch projections (decisions, accepted entries, blockers, known
-/// failures).
+/// failures, blocking evidence).
 pub(crate) fn finish(request: &VerificationRequest, evaluation: &VerificationRequest, mut result: VerificationResult) -> VerificationResult {
     result.head = Some(request.head().clone());
     result.scope = Some(request.scope().clone());
@@ -567,6 +587,15 @@ pub(crate) fn finish(request: &VerificationRequest, evaluation: &VerificationReq
     result.accepted_evidence.retain(|accepted| !advisory.contains(&accepted.cell));
     result.blocked.retain(|cell, _| !advisory.contains(cell));
     result.known_failures.retain(|cell, _| !advisory.contains(cell));
+    let blockers: BTreeMap<&CellKey, &str> = result
+        .decisions
+        .iter()
+        .filter_map(|decision| Some((&decision.cell, decision.blocker.as_deref()?)))
+        .collect();
+    let (failures, conflicts) = (&result.failures, &result.conflicts);
+    result.blocking_evidence.retain(|cell, evidence| {
+        blockers.get(cell) == Some(&evidence.reason.as_str()) && (failures.contains(cell) || conflicts.contains(cell))
+    });
     result
 }
 

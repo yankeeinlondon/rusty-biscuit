@@ -182,7 +182,7 @@ fn plan_bytes(head: u8, cells: &[PlanCell<'_>], anchor: Value) -> Vec<u8> {
             json!({"package": package, "environment": ENV, "gate": gate, "execution": execution, "state": state, "reusable": reusable})
         })
         .collect();
-    json!({"schema_version": 8, "head": commit(head), "cells": cells, "coverage_anchors": [anchor]}).to_string().into_bytes()
+    json!({"schema_version": 10, "head": commit(head), "cells": cells, "coverage_anchors": [anchor]}).to_string().into_bytes()
 }
 
 /// The certification `head`'s run earns over `plan`.
@@ -554,7 +554,7 @@ fn a_missing_invalid_or_unreadable_anchor_recovers_fully() {
     let fallback = canonical(&other_policy[0].anchor_input());
     assert_eq!(
         fallback,
-        r#"{"anchor":null,"covered_cells":null,"environment":"wsl2-ubuntu","mode":"full","reason":"policy-uncertified","source":{"head":null,"kind":"none","run_id":null}}"#
+        r#"{"anchor":null,"covered_cells":null,"environment":"wsl2-ubuntu","mode":"full","reason":"policy-uncertified","source":{"certification_sha256":null,"head":null,"kind":"none","plan_sha256":null,"run_id":null}}"#
     );
 }
 
@@ -619,7 +619,7 @@ fn an_inherited_cell_with_a_later_failure_or_conflict_is_reopened() {
         .iter()
         .map(|package| json!({"package": package, "environment": ENV, "gate": "L1", "reusable": true}))
         .collect();
-    let candidates = Plan::from_value(&lossless(&json!({"schema_version": 8, "cells": candidates})), "candidates.json").expect("a plan");
+    let candidates = Plan::from_value(&lossless(&json!({"schema_version": 10, "cells": candidates})), "candidates.json").expect("a plan");
     let all = cells(&[("alpha", "L1"), ("beta", "L1"), ("gamma", "L1"), ("delta", "L1")]);
     let request = CoverageRequest {
         environment: ENV.to_owned(),
@@ -909,7 +909,7 @@ fn frozen_certification_matrix_edits_never_anchor() {
         .filter(|case| case_name(case).starts_with("NightlyAnchorTests.test_certification_input_matrix_every_edit_loses_the_anchor"))
         .collect();
     assert_eq!(cases.len(), 84);
-    let plan = br#"{"cells":[],"schema_version":8}"#;
+    let plan = br#"{"cells":[],"schema_version":10}"#;
     let plan_identity = identity(&canonical(&load_strict(plan, 1024).expect("plan")));
     let plan_sha256 = sha256(plan);
     let (anchor, current) = ("2".repeat(40), "3".repeat(40));
@@ -1171,38 +1171,4 @@ fn historical_audits_require_a_nonempty_complete_successful_audit_set() {
     )]), Mutex::new(0));
     assert!(ready(legacy_audits_passed(&malformed, "o/r", 9)).is_err());
     assert!(ready(legacy_audits_passed(&job_pages(&[100; JOBS_MAX_PAGES]), "o/r", 9)).is_err());
-}
-
-#[test]
-fn a_recheck_certifies_a_completed_environment_when_another_build_fails() {
-    use evidence_client::anchors::certify_protected_run;
-
-    let mut plan: Value = serde_json::from_slice(&simple_run(1).plan).unwrap();
-    plan["packages"] = json!([{"package":"alpha", "area":"alpha", "gates":["L1"]}]);
-    let mut windows_cell = plan["cells"][0].clone();
-    windows_cell["environment"] = json!("windows-latest");
-    plan["cells"].as_array_mut().unwrap().push(windows_cell);
-    let mut windows_anchor = plan["coverage_anchors"][0].clone();
-    windows_anchor["environment"] = json!("windows-latest");
-    plan["coverage_anchors"].as_array_mut().unwrap().push(windows_anchor);
-    let bytes = plan.to_string().into_bytes();
-    let run = RunFacts { run_id: 18, attempt: 2, head: commit(1), tree: tree(1) };
-    let policy = [policy(), EnvironmentPolicy::new("windows-latest", &["workflow_dispatch"])];
-    let jobs = [
-        lossless(&json!({"name":"ci-gate","conclusion":"failure"})),
-        lossless(&json!({"name":"area-ci (alpha) / Check required results","conclusion":"failure"})),
-        lossless(&json!({"name":format!("area-ci (alpha) / wsl2 (alpha, L1, {ENV}, windows-latest) / Run guest tests"), "conclusion":"success"})),
-        lossless(&json!({"name":"build (windows-latest)","conclusion":"failure"})),
-    ];
-    let witnessed = BTreeSet::from([CellKey { package: "alpha".to_owned(), gate: "L1".to_owned(), environment: ENV.to_owned() }]);
-    let missing_output = certify_protected_run(&bytes, "recheck.json", &run, "workflow_dispatch", &policy, &jobs, &BTreeSet::new()).unwrap();
-    assert!(missing_output.iter().all(|item| !item.certified));
-    let results = certify_protected_run(&bytes, "recheck.json", &run, "workflow_dispatch", &policy, &jobs, &witnessed).unwrap();
-    assert_eq!(results.iter().map(|item| (item.environment.as_str(), item.certified)).collect::<Vec<_>>(),
-               [(ENV, true), ("windows-latest", false)]);
-    let cancelled = lossless(&json!({"name":"ci-gate","conclusion":"cancelled"}));
-    let mut jobs = jobs;
-    jobs[0] = cancelled;
-    let results = certify_protected_run(&bytes, "recheck.json", &run, "workflow_dispatch", &policy, &jobs, &witnessed).unwrap();
-    assert!(results.iter().all(|item| !item.certified));
 }

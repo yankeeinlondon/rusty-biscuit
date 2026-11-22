@@ -47,10 +47,35 @@ fn the_plan_generation_written_and_the_generation_read_match_schema_py() {
     const { assert!(contracts::RESOLVED_PLAN_SCHEMA_VERSION < contracts::REPORTING_PLAN_SCHEMA_VERSION) };
 }
 
+/// The generations read only as stored history, and the retired field they
+/// carry, agree with the generated contract.
+#[test]
+fn the_historical_plan_generations_match_the_frozen_contract() {
+    let contract: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../.github/ci/schemas/contract.json")).expect("JSON");
+    let plan = &contract["resolved_plan"];
+    let historical: Vec<u64> =
+        plan["historical_schema_versions"].as_array().expect("a list").iter().filter_map(serde_json::Value::as_u64).collect();
+    assert_eq!(historical, evidence_client::scope::HISTORICAL_PLAN_SCHEMA_VERSIONS);
+    assert_eq!(plan["historical_reporting_schema_version"], contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION);
+    assert_eq!(plan["historical_document"], serde_json::json!({"archive_guard": true}));
+    assert_eq!(plan["readable_schema_versions"], serde_json::json!([
+        contracts::RESOLVED_PLAN_SCHEMA_VERSION, contracts::REPORTING_PLAN_SCHEMA_VERSION
+    ]));
+    assert!(plan["document"].get("archive_guard").is_none(), "the current generations retired the scan scope");
+}
+
 #[test]
 fn results_generation_matches_ci_rollup() {
     let rollup = include_str!("../../../../scripts/ci-rollup.rs");
     assert_eq!(version("results"), assigned(rollup, "RESULT_SCHEMA_VERSION"));
+}
+
+#[test]
+fn slice_proof_generation_matches_ci_rollup() {
+    let rollup = include_str!("../../../../scripts/ci-rollup.rs");
+    assert!(rollup.contains(r#"const COVERAGE_PROOF_KIND: &str = "ci_slice_proof";"#), "the rollup writes another kind");
+    assert_eq!(version("ci_slice_proof"), assigned(rollup, "COVERAGE_PROOF_SCHEMA_VERSION"));
 }
 
 #[test]
@@ -72,4 +97,14 @@ fn introduced_documents_advertise_their_current_generations_and_names_are_unique
     kinds.dedup();
     assert_eq!(kinds.len(), total, "a document kind is listed twice");
     assert!(contracts::generation("no-such-document").is_none());
+}
+
+/// `anchors certify` writes `outcome.json` as `anchor_certification_outcome`
+/// version 1 (asserted on the written bytes in `certify_attempt`), so
+/// `evidence-client compatibility` advertises that generation.
+#[test]
+fn the_certification_outcome_the_client_writes_is_advertised() {
+    assert_eq!(version("anchor_certification_outcome"), 1);
+    // Written by Python and read by no client code, so not advertised.
+    assert!(contracts::generation("ci_post_merge_record").is_none());
 }

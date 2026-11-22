@@ -7,7 +7,7 @@ use crate::producers::{Host, stderr};
 fn plan(host: &Host) -> std::path::PathBuf {
     let path = host.path("plan.json");
     let plan = serde_json::json!({
-        "schema_version": 8,
+        "schema_version": 10,
         "head": host.head,
         "cells": [{"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true}],
     });

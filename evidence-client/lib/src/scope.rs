@@ -26,8 +26,8 @@ pub const RESOLVED_PLAN_SCHEMA_VERSION: u64 = crate::contracts::RESOLVED_PLAN_SC
 pub const REPORTING_PLAN_SCHEMA_VERSION: u64 = crate::contracts::REPORTING_PLAN_SCHEMA_VERSION as u64;
 
 /// `schema.HISTORICAL_PLAN_SCHEMA_VERSIONS`: generations a receipt may carry
-/// only as stored history. Each carries [`HISTORICAL_PLAN_FIELDS`]; a current
-/// path recalculates rather than replaying one ([`current_scope`]).
+/// only as stored history. Each carries the retired `archive_guard`; a
+/// current path recalculates rather than replaying one ([`current_scope`]).
 pub const HISTORICAL_PLAN_SCHEMA_VERSIONS: &[u64] = &[7, 8, 9];
 /// `schema.HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION`: the historical
 /// generation that carries [`REPORTING_PLAN_FIELDS`].

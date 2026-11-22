@@ -35,6 +35,7 @@ pub mod recording;
 pub mod release;
 pub mod retention;
 pub mod reuse;
+pub mod run_records;
 pub mod scope;
 pub mod storage;
 

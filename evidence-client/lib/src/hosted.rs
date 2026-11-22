@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use crate::canonical::{Json, Object, canonical, identity, load_strict, observation_identity};
 use crate::client::EvidenceClient;
 use crate::contracts::{
-    ArchiveProof, ArtifactRef, AttemptProof, COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, CommandObservation,
+    ArchiveProof, ArtifactRef, AttemptProof, COLLECTION_SCHEMA_VERSION, CommandObservation,
     CommandObservationBody, CommandRun, Companion, ENVIRONMENTS, Invocation, MEMBER_LIMIT, OriginalContext, ProofSubject,
     Selection, SupplementalRef, Tools,
     merge_proof, read_proofs, subject_problems, validate_collection, validate_completion_record, validate_observation,
@@ -35,6 +35,7 @@ use crate::git_inputs::{GitObjects, ObjectId};
 use crate::keys::{CellKey, RepositoryContext, Scope};
 use crate::pending::{AppendResult, PendingStore, SourceContext};
 use crate::qualification::{Plan, ProofFile};
+use crate::run_records::{self, Producer};
 use crate::recording::capture::{
     self, ActualBuild, AttemptOutcome, CheckoutInspector, CommandCapture, CompanionOutcome, FinishRequest, ProofWrites,
 };
@@ -66,8 +67,12 @@ pub const MAIN_BRANCH: &str = "main";
 /// The events of a run on [`MAIN_BRANCH`] that are imported into `main`: the
 /// post-merge run, the nightly recovery run, and a manual run.
 pub const MAIN_EVENTS: [&str; 3] = ["push", "schedule", "workflow_dispatch"];
-/// The artifact `ci.yml`'s scope job uploads the resolved plan as.
+/// The artifact `ci.yml`'s scope job uploads the resolved plan as. A scoped
+/// `main` run (a push or a re-check) uploads it per attempt instead, as
+/// `ci-resolved-plan-<attempt>` ([`crate::run_records::attempt_artifact`]).
 pub const PLAN_ARTIFACT: &str = "ci-resolved-plan";
+/// The display name of `ci.yml`'s scope job, which uploads the plan.
+pub const PLAN_JOB: &str = "Choose required work";
 pub const PLAN_MEMBER: &str = "resolved-plan.json";
 /// The artifact `ci.yml`'s scope job uploads when its activation decision
 /// withheld evidence writes (`refused`, or a decision it could not read).
@@ -830,6 +835,10 @@ pub trait RunArtifacts: Send + Sync {
     async fn run(&self, run: u64, attempt: Option<u64>) -> Result<Json, EvidenceError>;
     /// `/actions/runs/{run}/artifacts?per_page=100&page={page}`.
     async fn artifact_page(&self, run: u64, page: usize) -> Result<Json, EvidenceError>;
+    /// `/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100&page={page}`:
+    /// the jobs of that exact attempt, including jobs retained from an
+    /// earlier attempt (their `run_attempt` is the earlier one).
+    async fn attempt_jobs_page(&self, run: u64, attempt: u64, page: usize) -> Result<Json, EvidenceError>;
     /// `/pulls/{number}`.
     async fn pull_request(&self, number: u64) -> Result<Json, EvidenceError>;
     /// `/git/commits/{sha}`.
@@ -843,11 +852,11 @@ pub trait RunArtifacts: Send + Sync {
 }
 
 /// A located shape problem in one GitHub response.
-fn shape(source: &str, pointer: &str, detail: &str) -> String {
+pub(crate) fn shape(source: &str, pointer: &str, detail: &str) -> String {
     format!("GitHub {source}: {pointer} {detail}")
 }
 
-fn field<'a>(object: &'a Object, source: &str, pointer: &str, name: &str) -> Result<&'a Json, String> {
+pub(crate) fn field<'a>(object: &'a Object, source: &str, pointer: &str, name: &str) -> Result<&'a Json, String> {
     match object.get(name) {
         None => Err(shape(source, &format!("{pointer}/{name}"), "is absent")),
         Some(Json::Null) => Err(shape(source, &format!("{pointer}/{name}"), "is null")),
@@ -855,13 +864,13 @@ fn field<'a>(object: &'a Object, source: &str, pointer: &str, name: &str) -> Res
     }
 }
 
-fn object_at<'a>(object: &'a Object, source: &str, pointer: &str, name: &str) -> Result<&'a Object, String> {
+pub(crate) fn object_at<'a>(object: &'a Object, source: &str, pointer: &str, name: &str) -> Result<&'a Object, String> {
     field(object, source, pointer, name)?
         .as_object()
         .ok_or_else(|| shape(source, &format!("{pointer}/{name}"), "must be an object"))
 }
 
-fn text_at(object: &Object, source: &str, pointer: &str, name: &str) -> Result<String, String> {
+pub(crate) fn text_at(object: &Object, source: &str, pointer: &str, name: &str) -> Result<String, String> {
     let value = field(object, source, pointer, name)?;
     match value.as_str() {
         Some(text) if !text.is_empty() => Ok(text.to_owned()),
@@ -870,14 +879,14 @@ fn text_at(object: &Object, source: &str, pointer: &str, name: &str) -> Result<S
     }
 }
 
-fn id_at(object: &Object, source: &str, pointer: &str, name: &str) -> Result<u64, String> {
+pub(crate) fn id_at(object: &Object, source: &str, pointer: &str, name: &str) -> Result<u64, String> {
     field(object, source, pointer, name)?
         .as_u64()
         .filter(|id| *id > 0)
         .ok_or_else(|| shape(source, &format!("{pointer}/{name}"), "must be a positive integer"))
 }
 
-fn root<'a>(value: &'a Json, source: &str) -> Result<&'a Object, String> {
+pub(crate) fn root<'a>(value: &'a Json, source: &str) -> Result<&'a Object, String> {
     value.as_object().ok_or_else(|| shape(source, "the document", "is not an object"))
 }
 
@@ -1199,65 +1208,112 @@ pub struct Collected {
     /// `head`'s tree.
     pub tree: ObjectId,
     pub plan: Option<Plan>,
+    /// The plan's canonical re-serialization, which is what anchors store.
     pub plan_bytes: Option<Vec<u8>>,
+    /// The plan member's bytes exactly as uploaded: an artifact binding's
+    /// `plan_sha256` is the digest of these, not of [`Self::plan_bytes`].
+    pub plan_member: Option<Vec<u8>>,
+    /// The run's artifacts GitHub lists under this run and head.
+    pub listing: Vec<ArtifactFacts>,
     pub groups: Vec<ValidatedGroup>,
     /// One reason per rejected artifact or member; never repaired.
     pub rejected: Vec<String>,
     pub digests: Vec<ArchiveDigest>,
 }
 
-impl Collected {
-    /// Cells with verified passing output from this exact run attempt.
-    pub fn observed_passes(&self) -> Result<BTreeSet<CellKey>, EvidenceError> {
-        let mut cells = BTreeSet::new();
-        for group in &self.groups {
-            let parsed = crate::contracts::parse_collection(&group.collection, COLLECTION_SIZE_LIMIT)
-                .map_err(|problems| EvidenceError::Integrity(format!("validated hosted collection: {problems:?}")))?;
-            cells.extend(parsed.observations().iter().filter(|item| item.outcome() == "pass").map(|item| CellKey {
-                package: item.package().to_owned(),
-                gate: item.gate().to_owned(),
-                environment: group.environment.clone(),
-            }));
-            cells.extend(group.commands.iter().map(|item| item.observation.body())
-                .filter(|body| body.outcome == "pass").map(|body| CellKey {
-                    package: body.package.clone(), gate: body.gate.clone(), environment: body.environment.clone(),
-                }));
-        }
-        Ok(cells)
-    }
-}
+type Members = BTreeMap<String, Vec<u8>>;
 
 /// Downloads, digest-checks, and unpacks artifacts once each.
+///
+/// GitHub lists every attempt's uploads of a run together, so a name that
+/// carries no attempt (`observation-*`, `junit-*`, `completion-*`,
+/// `status-*`, `attempt-proof-*`) is listed once per attempt that uploaded
+/// it. Readers choose among those uploads by what their content proves about
+/// the attempt that wrote it, never by listing position or age.
 struct Archives<'a> {
     source: &'a dyn RunArtifacts,
     listing: Vec<ArtifactFacts>,
-    unpacked: BTreeMap<String, Result<BTreeMap<String, Vec<u8>>, String>>,
+    /// By artifact ID.
+    unpacked: BTreeMap<u64, Result<Members, String>>,
     digests: Vec<ArchiveDigest>,
 }
 
+/// What the uploads of an artifact hold for one cited member.
+enum Cited {
+    /// The run lists no upload of the artifact.
+    Unlisted,
+    /// No upload holds the member.
+    Absent,
+    /// Uploads hold the member, none with the cited bytes.
+    Differs,
+    Held(Vec<u8>),
+}
+
 impl Archives<'_> {
-    fn named(&self, name: &str) -> Result<Option<&ArtifactFacts>, String> {
-        let matches: Vec<&ArtifactFacts> = self.listing.iter().filter(|artifact| artifact.name == name).collect();
-        match matches.as_slice() {
+    /// Every listed upload of `name`, in listing order.
+    fn uploads(&self, name: &str) -> Vec<ArtifactFacts> {
+        self.listing.iter().filter(|artifact| artifact.name == name).cloned().collect()
+    }
+
+    async fn upload(&mut self, artifact: &ArtifactFacts, member_limit: usize) -> Result<&Members, String> {
+        if !self.unpacked.contains_key(&artifact.id) {
+            let result = if artifact.expired {
+                Err(format!("{}: has expired; proof is missing", artifact.name))
+            } else {
+                self.fetch(artifact, member_limit).await
+            };
+            self.unpacked.insert(artifact.id, result);
+        }
+        match &self.unpacked[&artifact.id] {
+            Ok(members) => Ok(members),
+            Err(reason) => Err(reason.clone()),
+        }
+    }
+
+    /// The members of the one upload of `name`, for an artifact whose
+    /// content names no attempt. `Ok(None)` when the run has no such
+    /// artifact; repeated uploads cannot be told apart and are refused.
+    async fn members(&mut self, name: &str, member_limit: usize) -> Result<Option<&Members>, String> {
+        match self.uploads(name).as_slice() {
             [] => Ok(None),
-            [only] if only.expired => Err(format!("{name}: has expired; proof is missing")),
-            [only] => Ok(Some(only)),
+            [only] => {
+                let only = only.clone();
+                self.upload(&only, member_limit).await.map(Some)
+            }
             _ => Err(format!("{name}: the run lists it more than once")),
         }
     }
 
-    /// `Ok(None)` when the run has no such artifact.
-    async fn members(&mut self, name: &str, member_limit: usize) -> Result<Option<&BTreeMap<String, Vec<u8>>>, String> {
-        if !self.unpacked.contains_key(name) {
-            let Some(artifact) = self.named(name)?.cloned() else {
-                return Ok(None);
-            };
-            let result = self.fetch(&artifact, member_limit).await;
-            self.unpacked.insert(name.to_owned(), result);
+    /// `member` of an upload of `name` whose bytes `wanted` accepts. `wanted`
+    /// checks the digest an attempt-bound document recorded, so every upload
+    /// it accepts holds the same bytes and the other attempts' uploads are
+    /// passed over. A download failure is returned only when no upload
+    /// holds accepted bytes.
+    async fn cited(&mut self, name: &str, member: &str, member_limit: usize, wanted: impl Fn(&[u8]) -> bool) -> Result<Cited, String> {
+        let uploads = self.uploads(name);
+        if uploads.is_empty() {
+            return Ok(Cited::Unlisted);
         }
-        match &self.unpacked[name] {
-            Ok(members) => Ok(Some(members)),
-            Err(reason) => Err(reason.clone()),
+        let (mut failure, mut held) = (None, false);
+        for upload in &uploads {
+            match self.upload(upload, member_limit).await {
+                Ok(members) => {
+                    if let Some(bytes) = members.get(member) {
+                        if wanted(bytes) {
+                            return Ok(Cited::Held(bytes.clone()));
+                        }
+                        held = true;
+                    }
+                }
+                Err(reason) => {
+                    failure.get_or_insert(reason);
+                }
+            }
+        }
+        match failure {
+            Some(reason) => Err(reason),
+            None if held => Ok(Cited::Differs),
+            None => Ok(Cited::Absent),
         }
     }
 
@@ -1286,6 +1342,15 @@ impl Archives<'_> {
     }
 }
 
+/// One artifact's members under ingestion's archive limit and GitHub digest
+/// check.
+pub(crate) async fn artifact_members(
+    source: &dyn RunArtifacts, artifact: &ArtifactFacts, member_limit: usize,
+) -> Result<BTreeMap<String, Vec<u8>>, String> {
+    let mut archives = Archives { source, listing: vec![artifact.clone()], unpacked: BTreeMap::new(), digests: Vec::new() };
+    archives.fetch(artifact, member_limit).await
+}
+
 /// One envelope's problem, or `None`: `hosted_observations._envelope_problem`
 /// plus the run, plan, and artifact bindings only the import can check.
 struct Binding<'a> {
@@ -1296,6 +1361,11 @@ struct Binding<'a> {
     tree: &'a str,
     plan_value: &'a Json,
     plan: &'a Plan,
+    /// SHA-256 of [`Collected::plan_member`], which status bindings name.
+    plan_sha256: &'a str,
+    /// The attempt's exact-attempt jobs; listed only when some artifact name
+    /// repeats, because only then must a status binding's producer be found.
+    jobs: &'a [run_records::JobFacts],
 }
 
 impl Binding<'_> {
@@ -1493,12 +1563,27 @@ pub async fn collect_run(
         tree,
         plan: None,
         plan_bytes: None,
+        plan_member: None,
+        listing: Vec::new(),
         groups: Vec::new(),
         rejected,
         digests: Vec::new(),
     };
+    collected.listing = archives.listing.clone();
 
-    let plan_value = match plan_of(&mut archives).await {
+    let plan_name = match plan_artifact(&archives, &run, main_run).await? {
+        Ok(Some(name)) => name,
+        Ok(None) => {
+            collected.digests = archives.digests;
+            return Ok(collected);
+        }
+        Err(reason) => {
+            collected.rejected.push(reason);
+            collected.digests = archives.digests;
+            return Ok(collected);
+        }
+    };
+    let (plan_value, plan_member) = match plan_of(&mut archives, &plan_name).await {
         Ok(Some(plan)) => plan,
         Ok(None) => {
             collected.digests = archives.digests;
@@ -1515,7 +1600,7 @@ pub async fn collect_run(
         match tested_head(source, git, &head, verified_tip.as_ref(), &planned_head).await? {
             Ok(tree) => (collected.head, collected.tree) = (planned_head, tree),
             Err(reason) => {
-                collected.rejected.push(format!("{PLAN_ARTIFACT}/{PLAN_MEMBER}: {reason}"));
+                collected.rejected.push(format!("{plan_name}/{PLAN_MEMBER}: {reason}"));
                 collected.digests = archives.digests;
                 return Ok(collected);
             }
@@ -1523,17 +1608,25 @@ pub async fn collect_run(
     }
     let (head, tree) = (collected.head.clone(), collected.tree.clone());
     collected.plan_bytes = Some(canonical(&plan_value).into_bytes());
-    let plan = Plan::from_value(&plan_value, PLAN_ARTIFACT).expect("plan_of validated it");
-    let binding = Binding { run: &run, head: &head, tree: &tree.0, plan_value: &plan_value, plan: &plan };
+    collected.plan_member = Some(plan_member);
+    let plan = Plan::from_value(&plan_value, &plan_name).expect("plan_of validated it");
+    let plan_sha256 = biscuit_hash::sha256_hash_bytes(collected.plan_member.as_deref().expect("set above"));
+    let mut names = BTreeSet::new();
+    let jobs = if archives.listing.iter().all(|artifact| names.insert(artifact.name.as_str())) {
+        Vec::new()
+    } else {
+        run_records::list_attempt_jobs(source, run.id, run.attempt).await.map_err(IngestFailure::Unlisted)?
+    };
+    let binding = Binding { run: &run, head: &head, tree: &tree.0, plan_value: &plan_value, plan: &plan, plan_sha256: &plan_sha256, jobs: &jobs };
 
     let mut groups: BTreeMap<String, ValidatedGroup> = BTreeMap::new();
     let mut observations: BTreeMap<String, Vec<Json>> = BTreeMap::new();
-    let observation_names: Vec<String> = archives
-        .listing
-        .iter()
-        .filter(|artifact| artifact.name.starts_with("observation-"))
-        .map(|artifact| artifact.name.clone())
-        .collect();
+    let mut observation_names: Vec<String> = Vec::new();
+    for artifact in archives.listing.iter().filter(|artifact| artifact.name.starts_with("observation-")) {
+        if !observation_names.contains(&artifact.name) {
+            observation_names.push(artifact.name.clone());
+        }
+    }
     for name in observation_names {
         match observations_of(&mut archives, &binding, &name).await {
             Ok(found) => {
@@ -1634,22 +1727,55 @@ fn empty_group(environment: &str) -> ValidatedGroup {
     }
 }
 
-/// The run's resolved plan, validated. `Ok(None)` when the run uploaded no
-/// plan (it planned nothing to import). [`collect_run`] binds its head.
-async fn plan_of(archives: &mut Archives<'_>) -> Result<Option<Json>, String> {
-    let Some(members) = archives.members(PLAN_ARTIFACT, crate::qualification::PLAN_SIZE_LIMIT).await? else {
+/// Which artifact holds `run`'s plan, as seen by `run.attempt` (the
+/// requested attempt, or the run's latest): [`PLAN_ARTIFACT`] when listed;
+/// otherwise, for a `main` run that lists a `ci-resolved-plan-<k>`, the one
+/// [`run_records::select_artifact`] picks for [`PLAN_JOB`] in that attempt's
+/// job listing. The plan artifact carries no binding: a retained scope job's
+/// plan is trusted only through the tested-head checks [`collect_run`]
+/// applies to every plan. An unavailable selection is a rejection, never a
+/// fallback to another attempt's plan.
+///
+/// `Ok(Ok(None))` when the run uploaded no plan (it planned nothing to
+/// import); `Ok(Err(reason))` when no plan may be read.
+///
+/// # Errors
+///
+/// `Unlisted` when the attempt's jobs cannot be listed.
+async fn plan_artifact(
+    archives: &Archives<'_>, run: &RunFacts, main_run: bool,
+) -> Result<Result<Option<String>, String>, IngestFailure> {
+    if archives.listing.iter().any(|artifact| artifact.name == PLAN_ARTIFACT) {
+        return Ok(Ok(Some(PLAN_ARTIFACT.to_owned())));
+    }
+    let scoped = archives.listing.iter().any(|artifact| run_records::uploaded_by(&artifact.name, PLAN_ARTIFACT).is_some());
+    if !main_run || !scoped {
+        return Ok(Ok(None));
+    }
+    let jobs = run_records::list_attempt_jobs(archives.source, run.id, run.attempt).await.map_err(IngestFailure::Unlisted)?;
+    Ok(match run_records::select_artifact(run, &jobs, &archives.listing, PLAN_ARTIFACT, Producer::Name(PLAN_JOB)) {
+        run_records::Selection::Current(artifact) | run_records::Selection::Retained { artifact, .. } => Ok(Some(artifact.name)),
+        run_records::Selection::Unavailable(reason) => Err(reason),
+    })
+}
+
+/// The resolved plan in artifact `name`, validated, and its member's bytes as
+/// uploaded. `Ok(None)` when the run lists no such artifact. [`collect_run`]
+/// binds its head.
+async fn plan_of(archives: &mut Archives<'_>, name: &str) -> Result<Option<(Json, Vec<u8>)>, String> {
+    let Some(members) = archives.members(name, crate::qualification::PLAN_SIZE_LIMIT).await? else {
         return Ok(None);
     };
     let bytes = members
         .get(PLAN_MEMBER)
-        .ok_or_else(|| format!("{PLAN_ARTIFACT}: holds no {PLAN_MEMBER}, so no cell can be bound to a plan"))?;
+        .ok_or_else(|| format!("{name}: holds no {PLAN_MEMBER}, so no cell can be bound to a plan"))?;
     let value = load_strict(bytes, crate::qualification::PLAN_SIZE_LIMIT)
-        .map_err(|problem| format!("{PLAN_ARTIFACT}/{PLAN_MEMBER}: {problem}"))?;
-    Plan::from_value(&value, PLAN_ARTIFACT).map_err(|error| error.to_string())?;
-    Ok(Some(value))
+        .map_err(|problem| format!("{name}/{PLAN_MEMBER}: {problem}"))?;
+    Plan::from_value(&value, name).map_err(|error| error.to_string())?;
+    Ok(Some((value, bytes.clone())))
 }
 
-fn is_object_id(text: &str) -> bool {
+pub(crate) fn is_object_id(text: &str) -> bool {
     crate::contracts::git_object(&Json::string(text), "/sha").is_ok()
 }
 
@@ -1682,7 +1808,7 @@ async fn pull_request_of(source: &dyn RunArtifacts, context: &RepositoryContext,
 }
 
 /// [`MAIN_BRANCH`]'s tip, as GitHub reports it now.
-async fn main_tip(source: &dyn RunArtifacts) -> Result<ObjectId, IngestFailure> {
+pub(crate) async fn main_tip(source: &dyn RunArtifacts) -> Result<ObjectId, IngestFailure> {
     let label = format!("/git/ref/heads/{MAIN_BRANCH}");
     let reference = source.branch_head(MAIN_BRANCH).await.map_err(|error| IngestFailure::Unlisted(error.to_string()))?;
     let object = object_at(root(&reference, &label).map_err(IngestFailure::Unlisted)?, &label, "", "object")
@@ -1697,7 +1823,7 @@ async fn main_tip(source: &dyn RunArtifacts) -> Result<ObjectId, IngestFailure> 
 
 /// `Ok(Err(reason))` unless the local objects show `head` is `tip` or one of
 /// its ancestors. Unverifiable is not verified: missing objects refuse.
-async fn main_history(git: &dyn GitObjects, head: &ObjectId, tip: &ObjectId) -> Result<Result<(), String>, IngestFailure> {
+pub(crate) async fn main_history(git: &dyn GitObjects, head: &ObjectId, tip: &ObjectId) -> Result<Result<(), String>, IngestFailure> {
     Ok(match git.is_ancestor(head, tip).await.map_err(IngestFailure::Git)? {
         Some(true) => Ok(()),
         Some(false) => Err(format!("{} is not reachable from {MAIN_BRANCH}'s tip {}", head.0, tip.0)),
@@ -1710,7 +1836,7 @@ async fn main_history(git: &dyn GitObjects, head: &ObjectId, tip: &ObjectId) -> 
 
 /// `commit`'s tree as GitHub reports it, refused when the local objects
 /// hold the commit with another tree.
-async fn github_tree(source: &dyn RunArtifacts, git: &dyn GitObjects, commit: &ObjectId) -> Result<ObjectId, IngestFailure> {
+pub(crate) async fn github_tree(source: &dyn RunArtifacts, git: &dyn GitObjects, commit: &ObjectId) -> Result<ObjectId, IngestFailure> {
     let commit_label = format!("/git/commits/{}", commit.0);
     let document = source.commit(&commit.0).await.map_err(|error| IngestFailure::Unlisted(error.to_string()))?;
     let commit_object = root(&document, &commit_label).map_err(IngestFailure::Unlisted)?;
@@ -1731,7 +1857,7 @@ async fn github_tree(source: &dyn RunArtifacts, git: &dyn GitObjects, commit: &O
 /// `Some`) may test another head: its admission re-reads `main`'s tip when
 /// the run leaves the queue, so the tested head must descend from the run's
 /// head and still be `main`'s history.
-async fn tested_head(
+pub(crate) async fn tested_head(
     source: &dyn RunArtifacts,
     git: &dyn GitObjects,
     head: &ObjectId,
@@ -1770,9 +1896,17 @@ struct FoundObservation {
 
 /// Every envelope of one observation artifact, each bound to its
 /// artifact's name and with every report and proof digest checked against
-/// the run's own junit and completion artifacts.
+/// the run's own junit and completion artifacts. When the run lists the
+/// name more than once, the envelopes come from the upload
+/// [`attempt_observation`] selects, and each cited member from an upload
+/// holding the bytes the observation recorded.
 async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, name: &str) -> Result<Vec<FoundObservation>, String> {
-    let members = archives.members(name, ENVELOPE_LIMIT).await?.cloned().unwrap_or_default();
+    let upload = match archives.uploads(name).as_slice() {
+        [] => return Ok(Vec::new()),
+        [only] => only.clone(),
+        uploads => attempt_observation(archives, binding.run, name, uploads).await?,
+    };
+    let members = archives.upload(&upload, ENVELOPE_LIMIT).await?.clone();
     let mut found = Vec::new();
     for (member, bytes) in &members {
         let place = format!("{name}/{member}");
@@ -1788,43 +1922,36 @@ async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, nam
             return Err(format!("{place}: observes {package}/{environment}/{gate}, which is not the cell its artifact names"));
         }
         let junit_name = junit_artifact(package, gate, &environment);
-        let junit = archives
-            .members(&junit_name, MEMBER_LIMIT)
-            .await
-            .map_err(|reason| format!("{place}: {reason}"))?
-            .cloned()
-            .ok_or_else(|| format!("{place}: the run has no {junit_name} artifact"))?;
+        if archives.uploads(&junit_name).is_empty() {
+            return Err(format!("{place}: the run has no {junit_name} artifact"));
+        }
         let mut files = BTreeMap::new();
         for report in object.get("reports").and_then(Json::as_array).unwrap_or_default() {
             let report = report.as_object().expect("validated");
             let path = text_of(report, "path").unwrap_or_default();
-            let held = junit.get(path).ok_or_else(|| format!("{place}: {junit_name} has no {path}"))?;
-            if Some(biscuit_hash::sha256_hash_bytes(held).as_str()) != text_of(report, "sha256")
-                || Some(held.len() as u64) != report.get("bytes").and_then(Json::as_u64)
-            {
-                return Err(format!("{place}: {path} differs from the digest the observation recorded"));
+            let (digest, length) = (text_of(report, "sha256"), report.get("bytes").and_then(Json::as_u64));
+            let wanted = |held: &[u8]| Some(biscuit_hash::sha256_hash_bytes(held).as_str()) == digest && Some(held.len() as u64) == length;
+            match archives.cited(&junit_name, path, MEMBER_LIMIT, wanted).await.map_err(|reason| format!("{place}: {reason}"))? {
+                Cited::Held(held) => {
+                    files.insert(path.to_owned(), held);
+                }
+                Cited::Unlisted | Cited::Absent => return Err(format!("{place}: {junit_name} has no {path}")),
+                Cited::Differs => return Err(format!("{place}: {path} differs from the digest the observation recorded")),
             }
-            files.insert(path.to_owned(), held.clone());
         }
         if let Some(proof) = object.get("proof").and_then(Json::as_object) {
             let listing_name = expected_member(gate);
-            let listing = junit.get(&listing_name);
-            if listing.map(|bytes| biscuit_hash::sha256_hash_bytes(bytes)).as_deref() != text_of(proof, "expected_listing_digest") {
+            let digest = text_of(proof, "expected_listing_digest");
+            let wanted = |held: &[u8]| Some(biscuit_hash::sha256_hash_bytes(held).as_str()) == digest;
+            let Cited::Held(listing) = archives.cited(&junit_name, &listing_name, MEMBER_LIMIT, wanted).await.map_err(|reason| format!("{place}: {reason}"))? else {
                 return Err(format!("{place}: {listing_name} is absent or differs from the proof"));
-            }
-            files.insert(
-                crate::qualification::ProofFile::ExpectedListing.name(package, gate),
-                listing.expect("checked").clone(),
-            );
+            };
+            files.insert(crate::qualification::ProofFile::ExpectedListing.name(package, gate), listing);
             if let Some(digest) = text_of(proof, "completion_record_digest") {
                 let completion_name = completion_artifact(package, gate, &environment);
-                let completion = archives
-                    .members(&completion_name, MEMBER_LIMIT)
-                    .await
-                    .map_err(|reason| format!("{place}: {reason}"))?
-                    .and_then(|members| members.get(COMPLETION_FILE).cloned());
-                match completion {
-                    Some(bytes) if biscuit_hash::sha256_hash_bytes(&bytes) == digest => {
+                let wanted = |held: &[u8]| biscuit_hash::sha256_hash_bytes(held) == digest;
+                match archives.cited(&completion_name, COMPLETION_FILE, MEMBER_LIMIT, wanted).await.map_err(|reason| format!("{place}: {reason}"))? {
+                    Cited::Held(bytes) => {
                         files.insert(crate::qualification::ProofFile::CompletionRecord.name(package, gate), bytes);
                     }
                     _ => return Err(format!("{place}: {completion_name}/{COMPLETION_FILE} is absent or differs from the proof")),
@@ -1836,13 +1963,9 @@ async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, nam
             let Some((artifact, member)) = proof_member(&reference.name, package, gate, &environment) else {
                 return Err(format!("{place}: its attempt proof cites {}, which is not a member of this cell's artifacts", reference.name));
             };
-            let held = archives
-                .members(&artifact, MEMBER_LIMIT)
-                .await
-                .map_err(|reason| format!("{place}: {reason}"))?
-                .and_then(|members| members.get(member).cloned());
-            match held {
-                Some(bytes) if supplied(reference, &bytes) => {
+            let wanted = |held: &[u8]| supplied(reference, held);
+            match archives.cited(&artifact, member, MEMBER_LIMIT, wanted).await.map_err(|reason| format!("{place}: {reason}"))? {
+                Cited::Held(bytes) => {
                     proof_members.insert(reference.name.clone(), bytes);
                 }
                 _ => return Err(format!("{place}: {} is absent or differs from the attempt proof", reference.name)),
@@ -1851,6 +1974,47 @@ async fn observations_of(archives: &mut Archives<'_>, binding: &Binding<'_>, nam
         found.push(FoundObservation { environment, observation, files, proofs, proof_members });
     }
     Ok(found)
+}
+
+/// Why upload `name`, listed `count` times, cannot be read for `attempt`.
+fn unattributed(name: &str, count: usize, attempt: u64, reason: &str) -> String {
+    format!("{name}: the run lists it {count} times and an upload cannot be attributed to an attempt, so attempt {attempt}'s is unknown: {reason}")
+}
+
+/// The one of `current` (the uploads of `name` attributed to `attempt`).
+fn attempt_upload(name: &str, count: usize, attempt: u64, mut current: Vec<ArtifactFacts>) -> Result<ArtifactFacts, String> {
+    match current.len() {
+        1 => Ok(current.remove(0)),
+        0 => Err(format!(
+            "{name}: none of its {count} uploads was written by attempt {attempt}; each belongs to its own attempt's import"
+        )),
+        claimed => Err(format!("{name}: {claimed} of its {count} uploads are attributed to attempt {attempt}; they cannot be told apart")),
+    }
+}
+
+/// Of several `uploads` of observation artifact `name`, the one `run`'s
+/// attempt wrote, by the producer attempt its envelopes name. The claim
+/// only excludes: [`observations_of`] validates the selected upload in
+/// full, so an upload naming another attempt is never imported here. An
+/// upload whose envelopes name no single attempt, or two naming this one,
+/// refuse the name.
+async fn attempt_observation(archives: &mut Archives<'_>, run: &RunFacts, name: &str, uploads: &[ArtifactFacts]) -> Result<ArtifactFacts, String> {
+    let claimed = |bytes: &Vec<u8>| -> Option<u64> {
+        let document = load_strict(bytes, ENVELOPE_LIMIT).ok()?;
+        let producer = document.as_object()?.get("observation")?.as_object()?.get("producer")?.as_object()?.clone();
+        producer.get("attempt")?.as_u64()
+    };
+    let mut current = Vec::new();
+    for upload in uploads {
+        let members = archives.upload(upload, ENVELOPE_LIMIT).await.map_err(|reason| unattributed(name, uploads.len(), run.attempt, &reason))?;
+        let attempts: BTreeSet<Option<u64>> = members.values().map(claimed).collect();
+        match attempts.into_iter().collect::<Vec<_>>().as_slice() {
+            [Some(attempt)] if *attempt == run.attempt => current.push(upload.clone()),
+            [Some(_)] => {}
+            _ => return Err(unattributed(name, uploads.len(), run.attempt, "its envelopes name no single producer attempt")),
+        }
+    }
+    attempt_upload(name, uploads.len(), run.attempt, current)
 }
 
 /// The command observation body of `planned`, citing `status` and
@@ -1935,9 +2099,12 @@ type CommandFound = (CommandEvidence, Option<(AttemptProof, BTreeMap<String, Vec
 /// run's `status-*` and `completion-*` artifacts. `Ok(None)` when the run
 /// recorded no status for it (the cell was not executed), or the status
 /// is neither a success nor a failure (cancelled work proves nothing). The
-/// cell's [`attempt_proof_artifact`], when the run has one, supplies that
-/// observation's attempt proof, which must supplement it and cite only this
-/// cell's members with their exact bytes; otherwise the cell is rejected.
+/// cell's [`attempt_proof_artifact`], when the run has one for this attempt,
+/// supplies that observation's attempt proof, which must supplement it and
+/// cite only this cell's members with their exact bytes; otherwise the cell
+/// is rejected. A repeated status is read from the upload
+/// [`attempt_status`] binds to this attempt; a completion record or proof
+/// naming another attempt of the run belongs to that attempt's import.
 async fn command_of(
     archives: &mut Archives<'_>,
     binding: &Binding<'_>,
@@ -1948,10 +2115,14 @@ async fn command_of(
 ) -> Result<Option<CommandFound>, String> {
     let cell = &planned.cell;
     let status_name = status_artifact(&cell.package, &cell.gate, &cell.environment);
-    let Some(status_members) = archives.members(&status_name, MEMBER_LIMIT).await? else {
-        return Ok(None);
+    let upload = match archives.uploads(&status_name).as_slice() {
+        [] => return Ok(None),
+        [only] => only.clone(),
+        uploads => attempt_status(archives, binding, &status_name, uploads).await?,
     };
-    let status = status_members
+    let status = archives
+        .upload(&upload, MEMBER_LIMIT)
+        .await?
         .get(STATUS_FILE)
         .cloned()
         .ok_or_else(|| format!("{status_name}: holds no {STATUS_FILE}"))?;
@@ -1959,13 +2130,7 @@ async fn command_of(
         return Ok(None);
     };
     let completion_name = completion_artifact(&cell.package, &cell.gate, &cell.environment);
-    let completion = archives
-        .members(&completion_name, MEMBER_LIMIT)
-        .await?
-        .map(|members| {
-            members.get(COMPLETION_FILE).cloned().ok_or_else(|| format!("{completion_name}: holds no {COMPLETION_FILE}"))
-        })
-        .transpose()?;
+    let completion = command_completion(archives, binding.run, &completion_name).await?;
     let run = CommandRun { workflow: WORKFLOW_PATH.to_owned(), run_id: binding.run.id.to_string(), attempt: binding.run.attempt };
     let body = command_body(
         git,
@@ -1987,20 +2152,109 @@ async fn command_of(
         return Err(format!("{status_name}: {problem}"));
     }
     let proof_name = attempt_proof_artifact(&cell.package, &cell.gate, &cell.environment);
-    let proof_bytes = archives
-        .members(&proof_name, MEMBER_LIMIT)
-        .await?
-        .map(|members| members.get(ATTEMPT_PROOF_FILE).cloned().ok_or_else(|| format!("{proof_name}: holds no {ATTEMPT_PROOF_FILE}")))
-        .transpose()?;
-    let proof = match proof_bytes {
+    let proof = match command_proof_bytes(archives, &observation, &proof_name).await? {
         None => None,
         Some(bytes) => Some(command_proof(archives, &observation, &bytes, &proof_name).await?),
     };
     Ok(Some((CommandEvidence { observation, status, completion }, proof)))
 }
 
+/// Of several `uploads` of status artifact `name`, the one whose
+/// `binding.json` binds it to this attempt, its run, tested head, and exact
+/// plan bytes, and names a producer job that ran in this attempt. A status
+/// names no attempt itself, so an upload without a valid binding (a pull
+/// request run's, which binds none) leaves the uploads indistinguishable and
+/// refuses the name; an upload bound to another attempt belongs to that
+/// attempt's import.
+async fn attempt_status(archives: &mut Archives<'_>, binding: &Binding<'_>, name: &str, uploads: &[ArtifactFacts]) -> Result<ArtifactFacts, String> {
+    let run = binding.run;
+    let refuse = |reason: &str| unattributed(name, uploads.len(), run.attempt, reason);
+    let mut current = Vec::new();
+    for upload in uploads {
+        let members = archives.upload(upload, MEMBER_LIMIT).await.map_err(|reason| refuse(&reason))?;
+        let bytes = members.get(run_records::BINDING_MEMBER).ok_or_else(|| refuse(&format!("an upload holds no {}", run_records::BINDING_MEMBER)))?;
+        let claimed = run_records::ArtifactBinding::parse(bytes, &format!("{name}/{}", run_records::BINDING_MEMBER)).map_err(|reason| refuse(&reason))?;
+        if claimed.source_attempt != run.attempt {
+            continue;
+        }
+        let expected = run_records::BindingExpectation {
+            run_id: run.id,
+            source_attempt: run.attempt,
+            admitted_head: binding.head,
+            plan_sha256: binding.plan_sha256,
+            artifact: name,
+        };
+        run_records::bound_members(members, name, &expected).map_err(|reason| refuse(&reason))?;
+        run_records::bound_producer(&claimed, run.attempt, binding.jobs, run.attempt, name).map_err(|reason| refuse(&reason))?;
+        current.push(upload.clone());
+    }
+    attempt_upload(name, uploads.len(), run.attempt, current)
+}
+
+/// The run and attempt a completion record names, when it is readable.
+fn completion_attempt(bytes: &[u8]) -> Option<(String, u64)> {
+    let document = load_strict(bytes, MEMBER_LIMIT).ok()?;
+    let record = document.as_object()?;
+    Some((text_of(record, "run")?.to_owned(), record.get("attempt")?.as_u64()?))
+}
+
+/// The completion record of command artifact `name` for `run`'s attempt:
+/// uploads naming another attempt of the run are passed over. Every other
+/// upload is a candidate whose binding [`command_artifact_problems`]
+/// checks; more than one cannot be told apart.
+///
+/// [`command_artifact_problems`]: crate::contracts::command_artifact_problems
+async fn command_completion(archives: &mut Archives<'_>, run: &RunFacts, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let uploads = archives.uploads(name);
+    let mut current = Vec::new();
+    for upload in &uploads {
+        let bytes = archives
+            .upload(upload, MEMBER_LIMIT)
+            .await?
+            .get(COMPLETION_FILE)
+            .cloned()
+            .ok_or_else(|| format!("{name}: holds no {COMPLETION_FILE}"))?;
+        match completion_attempt(&bytes) {
+            Some((run_id, attempt)) if run_id == run.id.to_string() && attempt != run.attempt => {}
+            _ => current.push(bytes),
+        }
+    }
+    match current.len() {
+        0 | 1 => Ok(current.pop()),
+        claimed => Err(format!("{name}: {claimed} of its {} uploads may be attempt {}'s; they cannot be told apart", uploads.len(), run.attempt)),
+    }
+}
+
+/// The attempt-proof bytes of artifact `name` for `observation`: uploads
+/// whose proof binds another attempt of the observation's run are passed
+/// over. Every other upload is a candidate [`command_proof`] checks; more
+/// than one cannot be told apart.
+async fn command_proof_bytes(archives: &mut Archives<'_>, observation: &CommandObservation, name: &str) -> Result<Option<Vec<u8>>, String> {
+    let run = &observation.body().run;
+    let uploads = archives.uploads(name);
+    let mut current = Vec::new();
+    for upload in &uploads {
+        let bytes = archives
+            .upload(upload, MEMBER_LIMIT)
+            .await?
+            .get(ATTEMPT_PROOF_FILE)
+            .cloned()
+            .ok_or_else(|| format!("{name}: holds no {ATTEMPT_PROOF_FILE}"))?;
+        let original = load_strict(&bytes, MEMBER_LIMIT).ok().and_then(|value| AttemptProof::read(&value, "").ok()).map(|proof| proof.binding.original);
+        match original {
+            Some(OriginalContext::Run(other)) if other.run_id == run.run_id && other.workflow == run.workflow && other.attempt != run.attempt => {}
+            _ => current.push(bytes),
+        }
+    }
+    match current.len() {
+        0 | 1 => Ok(current.pop()),
+        claimed => Err(format!("{name}: {claimed} of its {} uploads may be attempt {}'s; they cannot be told apart", uploads.len(), run.attempt)),
+    }
+}
+
 /// The attempt proof `bytes` of a proof artifact, checked against the
-/// command observation import assembled, and the members it cites.
+/// command observation import assembled, and the members it cites, each
+/// from an upload holding the bytes the proof recorded.
 async fn command_proof(
     archives: &mut Archives<'_>,
     observation: &CommandObservation,
@@ -2019,13 +2273,9 @@ async fn command_proof(
         let Some((artifact, member)) = proof_member(&reference.name, &body.package, &body.gate, &body.environment) else {
             return Err(format!("{place}: cites {}, which is not a member of this cell's artifacts", reference.name));
         };
-        let held = archives
-            .members(&artifact, MEMBER_LIMIT)
-            .await
-            .map_err(|reason| format!("{place}: {reason}"))?
-            .and_then(|members| members.get(member).cloned());
-        match held {
-            Some(bytes) if supplied(reference, &bytes) => {
+        let wanted = |held: &[u8]| supplied(reference, held);
+        match archives.cited(&artifact, member, MEMBER_LIMIT, wanted).await.map_err(|reason| format!("{place}: {reason}"))? {
+            Cited::Held(bytes) => {
                 members.insert(reference.name.clone(), bytes);
             }
             _ => return Err(format!("{place}: {} is absent or differs from the attempt proof", reference.name)),

@@ -16,7 +16,7 @@ use async_trait::async_trait;
 use evidence_client::canonical::{Json, load_strict};
 use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
 use evidence_client::hosted::{
-    ArtifactFacts, Collected, EmitRequest, EnvelopeGeneration, IngestFailure, RunArtifacts, RunContext, RunFacts,
+    ArtifactFacts, Collected, EmitRequest, EnvelopeGeneration, IngestFailure, PLAN_JOB, RunArtifacts, RunContext, RunFacts,
     WORKFLOW_PATH, WRITES_REFUSED_ARTIFACT, archive_members, build_envelope, build_envelope_with, collect_run,
     publish_collected, recent_runs,
 };
@@ -111,7 +111,7 @@ fn plan_value() -> Value {
 
 fn plan_at(head: &str) -> Value {
     json!({
-        "schema_version": 8,
+        "schema_version": 10,
         "head": head,
         "base": "a".repeat(40),
         "packages": [{"package": "alpha"}],
@@ -195,6 +195,8 @@ struct Scenario {
     unlisted: bool,
     /// `main`'s tip.
     tip: String,
+    /// Every attempt's exact-attempt job listing.
+    jobs: Vec<Value>,
 }
 
 fn scenario() -> Scenario {
@@ -230,6 +232,7 @@ fn scenario_testing(tested: &str) -> Scenario {
         archive: Box::new(|_, archive| archive),
         unlisted: false,
         tip: TIP.to_owned(),
+        jobs: Vec::new(),
     }
 }
 
@@ -283,6 +286,7 @@ struct FakeGitHub {
     tip: Json,
     archives: BTreeMap<u64, Vec<u8>>,
     unlisted: bool,
+    jobs: Json,
     downloads: Mutex<Vec<u64>>,
 }
 
@@ -311,6 +315,7 @@ impl FakeGitHub {
             tip: lossless(&json!({"ref": "refs/heads/main", "object": {"sha": scenario.tip, "type": "commit"}})),
             archives,
             unlisted: scenario.unlisted,
+            jobs: lossless(&json!({"total_count": scenario.jobs.len(), "jobs": scenario.jobs})),
             downloads: Mutex::new(Vec::new()),
         }
     }
@@ -333,6 +338,9 @@ impl RunArtifacts for FakeGitHub {
             return Err(EvidenceError::Unavailable("GitHub GET artifacts: HTTP 502".to_owned()));
         }
         Ok(self.page.clone())
+    }
+    async fn attempt_jobs_page(&self, _: u64, _: u64, _: usize) -> Result<Json, EvidenceError> {
+        Ok(self.jobs.clone())
     }
     async fn pull_request(&self, _: u64) -> Result<Json, EvidenceError> {
         Ok(self.pull.clone())
@@ -648,6 +656,79 @@ fn a_main_run_that_tested_mains_later_tip_is_written_at_that_tip() {
     let pull = rejected(&scenario_testing(TIP));
     assert!(pull.rejected.iter().any(|reason| reason.contains("plans another head than the run's")), "{:?}", pull.rejected);
     assert_eq!(observations(&pull), 0);
+}
+
+// --- scoped plan names ---------------------------------------------------------
+
+/// `main`'s push run at `attempt`, whose plan is uploaded as each of
+/// `plans` (physical names) and whose scope job last ran in `scope_attempt`.
+fn scoped(attempt: u64, plans: &[&str], scope_attempt: u64) -> Scenario {
+    let mut scenario = on_branch(scenario(), "push", "main");
+    scenario.run["run_attempt"] = json!(attempt);
+    let (_, members) = scenario.artifacts.remove(0);
+    for (index, name) in plans.iter().enumerate() {
+        scenario.artifacts.insert(index, ((*name).to_owned(), members.clone()));
+    }
+    scenario.jobs = vec![
+        crate::common::stub_forge::job(70, PLAN_JOB, scope_attempt),
+        crate::common::stub_forge::job(71, "area-ci (alpha) / Check required results", attempt),
+    ];
+    scenario
+}
+
+fn plan_rejections(collected: &Collected) -> Vec<&String> {
+    collected.rejected.iter().filter(|reason| reason.contains("ci-resolved-plan")).collect()
+}
+
+#[test]
+fn a_scoped_runs_current_attempt_plan_is_collected() {
+    let collected = collect_with(&scoped(1, &["ci-resolved-plan-1"], 1), None, &MainHistory::reachable()).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert!(collected.plan.is_some());
+    assert_eq!(observations(&collected), 1);
+}
+
+#[test]
+fn a_retained_scope_jobs_earlier_plan_is_collected_for_the_later_attempt() {
+    let collected = collect_with(&scoped(2, &["ci-resolved-plan-1"], 1), None, &MainHistory::reachable()).expect("collected");
+    assert_eq!(plan_rejections(&collected), Vec::<&String>::new());
+    assert!(collected.plan.is_some(), "{:?}", collected.rejected);
+}
+
+#[test]
+fn a_rerun_scope_job_never_falls_back_to_an_older_attempts_plan() {
+    let collected = collect_with(&scoped(2, &["ci-resolved-plan-1"], 2), None, &MainHistory::reachable()).expect("collected");
+    assert!(collected.plan.is_none());
+    assert!(collected.groups.is_empty());
+    assert!(
+        collected.rejected.iter().any(|reason| reason.contains("ran again in attempt 2")),
+        "{:?}",
+        collected.rejected
+    );
+}
+
+#[test]
+fn an_ambiguous_scoped_plan_is_rejected() {
+    let collected = collect_with(&scoped(1, &["ci-resolved-plan-1", "ci-resolved-plan-1"], 1), None, &MainHistory::reachable())
+        .expect("collected");
+    assert!(collected.plan.is_none());
+    assert!(collected.rejected.iter().any(|reason| reason.contains("listed more than once")), "{:?}", collected.rejected);
+}
+
+#[test]
+fn the_unsuffixed_plan_wins_and_a_pull_request_never_reads_an_attempt_plan() {
+    // The historical name is read as before, whatever the job listing says.
+    let mut legacy = scoped(1, &["ci-resolved-plan", "ci-resolved-plan-1"], 1);
+    legacy.jobs.clear();
+    let collected = collect_with(&legacy, None, &MainHistory::reachable()).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(observations(&collected), 1);
+
+    let mut pull = scenario();
+    pull.artifacts[0].0 = "ci-resolved-plan-1".to_owned();
+    let collected = collect(&pull, None).expect("collected");
+    assert!(collected.plan.is_none());
+    assert_eq!(collected.rejected, Vec::<String>::new());
 }
 
 // --- archives and field shapes ------------------------------------------------------

@@ -6,7 +6,7 @@ use std::process::{Command, Output};
 /// The tables plan Rule 15 requires and nothing else, as a pin would carry
 /// them.
 const MINIMAL_PIN: &str = r#"{"compatibility":{"kind":"compatibility","schema_version":1,"client_version":"0.1.0",
-"existing":{"resolved-plan":9},
+"existing":{"resolved-plan":11},
 "introduced":{"cell_record":2,"attempt_proof":1,"inbox_submission":2,"hosted_observation_envelope":2}}}"#;
 
 fn activation(args: &[&str]) -> Output {
@@ -31,7 +31,7 @@ fn an_offline_r2_decision_with_a_capable_pin_is_active() {
     assert_eq!(decision(&output), serde_json::json!({
         "state": "active", "reason": "enabled", "authority": "r2",
         "detail": "canonical main's authority is r2 and its pin advertises the attempt-proof generations",
-        "plan_generation": 9, "proof_writes": "attempt-proof", "envelope_version": 2,
+        "plan_generation": 11, "proof_writes": "attempt-proof", "envelope_version": 2,
         "credit": true, "writes": true,
     }));
 }
@@ -71,5 +71,5 @@ fn reading_main_offline_is_a_paused_legacy_decision() {
         .expect("run evidence-client");
     let decided = decision(&output);
     assert_eq!((decided["state"].as_str(), decided["reason"].as_str()), (Some("legacy"), Some("authority-paused")));
-    assert_eq!(decided["plan_generation"], 8);
+    assert_eq!(decided["plan_generation"], 10);
 }

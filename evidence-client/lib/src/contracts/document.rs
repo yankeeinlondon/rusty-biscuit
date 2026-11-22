@@ -413,6 +413,35 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// A member that must be present and may be an explicit `null`
+    /// (`Some(None)`); absence is a `missing-field` problem, never `null`.
+    pub fn nullable<T>(
+        &mut self,
+        name: &'a str,
+        read: impl FnOnce(&'a Json, &str) -> Result<T, Vec<Problem>>,
+    ) -> Option<Option<T>> {
+        self.seen.push(name);
+        let at = self.at(name);
+        match self.object.get(name) {
+            None => {
+                self.problems.push(problem(
+                    "missing-field",
+                    &at,
+                    "is required; write null when there is no value",
+                ));
+                None
+            }
+            Some(Json::Null) => Some(None),
+            Some(value) => match read(value, &at) {
+                Ok(value) => Some(Some(value)),
+                Err(found) => {
+                    self.problems.extend(found);
+                    None
+                }
+            },
+        }
+    }
+
     /// Records a cross-field problem against member `name`.
     pub fn problem(&mut self, name: &str, code: &str, detail: impl fmt::Display) {
         let at = self.at(name);

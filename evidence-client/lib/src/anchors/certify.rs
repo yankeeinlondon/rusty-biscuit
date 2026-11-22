@@ -295,8 +295,7 @@ pub fn certification_document_for(
         keyed.push((text(anchor, "environment", "a coverage anchor")?.to_owned(), anchor));
     }
     keyed.sort_by(|left, right| left.0.cmp(&right.0));
-    let anchors_used: Vec<Json> =
-        keyed.into_iter().map(|(_, anchor)| Json::Object(anchor.without("required_cells"))).collect();
+    let anchors_used: Vec<Json> = keyed.into_iter().map(|(_, anchor)| Json::Object(anchor_used(anchor))).collect();
     let (required, passed) = audits;
     let mut counts = Object::new();
     counts
@@ -325,6 +324,19 @@ pub fn certification_document_for(
         .insert("covered_cells", Json::Array(covered.values().map(contract_json).collect()))
         .insert("audits", audit_counts);
     Ok(Json::Object(document))
+}
+
+/// A plan coverage anchor as certification version 1 records it in
+/// `anchors_used`: without `required_cells` (carried as contracts on
+/// `covered_cells`), the `inherited_probe` projection, and the source's
+/// `certification_sha256` and `plan_sha256`. The certification's
+/// `plan_identity` still binds all of them through the whole plan.
+fn anchor_used(anchor: &Object) -> Object {
+    let mut used = anchor.without("required_cells").without("inherited_probe");
+    if let Some(Json::Object(source)) = anchor.get("source") {
+        used.insert("source", source.without("certification_sha256").without("plan_sha256"));
+    }
+    used
 }
 
 pub(crate) fn contract_json(cell: &ContractCell) -> Json {
@@ -455,74 +467,6 @@ pub fn certify_run(
 ) -> Result<Vec<CertificationArtifact>, EvidenceError> {
     certify_plan_with(plan_bytes, source, run, event, table, |_, required, _| {
         (count_audits(jobs, required), gate_passed)
-    })
-}
-
-/// Certify a provider-validated post-merge plan by environment. The named
-/// attempt's CI gate must be terminal; a failure in another environment
-/// cannot erase completed cells, which are verified again against R2.
-pub fn certify_protected_run(
-    plan_bytes: &[u8], source: &str, run: &RunFacts, event: &str,
-    table: &[EnvironmentPolicy], jobs: &[Json], witnessed: &BTreeSet<crate::keys::CellKey>,
-) -> Result<Vec<CertificationArtifact>, EvidenceError> {
-    let mut by_name = BTreeMap::<&str, Vec<&str>>::new();
-    for (index, job) in jobs.iter().enumerate() {
-        let at = format!("run {} /jobs/{index}", run.run_id);
-        let job = job.as_object().ok_or_else(|| invalid(format!("{at} must be an object")))?;
-        let name = text(job, "name", &at)?;
-        let conclusion = text(job, "conclusion", &at)?;
-        by_name.entry(name).or_default().push(conclusion);
-    }
-    let gate = by_name.get("ci-gate").map(Vec::as_slice);
-    certify_plan_with(plan_bytes, source, run, event, table, |environment, required, root| {
-        if gate == Some(&["success"][..]) {
-            return (count_audits(jobs, required), true);
-        }
-        if gate != Some(&["failure"][..]) {
-            return ((required, 0), false);
-        }
-        // Failed area audits may follow a producer in another environment.
-        // Require actual attempts for every scheduled audit, no failed
-        // prerequisite outside the area/build matrix, and a successful
-        // producer for every executed cell of this environment.
-        let audits = by_name.iter().filter(|(name, _)| is_audit(name)).count() as u64;
-        let all_audits_reported = audits == required && by_name.iter().filter(|(name, _)| is_audit(name))
-            .all(|(_, result)| matches!(result.as_slice(), ["success" | "failure"]));
-        let global_prerequisites = by_name.iter().all(|(name, conclusions)| {
-            *name == "ci-gate" || name.starts_with("area-ci (") || name.starts_with("build (")
-                || name.starts_with("Check runner prerequisites") || name.contains("(advisory)")
-                || conclusions.iter().all(|result| matches!(*result, "success" | "skipped" | "neutral"))
-        });
-        let verified = all_audits_reported && global_prerequisites
-            && executed_jobs_passed(root, environment, &by_name, witnessed);
-        ((required, if verified { required } else { 0 }), verified)
-    })
-}
-
-fn executed_jobs_passed(
-    root: &Object, environment: &str, jobs: &BTreeMap<&str, Vec<&str>>, witnessed: &BTreeSet<crate::keys::CellKey>,
-) -> bool {
-    let Some(cells) = root.get("cells").and_then(Json::as_array) else { return false };
-    cells.iter().filter_map(Json::as_object).filter(|cell| {
-        cell.get("environment").and_then(Json::as_str) == Some(environment)
-            && cell.get("execution").and_then(Json::as_str) == Some("execute")
-    }).all(|cell| {
-        let (Some(package), Some(gate)) = (
-            cell.get("package").and_then(Json::as_str),
-            cell.get("gate").and_then(Json::as_str),
-        ) else { return false };
-        let key = crate::keys::CellKey { package: package.to_owned(), gate: gate.to_owned(), environment: environment.to_owned() };
-        if !witnessed.contains(&key) {
-            return false;
-        }
-        let row = format!("{package}, {gate}, {environment}, ");
-        let mut matches = jobs.iter().filter(|(name, _)| {
-            let mut segments = name.rsplit(" / ");
-            let leaf = segments.next().unwrap_or("");
-            let producer = if leaf == "Run guest tests" { segments.next().unwrap_or("") } else { leaf };
-            producer.split_once(" (").is_some_and(|(_, coordinates)| coordinates.starts_with(&row))
-        });
-        matches.next().is_some_and(|(_, result)| result.as_slice() == ["success"]) && matches.next().is_none()
     })
 }
 

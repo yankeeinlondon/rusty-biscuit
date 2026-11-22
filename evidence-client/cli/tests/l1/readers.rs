@@ -81,12 +81,12 @@ impl Fixture {
     /// A plan of one `alpha/macos-latest/L1` cell that the receipt checks accept.
     fn plan(&self) -> String {
         let mut plan = serde_json::json!({
-            "schema_version": 8, "base": self.base, "head": self.head,
+            "schema_version": 10, "base": self.base, "head": self.head,
             "packages": [{"package": "alpha"}], "builds": [],
             "cells": [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true}],
         });
         for name in [
-            "change_class", "change_inventory", "archive_guard", "full_scope", "full_scope_gates", "areas",
+            "change_class", "change_inventory", "full_scope", "full_scope_gates", "areas",
             "source_packages", "reverse_dependencies", "environments", "accepted_evidence", "skip_policy",
             "policy_gaps", "prohibited_cells", "job_estimate", "preflight_os", "preflight_reason", "flags",
         ] {
@@ -149,7 +149,7 @@ fn verify_with_unavailable_authority_exits_7_and_writes_no_rejections() {
 }
 
 #[test]
-fn verify_advisory_needs_a_version_9_plan_before_reading_the_authority() {
+fn verify_advisory_needs_a_version_11_plan_before_reading_the_authority() {
     let fixture = Fixture::new();
     let advisory = fixture.path("advisory.json");
     let target = advisory.display().to_string();
@@ -161,7 +161,7 @@ fn verify_advisory_needs_a_version_9_plan_before_reading_the_authority() {
     assert!(!advisory.exists());
 
     let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"
     ))
     .expect("JSON");
     reporting["base"] = fixture.base.clone().into();
@@ -237,10 +237,10 @@ fn a_recorded_scope_receipt_misses_until_noted_then_writes_both_documents() {
 }
 
 #[test]
-fn a_version_9_plan_is_read_and_a_mislabeled_one_refused_at_its_location() {
+fn a_version_11_plan_is_read_and_a_mislabeled_one_refused_at_its_location() {
     let fixture = Fixture::new();
     let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"
     ))
     .expect("JSON");
     let plan = fixture.file("plan.json", &reporting.to_string());
@@ -256,10 +256,10 @@ fn a_version_9_plan_is_read_and_a_mislabeled_one_refused_at_its_location() {
 }
 
 #[test]
-fn scope_verify_replays_a_version_9_receipt() {
+fn scope_verify_replays_a_version_11_receipt() {
     let fixture = Fixture::new();
     let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"
     ))
     .expect("JSON");
     reporting["base"] = fixture.base.clone().into();
@@ -280,14 +280,15 @@ fn scope_verify_replays_a_version_9_receipt() {
     ]);
     assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
     let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan_out).unwrap()).unwrap();
-    assert_eq!(written["schema_version"], 9);
+    assert_eq!(written["schema_version"], 11);
 }
 
 #[test]
 fn scope_verify_leaves_an_old_plan_for_the_current_planner_to_recalculate() {
     let fixture = Fixture::new();
     let mut old_plan: serde_json::Value = serde_json::from_str(&fixture.plan()).unwrap();
-    old_plan["schema_version"] = serde_json::json!(7);
+    old_plan["schema_version"] = serde_json::json!(8);
+    old_plan["archive_guard"] = serde_json::json!({"selected": false, "reason": "nothing eligible changed"});
     let plan = fixture.file("plan.json", &old_plan.to_string());
     let scope = fixture.file("scope.json", &projection());
     let recorded = fixture.run(&[
@@ -307,7 +308,10 @@ fn scope_verify_leaves_an_old_plan_for_the_current_planner_to_recalculate() {
     ]);
     assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
     assert!(!plan_out.exists() && !scope_out.exists());
-    assert!(std::fs::read_to_string(reason).unwrap().contains("version 7 plan"));
+    assert!(
+        std::fs::read_to_string(reason).unwrap().starts_with("scope-schema: scope receipt carries a version 8 plan"),
+        "a stored generation is recalculated, never replayed"
+    );
 }
 
 #[test]

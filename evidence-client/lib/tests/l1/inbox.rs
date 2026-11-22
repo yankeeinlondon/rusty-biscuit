@@ -670,7 +670,7 @@ fn decision_request_in(scope: evidence_client::Scope, head: ObjectId, filter: Op
     if let Some(filter) = filter {
         cell["test_filter"] = json!(filter);
     }
-    let plan = evidence_client::qualification::Plan::from_bytes(json!({"schema_version": 8, "cells":[cell]}).to_string().as_bytes(), "plan").unwrap();
+    let plan = evidence_client::qualification::Plan::from_bytes(json!({"schema_version": 10, "cells":[cell]}).to_string().as_bytes(), "plan").unwrap();
     evidence_client::VerificationRequest::every_cell(repository, scope, head, plan).unwrap()
 }
 
@@ -879,6 +879,13 @@ fn inbox_pass_cannot_hide_a_newer_durable_failure_and_pending_failures_stay_visi
         let locator = evidence.get("evidence").and_then(evidence_client::canonical::Json::as_object).unwrap();
         let reference = locator.get("ref").and_then(evidence_client::canonical::Json::as_str).unwrap();
         assert!(reference.starts_with(if storage.is_some() { "r2:" } else { "inbox:" }), "{reference}");
+        let (cell, blocking) = result.blocking_evidence.iter().next().expect("typed blocking evidence");
+        assert_eq!(blocking.kind, evidence_client::qualification::BlockingKind::Failure);
+        assert_eq!(Some(&blocking.reason), result.blocked.get(cell));
+        let observation = locator.get("observation").and_then(evidence_client::canonical::Json::as_str).unwrap();
+        let cited: Vec<(&str, &str)> =
+            blocking.references.iter().map(|cited| (cited.identifier.as_str(), cited.source.as_str())).collect();
+        assert_eq!(cited, [(observation, reference)], "the source is the accepted-entry locator");
     }
 }
 
@@ -1079,6 +1086,23 @@ fn an_inbox_that_changes_every_round_leaves_the_cell_unavailable() {
 }
 
 #[test]
+fn a_failure_in_an_inbox_that_changes_every_round_is_unavailable_and_blocks_nothing_typed() {
+    use evidence_client::qualification::{FRESHNESS_ROUNDS, Outcome};
+    let (fixture, _, failure) = pass_and_failure();
+    let head = fixture.manifest.source.head.clone();
+    let listed_ref = version(&failure, &head);
+    let rounds = FRESHNESS_ROUNDS as usize;
+    let inbox = Relisting {
+        rounds: Mutex::new(std::iter::repeat_with(|| round(&[&failure], &[&listed_ref])).take(rounds).collect()),
+        relists: Mutex::new(std::iter::repeat_with(|| listed(&[])).take(rounds).collect()),
+    };
+    let result = evaluate_with(&fixture, &crate::common::memory::MemoryStore::new(), &inbox);
+    assert_eq!(outcome(&result), (Outcome::Unavailable, Some("freshness-exhausted")));
+    assert!(!result.blocked.is_empty(), "the cell still executes");
+    assert!(result.blocking_evidence.is_empty(), "{:?}", result.blocking_evidence);
+}
+
+#[test]
 fn an_unreadable_inbox_keeps_a_stable_durable_failure_without_its_proof() {
     use evidence_client::qualification::{InboxRound, Outcome, SourceOutage, SourceState, persist_inbox};
     let (fixture, _, failure) = pass_and_failure();
@@ -1093,14 +1117,15 @@ fn an_unreadable_inbox_keeps_a_stable_durable_failure_without_its_proof() {
     let result = evaluate_with(&fixture, &store, &inbox);
     assert_eq!(result.accepted().count(), 0);
     assert_eq!(outcome(&result).0, Outcome::Failed, "{result:?}");
+    assert_eq!(result.blocking_evidence.len(), 1, "a stable failure keeps its blocking evidence");
     assert_eq!(result.availability.inbox, SourceState::Unavailable(SourceOutage::ReadFailed));
     assert_eq!(result.availability.durable, SourceState::Available);
 }
 
-/// The version-9 fixture plan at `head`, read as a verification request.
-fn v9_request(head: &ObjectId, edit: impl FnOnce(&mut Value)) -> (evidence_client::VerificationRequest, evidence_client::qualification::Plan) {
+/// The version-11 fixture plan at `head`, read as a verification request.
+fn v11_request(head: &ObjectId, edit: impl FnOnce(&mut Value)) -> (evidence_client::VerificationRequest, evidence_client::qualification::Plan) {
     let mut plan: Value = serde_json::from_str(include_str!(
-        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"
     )).unwrap();
     plan["head"] = json!(head.0);
     edit(&mut plan);
@@ -1113,11 +1138,11 @@ fn v9_request(head: &ObjectId, edit: impl FnOnce(&mut Value)) -> (evidence_clien
 }
 
 #[test]
-fn a_version_9_plan_gets_one_typed_outcome_per_requirement_while_its_sources_change() {
+fn a_version_11_plan_gets_one_typed_outcome_per_requirement_while_its_sources_change() {
     use evidence_client::qualification::{Outcome, Requirement, evaluate_sources};
     let (fixture, pass, failure) = pass_and_failure();
     let head = fixture.manifest.source.head.clone();
-    let (request, plan) = v9_request(&head, |_| {});
+    let (request, plan) = v11_request(&head, |_| {});
     let (first, second) = (version(&pass, &head), version(&failure, &head));
     let inbox = Relisting {
         rounds: Mutex::new([round(&[&pass], &[&first]), round(&[&pass, &failure], &[&first, &second])].into()),
@@ -1131,7 +1156,7 @@ fn a_version_9_plan_gets_one_typed_outcome_per_requirement_while_its_sources_cha
     assert_eq!(result.rounds, 2);
 
     let evidence_client::qualification::ReportingFacts::Known(reporting) = plan.reporting() else {
-        panic!("version 9 carries reporting facts");
+        panic!("version 11 carries reporting facts");
     };
     let mut wanted: Vec<(String, String, String)> = reporting
         .requirements()
@@ -1168,11 +1193,11 @@ fn a_version_9_plan_gets_one_typed_outcome_per_requirement_while_its_sources_cha
 }
 
 #[test]
-fn a_version_9_check_that_compiles_dependents_is_never_reused() {
+fn a_version_11_check_that_compiles_dependents_is_never_reused() {
     use evidence_client::qualification::{Outcome, evaluate_sources};
     let (fixture, _, _) = pass_and_failure();
     let head = fixture.manifest.source.head.clone();
-    let (request, _) = v9_request(&head, |plan| {
+    let (request, _) = v11_request(&head, |plan| {
         for list in ["cells", "reporting_requirements"] {
             for row in plan[list].as_array_mut().unwrap() {
                 if row["package"] == "alpha" && row["environment"] == "ubuntu-latest" && row["gate"] == "check" {
@@ -1430,7 +1455,7 @@ fn an_inbox_test_proof_reaches_the_execution_qualifier() {
 }
 
 #[test]
-fn a_version_9_plan_leaves_a_proofless_pass_unproved_in_the_inbox_and_in_its_durable_copy() {
+fn a_version_11_plan_leaves_a_proofless_pass_unproved_in_the_inbox_and_in_its_durable_copy() {
     use evidence_client::qualification::{InboxRound, Outcome, evaluate_sources, persist_inbox};
     let mut fixture = proven_fixture();
     let id = observation_id(&fixture);
@@ -1596,10 +1621,10 @@ fn proven_manifest_proof<'a>(fixture: &'a Fixture, id: &str) -> Option<&'a evide
     fixture.manifest.attempt_proofs.as_ref().and_then(|proofs| proofs.get(id))
 }
 
-/// The version-9 fixture plan at `head` with the environment contracts the
+/// The version-11 fixture plan at `head` with the environment contracts the
 /// execution qualifier compares a proof with.
-fn contracted_v9_request(head: &ObjectId) -> evidence_client::VerificationRequest {
-    let (request, _) = v9_request(head, |plan| {
+fn contracted_v11_request(head: &ObjectId) -> evidence_client::VerificationRequest {
+    let (request, _) = v11_request(head, |plan| {
         let settings = crate::execution::environments();
         for list in ["environments", "reporting_environments"] {
             for record in plan[list].as_array_mut().unwrap() {
@@ -1620,7 +1645,7 @@ fn an_inbox_command_observation_qualifies_through_the_shared_resolver_before_and
     let check = CellKey { package: "alpha".to_owned(), environment: "ubuntu-latest".to_owned(), gate: "check".to_owned() };
     let mut fixture = Fixture::in_environment("ubuntu-latest");
     let head = fixture.manifest.source.head.clone();
-    let request = contracted_v9_request(&head);
+    let request = contracted_v11_request(&head);
     let forge = SourceForge::at(Some(head.clone()));
     let (unproven, _) = command_submission(&mut fixture, false);
     let (proven, id) = command_submission(&mut fixture, true);

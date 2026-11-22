@@ -433,7 +433,7 @@ impl RunFiles {
 
 /// Captures one passing `alpha` L1 run from a checkout `isolation`
 /// describes, with or without its expected listing, and decides the staged
-/// record under the version-9 plan.
+/// record under the version-11 plan.
 fn captured_and_decided(isolation: Isolation, listing: bool) -> (Finished, CellRecord, VerificationResult) {
     let dirs = Dirs::new();
     let mut begin = begin_request(&dirs, HEAD, alpha());
@@ -445,7 +445,7 @@ fn captured_and_decided(isolation: Isolation, listing: bool) -> (Finished, CellR
     }
     let finished = finish_with(&finish_request(&dirs, &session, Some(collection)), &Scripted::new(&[clean()]), &dirs).expect("finished");
     let record = only_record(&finished);
-    let result = crate::execution::decide_v9(crate::execution::record_candidates(&record), &RunFiles(dirs.path("run")));
+    let result = crate::execution::decide_v11(crate::execution::record_candidates(&record), &RunFiles(dirs.path("run")));
     (finished, record, result)
 }
 
@@ -949,7 +949,7 @@ fn a_companion_bearing_test_cell_qualifies_with_its_companions_and_is_refused_wi
     let run = |companions: Option<&str>| {
         let dirs = Dirs::new();
         let mut begin = begin_request(&dirs, HEAD, alpha());
-        begin.plan = serde_json::to_vec(&crate::execution::v9_plan_document(owing_frontend("L1"))).expect("plan");
+        begin.plan = serde_json::to_vec(&crate::execution::v11_plan_document(owing_frontend("L1"))).expect("plan");
         let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
         let (_, collection) = passing_run(&dirs, HEAD, TREE);
         let mut request = finish_request(&dirs, &session, Some(collection));
@@ -960,7 +960,7 @@ fn a_companion_bearing_test_cell_qualifies_with_its_companions_and_is_refused_wi
         }
         let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
         let record = only_record(&finished);
-        let result = crate::execution::decide_v9_with(
+        let result = crate::execution::decide_v11_with(
             owing_frontend("L1"),
             crate::execution::record_candidates(&record),
             &RunFiles(dirs.path("run")),
@@ -1025,7 +1025,7 @@ fn staged_registry_companions_qualify_only_when_every_planned_suite_passed() {
     let run = |results: Option<Value>| {
         let dirs = Dirs::new();
         let mut begin = begin_request(&dirs, HEAD, alpha());
-        begin.plan = serde_json::to_vec(&crate::execution::v9_plan_document(owing_test_audit)).expect("plan");
+        begin.plan = serde_json::to_vec(&crate::execution::v11_plan_document(owing_test_audit)).expect("plan");
         let session = capture::begin(&begin, &Scripted::new(&[clean()]), &Linux).expect("begun");
         let (_, collection) = passing_run(&dirs, HEAD, TREE);
         let staged = dirs.path("evidence").join("companions").join("alpha-L1.json");
@@ -1037,7 +1037,7 @@ fn staged_registry_companions_qualify_only_when_every_planned_suite_passed() {
         request.companions = capture::staged_companions(&session, &target, &staged, &dirs.path("run")).expect("staged");
         let finished = finish_with(&request, &Scripted::new(&[clean()]), &dirs).expect("finished");
         let record = only_record(&finished);
-        let result = crate::execution::decide_v9_with(
+        let result = crate::execution::decide_v11_with(
             owing_test_audit,
             crate::execution::record_candidates(&record),
             &RunFiles(dirs.path("run")),
@@ -1075,7 +1075,7 @@ fn a_hook_lint_cell_qualifies_through_the_command_decision_with_its_companions()
     use std::collections::BTreeMap;
 
     let target = cell("alpha", ENVIRONMENT, "lint");
-    let plan_document = crate::execution::v9_plan_document(owing_frontend("lint"));
+    let plan_document = crate::execution::v11_plan_document(owing_frontend("lint"));
     let run = |companions: bool| {
         let dirs = Dirs::new();
         let mut begin = begin_request(&dirs, HEAD, vec![target.clone()]);
@@ -1248,7 +1248,7 @@ fn chain_of(store: &crate::common::memory::MemoryStore, head: &str, predecessor:
 fn a_retry_in_a_later_run_carries_its_recorded_predecessor_and_clears_it() {
     let target = cell("alpha", ENVIRONMENT, "L1");
     let decided = |record: &CellRecord, run: &Dirs| {
-        let result = crate::execution::decide_v9(crate::execution::record_candidates(record), &RunFiles(run.path("run")));
+        let result = crate::execution::decide_v11(crate::execution::record_candidates(record), &RunFiles(run.path("run")));
         result.decisions.iter().find(|decision| decision.cell == target).expect("decided").clone()
     };
     let context = RepositoryContext::rusty_biscuit();
@@ -1347,7 +1347,7 @@ fn a_command_retry_within_its_run_is_recorded_and_clears_its_failure() {
     use std::collections::BTreeMap;
 
     let target = cell("alpha", ENVIRONMENT, "lint");
-    let plan_document = crate::execution::v9_plan_document(owing_frontend("lint"));
+    let plan_document = crate::execution::v11_plan_document(owing_frontend("lint"));
     let dirs = Dirs::new();
     let mut begin = begin_request(&dirs, HEAD, vec![target.clone()]);
     begin.plan = serde_json::to_vec(&plan_document).expect("plan");

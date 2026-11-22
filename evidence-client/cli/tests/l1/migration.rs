@@ -67,9 +67,9 @@ impl Fixture {
         });
         let note = git(&repo, &["hash-object", "-w", "--stdin"], Some(receipt.to_string().as_bytes()));
         git(&repo, &["notes", "--ref", "refs/notes/ci-local/macos-latest", "add", "-f", "-C", &note, &commit], None);
-        let plan = json!({"schema_version": 8, "head": commit, "cells": [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true}]});
+        let plan = json!({"schema_version": 10, "head": commit, "cells": [{"package": "alpha", "environment": "macos-latest", "gate": "L1", "reusable": true}]});
         std::fs::write(temp.path().join("plan.json"), plan.to_string()).expect("plan");
-        std::fs::write(temp.path().join("headless.json"), json!({"schema_version": 8, "cells": []}).to_string()).expect("plan");
+        std::fs::write(temp.path().join("headless.json"), json!({"schema_version": 10, "cells": []}).to_string()).expect("plan");
         Self { temp }
     }
 

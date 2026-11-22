@@ -101,7 +101,7 @@ pub(crate) fn lossless(value: &Value) -> Json {
 }
 
 fn plan(cells: Value, extra: impl FnOnce(&mut Value)) -> Plan {
-    let mut plan = json!({"schema_version": 8, "cells": cells, "environments": environments(), "rust_toolchain": TOOLCHAIN});
+    let mut plan = json!({"schema_version": 10, "cells": cells, "environments": environments(), "rust_toolchain": TOOLCHAIN});
     extra(&mut plan);
     Plan::from_value(&lossless(&plan), "plan.json").expect("a valid plan")
 }
@@ -385,10 +385,10 @@ fn a_plan_without_the_environment_record_credits_no_proof_bearing_pass() {
 fn a_pass_without_proof_keeps_its_standing_only_under_an_older_plan_and_a_failing_proof_never_hides_a_failure() {
     let pass = collection("ubuntu-latest", "pass", None);
     let result = decide(plan(json!([l1("ubuntu-latest")]), |_| {}), vec![candidate_with(&pass, "ubuntu-latest", None)], &Bytes);
-    assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "a version-8 plan is the earlier contract: {result:?}");
+    assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "a version-10 plan is the earlier contract: {result:?}");
     assert_eq!(result.accepted_evidence[0].execution, None);
 
-    let result = decide(v9_plan(), vec![candidate_with(&pass, "ubuntu-latest", None)], &Bytes);
+    let result = decide(v11_plan(), vec![candidate_with(&pass, "ubuntu-latest", None)], &Bytes);
     let target = cell("ubuntu-latest", "L1");
     assert_ne!(state(&result, &target), CellState::Accepted, "{result:?}");
     assert!(result.accepted_evidence.iter().all(|accepted| accepted.cell != target), "{result:?}");
@@ -402,7 +402,7 @@ fn a_pass_without_proof_keeps_its_standing_only_under_an_older_plan_and_a_failin
     let check = cell("ubuntu-latest", "check");
     assert_ne!(state(&result, &check), CellState::Accepted, "an unproved L1 stands in for no check: {result:?}");
 
-    for plan in [plan(json!([l1("ubuntu-latest")]), |_| {}), v9_plan()] {
+    for plan in [plan(json!([l1("ubuntu-latest")]), |_| {}), v11_plan()] {
         let failure = collection("ubuntu-latest", "fail", None);
         let broken = proof_for(&failure, "ubuntu-latest", |proof| proof.checkout.isolation = Isolation::Shared);
         for proof in [Some(broken), None] {
@@ -415,7 +415,7 @@ fn a_pass_without_proof_keeps_its_standing_only_under_an_older_plan_and_a_failin
 }
 
 #[test]
-fn a_receipt_without_proof_is_unproved_under_a_version_9_plan() {
+fn a_receipt_without_proof_is_unproved_under_a_version_11_plan() {
     let receipt = |version: u64| {
         json!({
             "base": "a".repeat(40),
@@ -443,8 +443,8 @@ fn a_receipt_without_proof_is_unproved_under_a_version_9_plan() {
             proofs: BTreeMap::new(),
         };
         let result = decide(plan(json!([l1("ubuntu-latest")]), |_| {}), vec![candidate()], &Bytes);
-        assert_eq!(state(&result, &target), CellState::Accepted, "version {version} under a version-8 plan: {result:?}");
-        let result = decide(v9_plan(), vec![candidate()], &Bytes);
+        assert_eq!(state(&result, &target), CellState::Accepted, "version {version} under a version-10 plan: {result:?}");
+        let result = decide(v11_plan(), vec![candidate()], &Bytes);
         assert_ne!(state(&result, &target), CellState::Accepted, "version {version}: {result:?}");
         assert!(
             reasons(&result, &target).iter().any(|reason| reason.starts_with("execution-unproved: ")),
@@ -464,8 +464,8 @@ fn an_advisory_reports_a_proofless_pass_as_unproved_and_a_proven_one_as_passed()
         (None, (Outcome::Unproved, Some("execution-unproved"))),
         (Some(proof_for(&pass, "ubuntu-latest", |_| {})), (Outcome::Passed, None)),
     ] {
-        let result = decide_v9(vec![candidate_with(&pass, "ubuntu-latest", proof)], &Bytes);
-        let advisory = Advisory::from_result(&result, &v9_plan(), binding()).expect("an advisory");
+        let result = decide_v11(vec![candidate_with(&pass, "ubuntu-latest", proof)], &Bytes);
+        let advisory = Advisory::from_result(&result, &v11_plan(), binding()).expect("an advisory");
         let reported = advisory.outcomes.iter().find(|outcome| outcome.cell == target).expect("reported");
         assert_eq!((reported.outcome, reported.reason.as_deref()), expected, "{:?}", result.rejections);
     }
@@ -531,22 +531,22 @@ pub(crate) fn command_proof(target: &CellKey, target_kinds: &[&str]) -> AttemptP
     proof
 }
 
-/// The version-9 fixture plan with [`environments`]' build settings merged
+/// The version-11 fixture plan with [`environments`]' build settings merged
 /// into its environment records and `alpha`'s ubuntu L1 widened to the whole
 /// tier, so a check there can be covered by it.
-fn v9_plan() -> Plan {
-    v9_plan_with(|_| {})
+fn v11_plan() -> Plan {
+    v11_plan_with(|_| {})
 }
 
-/// [`v9_plan`] with `edit` applied to its document last.
-fn v9_plan_with(edit: impl FnOnce(&mut Value)) -> Plan {
-    Plan::from_value(&lossless(&v9_plan_document(edit)), "plan.json").expect("a valid plan")
+/// [`v11_plan`] with `edit` applied to its document last.
+fn v11_plan_with(edit: impl FnOnce(&mut Value)) -> Plan {
+    Plan::from_value(&lossless(&v11_plan_document(edit)), "plan.json").expect("a valid plan")
 }
 
-/// The document [`v9_plan_with`] reads, for a capture that binds it.
-pub(crate) fn v9_plan_document(edit: impl FnOnce(&mut Value)) -> Value {
+/// The document [`v11_plan_with`] reads, for a capture that binds it.
+pub(crate) fn v11_plan_document(edit: impl FnOnce(&mut Value)) -> Value {
     let mut plan: Value = serde_json::from_str(include_str!(
-        "../../../../scripts/ci/fixtures/resolved-plan/plan-v9-reporting.json"
+        "../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"
     ))
     .expect("JSON");
     let settings = environments();
@@ -573,7 +573,7 @@ fn only_a_native_full_tier_l1_pass_on_its_own_environment_stands_in_for_its_chec
     let check = cell("ubuntu-latest", "check");
     let document = collection("ubuntu-latest", "pass", None);
     let native = proof_for(&document, "ubuntu-latest", |_| {});
-    let result = decide(v9_plan(), vec![candidate_with(&document, "ubuntu-latest", Some(native))], &Bytes);
+    let result = decide(v11_plan(), vec![candidate_with(&document, "ubuntu-latest", Some(native))], &Bytes);
     assert_eq!(state(&result, &check), CellState::Accepted, "{result:?}");
     let decision = result.decisions.iter().find(|decision| decision.cell == check).expect("decided");
     let entry = decision.evidence.as_ref().expect("an accepted check names its evidence");
@@ -588,7 +588,7 @@ fn only_a_native_full_tier_l1_pass_on_its_own_environment_stands_in_for_its_chec
             archive_sha256: "e".repeat(64),
         });
     });
-    let result = decide(v9_plan(), vec![candidate_with(&document, "ubuntu-latest", Some(archived))], &Bytes);
+    let result = decide(v11_plan(), vec![candidate_with(&document, "ubuntu-latest", Some(archived))], &Bytes);
     assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "a verified archive proves the L1");
     assert_ne!(state(&result, &check), CellState::Accepted, "{result:?}");
     assert!(reasons(&result, &check).iter().any(|reason| reason.starts_with("check-not-covered: ")), "{result:?}");
@@ -624,18 +624,18 @@ pub(crate) fn record_candidates(record: &CellRecord) -> Vec<Candidate> {
         .collect()
 }
 
-/// Decides `candidates` against the version-9 [`v9_plan`].
-pub(crate) fn decide_v9(candidates: Vec<Candidate>, availability: &dyn Availability) -> VerificationResult {
-    decide(v9_plan(), candidates, availability)
+/// Decides `candidates` against the version-11 [`v11_plan`].
+pub(crate) fn decide_v11(candidates: Vec<Candidate>, availability: &dyn Availability) -> VerificationResult {
+    decide(v11_plan(), candidates, availability)
 }
 
-/// [`decide_v9`] under [`v9_plan_with`]`(edit)`.
-pub(crate) fn decide_v9_with(
+/// [`decide_v11`] under [`v11_plan_with`]`(edit)`.
+pub(crate) fn decide_v11_with(
     edit: impl FnOnce(&mut Value),
     candidates: Vec<Candidate>,
     availability: &dyn Availability,
 ) -> VerificationResult {
-    decide(v9_plan_with(edit), candidates, availability)
+    decide(v11_plan_with(edit), candidates, availability)
 }
 
 /// One `alpha` L1 collection on ubuntu at `head` holding `outcomes` in
@@ -735,7 +735,7 @@ fn the_compiler_is_compared_with_the_committed_toolchain() {
         );
     }
 
-    // A version-8 plan states no toolchain; its proofs keep their standing.
+    // A version-10 plan states no toolchain; its proofs keep their standing.
     let document = collection("ubuntu-latest", "pass", None);
     let older = proof_for(&document, "ubuntu-latest", |proof| proof.execution.tools.rust = "1.90.0".into());
     let unstated = plan(json!([l1("ubuntu-latest")]), |plan| {
@@ -744,9 +744,9 @@ fn the_compiler_is_compared_with_the_committed_toolchain() {
     let result = decide(unstated, vec![candidate_with(&document, "ubuntu-latest", Some(older.clone()))], &Bytes);
     assert_eq!(state(&result, &cell("ubuntu-latest", "L1")), CellState::Accepted, "{result:?}");
 
-    // A version-9 plan that states none proves no compiler at all.
+    // A version-11 plan that states none proves no compiler at all.
     let control = proof_for(&document, "ubuntu-latest", |_| {});
-    let unstated = v9_plan_with(|plan| {
+    let unstated = v11_plan_with(|plan| {
         plan.as_object_mut().expect("object").remove("rust_toolchain");
     });
     let result = decide(unstated, vec![candidate_with(&document, "ubuntu-latest", Some(control))], &Bytes);
@@ -756,10 +756,10 @@ fn the_compiler_is_compared_with_the_committed_toolchain() {
     );
 }
 
-/// The version-9 fixture with `alpha`'s ubuntu L1 requirement declaring
+/// The version-11 fixture with `alpha`'s ubuntu L1 requirement declaring
 /// `tools` and the ubuntu environment provisioning Node and pnpm or not.
 fn tooled_plan(tools: &[&str], node_pnpm: bool) -> Plan {
-    v9_plan_with(|plan| {
+    v11_plan_with(|plan| {
         for row in plan["reporting_requirements"].as_array_mut().expect("rows") {
             if row["package"] == "alpha" && row["environment"] == "ubuntu-latest" && row["gate"] == "L1" {
                 row["coverage"]["invocation"]["runner_tools"] = json!(tools);
@@ -825,7 +825,7 @@ fn a_browser_cell_proves_the_browser_family_its_recipe_drives() {
                 .map(|version| vec![ToolVersion { name: observe::BROWSER.into(), version: version.into() }])
                 .unwrap_or_default();
         });
-        decide(v9_plan(), vec![candidate_with(&document, "ubuntu-latest", Some(proof))], &Bytes)
+        decide(v11_plan(), vec![candidate_with(&document, "ubuntu-latest", Some(proof))], &Bytes)
     };
     let code = |result: &VerificationResult| {
         reasons(result, &target).iter().any(|reason| reason.starts_with("execution-browser: "))

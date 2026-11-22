@@ -6,7 +6,7 @@ use std::path::Path;
 use std::process::{Command, Output};
 
 const REQUEST: &str = r#"{"candidates":[],"head":"2222222222222222222222222222222222222222","kind":"release_request","repository_id":1131837348,"schema_version":1}"#;
-const PLAN: &str = r#"{"schema_version":8,"cells":[]}"#;
+const PLAN: &str = r#"{"schema_version":10,"cells":[]}"#;
 
 /// `evidence-client` with a writer configuration that is never dialed, a
 /// private HOME, and an empty repository.

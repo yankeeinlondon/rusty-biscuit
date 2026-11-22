@@ -8,10 +8,10 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::{Args, Subcommand};
+use clap::{ArgGroup, Args, Subcommand};
 use evidence_client::anchors::{
-    AdvanceOutcome, AdvanceRefusal, AnchorAdvance, AnchorResolution, CERTIFICATION_EVENTS, EnvironmentPolicy,
-    RunFacts, anchor_input_document, certify_run, run_jobs,
+    AdvanceOutcome, AdvanceRefusal, AnchorAdvance, AnchorResolution, AttemptRefusal, AttemptReport,
+    CERTIFICATION_EVENTS, EnvironmentPolicy, RunFacts, anchor_input_document, certify_run, run_jobs,
 };
 use evidence_client::canonical::{Json, canonical};
 use evidence_client::contracts::{CertifiedRequest, Document, EVENTS};
@@ -83,22 +83,31 @@ pub struct AnchorsReadArgs {
     repo: PathBuf,
 }
 
+/// Two mutually exclusive input forms. The active form names one exact
+/// attempt of a scoped `main` request, whose admission and plan are read
+/// from GitHub (`--run-id`, `--attempt`). The legacy fixture form certifies
+/// a plan file against the current run's environment and its final gate
+/// result (`--plan`, `--gate-result`), for the frozen parity tests.
 #[derive(Args, Debug)]
+#[command(group(ArgGroup::new("input").required(true).args(["plan", "run_id"])))]
 pub struct AnchorsCertifyArgs {
-    /// The run's resolved plan.
-    #[arg(long, value_name = "FILE")]
+    /// Legacy fixture form: the run's resolved plan.
+    #[arg(long, value_name = "FILE", requires = "gate_result", conflicts_with_all = ["run_id", "attempt"])]
     plan: Option<PathBuf>,
-    /// Validate the resolved plan from this exact completed CI run.
-    #[arg(long, conflicts_with = "plan", required_unless_present = "plan", requires = "source_attempt")]
-    source_run: Option<u64>,
-    #[arg(long, requires = "source_run")]
-    source_attempt: Option<u64>,
-    /// Directory the certification artifacts are written under.
+    /// Legacy fixture form: the final gate's result; only `success` can
+    /// certify.
+    #[arg(long, value_name = "RESULT", requires = "plan")]
+    gate_result: Option<String>,
+    /// The completed CI run to certify.
+    #[arg(long, value_name = "ID", requires = "attempt", value_parser = clap::value_parser!(u64).range(1..))]
+    run_id: Option<u64>,
+    /// The exact attempt of `--run-id` to certify.
+    #[arg(long, value_name = "N", requires = "run_id", value_parser = clap::value_parser!(u64).range(1..))]
+    attempt: Option<u64>,
+    /// Directory the certification artifacts (and, for an attempt,
+    /// `outcome.json`) are written under.
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
-    /// The final gate's result; only `success` can certify.
-    #[arg(long, default_value = "failure")]
-    gate_result: String,
     #[arg(long, value_name = "PATH", default_value = ".")]
     repo: PathBuf,
 }
@@ -377,61 +386,147 @@ fn positive_env(name: &str) -> Result<u64, EvidenceError> {
 }
 
 async fn anchors_certify(args: &AnchorsCertifyArgs) -> Result<u8, EvidenceError> {
-    let table;
-    let plan;
-    let artifacts;
+    match (args.run_id, args.attempt, &args.plan, &args.gate_result) {
+        (Some(run_id), Some(attempt), None, None) => anchors_certify_attempt(args, run_id, attempt).await,
+        (None, None, Some(plan), Some(gate_result)) => anchors_certify_plan(args, plan, gate_result).await,
+        _ => Err(invalid("anchors certify takes --run-id with --attempt, or --plan with --gate-result")),
+    }
+}
+
+/// The file under `--out` describing every environment's outcome.
+const OUTCOME_FILE: &str = "outcome.json";
+/// Exit status of an attempt that is not a validated scoped request.
+const EXIT_NOT_SCOPED: u8 = 1;
+
+/// The active form: certify exactly `attempt` of run `run_id`.
+///
+/// A globally invalid attempt writes no certification and advances no
+/// anchor; `outcome.json` still records `scoped_request: false` and why, so
+/// the caller reads one document either way. The exit status is 0 once the
+/// environments were evaluated (refusals and blocks included), 1 for an
+/// attempt that is not a validated scoped request, and 7 when GitHub, Git, or
+/// the store could not answer or any environment's evaluation or write failed
+/// (after every environment was attempted).
+async fn anchors_certify_attempt(args: &AnchorsCertifyArgs, run_id: u64, attempt: u64) -> Result<u8, EvidenceError> {
+    let context = context();
+    let repository = required_env("GITHUB_REPOSITORY")?;
+    if repository != context.full_name {
+        return Err(invalid(format!("GITHUB_REPOSITORY is {repository}; only {} certifies coverage", context.full_name)));
+    }
+    refuse_read_only("anchors certify")?;
+    crate::support::require_live_r2("anchors certify").await?;
+    let actions = crate::actions::GitHubActions::from_env(&repository, env)?;
+    let git = evidence_client::git_inputs::GixObjects::open(&args.repo)?;
+    let client = client(&args.repo, Arc::new(NoForge))?;
+    let (report, code) = match client.validate_attempt(&actions, run_id, attempt).await {
+        Err(refusal) => {
+            let code = match refusal {
+                AttemptRefusal::Refused(_) => EXIT_NOT_SCOPED,
+                AttemptRefusal::Unavailable(_) => EvidenceError::Unavailable(String::new()).exit_code() as u8,
+            };
+            (AttemptReport::refused(run_id, attempt, &refusal), code)
+        }
+        Ok(validated) => match table_at(&git, &validated.head).await {
+            Ok(table) => {
+                let report = client.certify_attempt(&actions, &validated, &table).await;
+                let code = if report.errored() { EvidenceError::Unavailable(String::new()).exit_code() as u8 } else { 0 };
+                (report, code)
+            }
+            Err(error) => {
+                let mut report = client.certify_attempt(&actions, &validated, &[]).await;
+                report.reasons.push(error.to_string());
+                (report, error.exit_code() as u8)
+            }
+        },
+    };
+    write_outcome(&args.out, &report)?;
+    if let Some(path) = env("GITHUB_OUTPUT").filter(|path| !path.is_empty()) {
+        append(&path, &format!("scoped_request={}\n", report.scoped_request))?;
+    }
+    print_line(&outcome_line(&report))?;
+    let lines = outcome_lines(&report);
+    let _ = writeln!(std::io::stderr(), "{lines}");
+    step_summary(&format!("## Coverage anchors certified\n\n{lines}\n"))?;
+    Ok(code)
+}
+
+/// The environment table at `head`, as committed there.
+async fn table_at(git: &dyn GitObjects, head: &ObjectId) -> Result<Vec<EnvironmentPolicy>, EvidenceError> {
+    let entry = git
+        .tree_entry(head, ENVIRONMENTS_PATH)
+        .await?
+        .filter(|entry| entry.mode.starts_with("100"))
+        .ok_or_else(|| invalid(format!("{}:{ENVIRONMENTS_PATH} is absent", head.0)))?;
+    let policy = git.blob(&entry.id).await?.ok_or_else(|| invalid(format!("{}:{ENVIRONMENTS_PATH} is unreadable", head.0)))?;
+    EnvironmentPolicy::table(&policy, ENVIRONMENTS_PATH)
+}
+
+/// Each environment's certification as `DIR/<name>/certification.json`,
+/// then `DIR/outcome.json`.
+fn write_outcome(out: &Path, report: &AttemptReport) -> Result<(), EvidenceError> {
+    let unavailable = |path: &Path, error: std::io::Error| EvidenceError::Unavailable(format!("writing {}: {error}", path.display()));
+    for artifact in report.environments.iter().filter_map(|environment| environment.certification.as_ref()) {
+        let directory = out.join(&artifact.name);
+        std::fs::create_dir_all(&directory)
+            .and_then(|()| std::fs::write(directory.join("certification.json"), &artifact.bytes))
+            .map_err(|error| unavailable(&directory, error))?;
+    }
+    std::fs::create_dir_all(out).map_err(|error| unavailable(out, error))?;
+    let path = out.join(OUTCOME_FILE);
+    std::fs::write(&path, canonical(&report.to_json())).map_err(|error| unavailable(&path, error))
+}
+
+/// One line: the request and each environment's outcome.
+fn outcome_line(report: &AttemptReport) -> String {
+    let request = if report.scoped_request { "validated scoped request" } else { "not a validated scoped request" };
+    let environments: Vec<String> = report
+        .environments
+        .iter()
+        .map(|environment| format!("{} {}", environment.environment, environment.outcome.as_str()))
+        .collect();
+    let detail = if environments.is_empty() { report.reasons.join("; ") } else { environments.join(", ") };
+    format!("run {} attempt {}: {request}: {detail}", report.run_id, report.attempt)
+}
+
+fn outcome_lines(report: &AttemptReport) -> String {
+    if report.environments.is_empty() {
+        return format!("- not certified: {}", report.reasons.join("; "));
+    }
+    report
+        .environments
+        .iter()
+        .map(|environment| {
+            let why = if environment.reasons.is_empty() { String::new() } else { format!(" ({})", environment.reasons.join("; ")) };
+            format!("- `{}`: {}{why}", environment.environment, environment.outcome.as_str())
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The legacy fixture form: certify `path` for this run with `gate_result`.
+async fn anchors_certify_plan(args: &AnchorsCertifyArgs, path: &Path, gate_result: &str) -> Result<u8, EvidenceError> {
     let git = evidence_client::git_inputs::GixObjects::open(&args.repo)?;
     let repository = required_env("GITHUB_REPOSITORY")?;
-    if let Some(run_id) = args.source_run {
-        let attempt = args.source_attempt.expect("required by clap");
-        let context = context();
-        if repository != context.full_name {
-            return Err(invalid("the source run must belong to the canonical repository".to_owned()));
-        }
-        refuse_read_only("anchors certify")?;
-        crate::support::require_live_r2("anchors certify").await?;
-        let actions = crate::actions::GitHubActions::from_env(&repository, env)?;
-        let collected = evidence_client::hosted::collect_run(&actions, &context, &git, run_id, Some(attempt)).await
-            .map_err(|error| EvidenceError::Unavailable(format!("cannot certify run {run_id}/{attempt}: {error:?}")))?;
-        if collected.scope != evidence_client::Scope::Main {
-            return Err(invalid("only verified main runs certify coverage".to_owned()));
-        }
-        let witnessed = collected.observed_passes()?;
-        let Some(verified_plan) = collected.plan_bytes else { return Ok(0) };
-        plan = verified_plan;
-        let head = ObjectId(collected.head);
-        let entry = git.tree_entry(&head, ENVIRONMENTS_PATH).await?
-            .filter(|entry| entry.mode.starts_with("100"))
-            .ok_or_else(|| invalid(format!("{}:{ENVIRONMENTS_PATH} is absent", head.0)))?;
-        let policy = git.blob(&entry.id).await?
-            .ok_or_else(|| invalid(format!("{}:{ENVIRONMENTS_PATH} is unreadable", head.0)))?;
-        table = EnvironmentPolicy::table(&policy, ENVIRONMENTS_PATH)?;
-        let jobs = evidence_client::anchors::attempt_jobs(&actions, &repository, run_id, attempt).await?;
-        let run = RunFacts { run_id, attempt, head: head.0, tree: collected.tree.0 };
-        artifacts = evidence_client::anchors::certify_protected_run(&plan, "ci-resolved-plan", &run, &collected.run.event, &table, &jobs, &witnessed)?;
-    } else {
-        let path = args.plan.as_ref().expect("required by clap");
-        plan = read(path)?;
-        let source = path.display().to_string();
-        let head = plan_head(&plan, &source)?;
-        table = environment_table(&args.repo)?;
-        let run_id = positive_env("GITHUB_RUN_ID")?;
-        let attempt = positive_env("GITHUB_RUN_ATTEMPT")?;
-        let event = required_env("GITHUB_EVENT_NAME")?;
-        if !CERTIFICATION_EVENTS.contains(&event.as_str()) {
-            return Err(invalid(format!(
-                "GITHUB_EVENT_NAME is {event:?}; only {} runs certify coverage", CERTIFICATION_EVENTS.join(", ")
-            )));
-        }
-        let actions = GitHubActions::from_env(env)?;
-        refuse_read_only("anchors certify")?;
-        crate::support::require_live_r2("anchors certify").await?;
-        let tree = git.commit_tree(&head).await?
-            .ok_or_else(|| invalid(format!("{source}: the head {} is not a commit of {}", head.0, args.repo.display())))?;
-        let jobs = run_jobs(&actions, &repository, run_id).await?;
-        let run = RunFacts { run_id, attempt, head: head.0, tree: tree.0 };
-        artifacts = certify_run(&plan, &source, &run, &event, &table, &jobs, args.gate_result == "success")?;
+    let plan = read(path)?;
+    let source = path.display().to_string();
+    let head = plan_head(&plan, &source)?;
+    let table = environment_table(&args.repo)?;
+    let run_id = positive_env("GITHUB_RUN_ID")?;
+    let attempt = positive_env("GITHUB_RUN_ATTEMPT")?;
+    let event = required_env("GITHUB_EVENT_NAME")?;
+    if !CERTIFICATION_EVENTS.contains(&event.as_str()) {
+        return Err(invalid(format!(
+            "GITHUB_EVENT_NAME is {event:?}; only {} runs certify coverage", CERTIFICATION_EVENTS.join(", ")
+        )));
     }
+    let actions = GitHubActions::from_env(env)?;
+    refuse_read_only("anchors certify")?;
+    crate::support::require_live_r2("anchors certify").await?;
+    let tree = git.commit_tree(&head).await?
+        .ok_or_else(|| invalid(format!("{source}: the head {} is not a commit of {}", head.0, args.repo.display())))?;
+    let jobs = run_jobs(&actions, &repository, run_id).await?;
+    let run = RunFacts { run_id, attempt, head: head.0, tree: tree.0 };
+    let artifacts = certify_run(&plan, &source, &run, &event, &table, &jobs, gate_result == "success")?;
     let mut written = Vec::with_capacity(artifacts.len());
     for artifact in &artifacts {
         let directory = args.out.join(&artifact.name);

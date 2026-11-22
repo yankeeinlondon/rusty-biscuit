@@ -237,7 +237,7 @@ fn plan() -> (Plan, String) {
         .iter()
         .map(|package| json!({"package": package, "environment": LINUX, "gate": "L1", "reusable": true}))
         .collect();
-    let value = json!({ "schema_version": 8, "cells": cells });
+    let value = json!({ "schema_version": 10, "cells": cells });
     let text = value.to_string();
     (Plan::from_bytes(text.as_bytes(), "plan.json").expect("plan"), biscuit_hash::sha256_hash_bytes(text.as_bytes()))
 }

@@ -173,7 +173,7 @@ impl RigPlan {
     fn new(host: &Host) -> Self {
         let probe_plan = host.path("probe-plan.json");
         let probe = serde_json::json!({
-            "schema_version": 8, "head": host.head,
+            "schema_version": 10, "head": host.head,
             "cells": [{"package": "alpha", "environment": "ubuntu-latest", "gate": "L1", "reusable": true}],
         });
         write(&probe_plan, &probe.to_string());
@@ -210,7 +210,7 @@ impl RigPlan {
             })
             .collect();
         let plan = serde_json::json!({
-            "schema_version": 8, "head": host.head,
+            "schema_version": 10, "head": host.head,
             "environments": [
                 {"name": "ubuntu-latest", "native_key": "ubuntu-latest", "capabilities": {"archive_only": false}, "build": build},
                 {"name": "wsl2-ubuntu", "native_key": "ubuntu-latest", "capabilities": {"archive_only": true},

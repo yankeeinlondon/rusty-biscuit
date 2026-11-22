@@ -1,0 +1,91 @@
+{
+  "total_count": 3,
+  "jobs": [
+    {
+      "id": 7000,
+      "run_id": 900,
+      "run_attempt": 1,
+      "node_id": "CR_kwDO",
+      "head_sha": "1111111111111111111111111111111111111111",
+      "head_branch": "main",
+      "workflow_name": "Continuous integration",
+      "name": "Admit CI request",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-11-20T10:00:00Z",
+      "started_at": "2026-11-20T10:00:05Z",
+      "completed_at": "2026-11-20T10:01:00Z",
+      "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7000",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_name": "GitHub Actions 1",
+      "steps": [
+        {
+          "name": "Resolve main",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-11-20T10:00:06Z",
+          "completed_at": "2026-11-20T10:00:07Z"
+        },
+        {
+          "name": "Upload admission",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-11-20T10:00:08Z",
+          "completed_at": "2026-11-20T10:00:09Z"
+        }
+      ]
+    },
+    {
+      "id": 7101,
+      "run_id": 900,
+      "run_attempt": 2,
+      "node_id": "CR_kwDP",
+      "head_sha": "1111111111111111111111111111111111111111",
+      "head_branch": "main",
+      "workflow_name": "Continuous integration",
+      "name": "area-ci (alpha) / test (alpha, L1, windows-latest, windows-latest)",
+      "status": "in_progress",
+      "conclusion": null,
+      "created_at": "2026-11-20T11:00:00Z",
+      "started_at": "2026-11-20T11:00:30Z",
+      "completed_at": null,
+      "html_url": "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900/job/7101",
+      "labels": [
+        "windows-latest"
+      ],
+      "runner_name": null,
+      "steps": [
+        {
+          "name": "Run tests",
+          "status": "in_progress",
+          "conclusion": null,
+          "number": 1,
+          "started_at": "2026-11-20T11:00:31Z",
+          "completed_at": null
+        }
+      ]
+    },
+    {
+      "id": 7102,
+      "run_id": 900,
+      "run_attempt": 2,
+      "node_id": "CR_kwDQ",
+      "head_sha": "1111111111111111111111111111111111111111",
+      "head_branch": "main",
+      "workflow_name": "Continuous integration",
+      "name": "ci-gate",
+      "status": "queued",
+      "conclusion": null,
+      "created_at": "2026-11-20T11:00:00Z",
+      "started_at": null,
+      "completed_at": null,
+      "html_url": null,
+      "labels": [],
+      "runner_name": null
+    }
+  ]
+}

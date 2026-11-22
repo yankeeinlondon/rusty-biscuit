@@ -79,15 +79,15 @@ fn raw(id: &ObjectId) -> gix::ObjectId {
 }
 
 /// `queue` L1 on `environments`, with the environment contracts an attempt
-/// proof is qualified against: a version-9 plan, the activated contract, or
-/// at `legacy` the version-8 plan an older planner writes.
+/// proof is qualified against: a version-11 plan, the activated contract, or
+/// at `legacy` the version-10 plan the planner writes there.
 pub(crate) fn plan_of(environments: &[&str], legacy: bool) -> Vec<u8> {
     let cells: Vec<Value> = environments
         .iter()
         .map(|environment| json!({"package": "queue", "environment": environment, "gate": "L1", "reusable": true}))
         .collect();
     if legacy {
-        return json!({"schema_version": 8, "cells": cells, "environments": crate::execution::environments()})
+        return json!({"schema_version": 10, "cells": cells, "environments": crate::execution::environments()})
             .to_string()
             .into_bytes();
     }
@@ -108,7 +108,7 @@ pub(crate) fn plan_of(environments: &[&str], legacy: bool) -> Vec<u8> {
         .collect();
     requirements.sort_by(|left, right| left["environment"].as_str().cmp(&right["environment"].as_str()));
     json!({
-        "schema_version": 9, "cells": cells, "environments": records.clone(), "packages": [{"package": "queue"}],
+        "schema_version": 11, "cells": cells, "environments": records.clone(), "packages": [{"package": "queue"}],
         "reporting_environments": records, "reporting_requirements": requirements, "fresh_output_guards": [],
         "rust_toolchain": crate::execution::TOOLCHAIN,
     })
@@ -334,7 +334,7 @@ impl Chain {
         self.evaluate_under(false)
     }
 
-    /// [`Self::evaluate`] under the version-8 plan at `legacy`.
+    /// [`Self::evaluate`] under the version-10 plan at `legacy`.
     fn evaluate_under(&self, legacy: bool) -> VerificationResult {
         let plan = Plan::from_bytes(&plan_of(&[ENVIRONMENT], legacy), "plan.json").unwrap();
         let request = VerificationRequest::every_cell(context(), branch(), self.hub.source.clone(), plan).unwrap();
@@ -535,7 +535,7 @@ fn a_host_attempt_travels_from_staging_to_release_with_its_proof() {
     assert_eq!(proofs(&main), proofs(&durable), "the proof moves without being rewritten");
 
     // f: the other environments' cells first hold only proofless passes on
-    // main, which the version-9 release plan leaves unproved; once each also
+    // main, which the version-11 release plan leaves unproved; once each also
     // holds a truthful proof of its own pass, release readiness credits
     // this one from main's version-2 record, and authorization pins
     // exactly that record.
@@ -605,8 +605,8 @@ fn a_rollback_keeps_reading_v2_records_and_refuses_to_strip_their_proof() {
     }
 
     // The version-2 record still qualifies, read once from both sources,
-    // under the version-8 plan a rolled-back planner writes and the
-    // version-9 one alike.
+    // under the version-10 plan a rolled-back planner writes and the
+    // version-11 one alike.
     for legacy in [true, false] {
         let result = chain.evaluate_under(legacy);
         chain.credited(&result);
@@ -642,7 +642,7 @@ fn a_rollback_keeps_reading_v2_records_and_refuses_to_strip_their_proof() {
         let after = chain.evaluate_under(legacy);
         assert_eq!(after.outcomes[0].outcome, Outcome::Passed, "{:?}", after.rejections);
         let unproved = after.rejections.iter().any(|reason| reason.starts_with("execution-unproved: "));
-        assert_eq!(unproved, !legacy, "only the version-9 plan leaves the proofless append unproved: {:?}", after.rejections);
+        assert_eq!(unproved, !legacy, "only the version-11 plan leaves the proofless append unproved: {:?}", after.rejections);
     }
 
     // The submitted ref is untouched and still reads as the version-2 submission.

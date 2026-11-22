@@ -280,7 +280,7 @@ fn world_with(pulls: Vec<PullRequestFacts>, per_page: usize, failing_page: Optio
 /// `alpha` and `beta` L1 on macOS, each with its own directory as closure.
 fn plan_bytes() -> Vec<u8> {
     json!({
-        "schema_version": 8,
+        "schema_version": 10,
         "packages": [
             {"package": "alpha", "input_paths": ["alpha"]},
             {"package": "beta", "input_paths": ["beta"]},

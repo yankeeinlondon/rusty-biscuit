@@ -179,6 +179,59 @@ pub struct Resolution {
     pub conflicts: BTreeSet<CellKey>,
     /// The blocked cells whose survivors all failed.
     pub failures: BTreeSet<CellKey>,
+    /// The typed form of each [`Self::failures`] and [`Self::conflicts`]
+    /// entry of [`Self::blocked`], with the same reason.
+    pub blocking_evidence: BTreeMap<CellKey, BlockingEvidence>,
+}
+
+/// Why qualifying evidence blocks a cell: the only two dispositions that do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BlockingKind {
+    /// Every surviving qualifying candidate failed.
+    Failure,
+    /// Surviving passes and failures that nothing orders.
+    Conflict,
+}
+
+impl BlockingKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Failure => "failure",
+            Self::Conflict => "conflict",
+        }
+    }
+}
+
+/// One surviving candidate behind a [`BlockingEvidence`].
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct EvidenceReference {
+    /// The full observation ID, or the synthetic identifier of a receipt
+    /// cell.
+    pub identifier: String,
+    /// The locator an accepted entry's `evidence.ref` would carry for the
+    /// same candidate.
+    pub source: String,
+}
+
+/// A cell's typed blocking disposition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockingEvidence {
+    pub kind: BlockingKind,
+    /// The cell's `blocked` reason.
+    pub reason: String,
+    /// Nonempty and unique, in survivor order (`(rank, identifier)`).
+    pub references: Vec<EvidenceReference>,
+}
+
+impl BlockingEvidence {
+    /// `None` when no reference survives deduplication, so no blocking
+    /// evidence is ever empty.
+    pub fn new(kind: BlockingKind, reason: String, references: impl IntoIterator<Item = EvidenceReference>) -> Option<Self> {
+        let mut seen = BTreeSet::new();
+        let references: Vec<EvidenceReference> =
+            references.into_iter().filter(|reference| seen.insert(reference.clone())).collect();
+        (!references.is_empty()).then_some(Self { kind, reason, references })
+    }
 }
 
 struct Entry {
@@ -359,11 +412,13 @@ pub async fn resolve(
                 ),
                 cells: vec![key.clone()],
             });
+            let reason = "passing and failing results for its inputs that nothing orders".to_owned();
+            let references = survivor_references(&survivors, &entries, candidates);
+            if let Some(evidence) = BlockingEvidence::new(BlockingKind::Conflict, reason.clone(), references) {
+                resolution.blocking_evidence.insert(key.clone(), evidence);
+            }
             resolution.conflicts.insert(key.clone());
-            resolution.blocked.insert(
-                key,
-                "passing and failing results for its inputs that nothing orders".to_owned(),
-            );
+            resolution.blocked.insert(key, reason);
             continue;
         }
         let (index, origin, _) = survivors[0];
@@ -379,6 +434,10 @@ pub async fn resolve(
                 let mut evidence = accepted_entry(entry, candidate, &key, origin, entry.is_narrowed());
                 evidence.insert("reason", reason.as_str());
                 resolution.known_failures.insert(key.clone(), evidence);
+            }
+            let references = survivor_references(&survivors, &entries, candidates);
+            if let Some(evidence) = BlockingEvidence::new(BlockingKind::Failure, reason.clone(), references) {
+                resolution.blocking_evidence.insert(key.clone(), evidence);
             }
             resolution.failures.insert(key.clone());
             resolution.blocked.insert(key, reason);
@@ -1080,13 +1139,35 @@ async fn supersedes(
     Ok(ordered)
 }
 
-fn accepted_entry(entry: &Entry, candidate: &Candidate, key: &CellKey, origin: &str, narrowed: bool) -> Object {
-    let reference = match &candidate.source {
+fn survivor_references(
+    survivors: &[&(usize, String, Option<String>)],
+    entries: &[Entry],
+    candidates: &[Candidate],
+) -> Vec<EvidenceReference> {
+    survivors
+        .iter()
+        .map(|(index, ..)| {
+            let entry = &entries[*index];
+            EvidenceReference {
+                identifier: entry.identifier.clone(),
+                source: evidence_ref(entry, &candidates[entry.source]),
+            }
+        })
+        .collect()
+}
+
+/// An accepted entry's `evidence.ref`.
+fn evidence_ref(entry: &Entry, candidate: &Candidate) -> String {
+    match &candidate.source {
         Source::Note => format!("{NOTES_PREFIX}/{}", entry.environment),
         Source::Record { index_key, .. } => format!("r2:{index_key}#{}", entry.identifier),
         Source::Legacy { key } => format!("r2:{key}"),
         Source::Inbox { reference, commit, .. } => format!("inbox:{reference}@{}#{}", commit.0, entry.identifier),
-    };
+    }
+}
+
+fn accepted_entry(entry: &Entry, candidate: &Candidate, key: &CellKey, origin: &str, narrowed: bool) -> Object {
+    let reference = evidence_ref(entry, candidate);
     if entry.legacy {
         let mut evidence = Object::new();
         evidence

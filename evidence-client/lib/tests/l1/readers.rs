@@ -198,14 +198,14 @@ impl Repo {
     }
 }
 
-/// A plan the qualification reading and the ported field checks accept.
+/// A version 10 plan the qualification reading and the ported field checks
+/// accept.
 fn scope_plan(base: &str, head: &str, event: Option<&str>) -> Object {
     let mut plan = Object::new();
-    plan.insert("schema_version", Json::uint(7)).insert("base", Json::string(base)).insert("head", Json::string(head));
+    plan.insert("schema_version", Json::uint(10)).insert("base", Json::string(base)).insert("head", Json::string(head));
     for name in [
         "change_class",
         "change_inventory",
-        "archive_guard",
         "full_scope",
         "full_scope_gates",
         "areas",
@@ -332,11 +332,18 @@ fn a_current_path_replays_only_a_generation_that_states_what_it_needs() {
     use evidence_client::scope::{CurrentScope, PlanNeed, current_scope};
     let repo = Repo::new();
     let base = repo.commit("base");
-    for (generation, dispatch, reporting) in [(7, false, false), (8, true, false), (9, true, true)] {
+    // 7, 8, and 9 are stored history: valid receipts that a current path
+    // recalculates rather than replays.
+    for (generation, dispatch, reporting) in
+        [(7, false, false), (8, false, false), (9, false, false), (10, true, false), (11, true, true)]
+    {
         let head = repo.commit(&format!("head {generation}"));
         let mut plan = scope_plan(&base, &head, None);
         plan.insert("schema_version", Json::uint(generation));
-        if generation == 9 {
+        if generation < 10 {
+            plan.insert("archive_guard", Json::Null);
+        }
+        if matches!(generation, 9 | 11) {
             plan.insert("environments", Json::Array(Vec::new()));
             for name in ["reporting_environments", "reporting_requirements", "fresh_output_guards"] {
                 plan.insert(name, Json::Array(Vec::new()));
@@ -369,13 +376,63 @@ fn a_receipt_refuses_a_plan_whose_arrays_disagree_with_its_generation() {
     let base = repo.commit("base");
     let head = repo.commit("head");
     let mut older = scope_plan(&base, &head, None);
-    older.insert("schema_version", Json::uint(8)).insert("fresh_output_guards", Json::Array(Vec::new()));
+    older.insert("fresh_output_guards", Json::Array(Vec::new()));
     let refused = record(&repo, &older, &projection(&["alpha"]), &base, &head).expect_err("refused");
-    assert!(refused.to_string().contains("carries 'fresh_output_guards', which only version 9 defines"), "{refused}");
-    let mut newer = scope_plan(&base, &head, None);
-    newer.insert("schema_version", Json::uint(9));
-    let refused = record(&repo, &newer, &projection(&["alpha"]), &base, &head).expect_err("refused");
-    assert!(refused.to_string().contains("missing required field 'reporting_environments'"), "{refused}");
+    assert!(refused.to_string().contains("carries 'fresh_output_guards', which only version 11 defines"), "{refused}");
+    for generation in [11, 9] {
+        let mut newer = scope_plan(&base, &head, None);
+        newer.insert("schema_version", Json::uint(generation));
+        if generation == 9 {
+            newer.insert("archive_guard", Json::Null);
+        }
+        let refused = record(&repo, &newer, &projection(&["alpha"]), &base, &head).expect_err("refused");
+        assert!(refused.to_string().contains("missing required field 'reporting_environments'"), "{generation}: {refused}");
+    }
+}
+
+/// The retired scan scope is required in stored history and unknown in the
+/// current generations.
+#[test]
+fn a_receipt_requires_the_retired_scope_only_in_a_historical_plan() {
+    let repo = Repo::new();
+    let base = repo.commit("base");
+    let head = repo.commit("head");
+    let mut current = scope_plan(&base, &head, None);
+    current.insert("archive_guard", Json::Null);
+    let refused = record(&repo, &current, &projection(&["alpha"]), &base, &head).expect_err("refused");
+    assert!(refused.to_string().contains("resolved plan has unknown field 'archive_guard'"), "{refused}");
+    let mut stored = scope_plan(&base, &head, None);
+    stored.insert("schema_version", Json::uint(8));
+    let refused = record(&repo, &stored, &projection(&["alpha"]), &base, &head).expect_err("refused");
+    assert!(refused.to_string().contains("resolved plan is missing required field 'archive_guard'"), "{refused}");
+    stored.insert("archive_guard", Json::Null);
+    record(&repo, &stored, &projection(&["alpha"]), &base, &head).expect("a stored version 8 plan records");
+}
+
+/// A carried generation no reader admits misses as `scope-schema` before the
+/// plan it labels is read, even when that plan has the old shape and lacks a
+/// field every generation requires.
+#[test]
+fn an_unreadable_carried_generation_misses_before_the_plan_is_read() {
+    let valid = corpus_receipt();
+    let mut stale = valid.get("plan").and_then(Json::as_object).expect("plan").clone().without("cells");
+    stale.insert("archive_guard", Json::Null);
+    for generation in [
+        Json::uint(12),
+        Json::uint(6),
+        Json::string("10"),
+        Json::Bool(true),
+        Json::Null,
+        Json::Number(evidence_client::canonical::Number::parse("10.0").expect("number")),
+    ] {
+        let mut receipt = valid.without("plan").without("plan_schema_version");
+        receipt.insert("plan_schema_version", generation.clone()).insert("plan", Json::Object(stale.clone()));
+        let problem = first_problem(&receipt);
+        assert!(problem.starts_with("scope-schema: scope receipt carries a version "), "{generation:?}: {problem}");
+        assert!(problem.ends_with("plan, this tool reads 10 and 11"), "{generation:?}: {problem}");
+    }
+    let receipt = valid.without("plan_schema_version");
+    assert_eq!(first_problem(&receipt), "scope-malformed: scope receipt is missing required field 'plan_schema_version'");
 }
 
 fn mktree(repo: &Repo, listing: &str) -> String {
@@ -861,6 +918,54 @@ fn the_decision_document_binds_the_request_and_carries_every_cell_and_projection
         serde_json::json!([{"package": "alpha", "environment": "macos-latest", "gate": "L2", "reason": "a newer failure"}])
     );
     assert_eq!(blocked_json(&VerificationResult::default()), Json::Array(Vec::new()));
+}
+
+#[test]
+fn the_decision_document_carries_typed_blocking_evidence_beside_the_legacy_projections() {
+    use evidence_client::qualification::{BlockingEvidence, BlockingKind, EvidenceReference};
+    let (request, mut result) = decided();
+    let binding = DecisionBinding { plan_sha256: "a".repeat(64), base: None, tree: ObjectId("2".repeat(40)) };
+    let mut failure = Object::new();
+    failure.insert("package", "alpha").insert("gate", "L2").insert("environment", "macos-latest").insert("reason", "a newer failure");
+    result.known_failures = BTreeMap::from([(alpha("L2"), failure)]);
+    let legacy = |document: &Json| -> Vec<String> {
+        let value: Value = serde_json::from_str(&canonical(document)).expect("JSON");
+        ["blocked", "known_failures", "accepted"].iter().map(|member| value[member].to_string()).collect()
+    };
+    let before = legacy(&decision_document(&RepositoryContext::rusty_biscuit(), &request, &result, &binding));
+    let reference = |identifier: &str| EvidenceReference { identifier: identifier.to_owned(), source: format!("r2:rb/main/alpha/x#{identifier}") };
+    let typed = BlockingEvidence::new(BlockingKind::Conflict, "a newer failure".to_owned(), [reference("obs-3"), reference("obs-2")]).expect("cited");
+    let zeta = CellKey { package: "zeta".to_owned(), ..alpha("L1") };
+    result.blocking_evidence = BTreeMap::from([(zeta.clone(), typed.clone()), (alpha("L2"), typed)]);
+
+    let document = decision_document(&RepositoryContext::rusty_biscuit(), &request, &result, &binding);
+    let value: Value = serde_json::from_str(&canonical(&document)).expect("JSON");
+
+    assert_eq!(legacy(&document), before, "the legacy members are unchanged");
+    assert!(value["cells"][0]["blocking_evidence"].is_null(), "present and null for an unblocked cell");
+    let typed = serde_json::json!({
+        "kind": "conflict",
+        "reason": "a newer failure",
+        "references": [
+            {"identifier": "obs-3", "source": "r2:rb/main/alpha/x#obs-3"},
+            {"identifier": "obs-2", "source": "r2:rb/main/alpha/x#obs-2"},
+        ],
+    });
+    assert_eq!(value["cells"][1]["blocking_evidence"], typed);
+    let entries = value["blocking_evidence"].as_array().expect("a top-level array");
+    let keys: Vec<(&str, &str, &str)> = entries
+        .iter()
+        .map(|entry| (entry["package"].as_str().unwrap(), entry["environment"].as_str().unwrap(), entry["gate"].as_str().unwrap()))
+        .collect();
+    assert_eq!(keys, [("alpha", "macos-latest", "L2"), ("zeta", "macos-latest", "L1")], "sorted and unique by cell");
+    let mut first = entries[0].clone();
+    for member in ["package", "environment", "gate"] {
+        first.as_object_mut().unwrap().remove(member);
+    }
+    assert_eq!(first, typed);
+    let empty = decision_document(&RepositoryContext::rusty_biscuit(), &request, &VerificationResult::default(), &binding);
+    let empty: Value = serde_json::from_str(&canonical(&empty)).expect("JSON");
+    assert_eq!(empty["blocking_evidence"], serde_json::json!([]));
 }
 
 #[test]

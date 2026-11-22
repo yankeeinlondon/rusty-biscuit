@@ -8,7 +8,7 @@ use crate::canonical::{Json, Object, canonical};
 use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, RepositoryContext};
 
-use super::{CellState, VerificationRequest, VerificationResult};
+use super::{BlockingEvidence, CellState, VerificationRequest, VerificationResult};
 
 /// The `decision` generation this client writes.
 pub const DECISION_SCHEMA_VERSION: u64 = 1;
@@ -68,7 +68,11 @@ pub fn decision_document(
                 .insert("reasons", strings(&decision.reasons))
                 .insert("blocker", decision.blocker.as_deref().map_or(Json::Null, Json::string))
                 .insert("candidates", strings(&decision.candidates))
-                .insert("evidence", decision.evidence.clone().map_or(Json::Null, Json::Object));
+                .insert("evidence", decision.evidence.clone().map_or(Json::Null, Json::Object))
+                .insert(
+                    "blocking_evidence",
+                    result.blocking_evidence.get(&decision.cell).map_or(Json::Null, |evidence| Json::Object(blocking_object(evidence, Object::new()))),
+                );
             Json::Object(entry)
         })
         .collect();
@@ -90,8 +94,41 @@ pub fn decision_document(
         .insert("accepted", accepted_json(result))
         .insert("rejections", rejections_json(result))
         .insert("blocked", blocked_json(result))
-        .insert("known_failures", Json::Array(result.known_failures.values().cloned().map(Json::Object).collect()));
+        .insert("known_failures", Json::Array(result.known_failures.values().cloned().map(Json::Object).collect()))
+        .insert("blocking_evidence", blocking_evidence_json(result));
     Json::Object(document)
+}
+
+/// The blocking evidence of every requested cell as a list of
+/// `{package, environment, gate, kind, reason, references}`, sorted and
+/// unique by cell key.
+pub fn blocking_evidence_json(result: &VerificationResult) -> Json {
+    Json::Array(
+        result
+            .blocking_evidence
+            .iter()
+            .map(|(cell, evidence)| Json::Object(blocking_object(evidence, cell_object(cell))))
+            .collect(),
+    )
+}
+
+fn blocking_object(evidence: &BlockingEvidence, mut entry: Object) -> Object {
+    let references = evidence
+        .references
+        .iter()
+        .map(|reference| {
+            let mut entry = Object::new();
+            entry
+                .insert("identifier", Json::string(&reference.identifier))
+                .insert("source", Json::string(&reference.source));
+            Json::Object(entry)
+        })
+        .collect();
+    entry
+        .insert("kind", evidence.kind.as_str())
+        .insert("reason", Json::string(&evidence.reason))
+        .insert("references", Json::Array(references));
+    entry
 }
 
 /// The accepted-cells array the planner overlays.

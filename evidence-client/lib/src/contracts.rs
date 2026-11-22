@@ -287,6 +287,27 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "compatibility",
         version: 1,
     },
+    // CI attempt records (`run_records`), written by `ci.yml`'s jobs.
+    Generation {
+        kind: "ci_admission",
+        version: 1,
+    },
+    Generation {
+        kind: "ci_artifact_binding",
+        version: 1,
+    },
+    // An area slice's `coverage-proof.json`, written by `ci-rollup` and read
+    // by protected certification (`anchors::evaluate`).
+    Generation {
+        kind: "ci_slice_proof",
+        version: 1,
+    },
+    // `anchors certify --run-id … --attempt …`'s `outcome.json`, which this
+    // client writes and the ingestion workflow reads.
+    Generation {
+        kind: crate::anchors::OUTCOME_KIND,
+        version: crate::anchors::OUTCOME_SCHEMA_VERSION as u32,
+    },
 ];
 
 /// The generation of `kind`, if this client knows it.

@@ -49,7 +49,7 @@ impl Fixture {
         std::fs::create_dir_all(repo.join(".github/ci")).expect("repo dirs");
         git(&repo, &["init", "--quiet"]);
         std::fs::write(repo.join(".github/ci/environments.json"), TABLE).expect("table");
-        std::fs::write(dir.path().join("plan.json"), format!(r#"{{"schema_version":8,"head":"{HEAD}","cells":[]}}"#)).expect("plan");
+        std::fs::write(dir.path().join("plan.json"), format!(r#"{{"schema_version":10,"head":"{HEAD}","cells":[]}}"#)).expect("plan");
         Self { dir }
     }
 
@@ -128,6 +128,11 @@ fn each_bucket_command_refuses_without_the_required_capability() {
             fixture.certify(),
             vec!["anchors", "certify", "--plan", &plan, "--out", &out, "--gate-result", "success", "--repo", &repo],
         ),
+        (
+            "anchors certify an attempt",
+            fixture.certify(),
+            vec!["anchors", "certify", "--run-id", "41", "--attempt", "1", "--out", &out, "--repo", &repo],
+        ),
         ("retention certify", fixture.command(), vec!["retention", "certify", "--pull-request", "3", "--repo", &repo]),
         ("retention sweep", fixture.command(), vec!["retention", "sweep", "--repo", &repo]),
     ];
@@ -181,10 +186,30 @@ fn invalid_input_is_refused_with_exit_2_and_empty_stdout() {
         (
             "a pull request run",
             pull_request_event,
-            vec!["anchors", "certify", "--plan", &plan, "--out", &out, "--repo", &repo],
+            vec!["anchors", "certify", "--plan", &plan, "--gate-result", "success", "--out", &out, "--repo", &repo],
             "only push, schedule, workflow_dispatch",
         ),
-        ("no run ID", no_run, vec!["anchors", "certify", "--plan", &plan, "--out", &out, "--repo", &repo], "GITHUB_RUN_ID"),
+        (
+            "no run ID",
+            no_run,
+            vec!["anchors", "certify", "--plan", &plan, "--gate-result", "success", "--out", &out, "--repo", &repo],
+            "GITHUB_RUN_ID",
+        ),
+        (
+            "both certification forms",
+            fixture.certify(),
+            vec!["anchors", "certify", "--plan", &plan, "--gate-result", "success", "--run-id", "41", "--attempt", "1", "--out", &out],
+            "cannot be used with",
+        ),
+        ("neither certification form", fixture.certify(), vec!["anchors", "certify", "--out", &out], "--plan"),
+        ("a run without its attempt", fixture.certify(), vec!["anchors", "certify", "--run-id", "41", "--out", &out], "--attempt"),
+        ("a plan without its result", fixture.certify(), vec!["anchors", "certify", "--plan", &plan, "--out", &out], "--gate-result"),
+        (
+            "attempt zero",
+            fixture.certify(),
+            vec!["anchors", "certify", "--run-id", "41", "--attempt", "0", "--out", &out],
+            "--attempt",
+        ),
         ("no event payload", fixture.command(), vec!["reuse", "check", "--wait-minutes", "90"], "GITHUB_EVENT_PATH"),
         ("a negative wait", fixture.command(), vec!["reuse", "check", "--wait-minutes=-1"], "--wait-minutes"),
         ("a push event to record", record, vec!["reuse", "record", "--repo", &repo], "pull_request.base.sha"),
@@ -197,6 +222,7 @@ fn invalid_input_is_refused_with_exit_2_and_empty_stdout() {
         assert!(stderr(&output).contains(needle), "{name}: {}", stderr(&output));
     }
     assert!(!fixture.path("output").exists() && !fixture.path("ci-validation.txt").exists());
+    assert!(!fixture.path("out").exists(), "no refused certification wrote an outcome");
 }
 
 #[test]

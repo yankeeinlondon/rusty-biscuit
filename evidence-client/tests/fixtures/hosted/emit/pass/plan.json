@@ -1,9 +1,5 @@
 {
  "accepted_evidence": [],
- "archive_guard": {
-  "reason": "no scanned source and no owned guard input changed; a documentation or unrelated configuration change selects no scan",
-  "selected": false
- },
  "areas": [
   {
    "area": "alpha",
@@ -634,7 +630,7 @@
    ]
   }
  },
- "schema_version": 7,
+ "schema_version": 10,
  "skip_policy": {
   "content_hash": "ef46db3751d8e999",
   "entries": [],
