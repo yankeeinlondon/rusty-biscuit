@@ -18,7 +18,7 @@
 
 mod manifest;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -274,6 +274,16 @@ impl PendingStore {
     /// `Unavailable` when the directory cannot be read; `Integrity` or
     /// `Malformed` for a bundle whose files are not what its ID names.
     pub fn bundles(&self) -> Result<Vec<PendingBundle>, EvidenceError> {
+        Ok(self.bundles_with_acknowledgments()?.into_iter().map(|(bundle, _)| bundle).collect())
+    }
+
+    /// [`Self::bundles`], each with its [`PendingBundle::acknowledgments`]
+    /// from the same read of the bundle.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::bundles`].
+    pub(crate) fn bundles_with_acknowledgments(&self) -> Result<Vec<(PendingBundle, Acknowledgments)>, EvidenceError> {
         let mut ids = Vec::new();
         let entries = fs::read_dir(&self.directory).map_err(|error| disk(&self.directory, error))?;
         for entry in entries {
@@ -286,8 +296,8 @@ impl PendingStore {
         ids.sort();
         let mut bundles = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(bundle) = self.bundle(&id)? {
-                bundles.push(bundle);
+            if let Some(loaded) = self.bundle_with_acknowledgments(&id)? {
+                bundles.push(loaded);
             }
         }
         Ok(bundles)
@@ -299,11 +309,26 @@ impl PendingStore {
     ///
     /// As [`Self::bundles`], for this bundle.
     pub fn bundle(&self, id: &str) -> Result<Option<PendingBundle>, EvidenceError> {
+        Ok(self.bundle_with_acknowledgments(id)?.map(|(bundle, _)| bundle))
+    }
+
+    /// [`Self::bundle`] and its [`PendingBundle::acknowledgments`] from one
+    /// read of the bundle, which verifies every member.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::bundle`].
+    pub(crate) fn bundle_with_acknowledgments(
+        &self,
+        id: &str,
+    ) -> Result<Option<(PendingBundle, Acknowledgments)>, EvidenceError> {
         if !is_bundle_id(id) {
             return Err(EvidenceError::InvalidInput(format!("{id:?} is not a bundle ID")));
         }
         let handle = self.handle(id);
-        Ok(handle.load()?.map(|(manifest, _)| PendingBundle { manifest: Some(manifest), ..handle }))
+        Ok(handle
+            .load()?
+            .map(|(manifest, acknowledgments)| (PendingBundle { manifest: Some(manifest), ..handle }, acknowledgments)))
     }
 
     fn handle(&self, id: &str) -> PendingBundle {
@@ -338,10 +363,13 @@ impl PendingStore {
         }
         let text = manifest.to_canonical().map_err(|error| error.into_input_error("the pending bundle"))?;
         let mut by_digest: BTreeMap<String, &[u8]> = BTreeMap::new();
+        let mut listed: BTreeMap<String, MemberRef> = BTreeMap::new();
         for member in members {
-            by_digest.insert(biscuit_hash::sha256_hash_bytes(member), member);
+            let reference = MemberRef::of(member);
+            by_digest.insert(reference.sha256.clone(), member);
+            listed.insert(reference.sha256.clone(), reference);
         }
-        let listed: Vec<MemberRef> = by_digest.values().map(|member| MemberRef::of(member)).collect();
+        let listed: Vec<MemberRef> = listed.into_values().collect();
         if listed != manifest.members {
             return Err(EvidenceError::InvalidInput(
                 "the staged members are not exactly the ones the bundle manifest lists".to_owned(),
@@ -586,10 +614,20 @@ impl PendingBundle {
         }
         let manifest = PendingManifest::load(&text)
             .map_err(|error| error.into_stored_error(&manifest_path.display().to_string()))?;
+        // Each member is read and verified once: records are members too, and
+        // an import loads every bundle several times.
+        let wanted: BTreeSet<&MemberRef> = manifest.targets.iter().map(|target| &target.record).collect();
+        let mut records: BTreeMap<&MemberRef, Vec<u8>> = BTreeMap::new();
         for member in &manifest.members {
-            self.member(member)?;
+            let bytes = self.member(member)?;
+            if wanted.contains(member) {
+                records.insert(member, bytes);
+            }
         }
-        verify_records(&manifest, |member| self.member(member))?;
+        verify_records(&manifest, |member| match records.get(member) {
+            Some(bytes) => Ok(bytes.clone()),
+            None => self.member(member),
+        })?;
         let acknowledgments_path = self.directory.join(ACKNOWLEDGMENTS);
         let Some(bytes) = read_bounded(&acknowledgments_path)? else {
             return Err(integrity(&acknowledgments_path, "the bundle has no acknowledgment state"));

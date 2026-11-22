@@ -203,14 +203,14 @@ fn pending_entries(pending: Option<&PendingStore>) -> Result<Vec<PendingEntry>, 
         return Ok(Vec::new());
     };
     let mut entries = Vec::new();
-    for bundle in pending.bundles()? {
+    for (bundle, acknowledgments) in pending.bundles_with_acknowledgments()? {
         let manifest = bundle.manifest();
         entries.push(PendingEntry {
             bundle: bundle.id().to_owned(),
             scope: manifest.scope.clone(),
             head: manifest.source.head.0.clone(),
             targets: manifest.targets.len() as u64,
-            acknowledged: bundle.acknowledgments()?.acknowledged.len() as u64,
+            acknowledged: acknowledgments.acknowledged.len() as u64,
         });
     }
     Ok(entries)
@@ -317,18 +317,20 @@ async fn perform(
     if write.kind == "legacy" {
         return legacy(store, git, write, &carried).await.map_err(|error| (Vec::new(), error));
     }
-    let bundle = match staging.bundle(id) {
-        Ok(None) => restore_bundle(keys, store, staging, id).await,
+    let loaded = match staging.bundle_with_acknowledgments(id) {
+        Ok(None) => match restore_bundle(keys, store, staging, id).await {
+            Ok(Some(bundle)) => bundle.acknowledgments().map(|acknowledgments| Some((bundle, acknowledgments))),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        },
         result => result,
     }.map_err(|error| (write.acknowledged.clone(), error))?;
-    let Some(bundle) = bundle else {
+    let Some((bundle, acknowledgments)) = loaded else {
         // Bundles leave the staging directory only once every target is
         // acknowledged; what is left to prove is that the bucket holds them.
         return published(keys, store, write, &carried).await.map_err(|error| (write.acknowledged.clone(), error));
     };
-    let mut acknowledged: BTreeMap<String, WriteAcknowledgment> = bundle
-        .acknowledgments()
-        .map_err(|error| (write.acknowledged.clone(), error))?
+    let mut acknowledged: BTreeMap<String, WriteAcknowledgment> = acknowledgments
         .acknowledged
         .into_iter()
         .map(|known| (known.index.clone(), WriteAcknowledgment { index: known.index, revision: known.revision, etag: known.etag }))

@@ -460,9 +460,8 @@ pub fn pending(root: &Path, context: &RepositoryContext) -> Result<Vec<PendingRu
         .map_err(|error| EvidenceError::Unavailable(format!("{}: {error}", root.display())))?;
     let store = PendingStore::open(&absolute, context)?;
     let mut runs = Vec::new();
-    for bundle in store.bundles()? {
+    for (bundle, acknowledgments) in store.bundles_with_acknowledgments()? {
         let manifest = bundle.manifest();
-        let acknowledgments = bundle.acknowledgments()?;
         let keys = Keys::new(&RepositoryContext {
             segment: manifest.segment.clone(),
             repository_id: manifest.repository_id,

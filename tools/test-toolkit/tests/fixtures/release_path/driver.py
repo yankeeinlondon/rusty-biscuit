@@ -370,6 +370,32 @@ def client_record(forge: FakeForge, tag: str, head: str) -> dict:
     return document
 
 
+def checkout_state(clone: Path) -> dict:
+    """The HEAD, local tags, and origin URL release-plz would see in a
+    publication clone. Read from the clone's files-backend `.git` instead of
+    three Git processes per release-plz call (25-47 ms each on native
+    Windows); any other layout is asked of Git."""
+    dot = clone / ".git"
+    head = (dot / "HEAD").read_text(encoding="utf-8").strip() if (dot / "HEAD").is_file() else ""
+    if (dot / "reftable").exists() or not (dot / "config").is_file() or len(head) != 40:
+        return {"head": git(clone, "rev-parse", "HEAD"), "local_tags": git(clone, "tag", "--list").split(),
+                "origin": git(clone, "remote", "get-url", "origin")}
+    tags = {path.relative_to(dot / "refs" / "tags").as_posix() for path in (dot / "refs" / "tags").rglob("*")
+            if path.is_file()}
+    packed = dot / "packed-refs"
+    if packed.is_file():
+        tags.update(line.split(" ", 1)[1][len("refs/tags/"):] for line in packed.read_text(encoding="utf-8").splitlines()
+                    if " refs/tags/" in line and not line.startswith(("#", "^")))
+    section, origin = None, None
+    for line in (dot / "config").read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            section = line
+        elif section == '[remote "origin"]' and line.startswith("url = "):
+            origin = line[len("url = "):]
+    return {"head": head, "local_tags": sorted(tags), "origin": origin}
+
+
 class FakeReleasePlz(rp.Runner):
     """Real Git; a recording release-plz that creates what its configuration
     asks for on the fake forge, and a fake `evidence-client` that answers
@@ -392,11 +418,8 @@ class FakeReleasePlz(rp.Runner):
         version = tomllib.loads((cwd / PACKAGE_DIRS[package] / "Cargo.toml").read_text(encoding="utf-8"))["package"]["version"]
         tag = f"{package}-v{version}"
         self.events.append(("release-plz", tag))
-        self.calls.append({
-            "argv": list(argv), "package": package, "config": config,
-            "head": git(cwd, "rev-parse", "HEAD"), "local_tags": git(cwd, "tag", "--list").split(),
-            "origin": git(cwd, "remote", "get-url", "origin"), "env": dict(env or {}),
-        })
+        self.calls.append({"argv": list(argv), "package": package, "config": config, **checkout_state(cwd),
+                           "env": dict(env or {})})
         code = self.exit_for.get(package, 0)
         if code == 0:
             if config["workspace"].get("git_tag_enable", True):
@@ -428,7 +451,7 @@ def authorized(forge: FakeForge, graph: dict, candidates, **overrides) -> rp.Aut
 
 
 def run_publication(name: str, prepare=None, exit_for=None, local_tag: str | None = None, overrides=None,
-                    graph: dict | None = None, forge: FakeForge | None = None):
+                    graph: dict | None = None, forge: FakeForge | None = None, candidates=None):
     graph = graph or release_repository(name)
     if local_tag:
         git(graph["repo"], "tag", local_tag, graph["H"])
@@ -439,7 +462,8 @@ def run_publication(name: str, prepare=None, exit_for=None, local_tag: str | Non
             prepare(forge, graph["H"])
     runner = FakeReleasePlz(forge, graph["H"], exit_for)
     config = rp.load_release_config(SHIPPED_CONFIG)
-    candidates = rp.publication_candidates(runner, graph["repo"], graph["H"], config, forge)
+    if candidates is None:
+        candidates = rp.publication_candidates(runner, graph["repo"], graph["H"], config, forge)
     authorization = authorized(forge, graph, candidates, **(overrides or {}))
     client = rp.EvidenceClientRunner(runner, "evidence-client", repo=graph["repo"], env={})
     env = rp.automation_env({"PATH": os.environ["PATH"], "GITHUB_TOKEN": "default"}, token="app-token", bot_login=BOT, bot_id=4242)
@@ -724,8 +748,16 @@ def publication_refuses_without_a_verified_authorization():
         ({"main_tip": rp._ABSENT}, "holds only at main's tip"),
         ({"basis": "recovery", "main_tip": rp._ABSENT}, "no candidate's tag exists"),
     ]
+    # Every row refuses before any write, so the rows share one repository,
+    # forge, and candidate selection rather than repeating its Git reads.
+    graph = release_repository("refuse-auth")
+    forge = FakeForge()
+    released_before(forge, graph)
+    candidates = rp.publication_candidates(rp.Runner(), graph["repo"], graph["H"],
+                                           rp.load_release_config(SHIPPED_CONFIG), forge)
     for index, (overrides, reason) in enumerate(head_failures):
-        result, runner, _, _ = run_publication(f"refuse-auth-{index}", overrides=overrides)
+        result, runner, _, _ = run_publication(f"refuse-auth-{index}", overrides=overrides, graph=graph, forge=forge,
+                                               candidates=candidates)
         assert result.exit_status == 1 and runner.calls == [], (overrides, result, runner.calls)
         assert any(reason in failure for failure in result.failures), (overrides, result.failures)
 
@@ -1369,10 +1401,17 @@ LIGHT, NEAR, ANNOTATED, MISSING = (
 )
 
 
-def tagged_origin(name: str) -> dict:
+def tagged_origin() -> dict:
     """A bare `origin` holding a lightweight, a similarly named, and an
     annotated tag, and an empty consumer repository whose `origin` it is, so
-    only the remote can answer."""
+    only the remote can answer. Its cases only read it, so it is built once
+    per process."""
+    if "origin" not in _TEMPLATES:
+        _TEMPLATES["origin"] = _build_tagged_origin("tags")
+    return _TEMPLATES["origin"]
+
+
+def _build_tagged_origin(name: str) -> dict:
     source = SCRATCH / f"{name}-source"
     source.mkdir()
     git(source, "init", "--quiet", "--initial-branch=main")
@@ -1398,7 +1437,7 @@ def tagged_origin(name: str) -> dict:
 
 @case
 def remote_tag_targets_are_peeled_from_a_real_origin():
-    remote = tagged_origin("forge-tags")
+    remote = tagged_origin()
     forge = http_forge(repo=remote["consumer"])
     assert forge.remote_tag_target(LIGHT) == remote["first"]
     assert forge.remote_tag_target(NEAR) == remote["second"]
@@ -1427,7 +1466,7 @@ def run_main(main, argv: list[str], event, event_name: str, env: dict | None = N
 
 @case
 def integration_select_resolves_the_tag_commit_from_origin():
-    remote = tagged_origin("integration-tags")
+    remote = tagged_origin()
     consumer = ["select", "--repo", str(remote["consumer"])]
     for tag, package, commit in [(LIGHT, "arcam-amp-integration", remote["first"]),
                                  (ANNOTATED, "eversolo-integration", remote["second"])]:
@@ -1541,9 +1580,9 @@ class ForgeRoutes(dict):
         return default
 
 
-def _cli_publish_request(name: str, api) -> dict:
-    """The `request` command at H over a release history whose 0.1.0 tags
-    exist, served by `api`: the shared start of both command cases."""
+def _cli_publish_paths(name: str, api) -> dict:
+    """A release history whose 0.1.0 tags exist, served by `api`, with the
+    command cases' file paths and `publish` arguments."""
     graph = release_repository(name)
     repo = graph["repo"]
     forge = FakeForge()
@@ -1553,19 +1592,26 @@ def _cli_publish_request(name: str, api) -> dict:
     plan.write_text("{}", encoding="utf-8")
     user = f"/users/{BOT.replace('[', '%5B').replace(']', '%5D')}"
     api.reset(ForgeRoutes(forge, user))
-    runner = CliForgeRunner(forge, graph["H"])
-    code, text, _ = run_main(rp.main, ["request", "--repo", str(repo), "--head-sha", graph["H"], "--request-out",
-                                       str(request), "--packages-out", str(packages)], {}, "workflow_dispatch",
-                             runner=runner)
+    publish = ["publish", "--repo", str(repo), "--request", str(request), "--plan", str(plan),
+               "--workdir", str(SCRATCH / f"{name}-work")]
+    return {"graph": graph, "repo": repo, "forge": forge, "request": request, "packages": packages, "plan": plan,
+            "publish": publish, "app": {"GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_TOKEN": "default"}}
+
+
+def _cli_publish_request(name: str, api) -> dict:
+    """The `request` command at H over `_cli_publish_paths`: the shared start
+    of the refusal and action command cases."""
+    setup = _cli_publish_paths(name, api)
+    graph, request, packages = setup["graph"], setup["request"], setup["packages"]
+    runner = CliForgeRunner(setup["forge"], graph["H"])
+    code, text, _ = run_main(rp.main, ["request", "--repo", str(setup["repo"]), "--head-sha", graph["H"],
+                                       "--request-out", str(request), "--packages-out", str(packages)], {},
+                             "workflow_dispatch", runner=runner)
     assert code == 0 and "git-wt-cli-v0.1.1" in text, (code, text)
     written = json.loads(request.read_text(encoding="utf-8"))
     assert [c["tag"] for c in written["candidates"]] == ["git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"], written
     assert json.loads(packages.read_text(encoding="utf-8"))["packages"] == ["git-wt-cli", "sniff-detection-cli"]
-    publish = ["publish", "--repo", str(repo), "--request", str(request), "--plan", str(plan),
-               "--workdir", str(SCRATCH / f"{name}-work")]
-    return {"graph": graph, "repo": repo, "forge": forge, "request": request, "packages": packages, "plan": plan,
-            "written": written, "publish": publish,
-            "app": {"GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_TOKEN": "default"}}
+    return {**setup, "written": written}
 
 
 @case
@@ -1601,7 +1647,7 @@ def the_request_and_publish_commands_act_only_on_the_clients_authorization():
     with serving() as api:
         setup = _cli_publish_request("cli-publish", api)
         graph, repo, forge, plan = setup["graph"], setup["repo"], setup["forge"], setup["plan"]
-        request, packages, publish, app = setup["request"], setup["packages"], setup["publish"], setup["app"]
+        request, publish, app = setup["request"], setup["publish"], setup["app"]
 
         runner = CliForgeRunner(forge, graph["H"])
         code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
@@ -1618,8 +1664,18 @@ def the_request_and_publish_commands_act_only_on_the_clients_authorization():
         code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
         assert code == 0 and runner.calls == [] and len(runner.client_calls) == 3, (code, text, runner.client_calls)
 
-        # Nothing untagged at a later head: the request is empty and
-        # publication is a no-op that never runs the client.
+
+@case
+def the_request_and_publish_commands_release_nothing_untagged_at_a_later_head():
+    # Forge state after the authorization case's batch, plus main's later
+    # version tagged: the request at C is empty and publication is a no-op that never runs the client.
+    with serving() as api:
+        setup = _cli_publish_paths("cli-later", api)
+        graph, repo, forge = setup["graph"], setup["repo"], setup["forge"]
+        request, packages, publish, app = setup["request"], setup["packages"], setup["publish"], setup["app"]
+        for tag in ("git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"):
+            forge.tags[tag] = graph["H"]
+            forge.releases[tag] = rp.ReleaseRecord(exists=True, url=f"https://example.invalid/{tag}")
         forge.tags["sniff-detection-cli-v9.9.9"] = graph["A"]
         runner = CliForgeRunner(forge, graph["C"])
         code, text, _ = run_main(rp.main, ["request", "--repo", str(repo), "--head-sha", graph["C"], "--request-out",

@@ -4,8 +4,8 @@
 //! `tests/fixtures/differential/` holds a window of `main`'s history, the
 //! per-environment note refs on it, the report bytes those notes cite that
 //! were still on disk, real resolved plans, and the decisions the Python made
-//! over them (`python.json`). Each scenario test rebuilds that repository,
-//! imports its notes with `migration::import_notes` into the in-memory
+//! over them (`python.json`). Each scenario test opens that repository
+//! (rebuilt once per test binary and fixture content), imports its notes with `migration::import_notes` into the in-memory
 //! bucket, evaluates the same plan with `EvidenceClient::evaluate`, and
 //! compares every decision dimension with the Python's. A difference is
 //! explained only by an entry of an `expected/*.json` fixture; every entry
@@ -84,10 +84,15 @@ impl Fixture {
     }
 }
 
-/// The fixture's repository, rebuilt with the `git` program from its pack,
-/// refs, and shallow boundary.
+/// The fixture's repository, and a scratch directory of this test's own.
+///
+/// The repository is rebuilt with the `git` program from the fixture's pack,
+/// refs, and shallow boundary once per build of this test binary and fixture
+/// content, and shared read-only by every scenario process (nextest runs each
+/// test in a process of its own): `index-pack` alone is most of a rebuild,
+/// and ten processes running it at once contend for the host.
 struct Repository {
-    _temp: tempfile::TempDir,
+    _scratch: tempfile::TempDir,
     path: PathBuf,
     scratch: PathBuf,
 }
@@ -114,14 +119,21 @@ fn git(repo: &Path, args: &[&str], input: Option<&[u8]>) -> Vec<u8> {
 }
 
 fn rebuild(fixture: &Fixture) -> Repository {
-    let temp = tempfile::tempdir().expect("temp dir");
-    let path = temp.path().join("repo");
-    let scratch = temp.path().join("scratch");
-    std::fs::create_dir_all(&path).expect("repo dir");
-    std::fs::create_dir_all(&scratch).expect("scratch dir");
-    git(&path, &["init", "-q"], None);
+    let scratch = tempfile::tempdir().expect("temp dir");
+    let path = shared_repository(fixture).join("repo");
+    Repository { scratch: scratch.path().to_path_buf(), _scratch: scratch, path }
+}
+
+/// The shared rebuild of the fixture's repository. It lives beside the test
+/// binary, so `cargo clean` removes it, and is keyed by the binary's path,
+/// size, and modification time and by the pack, refs, and boundary it is
+/// built from, so an edited fixture is rebuilt without a recompile. The
+/// scenario tests start together, so the first process to take the key's
+/// lock builds it in a temporary directory and renames it into place while
+/// the others wait for it, then removes earlier keys' builds; a finished
+/// build is never written again.
+fn shared_repository(fixture: &Fixture) -> PathBuf {
     let pack = std::fs::read(fixture.root.join("objects.pack")).expect("objects.pack");
-    git(&path, &["index-pack", "--stdin"], Some(&pack));
     // One process for every ref: a `git` start costs about 40 ms on Windows.
     let updates: String = fixture.manifest["refs"]
         .as_object()
@@ -129,15 +141,53 @@ fn rebuild(fixture: &Fixture) -> Repository {
         .iter()
         .map(|(reference, oid)| format!("update {reference} {}\n", oid.as_str().expect("oid")))
         .collect();
-    git(&path, &["update-ref", "--stdin"], Some(updates.as_bytes()));
     let boundary: String = fixture.manifest["window"]["boundary"]
         .as_array()
         .expect("boundary")
         .iter()
         .map(|oid| format!("{}\n", oid.as_str().expect("oid")))
         .collect();
+
+    let exe = std::env::current_exe().expect("test binary");
+    let metadata = std::fs::metadata(&exe).expect("test binary metadata");
+    let modified = metadata.modified().expect("modification time").duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
+    let mut key = format!("{}\n{}\n{}\n", exe.display(), metadata.len(), modified.as_nanos()).into_bytes();
+    key.extend_from_slice(biscuit_hash::sha256_hash_bytes(&pack).as_bytes());
+    key.extend_from_slice(updates.as_bytes());
+    key.extend_from_slice(boundary.as_bytes());
+    let key = biscuit_hash::sha256_hash_bytes(&key)[..16].to_owned();
+    let parent = exe.parent().expect("binary directory").join("evidence-client-differential-repositories");
+    let shared = parent.join(&key);
+    if shared.is_dir() {
+        return shared;
+    }
+
+    std::fs::create_dir_all(&parent).expect("shared repository directory");
+    let lock = std::fs::File::create(parent.join(format!("{key}.lock"))).expect("shared repository lock");
+    lock.lock().expect("lock the shared repository");
+    if shared.is_dir() {
+        return shared;
+    }
+    let building = tempfile::tempdir_in(&parent).expect("temp dir");
+    let path = building.path().join("repo");
+    std::fs::create_dir_all(&path).expect("repo dir");
+    // No template: its sample hooks are a dozen files nothing reads.
+    git(&path, &["init", "-q", "--template="], None);
+    git(&path, &["index-pack", "--stdin"], Some(&pack));
+    git(&path, &["update-ref", "--stdin"], Some(updates.as_bytes()));
     std::fs::write(path.join(".git").join("shallow"), boundary).expect("shallow");
-    Repository { _temp: temp, path, scratch }
+    std::fs::rename(building.keep(), &shared).expect("put the shared repository in place");
+    // Another key is an earlier binary's or fixture's.
+    for entry in std::fs::read_dir(&parent).expect("shared repositories").flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let other = name.get(..16).is_some_and(|prefix| prefix != key);
+        if other && name.len() == 16 {
+            let _ = std::fs::remove_dir_all(entry.path());
+        } else if other && name.len() == 21 && name.ends_with(".lock") {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+    shared
 }
 
 fn blob(git: &GixObjects, oid: &str) -> Vec<u8> {

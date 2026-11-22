@@ -2766,6 +2766,7 @@ const RELEASE_COMMAND_CASES: &[&str] = &[
     "the_select_command_writes_outputs_and_locates_errors",
     "the_request_and_publish_commands_refuse_without_the_clients_authorization",
     "the_request_and_publish_commands_act_only_on_the_clients_authorization",
+    "the_request_and_publish_commands_release_nothing_untagged_at_a_later_head",
 ];
 const RELEASE_FIELD_CASES: &[&str] = &[
     "shared_validators_locate_every_field_shape",
@@ -2938,7 +2939,7 @@ fn release_path_rechecks_previous_tag_ancestry_before_each_tag() {
 // One test per case: grouped in one interpreter the command cases exceeded the
 // 5 s L1 budget under suite load on native Windows. Each test below runs a
 // distinct index; a new case must add a test.
-const _: () = assert!(RELEASE_COMMAND_CASES.len() == 3);
+const _: () = assert!(RELEASE_COMMAND_CASES.len() == 4);
 
 #[test]
 fn release_path_commands_write_step_outputs_and_locate_errors() {
@@ -2973,6 +2974,18 @@ fn release_path_commands_act_only_on_the_clients_authorization() {
             repo_root().join("scripts/ci/integration_release.py"),
         ],
         &[RELEASE_COMMAND_CASES[2]],
+    );
+}
+
+#[test]
+fn release_path_commands_release_nothing_untagged_at_a_later_head() {
+    run_release_path_cases(
+        &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+        &[
+            repo_root().join("scripts/ci/release_path.py"),
+            repo_root().join("scripts/ci/integration_release.py"),
+        ],
+        &[RELEASE_COMMAND_CASES[3]],
     );
 }
 

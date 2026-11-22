@@ -233,6 +233,8 @@ the behavior this feature adds.
   `scripts.ci.test_ci_local.HookCompanionPreparationTests`,
   `scripts.ci.test_affected_scope.CompanionRunnerTests`, and
   `scripts.ci.test_seed`: **50 passed**, 6.506 s total.
+- Python `scripts.ci.test_cross_check`, `scripts.ci.test_resolved_plan` and
+  `scripts.ci.test_evidence_client`: **249 passed**, 224.906 s total.
 - Read the repair's raw Windows logs to verify the reported speed results and
   sibling controls. No remote run, production workflow, commit, push or
   formatter was invoked by this review.

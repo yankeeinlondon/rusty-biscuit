@@ -1024,7 +1024,11 @@ _stage_junit tier pkg exit_code duration:
     report_present=false
     if [[ -f "${report}" ]] && cp "${report}" "${stage}/${relative_xml}" 2>/dev/null; then
         report_present=true
-        just _record_slow_tests '{{ tier }}' "${stage}/${relative_xml}"
+        # `_record_slow_tests`' own no-op conditions, checked before starting
+        # another `just` for nothing (every CI invocation is one).
+        if [[ -z "${NEXTEST_RUN_ID:-}" && -z "${GITHUB_ACTIONS:-}" && "${BISCUIT_SLOW_TESTS:-}" != "off" ]]; then
+            just _record_slow_tests '{{ tier }}' "${stage}/${relative_xml}"
+        fi
     fi
 
     jq -c -n \
@@ -1658,7 +1662,12 @@ _build_messenger_desktop_stubs:
 _test pkg *args="": _storage_preflight
     #!/usr/bin/env bash
     set -euo pipefail
-    eval "$(just _test_run_scope)"
+    # Under `_test_all`, inside nextest, or on Actions `_test_run_scope` prints
+    # only a no-op; skip starting it (a `just` start per package costs about
+    # 0.25 s on native Windows). `_test` never calls `_test_run_finish`.
+    if [[ -z "${BISCUIT_TEST_RUN_STARTED:-}" && -z "${NEXTEST_RUN_ID:-}" && -z "${GITHUB_ACTIONS:-}" ]]; then
+        eval "$(just _test_run_scope)"
+    fi
     # One slow-test scope per recipe invocation (`_record_slow_tests`).
     export BISCUIT_SLOW_TESTS_GROUP="${BISCUIT_SLOW_TESTS_GROUP:-$(date +%s)-$$}"
 

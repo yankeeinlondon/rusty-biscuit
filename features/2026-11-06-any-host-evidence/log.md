@@ -257,7 +257,7 @@ warning. Review 2 carries the remaining producer work under R1-F3.
 | R2-F2.5 | All `observe_tools` callers; missing runtime still refused | clean | `observe_tools` is the one detector (capture observe, hook probe; the hook runs no browser tier); `observe::a_host_with_no_browser_records_none`, `execution::a_browser_cell_proves_the_browser_family_its_recipe_drives` |
 | R2-F3 | Bootstrap workflow test exceeds L1 time budget | partially fixed | Bootstrap cases and macOS sweep verified; review 3 found the command-case sibling still has an uncleared Windows suite timing of 5.362 s (2.740 s isolated, no recorded load establishing the exception) |
 | R2-F3.1 | `release_path_bootstraps_the_client_once_without_the_evidence_client` ≤ 5 s in suite | fixed | split into `release_path_the_bootstrap_*` (one case each, compile-time length guard, inventory test unchanged): 1.2–1.4 s in suite, ~1.1 s alone (was 5.046 s) |
-| R2-F3.2–R2-F3.9 | Other release-path driver groups stay ≤ 5 s | fixed | macOS suite max 3.41 s; Windows attempt further split the publication/recovery/refusal/command groups per case and cut the driver's template build to one `git fast-import`; final macOS `just test test-toolkit` 616/616, none ≥ 5 s; Windows `release_path_commands_act_only_on_the_clients_authorization` 5.36 s in suite but 2.74 s alone (contention from X2) |
+| R2-F3.2–R2-F3.9 | Other release-path driver groups stay ≤ 5 s | partially fixed | macOS suite max 3.41 s; Windows attempt further split the publication/recovery/refusal/command groups per case and cut the driver's template build to one `git fast-import`; final macOS `just test test-toolkit` 616/616, none ≥ 5 s; Windows `release_path_commands_act_only_on_the_clients_authorization` 5.362 s in suite and 2.740 s alone, without the recorded load needed to clear the suite timing (review-3 correction) |
 | R2-F1.8 | (discovered) producers let gate subprocesses write Python bytecode into the captured checkout; same complete proof must qualify from every producer | fixed | `PYTHONDONTWRITEBYTECODE=1` for the whole captured run: `_package-ci.yml` and `_wsl-ci.yml` workflow `env:` (with `WSLENV` forwarding), `cross-check.sh` Unix prelude and Windows PowerShell script; `every_capturing_job_writes_no_python_bytecode` and `test_every_captured_leg_writes_no_bytecode_before_its_first_command` (both fail without the fix); Linux rig after capture went from `smoke: dirty-checkout ... scripts/ci/__pycache__/` to `reusable` |
 | X1 | (discovered, pre-existing) lint step records a sub-millisecond command as `duration_s=0.0` | fixed | `_package-ci.yml` rounds up to the millisecond; `the_lint_step_measures_a_sub_second_command_instead_of_recording_zero` failed on the Linux rig, then 5/5 local repeats and the next rig run pass |
 | X2 | (discovered, pre-existing) test-toolkit L1 tests over 5 s on native Windows | unresolved | two attempts: archive guard Git prefilter (full-tree semantics kept; `every_allowlist_entry_still_names_a_live_site` 16.5 → 1.2 s), `declared_test_tiers_match_owned_tests` 16.1 s → under budget, release-path groups split per case, JUnit staging merged 7 → 4 chain runs (13.6–15.1 → ~9.1 s); the four JUnit staging tests remain ~9.1 s in suite and 5.99 s alone because each drives the real `just test` recipe chain (~20 nested `just` calls, ~5 s on Windows); the remaining fix needs a change to `just/devops.just`'s `_test` path, a global CI input; `os_failing: windows` set on the spec |
@@ -371,3 +371,81 @@ The Windows results above therefore describe assertion passes, not clean test
 gates. Review 3 independently reran macOS evidence-client (739 passes),
 test-toolkit (616 passes), and hook tests (385 passes), with no test at five
 seconds. Those macOS results do not clear the recorded Windows failures.
+
+## Implementation of Review Findings #3
+
+> **started at:** 2026-11-21T21:26:38-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-11-06-any-host-evidence/review-3.md'
+- this is iteration 3 of the review-to-implement cycle 
+- the review's `implemented` flag was confirmed `false` before repairs started
+- the review records no blocked findings and no `human_in_the_loop` items; its recurrence section names R2-F3.2 and the JUnit/differential families (R3-F1.1–R3-F1.17) as the minimum scope
+
+### Finding Ledger
+
+| ID | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| --- | --- | --- | --- |
+| R2-F3 | Release-command verification retains an uncleared Windows speed failure | pending | |
+| R2-F3.1 | Bootstrap successors within budget; inventory guard kept | pending | |
+| R2-F3.2 | `release_path_commands_act_only_on_the_clients_authorization` ≤ 5 s in the Windows package run (or valid loaded-host clearance) | pending | |
+| R2-F3.3 | Recovery-group successors within budget | pending | |
+| R2-F3.4 | Publication-group successors within budget | pending | |
+| R2-F3.5 | Refusal-group successors within budget | pending | |
+| R2-F3.6 | Dry-run commands within budget | pending | |
+| R2-F3.7 | Remote tags within budget | pending | |
+| R2-F3.8 | Revision selection within budget | pending | |
+| R2-F3.9 | Remaining driver controls and inventory within budget | pending | |
+| R3-F1 | Windows JUnit staging and differential tests exceed the Level 1 budget | pending | |
+| R3-F1.1 | JUnit `two_package_success_stages_one_report_per_package` ≤ 5 s alone and in suite | pending | |
+| R3-F1.2 | JUnit `first_package_failure_still_runs_and_stages_the_rest` ≤ 5 s; failure propagation kept | pending | |
+| R3-F1.3 | JUnit `per_package_flags_reach_only_their_own_package` ≤ 5 s; flag isolation kept | pending | |
+| R3-F1.4 | JUnit `the_stage_dir_override_and_the_ci_environment_shape_the_staged_reports` ≤ 5 s; both contracts kept | pending | |
+| R3-F1.5 | JUnit `repo_ci_profile_writes_the_report_path_staging_expects` preserved | pending | |
+| R3-F1.6 | Differential `main-tip-terminal` ≤ 5 s in suite or valid clearance | pending | |
+| R3-F1.7 | Differential `main-tip-claudine` preserved within budget | pending | |
+| R3-F1.8 | Differential `main-tip-workspace` preserved within budget | pending | |
+| R3-F1.9 | Differential `main-tip-models` preserved within budget | pending | |
+| R3-F1.10 | Differential `merge-146-terminal` preserved | pending | |
+| R3-F1.11 | Differential `merge-146-claudine` preserved | pending | |
+| R3-F1.12 | Differential `merge-146-workspace` preserved | pending | |
+| R3-F1.13 | Differential `merge-146-models` preserved | pending | |
+| R3-F1.14 | Differential `main-tip-nightly` preserved within budget | pending | |
+| R3-F1.15 | Differential `main-tip-pruned` preserved within budget | pending | |
+| R3-F1.16 | Differential inventory and whole-run reuse preserved | pending | |
+| R3-F1.17 | Archive full-tree scan, allowlist maintenance, declared-tier scan preserved | pending | |
+
+### Progress
+
+- starting the work on 'R2-F3 release-command authorization speed' at 21:28:10
+        - defect class: each release-driver case starts real `git` processes for setup, recording and every production read, and repeats that work across rows and phases, so on native Windows (25–47 ms per spawn) an ordinary L1 case goes over its 5 s budget
+        - spawn count tracks the Windows timings: authorization 60 spawns (5.362 s suite), partial recovery 54 (4.657 s), missing-authorization refusal 56 (4.461 s), recorded writes 45 (4.342 s)
+        - the fake release-plz recorder reads HEAD, local tags and origin URL from the clone's files-backend `.git` instead of three `git` spawns per call; it falls back to `git` for reftable or non-hash HEAD layouts (checked against real `git` output across all 15 calls, check then removed)
+        - the missing-authorization refusal's eight rows refuse before any write, so they share one repository, forge and candidate selection (56 → 14 spawns)
+        - the read-only bare `origin` used by the two remote-tag cases is built once per driver process (35 → 22 spawns)
+        - the authorization case is split: request/publish/rerun stays in `the_request_and_publish_commands_act_only_on_the_clients_authorization` (40 spawns); the later-head no-op moves to the new `the_request_and_publish_commands_release_nothing_untagged_at_a_later_head` (17 spawns) with its own `#[test]`; `RELEASE_COMMAND_CASES` guard bumped to 4
+        - no production code changed (`scripts/ci/release_path.py`, `scripts/ci/integration_release.py` untouched); no assertion dropped
+        - macOS `cargo nextest run -p test-toolkit --test ci_workflow_contracts -E 'test(/release_path/)'`: 25 → 26 passed; authorization 1.346 → 1.061 s suite, 0.998 → 0.793 s alone; new case 0.506 s suite, 0.415 s alone
+        - `just _lint test-toolkit` exit 0 (the area justfile has no `lint` recipe)
+        - Windows measurement pending (orchestrator runs `just cross-check test-toolkit --os windows` after R3-F1)
+        - changed: `tools/test-toolkit/tests/fixtures/release_path/driver.py`, `tools/test-toolkit/tests/ci_workflow_contracts.rs`
+- starting the work on 'R3-F1 JUnit staging and differential speed' at 21:36:02
+        - defect class: integration fixtures that need a lot of resources rebuilt the same expensive setup in every test (a fresh cargo build plus the nested `just`/nextest chain, or a git repository rebuilt from a pack), so normal L1 runs went over the per-test budget
+        - JUnit time: about 16 nested `just` processes per `just test` run, plus a cold fixture cargo build of about 1.4 s, more than half of it the host's `kache` rustc wrapper
+        - JUnit repair (test-local; `just/devops.just` untouched, staged output contract unchanged)
+                - `two_package_success_stages_one_report_per_package` is the one fully real end-to-end run; it now runs `test-per-package-flags` (`alpha --features extra; beta`) and absorbs R3-F1.3's flag-isolation assertions (alpha's real report has `case_behind_extra_feature`, beta's does not, bare package names in the manifest); every original assertion kept, including absent environment and `cargo metadata` target discovery
+                - `first_package_failure_still_runs_and_stages_the_rest` still drives `just test` → `_test_all` → `_run_all` → `_test` → `_stage_junit`, with `BISCUIT_NEXTEST_BIN="bash fake-nextest.sh"` writing a nextest-shaped report and exiting 100 for the failing package; it keeps the nonzero recipe exit, alpha's nonzero/beta's zero exit codes, alpha's `<failure`, and beta's two-test report
+                - `the_stage_dir_override_and_the_ci_environment_shape_the_staged_reports` calls `_stage_junit` directly with `BISCUIT_JUNIT_STAGE_DIR` and `BISCUIT_CI_ENVIRONMENT`; it keeps its assertions and adds a verbatim-copy check and a package-order check
+                - nested fixture runs set `RUSTC_WRAPPER=""` and `RUSTC_WORKSPACE_WRAPPER=""` and `incremental = false`
+                - `per_package_flags_reach_only_their_own_package` removed as a separate test; its assertions now live in the success test (R3-F1.3)
+        - differential time (main-tip-terminal, macOS): repository rebuild 105 ms, import 785 ms (mostly redundant SHA-256 hashing and reads in `pending.rs`; each bundle loaded 5 times), evaluation about 330 ms
+        - differential repair
+                - test: the fixture repository is built once per test binary and fixture content, under a file lock, beside the test binary, and shared read-only; each test keeps its own scratch directory (rebuild 105 ms → 6 ms)
+                - production (`evidence-client/lib/src/pending.rs`): `PendingBundle::load` reads and verifies each member once and reuses the record bytes; `PendingStore::stage` hashes each member once; integrity checks unchanged
+                - production (`migration/import.rs` `perform`): one `bundle_with_acknowledgments` load replaces `bundle()` then `acknowledgments()`
+                - orchestrator sibling sweep: `pending_entries` (import journal) and `inspection.rs`'s pending listing had the same `bundles()` then `acknowledgments()` double load; both now use the new `PendingStore::bundles_with_acknowledgments`, so each bundle is read once and its acknowledgments come from the same read
+        - subagent macOS results (`cargo nextest run -p test-toolkit --test junit_staging_contracts`; `cargo nextest run -p evidence-client --test l1 -E 'test(/differential/)'`)
+                - JUnit success 3.348 → 2.27–2.48 s alone; failure 3.211 → 1.27–1.73 s alone; stage dir 4.774 suite → 0.40–0.43 s; repo profile 0.017–0.024 s
+                - differential main-tip-terminal 1.265 → ~1.0 s suite, 0.90–0.92 s alone; every other scenario faster; inventory/whole-run reuse 0.014–0.015 s; archive full-tree scan 0.539 s, allowlist 0.527 s, declared-tier 0.907 s
+                - `cargo nextest run -p evidence-client -E 'test(/pending|migration|import|recording|inbox|inspection|differential|cutover|export/)'`: 119/119, none SLOW
+                - `just _lint test-toolkit`, `just _lint evidence-client`, `just _lint evidence-client-cli`: clean
+        - changed: `tools/test-toolkit/tests/junit_staging_contracts.rs`, `evidence-client/lib/tests/l1/differential.rs`, `evidence-client/lib/src/pending.rs`, `evidence-client/lib/src/migration/import.rs`, `evidence-client/lib/src/inspection.rs`
