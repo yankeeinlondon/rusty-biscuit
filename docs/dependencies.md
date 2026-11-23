@@ -440,6 +440,10 @@
   prompt through a PTY (the prompt appears only when stdin is a terminal).
   `claudine-cli`, `sniff-detection-cli`, `biscuit-tui-cli`, and `biscuit-terminal`
   already build the same version.
+  `biscuit-hash` (default `xx_hash` feature) is a unix-only development
+  dependency for the kache fixture, which keys the fake executables it
+  shares across fixtures by content; it is the repository's hashing
+  authority, so the fixture uses it rather than `DefaultHasher`.
 - `biscuit-speaks-cli` uses `fs4` and `sysinfo` as development dependencies
   to wait for detached audio test ownership and terminate only fixture-owned
   executables when cooperative cleanup times out.

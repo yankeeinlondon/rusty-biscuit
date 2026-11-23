@@ -78,6 +78,8 @@ tempfile = "3"
 # fixture is.
 [target.'cfg(unix)'.dev-dependencies]
 expectrl = "0.8"
+# Keys the kache fixture's shared fake executables (`tests/common/kache.rs`).
+biscuit-hash = { path = "../../biscuit-hash/lib" }
 
 # Opt-out of benchmarking: this crate has no algorithmic hot paths.
 [package.metadata.benchmarks]

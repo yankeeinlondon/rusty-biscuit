@@ -14828,6 +14828,7 @@ dependencies = [
 name = "test-toolkit"
 version = "0.1.0"
 dependencies = [
+ "biscuit-hash",
  "biscuit-test-harness",
  "clap 4.6.1",
  "expectrl",
