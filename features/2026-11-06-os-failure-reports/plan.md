@@ -38,7 +38,7 @@ At each phase start, name any unavailable prerequisite in the implementation log
 
 ### Wave 1
 
-- [ ] Specify record schemas
+- [x] Specify record schemas
   - Own canonical run-document types in `evidence-client/lib/src/run_records/contracts.rs`, key construction in `keys.rs`, and version declarations in `docs/cicd/schema-versions.md`. Freeze fixture bytes for both post-merge versions against the prerequisite's admission, plan and slice bindings. Use `canonical::load_strict` and `contracts::Fields`. Declare the v2 producer shape from Rules 3–5 and keep v1 readers conservative.
   - Publish in-code fixture builders for the typed contracts so the producer and importer tasks use the same edge cases. Keep absence of a phase prerequisite visible in the implementation log, with synthetic fixture entry points available throughout.
 
@@ -50,7 +50,7 @@ At each phase start, name any unavailable prerequisite in the implementation log
 - [ ] Store admitted attempts
   - Own `run_records/storage.rs`, exact-attempt ingestion changes in `lib/src/hosted.rs` and `cli/src/hosted.rs`, plus protected `evidence-ingest.yml` replay/receipt wiring. Extend the existing exact-attempt ingestion command with `--source-receipt-out FILE` and run-record status in its structured result. The flag opts the protected workflow into run-record writes and is mutually exclusive with `--recent`; other hosted ingestion callers retain their existing write scope. Keep receipt upload independent of successful R2 writes and preserve existing collection/certification handling. Use a protected job for all R2 writes; the receipt job uses run/artifact reads only.
   - Test identical duplicate and conflicting immutable puts, replay after each interrupted step, a failed run with a plan but no cell evidence, no-plan and no-admission attempts, wrong repository or artifact attempt, and unknown versions. Verify `retention.rs` only scans its existing delete candidates and a representative sweep preserves new keys. Add the new prefixes, exact-size accounting and read/list operation counts to evidence storage operations documentation and the existing storage budget/inventory path.
-- [ ] Preserve anchor history
+- [x] Preserve anchor history
   - Own `anchors.rs` and the historical-certification helper. Verify source bindings against `AnchorEnvelope`, the stored plan, canonical contract and evaluated ancestry before use. Keep the live anchor pointer's schema and certification eligibility intact. Test moving pointers, a failed pointer CAS, an idempotent historical write, absent historical certification and attempted substitution. Only a pointer citation from the validated canonical plan makes the corresponding durable certification relevant.
 
 **Checkpoint.** Exact-attempt fixtures prove that two source attempts sharing an admitted head remain distinguishable, that a Linux compile failure linked to WSL2 survives artifact expiry, and that a partial ingestion can be repaired by replay without an extra CI run. No writer credential is needed to exercise this contract.
