@@ -915,6 +915,87 @@ fn new_a_retry_supersedes_only_within_its_own_collection_group() {
     assert!(codes(decided).contains(&"conflicting-evidence"), "{decided:?}");
 }
 
+/// How [`hosted_attempts`] decides `alpha/macos-latest/L1` from a failure
+/// and a pass in separate collections of one commit, each produced by
+/// `(kind, run ID, attempt)`.
+fn hosted_attempts(failure: (&str, &str, u64), pass: (&str, &str, u64)) -> evidence_client::CellDecision {
+    hosted_attempts_in(true, failure, pass)
+}
+
+/// [`hosted_attempts`], each attempt a record group when `recorded`, or a
+/// note otherwise.
+fn hosted_attempts_in(recorded: bool, failure: (&str, &str, u64), pass: (&str, &str, u64)) -> evidence_client::CellDecision {
+    let scenario = Scenario::of(RETRY_PASSES);
+    let original = scenario.candidates.iter().find(|candidate| candidate.environment == "macos-latest").expect("note");
+    let CandidateDocument::Text(text) = &original.document else { panic!("a note") };
+    let collection: Value = serde_json::from_str(text).expect("collection");
+    let observations = collection["observations"].as_array().expect("observations");
+    let of = |outcome: &str| observations.iter().find(|observation| observation["cell"]["outcome"] == outcome).expect("an observation").clone();
+    let produced = |template: Value, (kind, run, attempt): (&str, &str, u64)| {
+        variant(&template, |observation| {
+            observation.as_object_mut().expect("observation").remove("retry_of");
+            let host = observation["producer"]["host"].clone();
+            observation["producer"] = serde_json::json!({
+                "kind": kind, "workflow": evidence_client::hosted::WORKFLOW_PATH, "run_id": run, "attempt": attempt, "host": host,
+            });
+            // A hosted pass must cite its proof; this availability leaves
+            // the cited bytes unchecked. A hook proves through its reports.
+            if kind != "hook" {
+                let digest = "a".repeat(64);
+                observation["proof"] = serde_json::json!({
+                    "nextest_version": "0.9.100", "target": "aarch64-apple-darwin",
+                    "expected_listing_digest": digest, "completion_record_digest": digest,
+                });
+            }
+        })
+    };
+    // Each attempt is its own record group, as hosted ingestion stores
+    // them: no retry link joins them.
+    let mut candidates: Vec<Candidate> = scenario.candidates.iter().filter(|candidate| candidate.environment != "macos-latest").cloned().collect();
+    for observation in [produced(of("fail"), failure), produced(of("pass"), pass)] {
+        let mut document = collection.clone();
+        document["observations"] = Value::Array(vec![observation]);
+        let index_key = format!("rb/cells/{}", candidates.len());
+        candidates.push(Candidate {
+            document: CandidateDocument::Value(lossless(&document)),
+            source: if recorded { Source::Record { index_key, revision: "1".to_owned() } } else { Source::Note },
+            ..original.clone()
+        });
+    }
+    let result = scenario.decide(&scenario.plan, &candidates);
+    decision(&result, &key("alpha", "macos-latest", "L1")).clone()
+}
+
+#[test]
+fn new_a_later_hosted_attempt_of_the_same_run_supersedes_the_earlier_one() {
+    let passed = hosted_attempts(("hosted", "900", 1), ("hosted", "900", 2));
+    assert_eq!(passed.state, CellState::Accepted, "attempt 2's pass supersedes attempt 1's failure: {passed:?}");
+    assert!(!codes(&passed).contains(&"conflicting-evidence"), "{passed:?}");
+
+    let failed = hosted_attempts(("hosted", "900", 2), ("hosted", "900", 1));
+    assert_eq!(failed.state, CellState::Rejected, "{failed:?}");
+    assert!(codes(&failed).contains(&"failed-cell"), "attempt 2's failure supersedes attempt 1's pass: {failed:?}");
+    assert!(!codes(&failed).contains(&"conflicting-evidence"), "{failed:?}");
+}
+
+#[test]
+fn new_hosted_attempts_stay_unordered_across_runs_equal_attempts_and_other_producers() {
+    for (failure, pass, why) in [
+        (("hosted", "900", 1), ("hosted", "901", 2), "different runs of one commit"),
+        (("hosted", "900", 2), ("hosted", "900", 2), "equal attempt numbers"),
+        (("hook", "900", 1), ("hook", "900", 2), "a producer that is not a hosted run"),
+        (("hosted", "900", 1), ("hook", "900", 2), "one side not a hosted run"),
+    ] {
+        let decided = hosted_attempts(failure, pass);
+        assert_eq!(decided.state, CellState::Rejected, "{why}: {decided:?}");
+        assert!(codes(&decided).contains(&"conflicting-evidence"), "{why}: {decided:?}");
+    }
+    // Notes keep the note era's order: its merge linked a re-run attempt by
+    // `retry_of`, and one published before its predecessor stayed unordered.
+    let noted = hosted_attempts_in(false, ("hosted", "900", 1), ("hosted", "900", 2));
+    assert!(codes(&noted).contains(&"conflicting-evidence"), "{noted:?}");
+}
+
 /// `bool(cell.get("test_filter"))` is what narrows in the Python, so a filter
 /// that is not valid Unicode (a lone surrogate escape, which the frozen
 /// validator accepts) still narrows. Read as text it looked absent, and a
@@ -1177,6 +1258,45 @@ fn new_rule_27_a_failure_stays_visible_and_blocks_readiness() {
     let decided = command_decision(&command_plan(|_| {}), "b", command_body("fail"), |_| BTreeMap::new());
     assert_eq!(decided.state, CellState::Rejected);
     assert_eq!(reason_codes(&decided.reasons), ["failed-cell"]);
+}
+
+/// `alpha/ubuntu-latest/check` decided from a failure and a fully proven
+/// pass of one head, each its own command group, run by `(workflow, run ID,
+/// attempt)`.
+fn command_attempts(failure: (&str, &str, u64), pass: (&str, &str, u64)) -> evidence_client::qualification::CommandDecision {
+    let attempt = |mut body: CommandObservationBody, (workflow, run, attempt): (&str, &str, u64)| {
+        body.run = CommandRun { workflow: workflow.to_owned(), run_id: run.to_owned(), attempt };
+        body
+    };
+    let failed = CommandObservation::new(attempt(command_body("fail"), failure)).expect("a valid failure");
+    let completion = completion_record().replace(r#""run":"500","attempt":1"#, &format!(r#""run":"{}","attempt":{}"#, pass.1, pass.2));
+    let mut body = attempt(command_body("pass"), pass);
+    body.completion = Some(artifact("completion-alpha-check-ubuntu-latest/completion.json", &completion));
+    let passed = CommandObservation::new(body).expect("a valid pass");
+    let supplied = BTreeMap::from([(
+        passed.id().to_owned(),
+        CommandArtifacts { status: Some(STATUS.as_bytes().to_vec()), completion: Some(completion.into_bytes()), ..CommandArtifacts::default() },
+    )]);
+    let groups = [CommandGroup::new(vec![failed]).expect("a group"), CommandGroup::new(vec![passed]).expect("a group")];
+    let cell = key("alpha", "ubuntu-latest", "check");
+    ready(resolve_command_proofs(&command_plan(|_| {}), &ObjectId("b".repeat(40)), &cell, &groups, &supplied, &commits(), CommandPolicy::Release))
+        .expect("resolves")
+}
+
+#[test]
+fn new_a_later_attempt_of_the_same_hosted_run_supersedes_a_command_failure() {
+    let decided = command_attempts((WORKFLOW_PATH, "500", 1), (WORKFLOW_PATH, "500", 2));
+    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
+
+    for (failure, pass, why) in [
+        ((WORKFLOW_PATH, "500", 1), (WORKFLOW_PATH, "501", 2), "different runs"),
+        ((WORKFLOW_PATH, "500", 1), (WORKFLOW_PATH, "500", 1), "equal attempts"),
+        (("local:capture", "500", 1), ("local:capture", "500", 2), "a local capture, not a hosted run"),
+    ] {
+        let decided = command_attempts(failure, pass);
+        assert_eq!(decided.state, CellState::Rejected, "{why}: {decided:?}");
+        assert!(decided.conflict, "{why}: {decided:?}");
+    }
 }
 
 #[test]

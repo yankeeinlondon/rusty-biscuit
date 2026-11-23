@@ -127,8 +127,8 @@ fn field<'a>(value: &'a Object, name: &str) -> Option<&'a str> {
 }
 
 /// Whether `observation`'s producer and cell metadata are what a public
-/// submission of `environment` admits: fixed host fields, public tokens,
-/// and relative names only.
+/// submission of `environment` admits: a producer other than a hosted run,
+/// fixed host fields, public tokens, and relative names only.
 pub(crate) fn safe_metadata(observation: &Observation, environment: &str) -> bool {
     let producer = observation.producer();
     let Some(host) = producer.get("host").and_then(Json::as_object) else { return false };
@@ -147,7 +147,10 @@ pub(crate) fn safe_metadata(observation: &Observation, environment: &str) -> boo
             .is_some_and(|members| members.iter().all(|item| item.as_str().is_some_and(accept))))
     };
     let cell = observation.cell();
-    field(host, "os") == Some(os)
+    // A hosted run's identity orders its attempts in qualification, so only
+    // hosted ingestion, which verifies it against the run, may carry it.
+    observation.producer_kind() != "hosted"
+        && field(host, "os") == Some(os)
         && field(host, "kernel") == Some("public-inbox")
         && fixed(host, "label", &[environment])
         && fixed(host, "report_dir", &["reports"])

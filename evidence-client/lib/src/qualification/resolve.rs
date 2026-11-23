@@ -9,7 +9,9 @@
 //! ancestors is gone, and a caller hands in whatever it found (R2 point
 //! lookups, or a test harness replaying notes). What survives unchanged is
 //! qualification of each candidate and the order between attempts, which
-//! comes only from Git ancestry and same-document retry links.
+//! comes only from Git ancestry, same-document retry links, and, between
+//! record groups (in place of the link the note-era merge added), a later
+//! attempt of the same hosted workflow run.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -24,6 +26,7 @@ use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, Unproved, gate_inpu
 use crate::keys::CellKey;
 
 use super::execution::{Expectation, test_refusal};
+use super::lineage::HostedRun;
 use super::plan::Plan;
 
 const NOTES_PREFIX: &str = "refs/notes/ci-local";
@@ -286,9 +289,10 @@ struct Reader<'a> {
 ///
 /// Candidates are read in the order given (which orders the read-phase
 /// problems); then each cell's qualifying candidates are resolved: one
-/// supersedes another only by a retry link inside the same document or by
-/// strict Git ancestry. All-passing survivors credit the cell; all-failing
-/// block it; a mix is `conflicting-evidence`.
+/// supersedes another only by a retry link inside the same document, by a
+/// later attempt of the same hosted workflow run at the same commit (between
+/// record groups), or by strict Git ancestry. All-passing survivors credit
+/// the cell; all-failing block it; a mix is `conflicting-evidence`.
 ///
 /// # Errors
 ///
@@ -389,7 +393,7 @@ pub async fn resolve(
             let mut superseded = false;
             for (other_position, other) in qualifying.iter().enumerate() {
                 if other_position != position
-                    && supersedes(&entries[other.0], &entries[entry.0], git, &mut ancestry).await?
+                    && supersedes(&entries[other.0], &entries[entry.0], candidates, git, &mut ancestry).await?
                 {
                     superseded = true;
                     break;
@@ -1124,11 +1128,21 @@ pub fn observation_refusal(
 async fn supersedes(
     newer: &Entry,
     older: &Entry,
+    candidates: &[Candidate],
     git: &dyn GitObjects,
     ancestry: &mut HashMap<(ObjectId, ObjectId), bool>,
 ) -> Result<bool, EvidenceError> {
     if newer.commit == older.commit {
-        return Ok(newer.environment == older.environment && newer.retries.contains(&older.identifier));
+        if newer.environment != older.environment {
+            return Ok(false);
+        }
+        // The note era linked a re-run attempt to its predecessor with a
+        // `retry_of` when the notes were merged (and left one published first
+        // unordered); notes keep exactly that order. A record stores each
+        // attempt as its own collection, so the resolver orders them.
+        let recorded = |entry: &Entry| matches!(candidates[entry.source].source, Source::Record { .. });
+        return Ok(newer.retries.contains(&older.identifier)
+            || (recorded(newer) && recorded(older) && reruns(newer, older)));
     }
     let pair = (older.commit.clone(), newer.commit.clone());
     if let Some(known) = ancestry.get(&pair) {
@@ -1137,6 +1151,19 @@ async fn supersedes(
     let ordered = git.is_ancestor(&older.commit, &newer.commit).await? == Some(true);
     ancestry.insert(pair, ordered);
     Ok(ordered)
+}
+
+/// Whether `newer` is a later attempt of the hosted run that produced
+/// `older`, with the same test filter ([`HostedRun::reruns`]).
+fn reruns(newer: &Entry, older: &Entry) -> bool {
+    let (Some(new), Some(old)) = (&newer.observation, &older.observation) else {
+        return false;
+    };
+    let filter = |entry: &Entry| entry.cell.get("test_filter").cloned();
+    match (HostedRun::of_observation(new), HostedRun::of_observation(old)) {
+        (Some(new), Some(old)) => filter(newer) == filter(older) && new.reruns(&old),
+        _ => false,
+    }
 }
 
 fn survivor_references(

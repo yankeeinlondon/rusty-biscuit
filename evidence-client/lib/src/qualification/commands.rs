@@ -18,8 +18,8 @@
 //! original `status.json` and completion record, verified against the
 //! observation's digests and bound to its cell and run; a failure stays
 //! visible without them or any proof. Attempts are ordered exactly as test
-//! observations are: a retry link within one run's context, or strict Git
-//! ancestry.
+//! observations are: a retry link within one run's context, a later attempt
+//! of the same hosted workflow run at the same head, or strict Git ancestry.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -31,6 +31,7 @@ use crate::keys::CellKey;
 
 use super::CellState;
 use super::execution::{Expectation, command_refusal};
+use super::lineage::HostedRun;
 use super::plan::{Plan, PlannedCell};
 
 /// Which question a command resolution answers.
@@ -349,6 +350,11 @@ async fn supersedes(
             == (&right.environment, &right.tree, &right.run.run_id);
         if !same_run {
             return Ok(false);
+        }
+        if let (Some(new), Some(old)) = (HostedRun::of_command(left), HostedRun::of_command(right))
+            && new.reruns(&old)
+        {
+            return Ok(true);
         }
         let mut visited = BTreeSet::new();
         let mut cursor = left.retry_of.as_deref();

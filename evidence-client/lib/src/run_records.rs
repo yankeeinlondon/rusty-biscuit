@@ -739,8 +739,9 @@ pub(crate) fn uploaded_by(name: &str, logical: &str) -> Option<u64> {
 /// `<logical>-<current>` qualifies, so an earlier attempt's upload never
 /// fills a rerun job's missing output; when it was retained from attempt
 /// `k`, only `<logical>-<k>` qualifies. A missing or ambiguous job, an
-/// ambiguous, expired, or foreign candidate, or an upload newer than its
-/// job's attempt makes the artifact unavailable.
+/// ambiguous, expired, or foreign candidate, or an upload by an attempt after
+/// its job's (and no later than the current attempt) makes the artifact
+/// unavailable. Uploads of attempts after the current one are ignored.
 pub fn select_artifact(
     run: &RunFacts, jobs: &[JobFacts], listing: &[ArtifactFacts], logical: &str, producer: Producer<'_>,
 ) -> Selection {
@@ -761,6 +762,11 @@ pub fn select_artifact(
     let mut chosen = Vec::new();
     for artifact in listing {
         let Some(uploaded) = uploaded_by(&artifact.name, logical) else { continue };
+        // A later attempt's upload is that attempt's own business: reading
+        // attempt 1 after attempt 2 ran lists `-2` beside `-1`.
+        if uploaded > run.attempt {
+            continue;
+        }
         if artifact.run_id != run.id || artifact.head_sha != run.head_sha {
             return unavailable(format!("{} is listed under another run or head", artifact.name));
         }

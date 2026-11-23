@@ -227,6 +227,32 @@ fn inbox_rejects_original_report_or_count_bindings_that_do_not_match_the_project
     assert!(error.to_string().contains("outside its public projection"));
 }
 
+/// A hosted run's producer identity orders its attempts in qualification, so
+/// a submission may never claim one, however well-formed.
+#[test]
+fn inbox_refuses_a_test_observation_claiming_a_hosted_producer() {
+    let mut fixture = Fixture::new();
+    let projected = fixture.add_proof(
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
+        include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
+    );
+    assert!(ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).is_ok(), "control: the hook submission is admitted");
+    let mut recorded = observation(&Observed::new("queue", "pass", &projected));
+    recorded["producer"] = json!({
+        "kind": "hosted", "workflow": evidence_client::hosted::WORKFLOW_PATH, "run_id": "900", "attempt": 2,
+        "host": {"os": "Windows", "kernel": "public-inbox", "report_dir": "reports"},
+    });
+    let digest = "a".repeat(64);
+    recorded["proof"] = json!({
+        "nextest_version": "0.9.100", "target": "x86_64-pc-windows-msvc",
+        "expected_listing_digest": digest, "completion_record_digest": digest,
+    });
+    recorded["cell"]["counts"] = json!({"total": 82, "passed": 82, "failed": 0, "skipped": 0, "errored": 0});
+    fixture.replace_collection(recorded);
+    let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap_err();
+    assert!(error.to_string().contains("observation metadata contains a private or malformed field"), "{error}");
+}
+
 #[test]
 fn inbox_rejects_a_traversal_tree_and_requires_a_single_exact_parent() {
     let mut fixture = Fixture::new();

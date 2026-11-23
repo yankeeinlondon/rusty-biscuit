@@ -56,9 +56,17 @@ pub const ENVELOPE_LIMIT: usize = 1024 * 1024;
 pub const ARCHIVE_LIMIT: u64 = 512 * 1024 * 1024;
 /// Most members one archive may hold.
 pub const MEMBER_COUNT_LIMIT: usize = 4096;
-/// Artifact listing page size and page cap (`hosted_observations.py`).
+/// Page size of the artifact and attempt-job listings.
 pub const PAGE_SIZE: usize = 100;
+/// Page cap of an attempt's job listing ([`crate::run_records::list_attempt_jobs`]):
+/// a full-scope run schedules about 475 jobs.
 pub const MAX_PAGES: usize = 10;
+/// Page cap of a run's artifact listing. A full-scope run uploads at least
+/// 1,144 artifacts (four from each executing L1 cell) before lint and check
+/// proofs, builds, and area results, and a rerun uploads its jobs' artifacts
+/// again, so 100 pages hold several full attempts. Kept equal to the bounds
+/// of `scripts/ci/artifact_dirs.py` and `scripts/ci/hosted_observations.py`.
+pub const ARTIFACT_MAX_PAGES: usize = 100;
 /// The one workflow whose runs are imported.
 pub const WORKFLOW_FILE: &str = "ci.yml";
 pub const WORKFLOW_PATH: &str = ".github/workflows/ci.yml";
@@ -1035,28 +1043,47 @@ impl ArtifactFacts {
     }
 }
 
-/// Every artifact of `run`, page by page, up to [`MAX_PAGES`].
+/// Every artifact of `run`, page by page, up to [`ARTIFACT_MAX_PAGES`]. The
+/// listing is complete when it holds the page's `total_count` artifacts, so
+/// a full last page ends it without another request.
 ///
 /// # Errors
 ///
-/// A message when a page cannot be read or is malformed, or the run has
-/// more artifacts than the pages hold.
+/// A located message when a page cannot be read or is malformed (including
+/// an absent or non-integer `total_count`), a page holds more than
+/// [`PAGE_SIZE`] artifacts, the listing ends short of `total_count` or
+/// exceeds it, or `total_count` is more than the pages hold.
 pub async fn list_artifacts(source: &dyn RunArtifacts, run: u64) -> Result<Vec<ArtifactFacts>, String> {
+    let capacity = ARTIFACT_MAX_PAGES * PAGE_SIZE;
     let mut found = Vec::new();
-    for page in 1..=MAX_PAGES {
+    for page in 1..=ARTIFACT_MAX_PAGES {
         let label = format!("/actions/runs/{run}/artifacts page {page}");
         let body = source.artifact_page(run, page).await.map_err(|error| error.to_string())?;
-        let batch = field(root(&body, &label)?, &label, "", "artifacts")?
+        let root = root(&body, &label)?;
+        let total = field(root, &label, "", "total_count")?
+            .as_u64()
+            .ok_or_else(|| shape(&label, "/total_count", "must be a non-negative integer"))?;
+        if total > capacity as u64 {
+            return Err(format!("run {run} has {total} artifacts, more than {capacity}"));
+        }
+        let batch = field(root, &label, "", "artifacts")?
             .as_array()
             .ok_or_else(|| shape(&label, "/artifacts", "must be a list"))?;
+        if batch.len() > PAGE_SIZE {
+            return Err(shape(&label, "/artifacts", &format!("holds more than {PAGE_SIZE} artifacts")));
+        }
         for (index, artifact) in batch.iter().enumerate() {
             found.push(ArtifactFacts::parse(artifact, &label, &format!("/artifacts/{index}"))?);
         }
-        if batch.len() < PAGE_SIZE {
+        let listed = found.len() as u64;
+        if listed > total || (listed < total && batch.len() < PAGE_SIZE) {
+            return Err(shape(&label, "/total_count", &format!("is {total}, but {listed} artifacts are listed")));
+        }
+        if listed == total {
             return Ok(found);
         }
     }
-    Err(format!("run {run} has more than {} artifacts", MAX_PAGES * PAGE_SIZE))
+    Err(format!("run {run} has more than {capacity} artifacts"))
 }
 
 /// The ID of each of the newest `limit` completed `ci.yml` runs of
@@ -1227,8 +1254,8 @@ type Members = BTreeMap<String, Vec<u8>>;
 ///
 /// GitHub lists every attempt's uploads of a run together, so a name that
 /// carries no attempt (`observation-*`, `junit-*`, `completion-*`,
-/// `status-*`, `attempt-proof-*`) is listed once per attempt that uploaded
-/// it. Readers choose among those uploads by what their content proves about
+/// `status-*`, `attempt-proof-*`, and a pull-request run's
+/// [`PLAN_ARTIFACT`]) is listed once per attempt that uploaded it. Readers choose among those uploads by what their content proves about
 /// the attempt that wrote it, never by listing position or age.
 struct Archives<'a> {
     source: &'a dyn RunArtifacts,
@@ -1267,20 +1294,6 @@ impl Archives<'_> {
         match &self.unpacked[&artifact.id] {
             Ok(members) => Ok(members),
             Err(reason) => Err(reason.clone()),
-        }
-    }
-
-    /// The members of the one upload of `name`, for an artifact whose
-    /// content names no attempt. `Ok(None)` when the run has no such
-    /// artifact; repeated uploads cannot be told apart and are refused.
-    async fn members(&mut self, name: &str, member_limit: usize) -> Result<Option<&Members>, String> {
-        match self.uploads(name).as_slice() {
-            [] => Ok(None),
-            [only] => {
-                let only = only.clone();
-                self.upload(&only, member_limit).await.map(Some)
-            }
-            _ => Err(format!("{name}: the run lists it more than once")),
         }
     }
 
@@ -1571,8 +1584,9 @@ pub async fn collect_run(
     };
     collected.listing = archives.listing.clone();
 
-    let plan_name = match plan_artifact(&archives, &run, main_run).await? {
-        Ok(Some(name)) => name,
+    let mut jobs = None;
+    let plan_upload = match plan_artifact(&mut archives, &run, main_run, &mut jobs).await? {
+        Ok(Some(upload)) => upload,
         Ok(None) => {
             collected.digests = archives.digests;
             return Ok(collected);
@@ -1583,12 +1597,9 @@ pub async fn collect_run(
             return Ok(collected);
         }
     };
-    let (plan_value, plan_member) = match plan_of(&mut archives, &plan_name).await {
-        Ok(Some(plan)) => plan,
-        Ok(None) => {
-            collected.digests = archives.digests;
-            return Ok(collected);
-        }
+    let plan_name = plan_upload.name.clone();
+    let (plan_value, plan_member) = match plan_of(&mut archives, &plan_upload).await {
+        Ok(plan) => plan,
         Err(reason) => {
             collected.rejected.push(reason);
             collected.digests = archives.digests;
@@ -1611,11 +1622,12 @@ pub async fn collect_run(
     collected.plan_member = Some(plan_member);
     let plan = Plan::from_value(&plan_value, &plan_name).expect("plan_of validated it");
     let plan_sha256 = biscuit_hash::sha256_hash_bytes(collected.plan_member.as_deref().expect("set above"));
-    let mut names = BTreeSet::new();
-    let jobs = if archives.listing.iter().all(|artifact| names.insert(artifact.name.as_str())) {
-        Vec::new()
-    } else {
-        run_records::list_attempt_jobs(source, run.id, run.attempt).await.map_err(IngestFailure::Unlisted)?
+    let jobs = match jobs {
+        Some(jobs) => jobs,
+        None if repeats_a_name(&archives.listing) => {
+            run_records::list_attempt_jobs(source, run.id, run.attempt).await.map_err(IngestFailure::Unlisted)?
+        }
+        None => Vec::new(),
     };
     let binding = Binding { run: &run, head: &head, tree: &tree.0, plan_value: &plan_value, plan: &plan, plan_sha256: &plan_sha256, jobs: &jobs };
 
@@ -1727,14 +1739,22 @@ fn empty_group(environment: &str) -> ValidatedGroup {
     }
 }
 
-/// Which artifact holds `run`'s plan, as seen by `run.attempt` (the
-/// requested attempt, or the run's latest): [`PLAN_ARTIFACT`] when listed;
-/// otherwise, for a `main` run that lists a `ci-resolved-plan-<k>`, the one
+fn repeats_a_name(listing: &[ArtifactFacts]) -> bool {
+    let mut names = BTreeSet::new();
+    !listing.iter().all(|artifact| names.insert(artifact.name.as_str()))
+}
+
+/// Which upload holds `run`'s plan, as seen by `run.attempt` (the requested
+/// attempt, or the run's latest): [`PLAN_ARTIFACT`] when listed, and when it
+/// is listed more than once the upload [`attempt_plan`] selects; otherwise,
+/// for a `main` run that lists a `ci-resolved-plan-<k>`, the one
 /// [`run_records::select_artifact`] picks for [`PLAN_JOB`] in that attempt's
-/// job listing. The plan artifact carries no binding: a retained scope job's
-/// plan is trusted only through the tested-head checks [`collect_run`]
-/// applies to every plan. An unavailable selection is a rejection, never a
-/// fallback to another attempt's plan.
+/// job listing. A retained scope job's plan is trusted only through the
+/// tested-head checks [`collect_run`] applies to every plan. An unavailable
+/// selection is a rejection, never a fallback to another attempt's plan.
+///
+/// `jobs` receives the attempt's exact-attempt job listing when selecting a
+/// repeated [`PLAN_ARTIFACT`] needed it.
 ///
 /// `Ok(Ok(None))` when the run uploaded no plan (it planned nothing to
 /// import); `Ok(Err(reason))` when no plan may be read.
@@ -1743,10 +1763,17 @@ fn empty_group(environment: &str) -> ValidatedGroup {
 ///
 /// `Unlisted` when the attempt's jobs cannot be listed.
 async fn plan_artifact(
-    archives: &Archives<'_>, run: &RunFacts, main_run: bool,
-) -> Result<Result<Option<String>, String>, IngestFailure> {
-    if archives.listing.iter().any(|artifact| artifact.name == PLAN_ARTIFACT) {
-        return Ok(Ok(Some(PLAN_ARTIFACT.to_owned())));
+    archives: &mut Archives<'_>, run: &RunFacts, main_run: bool, jobs: &mut Option<Vec<run_records::JobFacts>>,
+) -> Result<Result<Option<ArtifactFacts>, String>, IngestFailure> {
+    match archives.uploads(PLAN_ARTIFACT).as_slice() {
+        [] => {}
+        [only] => return Ok(Ok(Some(only.clone()))),
+        uploads => {
+            let listed = run_records::list_attempt_jobs(archives.source, run.id, run.attempt).await.map_err(IngestFailure::Unlisted)?;
+            let selected = attempt_plan(archives, run, &listed, uploads).await.map(Some);
+            *jobs = Some(listed);
+            return Ok(selected);
+        }
     }
     let scoped = archives.listing.iter().any(|artifact| run_records::uploaded_by(&artifact.name, PLAN_ARTIFACT).is_some());
     if !main_run || !scoped {
@@ -1754,25 +1781,108 @@ async fn plan_artifact(
     }
     let jobs = run_records::list_attempt_jobs(archives.source, run.id, run.attempt).await.map_err(IngestFailure::Unlisted)?;
     Ok(match run_records::select_artifact(run, &jobs, &archives.listing, PLAN_ARTIFACT, Producer::Name(PLAN_JOB)) {
-        run_records::Selection::Current(artifact) | run_records::Selection::Retained { artifact, .. } => Ok(Some(artifact.name)),
+        run_records::Selection::Current(artifact) | run_records::Selection::Retained { artifact, .. } => Ok(Some(artifact)),
         run_records::Selection::Unavailable(reason) => Err(reason),
     })
 }
 
-/// The resolved plan in artifact `name`, validated, and its member's bytes as
-/// uploaded. `Ok(None)` when the run lists no such artifact. [`collect_run`]
-/// binds its head.
-async fn plan_of(archives: &mut Archives<'_>, name: &str) -> Result<Option<(Json, Vec<u8>)>, String> {
-    let Some(members) = archives.members(name, crate::qualification::PLAN_SIZE_LIMIT).await? else {
-        return Ok(None);
-    };
+/// Of several `uploads` of [`PLAN_ARTIFACT`] (a pull-request run whose scope
+/// job ran again when all its jobs were rerun), the one holding the plan
+/// `run`'s attempt is bound to. Uploads holding identical plan bytes are one
+/// plan. Otherwise every attempt-bound document of the attempt names the
+/// plan it was produced under: an observation envelope whose producer is this
+/// run and attempt binds the plan's value (`scope_identity`), and a status
+/// `binding.json` of this run and attempt, listing its members exactly and
+/// naming a producer job that ran in this attempt (`jobs`), binds the plan's
+/// exact bytes (`plan_sha256`). The plan read is the one every such claim
+/// accepts; no claim, or claims that accept no plan or plans with different
+/// bytes, refuse it. A claim only selects: [`collect_run`] checks every
+/// artifact against the selected plan in full. Listing order and age never
+/// decide.
+async fn attempt_plan(
+    archives: &mut Archives<'_>, run: &RunFacts, jobs: &[run_records::JobFacts], uploads: &[ArtifactFacts],
+) -> Result<ArtifactFacts, String> {
+    let refuse = |reason: &str| format!("{PLAN_ARTIFACT}: the run lists it {} times and {reason}", uploads.len());
+    let mut plans = Vec::new();
+    for upload in uploads {
+        let members = archives.upload(upload, crate::qualification::PLAN_SIZE_LIMIT).await.map_err(|reason| refuse(&reason))?;
+        let bytes = members.get(PLAN_MEMBER).cloned().ok_or_else(|| refuse(&format!("an upload holds no {PLAN_MEMBER}")))?;
+        plans.push((upload, bytes));
+    }
+    if plans.iter().all(|(_, bytes)| *bytes == plans[0].1) {
+        return Ok(plans[0].0.clone());
+    }
+
+    let (mut values, mut digests) = (BTreeSet::new(), BTreeSet::new());
+    let candidates = archives.listing.iter().filter(|artifact| artifact.name.starts_with("observation-") || artifact.name.starts_with("status-")).cloned().collect::<Vec<_>>();
+    for artifact in &candidates {
+        if artifact.name.starts_with("observation-") {
+            let Ok(members) = archives.upload(artifact, ENVELOPE_LIMIT).await else { continue };
+            for bytes in members.values() {
+                if let Some(scope) = envelope_plan(bytes, run) {
+                    values.insert(scope);
+                }
+            }
+        } else {
+            let Ok(members) = archives.upload(artifact, MEMBER_LIMIT).await else { continue };
+            if let Some(digest) = status_plan(members, &artifact.name, run, jobs) {
+                digests.insert(digest);
+            }
+        }
+    }
+    if values.is_empty() && digests.is_empty() {
+        return Err(refuse(&format!("no verified binding of attempt {} names one of its plans", run.attempt)));
+    }
+    let accepted: Vec<&(&ArtifactFacts, Vec<u8>)> = plans
+        .iter()
+        .filter(|(_, bytes)| {
+            let digest = biscuit_hash::sha256_hash_bytes(bytes);
+            let value = load_strict(bytes, crate::qualification::PLAN_SIZE_LIMIT).ok().map(|value| identity(&canonical(&value)));
+            digests.iter().all(|claimed| *claimed == digest) && values.iter().all(|claimed| Some(claimed) == value.as_ref())
+        })
+        .collect();
+    match accepted.as_slice() {
+        [] => Err(refuse(&format!("attempt {}'s bindings accept none of its uploads", run.attempt))),
+        [(upload, bytes), rest @ ..] if rest.iter().all(|(_, other)| other == bytes) => Ok((*upload).clone()),
+        _ => Err(refuse(&format!("attempt {}'s bindings accept uploads with different bytes; they cannot be told apart", run.attempt))),
+    }
+}
+
+/// The `scope_identity` an observation envelope binds, when its producer is
+/// `run`'s attempt.
+fn envelope_plan(bytes: &[u8], run: &RunFacts) -> Option<String> {
+    let document = load_strict(bytes, ENVELOPE_LIMIT).ok()?;
+    let observation = document.as_object()?.get("observation")?.as_object()?.clone();
+    let producer = observation.get("producer")?.as_object()?.clone();
+    let ours = text_of(&producer, "run_id") == Some(run.id.to_string().as_str()) && producer.get("attempt")?.as_u64() == Some(run.attempt);
+    ours.then(|| text_of(&observation, "scope_identity").map(str::to_owned)).flatten()
+}
+
+/// The `plan_sha256` a status upload's `binding.json` binds, when it is a
+/// binding of `run`'s attempt that lists the upload's members exactly and
+/// names a producer job that ran in that attempt.
+fn status_plan(members: &Members, name: &str, run: &RunFacts, jobs: &[run_records::JobFacts]) -> Option<String> {
+    let bytes = members.get(run_records::BINDING_MEMBER)?;
+    let claimed = run_records::ArtifactBinding::parse(bytes, name).ok()?;
+    let ours = claimed.run_id == run.id && claimed.source_attempt == run.attempt && claimed.artifact == name;
+    let held = ours
+        && claimed.check_members(members, name).is_ok()
+        && run_records::bound_producer(&claimed, run.attempt, jobs, run.attempt, name).is_ok();
+    held.then_some(claimed.plan_sha256)
+}
+
+/// The resolved plan in `upload`, validated, and its member's bytes as
+/// uploaded. [`collect_run`] binds its head.
+async fn plan_of(archives: &mut Archives<'_>, upload: &ArtifactFacts) -> Result<(Json, Vec<u8>), String> {
+    let name = &upload.name;
+    let members = archives.upload(upload, crate::qualification::PLAN_SIZE_LIMIT).await?;
     let bytes = members
         .get(PLAN_MEMBER)
         .ok_or_else(|| format!("{name}: holds no {PLAN_MEMBER}, so no cell can be bound to a plan"))?;
     let value = load_strict(bytes, crate::qualification::PLAN_SIZE_LIMIT)
         .map_err(|problem| format!("{name}/{PLAN_MEMBER}: {problem}"))?;
     Plan::from_value(&value, name).map_err(|error| error.to_string())?;
-    Ok(Some((value, bytes.clone())))
+    Ok((value, bytes.clone()))
 }
 
 pub(crate) fn is_object_id(text: &str) -> bool {
@@ -2162,10 +2272,10 @@ async fn command_of(
 /// Of several `uploads` of status artifact `name`, the one whose
 /// `binding.json` binds it to this attempt, its run, tested head, and exact
 /// plan bytes, and names a producer job that ran in this attempt. A status
-/// names no attempt itself, so an upload without a valid binding (a pull
-/// request run's, which binds none) leaves the uploads indistinguishable and
-/// refuses the name; an upload bound to another attempt belongs to that
-/// attempt's import.
+/// names no attempt itself, so an upload without a valid binding (a run from
+/// before every event bound its statuses) leaves the uploads
+/// indistinguishable and refuses the name; an upload bound to another
+/// attempt belongs to that attempt's import.
 async fn attempt_status(archives: &mut Archives<'_>, binding: &Binding<'_>, name: &str, uploads: &[ArtifactFacts]) -> Result<ArtifactFacts, String> {
     let run = binding.run;
     let refuse = |reason: &str| unattributed(name, uploads.len(), run.attempt, reason);

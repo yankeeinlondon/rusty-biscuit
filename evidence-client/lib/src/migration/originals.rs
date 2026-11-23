@@ -18,11 +18,16 @@ use crate::qualification::ProofFile;
 /// One member of a hosted run's artifact.
 #[async_trait]
 pub trait ArtifactReader: Send + Sync {
+    /// `member` of `artifact`, preferring the copy whose SHA-256 is `sha256`:
+    /// a rerun run lists a name once per attempt that uploaded it, and only
+    /// the recorded digest says which copy the observation cites. When no
+    /// copy matches, any copy is returned for the caller to refuse.
+    ///
     /// # Errors
     ///
     /// Why the member cannot be retrieved: the run, artifact, or member is
     /// gone, or the artifact cannot be read.
-    async fn member(&self, run_id: &str, artifact: &str, member: &str) -> Result<Vec<u8>, String>;
+    async fn member(&self, run_id: &str, artifact: &str, member: &str, sha256: &str) -> Result<Vec<u8>, String>;
 }
 
 /// An [`ArtifactReader`] for an import with no GitHub access: every
@@ -31,12 +36,13 @@ pub struct NoArtifacts;
 
 #[async_trait]
 impl ArtifactReader for NoArtifacts {
-    async fn member(&self, _: &str, _: &str, _: &str) -> Result<Vec<u8>, String> {
+    async fn member(&self, _: &str, _: &str, _: &str, _: &str) -> Result<Vec<u8>, String> {
         Err("artifact retrieval is not configured for this import".to_owned())
     }
 }
 
-type Archive = Result<BTreeMap<String, Vec<u8>>, String>;
+/// Every listed upload of one artifact name, each unpacked.
+type Archive = Result<Vec<BTreeMap<String, Vec<u8>>>, String>;
 
 /// Hosted runs' artifacts read from GitHub, each archive downloaded once.
 pub struct HostedArtifacts<'a> {
@@ -52,31 +58,41 @@ impl<'a> HostedArtifacts<'a> {
     async fn archive(&self, run_id: &str, artifact: &str) -> Archive {
         let run: u64 = run_id.parse().map_err(|_| format!("run ID {run_id:?} is not a number"))?;
         let listed = list_artifacts(self.source, run).await?;
-        let Some(found) = listed.iter().find(|found| found.name == artifact) else {
+        let found: Vec<_> = listed.iter().filter(|found| found.name == artifact).collect();
+        if found.is_empty() {
             return Err(format!("run {run_id} has no {artifact} artifact"));
-        };
-        if found.expired {
+        }
+        if found.iter().all(|found| found.expired) {
             return Err(format!("run {run_id}'s {artifact} artifact has expired"));
         }
-        let bytes = self.source.download(found.id, MEMBER_LIMIT as u64).await.map_err(|error| error.to_string())?;
-        archive_members(&bytes, MEMBER_LIMIT).map_err(|reason| format!("{artifact} {reason}"))
+        let mut archives = Vec::new();
+        for found in found.into_iter().filter(|found| !found.expired) {
+            let bytes = self.source.download(found.id, MEMBER_LIMIT as u64).await.map_err(|error| error.to_string())?;
+            archives.push(archive_members(&bytes, MEMBER_LIMIT).map_err(|reason| format!("{artifact} {reason}"))?);
+        }
+        Ok(archives)
     }
 }
 
 #[async_trait]
 impl ArtifactReader for HostedArtifacts<'_> {
-    async fn member(&self, run_id: &str, artifact: &str, member: &str) -> Result<Vec<u8>, String> {
+    async fn member(&self, run_id: &str, artifact: &str, member: &str, sha256: &str) -> Result<Vec<u8>, String> {
         let key = (run_id.to_owned(), artifact.to_owned());
         let cached = self.archives.lock().expect("the archive cache is never poisoned").get(&key).cloned();
-        let archive = match cached {
-            Some(archive) => archive,
+        let archives = match cached {
+            Some(archives) => archives,
             None => {
-                let archive = self.archive(run_id, artifact).await;
-                self.archives.lock().expect("the archive cache is never poisoned").insert(key, archive.clone());
-                archive
+                let archives = self.archive(run_id, artifact).await;
+                self.archives.lock().expect("the archive cache is never poisoned").insert(key, archives.clone());
+                archives
             }
-        };
-        archive?.get(member).cloned().ok_or_else(|| format!("{artifact} has no {member}"))
+        }?;
+        let held: Vec<&Vec<u8>> = archives.iter().filter_map(|members| members.get(member)).collect();
+        held.iter()
+            .find(|bytes| BlobRef::of(bytes).sha256 == sha256)
+            .or_else(|| held.first())
+            .map(|bytes| (*bytes).clone())
+            .ok_or_else(|| format!("{artifact} has no {member}"))
     }
 }
 
@@ -191,7 +207,7 @@ impl Originals<'_> {
                 Ok(bytes) => bytes,
                 Err(failure) => return unavailable(format!("is not retained in {}: {}", failure.directory, failure.message)),
             },
-            Some(Holder::Artifact { run_id, artifact, member }) => match self.artifacts.member(run_id, &artifact, &member).await {
+            Some(Holder::Artifact { run_id, artifact, member }) => match self.artifacts.member(run_id, &artifact, &member, digest).await {
                 Ok(bytes) => bytes,
                 Err(reason) => return unavailable(format!("cannot be retrieved from hosted run {run_id}: {reason}")),
             },

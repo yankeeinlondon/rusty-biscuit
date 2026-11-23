@@ -2,15 +2,18 @@
 //!
 //! The order between observations is the resolver's
 //! (`qualification::resolve`): a qualifying observation supersedes another
-//! only through a retry link inside the same original collection or run, or
-//! by strict Git ancestry of their heads. Timestamps, write order, pointer
+//! only through a retry link inside the same original collection or run, a
+//! later attempt of the same hosted workflow run at the same head, or by
+//! strict Git ancestry of their heads. Timestamps, write order, pointer
 //! age, and object age never order anything. A record holds one cell at one
 //! input key, so classification never compares observations across input
 //! keys: a pass at inputs that later return is still the evidence for them.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
+use crate::canonical::Json;
 use crate::contracts::{BlobRef, CellRecord};
+use crate::qualification::HostedRun;
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, ObjectId};
 
@@ -36,6 +39,10 @@ struct Member<'a> {
     /// Every predecessor its retry chain names, within its own collection
     /// or run.
     retries: BTreeSet<&'a str>,
+    /// The hosted run that produced it, with its test filter (a record's
+    /// input key already fixes the cell and coverage; the filter is kept so
+    /// the rule reads as the resolver's).
+    hosted: Option<(HostedRun<'a>, Option<&'a Json>)>,
 }
 
 /// The observations of `record`, with their retry chains.
@@ -55,6 +62,7 @@ fn members(record: &CellRecord) -> Vec<Member<'_>> {
                 complete: observation.completion() == "complete"
                     && observation.run_completion() == "complete",
                 retries: chain(observation.retry_of(), &links),
+                hosted: HostedRun::of_observation(observation).map(|run| (run, observation.cell().get("test_filter"))),
             });
         }
     }
@@ -72,6 +80,7 @@ fn members(record: &CellRecord) -> Vec<Member<'_>> {
                 pass: body.outcome == "pass",
                 complete: true,
                 retries: chain(body.retry_of.as_deref(), &links),
+                hosted: HostedRun::of_command(body).map(|run| (run, None)),
             });
         }
     }
@@ -138,7 +147,11 @@ async fn supersedes(
     ancestry: &mut Ancestry,
 ) -> Result<bool, EvidenceError> {
     if newer.commit == older.commit {
-        return Ok(newer.retries.contains(older.id));
+        let reruns = match (&newer.hosted, &older.hosted) {
+            (Some((new, new_filter)), Some((old, old_filter))) => new_filter == old_filter && new.reruns(old),
+            _ => false,
+        };
+        return Ok(reruns || newer.retries.contains(older.id));
     }
     ancestry.before(git, older.commit, newer.commit).await
 }

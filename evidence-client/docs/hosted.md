@@ -294,15 +294,120 @@ run's latest):
 | ran in this attempt | `ci-resolved-plan-<this attempt>` |
 | retained from attempt `k` (a partial rerun) | `ci-resolved-plan-<k>` |
 | ran in this attempt, but only an older attempt's plan is listed | none: rejected, never the older plan |
+| retained from attempt `k`, but a plan of an attempt after `k` and no later than this one is listed | none: rejected, the job facts and artifacts disagree |
 | absent, listed twice, or its plan listed twice or expired | none: rejected |
+
+A plan uploaded by an attempt after the imported one is ignored, so
+importing attempt 1 after attempt 2 ran reads `ci-resolved-plan-1` as
+before.
 
 ```text
 ci-resolved-plan: the producer ran again in attempt 2 and ci-resolved-plan-2 is missing; an earlier attempt's upload is stale
 ```
 
+#### Which plan a rerun pull-request run is read with
+
+A pull-request run keeps the single name `ci-resolved-plan`. When GitHub
+reruns only failed jobs, the scope job succeeded and is retained, so the
+plan is uploaded once. Rerunning *all* jobs runs the scope job again, and
+the run then lists `ci-resolved-plan` once per attempt. The import reads the
+upload that the attempt being imported is verifiably bound to:
+
+1. If every upload holds the same plan bytes, they are one plan and it is
+   read.
+2. Otherwise the import collects what the attempt's own artifacts say about
+   their plan. Only claims made by this run and this attempt count:
+    - each observation envelope whose producer is this run and attempt names
+      the plan's value (`scope_identity`);
+    - each `status-*` upload whose `binding.json` names this run and attempt,
+      lists the upload's members exactly, and names a producer job that
+      GitHub's job listing for this attempt shows ran in it, names the
+      plan's exact bytes (`plan_sha256`).
+3. The plan read is the upload every one of those claims accepts. The claim
+   only selects it; every artifact is then checked against that plan in
+   full, as for a plan uploaded once.
+
+The import refuses the plan, and so imports nothing of the run, when:
+
+| Case | Rejection names |
+| --- | --- |
+| the attempt left no envelope or bound status, so nothing names its plan | `no verified binding of attempt <n> names one of its plans` |
+| the claims accept no upload | `attempt <n>'s bindings accept none of its uploads` |
+| the claims accept uploads with different bytes (for example, only envelopes, which bind the value, separate them) | `…; they cannot be told apart` |
+| an upload cannot be downloaded or holds no `resolved-plan.json` | the download failure or the missing member |
+
+For example, attempt 1 of a pull-request run planned from one merge base and
+the rerun of all its jobs planned from a newer one, so the two uploads of
+`ci-resolved-plan` differ. Importing attempt 2 reads attempt 2's plan,
+because attempt 2's envelopes and lint status name it, wherever GitHub lists
+it. Importing attempt 1 afterwards (`--attempt 1`) reads attempt 1's plan
+the same way. Neither import picks an upload by listing order or age.
+
+```text
+ci-resolved-plan: the run lists it 2 times and no verified binding of attempt 2 names one of its plans
+```
+
 A rejected plan leaves nothing of the run to import. A plan that is read
 still passes every head check above, which is what binds a retained plan
 to this run.
+
+#### An artifact name a rerun uploads again
+
+Most producer artifacts carry no attempt in their name: `observation-*`,
+`junit-*`, `completion-*`, `status-*`, and `attempt-proof-*`. When an
+attempt is rerun, every producer that runs again uploads them again, and
+GitHub lists the uploads of every attempt together. The import reads the
+upload that belongs to the attempt it is importing, decided by what the
+upload's content proves. It never picks one by listing order or age, and an
+earlier attempt's upload is left to that earlier attempt's import.
+
+| Artifact | How the imported attempt's upload is found |
+| --- | --- |
+| `observation-` | the producer attempt its envelopes name; uploads naming another attempt are passed over, and the chosen one is then checked in full |
+| `junit-`, a test cell's `completion-`, and each file an attempt proof cites | the upload holding the bytes (SHA-256 and size) the chosen observation or proof recorded; uploads holding identical bytes are the same evidence |
+| `status-` (lint and check) | its `binding.json`: this run, this attempt, the tested head, the exact plan bytes, and a producer job that GitHub's job listing for this attempt shows ran in it |
+| a lint or check cell's `completion-` | the run and attempt the record names |
+| `attempt-proof-` (lint and check) | the run attempt the proof is bound to |
+
+For example, attempt 1 of a `main` run failed `alpha`'s Windows tests and
+attempt 2 passed them. Both attempts uploaded
+`observation-alpha-L1-windows-latest`, `junit-…`, and `status-…`. Importing
+attempt 2 records attempt 2's passing observation with attempt 2's report;
+attempt 1's failing observation was recorded when attempt 1 was imported and
+is kept. The two are separate collections, and qualification orders them by
+their verified attempt numbers: attempt 2 is a later attempt of the same run
+and cell, so its pass supersedes attempt 1's failure and Windows can certify
+on attempt 2 (see
+[the resolver](qualification.md#the-resolver)).
+Importing attempt 1 again after attempt 2 ran still reads attempt 1's own
+uploads; attempt 2's `ci-resolved-plan-2` is not attempt 1's business and is
+ignored.
+
+A lint that failed on the rerun wrote no completion record; the earlier
+attempt's record names attempt 1, so it is not paired with attempt 2's
+failure, and the command is recorded as a failure without one. Likewise an
+earlier attempt's command proof is not read as proof of the rerun's command.
+
+The uploads are refused, never chosen between, when no verified identity
+separates them:
+
+- two uploads are attributed to the imported attempt;
+- an upload's attempt cannot be read: an envelope that names no single
+  producer attempt, or a status without a valid binding (every event's
+  producers bind their statuses, so this is a run from before they did, or
+  a tampered upload);
+- none of a repeated observation's or status's uploads belongs to the
+  imported attempt;
+- no upload holds the bytes an observation or proof recorded.
+
+```text
+observation-alpha-L1-ubuntu-latest: 2 of its 2 uploads are attributed to attempt 2; they cannot be told apart
+status-alpha-lint: the run lists it 2 times and an upload cannot be attributed to an attempt, so attempt 2's is unknown: an upload holds no binding.json
+```
+
+An artifact listed once is read as before. A retained producer's single
+observation therefore still names its own earlier attempt and is rejected as
+`belongs to another attempt` in the later attempt's import.
 
 ### What rejects one artifact
 
@@ -312,7 +417,7 @@ reported and skipped; the run's other artifacts are still written.
 | Check | Example rejection |
 | --- | --- |
 | GitHub lists the artifact under this run ID and head SHA | `observation-alpha-L1-ubuntu-latest: GitHub lists it under another run or head` |
-| the archive is not expired, listed once, and within 512 MiB | `…: has expired and cannot be imported` |
+| the archive is not expired, is the imported attempt's upload ([above](#an-artifact-name-a-rerun-uploads-again)), and is within 512 MiB | `…: has expired and cannot be imported` |
 | the downloaded bytes have GitHub's recorded SHA-256 | `…: the archive's SHA-256 … is not GitHub's recorded digest …` |
 | every member is a plain file with a relative path inside the archive, at most 4096 members, none over the member limit | `…: ../x is not a relative path inside the archive` |
 | the envelope is version 1 or 2, of a known environment, at the run's tested head, produced by `hosted` for this run, attempt, and workflow | `…: belongs to another attempt, not 1` |
@@ -336,8 +441,8 @@ a **command observation**: `success` is a pass, `failure` a fail, and any
 other result (cancelled, skipped) records nothing. The status must name the
 cell's package, job, and environment.
 
-When the run also uploaded the cell's `attempt-proof-` artifact, its proof
-must be of exactly that command observation (this run, attempt, cell, head,
+When the run also uploaded the cell's `attempt-proof-` artifact for this
+attempt, its proof must be of exactly that command observation (this run, attempt, cell, head,
 and tree, with a non-empty argv), and every member it cites must be in the
 named artifact with the recorded digest and size; otherwise the artifact is
 rejected and the command is recorded without a proof.

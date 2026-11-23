@@ -154,8 +154,12 @@ observation in a submission must name the local capture run
 `{workflow: "local:capture", run_id: <capture session ID>, attempt: 1}`: a
 submission is always a local producer's, so one that claims a CI workflow
 run (`.github/workflows/ci.yml`, or any other workflow) is refused as
-non-public invocation metadata, however intact its bytes. Hosted command
-observations reach the store through hosted ingestion, never the inbox.
+non-public invocation metadata, however intact its bytes. A test
+observation whose producer kind is `hosted` is refused the same way: a
+hosted run's attempt number orders its attempts in qualification, so only
+hosted ingestion, which checks it against the GitHub run, may record one.
+Hosted command and test observations reach the store through hosted
+ingestion, never the inbox.
 Original logs stay in local staging. If earlier evidence cites private report bytes,
 those bytes stay local and producing public proof requires a fresh run.
 

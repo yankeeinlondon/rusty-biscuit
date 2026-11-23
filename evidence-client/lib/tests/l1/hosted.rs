@@ -16,9 +16,9 @@ use async_trait::async_trait;
 use evidence_client::canonical::{Json, load_strict};
 use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
 use evidence_client::hosted::{
-    ArtifactFacts, Collected, EmitRequest, EnvelopeGeneration, IngestFailure, PLAN_JOB, RunArtifacts, RunContext, RunFacts,
-    WORKFLOW_PATH, WRITES_REFUSED_ARTIFACT, archive_members, build_envelope, build_envelope_with, collect_run,
-    publish_collected, recent_runs,
+    ARTIFACT_MAX_PAGES, ArtifactFacts, Collected, EmitRequest, EnvelopeGeneration, IngestFailure, PAGE_SIZE, PLAN_JOB,
+    RunArtifacts, RunContext, RunFacts, WORKFLOW_PATH, WRITES_REFUSED_ARTIFACT, archive_members, build_envelope,
+    build_envelope_with, collect_run, list_artifacts, publish_collected, recent_runs,
 };
 use evidence_client::pending::{BundleStatus, PendingStore};
 use evidence_client::{EvidenceError, RepositoryContext, Scope};
@@ -149,22 +149,31 @@ fn envelope(plan: &[u8], completion_record: &[u8], head: &str) -> Vec<u8> {
 fn envelope_with(
     plan: &[u8], completion_record: &[u8], head: &str, generation: EnvelopeGeneration<'_>,
 ) -> Result<Vec<u8>, EvidenceError> {
+    envelope_of(plan, completion_record, head, ("ubuntu-latest", 1, REPORT), generation)
+}
+
+/// The version-1 or 2 envelope of alpha's passing L1 cell on `environment`,
+/// produced by `attempt` with `report` as its JUnit report.
+fn envelope_of(
+    plan: &[u8], completion_record: &[u8], head: &str, (environment, attempt, report): (&str, u64, &str), generation: EnvelopeGeneration<'_>,
+) -> Result<Vec<u8>, EvidenceError> {
     let temp = tempfile::tempdir().expect("stage");
     let stage = temp.path();
     std::fs::create_dir_all(stage.join("L1")).expect("stage dir");
-    std::fs::write(stage.join("L1/alpha.xml"), REPORT).expect("report");
+    std::fs::write(stage.join("L1/alpha.xml"), report).expect("report");
     std::fs::write(stage.join("expected-L1.json"), EXPECTED).expect("listing");
-    std::fs::write(
-        stage.join("manifest.jsonl"),
-        "{\"tier\":\"L1\",\"package\":\"alpha\",\"xml\":\"L1/alpha.xml\",\"exit_code\":0,\"environment\":\"ubuntu-latest\",\"duration_s\":3,\"report_present\":true}\n",
-    )
-    .expect("manifest");
+    let record = json!({
+        "tier": "L1", "package": "alpha", "xml": "L1/alpha.xml", "exit_code": 0,
+        "environment": environment, "duration_s": 3, "report_present": true,
+    });
+    std::fs::write(stage.join("manifest.jsonl"), format!("{record}\n")).expect("manifest");
     let completion_path = stage.join("completion.json");
     std::fs::write(&completion_path, completion_record).expect("completion");
-    let run = RunContext { run_id: RUN.to_string(), attempt: 1, workflow: WORKFLOW_PATH.to_owned(), host_os: "Linux".to_owned(), host_kernel: "Linux 6".to_owned() };
+    let run = RunContext { run_id: RUN.to_string(), attempt, workflow: WORKFLOW_PATH.to_owned(), host_os: "Linux".to_owned(), host_kernel: "Linux 6".to_owned() };
+    let cell = format!("alpha/{environment}/L1");
     let request = EmitRequest {
         plan,
-        cell: "alpha/ubuntu-latest/L1",
+        cell: &cell,
         stage,
         completion: Some(&completion_path),
         status: None,
@@ -282,7 +291,8 @@ struct FakeGitHub {
     run: Json,
     pull: Json,
     commit: Json,
-    page: Json,
+    listed: Vec<Value>,
+    pages: Mutex<Vec<usize>>,
     tip: Json,
     archives: BTreeMap<u64, Vec<u8>>,
     unlisted: bool,
@@ -311,7 +321,8 @@ impl FakeGitHub {
             run: lossless(&scenario.run),
             pull: lossless(&scenario.pull),
             commit: lossless(&json!({"tree": {"sha": scenario.tree}})),
-            page: lossless(&json!({"total_count": listed.len(), "artifacts": listed})),
+            listed,
+            pages: Mutex::new(Vec::new()),
             tip: lossless(&json!({"ref": "refs/heads/main", "object": {"sha": scenario.tip, "type": "commit"}})),
             archives,
             unlisted: scenario.unlisted,
@@ -333,11 +344,13 @@ impl RunArtifacts for FakeGitHub {
             None => Ok(self.run.clone()),
         }
     }
-    async fn artifact_page(&self, _: u64, _: usize) -> Result<Json, EvidenceError> {
+    async fn artifact_page(&self, _: u64, page: usize) -> Result<Json, EvidenceError> {
         if self.unlisted {
             return Err(EvidenceError::Unavailable("GitHub GET artifacts: HTTP 502".to_owned()));
         }
-        Ok(self.page.clone())
+        self.pages.lock().expect("lock").push(page);
+        let batch: Vec<&Value> = self.listed.iter().skip((page - 1) * PAGE_SIZE).take(PAGE_SIZE).collect();
+        Ok(lossless(&json!({"total_count": self.listed.len(), "artifacts": batch})))
     }
     async fn attempt_jobs_page(&self, _: u64, _: u64, _: usize) -> Result<Json, EvidenceError> {
         Ok(self.jobs.clone())
@@ -590,6 +603,144 @@ fn a_run_without_a_digest_records_the_computed_one_and_a_listing_failure_is_unli
     let mut unlisted = scenario();
     unlisted.unlisted = true;
     assert!(matches!(collect(&unlisted, None), Err(IngestFailure::Unlisted(reason)) if reason.contains("HTTP 502")));
+}
+
+// --- artifact listing capacity ------------------------------------------------
+
+/// The shipped full plan (`affected_scope.py --resolved-plan --event
+/// workflow_dispatch --all`) executes 286 L1 cells, and each uploads these
+/// four artifacts: the run's smallest full-scope inventory.
+const FULL_PLAN_L1_CELLS: usize = 286;
+const L1_UPLOADS: [&str; 4] = ["junit", "status", "completion", "observation"];
+const FULL_PLAN_ENVIRONMENTS: [&str; 4] = ["ubuntu-latest", "macos-latest", "windows-latest", "wsl2-ubuntu"];
+
+fn full_plan_inventory() -> Vec<String> {
+    (0..FULL_PLAN_L1_CELLS)
+        .flat_map(|cell| {
+            let environment = FULL_PLAN_ENVIRONMENTS[cell % FULL_PLAN_ENVIRONMENTS.len()];
+            L1_UPLOADS.map(|prefix| format!("{prefix}-package-{:03}-L1-{environment}", cell / FULL_PLAN_ENVIRONMENTS.len()))
+        })
+        .collect()
+}
+
+/// Serves `rows` in pages of `page_len`, each page carrying `total` (`None`:
+/// no `total_count` field), and records the pages requested.
+struct PagedListing {
+    rows: Vec<Value>,
+    total: Option<Value>,
+    page_len: usize,
+    pages: Mutex<Vec<usize>>,
+}
+
+impl PagedListing {
+    fn of(count: usize) -> Self {
+        let rows = (1..=count as u64)
+            .map(|id| json!({"id": id, "name": format!("artifact-{id}"), "size_in_bytes": 1, "expired": false,
+                             "digest": null, "workflow_run": {"id": RUN, "head_sha": HEAD}}))
+            .collect();
+        Self { rows, total: Some(json!(count)), page_len: PAGE_SIZE, pages: Mutex::new(Vec::new()) }
+    }
+
+    fn with_total(mut self, total: Option<Value>) -> Self {
+        self.total = total;
+        self
+    }
+
+    fn list(&self) -> Result<usize, String> {
+        ready(list_artifacts(self, RUN)).map(|listed| listed.len())
+    }
+
+    fn pages(&self) -> Vec<usize> {
+        self.pages.lock().expect("lock").clone()
+    }
+}
+
+#[async_trait]
+impl RunArtifacts for PagedListing {
+    async fn run(&self, _: u64, _: Option<u64>) -> Result<Json, EvidenceError> {
+        unreachable!()
+    }
+    async fn artifact_page(&self, _: u64, page: usize) -> Result<Json, EvidenceError> {
+        self.pages.lock().expect("lock").push(page);
+        let batch: Vec<&Value> = self.rows.iter().skip((page - 1) * self.page_len).take(self.page_len).collect();
+        let mut body = json!({"artifacts": batch});
+        if let Some(total) = &self.total {
+            body["total_count"] = total.clone();
+        }
+        Ok(lossless(&body))
+    }
+    async fn attempt_jobs_page(&self, _: u64, _: u64, _: usize) -> Result<Json, EvidenceError> {
+        unreachable!()
+    }
+    async fn pull_request(&self, _: u64) -> Result<Json, EvidenceError> {
+        unreachable!()
+    }
+    async fn commit(&self, _: &str) -> Result<Json, EvidenceError> {
+        unreachable!()
+    }
+    async fn branch_head(&self, _: &str) -> Result<Json, EvidenceError> {
+        unreachable!()
+    }
+    async fn recent_runs(&self, _: usize) -> Result<Json, EvidenceError> {
+        unreachable!()
+    }
+    async fn download(&self, _: u64, _: u64) -> Result<Vec<u8>, EvidenceError> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn a_full_scope_runs_inventory_is_listed_completely_and_its_cells_still_import() {
+    let inventory = full_plan_inventory();
+    assert_eq!(inventory.len(), 1_144);
+    let mut full = scenario();
+    full.artifacts.extend(inventory.iter().map(|name| (name.clone(), Vec::new())));
+    let github = FakeGitHub::new(&full);
+    let collected = ready(collect_run(&github, &RepositoryContext::rusty_biscuit(), &EmptyTree, RUN, None)).expect("collected");
+    assert_eq!(collected.listing.len(), 6 + inventory.len());
+    assert_eq!(github.pages.lock().expect("lock").clone(), (1..=12).collect::<Vec<_>>());
+    assert_eq!(observations(&collected), 1);
+    assert_eq!(collected.groups[0].commands.len(), 1);
+    assert!(collected.rejected.iter().all(|reason| !reason.contains("alpha")), "{:?}", collected.rejected);
+}
+
+#[test]
+fn an_artifact_listing_ends_at_its_total_count_and_its_page_cap() {
+    for (count, pages) in [(0, 1), (999, 10), (1_000, 10), (1_144, 12), (ARTIFACT_MAX_PAGES * PAGE_SIZE, ARTIFACT_MAX_PAGES)] {
+        let listing = PagedListing::of(count);
+        assert_eq!(listing.list(), Ok(count), "{count}");
+        assert_eq!(listing.pages(), (1..=pages).collect::<Vec<_>>(), "{count}: a full last page needs no further request");
+    }
+    let capacity = ARTIFACT_MAX_PAGES * PAGE_SIZE;
+    let over = PagedListing::of(PAGE_SIZE).with_total(Some(json!(capacity + 1)));
+    let error = over.list().expect_err("over the cap");
+    assert!(error.contains(&format!("has {} artifacts, more than {capacity}", capacity + 1)), "{error}");
+    assert_eq!(over.pages(), vec![1]);
+}
+
+#[test]
+fn an_incomplete_or_miscounted_artifact_listing_is_refused() {
+    let short = PagedListing::of(150).with_total(Some(json!(250)));
+    let error = short.list().expect_err("short");
+    assert!(error.contains("page 2: /total_count is 250, but 150 artifacts are listed"), "{error}");
+    let over_counted = PagedListing::of(150).with_total(Some(json!(120)));
+    let error = over_counted.list().expect_err("more listed than counted");
+    assert!(error.contains("page 2: /total_count is 120, but 150 artifacts are listed"), "{error}");
+    let mut oversized = PagedListing::of(PAGE_SIZE + 1);
+    oversized.page_len = PAGE_SIZE + 1;
+    let error = oversized.list().expect_err("oversized page");
+    assert!(error.contains(&format!("/artifacts holds more than {PAGE_SIZE} artifacts")), "{error}");
+    for (label, total) in [
+        ("absent", None),
+        ("null", Some(Value::Null)),
+        ("a string", Some(json!("5"))),
+        ("negative", Some(json!(-1))),
+        ("fractional", Some(json!(1.5))),
+        ("a boolean", Some(json!(true))),
+    ] {
+        let error = PagedListing::of(5).with_total(total).list().expect_err(label);
+        assert!(error.contains("page 1: /total_count"), "{label}: {error}");
+    }
 }
 
 #[test]
@@ -1389,6 +1540,13 @@ fn a_version_1_run_still_writes_version_1_records() {
 /// Alpha's lint attempt on ubuntu-latest, captured: its status with
 /// `result`, and the proof `hosted command-proof` writes for it.
 fn lint_proof(result: &str, run: &str) -> (Vec<u8>, Vec<u8>) {
+    let (status, proof, _) = lint_proof_in(result, run, 1);
+    (status, proof)
+}
+
+/// [`lint_proof`] of `run`'s attempt `number`, and the completion record
+/// that attempt wrote.
+fn lint_proof_in(result: &str, run: &str, number: u64) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     let attempt = Attempt::begin("ubuntu-latest", "lint", ExecutionMode::Native, None, true);
     let status = serde_json::to_vec(&json!({
         "package": "alpha", "job": "lint", "environment": "ubuntu-latest", "result": result,
@@ -1398,10 +1556,12 @@ fn lint_proof(result: &str, run: &str) -> (Vec<u8>, Vec<u8>) {
     std::fs::write(attempt.path("status.json"), &status).expect("status");
     let mut record: Value = serde_json::from_slice(&completion("lint", &[])).expect("record");
     record["run"] = json!(run);
-    std::fs::write(attempt.path("completion.json"), serde_json::to_vec(&record).expect("record")).expect("completion");
+    record["attempt"] = json!(number);
+    let record = serde_json::to_vec(&record).expect("record");
+    std::fs::write(attempt.path("completion.json"), &record).expect("completion");
     let plan = proof_plan();
     let completion = (result == "success").then(|| attempt.path("completion.json"));
-    let context = RunContext { run_id: run.to_owned(), ..Attempt::run() };
+    let context = RunContext { run_id: run.to_owned(), attempt: number, ..Attempt::run() };
     let request = CommandProofRequest {
         plan: &plan,
         cell: "alpha/ubuntu-latest/lint",
@@ -1412,7 +1572,7 @@ fn lint_proof(result: &str, run: &str) -> (Vec<u8>, Vec<u8>) {
         checkout: &ObjectId(HEAD.to_owned()),
     };
     let captured = ready(captured_command_proof(&request, &MainHistory::reachable(), &attempt.capture, &Clean)).expect("captured");
-    (status, proof_document(&captured.proof.expect("a finished command is proved")))
+    (status, proof_document(&captured.proof.expect("a finished command is proved")), record)
 }
 
 /// `main`'s run of [`scenario`] whose lint status artifact holds `status`
@@ -1486,4 +1646,341 @@ fn a_command_proof_from_another_run_or_with_a_tampered_member_is_rejected() {
         collected.rejected
     );
     assert!(collected.groups.iter().all(|group| group.commands.is_empty()));
+}
+
+// --- names every attempt uploads ------------------------------------------------
+
+/// The lint producer's job ID in attempt `k` is `LINT_JOB + k`.
+const LINT_JOB: u64 = 80;
+
+/// Alpha's JUnit report as attempt `attempt` wrote it: passing, and unlike
+/// any other attempt's.
+fn attempt_report(attempt: u64) -> String {
+    REPORT.replace("name=\"two\"", &format!("name=\"two-{attempt}\""))
+}
+
+/// Alpha's `gate` completion record on `environment`, written by `attempt`.
+fn record_of(environment: &str, gate: &str, attempt: u64) -> Vec<u8> {
+    let reports: &[&str] = if gate == "L1" { &["L1/alpha.xml"] } else { &[] };
+    let mut record: Value = serde_json::from_slice(&completion(gate, reports)).expect("record");
+    record["environment"] = json!(environment);
+    record["attempt"] = json!(attempt);
+    serde_json::to_vec_pretty(&record).expect("record")
+}
+
+/// Alpha's lint status written by `attempt` with `result`, and the
+/// `binding.json` a scoped run writes beside it.
+fn bound_status(result: &str, attempt: u64, plan: &[u8]) -> Members {
+    let status = serde_json::to_vec(&json!({"package": "alpha", "job": "lint", "environment": "ubuntu-latest", "result": result})).expect("status");
+    let binding = json!({
+        "kind": "ci_artifact_binding", "schema_version": 1, "run_id": RUN, "source_attempt": attempt,
+        "admitted_head": HEAD, "plan_sha256": biscuit_hash::sha256_hash_bytes(plan), "artifact": "status-alpha-lint",
+        "area": null, "producer_job_id": LINT_JOB + attempt, "members": {"status.json": biscuit_hash::sha256_hash_bytes(&status)},
+    });
+    vec![("status.json".to_owned(), status), ("binding.json".to_owned(), serde_json::to_vec(&binding).expect("binding"))]
+}
+
+fn rerun_plan(environment: &str) -> Vec<u8> {
+    let mut plan = plan_value();
+    plan["cells"][0]["environment"] = json!(environment);
+    serde_json::to_vec(&plan).expect("plan")
+}
+
+/// Everything `attempt` uploaded: alpha's passing L1 on `environment` and
+/// its lint with result `lint` (with a completion record only on success).
+fn uploads_of(attempt: u64, environment: &str, lint: &str, plan: &[u8]) -> Vec<(String, Members)> {
+    let report = attempt_report(attempt);
+    let l1 = record_of(environment, "L1", attempt);
+    let envelope = envelope_of(plan, &l1, HEAD, (environment, attempt, &report), EnvelopeGeneration::V1).expect("an envelope");
+    let owned = |pairs: &[(&str, &[u8])]| pairs.iter().map(|(name, bytes)| ((*name).to_owned(), bytes.to_vec())).collect::<Members>();
+    let mut uploads = vec![
+        (format!("observation-alpha-L1-{environment}"), owned(&[("observation.json", &envelope)])),
+        (format!("junit-alpha-L1-{environment}"), owned(&[("L1/alpha.xml", report.as_bytes()), ("expected-L1.json", EXPECTED.as_bytes())])),
+        (format!("completion-alpha-L1-{environment}"), owned(&[("completion.json", &l1)])),
+        ("status-alpha-lint".to_owned(), bound_status(lint, attempt, plan)),
+    ];
+    if lint == "success" {
+        uploads.push(("completion-alpha-lint-ubuntu-latest".to_owned(), owned(&[("completion.json", &record_of("ubuntu-latest", "lint", attempt))])));
+    }
+    uploads
+}
+
+/// Attempt 2 of the pull-request run, alpha's lint ending `first` in
+/// attempt 1 and `second` in attempt 2. GitHub lists attempt 2's uploads
+/// and, before each whose name starts with one of `repeated`, attempt 1's
+/// upload of the same name.
+fn rerun(environment: &str, repeated: &[&str], [first, second]: [&str; 2]) -> Scenario {
+    let plan = rerun_plan(environment);
+    let mut scenario = scenario();
+    scenario.run["run_attempt"] = json!(2);
+    scenario.artifacts = vec![("ci-resolved-plan".to_owned(), vec![("resolved-plan.json".to_owned(), plan.clone())])];
+    scenario.artifacts.extend(uploads_of(1, environment, first, &plan).into_iter().filter(|(name, _)| repeated.iter().any(|prefix| name.starts_with(prefix))));
+    scenario.artifacts.extend(uploads_of(2, environment, second, &plan));
+    scenario.jobs = vec![crate::common::stub_forge::job(LINT_JOB + 2, "lint (alpha, lint, ubuntu-latest, ubuntu-latest)", 2)];
+    scenario
+}
+
+/// A command's outcome, run attempt, and completion record's attempt.
+type CommandRead = (String, u64, Option<u64>);
+
+/// The producer attempt of each collected observation, and each command's
+/// [`CommandRead`].
+fn attempts_read(collected: &Collected) -> (Vec<u64>, Vec<CommandRead>) {
+    let mut observed = Vec::new();
+    let mut commands = Vec::new();
+    for group in &collected.groups {
+        if !group.collection.is_empty() {
+            let document: Value = serde_json::from_slice(&group.collection).expect("collection");
+            observed.extend(document["observations"].as_array().expect("observations").iter().map(|observation| {
+                observation["producer"]["attempt"].as_u64().expect("attempt")
+            }));
+        }
+        for command in &group.commands {
+            let body = command.observation.body();
+            let completion = command.completion.as_ref().map(|bytes| serde_json::from_slice::<Value>(bytes).expect("record")["attempt"].as_u64().expect("attempt"));
+            commands.push((body.outcome.clone(), body.run.attempt, completion));
+        }
+    }
+    (observed, commands)
+}
+
+fn report_read(collected: &Collected) -> Option<String> {
+    collected.groups.iter().find_map(|group| group.files.get("L1/alpha.xml")).map(|bytes| String::from_utf8(bytes.clone()).expect("UTF-8"))
+}
+
+#[test]
+fn each_repeated_name_is_read_from_the_upload_of_the_attempt_being_imported() {
+    let cases: [(&str, &[&str], [&str; 2]); 10] = [
+        ("ubuntu-latest", &["observation-"], ["failure", "success"]),
+        (WSL2, &["observation-"], ["failure", "success"]),
+        ("ubuntu-latest", &["junit-"], ["failure", "success"]),
+        (WSL2, &["junit-"], ["failure", "success"]),
+        ("ubuntu-latest", &["completion-alpha-L1-"], ["failure", "success"]),
+        (WSL2, &["completion-alpha-L1-"], ["failure", "success"]),
+        ("ubuntu-latest", &["status-"], ["failure", "success"]),
+        ("ubuntu-latest", &["completion-alpha-lint-"], ["success", "success"]),
+        ("ubuntu-latest", &["observation-", "junit-", "completion-", "status-"], ["success", "success"]),
+        (WSL2, &["observation-", "junit-", "completion-", "status-"], ["failure", "success"]),
+    ];
+    for (environment, repeated, lint) in cases {
+        let label = format!("{environment} {repeated:?} {lint:?}");
+        let collected = collect(&rerun(environment, repeated, lint), None).expect("collected");
+        assert_eq!(collected.rejected, Vec::<String>::new(), "{label}");
+        assert_eq!(
+            attempts_read(&collected),
+            (vec![2], vec![("pass".to_owned(), 2, Some(2))]),
+            "{label}: attempt 2's observation, and its lint pass with attempt 2's completion"
+        );
+        assert_eq!(report_read(&collected), Some(attempt_report(2)), "{label}");
+    }
+
+    // A rerun lint failure writes no completion record; attempt 1's is
+    // another attempt's and is not paired with it.
+    let collected = collect(&rerun("ubuntu-latest", &["completion-alpha-lint-"], ["success", "failure"]), None).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(attempts_read(&collected).1, vec![("fail".to_owned(), 2, None)]);
+
+    // Two uploads holding the bytes the observation recorded are the same
+    // evidence, whichever is read.
+    let mut copied = rerun("ubuntu-latest", &[], ["success", "success"]);
+    let junit = copied.artifacts.iter().find(|(name, _)| name.starts_with("junit-")).expect("junit").clone();
+    copied.artifacts.push(junit);
+    let collected = collect(&copied, None).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(report_read(&collected), Some(attempt_report(2)));
+}
+
+/// `scenario` with a second copy of attempt 2's upload of `name`.
+fn twice(mut scenario: Scenario, name: &str) -> Scenario {
+    let index = scenario.artifacts.iter().rposition(|(listed, _)| listed == name).expect("listed");
+    let copy = scenario.artifacts[index].clone();
+    scenario.artifacts.push(copy);
+    scenario
+}
+
+fn rejection<'a>(collected: &'a Collected, prefix: &str) -> &'a str {
+    collected.rejected.iter().find(|reason| reason.starts_with(prefix)).unwrap_or_else(|| panic!("{prefix}: {:?}", collected.rejected))
+}
+
+#[test]
+fn uploads_no_verified_identity_tells_apart_are_refused_never_chosen() {
+    let lint = ["success", "success"];
+    let collected = collect(&twice(rerun("ubuntu-latest", &[], lint), "observation-alpha-L1-ubuntu-latest"), None).expect("collected");
+    assert!(rejection(&collected, "observation-alpha-L1-ubuntu-latest").contains("2 of its 2 uploads are attributed to attempt 2"));
+    assert_eq!(attempts_read(&collected), (vec![], vec![("pass".to_owned(), 2, Some(2))]));
+
+    let collected = collect(&twice(rerun(WSL2, &[], lint), "observation-alpha-L1-wsl2-ubuntu"), None).expect("collected");
+    assert!(rejection(&collected, "observation-alpha-L1-wsl2-ubuntu").contains("2 of its 2 uploads are attributed to attempt 2"));
+    assert_eq!(observations(&collected), 0);
+
+    // Neither upload holds the report or completion record the observation recorded.
+    for (repeated, member, reason) in [
+        ("junit-", "L1/alpha.xml", "differs from the digest the observation recorded"),
+        ("completion-alpha-L1-", "completion.json", "completion.json is absent or differs from the proof"),
+    ] {
+        let mut tampered = rerun("ubuntu-latest", &[repeated], lint);
+        let current = tampered.artifacts.iter_mut().rev().find(|(name, _)| name.starts_with(repeated)).expect("attempt 2's");
+        current.1.iter_mut().find(|(name, _)| name == member).expect("member").1 = b"rewritten".to_vec();
+        let collected = collect(&tampered, None).expect("collected");
+        assert!(rejection(&collected, "observation-alpha-L1-ubuntu-latest").contains(reason), "{repeated}: {:?}", collected.rejected);
+        assert_eq!(observations(&collected), 0, "{repeated}");
+    }
+
+    // Two statuses bound to attempt 2, or statuses bound to no attempt (a
+    // run from before every event bound its statuses), leave the command
+    // unread.
+    let collected = collect(&twice(rerun("ubuntu-latest", &[], lint), "status-alpha-lint"), None).expect("collected");
+    assert!(rejection(&collected, "status-alpha-lint").contains("2 of its 2 uploads are attributed to attempt 2"));
+    assert_eq!(attempts_read(&collected), (vec![2], vec![]));
+    let mut unbound = rerun("ubuntu-latest", &["status-"], lint);
+    for (name, members) in &mut unbound.artifacts {
+        if name == "status-alpha-lint" {
+            members.retain(|(member, _)| member != "binding.json");
+        }
+    }
+    let collected = collect(&unbound, None).expect("collected");
+    assert!(rejection(&collected, "status-alpha-lint").contains("an upload holds no binding.json"), "{:?}", collected.rejected);
+    assert_eq!(attempts_read(&collected), (vec![2], vec![]));
+
+    let collected = collect(&twice(rerun("ubuntu-latest", &[], lint), "completion-alpha-lint-ubuntu-latest"), None).expect("collected");
+    assert!(rejection(&collected, "completion-alpha-lint-ubuntu-latest").contains("2 of its 2 uploads may be attempt 2's"));
+    assert_eq!(attempts_read(&collected), (vec![2], vec![]));
+}
+
+/// [`lint_run`] as attempt 2 of `main`'s run, with attempt 2's passing lint
+/// status and completion and one proof upload per attempt in `proofs`.
+fn lint_rerun(proofs: &[u64]) -> (Scenario, Vec<Vec<u8>>) {
+    let produced: Vec<(Vec<u8>, Vec<u8>, Vec<u8>)> = [1, 2].map(|attempt| lint_proof_in("success", &RUN.to_string(), attempt)).into();
+    let (status, _, completion) = &produced[1];
+    let mut scenario = lint_run(status, None);
+    scenario.run["run_attempt"] = json!(2);
+    scenario.artifacts.iter_mut().find(|(name, _)| name == "completion-alpha-lint-ubuntu-latest").expect("completion").1 =
+        vec![("completion.json".to_owned(), completion.clone())];
+    let name = attempt_proof_artifact("alpha", "lint", "ubuntu-latest");
+    for attempt in proofs {
+        scenario.artifacts.push((name.clone(), vec![(ATTEMPT_PROOF_FILE.to_owned(), produced[*attempt as usize - 1].1.clone())]));
+    }
+    (scenario, produced.into_iter().map(|(_, proof, _)| proof).collect())
+}
+
+#[test]
+fn a_command_proof_is_read_from_the_attempt_it_proves() {
+    let proved_attempt = |collected: &Collected| -> Vec<u64> {
+        collected.groups.iter().flat_map(|group| group.attempt_proofs.values()).map(|proof| match &proof.binding.original {
+            OriginalContext::Run(run) => run.attempt,
+            other => panic!("a command proof keeps its run: {other:?}"),
+        }).collect()
+    };
+    let (both, _) = lint_rerun(&[1, 2]);
+    let collected = collect_main(&both);
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(attempts_read(&collected).1, vec![("pass".to_owned(), 2, Some(2))]);
+    assert_eq!(proved_attempt(&collected), vec![2]);
+
+    // Attempt 1's proof alone proves attempt 1's command; attempt 2's is
+    // still imported, without a proof.
+    let (earlier, _) = lint_rerun(&[1]);
+    let collected = collect_main(&earlier);
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(attempts_read(&collected).1, vec![("pass".to_owned(), 2, Some(2))]);
+    assert_eq!(proved_attempt(&collected), Vec::<u64>::new());
+
+    let (doubled, _) = lint_rerun(&[2, 2]);
+    let collected = collect_main(&doubled);
+    assert!(rejection(&collected, "attempt-proof-alpha-lint-ubuntu-latest").contains("2 of its 2 uploads may be attempt 2's"), "{:?}", collected.rejected);
+    assert!(collected.groups.iter().all(|group| group.commands.is_empty()), "the cell is rejected whole");
+}
+
+// --- a repeated unsuffixed plan ----------------------------------------------------
+
+/// [`rerun_plan`] for ubuntu-latest, planned from merge base `base`.
+fn plan_from(base: char) -> Vec<u8> {
+    let mut plan: Value = serde_json::from_slice(&rerun_plan("ubuntu-latest")).expect("plan");
+    plan["base"] = json!(base.to_string().repeat(40));
+    serde_json::to_vec(&plan).expect("plan")
+}
+
+/// A pull-request run whose "re-run all jobs" ran the scope job again:
+/// attempt `k` uploaded `ci-resolved-plan` holding `plans[k - 1]` and its
+/// passing L1 and lint, all bound to that plan. `imported` is the attempt
+/// whose exact-attempt job listing GitHub serves.
+fn rerun_all(plans: [&[u8]; 2], imported: u64) -> Scenario {
+    let mut scenario = scenario();
+    scenario.run["run_attempt"] = json!(2);
+    scenario.artifacts.clear();
+    for (attempt, plan) in [1, 2].into_iter().zip(plans) {
+        scenario.artifacts.push(("ci-resolved-plan".to_owned(), vec![("resolved-plan.json".to_owned(), plan.to_vec())]));
+        scenario.artifacts.extend(uploads_of(attempt, "ubuntu-latest", "success", plan));
+    }
+    scenario.jobs = vec![crate::common::stub_forge::job(LINT_JOB + imported, "lint (alpha, lint, ubuntu-latest, ubuntu-latest)", imported)];
+    scenario
+}
+
+#[test]
+fn a_repeated_unsuffixed_plan_is_read_from_the_upload_the_imported_attempt_is_bound_to() {
+    let (first, second) = (plan_from('a'), plan_from('b'));
+
+    // Control: one plan upload.
+    let collected = collect(&rerun("ubuntu-latest", &[], ["success", "success"]), None).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(collected.plan_member, Some(rerun_plan("ubuntu-latest")));
+
+    // Attempt 2, the latest, is read with its own plan whichever upload is
+    // listed first.
+    for listed_last in [true, false] {
+        let mut scenario = rerun_all([&first, &second], 2);
+        if !listed_last {
+            scenario.artifacts.reverse();
+        }
+        let collected = collect(&scenario, None).expect("collected");
+        assert_eq!(collected.rejected, Vec::<String>::new(), "listed last: {listed_last}");
+        assert_eq!(collected.plan_member.as_deref(), Some(second.as_slice()), "listed last: {listed_last}");
+        assert_eq!(attempts_read(&collected), (vec![2], vec![("pass".to_owned(), 2, Some(2))]), "listed last: {listed_last}");
+    }
+
+    // Attempt 1, imported after attempt 2 ran, is read with attempt 1's plan.
+    let collected = collect(&rerun_all([&first, &second], 1), Some(1)).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(collected.plan_member.as_deref(), Some(first.as_slice()));
+    assert_eq!(attempts_read(&collected), (vec![1], vec![("pass".to_owned(), 1, Some(1))]));
+
+    // Identical uploads are one plan.
+    let collected = collect(&rerun_all([&second, &second], 2), None).expect("collected");
+    assert_eq!(collected.rejected, Vec::<String>::new());
+    assert_eq!(collected.plan_member.as_deref(), Some(second.as_slice()));
+    assert_eq!(attempts_read(&collected), (vec![2], vec![("pass".to_owned(), 2, Some(2))]));
+}
+
+#[test]
+fn a_repeated_unsuffixed_plan_no_binding_of_the_attempt_tells_apart_is_refused() {
+    let (first, second) = (plan_from('a'), plan_from('b'));
+    let refused = |collected: &Collected| {
+        assert!(collected.plan.is_none(), "{:?}", collected.rejected);
+        assert!(collected.groups.is_empty());
+        rejection(collected, "ci-resolved-plan").to_owned()
+    };
+
+    // Attempt 2 left no observation or bound status, so nothing it wrote
+    // names its plan.
+    let mut silent = rerun_all([&first, &second], 2);
+    let attempt_two = silent.artifacts.iter().rposition(|(name, _)| name == "ci-resolved-plan").expect("attempt 2's plan");
+    let mut index = 0;
+    silent.artifacts.retain(|(name, _)| {
+        index += 1;
+        index <= attempt_two + 1 || !(name.starts_with("observation-") || name.starts_with("status-"))
+    });
+    assert!(refused(&collect(&silent, None).expect("collected")).contains("no verified binding of attempt 2 names"));
+
+    // The envelopes bind the plan's value, which both uploads share, and the
+    // statuses carry no binding: the bytes cannot be told apart.
+    let pretty = serde_json::to_vec_pretty(&serde_json::from_slice::<Value>(&second).expect("plan")).expect("plan");
+    let mut unbound = rerun_all([&second, &second], 2);
+    let attempt_two = unbound.artifacts.iter().rposition(|(name, _)| name == "ci-resolved-plan").expect("attempt 2's plan");
+    unbound.artifacts[attempt_two].1[0].1 = pretty;
+    for (name, members) in &mut unbound.artifacts {
+        if name == "status-alpha-lint" {
+            members.retain(|(member, _)| member != "binding.json");
+        }
+    }
+    assert!(refused(&collect(&unbound, None).expect("collected")).contains("cannot be told apart"));
 }

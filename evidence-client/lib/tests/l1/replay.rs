@@ -24,13 +24,14 @@ use evidence_client::git_inputs::{GitObjects, ObjectId, RawTreeEntry};
 use evidence_client::hosted::{EmitRequest, RunContext, WORKFLOW_PATH, build_envelope, collect_run, publish_collected};
 use evidence_client::pending::{BundleStatus, PendingStore};
 use evidence_client::run_records::{Admission, ArtifactBinding};
-use evidence_client::{EvidenceClient, EvidenceError, RepositoryContext, Scope, Services};
+use evidence_client::qualification::Plan;
+use evidence_client::{CellKey, CellState, EvidenceClient, EvidenceError, RepositoryContext, Scope, Services, VerificationRequest};
 use serde_json::{Value, json};
 
 use crate::certify_attempt::{FixedClock, NoForge, publish_at};
 use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::ready;
-use crate::common::stub_forge::StubForge;
+use crate::common::stub_forge::{StubForge, lossless};
 
 const RUN: u64 = 900;
 /// The environment table's order; every environment plans pushes.
@@ -440,6 +441,11 @@ fn a_lost_runner_retry_at_the_current_head_advances_what_attempt_2_proved() {
     // and re-uploaded its unsuffixed status and build-status names beside
     // attempt 1's: only the attempt-2 binding is read.
     let second = replay.attempt(2);
+    assert_eq!(second.rejected, Vec::<String>::new(), "each repeated name is read from attempt 2's own upload");
+    assert_eq!(
+        second.published,
+        BTreeMap::from([("ubuntu-latest".to_owned(), 2), (WINDOWS.to_owned(), 1), ("macos-latest".to_owned(), 2), (WSL2.to_owned(), 1)]),
+    );
     assert_eq!(
         outcomes(&second),
         [
@@ -481,7 +487,7 @@ fn failed_then_retried(replay: &mut Replay) {
 }
 
 #[test]
-fn a_failed_producer_rerun_ingests_each_attempts_evidence_and_certifies_the_retrys_pass() {
+fn a_failed_producer_rerun_certifies_the_later_attempts_pass_and_keeps_the_earlier_failure() {
     let root = biscuit_test_harness::manifest_dir!().join("../../scripts/ci/fixtures/run-records/replay/lost-runner-retry");
     let mut replay = Replay::new(&root);
     failed_then_retried(&mut replay);
@@ -505,6 +511,8 @@ fn a_failed_producer_rerun_ingests_each_attempts_evidence_and_certifies_the_retr
         "every observation attempt 2 executed is ingested"
     );
     assert_ne!(second.published_ids[WINDOWS], failed, "attempt 2 ingests its own observation, not attempt 1's");
+    // Attempt 2 is a later attempt of the same run and cell, so its pass
+    // supersedes attempt 1's failure and Windows certifies on attempt 2.
     assert_eq!(
         outcomes(&second),
         [
@@ -514,22 +522,34 @@ fn a_failed_producer_rerun_ingests_each_attempts_evidence_and_certifies_the_retr
             (WSL2, OutcomeKind::Unchanged),
         ]
     );
+    assert_eq!(second.anchor_writes, anchor_keys(&[WINDOWS]));
     assert_eq!(
         second.anchors,
         anchored(&[("ubuntu-latest", &head, 1), (WINDOWS, &head, 2), ("macos-latest", &head, 1), (WSL2, &head, 1)])
     );
-    let keys = replay.store.keys();
+    let stored: Vec<_> = replay.store.keys().iter().filter_map(|key| replay.store.bytes(key)).collect();
     assert!(
-        failed.iter().all(|id| keys.iter().any(|key| key.contains(id.as_str()))),
-        "attempt 1's failing observation is still recorded: {failed:?}"
+        failed.iter().all(|id| stored.iter().any(|bytes| bytes.windows(id.len()).any(|window| window == id.as_bytes()))),
+        "attempt 1's failing observation is still stored, not overwritten: {failed:?}"
     );
 
-    // Re-importing attempt 1 after the retry still selects attempt 1's own uploads.
+    // Re-reading attempt 1 after attempt 2 uploaded `ci-resolved-plan-2` and
+    // its repeated names still selects attempt 1's own uploads.
     let forge = replay.forge(2);
-    let again = ready(collect_run(&forge, &context(), replay.git.as_ref(), RUN, Some(1))).expect("attempt 1 is importable");
+    let again = ready(collect_run(&forge, &context(), replay.git.as_ref(), RUN, Some(1))).expect("attempt 1 is importable after attempt 2");
     assert_eq!(again.rejected, Vec::<String>::new());
     let windows = again.groups.iter().find(|group| group.environment == WINDOWS).expect("attempt 1's Windows group");
     assert_eq!(windows.observation_ids, failed);
+
+    // The next plan's evidence read sees the same order: the cell is
+    // credited by attempt 2's pass, and attempt 1's failure is not current.
+    let plan = Plan::from_value(&lossless(&serde_json::from_slice::<Value>(&replay.plan).expect("plan")), "plan").expect("a valid plan");
+    let request = VerificationRequest::every_cell(context(), Scope::Main, ObjectId(head.clone()), plan).expect("request");
+    let result = ready(replay.client.evaluate(&request)).expect("evaluates");
+    let cell = CellKey { package: "alpha".to_owned(), environment: WINDOWS.to_owned(), gate: "L1".to_owned() };
+    let decided = result.decisions.iter().find(|decision| decision.cell == cell).expect("the Windows cell");
+    assert_eq!(decided.state, CellState::Accepted, "{decided:?}");
+    assert!(!result.blocking_evidence.contains_key(&cell) && !result.known_failures.contains_key(&cell), "{result:?}");
 }
 
 #[test]

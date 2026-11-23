@@ -341,19 +341,50 @@ For each candidate observation of a cell:
    (see [Execution qualification](#execution-qualification)).
 
 Among the observations that qualify, a newer one *supersedes* an older one
-only when the older commit is a Git ancestor of the newer, or, on the same
-commit and environment, when the older observation is in the newer's
-`retry_of` chain *within the same collection*. Timestamps and lookup order
-never decide which is newer. If the survivors are all passes, the cell is
-accepted. A surviving failure rejects it (`failed-cell`), and a pass and a
-failure that nothing orders reject it as `conflicting-evidence`.
+only when:
+
+- the older commit is a Git ancestor of the newer;
+- on the same commit and environment, the older observation is in the
+  newer's `retry_of` chain *within the same collection*; or
+- on the same commit and environment, both stored records were produced by
+  the same hosted workflow run (producer kind `hosted`, the same `workflow` and `run_id`),
+  for the same cell and test filter, and the newer's `attempt` is strictly
+  greater. A re-run attempt executes the same run again, so its result
+  replaces the earlier attempt's, pass or fail.
+
+Timestamps and lookup order never decide which is newer. If the survivors
+are all passes, the cell is accepted. A surviving failure rejects it
+(`failed-cell`), and a pass and a failure that nothing orders reject it as
+`conflicting-evidence`.
 
 For example, a pass that retries a failure in the same collection
 supersedes it. A failure in another collection on the same commit is not in
 that retry chain, so it is not superseded, and the cell is rejected as
 `conflicting-evidence`.
 
-A deliberate retry in a later run is still ordered this way: its producer
+Hosted ingestion stores each attempt of a CI run as its own collection, so
+hosted attempts in stored records are ordered by their attempt number
+instead. (Git-note candidates keep the order the note-era merge wrote: it
+linked a re-run attempt to its predecessor with `retry_of`, and an attempt
+published before its predecessor stayed unordered.)
+
+| Windows `alpha` L1 at commit `c1` | Result |
+| --- | --- |
+| run 900 attempt 1 fails, run 900 attempt 2 passes | accepted: attempt 2 supersedes attempt 1 |
+| run 900 attempt 1 passes, run 900 attempt 2 fails | `failed-cell`: attempt 2 supersedes attempt 1 |
+| run 900 attempt 1 fails, run 901 attempt 2 passes | `conflicting-evidence`: different runs are unordered |
+| run 900 attempt 2 fails, run 900 attempt 2 passes | `conflicting-evidence`: equal attempts are unordered |
+
+Ingestion keeps both observations; the earlier attempt is outranked, and
+retention may later release it as it releases any superseded observation. The
+attempt number can be trusted because hosted ingestion checks the
+producer's `workflow`, `run_id`, and `attempt` against the GitHub run it
+read the evidence from, and a public inbox submission may not carry a
+`hosted` producer at all (see [Public inbox](inbox.md)). Lint and check
+command observations follow the same rule when their `run.workflow` is
+`.github/workflows/ci.yml`, which only hosted ingestion writes.
+
+A deliberate retry in a later run is ordered by the retry chain: its producer
 records a new collection that carries the recorded predecessor unchanged
 beside the retry (see
 [Recording a retry of an earlier run](recording.md#recording-a-retry-of-an-earlier-run)).
@@ -634,8 +665,8 @@ A command observation qualifies for a plan cell when all of these hold:
   (`command-proof-missing` otherwise).
 
 A failure needs no artifacts and stays visible as `failed-cell`. Attempts
-are ordered as test observations are: a retry link within one run, or Git
-ancestry. The decision is `Accepted` only when every surviving observation
+are ordered as test observations are: a retry link within one run, a later
+attempt of the same hosted workflow run, or Git ancestry. The decision is `Accepted` only when every surviving observation
 is a fully proven pass.
 
 ```rust,ignore

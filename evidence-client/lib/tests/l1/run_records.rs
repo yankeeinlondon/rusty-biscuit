@@ -600,6 +600,25 @@ fn ambiguous_artifacts_or_producers_are_unavailable() {
     assert!(reason(select(&[], 2, Producer::Name("no such job"))).contains("lists no job named"));
 }
 
+/// `evidence-ingest.yml` may read attempt 1 after attempt 2 uploaded its own
+/// copy: that later upload is not attempt 1's, so it neither fills nor
+/// refuses attempt 1's selection.
+#[test]
+fn an_earlier_attempt_read_late_ignores_a_later_attempts_upload() {
+    let forge = StubForge::new(run_value(1))
+        .artifact("ci-results-alpha-1", &[("ci-results.json", RESULTS)])
+        .artifact("ci-results-alpha-2", &[("ci-results.json", RESULTS)]);
+    let attempt_one = run_facts(&run_value(1));
+    let producer = jobs(vec![job(7001, PRODUCER, 1)]);
+    match select_artifact(&attempt_one, &producer, &listing(&forge), "ci-results-alpha", Producer::Name(PRODUCER)) {
+        Selection::Current(artifact) => assert_eq!(artifact.name, "ci-results-alpha-1"),
+        other => panic!("expected attempt 1's own artifact, got {other:?}"),
+    }
+    let later_only = StubForge::new(run_value(1)).artifact("ci-results-alpha-2", &[("ci-results.json", RESULTS)]);
+    let missing = reason(select_artifact(&attempt_one, &producer, &listing(&later_only), "ci-results-alpha", Producer::Name(PRODUCER)));
+    assert!(missing.contains("ci-results-alpha-1 is missing"), "a later upload never stands in: {missing}");
+}
+
 #[test]
 fn a_foreign_expired_or_newer_than_its_producer_artifact_is_unavailable() {
     let attempt_two = run_facts(&run_value(2));

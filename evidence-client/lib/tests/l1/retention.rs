@@ -454,6 +454,37 @@ fn a_sweep_compacts_superseded_observations_and_keeps_unresolved_failures() {
     assert!(!world.indexed(&Scope::Main, "macos-latest", T1).contains(&p0));
 }
 
+/// A failure of `alpha` L1 by attempt `attempt` of hosted run `run_id`, alone
+/// in its collection on `c3`, as hosted ingestion stores each attempt.
+fn hosted_failure(run_id: &str, attempt: u64) -> (Collection, String) {
+    let run = format!("hosted-{run_id}-{attempt}");
+    let mut failure = observation("fail", &run, None);
+    let host = failure["producer"]["host"].clone();
+    failure["producer"] = json!({"kind": "hosted", "workflow": evidence_client::hosted::WORKFLOW_PATH, "run_id": run_id, "attempt": attempt, "host": host});
+    let body = lossless(&failure).as_object().expect("object").without("observation_id");
+    failure["observation_id"] = observation_identity(&body).into();
+    let id = id_of(&failure);
+    (collection("windows-latest", &commit(3), T1, &[(&failure, &run)]), id)
+}
+
+#[test]
+fn a_sweep_releases_an_earlier_hosted_attempt_only_within_its_own_run() {
+    let world = world();
+    let (first, f1) = hosted_failure("900", 1);
+    let (second, f2) = hosted_failure("900", 2);
+    let (other, f3) = hosted_failure("901", 1);
+    append(&world.store, &Scope::Main, "windows-latest", T1, &[&first]);
+    append(&world.store, &Scope::Main, "windows-latest", T1, &[&second]);
+    append(&world.store, &Scope::Main, "windows-latest", T1, &[&other]);
+
+    world.sweep_at(T0);
+
+    // Attempt 2 of run 900 supersedes attempt 1; run 901 is another run,
+    // which nothing orders against either.
+    assert_eq!(world.indexed(&Scope::Main, "windows-latest", T1), BTreeSet::from([f2, f3]));
+    assert!(!world.indexed(&Scope::Main, "windows-latest", T1).contains(&f1));
+}
+
 /// The full lifecycle of a released observation: compaction, sealing and
 /// revision deletion a day later, grace, and two-sweep blob deletion.
 /// Returns the store's listing call count.

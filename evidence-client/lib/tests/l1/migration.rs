@@ -1214,3 +1214,20 @@ fn export_without_a_journal_is_missing() {
     assert!(matches!(error, EvidenceError::Missing(ref key) if key == JOURNAL), "{error}");
     assert!(matches!(GitNotes::open(&fixture.root), Err(EvidenceError::InvalidInput(_))));
 }
+
+/// A rerun lists a junit name once per attempt that uploaded it; the copy a
+/// note's observation cites is found by its recorded digest, never by
+/// listing position.
+#[test]
+fn a_hosted_member_is_read_from_the_upload_holding_the_recorded_bytes() {
+    use evidence_client::migration::{ArtifactReader as _, HostedArtifacts};
+    let run = json!({"id": 600, "run_attempt": 2, "head_sha": "a".repeat(40)});
+    let forge = crate::common::stub_forge::StubForge::new(run)
+        .artifact("junit-alpha-L1-ubuntu-latest", &[("L1/alpha.xml", b"attempt 1")])
+        .artifact("junit-alpha-L1-ubuntu-latest", &[("L1/alpha.xml", b"attempt 2")]);
+    let reader = HostedArtifacts::new(&forge);
+    let read = |digest: &str| ready(reader.member("600", "junit-alpha-L1-ubuntu-latest", "L1/alpha.xml", digest));
+    assert_eq!(read(&biscuit_hash::sha256_hash_bytes(b"attempt 2")), Ok(b"attempt 2".to_vec()));
+    assert_eq!(read(&biscuit_hash::sha256_hash_bytes(b"attempt 1")), Ok(b"attempt 1".to_vec()));
+    assert!(read(&"0".repeat(64)).is_ok_and(|bytes| bytes.starts_with(b"attempt")), "no copy matches: the caller refuses whichever is returned");
+}

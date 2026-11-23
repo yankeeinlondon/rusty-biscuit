@@ -6,6 +6,11 @@
 //! of the same workflow run and cell. Every other retry carries the
 //! `retry_of` its producer captured before it executed, which is what
 //! [`retry_predecessor`] answers.
+//!
+//! The R2 path keeps each attempt's collection as it was uploaded, so the
+//! same execution identity orders stored attempts at qualification instead:
+//! [`HostedRun::reruns`] is the one rule the resolver (behind planning,
+//! certification, and release), command resolution, and retention apply.
 
 use std::cmp::Ordering;
 
@@ -49,6 +54,53 @@ fn text<'a>(object: &'a Object, name: &str) -> Option<&'a str> {
 
 fn producer(observation: &Object) -> Option<&Object> {
     observation.get("producer").and_then(Json::as_object)
+}
+
+/// The run a hosted producer names: the workflow, run ID, and attempt that
+/// hosted ingestion verified against the run it read the evidence from. A
+/// public inbox submission can carry none (it refuses a test observation of
+/// a `hosted` producer and a command observation of any workflow but the
+/// local capture's), so these fields cannot be claimed by a submission.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HostedRun<'a> {
+    workflow: &'a str,
+    run_id: &'a str,
+    attempt: u64,
+}
+
+impl<'a> HostedRun<'a> {
+    /// The run of a test observation whose producer kind is `hosted`.
+    pub(crate) fn of_observation(observation: &'a Observation) -> Option<Self> {
+        let producer = observation.producer();
+        if text(producer, "kind") != Some("hosted") {
+            return None;
+        }
+        Some(Self {
+            workflow: text(producer, "workflow")?,
+            run_id: text(producer, "run_id")?,
+            attempt: producer.get("attempt").and_then(Json::as_u64)?,
+        })
+    }
+
+    /// The run of a command observation hosted ingestion built.
+    pub(crate) fn of_command(body: &'a crate::contracts::CommandObservationBody) -> Option<Self> {
+        (body.run.workflow == crate::hosted::WORKFLOW_PATH).then_some(Self {
+            workflow: &body.run.workflow,
+            run_id: &body.run.run_id,
+            attempt: body.run.attempt,
+        })
+    }
+
+    /// Whether this is a strictly later attempt of `older`'s workflow run.
+    ///
+    /// A re-run attempt executes the same run again, so for two observations
+    /// of one cell (package, environment, gate, test filter) at one commit
+    /// the later attempt supersedes the earlier one, pass or fail. The
+    /// caller establishes the shared cell and commit. Different runs, or
+    /// equal attempts, stay unordered.
+    pub(crate) fn reruns(&self, older: &Self) -> bool {
+        (self.workflow, self.run_id) == (older.workflow, older.run_id) && self.attempt > older.attempt
+    }
 }
 
 /// `producer.get("attempt", 0)` as a number Python can order.
