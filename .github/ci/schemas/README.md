@@ -364,7 +364,7 @@ fields are present or neither is.
 ### The producer's manifest
 
 `ci-build produce` writes one `<artifact>.manifest.json` per planned key, at
-`MANIFEST_SCHEMA_VERSION` 2. It is defined in `scripts/ci-build-archive.rs`
+`MANIFEST_SCHEMA_VERSION` 3. It is defined in `scripts/ci-build-archive.rs`
 rather than here, because it is Rust-owned on both sides — the producer writes
 it and `ci-build verify` reads it — and is versioned independently of the plan.
 
@@ -379,6 +379,46 @@ the archive carries, optional compiler-work counts, and per-stage timings.
 runs that produced byte-identical artifacts have to agree on the digest —
 which also means that editing any *claim* in the manifest breaks it, so tamper
 detection covers the description as well as the bytes.
+
+### The producer's classification
+
+Beside each `<artifact>.status.json`, `ci-build produce` writes
+`<artifact>.classification.json` (`ci_build_classification`,
+`CLASSIFICATION_SCHEMA_VERSION` 1), and the publisher uploads it as
+`build-classification.json` in the same bound `build-status-*` artifact. The
+status keeps version 1 and its `stage` vocabulary: `preflight`, `compile` for
+a failure in the compile stage, `produce` for any other producer failure, and
+`upload` from the workflow. The classification says which stage failed and
+which completed:
+
+| Stage | Covers | Failure class without a compiler error |
+|---|---|---|
+| `preflight` | the toolchain matches the plan | `preflight-refused` |
+| `setup` | directories, linker, environment, tool config, sidecar declarations | `setup-failed` |
+| `compile` | example builds, `cargo nextest archive`, sidecar builds | `build-interrupted` |
+| `archive` | sidecar copies, declared includes, inventory, checksum, source recheck; Nextest's archive-creation exit (103) | `archive-failed` |
+| `manifest` | the written manifest | `manifest-failed` |
+| `upload` | the workflow's archive upload | `upload-failed` |
+
+The compile commands run with Cargo's plain `json` message format (Nextest's
+`--cargo-message-format json`); `json-render-diagnostics` would drop the
+`compiler-message` records. The producer relays every rendered diagnostic to
+stderr, so the job log reads as an ordinary build. A compile command that
+fails **and** carried an `error`-level `compiler-message` is `compile-failed`
+(`compiler-error`, or `linker-error` when rustc reports a failed link), with
+the first error's code and rendered text; one that fails without it is
+`infrastructure` with `build-interrupted`. Diagnostic text is sanitized: no
+terminal sequence or control character but newline and tab, at most 20 lines
+and 4096 bytes, and a cut excerpt ends with a `[truncated]` line that fits
+those bounds. A built record names its archive by the manifest's `digest` and
+the archive's BLAKE3.
+
+```json
+{"kind":"ci_build_classification","schema_version":1,"package":"alpha","key":"14cb953530ea2927",
+ "producer":"ubuntu-latest","artifact":"build-alpha-ubuntu-latest-14cb953530ea2927",
+ "outcome":"compile-failed","stage":"compile","completed_stages":["preflight","setup"],"archive":null,
+ "diagnostic":{"failure_class":"compiler-error","compiler_code":"E0308","text":"error[E0308]: mismatched types"}}
+```
 
 ### The consumer's verdict
 
@@ -764,8 +804,9 @@ so its environment does not advance until a newer plan supplies them.
 
 These documents bind one attempt of a scoped `main` request to what it tested
 and observed. They are defined beside their writers, not in `schema.py`, and
-each has a Python and a Rust reader (except the run record and the outcome,
-whose only readers are their writers' own). Every reader checks `kind` and
+each has a Python and a Rust reader (except the outcome, whose only reader is
+its writer's own, and the run-record set and receipts, which only the client
+writes and reads). Every reader checks `kind` and
 `schema_version` before any other field, refuses unknown fields, duplicate
 keys, and trailing content, and treats `null` as distinct from absent. A
 physical artifact name carries the attempt that uploaded it; its member files
@@ -777,11 +818,13 @@ keep their logical names. Version history:
 | `ci_admission` (`admission.json` in `ci-admission-<attempt>`) | 1 | `ci.yml`'s `validation` job (**Admit CI request**), through `scripts/ci/post_merge_report.py admission write`, before any evidence is read | `post_merge_report.py` (`admission head`, `admission recheck`, `record write`), `scripts/ci/runner_loss.py` (the infrastructure retry), `evidence_client::run_records::read_admission` (certification) |
 | `ci_artifact_binding` (`binding.json` beside the members) | 1 | `scripts/ci/artifact_binding.py write`, in `_package-ci.yml` and `_wsl-ci.yml` (producer statuses on every event, so a pull request's rerun is attributable too; build statuses) and `_area-ci.yml` (area slices) | `artifact_binding.py verify` (the area audit's retained results, and `post_merge_report.py`), `evidence_client::run_records::ArtifactBinding` (certification, and hosted ingestion's choice among repeated statuses) |
 | `ci_slice_proof` (`coverage-proof.json`) | 1 | `ci-rollup rollup` (see [coverage proof](#coverage-proof)) | `post_merge_report.py`, `evidence_client::anchors::SliceProof` (certification) |
-| `ci_post_merge_record` (`post-merge-record.json` in `ci-post-merge-record-<attempt>`) | 1 | `ci.yml`'s advisory `post-merge-record` job, through `post_merge_report.py record write` | `post_merge_report.py record read` |
+| `ci_post_merge_record` (`post-merge-record.json` in `ci-post-merge-record-<attempt>`) | 2 (reads 1) | `ci.yml`'s advisory `post-merge-record` job, through `post_merge_report.py record write` | `post_merge_report.py record read`, `evidence_client::run_records::contracts::PostMergeRecord` (protected ingestion) |
+| `ci_build_classification` (`build-classification.json` beside `build-status.json`) | 1 | `scripts/ci-build-archive.rs produce`; `scripts/ci/artifacts/publish.cjs` adds the `upload` stage, and writes the classification of a record its owner never reached (`cancelled` or `build-interrupted`) or whose archive it could not upload (`upload-failed`) | `post_merge_report.py` (the record's version-2 build rows), `evidence_client::run_records::contracts::BuildClassification` |
+| `ci_run_record_manifest`, `ci_run_record_start`, `ci_run_record_ref` (under `rb/runs/`) | 1 | protected ingestion (`evidence-client hosted ingest --source-receipt-out`) | the failure reporter, through `evidence_client` |
+| `ci_run_record_receipt`, `ci_ingestion_source` (`source.json`) | 1 | `hosted ingest --source-receipt-out`; the ingestion workflow's receipt job | the failure reporter |
 | `anchor_certification_outcome` (`outcome.json`) | 1 | `evidence-client anchors certify --run-id … --attempt …`, kept as `coverage-audit-<attempt>` of the ingestion run | people and step summaries |
 
-`evidence-client compatibility` lists every row except `ci_post_merge_record`,
-which the client neither reads nor writes.
+`evidence-client compatibility` lists every row.
 
 ```json
 {"kind":"ci_admission","schema_version":1,"repository":"yankeeinlondon/rusty-biscuit","repository_id":1131837348,

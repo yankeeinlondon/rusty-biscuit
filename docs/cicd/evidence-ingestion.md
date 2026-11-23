@@ -229,6 +229,12 @@ directory as the `coverage-audit-<attempt>` artifact of the ingestion run:
 | `blocked` | A requirement is unmet; `reasons` and `blocked_cells` name each one | untouched |
 | `error` | Evaluation or the anchor write failed | may be untouched; the next scoped request tries again |
 
+On `created`, `advanced`, or `unchanged`, `reasons` is normally empty. A
+line there names a certification-history copy the advance could not store
+(different bytes already at its key, or the store did not answer). The
+outcome and the anchor are unaffected, but a later plan that inherits from
+that certification may not be able to verify it.
+
 The exit status is 0 when every environment was evaluated, refusals and
 blocks included, so an ordinary failing push does not turn ingestion red.
 It is 1 for an attempt that is not a validated scoped request, 7 when

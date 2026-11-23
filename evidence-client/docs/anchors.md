@@ -14,9 +14,10 @@ This page covers two ways CI avoids repeating work it already proved:
   parity tests.
 
 Read it before you call `EvidenceClient::resolve_anchors`,
-`validate_attempt`, `certify_attempt`, `advance_anchor`, or
-`plan_coverage`, or change the coverage certification or anything under
-`rb/anchors/`.
+`validate_attempt`, `certify_attempt`, `advance_anchor`,
+`cited_certification`, or `plan_coverage`, or change the coverage
+certification or anything under `rb/anchors/` or
+`rb/runs/anchor-certifications/`.
 
 Some background terms:
 
@@ -42,7 +43,7 @@ Some background terms:
 ## What you can do
 
 ```rust,ignore
-use evidence_client::anchors::{AnchorAdvance, EnvironmentPolicy, anchor_input_document};
+use evidence_client::anchors::{AnchorAdvance, CoverageCitation, EnvironmentPolicy, anchor_input_document};
 
 let wsl2 = EnvironmentPolicy::new("wsl2-ubuntu", &["push", "workflow_dispatch"]);
 
@@ -57,9 +58,15 @@ let Ok(attempt) = client.validate_attempt(&actions, run_id, attempt_number).awai
 let report = client.certify_attempt(&actions, &attempt, &table).await; // one outcome per environment
 
 // The primitive underneath: move one anchor to a certification.
-let outcome = client
-    .advance_anchor(&AnchorAdvance { environment: wsl2, certification: certification_bytes, plan: plan_bytes })
+let report = client
+    .advance_anchor(&AnchorAdvance { environment: wsl2.clone(), certification: certification_bytes, plan: plan_bytes })
     .await?;
+// report.outcome: what happened to the anchor; report.history: claims it could not keep.
+
+// Later: does the certification a plan inherited from still verify?
+if let Some(citation) = CoverageCitation::from_plan(&plan_value, "wsl2-ubuntu")? {
+    let cited = client.cited_certification(&citation, &wsl2, &head).await;
+}
 ```
 
 `resolve_anchors` never fails because of storage, Git, or a bad stored
@@ -74,7 +81,8 @@ every environment, even after another is blocked or its write fails.
 | `anchor_input_document(resolutions)` | hand the result to the planner | the planner's anchor input (`schema_version` 1, one entry per environment) |
 | `validate_attempt(source, run_id, attempt)` | check that one exact attempt is a completed, admitted scoped `main` request whose plan tests the admitted head | `ValidatedAttempt`, or `AttemptRefusal::{Refused, Unavailable}` |
 | `certify_attempt(source, attempt, table)` | judge and, where complete, advance every environment the `push` event schedules | `AttemptReport { scoped_request, environments }`; its `to_json()` is `outcome.json` |
-| `advance_anchor(request)` | record a finished run's certification | `Created`, `Advanced`, `Unchanged`, or `Refused(why)` |
+| `advance_anchor(request)` | record a finished run's certification | `AdvanceReport { outcome, history }`: `outcome` is `Created`, `Advanced`, `Unchanged`, or `Refused(why)`; `history` lists the durable certifications it could not store |
+| `cited_certification(citation, environment, head)` | check the certification a plan's coverage anchor cites, after the anchor may have moved | `Verified` (with its covered cells), `Unverified(why)`, or `Unavailable` |
 | `certification_document_for(plan, environment, run, event, table, audits, gate_passed)` | build the certification an environment earns; `gate_passed` is whether every requirement was met (`certification_document` is the historical `schedule` form) | the version-1 certification JSON |
 | `certify_run(plan, source, run, event, table, jobs, gate_passed)` | the legacy fixture form: every certification of a run from its plan and final gate result | `CertificationArtifact { environment, name, certified, bytes }` each |
 | `run_jobs(api, repo, run_id)` / `count_audits(jobs, required)` | read a finished run's jobs and count its passed audit jobs (the legacy form) | the jobs / `(required, passed)` |
@@ -160,7 +168,7 @@ ambiguous and count as neither.
 
 | `OutcomeKind` | From |
 |---|---|
-| `Created`, `Advanced`, `Unchanged` | the matching `AdvanceOutcome`; `Unchanged` also when the anchor already certifies the admitted head, which is checked before anything is evaluated |
+| `Created`, `Advanced`, `Unchanged` | the matching `AdvanceOutcome`; `Unchanged` also when the anchor already certifies the admitted head, which is checked before anything is evaluated. `reasons` is empty unless a durable certification could not be stored, which is reported there and changes nothing else |
 | `Refused` | `AdvanceOutcome::Refused` of a complete certification |
 | `Blocked` | an unmet requirement, a plan row that is missing, repeated, or malformed, or a certification that could not be built |
 | `Error` | an evaluation or write error; the other environments are still attempted |
@@ -217,6 +225,75 @@ Each rule, with what you would see:
 Everything that can refuse is checked before the first write. Promotion
 progress (`rb/promotions/`) is never read: an environment's coverage
 advances on its own certification, whatever promotion has reached.
+
+## Certification history
+
+The anchor is a mutable pointer: when it advances, the certification it
+held is gone from `rb/anchors/`. A plan built on that anchor still names it
+(its coverage anchor's `source.certification_sha256` and
+`source.plan_sha256`), and a later reader needs to check that certification
+even though the pointer has moved. So every advance also keeps
+**durable certifications**: immutable copies of the certification's exact
+bytes, one per certification and plan, at
+
+```text
+rb/runs/anchor-certifications/<environment>/<certification_sha256>/<plan_sha256>.json
+```
+
+An advance writes them at two moments:
+
+1. once its certification and plan validate and the plan is stored, its
+   own certification, before it tries to move the pointer (so a lost race,
+   an `OlderHead` refusal, or a failed pointer write still leaves it);
+2. before a conditional write replaces a pointer that loads, the
+   certification the pointer holds, under that envelope's own digests (so
+   an anchor written before history existed is kept when it moves).
+
+Only the certification is kept, never the envelope: the envelope's
+`evidence` observation IDs can differ between two retries of the same
+certification, and the bytes cannot. Each write is create-only, and the
+same bytes again count as written. A write that fails never changes the
+pointer write or the outcome; it is returned in `AdvanceReport::history`
+as a `HistoryInterruption` (`Conflict` when different bytes already sit at
+the key, `Unavailable` when the store did not finish), and
+`certify_attempt` adds it to the environment's `reasons`. A reader that
+later cites that claim finds it absent or not verifying, never a
+substitute.
+
+### Reading a cited certification
+
+A durable certification is relevant only when a plan cites it, so the
+reader starts from the plan: `CoverageCitation::from_plan(plan, environment)`
+reads the environment's one `coverage_anchors` row (`None` for a full-scope
+row that cites nothing). `cited_certification(citation, policy, head)`
+then answers:
+
+```mermaid
+flowchart TD
+    A[durable claim at the cited digests] -->|present| V[verify the bytes]
+    A -->|absent| P{current pointer holds both cited digests?}
+    P -->|yes| V
+    P -->|no, another certification| M[Unverified: Moved]
+    P -->|no pointer| N[Unverified: Absent]
+    V --> R[Verified, with covered cells]
+    V --> U[Unverified: why]
+```
+
+| Check | Fails as |
+|---|---|
+| the bytes hash to the cited `certification_sha256` | `DigestMismatch` |
+| they parse as a version-1 certification (and fit the control-document limit) | `Invalid` |
+| it binds to the environment's policy: environment, workflow, event, `environments_digest`, policy version | `Binding(problems)` |
+| it is certified with every audit passed | `NotCertified` |
+| a plan is stored under the cited `plan_sha256` and hashes to it | `PlanMissing`, or `Invalid` for tampered bytes |
+| that plan's canonical identity is the certification's `plan_identity` | `PlanMismatch` |
+| the certified head is `head` or one of its ancestors | `NotAncestor`, or `AncestryUnknown` when Git cannot tell |
+
+With no durable claim, the current pointer is accepted as a legacy source
+(`CitationSource::CurrentPointer`) only when it holds both cited digests; a
+pointer holding any other certification is `Moved` and is never borrowed in
+its place. A store or Git failure is `Unavailable`, which is not the same as
+`Absent`: absence is an answer, an outage is not.
 
 ## How resolution falls back
 
