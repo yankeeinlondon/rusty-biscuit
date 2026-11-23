@@ -149,6 +149,22 @@ def commit_fixture(root: Path, environment: dict[str, str], dirty: bool) -> None
         (root / "edited.txt").write_text("not committed\n", encoding="utf-8")
 
 
+#: Each recipe run that cannot earn reuse: its arguments, the checkout state,
+#: and the reason the run must print. One test per row, because each row runs
+#: the real recipe over its own fixture.
+SMOKE_RUNS: dict[str, tuple[tuple[str, ...], str, str]] = {
+    "smoke_flag": (("--smoke", "--all"), "clean", "--smoke was given"),
+    "all_packages": (("--all",), "clean", "package selectors and --all replace the push's selection"),
+    "lint_only": (("--lint-only",), "dirty", "--lint-only changes what the push's validation would run or read"),
+    "dirty_checkout": ((), "dirty", "the checkout has uncommitted or untracked changes"),
+}
+
+#: The plan's execution of an L2 cell no backend can host, and whether the run
+#: succeeds. One test per row, because each row runs the real recipe.
+UNHOSTABLE_L2_EXECUTIONS: dict[str, bool] = {"execute": False, "omit": True, "reuse": True}
+
+
+
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
 class CiLocalTests(unittest.TestCase):
     """The gate loop, fed the planner's two documents as they ship.
@@ -407,19 +423,16 @@ class CiLocalTests(unittest.TestCase):
         self.assertIn("Evidence: reusable: validating", output["stdout"])
         self.assertNotIn("Evidence: none (smoke)", output["stdout"])
 
-    def test_a_run_that_cannot_earn_reuse_says_why_and_never_starts_the_hook(self) -> None:
-        cases = (
-            (("--smoke", "--all"), "clean", "--smoke was given"),
-            (("--all",), "clean", "package selectors and --all replace the push's selection"),
-            (("--lint-only",), "dirty", "--lint-only changes what the push's validation would run or read"),
-            ((), "dirty", "the checkout has uncommitted or untracked changes"),
-        )
-        for arguments, repository, reason in cases:
-            with self.subTest(arguments=arguments, repository=repository):
-                output: dict = {}
-                self.run_recipe(arguments=arguments, output=output, repository=repository)
-                self.assertIsNone(output["hook"])
-                self.assertIn(f"Evidence: none (smoke): {reason}", output["stdout"])
+    def check_smoke_run(self, row: str) -> None:
+        """A run that cannot earn reuse says why and never starts the hook."""
+        arguments, repository, reason = SMOKE_RUNS[row]
+        output: dict = {}
+        self.run_recipe(arguments=arguments, output=output, repository=repository)
+        self.assertIsNone(output["hook"])
+        self.assertIn(f"Evidence: none (smoke): {reason}", output["stdout"])
+
+    def test_every_smoke_run_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_smoke_run", SMOKE_RUNS)
 
     def test_gates_use_local_evidence_profile_and_an_unwrapped_reserved_target(self) -> None:
         calls = self.run_recipe()
@@ -520,25 +533,28 @@ class CiLocalTests(unittest.TestCase):
             {"parallel"}, {call["args"][1] for call in calls}, "only the planned package runs"
         )
 
-    def test_an_unhostable_l2_cell_fails_only_where_the_plan_executes_it(self) -> None:
+    def check_unhostable_l2_cell(self, execution: str) -> None:
+        """An unhostable L2 cell fails only where the plan executes it."""
         # No non-focusing backend is available: `wezterm` needs a socket this
         # environment does not carry. Whether that is a failure is the plan's
         # call — its L2 cell on this host executes, or it is a governed gap.
-        for execution, expect_success in (("execute", False), ("omit", True), ("reuse", True)):
-            with self.subTest(execution=execution):
-                output: dict = {}
-                calls = self.run_recipe(
-                    packages=[gate_loop_package("serial", l2_backends=["wezterm"])],
-                    cells=gate_loop_cells("serial", l2=execution),
-                    expect_success=expect_success,
-                    output=output,
-                )
-                self.assertNotIn("_test_l2", [call["args"][0] for call in calls])
-                self.assertEqual(
-                    not expect_success,
-                    "L2 serial (no non-focusing backend available)" in output["stdout"],
-                    output["stdout"],
-                )
+        expect_success = UNHOSTABLE_L2_EXECUTIONS[execution]
+        output: dict = {}
+        calls = self.run_recipe(
+            packages=[gate_loop_package("serial", l2_backends=["wezterm"])],
+            cells=gate_loop_cells("serial", l2=execution),
+            expect_success=expect_success,
+            output=output,
+        )
+        self.assertNotIn("_test_l2", [call["args"][0] for call in calls])
+        self.assertEqual(
+            not expect_success,
+            "L2 serial (no non-focusing backend available)" in output["stdout"],
+            output["stdout"],
+        )
+
+    def test_every_unhostable_l2_execution_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_unhostable_l2_cell", UNHOSTABLE_L2_EXECUTIONS)
 
     def test_a_dry_run_lists_the_plans_test_arguments_and_runs_nothing(self) -> None:
         output: dict = {}
@@ -548,6 +564,12 @@ class CiLocalTests(unittest.TestCase):
             "  parallel  (test: --features terminal-tests,daemon-tests)", output["stdout"]
         )
         self.assertIn("  serial  (test: --features terminal-tests,daemon-tests)", output["stdout"])
+
+
+stamp_row_tests(CiLocalTests, "test_smoke_run", SMOKE_RUNS, CiLocalTests.check_smoke_run)
+stamp_row_tests(
+    CiLocalTests, "test_unhostable_l2_cell", UNHOSTABLE_L2_EXECUTIONS, CiLocalTests.check_unhostable_l2_cell
+)
 
 
 #: The guard owner's package record exactly as
@@ -865,6 +887,23 @@ class CiLocalDiffScopeTests(unittest.TestCase):
         self.assertEqual(["before.rs"], renamed)
 
 
+#: The CI markers the thread policy honors, one test each: every row runs the
+#: real `just` recipe once per core count.
+CI_MARKERS: dict[str, dict[str, str]] = {
+    "ci": {"CI": "true"},
+    "github_actions": {"GITHUB_ACTIONS": "true"},
+    "biscuit_ci_environment": {"BISCUIT_CI_ENVIRONMENT": "windows-latest"},
+}
+
+#: The hosts the L2 policy must treat alike, one test each.
+L2_POLICY_HOSTS: dict[str, dict[str, str] | None] = {
+    "local": None,
+    "ci": {"CI": "true"},
+    "github_actions": {"GITHUB_ACTIONS": "true"},
+    "biscuit_ci_environment": {"BISCUIT_CI_ENVIRONMENT": "macos-latest"},
+}
+
+
 class ThreadPolicyTests(unittest.TestCase):
     def run_policy(
         self, cores: int, markers: dict[str, str] | None = None, sniff_fails: bool = False, recipe_name: str = "_test_threads"
@@ -916,24 +955,34 @@ class ThreadPolicyTests(unittest.TestCase):
             with self.subTest(cores=cores):
                 self.assertEqual(str(expected), self.run_policy(cores))
 
-    def test_each_ci_marker_keeps_all_cores_on_small_runners(self) -> None:
-        for marker in ({"CI": "true"}, {"GITHUB_ACTIONS": "true"}, {"BISCUIT_CI_ENVIRONMENT": "windows-latest"}):
-            for cores, expected in ((1, 1), (2, 2), (3, 3), (4, 4), (5, 3), (8, 6), (16, 14)):
-                with self.subTest(marker=marker, cores=cores):
-                    self.assertEqual(str(expected), self.run_policy(cores, marker))
+    def check_ci_marker(self, row: str) -> None:
+        """Each CI marker keeps all cores on small runners."""
+        for cores, expected in ((1, 1), (2, 2), (3, 3), (4, 4), (5, 3), (8, 6), (16, 14)):
+            with self.subTest(cores=cores):
+                self.assertEqual(str(expected), self.run_policy(cores, CI_MARKERS[row]))
+
+    def test_every_ci_marker_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_ci_marker", CI_MARKERS)
 
     def test_false_ci_markers_keep_local_policy(self) -> None:
         self.assertEqual("2", self.run_policy(4, {"CI": "false", "GITHUB_ACTIONS": "false", "BISCUIT_CI_ENVIRONMENT": ""}))
 
-    def test_l2_policy_takes_half_the_cores_rounded_down_on_every_host(self) -> None:
-        for markers in (None, {"CI": "true"}, {"GITHUB_ACTIONS": "true"}, {"BISCUIT_CI_ENVIRONMENT": "macos-latest"}):
-            for cores, expected in ((1, 1), (2, 1), (3, 1), (4, 2), (5, 2), (8, 4), (16, 8)):
-                with self.subTest(markers=markers, cores=cores):
-                    self.assertEqual(str(expected), self.run_policy(cores, markers, recipe_name="_test_l2_threads"))
+    def check_l2_policy(self, row: str) -> None:
+        """L2 takes half the cores, rounded down, on every host."""
+        for cores, expected in ((1, 1), (2, 1), (3, 1), (4, 2), (5, 2), (8, 4), (16, 8)):
+            with self.subTest(cores=cores):
+                self.assertEqual(str(expected), self.run_policy(cores, L2_POLICY_HOSTS[row], recipe_name="_test_l2_threads"))
+
+    def test_every_l2_policy_host_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_l2_policy", L2_POLICY_HOSTS)
 
     def test_platform_fallback_retains_policy_when_sniff_fails(self) -> None:
         self.assertEqual("6", self.run_policy(8, sniff_fails=True))
         self.assertEqual("4", self.run_policy(4, {"CI": "true"}, sniff_fails=True))
+
+
+stamp_row_tests(ThreadPolicyTests, "test_ci_marker", CI_MARKERS, ThreadPolicyTests.check_ci_marker)
+stamp_row_tests(ThreadPolicyTests, "test_l2_policy", L2_POLICY_HOSTS, ThreadPolicyTests.check_l2_policy)
 
 
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
@@ -2512,6 +2561,12 @@ class StepRun:
         return self.summary_row("scope source")
 
 
+#: The scoped requests that must not take a matching pull-request receipt:
+#: each mode and the event that requests it. One test per row, because each
+#: row runs the scope job's shell.
+SCOPED_REQUEST_EVENTS = {"push": "push", "recheck": "workflow_dispatch"}
+
+
 class WorkflowScopeStepTests(unittest.TestCase):
     """The scope job's shell, run for real against every event shape it handles.
 
@@ -3072,20 +3127,24 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertEqual(1, len(run.planner_calls), run.planner_calls)
         self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
 
-    def test_a_scoped_request_never_consults_a_matching_receipt(self) -> None:
+    def check_scoped_request_ignores_receipt(self, mode: str) -> None:
+        """A scoped request never consults a matching receipt."""
         # The receipt binds exactly this `base..head` for the `push` event, as
         # the hook published one before receipts became pull-request only. A
         # scoped request plans from its anchors and must not take it.
-        for event, mode in (("push", "push"), ("workflow_dispatch", "recheck")):
-            with self.subTest(mode=mode):
-                def push_receipt(root: Path, base: str, head: str) -> str:
-                    self.receipt_event = "push"
-                    return self.local_scope_receipt(root, base, head)
+        event = SCOPED_REQUEST_EVENTS[mode]
 
-                run = self.run_step(event, mode=mode, scope_receipt=push_receipt)
-                self.assert_uncertified_scoped_plan(run)
-                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-                self.assertEqual(["rustup show"], run.rustup_calls)
+        def push_receipt(root: Path, base: str, head: str) -> str:
+            self.receipt_event = "push"
+            return self.local_scope_receipt(root, base, head)
+
+        run = self.run_step(event, mode=mode, scope_receipt=push_receipt)
+        self.assert_uncertified_scoped_plan(run)
+        self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+        self.assertEqual(["rustup show"], run.rustup_calls)
+
+    def test_every_scoped_request_has_its_own_receipt_test(self) -> None:
+        assert_rows_have_tests(self, "test_scoped_request_ignores_receipt", SCOPED_REQUEST_EVENTS)
 
     def test_a_missing_receipt_falls_back_with_its_code(self) -> None:
         run = self.run_step("pull_request")
@@ -3515,6 +3574,14 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assert_unmodified_plan_and_nothing_reused(run, receipts["text"])
         self.assertIn("| evidence processing | overlay failed (exit 7); no cell reused |", run.summary)
         self.assertIn("::warning title=CI scope::local evidence overlay failed (exit 7)", run.result.stdout)
+
+
+stamp_row_tests(
+    WorkflowScopeStepTests,
+    "test_scoped_request_ignores_receipt",
+    SCOPED_REQUEST_EVENTS,
+    WorkflowScopeStepTests.check_scoped_request_ignores_receipt,
+)
 
 
 GATE_STEP = "Fold the blocking jobs' results"

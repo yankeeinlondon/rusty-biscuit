@@ -267,6 +267,20 @@ fn require_object_id(id: &ObjectId, what: &str) -> Result<(), EvidenceError> {
     require_hex(&id.0, 40..=40, what)
 }
 
+fn require_positive(value: u64, what: &str) -> Result<(), EvidenceError> {
+    if value == 0 {
+        Err(EvidenceError::InvalidInput(format!("a {what} must be a positive decimal")))
+    } else {
+        Ok(())
+    }
+}
+
+/// The stored members of one admitted attempt ([`Keys::run_member`]).
+pub const RUN_MEMBERS: &[&str] = &["admission.json", "post-merge-record.json", "manifest.json"];
+/// The admitted-commit index entries of one attempt ([`Keys::run_index`]):
+/// the start marker, then the final reference.
+pub const RUN_INDEX_ENTRIES: &[&str] = &["started.json", "ref.json"];
+
 /// The top-level areas of the object layout [`Keys::area`] lists.
 pub const AREAS: &[&str] = &[
     "main",
@@ -575,6 +589,87 @@ impl Keys {
     pub fn retention_certificate(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
         require_hex(sha256, 64..=64, "certificate digest")?;
         self.key(["maintenance", "certificates", sha256], ".json")
+    }
+
+    /// One stored member of an admitted attempt's run records:
+    /// `rb/runs/<run_id>/<attempt>/<member>`, where `member` is one of
+    /// [`RUN_MEMBERS`].
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::InvalidInput`] for a zero ID or an unknown member.
+    pub fn run_member(&self, run_id: u64, attempt: u64, member: &str) -> Result<ObjectKey, EvidenceError> {
+        require_positive(run_id, "run ID")?;
+        require_positive(attempt, "attempt")?;
+        if !RUN_MEMBERS.contains(&member) {
+            return Err(EvidenceError::InvalidInput(format!("{member:?} is not a run-record member")));
+        }
+        self.key(["runs".to_owned(), run_id.to_string(), attempt.to_string(), member.to_owned()], "")
+    }
+
+    /// The admitted-commit index: `rb/runs/by-head/`, or one commit's entries
+    /// `rb/runs/by-head/<head>/` when `head` is given.
+    pub fn run_index_prefix(&self, head: Option<&ObjectId>) -> Result<ObjectKey, EvidenceError> {
+        match head {
+            None => self.key(["runs", "by-head"], "/"),
+            Some(head) => {
+                require_object_id(head, "admitted head")?;
+                self.key(["runs", "by-head", head.0.as_str()], "/")
+            }
+        }
+    }
+
+    /// One admitted-commit index entry:
+    /// `rb/runs/by-head/<head>/<run_id>/<attempt>/<entry>`, where `entry` is
+    /// one of [`RUN_INDEX_ENTRIES`].
+    ///
+    /// # Errors
+    ///
+    /// [`EvidenceError::InvalidInput`] for an abbreviated head, a zero ID, or
+    /// an unknown entry.
+    pub fn run_index(&self, head: &ObjectId, run_id: u64, attempt: u64, entry: &str) -> Result<ObjectKey, EvidenceError> {
+        require_object_id(head, "admitted head")?;
+        require_positive(run_id, "run ID")?;
+        require_positive(attempt, "attempt")?;
+        if !RUN_INDEX_ENTRIES.contains(&entry) {
+            return Err(EvidenceError::InvalidInput(format!("{entry:?} is not a run index entry")));
+        }
+        self.key(["runs".to_owned(), "by-head".to_owned(), head.0.clone(), run_id.to_string(), attempt.to_string(), entry.to_owned()], "")
+    }
+
+    /// The admitted head, run, attempt, and entry of an index key, when `key`
+    /// is exactly the key [`Self::run_index`] builds for them.
+    pub fn parse_run_index(&self, key: &ObjectKey) -> Option<(ObjectId, u64, u64, String)> {
+        let path = self.relative(key)?.strip_prefix("runs/by-head/")?;
+        let [head, run_id, attempt, entry] = path.split('/').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let parsed = (ObjectId(head.to_owned()), run_id.parse().ok()?, attempt.parse().ok()?, entry.to_owned());
+        let rebuilt = self.run_index(&parsed.0, parsed.1, parsed.2, &parsed.3).ok()?;
+        (rebuilt == *key).then_some(parsed)
+    }
+
+    /// A durable historical coverage certification: the exact certification
+    /// bytes an anchor carried, kept after the anchor moves.
+    /// `rb/runs/anchor-certifications/<environment>/<certification_sha256>/<plan_sha256>.json`.
+    pub fn anchor_certification(
+        &self,
+        environment: &str,
+        certification_sha256: &str,
+        plan_sha256: &str,
+    ) -> Result<ObjectKey, EvidenceError> {
+        require_hex(certification_sha256, 64..=64, "certification digest")?;
+        require_hex(plan_sha256, 64..=64, "plan digest")?;
+        self.key(
+            [
+                "runs".to_owned(),
+                "anchor-certifications".to_owned(),
+                encode_segment(environment)?,
+                certification_sha256.to_owned(),
+                plan_sha256.to_owned(),
+            ],
+            ".json",
+        )
     }
 
     /// `key` without this repository's segment and `/`; `None` for another

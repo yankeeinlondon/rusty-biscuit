@@ -1,0 +1,23 @@
+{
+  "kind": "ci_build_classification",
+  "schema_version": 1,
+  "package": "alpha",
+  "key": "14cb953530ea2927",
+  "producer": "ubuntu-latest",
+  "artifact": "build-alpha-ubuntu-latest-14cb953530ea2927",
+  "outcome": "built",
+  "stage": null,
+  "completed_stages": [
+    "preflight",
+    "setup",
+    "compile",
+    "archive",
+    "manifest",
+    "upload"
+  ],
+  "archive": {
+    "realized_digest": "9586d90c6a54ee97",
+    "archive_blake3": "9586d90c6a54ee97228d250ae28ebb34f8aac33c1099e031581086e9a1b26699"
+  },
+  "diagnostic": null
+}

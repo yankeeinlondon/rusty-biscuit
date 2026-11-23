@@ -305,7 +305,10 @@ class RecheckTests(unittest.TestCase):
 # below follow GitHub's REST shapes; no tool produces them offline.
 
 RECORDS = HERE / "fixtures" / "run-records"
-RECORD_FIXTURE = RECORDS / "post-merge-record-v1.json"
+#: The writer's output for the mixed scenario, at the version it writes.
+RECORD_FIXTURE = RECORDS / "post-merge-record-v2.json"
+#: The frozen version-1 record: history the reader still accepts.
+RECORD_FIXTURE_V1 = RECORDS / "post-merge-record-v1.json"
 CREATED = "2026-11-22T12:00:00Z"
 REPOSITORY = "yankeeinlondon/rusty-biscuit"
 URL = "https://github.com/yankeeinlondon/rusty-biscuit/actions/runs/900"
@@ -369,6 +372,10 @@ class Scenario:
         self.failed_tests: dict[tuple[str, str, str], list[str]] = {}
         #: build key → (result, stage) its owner reports; absent means success.
         self.build_results: dict[str, tuple[str, str]] = {}
+        #: build key → the `build-classification.json` its owner publishes:
+        #: a document, raw text, or `None` for none. Absent means the
+        #: producer's own: built for a successful status, else interrupted.
+        self.classifications: dict[str, dict | str | None] = {}
         #: Slices of earlier attempts lying in the download, by `(area, attempt)`.
         self.stale_slices: list[tuple[str, int]] = []
         if self.plan:
@@ -485,9 +492,15 @@ class Scenario:
             "schema_version": 1, "key": build["key"], "package": build["package"], "producer": build["producer"],
             "artifact": build["artifact"], "result": result, "stage": stage,
         }), encoding="utf-8")
+        members = ["build-status.json"]
+        classification = self.classifications.get(build["key"], classification_of(build, result))
+        if classification is not None:
+            text = classification if isinstance(classification, str) else json.dumps(classification)
+            (directory / post_merge_report.CLASSIFICATION_MEMBER).write_text(text, encoding="utf-8")
+            members.append(post_merge_report.CLASSIFICATION_MEMBER)
         owner = self.job(f"build ({build['producer']})")
         artifact_binding.write_binding(
-            directory, members=["build-status.json"], run_id=900, source_attempt=owner["run_attempt"],
+            directory, members=members, run_id=900, source_attempt=owner["run_attempt"],
             admitted_head=self.head, plan_sha256=self.plan_sha256(), artifact=name, area=None,
             producer_job_id=owner["id"],
         )
@@ -500,6 +513,41 @@ class Scenario:
             plan_path=files["plan"] if self.plan and with_plan else None,
             scope_attempt=self.scope_attempt if self.plan and with_plan else None,
         )
+
+
+def archive_of(build: dict) -> dict:
+    """A stand-in archive identity: the key as the realized digest, and a
+    SHA-256 naming the build as its BLAKE3."""
+    name = f"{build['package']}-{build['producer']}-{build['key']}"
+    return {"realized_digest": build["key"], "archive_blake3": hashlib.sha256(name.encode()).hexdigest()}
+
+
+def classification_of(build: dict, result: str = "success", **edits) -> dict:
+    """`build-classification.json` as the producer and publisher write it: a
+    built and uploaded archive, or a compile stage that ended without a
+    structured error."""
+    document = {
+        "kind": "ci_build_classification", "schema_version": 1, "package": build["package"], "key": build["key"],
+        "producer": build["producer"], "artifact": build["artifact"], "outcome": "built", "stage": None,
+        "completed_stages": ["preflight", "setup", "compile", "archive", "manifest", "upload"],
+        "archive": archive_of(build), "diagnostic": None,
+    }
+    if result != "success":
+        document.update(outcome="infrastructure", stage="compile", completed_stages=["preflight", "setup"], archive=None,
+                        diagnostic={"failure_class": "build-interrupted", "compiler_code": None,
+                                    "text": "`cargo nextest archive` failed with exit code 101"})
+    document.update(edits)
+    return document
+
+
+def compile_failure(build: dict) -> dict:
+    return classification_of(build, "failure", outcome="compile-failed", diagnostic={
+        "failure_class": "compiler-error", "compiler_code": "E0308",
+        "text": "error[E0308]: mismatched types\n --> src/lib.rs:1:20"})
+
+
+def builds_of(record: dict) -> dict[tuple[str, str], dict]:
+    return {(build["package"], build["producer"]): build for build in record["builds"]}
 
 
 def cells_of(record: dict) -> dict[tuple[str, str, str], dict]:
@@ -529,6 +577,7 @@ class RecordFixtureTests(unittest.TestCase):
 
     def test_the_record_fixture_is_the_writers_output_and_round_trips_byte_identically(self) -> None:
         record = MixedScenarioTests.mixed(self).record()
+        self.assertEqual(2, record["schema_version"])
         text = schema.canonical(record) + "\n"
         self.assertEqual(RECORD_FIXTURE.read_text(encoding="utf-8"), text)
         again = post_merge_report.read_record(text, str(RECORD_FIXTURE))
@@ -538,6 +587,42 @@ class RecordFixtureTests(unittest.TestCase):
         out = Path(scratch.name) / "post-merge-record.json"
         post_merge_report._write(out, again)
         self.assertEqual(text, out.read_text(encoding="utf-8"))
+
+    def test_the_frozen_version_one_record_still_reads_and_round_trips(self) -> None:
+        text = RECORD_FIXTURE_V1.read_text(encoding="utf-8")
+        record = post_merge_report.read_record(text, str(RECORD_FIXTURE_V1))
+        self.assertEqual(1, record["schema_version"])
+        self.assertEqual(text, schema.canonical(record) + "\n")
+        self.assertFalse(set(post_merge_report.BUILD_V2_FIELDS) & set(record["builds"][0]))
+
+    def test_each_record_version_admits_exactly_its_own_build_fields(self) -> None:
+        v1 = json.loads(RECORD_FIXTURE_V1.read_text(encoding="utf-8"))
+        v2 = json.loads(RECORD_FIXTURE.read_text(encoding="utf-8"))
+        extended = {**v1, "builds": [v2["builds"][0], *v1["builds"][1:]]}
+        self.assertIn("/builds/0/outcome: is not a field of this document", post_merge_report.record_problems(extended))
+        bare = {**v2, "builds": [v1["builds"][0], *v2["builds"][1:]]}
+        for field in post_merge_report.BUILD_V2_FIELDS:
+            self.assertIn(f"/builds/0/{field}: is required", post_merge_report.record_problems(bare))
+
+    def test_version_two_build_rows_keep_the_classification_invariants(self) -> None:
+        v2 = json.loads(RECORD_FIXTURE.read_text(encoding="utf-8"))
+        row = v2["builds"][0]
+        diagnostic = {"failure_class": "compiler-error", "compiler_code": "E0308", "text": "error[E0308]"}
+        for edit, problem in (
+            ({"archive": None}, "/builds/0/archive: is given exactly when the outcome is built or compatible-reuse"),
+            ({"completed_stages": ["preflight"]}, "/builds/0/completed_stages: must include compile"),
+            ({"result": "failure"}, "/builds/0/outcome: is built only over a successful status"),
+            ({"outcome": "compile-failed", "archive": None, "diagnostic": diagnostic},
+             "/builds/0/stage: a compile failure stops at compile and never completes it"),
+            ({"outcome": "infrastructure", "archive": None, "diagnostic": None},
+             "/builds/0/diagnostic: is required for an infrastructure failure"),
+            ({"completed_stages": ["compile", "setup"]}, "/builds/0/completed_stages: must be"),
+            ({"diagnostic": {**diagnostic, "text": "bell\u0007"}}, "/builds/0/diagnostic: must be"),
+        ):
+            with self.subTest(edit=edit):
+                problems = post_merge_report.record_problems({**v2, "builds": [{**row, **edit}, *v2["builds"][1:]]})
+                self.assertTrue(any(p.startswith(problem) for p in problems), problems)
+        self.assertIn("/builds: repeats a planned build", post_merge_report.record_problems({**v2, "builds": [row, row]}))
 
     def test_build_results_mirror_the_build_status_reader(self) -> None:
         import build_status
@@ -672,6 +757,202 @@ class FailureStageTests(unittest.TestCase):
         scenario.outcomes[("alpha", "ubuntu-latest", "lint")] = "missing"
         cells = cells_of(scenario.record())
         self.assertEqual("incomplete-publication", cells[("alpha", "ubuntu-latest", "lint")]["failure_class"])
+
+
+class BuildClassificationTests(unittest.TestCase):
+    """Version-2 build rows: each planned build's outcome, from the producer's
+    bound classification or, when it published none, from its owner job."""
+
+    @staticmethod
+    def linux_alpha(scenario: Scenario) -> dict:
+        [build] = [b for b in scenario.plan["builds"] if b["package"] == "alpha" and b["producer"] == "ubuntu-latest"]
+        return build
+
+    def row(self, record: dict, build: dict) -> dict:
+        self.assertEqual([], post_merge_report.record_problems(record))
+        return builds_of(record)[(build["package"], build["producer"])]
+
+    def test_a_successful_build_names_its_job_stages_and_archive(self) -> None:
+        scenario = Scenario(self, "full")
+        build = self.linux_alpha(scenario)
+        row = self.row(scenario.record(), build)
+        self.assertEqual(
+            (scenario.job("build (ubuntu-latest)")["id"], "built", archive_of(build), None, 1),
+            (row["job_id"], row["outcome"], row["archive"], row["diagnostic"], row["source_attempt"]),
+        )
+        self.assertEqual(list(post_merge_report.BUILD_STAGES), row["completed_stages"])
+
+    def test_a_structured_compile_error_is_a_compile_failure_of_the_linux_producer_feeding_wsl2(self) -> None:
+        scenario = Scenario(self, "full")
+        build = self.linux_alpha(scenario)
+        scenario.build_results[build["key"]] = ("failure", "compile")
+        scenario.classifications[build["key"]] = compile_failure(build)
+        scenario.job("build (ubuntu-latest)")["conclusion"] = "failure"
+        row = self.row(scenario.record(), build)
+        self.assertEqual(("ubuntu-latest", "compile-failed", None, ["preflight", "setup"]),
+                         (row["producer"], row["outcome"], row["archive"], row["completed_stages"]))
+        self.assertEqual({"failure_class": "compiler-error", "compiler_code": "E0308",
+                          "text": "error[E0308]: mismatched types\n --> src/lib.rs:1:20"}, row["diagnostic"])
+        self.assertIn("wsl2-ubuntu", {cell["environment"] for cell in row["affected_cells"]})
+
+    def test_a_compile_stage_without_a_structured_error_is_an_interrupted_build(self) -> None:
+        scenario = Scenario(self, "full")
+        build = self.linux_alpha(scenario)
+        scenario.build_results[build["key"]] = ("failure", "compile")
+        row = self.row(scenario.record(), build)
+        self.assertEqual(("infrastructure", "build-interrupted", "compile"),
+                         (row["outcome"], row["diagnostic"]["failure_class"], row["stage"]))
+
+    def test_preflight_archive_and_upload_failures_keep_their_classes_and_completed_stages(self) -> None:
+        for stage, failure_class, completed, status_stage in (
+            ("preflight", "preflight-refused", [], "preflight"),
+            ("archive", "archive-failed", ["preflight", "setup"], "produce"),
+            ("upload", "upload-failed", ["preflight", "setup", "compile", "archive", "manifest"], "upload"),
+        ):
+            with self.subTest(stage=stage):
+                scenario = Scenario(self, "full")
+                build = self.linux_alpha(scenario)
+                scenario.build_results[build["key"]] = ("failure", status_stage)
+                scenario.classifications[build["key"]] = classification_of(
+                    build, "failure", stage=stage, completed_stages=completed,
+                    diagnostic={"failure_class": failure_class, "compiler_code": None, "text": f"{stage} failed"})
+                row = self.row(scenario.record(), build)
+                self.assertEqual(("infrastructure", failure_class, completed, None),
+                                 (row["outcome"], row["diagnostic"]["failure_class"], row["completed_stages"],
+                                  row["archive"]))
+
+    def test_an_owner_that_published_nothing_is_cancelled_interrupted_or_unavailable(self) -> None:
+        for conclusion, outcome, failure_class in (
+            ("cancelled", "infrastructure", "cancelled"),
+            ("failure", "infrastructure", "build-interrupted"),
+            ("skipped", "unavailable", None),
+        ):
+            with self.subTest(conclusion=conclusion):
+                scenario = Scenario(self, "full")
+                scenario.job("build (ubuntu-latest)").update(conclusion=conclusion, steps=[])
+                for build in scenario.plan["builds"]:
+                    if build["producer"] == "ubuntu-latest":
+                        scenario.build_results[build["key"]] = None
+                record = scenario.record()
+                self.assertEqual([], post_merge_report.record_problems(record))
+                linux = [row for row in record["builds"] if row["producer"] == "ubuntu-latest"]
+                self.assertEqual(2, len(linux), "one row per planned build, published or not")
+                for row in linux:
+                    self.assertEqual((outcome, None, [], None), (row["outcome"], row["result"], row["completed_stages"],
+                                                                row["archive"]))
+                    self.assertEqual(failure_class, row["diagnostic"] and row["diagnostic"]["failure_class"])
+                    self.assertIn("no build-status-", row["detail"])
+
+    def test_a_retained_earlier_attempts_built_archive_is_compatible_reuse(self) -> None:
+        scenario = Scenario(self, "full", attempt=2)
+        scenario.run["run_attempt"] = 2
+        windows = scenario.job("build (windows-latest)")
+        scenario.rerun(windows)
+        record = scenario.record()
+        self.assertEqual([], post_merge_report.record_problems(record))
+        for row in record["builds"]:
+            if row["producer"] == "windows-latest":
+                self.assertEqual(("built", 2, windows["id"]), (row["outcome"], row["source_attempt"], row["job_id"]))
+            else:
+                owner = scenario.job(f"build ({row['producer']})")
+                self.assertEqual(("compatible-reuse", 1, owner["id"]),
+                                 (row["outcome"], row["source_attempt"], row["job_id"]))
+                self.assertIsNotNone(row["archive"])
+
+    def test_a_retained_status_whose_owner_ran_again_is_stale_and_unavailable(self) -> None:
+        scenario = Scenario(self, "full", attempt=2)
+        scenario.run["run_attempt"] = 2
+        scenario.write_inputs()
+        owner = scenario.job("build (ubuntu-latest)")
+        scenario.rerun(owner)
+        (scenario.root / "jobs.json").write_text(json.dumps({"total_count": len(scenario.jobs), "jobs": scenario.jobs}))
+        record = post_merge_report.write_record(
+            admission_path=scenario.root / "admission.json", run_path=scenario.root / "run.json",
+            jobs_path=scenario.root / "jobs.json", artifacts=scenario.root / "artifacts",
+            plan_path=scenario.root / "resolved-plan.json", scope_attempt=1,
+        )
+        row = self.row(record, self.linux_alpha(scenario))
+        self.assertEqual(("unavailable", None, None, owner["id"], 2),
+                         (row["outcome"], row["archive"], row["diagnostic"], row["job_id"], row["source_attempt"]))
+        self.assertIn("binding.json", row["detail"])
+        self.assertIn("stale", row["detail"])
+
+    def test_an_admitted_head_newer_than_the_trigger_binds_its_builds_to_the_admitted_head(self) -> None:
+        scenario = Scenario(self, "full")
+        record = scenario.record()
+        self.assertEqual((TRIGGER, scenario.head),
+                         (record["admission"]["triggering_head"], record["admission"]["admitted_head"]))
+        self.assertNotEqual(TRIGGER, scenario.head)
+        self.assertEqual({"built"}, {row["outcome"] for row in record["builds"]})
+        # A status bound to the trigger instead is not this request's.
+        scenario = Scenario(self, "full")
+        scenario.head = TRIGGER
+        files = scenario.write_inputs()
+        scenario.head = scenario.plan["head"]
+        files["admission"].write_text(schema.canonical(build_admission(
+            repository=REPOSITORY, repository_id=1131837348, run_id=900, attempt=1, event="push", mode="push",
+            triggering_head=TRIGGER, admitted_head=scenario.head,
+            admitted_at=datetime(2026, 11, 22, 12, 1, 30, tzinfo=timezone.utc))) + "\n", encoding="utf-8")
+        for directory in (scenario.root / "artifacts").glob("ci-results-*"):
+            shutil.rmtree(directory)
+        for area in scenario.audit_attempts:
+            scenario.write_slice(area, 1)
+        record = post_merge_report.write_record(
+            admission_path=files["admission"], run_path=files["run"], jobs_path=files["jobs"],
+            artifacts=scenario.root / "artifacts", plan_path=files["plan"], scope_attempt=1,
+        )
+        for row in record["builds"]:
+            self.assertEqual("unavailable", row["outcome"])
+            self.assertIn("/admitted_head", row["detail"])
+
+    def test_a_malformed_or_mismatched_classification_is_unavailable_with_its_location(self) -> None:
+        cases = (
+            ("{", "build-classification.json: (document)"),
+            (lambda build: {**classification_of(build), "key": "0000000000000000"}, "build-classification.json: /key"),
+            (lambda build: {**classification_of(build), "extra": 1}, "/extra: is not a field of this document"),
+            (lambda build: {**classification_of(build), "schema_version": 2}, "/schema_version: incompatible"),
+            (lambda build: {**classification_of(build), "archive": None}, "/archive: is given exactly"),
+            (lambda build: compile_failure(build), "/outcome: is compile-failed, but its status reports success"),
+            (lambda build: {**classification_of(build), "outcome": "compatible-reuse"}, "/outcome: must be one of"),
+        )
+        for edit, fragment in cases:
+            with self.subTest(fragment=fragment):
+                scenario = Scenario(self, "full")
+                build = self.linux_alpha(scenario)
+                scenario.classifications[build["key"]] = edit if isinstance(edit, str) else edit(build)
+                row = self.row(scenario.record(), build)
+                self.assertEqual(("unavailable", None, None, [], "success"),
+                                 (row["outcome"], row["archive"], row["diagnostic"], row["completed_stages"],
+                                  row["result"]))
+                self.assertIn(fragment, row["detail"])
+                self.assertTrue(row["detail"].startswith(f"build-status-alpha-ubuntu-latest-{build['key']}"),
+                                row["detail"])
+
+    def test_an_untyped_status_never_proves_a_build(self) -> None:
+        scenario = Scenario(self, "full")
+        build = self.linux_alpha(scenario)
+        scenario.classifications[build["key"]] = None
+        row = self.row(scenario.record(), build)
+        self.assertEqual(("unavailable", None, "success"), (row["outcome"], row["archive"], row["result"]))
+        self.assertIn("holds no build-classification.json", row["detail"])
+
+    def test_a_classification_the_binding_does_not_list_is_not_read(self) -> None:
+        scenario = Scenario(self, "full")
+        build = self.linux_alpha(scenario)
+        scenario.write_inputs()
+        directory = scenario.root / "artifacts" / f"build-status-alpha-ubuntu-latest-{build['key']}"
+        binding = json.loads((directory / "binding.json").read_text(encoding="utf-8"))
+        del binding["members"][post_merge_report.CLASSIFICATION_MEMBER]
+        (directory / "binding.json").write_text(json.dumps(binding), encoding="utf-8")
+        record = post_merge_report.write_record(
+            admission_path=scenario.root / "admission.json", run_path=scenario.root / "run.json",
+            jobs_path=scenario.root / "jobs.json", artifacts=scenario.root / "artifacts",
+            plan_path=scenario.root / "resolved-plan.json", scope_attempt=1,
+        )
+        row = self.row(record, build)
+        self.assertEqual(("unavailable", None), (row["outcome"], row["archive"]))
+        self.assertIn("binding.json", row["detail"])
+        self.assertIn(post_merge_report.CLASSIFICATION_MEMBER, row["detail"])
 
 
 class MixedScenarioTests(unittest.TestCase):
@@ -977,7 +1258,7 @@ class RecordInputRobustnessTests(unittest.TestCase):
     def test_the_record_reader_refuses_a_wrong_version_before_any_field_and_strictness_failures(self) -> None:
         text = RECORD_FIXTURE.read_text(encoding="utf-8")
         document = json.loads(text)
-        for version in (2, "1", True, None):
+        for version in (3, "1", True, None):
             with self.subTest(version=version):
                 with self.assertRaises(post_merge_report.RecordError) as caught:
                     post_merge_report.read_record(json.dumps({**{"kind": document["kind"], "schema_version": version}}), "r")
@@ -1207,8 +1488,12 @@ class ReplayRun:
                         status = {"schema_version": 1, "key": build["key"], "package": build["package"],
                                   "producer": producer, "artifact": build["artifact"], "result": "success",
                                   "stage": "publish", "digest": self.digest(build)}
+                        classification = classification_of(
+                            build, archive={"realized_digest": self.digest(build)[:16],
+                                            "archive_blake3": self.digest(build)})
                         uploads[artifact] = self._bound(artifact, attempt, job, None, {
-                            "build-status.json": (json.dumps(status, indent=2) + "\n").encode()})
+                            "build-status.json": (json.dumps(status, indent=2) + "\n").encode(),
+                            "build-classification.json": (json.dumps(classification, indent=2) + "\n").encode()})
             elif name in self.cell_jobs:
                 cell = self.cell_jobs[name]
                 key = (cell["package"], cell["environment"], cell["gate"])
@@ -1456,7 +1741,7 @@ class ReplayFixtureTests(unittest.TestCase):
 
 
 class ReplayExampleRecordTests(unittest.TestCase):
-    """`record write` over each replayed attempt is the committed example v1 record."""
+    """`record write` over each replayed attempt is the committed example record."""
 
     def write(self, scenario: str, attempt: int, out: Path) -> tuple[int, str]:
         scratch = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -1486,7 +1771,7 @@ class ReplayExampleRecordTests(unittest.TestCase):
                     self.assertEqual(0, post_merge_report.main(["record", "read", "--record", str(example)]))
                 self.assertEqual(example.read_text(encoding="utf-8"), stdout.getvalue())
                 record = post_merge_report.read_record(example.read_text(encoding="utf-8"), str(example))
-                self.assertEqual(("ci_post_merge_record", 1), (record["kind"], record["schema_version"]))
+                self.assertEqual(("ci_post_merge_record", 2), (record["kind"], record["schema_version"]))
 
     def test_the_delayed_admission_records_both_heads(self) -> None:
         record = json.loads((REPLAY / "post-merge-record-delayed-admission.json").read_text(encoding="utf-8"))

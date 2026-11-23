@@ -46,27 +46,27 @@ use serde_json::{Value, json};
 use crate::common::memory::{Fault, MemoryStore, Op};
 use crate::common::{Commits, Corpus, ready};
 
-const ENV: &str = "wsl2-ubuntu";
-const ANCHOR_KEY: &str = "rb/anchors/wsl2-ubuntu.json";
+pub(crate) const ENV: &str = "wsl2-ubuntu";
+pub(crate) const ANCHOR_KEY: &str = "rb/anchors/wsl2-ubuntu.json";
 
 /// Commit `n` of `c1 <- c2 <- c3`, with `c4` a side branch from `c1`.
-fn commit(n: u8) -> String {
+pub(crate) fn commit(n: u8) -> String {
     format!("{n}").repeat(40)
 }
 
-fn tree(n: u8) -> String {
+pub(crate) fn tree(n: u8) -> String {
     ["a", "b", "c", "d"][usize::from(n - 1)].repeat(40)
 }
 
-fn id(n: u8) -> ObjectId {
+pub(crate) fn id(n: u8) -> ObjectId {
     ObjectId(commit(n))
 }
 
-fn policy() -> EnvironmentPolicy {
+pub(crate) fn policy() -> EnvironmentPolicy {
     EnvironmentPolicy::new(ENV, &["schedule", "workflow_dispatch"])
 }
 
-fn context() -> RepositoryContext {
+pub(crate) fn context() -> RepositoryContext {
     RepositoryContext::rusty_biscuit()
 }
 
@@ -108,12 +108,12 @@ impl LocalBytes for NoForge {
     }
 }
 
-struct World {
-    store: Arc<MemoryStore>,
-    client: EvidenceClient,
+pub(crate) struct World {
+    pub(crate) store: Arc<MemoryStore>,
+    pub(crate) client: EvidenceClient,
 }
 
-fn history() -> Commits {
+pub(crate) fn history() -> Commits {
     Commits(BTreeMap::from([
         (commit(1), (tree(1), Vec::new())),
         (commit(2), (tree(2), vec![commit(1)])),
@@ -122,7 +122,7 @@ fn history() -> Commits {
     ]))
 }
 
-fn world_over(store: Arc<MemoryStore>, git: Commits) -> World {
+pub(crate) fn world_over(store: Arc<MemoryStore>, git: Commits) -> World {
     let services = Services {
         store: store.clone(),
         git: Arc::new(git),
@@ -133,7 +133,7 @@ fn world_over(store: Arc<MemoryStore>, git: Commits) -> World {
     World { store, client: EvidenceClient::new(context(), services) }
 }
 
-fn world() -> World {
+pub(crate) fn world() -> World {
     world_over(Arc::new(MemoryStore::new()), history())
 }
 
@@ -143,7 +143,7 @@ fn contract(package: &str, gate: &str) -> String {
     identity(&format!("{package}/{gate}"))
 }
 
-fn lossless(value: &Value) -> Json {
+pub(crate) fn lossless(value: &Value) -> Json {
     load_strict(value.to_string().as_bytes(), usize::MAX).expect("loads")
 }
 
@@ -196,13 +196,13 @@ fn certify(plan: &[u8], head: u8, audits: (u64, u64), gate_passed: bool) -> Vec<
 
 /// A plan at `head` executing `alpha` L1 from a full-scope fallback, and its
 /// passing certification.
-fn simple_run(head: u8) -> AnchorAdvance {
+pub(crate) fn simple_run(head: u8) -> AnchorAdvance {
     let plan = plan_bytes(head, &[("alpha", "L1", "execute", "pending", true)], anchor_entry(None, &[], &[], &[("alpha", "L1")]));
     AnchorAdvance { environment: policy(), certification: certify(&plan, head, (1, 1), true), plan }
 }
 
 fn advance(world: &World, request: &AnchorAdvance) -> Result<AdvanceOutcome, EvidenceError> {
-    ready(world.client.advance_anchor(request))
+    ready(world.client.advance_anchor(request)).map(|report| report.outcome)
 }
 
 fn resolve(world: &World, head: u8) -> AnchorResolution {
@@ -232,7 +232,7 @@ fn stored_head(world: &World) -> String {
 
 // --- Evidence ---------------------------------------------------------------
 
-fn sha256(bytes: &[u8]) -> String {
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     biscuit_hash::sha256_hash_bytes(bytes)
 }
 
@@ -310,7 +310,7 @@ fn publish(store: &MemoryStore, head: u8, package: &str, results: &[(&str, &str)
 }
 
 /// [`simple_run`] at `head`, with its passing evidence published.
-fn certified_run(world: &World, head: u8) -> AnchorAdvance {
+pub(crate) fn certified_run(world: &World, head: u8) -> AnchorAdvance {
     publish(&world.store, head, "alpha", &[("pass", &format!("run-{head}"))]);
     simple_run(head)
 }

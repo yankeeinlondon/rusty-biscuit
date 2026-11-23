@@ -359,3 +359,117 @@ test('a binding that cannot be written fails the status upload and leaves it out
     assert.equal(ledger.records['build-alpha-linux-alpha'].status, undefined);
   } finally { await fs.rm(out, {recursive: true, force: true}); }
 });
+
+// The producer's classification of a built record, as
+// `ci-build-archive.rs::BuildClassification::built` writes it.
+function builtClassification(record) {
+  return {kind: 'ci_build_classification', schema_version: 1, package: record.package, key: record.key,
+    producer: record.producer, artifact: record.artifact, outcome: 'built', stage: null,
+    completed_stages: ['preflight', 'setup', 'compile', 'archive', 'manifest'],
+    archive: {realized_digest: '0123456789abcdef', archive_blake3: 'a'.repeat(64)}, diagnostic: null};
+}
+
+// Every member of each uploaded status artifact, parsed, by artifact name.
+function statusUploads() {
+  const published = {};
+  const upload = async (name, files, root) => {
+    if (!name.startsWith('build-status-')) return;
+    published[name] = {};
+    for (const file of files) published[name][path.relative(root, file)] = JSON.parse(await fs.readFile(file, 'utf8'));
+  };
+  return {published, upload};
+}
+
+test('a built record publishes its classification in the bound status artifact, with the upload stage added', async () => {
+  const {out, verifier, records, plan} = await producedOwner(['alpha']);
+  const [record] = records;
+  try {
+    await fs.writeFile(path.join(out, `${record.artifact}.classification.json`), JSON.stringify(builtClassification(record)));
+    const bound = [];
+    const bind = async (name, dir, members) => {
+      bound.push(members);
+      await fs.writeFile(path.join(dir, 'binding.json'), '{}');
+    };
+    const {published, upload} = statusUploads();
+    assert.equal(await publish({plan, producer: 'linux', out, verifier, upload, jobStatus: 'success', bind}), true);
+    assert.deepEqual(bound, [['build-status.json', 'build-classification.json']], 'the binding lists every JSON member');
+    const artifact = published['build-status-alpha-linux-alpha'];
+    assert.deepEqual(Object.keys(artifact), ['build-status.json', 'build-classification.json', 'binding.json']);
+    assert.deepEqual(artifact['build-classification.json'], {...builtClassification(record),
+      completed_stages: ['preflight', 'setup', 'compile', 'archive', 'manifest', 'upload']});
+  } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
+test('an archive that cannot be uploaded is classified an upload infrastructure failure', async () => {
+  const {out, verifier, records, plan} = await producedOwner(['alpha']);
+  const [record] = records;
+  try {
+    await fs.writeFile(path.join(out, `${record.artifact}.classification.json`), JSON.stringify(builtClassification(record)));
+    const {published, upload} = statusUploads();
+    const refusing = async (name, ...rest) => {
+      if (name === record.artifact) throw new Error('\x1b[31mupload interrupted\x1b[0m\r\nretry later');
+      return upload(name, ...rest);
+    };
+    assert.equal(await publish({plan, producer: 'linux', out, verifier, upload: refusing, jobStatus: 'success'}), false);
+    const artifact = published['build-status-alpha-linux-alpha'];
+    assert.equal(artifact['build-status.json'].stage, 'upload');
+    assert.deepEqual(artifact['build-classification.json'], {
+      kind: 'ci_build_classification', schema_version: 1, package: 'alpha', key: 'alpha', producer: 'linux',
+      artifact: record.artifact, outcome: 'infrastructure', stage: 'upload',
+      completed_stages: ['preflight', 'setup', 'compile', 'archive', 'manifest'], archive: null,
+      diagnostic: {failure_class: 'upload-failed', compiler_code: null, text: 'Error: upload interrupted\nretry later'},
+    });
+  } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
+test('a record the owner never reached is classified cancelled or interrupted with no completed stage', async () => {
+  for (const [jobStatus, failureClass] of [['cancelled', 'cancelled'], ['failure', 'build-interrupted']]) {
+    const out = await fs.mkdtemp(path.join(os.tmpdir(), 'ci-artifacts-'));
+    try {
+      const verifier = path.join(out, 'ci-build');
+      await fs.writeFile(verifier, 'verifier');
+      const record = {package: 'gamma', producer: 'linux', key: 'g', artifact: 'build-gamma-linux-g', consumers: []};
+      const {published, upload} = statusUploads();
+      assert.equal(await publish({plan: {builds: [record]}, producer: 'linux', out, verifier, upload, jobStatus}), false);
+      const artifact = published['build-status-gamma-linux-g'];
+      assert.equal(artifact['build-status.json'].result, jobStatus === 'cancelled' ? 'cancelled' : 'failure');
+      assert.deepEqual(artifact['build-classification.json'], {
+        kind: 'ci_build_classification', schema_version: 1, package: 'gamma', key: 'g', producer: 'linux',
+        artifact: 'build-gamma-linux-g', outcome: 'infrastructure', stage: 'preflight', completed_stages: [],
+        archive: null,
+        diagnostic: {failure_class: failureClass, compiler_code: null,
+          text: `owner concluded ${jobStatus} before writing a status`},
+      }, jobStatus);
+    } finally { await fs.rm(out, {recursive: true, force: true}); }
+  }
+});
+
+test("a producer's failure classification is published as written", async () => {
+  const out = await fs.mkdtemp(path.join(os.tmpdir(), 'ci-artifacts-'));
+  try {
+    const verifier = path.join(out, 'ci-build');
+    await fs.writeFile(verifier, 'verifier');
+    const record = {package: 'delta', producer: 'linux', key: 'd', artifact: 'build-delta-linux-d', consumers: []};
+    const failed = {...builtClassification(record), outcome: 'compile-failed', stage: 'compile',
+      completed_stages: ['preflight', 'setup'], archive: null,
+      diagnostic: {failure_class: 'compiler-error', compiler_code: 'E0308', text: 'error[E0308]: mismatched types'}};
+    await fs.writeFile(path.join(out, `${record.artifact}.status.json`), JSON.stringify({...record, result: 'failure', stage: 'compile'}));
+    await fs.writeFile(path.join(out, `${record.artifact}.classification.json`), JSON.stringify(failed));
+    const {published, upload} = statusUploads();
+    assert.equal(await publish({plan: {builds: [record]}, producer: 'linux', out, verifier, upload, jobStatus: 'failure'}), false,
+      'a failed producer still fails the job');
+    assert.deepEqual(published['build-status-delta-linux-d']['build-classification.json'], failed);
+  } finally { await fs.rm(out, {recursive: true, force: true}); }
+});
+
+test('a diagnostic is bounded without splitting a character, and nothing printable is null', () => {
+  const {sanitizeDiagnostic} = require('./publish.cjs');
+  const many = Array.from({length: 40}, (_, index) => `line ${index}`).join('\n');
+  const cut = sanitizeDiagnostic(many);
+  assert.equal(cut.split('\n').length, 20);
+  assert(cut.endsWith('\n[truncated]'));
+  const wide = sanitizeDiagnostic('é'.repeat(4096));
+  assert(Buffer.byteLength(wide) <= 4096 && !wide.includes('�'));
+  assert.equal(sanitizeDiagnostic('\x1b[0m\r\n\x07'), null);
+  assert.equal(sanitizeDiagnostic('\x1b]8;;https://x\x07link\x1b]8;;\x1b\\ text\ttab'), 'link text\ttab');
+});

@@ -2051,6 +2051,47 @@ fn failed_and_refused_keys_report_themselves_and_let_an_unrelated_key_finish() {
     .expect("the status is JSON");
     assert_eq!(refused["stage"], "preflight");
     assert!(refused["digest"].is_null(), "a refused key realized no digest: {refused}");
+
+    // Each status has its classification beside it.
+    let built = classification(&out, "build-archive-portability-local-host-0f1e2d3c4b5a6978");
+    let manifest = read_manifest(&out.join(FIXTURE_MANIFEST)).expect("the built key's manifest");
+    assert_eq!(built["kind"], CLASSIFICATION_KIND);
+    assert_eq!(built["schema_version"], CLASSIFICATION_SCHEMA_VERSION);
+    assert_eq!((&built["outcome"], &built["stage"], &built["diagnostic"]), (&json!("built"), &Value::Null, &Value::Null));
+    assert_eq!(built["completed_stages"], json!(["preflight", "setup", "compile", "archive", "manifest"]));
+    assert_eq!(
+        built["archive"],
+        json!({"realized_digest": good["digest"], "archive_blake3": manifest.archive.blake3}),
+        "a built key names the archive its manifest verifies"
+    );
+
+    let interrupted = classification(&out, "build-no-such-package-local-host-dead0000dead0000");
+    assert_eq!(
+        (&interrupted["outcome"], &interrupted["stage"], &interrupted["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("compile"), &json!("build-interrupted")),
+        "a compile command that failed without a structured compiler error is no compile failure: {interrupted}"
+    );
+    assert_eq!(interrupted["completed_stages"], json!(["preflight", "setup"]));
+    assert!(interrupted["archive"].is_null());
+
+    let refused = classification(&out, "build-no-such-package-local-host-beef0000beef0000");
+    assert_eq!(
+        (&refused["outcome"], &refused["stage"], &refused["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("preflight"), &json!("preflight-refused"))
+    );
+    assert_eq!(refused["completed_stages"], json!([]));
+    assert!(
+        refused["diagnostic"]["text"].as_str().is_some_and(|text| text.contains("s390x-unknown-linux-gnu")),
+        "the refusal's text is the status detail, bounded: {refused}"
+    );
+}
+
+/// A record's `build-classification.json` as the producer wrote it.
+fn classification(out: &Path, artifact: &str) -> Value {
+    serde_json::from_str(
+        &fs::read_to_string(classification_path(out, artifact)).expect("every attempted key leaves a classification"),
+    )
+    .expect("the classification is JSON")
 }
 
 /// The owner matrix expands one leg per record, so a leg produces exactly the
@@ -2180,8 +2221,8 @@ fn the_hosted_wrapper_samples_each_record_through_the_shipped_sampler() {
         assert!(sample["locations"]["output"]["free_bytes"].is_u64(), "{sample}");
     }
     assert_eq!(
-        samples[1]["categories"]["metadata"]["entries"], 1,
-        "the refused record's status is already on disk when it is sampled"
+        samples[1]["categories"]["metadata"]["entries"], 2,
+        "the refused record's status and classification are already on disk when it is sampled"
     );
 }
 
@@ -3072,6 +3113,196 @@ fn an_example_include_naming_no_target_fails_the_record_at_compile() {
             .contains("no-such-example"),
         "the refusal must name the example it could not build: {status}"
     );
+    let classified = classification(&dir.path().join("out"), "build-archive-portability-local-host-0f1e2d3c4b5a6978");
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("compile"), &json!("build-interrupted")),
+        "Cargo refused the example before rustc reported anything: {classified}"
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Build classification
+// ---------------------------------------------------------------------------
+
+#[test]
+fn a_diagnostic_is_stripped_of_terminal_sequences_and_control_characters() {
+    let raw = "\u{1b}[1m\u{1b}[38;5;9merror[E0308]\u{1b}[0m: mismatched types\r\n\
+               \u{1b}]8;;https://example.invalid\u{7}link\u{1b}]8;;\u{1b}\\ text\r\
+               \ttabbed\u{0}\u{7}\u{8}\u{9b}end\n\n";
+    assert_eq!(
+        sanitize_diagnostic(raw).as_deref(),
+        Some("error[E0308]: mismatched types\nlink text\n\ttabbedend")
+    );
+    assert_eq!(sanitize_diagnostic("\u{1b}[0m\r\n\u{7}"), None, "nothing printable is no text");
+}
+
+#[test]
+fn a_long_diagnostic_is_cut_within_its_bounds_and_marked() {
+    let many: String = (0..40).map(|line| format!("line {line}\n")).collect();
+    let cut = sanitize_diagnostic(&many).expect("text");
+    assert_eq!(cut.split('\n').count(), DIAGNOSTIC_MAX_LINES);
+    assert!(cut.starts_with("line 0\n") && cut.ends_with("\n[truncated]"), "{cut}");
+
+    // A multibyte character straddling the byte bound is dropped whole.
+    let wide = "é".repeat(DIAGNOSTIC_MAX_BYTES);
+    let cut = sanitize_diagnostic(&wide).expect("text");
+    assert!(cut.len() <= DIAGNOSTIC_MAX_BYTES && cut.ends_with("\n[truncated]"), "{}", cut.len());
+    assert!(cut.trim_end_matches("\n[truncated]").chars().all(|character| character == 'é'));
+
+    let exact = "x".repeat(DIAGNOSTIC_MAX_BYTES);
+    assert_eq!(sanitize_diagnostic(&exact).as_deref(), Some(exact.as_str()), "text at the bound is kept whole");
+}
+
+#[test]
+fn the_first_error_of_a_cargo_stream_is_kept_and_a_link_failure_is_named() {
+    let mut first = None;
+    for line in [
+        r#"{"reason":"compiler-artifact","target":{"name":"dep"}}"#,
+        r#"{"reason":"compiler-message","message":{"level":"warning","message":"unused","code":null,"rendered":"warning: unused\n"}}"#,
+        r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatched types","code":{"code":"E0308","explanation":null},"rendered":"error[E0308]: mismatched types\n"}}"#,
+        r#"{"reason":"compiler-message","message":{"level":"error","message":"aborting due to 1 previous error","code":null,"rendered":"error: aborting\n"}}"#,
+        "not json at all",
+    ] {
+        relay_cargo_message(line, &mut first);
+    }
+    assert_eq!(
+        first,
+        Some(CompilerError {
+            code: Some("E0308".to_owned()),
+            rendered: Some("error[E0308]: mismatched types\n".to_owned()),
+            linker: false,
+        })
+    );
+
+    let mut link = None;
+    relay_cargo_message(
+        r#"{"reason":"compiler-message","message":{"level":"error","message":"linking with `cc` failed: exit status: 1","code":null,"rendered":"error: linking with `cc` failed\n"}}"#,
+        &mut link,
+    );
+    assert!(link.as_ref().is_some_and(|error| error.linker && error.code.is_none()), "{link:?}");
+}
+
+/// A stand-in for `cargo` or the Nextest driver: a POSIX shell script, so a
+/// classification test compiles nothing.
+#[cfg(unix)]
+fn fake_tool(dir: &Path, name: &str, body: &str) -> String {
+    use std::os::unix::fs::PermissionsExt as _;
+    let path = dir.join(name);
+    fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("writing the fake tool");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("marking the fake tool executable");
+    path.to_string_lossy().into_owned()
+}
+
+/// Produce the fixture record with fake build tools, returning the run's
+/// output, the record's status, and its classification.
+#[cfg(unix)]
+fn produce_faked(tag: &str, cargo: &str, nextest: &str) -> (std::process::Output, Value, Value) {
+    let dir = Scratch::new(tag);
+    let plan = fixture_plan(dir.path(), &host_triple());
+    let cargo = fake_tool(dir.path(), "fake-cargo", cargo);
+    let nextest = fake_tool(dir.path(), "fake-nextest", nextest);
+    let output = produce_with(dir.path(), &plan, &["--cargo", &cargo, "--nextest", &nextest]);
+    assert!(!output.status.success(), "a failed record fails the producer");
+    let out = dir.path().join("out");
+    (output, fixture_status(dir.path()), classification(&out, "build-archive-portability-local-host-0f1e2d3c4b5a6978"))
+}
+
+/// Only a structured compiler error makes a compile failure, and the record
+/// carries its code and sanitized rendering while the job log keeps reading
+/// like a build.
+#[cfg(unix)]
+#[test]
+fn a_structured_compiler_error_is_a_compile_failure_with_its_code_and_text() {
+    let message = r#"{"reason":"compiler-message","message":{"level":"error","message":"mismatched types","code":{"code":"E0308","explanation":null},"rendered":"\u001b[1merror[E0308]\u001b[0m: mismatched types\n --> src/lib.rs:1:20\n"}}"#;
+    let (output, status, classified) =
+        produce_faked("compile-failed", &format!("printf '%s\\n' '{message}'\nexit 101"), "exit 0");
+    assert_eq!((&status["result"], &status["stage"]), (&json!("failure"), &json!("compile")));
+    assert_eq!(
+        classified,
+        json!({
+            "kind": CLASSIFICATION_KIND, "schema_version": CLASSIFICATION_SCHEMA_VERSION,
+            "package": "archive-portability", "key": "0f1e2d3c4b5a6978", "producer": "local-host",
+            "artifact": "build-archive-portability-local-host-0f1e2d3c4b5a6978",
+            "outcome": "compile-failed", "stage": "compile", "completed_stages": ["preflight", "setup"],
+            "archive": null,
+            "diagnostic": {
+                "failure_class": "compiler-error", "compiler_code": "E0308",
+                "text": "error[E0308]: mismatched types\n --> src/lib.rs:1:20",
+            },
+        })
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("mismatched types"), "the rendered diagnostic reaches the job log: {stderr}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_failure_is_a_compile_failure_of_the_linker() {
+    let message = r#"{"reason":"compiler-message","message":{"level":"error","message":"linking with `cc` failed: exit status: 1","code":null,"rendered":"error: linking with `cc` failed: exit status: 1\n"}}"#;
+    let (_, status, classified) =
+        produce_faked("link-failed", "exit 0", &format!("printf '%s\\n' '{message}'\nexit 101"));
+    assert_eq!(status["stage"], "compile");
+    assert_eq!((&classified["outcome"], &classified["stage"]), (&json!("compile-failed"), &json!("compile")));
+    assert_eq!(
+        classified["diagnostic"],
+        json!({"failure_class": "linker-error", "compiler_code": null,
+               "text": "error: linking with `cc` failed: exit status: 1"})
+    );
+}
+
+/// Nextest's build-failure exit without a structured error is an interrupted
+/// build, never a compile failure.
+#[cfg(unix)]
+#[test]
+fn a_build_exit_without_a_structured_error_is_an_interrupted_build() {
+    let (_, status, classified) = produce_faked("interrupted", "exit 0", "echo 'error: runner lost' >&2\nexit 101");
+    assert_eq!(status["stage"], "compile");
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("compile"), &json!("build-interrupted"))
+    );
+    assert_eq!(classified["diagnostic"]["compiler_code"], Value::Null);
+    assert!(
+        classified["diagnostic"]["text"].as_str().is_some_and(|text| text.contains("exit code 101")),
+        "{classified}"
+    );
+}
+
+/// Nextest's archive-creation exit is an archive failure, reported to the v1
+/// status as `produce` rather than `compile`.
+#[cfg(unix)]
+#[test]
+fn an_archive_creation_failure_is_an_archive_stage_infrastructure_failure() {
+    let (_, status, classified) = produce_faked("archive-failed", "exit 0", "exit 103");
+    assert_eq!((&status["result"], &status["stage"]), (&json!("failure"), &json!("produce")));
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("archive"), &json!("archive-failed"))
+    );
+    assert_eq!(classified["completed_stages"], json!(["preflight", "setup"]));
+}
+
+/// A setup step that cannot finish is a setup failure; nothing compiles.
+#[test]
+fn a_setup_failure_is_classified_before_anything_compiles() {
+    let dir = Scratch::new("setup-failed");
+    let plan = fixture_plan(dir.path(), &host_triple());
+    // The tool config cannot be written over a directory of the same name.
+    let out = dir.path().join("out");
+    fs::create_dir_all(out.join("build-archive-portability-local-host-0f1e2d3c4b5a6978.nextest.toml"))
+        .expect("blocking the tool config");
+    let output = produce_with(dir.path(), &plan, &[]);
+    assert!(!output.status.success());
+    let status = fixture_status(dir.path());
+    assert_eq!((&status["result"], &status["stage"]), (&json!("failure"), &json!("produce")));
+    let classified = classification(&out, "build-archive-portability-local-host-0f1e2d3c4b5a6978");
+    assert_eq!(
+        (&classified["outcome"], &classified["stage"], &classified["diagnostic"]["failure_class"]),
+        (&json!("infrastructure"), &json!("setup"), &json!("setup-failed"))
+    );
+    assert_eq!(classified["completed_stages"], json!(["preflight"]));
+    assert!(!dir.path().join("target").exists(), "nothing compiled");
 }
 
 #[test]

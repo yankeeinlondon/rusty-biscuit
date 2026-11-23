@@ -2255,6 +2255,41 @@ MATRIX_ALL_REJECT = {"absent": "R", "null": "R", "whole-type": "R"}
 _MATRIX_REJECT = {**MATRIX_ALL_REJECT, "empty": "R"}
 OBSERVATION_BASE = ("observations", 0)
 
+#: The collection's top-level fields and each shape's expected outcome.
+#: `observations` records its outcomes; `check_envelope_field` tests it
+#: without `walk`.
+ENVELOPE_FIELDS = {
+    "schema_version": _MATRIX_REJECT,
+    "environment": _MATRIX_REJECT,
+    "head": _MATRIX_REJECT,
+    "tree": _MATRIX_REJECT,
+    "observations": {**MATRIX_ALL_REJECT, "one-element": None, "empty": "E"},
+}
+
+#: The fields of an observation's first report reference.
+REPORT_REFERENCE_FIELDS = {
+    "path": _MATRIX_REJECT,
+    "sha256": _MATRIX_REJECT,
+    "bytes": _MATRIX_REJECT,
+    "store": _MATRIX_REJECT,
+}
+
+#: Every field of an observation and each shape's expected outcome. The
+#: `observation_id` and `retry_of` rows document their outcomes; their test
+#: edits them without `walk` (see `check_observation_field`), and `retry_of`'s
+#: absent outcome is the hook control itself.
+OBSERVATION_FIELDS = {
+    "observation_id": _MATRIX_REJECT,
+    "retry_of": {"absent": "D", "null": "R", "whole-type": "R", "empty": "R"},
+    "producer": _MATRIX_REJECT,
+    "base": _MATRIX_REJECT,
+    "scope_identity": _MATRIX_REJECT,
+    "completion": _MATRIX_REJECT,
+    "cell": _MATRIX_REJECT,
+    "reports": {**MATRIX_ALL_REJECT, "one-element": "R", "every-element": "R", "empty": "R"},
+    "features": {"absent": "D", "null": "R", "whole-type": "R"},
+}
+
 #: Paths below the observation, `/`-separated, and each shape's expected outcome.
 PRODUCER_AND_PROOF_FIELDS = {
     "producer/kind": _MATRIX_REJECT,
@@ -2393,19 +2428,12 @@ class ObservationMatrixTests(ObservationFixture):
                 self.assertFalse(credited)
                 self.assertTrue(rejections)
 
-    R = "R"
-    ALL_REJECT = MATRIX_ALL_REJECT
-
-    def test_collection_envelope(self) -> None:
-        envelope = {
-            ("schema_version",): {**self.ALL_REJECT, "empty": "R"},
-            ("environment",): {**self.ALL_REJECT, "empty": "R"},
-            ("head",): {**self.ALL_REJECT, "empty": "R"},
-            ("tree",): {**self.ALL_REJECT, "empty": "R"},
-            ("observations",): {**self.ALL_REJECT, "one-element": None, "empty": "E"},
-        }
-        self.assert_control_credited("hook")
-        self.walk("hook", {k: v for k, v in envelope.items() if k != ("observations",)})
+    # `observations` is not walked: its empty shape is a valid zero proof that
+    # credits nothing, which `walk`'s credited/refused outcomes cannot express.
+    def check_envelope_field(self, field: str) -> None:
+        if field != "observations":
+            self.walk("hook", {(field,): ENVELOPE_FIELDS[field]})
+            return
         # An empty collection is a real "zero proof": valid, and credits nothing.
         empty = self.control("hook")
         empty["observations"] = []
@@ -2418,42 +2446,46 @@ class ObservationMatrixTests(ObservationFixture):
             self.assertFalse(credited, shape)
             self.assertTrue(rejections, shape)
 
-    def test_observation_fields(self) -> None:
-        base = ("observations", 0)
-        fields = {
-            (*base, "observation_id"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "retry_of"): {"absent": "D", "null": "R", "whole-type": "R", "empty": "R"},
-            (*base, "producer"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "base"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "scope_identity"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "completion"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "cell"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "reports"): {**self.ALL_REJECT, "one-element": "R", "every-element": "R", "empty": "R"},
-            (*base, "features"): {"absent": "D", "null": "R", "whole-type": "R"},
-        }
-        # retry_of / observation_id edits are tested on their own below: the
-        # reseal step would otherwise repair a deliberately wrong id.
-        controllable = {k: v for k, v in fields.items() if k[-1] not in ("observation_id", "retry_of")}
+    def test_every_envelope_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_envelope_field", ENVELOPE_FIELDS)
+
+    # retry_of / observation_id edits are tested by their own loops in
+    # `check_observation_field`: the reseal step `walk` performs would
+    # otherwise repair a deliberately wrong id.
+    def check_observation_field(self, field: str) -> None:
+        if field == "retry_of":
+            for shape in ("null", "whole-type", "empty"):
+                with self.subTest(shape=shape):
+                    document = self.control("hook")
+                    observation = document["observations"][0]
+                    observation["retry_of"] = None if shape == "null" else 123 if shape == "whole-type" else ""
+                    document = self.reseal(document)
+                    credited, rejections = self.credited(schema.canonical(document))
+                    self.assertFalse(credited, shape)
+                    self.assertTrue(rejections, shape)
+            return
+        if field == "observation_id":
+            for shape in ("absent", "null", "whole-type", "empty"):
+                with self.subTest(shape=shape):
+                    document = self.control("hook")
+                    observation = document["observations"][0]
+                    if shape == "absent":
+                        del observation["observation_id"]
+                    else:
+                        observation["observation_id"] = None if shape == "null" else 123 if shape == "whole-type" else ""
+                    credited, rejections = self.credited(schema.canonical(document))
+                    self.assertFalse(credited, shape)
+                    self.assertTrue(rejections, shape)
+            return
+        self.walk("hook", {(*OBSERVATION_BASE, field): OBSERVATION_FIELDS[field]})
+
+    def test_hook_control_is_credited(self) -> None:
+        """The unedited control every envelope, observation, and report
+        reference row edits."""
         self.assert_control_credited("hook")
-        self.walk("hook", controllable)
-        for shape in ("null", "whole-type", "empty"):
-            document = self.control("hook")
-            observation = document["observations"][0]
-            observation["retry_of"] = None if shape == "null" else 123 if shape == "whole-type" else ""
-            document = self.reseal(document)
-            credited, rejections = self.credited(schema.canonical(document))
-            self.assertFalse(credited, shape)
-            self.assertTrue(rejections, shape)
-        for shape in ("absent", "null", "whole-type", "empty"):
-            document = self.control("hook")
-            observation = document["observations"][0]
-            if shape == "absent":
-                del observation["observation_id"]
-            else:
-                observation["observation_id"] = None if shape == "null" else 123 if shape == "whole-type" else ""
-            credited, rejections = self.credited(schema.canonical(document))
-            self.assertFalse(credited, shape)
-            self.assertTrue(rejections, shape)
+
+    def test_every_observation_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_observation_field", OBSERVATION_FIELDS)
 
     # The producer/proof and cell matrices each give every field its own test
     # (stamped below the class), so no one test carries a whole matrix.
@@ -2473,16 +2505,11 @@ class ObservationMatrixTests(ObservationFixture):
         self.assertFalse(credited)
         self.assertTrue(rejections)
 
-    def test_report_reference_fields(self) -> None:
-        base = ("observations", 0, "reports", 0)
-        fields = {
-            (*base, "path"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "sha256"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "bytes"): {**self.ALL_REJECT, "empty": "R"},
-            (*base, "store"): {**self.ALL_REJECT, "empty": "R"},
-        }
-        self.assert_control_credited("hook")
-        self.walk("hook", fields)
+    def check_report_reference_field(self, field: str) -> None:
+        self.walk("hook", {(*OBSERVATION_BASE, "reports", 0, field): REPORT_REFERENCE_FIELDS[field]})
+
+    def test_every_report_reference_field_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_report_reference_field", REPORT_REFERENCE_FIELDS)
 
     def use_cell_control(self) -> None:
         """Replace the control with one carrying every optional cell field, so
@@ -2514,6 +2541,16 @@ stamp_row_tests(
     ObservationMatrixTests.check_producer_or_proof_field,
 )
 stamp_row_tests(ObservationMatrixTests, "test_cell_field", CELL_FIELDS, ObservationMatrixTests.check_cell_field)
+stamp_row_tests(
+    ObservationMatrixTests, "test_observation_field", OBSERVATION_FIELDS, ObservationMatrixTests.check_observation_field
+)
+stamp_row_tests(ObservationMatrixTests, "test_envelope_field", ENVELOPE_FIELDS, ObservationMatrixTests.check_envelope_field)
+stamp_row_tests(
+    ObservationMatrixTests,
+    "test_report_reference_field",
+    REPORT_REFERENCE_FIELDS,
+    ObservationMatrixTests.check_report_reference_field,
+)
 
 
 class PublicationTests(ObservationFixture):

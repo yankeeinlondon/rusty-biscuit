@@ -551,9 +551,10 @@ async fn anchors_certify_plan(args: &AnchorsCertifyArgs, path: &Path, gate_resul
             .find(|row| row.name == artifact.environment)
             .cloned()
             .ok_or_else(|| invalid(format!("{} is not in {ENVIRONMENTS_PATH}", artifact.environment)))?;
-        let outcome =
+        let report =
             client.advance_anchor(&AnchorAdvance { environment, certification: artifact.bytes, plan: plan.clone() }).await?;
-        lines.push(format!("- `{}`: {}", artifact.environment, advance_summary(&outcome)));
+        lines.push(format!("- `{}`: {}", artifact.environment, advance_summary(&report.outcome)));
+        lines.extend(report.history.iter().map(|interruption| format!("  - {interruption}")));
     }
     let summary = lines.join("\n");
     let _ = writeln!(std::io::stderr(), "{summary}");

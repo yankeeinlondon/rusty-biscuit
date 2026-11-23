@@ -14,6 +14,7 @@ mod certify;
 mod coverage;
 mod evaluate;
 mod historical;
+mod history;
 
 use std::collections::BTreeSet;
 
@@ -30,6 +31,10 @@ pub use evaluate::{
     build_status_artifact, slice_artifact,
 };
 pub use historical::{ENVIRONMENTS_PATH, HistoricalAnchor, historical_anchors};
+pub use history::{
+    CitationSource, CitationUnverified, CitedCertification, CoverageCitation, HistoryInterruption, InterruptionKind,
+    VerifiedCitation,
+};
 pub use coverage::{CellRef, CoverageDelta, CoverageRequest, coverage_delta};
 
 use crate::canonical::{Json, Object, canonical, identity, load_strict};
@@ -220,6 +225,17 @@ pub enum AdvanceOutcome {
     Refused(AdvanceRefusal),
 }
 
+/// An advance's outcome and the durable certifications it could not store.
+///
+/// `history` never changes `outcome`: a failed history write is a reporting
+/// interruption, not a reason to hold the anchor back.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AdvanceReport {
+    pub outcome: AdvanceOutcome,
+    /// Empty when every durable certification was stored or already present.
+    pub history: Vec<HistoryInterruption>,
+}
+
 /// A stored anchor: its version and either the envelope or why it does not
 /// load.
 type Stored = (ETag, Vec<u8>, Result<AnchorEnvelope, String>);
@@ -375,16 +391,20 @@ impl EvidenceClient {
     /// cannot be claimed as covered), the head is a commit whose tree is the
     /// certified tree, the run is certified, and every reusable cell it
     /// executed or reused has qualifying evidence on main at the head. The
-    /// plan is then stored by content and the envelope written with
+    /// plan is then stored by content, the certification's exact bytes are
+    /// kept as a durable claim, and the envelope written with
     /// `If-None-Match: *` or `If-Match`, only over an anchor whose head is
-    /// an ancestor. A lost race re-reads and decides again by ancestry.
+    /// an ancestor. Before a verified anchor is replaced, its certification
+    /// is kept as a durable claim too. A lost race re-reads and decides
+    /// again by ancestry. A durable claim that cannot be stored is reported
+    /// in [`AdvanceReport::history`] and changes nothing else.
     ///
     /// # Errors
     ///
     /// `InvalidInput` for a certification or plan that is invalid, mismatched,
     /// or not reproducible; `Unavailable` after [`ANCHOR_ROUNDS`] lost races;
     /// evaluation's and the store's own errors.
-    pub async fn advance_anchor(&self, request: &AnchorAdvance) -> Result<AdvanceOutcome, EvidenceError> {
+    pub async fn advance_anchor(&self, request: &AnchorAdvance) -> Result<AdvanceReport, EvidenceError> {
         let invalid = |detail: String| EvidenceError::InvalidInput(detail);
         let certification = Certification::parse(&request.certification)
             .map_err(|problems| invalid(format!("certification: {}", problems.join("; "))))?;
@@ -425,14 +445,14 @@ impl EvidenceClient {
             None => return Err(invalid(format!("certification: {} is not a commit in this repository", head.0))),
         }
         if !certification.certified || certification.audits.0 != certification.audits.1 {
-            return Ok(AdvanceOutcome::Refused(AdvanceRefusal::NotCertified(format!(
+            return Ok(unreported(AdvanceOutcome::Refused(AdvanceRefusal::NotCertified(format!(
                 "the run's gate did not pass or {} of {} required audits passed",
                 certification.audits.1, certification.audits.0
-            ))));
+            )))));
         }
         let evidence = match self.cite_evidence(&plan_value, &request.plan, &certification).await? {
             Ok(evidence) => evidence,
-            Err(refused) => return Ok(AdvanceOutcome::Refused(AdvanceRefusal::EvidenceNotQualified(refused))),
+            Err(refused) => return Ok(unreported(AdvanceOutcome::Refused(AdvanceRefusal::EvidenceNotQualified(refused)))),
         };
 
         let store = self.services.store.as_ref();
@@ -450,6 +470,18 @@ impl EvidenceClient {
         };
         let bytes = Bytes::from(envelope.to_canonical().map_err(|error| error.into_input_error("anchor"))?);
         let key = keys.anchor(&envelope.environment)?;
+        let mut history = Vec::new();
+        let mut preserved = BTreeSet::new();
+        let mut keep = async |certification: &[u8], plan_sha256: &str, history: &mut Vec<HistoryInterruption>| {
+            // A lost race re-reads the same predecessor; one write each.
+            if preserved.insert((biscuit_hash::sha256_hash_bytes(certification), plan_sha256.to_owned()))
+                && let Err(interruption) =
+                    history::preserve(store, &keys, &envelope.environment, certification, plan_sha256).await
+            {
+                history.push(interruption);
+            }
+        };
+        keep(&request.certification, &envelope.plan_sha256, &mut history).await;
         for _ in 0..ANCHOR_ROUNDS {
             let current = read_stored(store, &key).await?;
             let (created, previous, written) = match current {
@@ -458,22 +490,27 @@ impl EvidenceClient {
                 Some((etag, _, Ok(current))) => {
                     let current_head = ObjectId(current.head.clone());
                     if current_head == head {
-                        return Ok(AdvanceOutcome::Unchanged { envelope: current, etag });
+                        return Ok(AdvanceReport { outcome: AdvanceOutcome::Unchanged { envelope: current, etag }, history });
                     }
                     match self.order(&current_head, &head).await? {
-                        Some(refusal) => return Ok(AdvanceOutcome::Refused(refusal)),
-                        None => (false, Some(current_head), store.put_match(&key, &etag, bytes.clone()).await),
+                        Some(refusal) => return Ok(AdvanceReport { outcome: AdvanceOutcome::Refused(refusal), history }),
+                        None => {
+                            keep(current.certification.as_bytes(), &current.plan_sha256, &mut history).await;
+                            (false, Some(current_head), store.put_match(&key, &etag, bytes.clone()).await)
+                        }
                     }
                 }
             };
             match written {
-                Ok(PutOutcome::Written(etag)) => return Ok(advanced(created, previous, envelope, etag)),
+                Ok(PutOutcome::Written(etag)) => {
+                    return Ok(AdvanceReport { outcome: advanced(created, previous, envelope, etag), history });
+                }
                 Ok(PutOutcome::ConditionFailed) => continue,
                 Err(error) => {
                     // An ambiguous response: the write may have committed.
                     match read_stored(store, &key).await {
                         Ok(Some((etag, stored, _))) if stored == bytes => {
-                            return Ok(advanced(created, previous, envelope, etag));
+                            return Ok(AdvanceReport { outcome: advanced(created, previous, envelope, etag), history });
                         }
                         _ => return Err(error),
                     }
@@ -571,6 +608,10 @@ impl EvidenceClient {
         cited.sort();
         Ok((cited, refused))
     }
+}
+
+fn unreported(outcome: AdvanceOutcome) -> AdvanceReport {
+    AdvanceReport { outcome, history: Vec::new() }
 }
 
 fn advanced(created: bool, previous: Option<ObjectId>, envelope: AnchorEnvelope, etag: ETag) -> AdvanceOutcome {

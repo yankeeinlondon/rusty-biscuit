@@ -296,6 +296,41 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "ci_artifact_binding",
         version: 1,
     },
+    // The scoped request's run record (`post_merge_report.py`), read at 1
+    // and 2 by protected ingestion (`run_records::contracts`).
+    Generation {
+        kind: "ci_post_merge_record",
+        version: 2,
+    },
+    // A build producer's `build-classification.json`, beside its v1 status.
+    Generation {
+        kind: "ci_build_classification",
+        version: 1,
+    },
+    // The stored run-record set under `rb/runs/` and its admitted-commit
+    // index, written only by protected ingestion.
+    Generation {
+        kind: "ci_run_record_manifest",
+        version: 1,
+    },
+    Generation {
+        kind: "ci_run_record_start",
+        version: 1,
+    },
+    Generation {
+        kind: "ci_run_record_ref",
+        version: 1,
+    },
+    // What one ingestion stored for an attempt, and which attempt an
+    // ingestion run read (the ingestion workflow's source receipt).
+    Generation {
+        kind: "ci_run_record_receipt",
+        version: 1,
+    },
+    Generation {
+        kind: "ci_ingestion_source",
+        version: 1,
+    },
     // An area slice's `coverage-proof.json`, written by `ci-rollup` and read
     // by protected certification (`anchors::evaluate`).
     Generation {

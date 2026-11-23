@@ -149,6 +149,10 @@ test('records the owner never reached get synthesized statuses, and the owner me
     const beta = JSON.parse(await fs.readFile(
       path.join(uploads, 'build-status-beta-linux-k-beta', 'build-status.json'), 'utf8'));
     assert.equal(beta.result, 'cancelled');
+    const classified = JSON.parse(await fs.readFile(
+      path.join(uploads, 'build-status-beta-linux-k-beta', 'build-classification.json'), 'utf8'));
+    assert.deepEqual([classified.outcome, classified.stage, classified.completed_stages, classified.diagnostic.failure_class],
+      ['infrastructure', 'preflight', [], 'cancelled'], 'a key the runner never reached is classified, never built');
     const measured = JSON.parse(await fs.readFile(
       path.join(uploads, 'compiler-work-owner-linux', 'owner-compiler-work.json'), 'utf8'));
     assert.equal(measured.requested_records, 2);

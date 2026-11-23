@@ -10,6 +10,12 @@
 //! value comes from GitHub's own responses through [`RunArtifacts`]; an
 //! artifact's claims are checked against them, never trusted.
 
+pub mod contracts;
+#[cfg(feature = "test-fixtures")]
+pub mod fixtures;
+pub mod source;
+pub mod storage;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{Json, Object, Problem, canonical, child_pointer};
@@ -309,24 +315,62 @@ pub async fn read_admission(
     attempt: u64,
     plan_head: Option<&str>,
 ) -> Result<VerifiedAdmission, IngestFailure> {
-    let refuse = |reason: String| IngestFailure::Refused(format!("admission of run {run_id}: {reason}"));
-    let run = attempt_facts(source, run_id, attempt).await?;
-    let jobs = list_attempt_jobs(source, run_id, attempt).await.map_err(IngestFailure::Unlisted)?;
-    let listing = hosted::list_artifacts(source, run_id).await.map_err(IngestFailure::Unlisted)?;
+    let member = admission_member(source, run_id, attempt).await.map_err(|failure| match failure {
+        AdmissionRead::NotAdmitted(reason) => IngestFailure::Refused(format!("admission of run {run_id}: {reason}")),
+        AdmissionRead::Failed(failure) => failure,
+    })?;
+    verify_admission(source, git, context, &member.admission, &member.written_by, plan_head).await
+}
+
+/// The admission member attempt `attempt` reads, before any check against
+/// `main`: its exact bytes, the document they hold, and GitHub's facts of the
+/// attempt that uploaded it (an earlier one when its job was retained).
+#[derive(Debug, Clone)]
+pub struct AdmissionMember {
+    pub bytes: Vec<u8>,
+    pub admission: Admission,
+    pub written_by: RunFacts,
+}
+
+/// Why [`admission_member`] found no admission.
+#[derive(Debug)]
+pub enum AdmissionRead {
+    /// [`select_artifact`] allows no admission artifact for the attempt: it
+    /// admitted nothing (cancelled or failed before admission), or its
+    /// upload is gone.
+    NotAdmitted(String),
+    /// GitHub could not be read (`Unlisted`), or the selected artifact holds
+    /// no valid admission (`Refused`).
+    Failed(IngestFailure),
+}
+
+/// Selects and loads the admission attempt `attempt` of run `run_id` reads,
+/// as [`read_admission`] does, without verifying it.
+///
+/// # Errors
+///
+/// [`AdmissionRead`].
+pub async fn admission_member(source: &dyn RunArtifacts, run_id: u64, attempt: u64) -> Result<AdmissionMember, AdmissionRead> {
+    let refuse = |reason: String| AdmissionRead::Failed(IngestFailure::Refused(format!("admission of run {run_id}: {reason}")));
+    let run = attempt_facts(source, run_id, attempt).await.map_err(AdmissionRead::Failed)?;
+    let jobs = list_attempt_jobs(source, run_id, attempt).await.map_err(|reason| AdmissionRead::Failed(IngestFailure::Unlisted(reason)))?;
+    let listing = hosted::list_artifacts(source, run_id).await.map_err(|reason| AdmissionRead::Failed(IngestFailure::Unlisted(reason)))?;
     let (artifact, written_by) = match select_artifact(&run, &jobs, &listing, ADMISSION_ARTIFACT, Producer::Name(ADMISSION_JOB)) {
         Selection::Current(artifact) => (artifact, run),
-        Selection::Retained { artifact, source_attempt } => (artifact, attempt_facts(source, run_id, source_attempt).await?),
-        Selection::Unavailable(reason) => return Err(refuse(reason)),
+        Selection::Retained { artifact, source_attempt } => {
+            (artifact, attempt_facts(source, run_id, source_attempt).await.map_err(AdmissionRead::Failed)?)
+        }
+        Selection::Unavailable(reason) => return Err(AdmissionRead::NotAdmitted(reason)),
     };
     let members = hosted::artifact_members(source, &artifact, CONTROL_DOCUMENT_LIMIT).await.map_err(refuse)?;
     let label = format!("{}/{ADMISSION_MEMBER}", artifact.name);
     let bytes = members.get(ADMISSION_MEMBER).ok_or_else(|| refuse(format!("{} holds no {ADMISSION_MEMBER}", artifact.name)))?;
     let admission = Admission::parse(bytes, &label).map_err(refuse)?;
-    verify_admission(source, git, context, &admission, &written_by, plan_head).await
+    Ok(AdmissionMember { bytes: bytes.clone(), admission, written_by })
 }
 
 /// GitHub's facts of exactly `attempt`.
-async fn attempt_facts(source: &dyn RunArtifacts, run_id: u64, attempt: u64) -> Result<RunFacts, IngestFailure> {
+pub(crate) async fn attempt_facts(source: &dyn RunArtifacts, run_id: u64, attempt: u64) -> Result<RunFacts, IngestFailure> {
     let label = format!("/actions/runs/{run_id}/attempts/{attempt}");
     let body = source.run(run_id, Some(attempt)).await.map_err(|error| IngestFailure::Unlisted(error.to_string()))?;
     let run = RunFacts::parse(&body, &label).map_err(IngestFailure::Unlisted)?;

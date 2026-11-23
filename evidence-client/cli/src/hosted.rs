@@ -1,6 +1,8 @@
-//! `hosted emit`, `hosted command-proof`, and `hosted ingest`: a hosted
-//! cell's evidence artifacts, and their protected import. Their protocol
-//! is in `evidence-client/docs/cli.md` and `evidence-client/docs/hosted.md`.
+//! `hosted emit`, `hosted command-proof`, `hosted ingest`, and `hosted
+//! source-receipt`: a hosted cell's evidence artifacts, their protected
+//! import, and the ingestion workflow's account of which attempt it read.
+//! Their protocol is in `evidence-client/docs/cli.md` and
+//! `evidence-client/docs/hosted.md`.
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -19,6 +21,10 @@ use evidence_client::hosted::{
 };
 use evidence_client::recording::capture::{ActualBuild, GitCheckout, cargo_config_identity};
 use evidence_client::pending::{self, BundleStatus, PendingStore, TargetState};
+use evidence_client::run_records::contracts::{IngestionRun, JOB_OUTCOMES, MemberReceipt, RECEIPT_MEMBERS, RunRecordReceipt};
+use evidence_client::run_records::source::{SourceRequest, cite_receipt, source_receipt};
+use evidence_client::run_records::storage::{MemberSource, StoreOutcome, ingest_attempt};
+use evidence_client::contracts::Document;
 use evidence_client::{EvidenceError, RepositoryContext, Scope};
 
 use crate::actions::GitHubActions;
@@ -42,6 +48,10 @@ pub enum Command {
     /// Validate a workflow run's evidence artifacts against GitHub and write
     /// them to the bucket (protected default-branch jobs only).
     Ingest(IngestArgs),
+    /// Write the ingestion workflow's `source.json`: which CI attempt this
+    /// ingestion run read, from GitHub's facts alone (no bucket access).
+    #[command(name = "source-receipt")]
+    SourceReceipt(SourceReceiptArgs),
 }
 
 #[derive(Args, Debug)]
@@ -174,12 +184,51 @@ pub struct IngestArgs {
     /// Refuse manual recovery unless canonical main matches this exact SHA.
     #[arg(long)]
     expected_main: Option<String>,
+    /// Exact-attempt ingestion only: also store the attempt's run records
+    /// under `rb/runs/` and write their receipt (`ci_run_record_receipt`)
+    /// here, whatever else fails.
+    #[arg(long, value_name = "FILE", requires_all = ["run_id", "attempt"], conflicts_with = "recent")]
+    source_receipt_out: Option<PathBuf>,
     /// The default-branch checkout whose object database answers gate-input
     /// identities (fetch the pull request head into it for identity keys)
     /// and verifies a `main` run's head as `main`'s history (it needs
     /// `main`'s full history).
     #[arg(long, default_value = ".")]
     repo: PathBuf,
+}
+
+#[derive(Args, Debug)]
+pub struct SourceReceiptArgs {
+    /// `owner/name`; `GITHUB_REPOSITORY` by default. Must be this client's
+    /// repository.
+    #[arg(long)]
+    repository: Option<String>,
+    /// The CI run the ingestion read.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    source_run_id: u64,
+    /// Its exact attempt.
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    source_attempt: u64,
+    /// This ingestion run (`GITHUB_RUN_ID`).
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    ingestion_run_id: u64,
+    /// Its attempt (`GITHUB_RUN_ATTEMPT`).
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u64).range(1..))]
+    ingestion_attempt: u64,
+    /// The event that started it (`GITHUB_EVENT_NAME`).
+    #[arg(long, value_parser = ["workflow_run", "workflow_dispatch"])]
+    ingestion_event: String,
+    /// The protected `ingest` job's result.
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(JOB_OUTCOMES))]
+    ingest_outcome: String,
+    /// The protected `certify` job's result.
+    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(JOB_OUTCOMES))]
+    certify_outcome: String,
+    /// The run-record receipt `hosted ingest --source-receipt-out` wrote.
+    #[arg(long, value_name = "FILE")]
+    receipt: Option<PathBuf>,
+    #[arg(long, value_name = "FILE")]
+    out: PathBuf,
 }
 
 pub fn dispatch(command: &Command) -> ExitCode {
@@ -194,6 +243,7 @@ pub fn dispatch(command: &Command) -> ExitCode {
         Command::Emit(args) => runtime.block_on(emit(args)),
         Command::Proof(args) => runtime.block_on(command_proof(args)),
         Command::Ingest(args) => runtime.block_on(ingest(args)),
+        Command::SourceReceipt(args) => runtime.block_on(write_source_receipt(args)),
     }
 }
 
@@ -428,11 +478,9 @@ async fn ingest(args: &IngestArgs) -> ExitCode {
     let context = RepositoryContext::rusty_biscuit();
     let repository = args.repository.clone().or_else(|| env("GITHUB_REPOSITORY")).unwrap_or_default();
     if repository != context.full_name {
-        let _ = writeln!(
-            std::io::stderr(),
-            "error: invalid input: --repository (or GITHUB_REPOSITORY) must be {}, not '{repository}'",
-            context.full_name
-        );
+        let reason = format!("--repository (or GITHUB_REPOSITORY) must be {}, not '{repository}'", context.full_name);
+        let _ = writeln!(std::io::stderr(), "error: invalid input: {reason}");
+        refused_receipt(args, &context, &reason);
         return ExitCode::from(2);
     }
     let prepared = async {
@@ -452,6 +500,7 @@ async fn ingest(args: &IngestArgs) -> ExitCode {
         Ok(prepared) => prepared,
         Err(error) => {
             let _ = writeln!(std::io::stderr(), "error: {error}");
+            refused_receipt(args, &context, &error.to_string());
             return ExitCode::from(error.exit_code() as u8);
         }
     };
@@ -473,7 +522,16 @@ async fn ingest(args: &IngestArgs) -> ExitCode {
     let recovering = args.recent.is_some();
     let mut summaries = Vec::new();
     for (run, attempt) in runs {
-        let summary = ingest_run(&github, &context, &git, &client, &pending, &scratch, run, attempt, args.expected_main.as_deref()).await;
+        let (mut summary, collected) =
+            ingest_run(&github, &context, &git, &client, &pending, &scratch, run, attempt, args.expected_main.as_deref()).await;
+        if let (Some(path), Some(attempt)) = (&args.source_receipt_out, attempt) {
+            let outcome = store_run_records(&github, &context, &git, collected.as_ref(), run, attempt, args.expected_main.as_deref()).await;
+            let written = write_receipt(path, &outcome.receipt);
+            summary.document.insert("run_records", run_records_status(&outcome, written.as_ref().ok()));
+            if !outcome.store_failures.is_empty() || written.is_err() {
+                summary.code = EXIT_UNAVAILABLE;
+            }
+        }
         // In recovery a run that cannot be collected is reported without
         // withholding the others, and counts as a rejection, as `--recent` did.
         let code = if recovering && summary.code == EXIT_UNLISTED { EXIT_REJECTED } else { summary.code };
@@ -506,7 +564,7 @@ async fn ingest_run(
     run: u64,
     attempt: Option<u64>,
     expected_main: Option<&str>,
-) -> RunSummary {
+) -> (RunSummary, Option<Collected>) {
     let mut document = Object::new();
     document.insert("run_id", Json::uint(run));
     let failure = |mut document: Object, code: u8, reason: String| {
@@ -516,18 +574,18 @@ async fn ingest_run(
     };
     let collected: Collected = match collect_run(github, context, git, run, attempt).await {
         Ok(collected) => collected,
-        Err(IngestFailure::Unlisted(reason)) => return failure(document, EXIT_UNLISTED, format!("cannot read run {run}: {reason}")),
-        Err(IngestFailure::Refused(reason)) => return failure(document, EXIT_REFUSED, format!("not imported: {reason}")),
-        Err(IngestFailure::Git(error)) => return failure(document, EXIT_UNAVAILABLE, error.to_string()),
+        Err(IngestFailure::Unlisted(reason)) => return (failure(document, EXIT_UNLISTED, format!("cannot read run {run}: {reason}")), None),
+        Err(IngestFailure::Refused(reason)) => return (failure(document, EXIT_REFUSED, format!("not imported: {reason}")), None),
+        Err(IngestFailure::Git(error)) => return (failure(document, EXIT_UNAVAILABLE, error.to_string()), None),
     };
     for reason in &collected.rejected {
         let _ = writeln!(std::io::stderr(), "hosted ingest: rejected {reason}");
     }
     if let Err(error) = require_live_r2("hosted ingest").await {
-        return failure(document, EXIT_UNAVAILABLE, error.to_string());
+        return (failure(document, EXIT_UNAVAILABLE, error.to_string()), Some(collected));
     }
     if let Err(error) = verify_expected_main(github, expected_main).await {
-        return failure(document, EXIT_UNAVAILABLE, error.to_string());
+        return (failure(document, EXIT_UNAVAILABLE, error.to_string()), Some(collected));
     }
     let outcomes = publish_collected(&collected, client, git, pending, scratch).await;
     let mut code = if collected.rejected.is_empty() { 0 } else { EXIT_REJECTED };
@@ -619,7 +677,188 @@ async fn ingest_run(
             document.insert("audit_error", Json::string(&error.to_string()));
         }
     }
-    RunSummary { document, code }
+    (RunSummary { document, code }, Some(collected))
+}
+
+// --- run records -------------------------------------------------------------
+
+/// Stores the attempt's run records after the same fences ingestion passed:
+/// a live R2 authority and, for manual recovery, `main` still at
+/// `expected_main`. The plan is the one collection validated, if any.
+async fn store_run_records(
+    github: &GitHubActions,
+    context: &RepositoryContext,
+    git: &dyn GitObjects,
+    collected: Option<&Collected>,
+    run: u64,
+    attempt: u64,
+    expected_main: Option<&str>,
+) -> StoreOutcome {
+    let fenced = async {
+        require_live_r2("store run records").await?;
+        verify_expected_main(github, expected_main).await?;
+        store()
+    }
+    .await;
+    let store = match fenced {
+        Ok(store) => store,
+        Err(error) => {
+            let reason = format!("run records not stored: {error}");
+            let _ = writeln!(std::io::stderr(), "hosted ingest: {reason}");
+            return StoreOutcome { receipt: refused(context, run, attempt, &reason), store_failures: vec![reason] };
+        }
+    };
+    let plan = match collected {
+        Some(collected) => match &collected.plan_member {
+            Some(bytes) => MemberSource::Bytes(bytes.clone()),
+            None => MemberSource::Missing(match collected.rejected.first() {
+                Some(reason) => format!("collection read no valid plan: {reason}"),
+                None => "collection found no plan artifact".to_owned(),
+            }),
+        },
+        None => MemberSource::Unavailable("the run was not collected".to_owned()),
+    };
+    let outcome = ingest_attempt(github, git, context, &store, run, attempt, plan).await;
+    let _ = writeln!(
+        std::io::stderr(),
+        "hosted ingest: run {run} attempt {attempt}: run records {}",
+        outcome.receipt.state
+    );
+    for reason in outcome.receipt.members.iter().filter_map(|member| member.reason.as_ref().map(|reason| (member, reason))).filter(|(member, _)| member.state != "absent") {
+        let _ = writeln!(std::io::stderr(), "hosted ingest: run records: {} {}: {}", reason.0.member, reason.0.state, reason.1);
+    }
+    outcome
+}
+
+/// A `refused` receipt naming only `reason`.
+fn refused(context: &RepositoryContext, run: u64, attempt: u64, reason: &str) -> RunRecordReceipt {
+    RunRecordReceipt {
+        repository_id: context.repository_id,
+        run_id: run,
+        attempt,
+        state: "refused".to_owned(),
+        admitted_head: None,
+        members: RECEIPT_MEMBERS
+            .iter()
+            .map(|member| MemberReceipt {
+                member: (*member).to_owned(),
+                state: "missing".to_owned(),
+                sha256: None,
+                reason: Some("not written: the attempt was not stored".to_owned()),
+            })
+            .collect(),
+        reasons: vec![reason.to_owned()],
+    }
+}
+
+/// Writes a `refused` receipt when `--source-receipt-out` was asked for and
+/// ingestion could not start.
+fn refused_receipt(args: &IngestArgs, context: &RepositoryContext, reason: &str) {
+    if let (Some(path), Some(run), Some(attempt)) = (&args.source_receipt_out, args.run_id, args.attempt) {
+        let _ = write_receipt(path, &refused(context, run, attempt, reason));
+    }
+}
+
+/// Writes `receipt` atomically; its SHA-256.
+fn write_receipt(path: &std::path::Path, receipt: &RunRecordReceipt) -> Result<String, String> {
+    let written = receipt.to_canonical().map_err(|error| error.to_string()).and_then(|text| {
+        let (digest, _) = receipt.digest().map_err(|error| error.to_string())?;
+        write_atomic(path, text.as_bytes()).map(|()| digest).map_err(|error| error.to_string())
+    });
+    if let Err(error) = &written {
+        let _ = writeln!(std::io::stderr(), "hosted ingest: the run-record receipt {}: {error}", path.display());
+    }
+    written
+}
+
+/// The `run_records` member of a run's summary.
+fn run_records_status(outcome: &StoreOutcome, receipt_sha256: Option<&String>) -> Json {
+    let mut status = Object::new();
+    let receipt = &outcome.receipt;
+    status
+        .insert("state", Json::string(&receipt.state))
+        .insert("admitted_head", receipt.admitted_head.as_deref().map_or(Json::Null, Json::string))
+        .insert("receipt_sha256", receipt_sha256.map_or(Json::Null, |digest| Json::string(digest)))
+        .insert(
+            "members",
+            Json::Object(receipt.members.iter().map(|member| (member.member.clone(), Json::string(&member.state))).collect()),
+        )
+        .insert("reasons", strings(receipt.reasons.iter().cloned()));
+    Json::Object(status)
+}
+
+// --- source-receipt ----------------------------------------------------------
+
+async fn write_source_receipt(args: &SourceReceiptArgs) -> ExitCode {
+    let context = RepositoryContext::rusty_biscuit();
+    let fail = |code: u8, reason: &str| {
+        let _ = std::fs::remove_file(&args.out);
+        let _ = writeln!(std::io::stderr(), "hosted source-receipt: {reason}");
+        ExitCode::from(code)
+    };
+    let repository = args.repository.clone().or_else(|| env("GITHUB_REPOSITORY")).unwrap_or_default();
+    if repository != context.full_name {
+        return fail(2, &format!("invalid input: --repository (or GITHUB_REPOSITORY) must be {}, not '{repository}'", context.full_name));
+    }
+    let receipt = match &args.receipt {
+        Some(path) => match std::fs::metadata(path).map(|meta| meta.len()) {
+            Ok(size) if size > RunRecordReceipt::MAX_BYTES as u64 => {
+                return fail(2, &format!("invalid input: {}: {size} bytes is over the {}-byte receipt limit", path.display(), RunRecordReceipt::MAX_BYTES));
+            }
+            Ok(_) => match std::fs::read(path) {
+                Ok(bytes) => Some(bytes),
+                Err(error) => return fail(2, &format!("invalid input: {}: {error}", path.display())),
+            },
+            Err(error) => return fail(2, &format!("invalid input: {}: {error}", path.display())),
+        },
+        None => None,
+    };
+    if let Some(bytes) = &receipt
+        && let Err(reason) = cite_receipt(bytes, &context, args.source_run_id, args.source_attempt)
+    {
+        return fail(2, &format!("invalid input: {}: {reason}", args.receipt.as_ref().map(|path| path.display().to_string()).unwrap_or_default()));
+    }
+    let github = match GitHubActions::from_env(&repository, env) {
+        Ok(github) => github,
+        Err(error) => return fail(error.exit_code() as u8, &error.to_string()),
+    };
+    let request = SourceRequest {
+        ingestion: IngestionRun {
+            run_id: args.ingestion_run_id,
+            attempt: args.ingestion_attempt,
+            workflow_path: evidence_client::run_records::contracts::INGESTION_WORKFLOW_PATH.to_owned(),
+            event: args.ingestion_event.clone(),
+        },
+        run_id: args.source_run_id,
+        attempt: args.source_attempt,
+        ingest_outcome: &args.ingest_outcome,
+        certify_outcome: &args.certify_outcome,
+        receipt: receipt.as_deref(),
+    };
+    let source = match source_receipt(&github, &context, &request).await {
+        Ok(source) => source,
+        Err(IngestFailure::Unlisted(reason)) => return fail(EXIT_UNLISTED, &format!("cannot read run {}: {reason}", args.source_run_id)),
+        Err(IngestFailure::Refused(reason)) => return fail(EXIT_REFUSED, &reason),
+        Err(IngestFailure::Git(error)) => return fail(EXIT_UNAVAILABLE, &error.to_string()),
+    };
+    let text = match source.to_canonical() {
+        Ok(text) => text,
+        Err(error) => return fail(EXIT_REFUSED, &error.to_string()),
+    };
+    match write_atomic(&args.out, text.as_bytes()) {
+        Ok(()) => {
+            let _ = writeln!(
+                std::io::stderr(),
+                "hosted source-receipt: run {} attempt {}: mode {}, admission {}",
+                args.source_run_id,
+                args.source_attempt,
+                source.mode,
+                source.admission_state
+            );
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(EXIT_UNAVAILABLE, &format!("{}: {error}", args.out.display())),
+    }
 }
 
 async fn verify_expected_main(github: &dyn RunArtifacts, expected: Option<&str>) -> Result<(), EvidenceError> {

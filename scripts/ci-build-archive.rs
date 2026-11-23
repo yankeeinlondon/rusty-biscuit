@@ -632,33 +632,6 @@ fn command_line(command: &str, args: &[String]) -> String {
         .join(" ")
 }
 
-/// Run `command`, failing loudly with everything it printed.
-///
-/// A producer that swallowed a compile failure would upload an archive of the
-/// previous build, which is the one failure mode a checksum cannot detect.
-fn run(command: &str, args: &[String], cwd: &Path, env: &[(String, OsString)]) -> Result<()> {
-    let mut process = Command::new(command);
-    process.args(args).current_dir(cwd);
-    for (name, value) in env {
-        process.env(name, value);
-    }
-    let status = process
-        .stdout(Stdio::inherit())
-        .stderr(Stdio::inherit())
-        .status()
-        .with_context(|| format!("running `{}`", command_line(command, args)))?;
-    if !status.success() {
-        bail!(
-            "`{}` failed with {}",
-            command_line(command, args),
-            status
-                .code()
-                .map_or_else(|| "a signal".to_owned(), |code| format!("exit code {code}"))
-        );
-    }
-    Ok(())
-}
-
 fn capture(command: &str, args: &[String], cwd: &Path) -> Result<String> {
     let output = Command::new(command)
         .args(args)
@@ -962,7 +935,328 @@ fn measurement_env(
     Ok(Some(dir))
 }
 
+// ---------------------------------------------------------------------------
+// Build classification
+// ---------------------------------------------------------------------------
+
+/// The `kind` of [`BuildClassification`], `evidence_client::run_records::BuildClassification::KIND`.
+pub const CLASSIFICATION_KIND: &str = "ci_build_classification";
+
+/// Bumped whenever `build-classification.json`'s field set changes. The
+/// status document stays at [`BUILD_STATUS_SCHEMA_VERSION`]; the
+/// classification is its versioned sibling.
+pub const CLASSIFICATION_SCHEMA_VERSION: u32 = 1;
+
+/// A diagnostic excerpt's bounds after sanitization
+/// (`evidence_client::run_records::DIAGNOSTIC_MAX_BYTES` and `_LINES`).
+pub const DIAGNOSTIC_MAX_BYTES: usize = 4096;
+pub const DIAGNOSTIC_MAX_LINES: usize = 20;
+const TRUNCATION_MARK: &str = "[truncated]";
+
+/// `NextestExitCode::ARCHIVE_CREATION_FAILED`: the build finished and writing
+/// the archive did not. `BUILD_FAILED` (101) is a compile-stage exit, which
+/// only a structured compiler error turns into a compile failure.
+const NEXTEST_ARCHIVE_CREATION_FAILED: i32 = 103;
+
+/// The verified archive a built record left: `Manifest::digest` and
+/// `Manifest::archive.blake3`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ArchiveIdentity {
+    pub realized_digest: String,
+    pub archive_blake3: String,
+}
+
+/// A bounded, sanitized account of why a record stopped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diagnostic {
+    pub failure_class: String,
+    /// A rustc error code such as `E0308`, when the first error had one.
+    pub compiler_code: Option<String>,
+    /// [`sanitize_diagnostic`]'s output; `None` when nothing printable was left.
+    pub text: Option<String>,
+}
+
+/// `<artifact>.classification.json`, published as `build-classification.json`
+/// beside the record's status (`ci_build_classification` version 1).
+///
+/// The Rust contract (`evidence_client::run_records::BuildClassification`)
+/// is the reader: `stage` is null exactly for a built archive and is never one
+/// of `completed_stages`; a compile failure stops at `compile` with a
+/// compiler or linker diagnostic; `archive` is given exactly when built.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildClassification {
+    pub kind: String,
+    pub schema_version: u32,
+    pub package: String,
+    pub key: String,
+    pub producer: String,
+    pub artifact: String,
+    /// `built`, `compile-failed`, or `infrastructure`.
+    pub outcome: String,
+    pub stage: Option<String>,
+    /// The stages this producer finished, in order. `upload` is the
+    /// workflow's, appended when it publishes the archive.
+    pub completed_stages: Vec<String>,
+    pub archive: Option<ArchiveIdentity>,
+    pub diagnostic: Option<Diagnostic>,
+}
+
+impl BuildClassification {
+    fn of(record: &BuildRecord, completed: &[&str]) -> Self {
+        Self {
+            kind: CLASSIFICATION_KIND.to_owned(),
+            schema_version: CLASSIFICATION_SCHEMA_VERSION,
+            package: record.package.clone(),
+            key: record.key.clone(),
+            producer: record.producer.clone(),
+            artifact: record.artifact.clone(),
+            outcome: "built".to_owned(),
+            stage: None,
+            completed_stages: completed.iter().map(|stage| (*stage).to_owned()).collect(),
+            archive: None,
+            diagnostic: None,
+        }
+    }
+
+    fn built(record: &BuildRecord, completed: &[&str], manifest: &Manifest) -> Self {
+        Self {
+            archive: Some(ArchiveIdentity {
+                realized_digest: manifest.digest.clone(),
+                archive_blake3: manifest.archive.blake3.clone(),
+            }),
+            ..Self::of(record, completed)
+        }
+    }
+
+    fn failed(record: &BuildRecord, completed: &[&str], failure: &StageFailure) -> Self {
+        let detail = format!("{:#}", failure.error);
+        let diagnostic = match &failure.compiler {
+            Some(error) => Diagnostic {
+                failure_class: if error.linker { "linker-error" } else { "compiler-error" }.to_owned(),
+                compiler_code: error.code.clone(),
+                text: error.rendered.as_deref().and_then(sanitize_diagnostic).or_else(|| sanitize_diagnostic(&detail)),
+            },
+            None => Diagnostic {
+                failure_class: match failure.stage {
+                    "preflight" => "preflight-refused",
+                    "setup" => "setup-failed",
+                    "archive" => "archive-failed",
+                    "manifest" => "manifest-failed",
+                    _ => "build-interrupted",
+                }
+                .to_owned(),
+                compiler_code: None,
+                text: sanitize_diagnostic(&detail),
+            },
+        };
+        Self {
+            outcome: if failure.compiler.is_some() { "compile-failed" } else { "infrastructure" }.to_owned(),
+            stage: Some(failure.stage.to_owned()),
+            diagnostic: Some(diagnostic),
+            ..Self::of(record, completed)
+        }
+    }
+}
+
+/// Where a produced record's classification is written, beside its status.
+pub fn classification_path(out_dir: &Path, artifact: &str) -> PathBuf {
+    out_dir.join(format!("{artifact}.classification.json"))
+}
+
+/// `text` as a record may carry it: terminal sequences (CSI, OSC, and any
+/// other escape) and every control character but newline and tab removed,
+/// line endings normalized, at most [`DIAGNOSTIC_MAX_LINES`] lines and
+/// [`DIAGNOSTIC_MAX_BYTES`] bytes, never split inside a UTF-8 character. A
+/// cut excerpt ends with a truncation line, room for which is taken from the
+/// bounds so the marked excerpt still fits them. `None` when nothing
+/// printable remains.
+pub fn sanitize_diagnostic(text: &str) -> Option<String> {
+    let mut clean = String::with_capacity(text.len().min(DIAGNOSTIC_MAX_BYTES * 2));
+    let mut chars = text.chars().peekable();
+    while let Some(character) = chars.next() {
+        match character {
+            '\u{1b}' => match chars.next() {
+                // CSI: parameters and intermediates, then one final byte.
+                Some('[') => {
+                    for next in chars.by_ref() {
+                        if ('\u{40}'..='\u{7e}').contains(&next) {
+                            break;
+                        }
+                    }
+                }
+                // OSC (and the other string sequences): up to BEL or ST.
+                Some(']' | 'P' | '_' | '^' | 'X') => {
+                    while let Some(next) = chars.next() {
+                        if next == '\u{7}' || (next == '\u{1b}' && chars.next_if_eq(&'\\').is_some()) {
+                            break;
+                        }
+                    }
+                }
+                _ => {}
+            },
+            '\r' => {
+                chars.next_if_eq(&'\n');
+                clean.push('\n');
+            }
+            '\n' | '\t' => clean.push(character),
+            other if other.is_control() => {}
+            other => clean.push(other),
+        }
+    }
+    let clean = clean.trim_end();
+    let clean = clean.trim_start_matches('\n');
+    if clean.trim().is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = clean.split('\n').collect();
+    if clean.len() <= DIAGNOSTIC_MAX_BYTES && lines.len() <= DIAGNOSTIC_MAX_LINES {
+        return Some(clean.to_owned());
+    }
+    let budget = DIAGNOSTIC_MAX_BYTES - TRUNCATION_MARK.len() - 1;
+    let mut kept = String::new();
+    for line in lines.iter().take(DIAGNOSTIC_MAX_LINES - 1) {
+        let separator = usize::from(!kept.is_empty());
+        if kept.len() + separator + line.len() <= budget {
+            if separator == 1 {
+                kept.push('\n');
+            }
+            kept.push_str(line);
+            continue;
+        }
+        // The first line that does not fit is cut at a character boundary.
+        let room = budget.saturating_sub(kept.len() + separator);
+        let mut end = room.min(line.len());
+        while !line.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end > 0 {
+            if separator == 1 {
+                kept.push('\n');
+            }
+            kept.push_str(&line[..end]);
+        }
+        break;
+    }
+    let kept = kept.trim_end();
+    Some(if kept.is_empty() { TRUNCATION_MARK.to_owned() } else { format!("{kept}\n{TRUNCATION_MARK}") })
+}
+
+/// The first `error`-level `compiler-message` a Cargo JSON stream carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompilerError {
+    pub code: Option<String>,
+    pub rendered: Option<String>,
+    /// rustc reports a failed link as an error without a code; its message
+    /// names the linker.
+    pub linker: bool,
+}
+
+/// Where a record stopped, and the structured compiler error when a compile
+/// command carried one. `stage` is one of the stages a producer passes.
+#[derive(Debug)]
+struct StageFailure {
+    stage: &'static str,
+    compiler: Option<CompilerError>,
+    error: anyhow::Error,
+}
+
+trait AtStage<T> {
+    fn at(self, stage: &'static str) -> std::result::Result<T, StageFailure>;
+}
+
+impl<T> AtStage<T> for Result<T> {
+    fn at(self, stage: &'static str) -> std::result::Result<T, StageFailure> {
+        self.map_err(|error| StageFailure { stage, compiler: None, error })
+    }
+}
+
+/// Relay one line of a Cargo JSON stream to the job log and keep the first
+/// error. Rendered diagnostics go to stderr, as Cargo's own human output
+/// would; other build messages are dropped; a line that is not JSON is echoed
+/// so nothing a tool printed is lost.
+pub fn relay_cargo_message(line: &str, first: &mut Option<CompilerError>) {
+    let Ok(Value::Object(message)) = serde_json::from_str::<Value>(line) else {
+        if !line.trim().is_empty() {
+            eprintln!("{line}");
+        }
+        return;
+    };
+    if message.get("reason").and_then(Value::as_str) != Some("compiler-message") {
+        return;
+    }
+    let Some(diagnostic) = message.get("message") else { return };
+    let rendered = diagnostic.get("rendered").and_then(Value::as_str);
+    if let Some(rendered) = rendered {
+        eprint!("{rendered}");
+        if !rendered.ends_with('\n') {
+            eprintln!();
+        }
+    }
+    if first.is_none() && diagnostic.get("level").and_then(Value::as_str) == Some("error") {
+        let text = diagnostic.get("message").and_then(Value::as_str).unwrap_or_default();
+        *first = Some(CompilerError {
+            code: diagnostic.pointer("/code/code").and_then(Value::as_str).map(str::to_owned),
+            rendered: rendered.map(str::to_owned),
+            linker: text.starts_with("linking with `") || text.starts_with("linker `"),
+        });
+    }
+}
+
+/// Run one compile command whose stdout is a Cargo JSON message stream,
+/// failing loudly: a producer that swallowed a compile failure would upload an
+/// archive of the previous build, which is the one failure mode a checksum
+/// cannot detect.
+///
+/// Its stderr is inherited and its rendered diagnostics are relayed there, so
+/// the job log reads as an ordinary build. A failed exit is a `compile`
+/// failure, carrying the first structured error when there was one; for
+/// `nextest archive`, `archive_exit` names the exit that means the build
+/// finished and the archive did not, which without a compiler error is an
+/// `archive` failure.
+fn run_build(
+    command: &str, args: &[String], cwd: &Path, env: &[(String, OsString)], archive_exit: Option<i32>,
+) -> std::result::Result<(), StageFailure> {
+    use std::io::BufRead as _;
+
+    let shown = command_line(command, args);
+    let mut process = Command::new(command);
+    process.args(args).current_dir(cwd).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::inherit());
+    for (name, value) in env {
+        process.env(name, value);
+    }
+    let mut child = process.spawn().with_context(|| format!("running `{shown}`")).at("compile")?;
+    let mut first = None;
+    if let Some(stdout) = child.stdout.take() {
+        let mut reader = std::io::BufReader::new(stdout);
+        let mut line = Vec::new();
+        while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
+            relay_cargo_message(String::from_utf8_lossy(&line).trim_end_matches(['\r', '\n']), &mut first);
+            line.clear();
+        }
+    }
+    let status = child.wait().with_context(|| format!("waiting for `{shown}`")).at("compile")?;
+    if status.success() {
+        return Ok(());
+    }
+    let error = anyhow::anyhow!(
+        "`{shown}` failed with {}",
+        status.code().map_or_else(|| "a signal".to_owned(), |code| format!("exit code {code}"))
+    );
+    let stage = if first.is_none() && archive_exit.is_some_and(|code| status.code() == Some(code)) {
+        "archive"
+    } else {
+        "compile"
+    };
+    Err(StageFailure { stage, compiler: first, error })
+}
+
 /// Build one record's archive, sidecars, and manifest.
+///
+/// `completed` starts with the stages already passed and gains each stage as
+/// it finishes, so a failure's classification lists exactly what ran. A
+/// stage ends only when every step of it has: `compile` after the last
+/// sidecar build, although each sidecar is copied (`archive` work) as soon as
+/// it is built.
 fn produce_one(
     record: &BuildRecord,
     plan: &Plan,
@@ -970,7 +1264,8 @@ fn produce_one(
     options: &ProduceOptions,
     inherited: &[toml::Value],
     tree: &str,
-) -> Result<Manifest> {
+    completed: &mut Vec<&'static str>,
+) -> std::result::Result<Manifest, StageFailure> {
     let started = Instant::now();
     let identity = &record.identity;
 
@@ -978,10 +1273,11 @@ fn produce_one(
     // `--workspace-remap` is resolved by a consumer in another directory, and
     // every emitted file is looked up again from the manifest's own location.
     fs::create_dir_all(&options.out_dir)
-        .with_context(|| format!("creating {}", options.out_dir.display()))?;
-    let out_dir = canonical_path(&options.out_dir)?;
+        .with_context(|| format!("creating {}", options.out_dir.display()))
+        .at("setup")?;
+    let out_dir = canonical_path(&options.out_dir).at("setup")?;
     let out_dir = out_dir.as_path();
-    let workspace = canonical_path(&options.workspace)?;
+    let workspace = canonical_path(&options.workspace).at("setup")?;
     let workspace = workspace.as_path();
     let target_dir = match &options.target_dir {
         Some(path) if path.is_absolute() => path.clone(),
@@ -1000,14 +1296,27 @@ fn produce_one(
         // an archive can be inspected.
         ("NEXTEST_PROFILE".to_owned(), OsString::from("default")),
     ];
-    let observed_linker = runtime::linker(identity, workspace, &mut env)?;
-    let events = measurement_env(options, record, &mut env)?;
+    let observed_linker = runtime::linker(identity, workspace, &mut env).at("setup")?;
+    let events = measurement_env(options, record, &mut env).at("setup")?;
 
     let config_path = out_dir.join(format!("{}.nextest.toml", record.artifact));
     fs::write(&config_path, tool_config(identity, inherited))
-        .with_context(|| format!("writing {}", config_path.display()))?;
+        .with_context(|| format!("writing {}", config_path.display()))
+        .at("setup")?;
 
     let archive_path = out_dir.join(format!("{}.{}", record.artifact, identity.archive_format));
+    let (command, head) = options.nextest.split_first().context("no nextest command").at("setup")?;
+    let declared: Vec<(&String, &Sidecar)> = identity
+        .sidecars
+        .iter()
+        .map(|name| {
+            sidecars.get(name).map(|spec| (name, spec)).with_context(|| {
+                format!("sidecar '{name}' is declared by {} but is not in the sidecar table", identity.package)
+            })
+        })
+        .collect::<Result<_>>()
+        .at("setup")?;
+    completed.push("setup");
 
     // An include COPIES what the build produced, and `cargo nextest archive`
     // builds lib, bin, and test targets — never examples. A package that
@@ -1017,6 +1326,8 @@ fn produce_one(
         let mut build: Vec<String> = vec![
             "build".to_owned(),
             "--quiet".to_owned(),
+            "--message-format".to_owned(),
+            "json".to_owned(),
             "--profile".to_owned(),
             identity.profile.clone(),
             "--package".to_owned(),
@@ -1029,11 +1340,10 @@ fn produce_one(
             build.push(identity.target.clone());
         }
         build.extend(identity.features.split_whitespace().map(str::to_owned));
-        run(&options.cargo, &build, workspace, &env)?;
+        run_build(&options.cargo, &build, workspace, &env, None)?;
     }
     let setup_ms = elapsed_ms(started);
 
-    let (command, head) = options.nextest.split_first().context("no nextest command")?;
     let mut args: Vec<String> = head.to_vec();
     args.extend(
         [
@@ -1048,6 +1358,11 @@ fn produce_one(
             &identity.profile,
             "--profile",
             ARCHIVE_PROFILE,
+            // Plain `json`: `json-render-diagnostics` has Cargo render
+            // rustc's diagnostics itself and drops the `compiler-message`
+            // records a compile failure is recognized by.
+            "--cargo-message-format",
+            "json",
         ]
         .into_iter()
         .map(str::to_owned),
@@ -1063,24 +1378,23 @@ fn produce_one(
     args.extend(identity.features.split_whitespace().map(str::to_owned));
 
     let compile_started = Instant::now();
-    run(command, &args, workspace, &env)?;
+    run_build(command, &args, workspace, &env, Some(NEXTEST_ARCHIVE_CREATION_FAILED))?;
     let compile_archive_ms = elapsed_ms(compile_started);
 
-    // Sidecars
     let sidecar_started = Instant::now();
     let sidecar_dir = out_dir.join(format!("{}-sidecars", record.artifact));
     let mut emitted = Vec::new();
-    if !identity.sidecars.is_empty() {
+    if !declared.is_empty() {
         fs::create_dir_all(&sidecar_dir)
-            .with_context(|| format!("creating {}", sidecar_dir.display()))?;
+            .with_context(|| format!("creating {}", sidecar_dir.display()))
+            .at("archive")?;
     }
-    for name in &identity.sidecars {
-        let spec = sidecars.get(name).with_context(|| {
-            format!("sidecar '{name}' is declared by {} but is not in the sidecar table", identity.package)
-        })?;
+    for (name, spec) in declared {
         let mut build: Vec<String> = vec![
             "build".to_owned(),
             "--quiet".to_owned(),
+            "--message-format".to_owned(),
+            "json".to_owned(),
             "--profile".to_owned(),
             identity.profile.clone(),
             "--package".to_owned(),
@@ -1098,7 +1412,7 @@ fn produce_one(
             build.push("--bin".to_owned());
             build.push(bin.clone());
         }
-        run(&options.cargo, &build, workspace, &env)?;
+        run_build(&options.cargo, &build, workspace, &env, None)?;
 
         for bin in &spec.bins {
             let file = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
@@ -1109,19 +1423,15 @@ fn produce_one(
             built.push(profile_dir(&identity.profile));
             built.push(&file);
             let destination = sidecar_dir.join(&file);
-            fs::copy(&built, &destination).with_context(|| {
-                format!(
-                    "copying the '{name}' sidecar {} to {}",
-                    built.display(),
-                    destination.display()
-                )
-            })?;
-            emitted.push(NamedFile {
-                name: name.clone(),
-                record: file_record(out_dir, &destination)?,
-            });
+            fs::copy(&built, &destination)
+                .with_context(|| {
+                    format!("copying the '{name}' sidecar {} to {}", built.display(), destination.display())
+                })
+                .at("archive")?;
+            emitted.push(NamedFile { name: name.clone(), record: file_record(out_dir, &destination).at("archive")? });
         }
     }
+    completed.push("compile");
     emitted.sort_by(|left, right| {
         (&left.name, &left.record.file).cmp(&(&right.name, &right.record.file))
     });
@@ -1132,9 +1442,9 @@ fn produce_one(
     for entry in &identity.archive_includes {
         let relative = include_path(identity, entry);
         let path = target_dir.join(relative.replace('/', std::path::MAIN_SEPARATOR_STR));
-        let mut record = file_record(&target_dir, &path).with_context(|| {
-            format!("the declared archive include '{entry}' was not produced")
-        })?;
+        let mut record = file_record(&target_dir, &path)
+            .with_context(|| format!("the declared archive include '{entry}' was not produced"))
+            .at("archive")?;
         record.file = relative;
         runtime_assets.push(NamedFile {
             name: entry.clone(),
@@ -1144,14 +1454,14 @@ fn produce_one(
 
     let inventory_started = Instant::now();
     let scratch = out_dir.join(format!("{}-inventory", record.artifact));
-    let inventory = archive_inventory(&options.nextest, &archive_path, workspace, &scratch)?;
+    let inventory = archive_inventory(&options.nextest, &archive_path, workspace, &scratch).at("archive")?;
     let observed_runtime = runtime::observe(&[scratch.clone(), sidecar_dir.clone()]);
     let _ = fs::remove_dir_all(&scratch);
-    let observed_runtime = observed_runtime?;
+    let observed_runtime = observed_runtime.at("archive")?;
     let inventory_ms = elapsed_ms(inventory_started);
 
     let checksum_started = Instant::now();
-    let archive = file_record(out_dir, &archive_path)?;
+    let archive = file_record(out_dir, &archive_path).at("archive")?;
     let checksum_ms = elapsed_ms(checksum_started);
 
     for asset in inventory.assets {
@@ -1172,16 +1482,18 @@ fn produce_one(
     }
     runtime_assets.sort_by(|left, right| left.record.file.cmp(&right.record.file));
 
-    let compiler_work = events
-        .as_deref()
-        .map(super::read_events)
-        .transpose()?
-        .map(|events| serde_json::to_value(super::summarize(&events)))
-        .transpose()?;
+    let compiler_work = match events.as_deref() {
+        Some(dir) => {
+            let events = super::read_events(dir).at("archive")?;
+            Some(serde_json::to_value(super::summarize(&events)).map_err(anyhow::Error::from).at("archive")?)
+        }
+        None => None,
+    };
 
-    if source_tree(workspace, &plan.head)? != tree {
-        bail!("build-source-mismatch: source changed during production");
+    if source_tree(workspace, &plan.head).at("archive")? != tree {
+        return Err(anyhow::anyhow!("build-source-mismatch: source changed during production")).at("archive");
     }
+    completed.push("archive");
     let mut manifest = Manifest {
         schema_version: MANIFEST_SCHEMA_VERSION,
         key: record.key.clone(),
@@ -1234,11 +1546,11 @@ fn produce_one(
     manifest.digest = realized_digest(&manifest);
 
     let manifest_path = out_dir.join(format!("{}.manifest.json", record.artifact));
-    fs::write(
-        &manifest_path,
-        format!("{}\n", serde_json::to_string_pretty(&manifest)?),
-    )
-    .with_context(|| format!("writing {}", manifest_path.display()))?;
+    let text = serde_json::to_string_pretty(&manifest).map_err(anyhow::Error::from).at("manifest")?;
+    fs::write(&manifest_path, format!("{text}\n"))
+        .with_context(|| format!("writing {}", manifest_path.display()))
+        .at("manifest")?;
+    completed.push("manifest");
     Ok(manifest)
 }
 
@@ -1301,8 +1613,8 @@ pub fn status_path(out_dir: &Path, artifact: &str) -> PathBuf {
 /// Produce every archive this producer owns, in deterministic order.
 ///
 /// Each record is attempted independently and every one leaves a status
-/// document behind, so a failing key neither hides its own reason nor stops an
-/// unrelated key from completing (Task 4.1).
+/// document and a [`BuildClassification`] behind, so a failing key neither
+/// hides its own reason nor stops an unrelated key from completing (Task 4.1).
 ///
 /// ## Errors
 ///
@@ -1346,27 +1658,34 @@ pub fn run_produce(
 
     sample_storage(options, &["--label", "produce-start"]);
     let mut outcomes = Vec::new();
+    let mut classifications = Vec::new();
     for record in mine {
         // Per record, not once per leg: two records owned by one producer can
         // name different targets, and a refusal must be attributable to the key
         // it refused.
-        let outcome = if let Err(error) = preflight_toolchain(&record.identity, &options.workspace)
+        let (outcome, classification) = if let Err(error) = preflight_toolchain(&record.identity, &options.workspace)
         {
+            let failure = StageFailure { stage: "preflight", compiler: None, error };
             let mut status = BuildStatus::of(record, "failure", "preflight");
-            status.detail = Some(format!("{error:#}"));
-            (status, None)
+            status.detail = Some(format!("{:#}", failure.error));
+            ((status, None), BuildClassification::failed(record, &[], &failure))
         } else {
-            match produce_one(record, &plan, &sidecars, options, &inherited, &tree) {
+            let mut completed = vec!["preflight"];
+            match produce_one(record, &plan, &sidecars, options, &inherited, &tree, &mut completed) {
                 Ok(manifest) => {
                     let mut status = BuildStatus::of(record, "success", "produce");
                     status.digest = Some(manifest.digest.clone());
                     status.timings = Some(manifest.timings.clone());
-                    (status, Some(manifest))
+                    let classification = BuildClassification::built(record, &completed, &manifest);
+                    ((status, Some(manifest)), classification)
                 }
-                Err(error) => {
-                    let mut status = BuildStatus::of(record, "failure", "compile");
-                    status.detail = Some(format!("{error:#}"));
-                    (status, None)
+                Err(failure) => {
+                    // The v1 status keeps its own stage vocabulary: `compile`
+                    // only for the compile stage, `produce` for the rest.
+                    let stage = if failure.stage == "compile" { "compile" } else { "produce" };
+                    let mut status = BuildStatus::of(record, "failure", stage);
+                    status.detail = Some(format!("{:#}", failure.error));
+                    ((status, None), BuildClassification::failed(record, &completed, &failure))
                 }
             }
         };
@@ -1376,6 +1695,9 @@ pub fn run_produce(
             format!("{}\n", serde_json::to_string_pretty(&outcome.0)?),
         )
         .with_context(|| format!("writing {}", path.display()))?;
+        let path = classification_path(&options.out_dir, &record.artifact);
+        fs::write(&path, format!("{}\n", serde_json::to_string_pretty(&classification)?))
+            .with_context(|| format!("writing {}", path.display()))?;
         // After the status, so a sample taken just before a lost runner still
         // names the record it followed and how that record ended.
         let ended = format!("{}:{}", outcome.0.result, outcome.0.stage);
@@ -1384,13 +1706,15 @@ pub fn run_produce(
             &["--label", "record", "--record", &record.artifact, "--outcome", &ended],
         );
         outcomes.push(outcome);
+        classifications.push(classification);
     }
 
     if options.json {
         let document: Vec<Value> = outcomes
             .iter()
-            .map(|(status, manifest)| {
-                json!({"status": status, "manifest": manifest})
+            .zip(&classifications)
+            .map(|((status, manifest), classification)| {
+                json!({"status": status, "manifest": manifest, "classification": classification})
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&document)?);

@@ -5,6 +5,7 @@
 
 mod activation;
 mod advisory;
+mod anchor_history;
 mod anchors;
 mod append;
 mod attempt_proofs;
@@ -43,6 +44,8 @@ mod release;
 mod replay;
 mod retention;
 mod robustness;
+mod run_record_contracts;
+mod run_record_storage;
 mod run_records;
 mod test_layout;
 mod transport;

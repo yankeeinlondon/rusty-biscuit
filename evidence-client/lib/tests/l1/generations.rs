@@ -82,10 +82,10 @@ fn slice_proof_generation_matches_ci_rollup() {
 fn introduced_documents_advertise_their_current_generations_and_names_are_unique() {
     // `cell_record`, `inbox_submission`, and `hosted_observation_envelope`
     // 2 are read capabilities: writers keep version 1 until a document
-    // carries attempt proofs.
+    // carries attempt proofs. `ci_post_merge_record` is read at 1 and 2.
     const SECOND_GENERATION: &[&str] = &[
         "cell_index", "main_pointer", "sweep_manifest", "sweep_pointer", "release_manifest", "cell_record",
-        "inbox_submission", "hosted_observation_envelope",
+        "inbox_submission", "hosted_observation_envelope", "ci_post_merge_record",
     ];
     for generation in INTRODUCED {
         let expected = if SECOND_GENERATION.contains(&generation.kind) { 2 } else { 1 };
@@ -105,6 +105,26 @@ fn introduced_documents_advertise_their_current_generations_and_names_are_unique
 #[test]
 fn the_certification_outcome_the_client_writes_is_advertised() {
     assert_eq!(version("anchor_certification_outcome"), 1);
-    // Written by Python and read by no client code, so not advertised.
-    assert!(contracts::generation("ci_post_merge_record").is_none());
+}
+
+/// Protected ingestion reads the run record at 1 and 2 and writes the
+/// run-record set, so a pin advertises each generation it handles, and the
+/// Python writer's version is the one advertised.
+#[test]
+fn the_run_record_generations_are_advertised() {
+    let writer = include_str!("../../../../scripts/ci/post_merge_report.py");
+    let line = writer.lines().find(|line| line.starts_with("RECORD_SCHEMA_VERSION = ")).expect("the writer's version");
+    let written: u32 = line.trim_start_matches("RECORD_SCHEMA_VERSION = ").trim().parse().expect("an integer");
+    assert_eq!(version("ci_post_merge_record"), written);
+    assert_eq!(version("ci_post_merge_record"), 2);
+    for kind in [
+        "ci_build_classification",
+        "ci_run_record_manifest",
+        "ci_run_record_start",
+        "ci_run_record_ref",
+        "ci_run_record_receipt",
+        "ci_ingestion_source",
+    ] {
+        assert_eq!(version(kind), 1, "{kind}");
+    }
 }

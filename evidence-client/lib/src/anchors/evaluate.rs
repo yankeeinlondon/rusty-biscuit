@@ -364,7 +364,8 @@ pub struct EnvironmentOutcome {
     pub environment: String,
     pub outcome: OutcomeKind,
     /// Every reason behind a non-advancing outcome, each located by cell,
-    /// artifact, or field.
+    /// artifact, or field. An advancing outcome lists only the durable
+    /// certifications its advance could not store, which do not change it.
     pub reasons: Vec<String>,
     /// `(package, gate)` cells the certification covers.
     pub covered_cells: Vec<(String, String)>,
@@ -532,7 +533,7 @@ fn pair_of(object: &Object, pointer: &str) -> Result<Pair, String> {
     }
 }
 
-fn objects<'a>(value: Option<&'a Json>, pointer: &str) -> Result<Vec<&'a Object>, String> {
+pub(super) fn objects<'a>(value: Option<&'a Json>, pointer: &str) -> Result<Vec<&'a Object>, String> {
     let items = value.and_then(Json::as_array).ok_or_else(|| format!("{pointer} must be a list"))?;
     items
         .iter()
@@ -579,7 +580,7 @@ fn read_row<'a>(row: &'a Object, environment: &str) -> Result<Row<'a>, String> {
 }
 
 /// A source digest: `None` when absent (a historical plan) or `null`.
-fn source_digest(source: &Object, name: &str) -> Result<Option<String>, String> {
+pub(super) fn source_digest(source: &Object, name: &str) -> Result<Option<String>, String> {
     match source.get(name) {
         None | Some(Json::Null) => Ok(None),
         Some(value) => match value.as_str() {
@@ -1041,12 +1042,17 @@ impl EvidenceClient {
         };
         outcome.certification = Some(artifact);
         match self.advance_anchor(&request).await {
-            Ok(AdvanceOutcome::Created { .. }) => outcome.outcome = OutcomeKind::Created,
-            Ok(AdvanceOutcome::Advanced { .. }) => outcome.outcome = OutcomeKind::Advanced,
-            Ok(AdvanceOutcome::Unchanged { .. }) => outcome.outcome = OutcomeKind::Unchanged,
-            Ok(AdvanceOutcome::Refused(refusal)) => {
-                outcome.outcome = OutcomeKind::Refused;
-                outcome.reasons = vec![refusal_reason(&refusal)];
+            Ok(report) => {
+                match report.outcome {
+                    AdvanceOutcome::Created { .. } => outcome.outcome = OutcomeKind::Created,
+                    AdvanceOutcome::Advanced { .. } => outcome.outcome = OutcomeKind::Advanced,
+                    AdvanceOutcome::Unchanged { .. } => outcome.outcome = OutcomeKind::Unchanged,
+                    AdvanceOutcome::Refused(refusal) => {
+                        outcome.outcome = OutcomeKind::Refused;
+                        outcome.reasons = vec![refusal_reason(&refusal)];
+                    }
+                }
+                outcome.reasons.extend(report.history.iter().map(ToString::to_string));
             }
             Err(error) => {
                 outcome.outcome = OutcomeKind::Error;

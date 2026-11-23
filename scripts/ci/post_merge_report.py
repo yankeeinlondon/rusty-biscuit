@@ -21,9 +21,9 @@ never read as a value, and duplicate keys or trailing content refused by
 ## The run record
 
 `ci.yml`'s advisory `post-merge-record` job writes `post-merge-record.json`
-(`ci_post_merge_record` version 1) into `ci-post-merge-record-<attempt>`
-after earlier jobs succeed or fail. It records what this attempt observed
-and predicts no durable write:
+(`ci_post_merge_record` version 2; `record read` also accepts version 1)
+into `ci-post-merge-record-<attempt>` after earlier jobs succeed or fail. It
+records what this attempt observed and predicts no durable write:
 
 - `admission`: repository, run ID, `source_attempt` (the attempt whose
   admission this attempt kept), event, mode, triggering and admitted head,
@@ -42,9 +42,23 @@ and predicts no durable write:
   `evidence` (`failure`/`conflict` references from the plan's
   `blocking_evidence`, a `reuse` locator, or the `anchor` an inherited cell
   rests on), `job_url`, and `detail`.
-- `builds`: package, key, artifact, producer, target, profile, the owner's
-  reported `stage` and `result` (`null` when unknown), its job's conclusion
-  and URL, `source_attempt`, `detail`, and the `affected_cells` it feeds.
+- `builds`: one row per planned build, published or not: package, key,
+  artifact, the actual producer (`ubuntu-latest` for the Linux archive WSL2
+  consumes), target, profile, the owner's reported `stage` and `result`
+  (`null` when unknown), its job's conclusion and URL, `source_attempt`,
+  `detail`, and the `affected_cells` it feeds. Version 2 adds the owner's
+  `job_id` (`null` unless exactly one job owns the build), an `outcome`
+  (`BUILD_OUTCOMES`), the `completed_stages`, the verified `archive`
+  identity (exactly for `built` and `compatible-reuse`), and a bounded
+  `diagnostic` (required for `compile-failed` and `infrastructure`). They
+  come from the producer's `build-classification.json` in the bound status
+  artifact (`read_classification`); a built archive a retained job of an
+  earlier attempt uploaded is `compatible-reuse`. With nothing published, a
+  cancelled or failed owner job is an `infrastructure` interruption;
+  anything else, including a status with no classification, a wrong
+  binding, or an invalid or foreign classification, is `unavailable`, with
+  the located reason in `detail`. A version-1 row's `compile` stage could
+  label any producer error, so it proves an interrupted build at most.
 - `latency`: the run's creation time as the observed request time, the
   admission time, the earliest started native Windows producer or WSL2
   execution job (never the Linux owner that builds WSL2's archive), and the
@@ -54,8 +68,9 @@ Every input is read strictly and bound to the exact attempt's job listing:
 a slice is read only from `ci-results-<slug>-<k>`, `k` being the
 `run_attempt` of its area's audit job, and an older upload of a job that
 ran again is never read. An invalid admission, run, job listing, or plan is
-a located error and writes nothing; a missing or invalid slice or build
-status is recorded as `unavailable` with its reason. Without an admission
+a located error and writes nothing; a missing or invalid slice, build
+status, or build classification is recorded as `unavailable` with its
+reason. Without an admission
 the writer exits 4 and writes nothing. `request classify` reports a
 request's observed state; a canceled request is `superseded` only when the
 supplied replacement facts establish it, otherwise `canceled` with cause
@@ -340,11 +355,14 @@ def require_current(admitted_head: str, main_tip: Any, source: str = "--main-tip
 
 
 # ---------------------------------------------------------------------------
-# The run record (`ci_post_merge_record` version 1)
+# The run record (`ci_post_merge_record`, written at 2, read at 1 and 2)
 # ---------------------------------------------------------------------------
 
 RECORD_KIND = "ci_post_merge_record"
-RECORD_SCHEMA_VERSION = 1
+RECORD_SCHEMA_VERSION = 2
+#: The versions `read_record` accepts. A version-1 record is history: its
+#: build rows carry none of the version-2 fields.
+READABLE_RECORD_VERSIONS = (1, 2)
 RECORD_ARTIFACT = "ci-post-merge-record"
 RECORD_MEMBER = "post-merge-record.json"
 
@@ -403,6 +421,29 @@ STAGE_FAILURE_CLASSES = {
 }
 #: `build_status.RESULTS`: what a build owner's status may report.
 BUILD_RESULTS = ("success", "failure", "cancelled")
+
+#: `build-classification.json` (`ci_build_classification` version 1), the
+#: producer's own account beside `build-status.json` in the bound status
+#: artifact; `ci-build-archive.rs::BuildClassification` writes it and
+#: `evidence_client::run_records::BuildClassification` is its Rust reader.
+CLASSIFICATION_KIND = "ci_build_classification"
+CLASSIFICATION_SCHEMA_VERSION = 1
+CLASSIFICATION_MEMBER = "build-classification.json"
+#: The stages of one planned build, in the order a producer passes them.
+BUILD_STAGES = ("preflight", "setup", "compile", "archive", "manifest", "upload")
+#: A version-2 build row's outcome; a producer claims only `PRODUCER_OUTCOMES`.
+BUILD_OUTCOMES = ("built", "compatible-reuse", "compile-failed", "infrastructure", "unavailable")
+PRODUCER_OUTCOMES = ("built", "compile-failed", "infrastructure")
+DIAGNOSTIC_CLASSES = (
+    "compiler-error", "linker-error", "build-interrupted", "preflight-refused", "setup-failed",
+    "archive-failed", "manifest-failed", "upload-failed", "cancelled",
+)
+#: The classes that establish a compile failure.
+COMPILE_FAILURE_CLASSES = ("compiler-error", "linker-error")
+DIAGNOSTIC_MAX_BYTES = 4096
+DIAGNOSTIC_MAX_LINES = 20
+#: The version-2 build-row fields, after the version-1 ones.
+BUILD_V2_FIELDS = ("job_id", "outcome", "completed_stages", "archive", "diagnostic")
 #: Job statuses before a job has started on a runner.
 _UNSTARTED = ("queued", "waiting", "pending", "requested")
 
@@ -801,6 +842,167 @@ def read_area_slice(
     }
 
 
+# --- build classification (`ci_build_classification` version 1) --------------
+
+_HEX16 = re.compile(r"[0-9a-f]{16}")
+_HEX64 = re.compile(r"[0-9a-f]{64}")
+_COMPILER_CODE = re.compile(r"[A-Z][A-Za-z0-9]{4,15}")
+
+
+def _ordered_stages(value: Any) -> bool:
+    """A list of `BUILD_STAGES` in their canonical order, each once."""
+    if not isinstance(value, list) or not all(isinstance(stage, str) and stage in BUILD_STAGES for stage in value):
+        return False
+    positions = [BUILD_STAGES.index(stage) for stage in value]
+    return all(left < right for left, right in zip(positions, positions[1:]))
+
+
+def bounded_text(value: Any) -> bool:
+    """`contracts::is_bounded_text`: non-empty, within the diagnostic bounds,
+    and free of control characters other than newline and tab."""
+    import unicodedata
+
+    return (
+        isinstance(value, str) and value != ""
+        and len(value.encode("utf-8")) <= DIAGNOSTIC_MAX_BYTES
+        and len(value.split("\n")) <= DIAGNOSTIC_MAX_LINES
+        and not any(unicodedata.category(char) == "Cc" and char not in "\n\t" for char in value)
+    )
+
+
+_ARCHIVE_IDENTITY = {
+    "realized_digest": (lambda value: isinstance(value, str) and _HEX16.fullmatch(value) is not None,
+                        "16 lowercase hex digits"),
+    "archive_blake3": (lambda value: isinstance(value, str) and _HEX64.fullmatch(value) is not None,
+                       "64 lowercase hex digits"),
+}
+_DIAGNOSTIC = {
+    "failure_class": (lambda value: value in DIAGNOSTIC_CLASSES, f"one of {DIAGNOSTIC_CLASSES}"),
+    "compiler_code": (lambda value: value is None or (isinstance(value, str) and _COMPILER_CODE.fullmatch(value) is not None),
+                      "a compiler error code such as E0308, or null"),
+    "text": (lambda value: value is None or bounded_text(value),
+             f"sanitized text of at most {DIAGNOSTIC_MAX_LINES} lines and {DIAGNOSTIC_MAX_BYTES} bytes, or null"),
+}
+
+
+def _nested(value: Any, fields: dict[str, tuple[Any, str]], at: str) -> list[str]:
+    """A nullable closed object: `null`, or `fields` exactly."""
+    return [] if value is None else _shape_problems(value, fields, at)
+
+
+def outcome_problems(
+    outcome: str, stage: str | None, completed: list[str], archive: Any, diagnostic: Any, at: str
+) -> list[str]:
+    """`contracts::outcome_problems`: an archive exactly for a finished build,
+    a compiler or linker diagnostic exactly for a compile failure that never
+    completed `compile`, and no failed stage that was also completed."""
+    problems = []
+    finished = outcome in ("built", "compatible-reuse")
+    compiled = "compile" in completed
+    compile_class = isinstance(diagnostic, dict) and diagnostic.get("failure_class") in COMPILE_FAILURE_CLASSES
+    if finished != (archive is not None):
+        problems.append(f"{at}/archive: is given exactly when the outcome is built or compatible-reuse, not {outcome}")
+    if finished and not compiled:
+        problems.append(f"{at}/completed_stages: must include compile for a finished build")
+    if finished and diagnostic is not None:
+        problems.append(f"{at}/diagnostic: is null for a finished build")
+    if outcome == "compile-failed":
+        if diagnostic is None:
+            problems.append(f"{at}/diagnostic: is required for a compile failure")
+        elif not compile_class:
+            problems.append(f"{at}/diagnostic/failure_class: must be a compiler or linker error for a compile failure")
+        elif compiled or (stage is not None and stage != "compile"):
+            problems.append(f"{at}/stage: a compile failure stops at compile and never completes it")
+    if outcome == "infrastructure":
+        if diagnostic is None:
+            problems.append(f"{at}/diagnostic: is required for an infrastructure failure")
+        elif compile_class:
+            problems.append(f"{at}/diagnostic/failure_class: a structured compiler error is a compile failure, "
+                            "not infrastructure")
+    if stage is not None and stage in completed:
+        problems.append(f"{at}/stage: names a stage the build also completed")
+    return problems
+
+
+_CLASSIFICATION_FIELDS = {
+    "kind": (lambda value: True, ""),
+    "schema_version": (lambda value: True, ""),
+    "package": (_string, "a non-empty string"),
+    "key": (_string, "a non-empty string"),
+    "producer": (_string, "a non-empty string"),
+    "artifact": (_string, "a non-empty string"),
+    "outcome": (lambda value: value in PRODUCER_OUTCOMES, f"one of {PRODUCER_OUTCOMES}"),
+    "stage": (lambda value: value is None or value in BUILD_STAGES, f"one of {BUILD_STAGES} or null"),
+    "completed_stages": (_ordered_stages, "the stages completed, each once, in order"),
+    "archive": (lambda value: value is None or isinstance(value, dict), "an archive identity or null"),
+    "diagnostic": (lambda value: value is None or isinstance(value, dict), "a build diagnostic or null"),
+}
+
+
+def classification_problems(document: Any) -> list[str]:
+    """Every located problem of a `build-classification.json`; empty when valid.
+
+    Mirrors `evidence_client::run_records::BuildClassification`: `kind` and
+    `schema_version` are judged first, unknown fields are refused, and the
+    outcome invariants apply with `stage` null exactly for a built archive.
+    """
+    if not isinstance(document, dict):
+        return [f"(document): must be a {CLASSIFICATION_KIND} object"]
+    if document.get("kind") != CLASSIFICATION_KIND:
+        return [f"/kind: is {json.dumps(document.get('kind'))}, expected {CLASSIFICATION_KIND!r}"]
+    if not schema.is_version(document.get("schema_version"), CLASSIFICATION_SCHEMA_VERSION):
+        return [f"/schema_version: incompatible {CLASSIFICATION_KIND} version "
+                f"{json.dumps(document.get('schema_version'))}; this reader reads {CLASSIFICATION_SCHEMA_VERSION}"]
+    problems = _shape_problems(document, _CLASSIFICATION_FIELDS, "")
+    if problems:
+        return problems
+    problems += _nested(document["archive"], _ARCHIVE_IDENTITY, "/archive")
+    problems += _nested(document["diagnostic"], _DIAGNOSTIC, "/diagnostic")
+    if problems:
+        return problems
+    problems += outcome_problems(
+        document["outcome"], document["stage"], document["completed_stages"], document["archive"],
+        document["diagnostic"], "",
+    )
+    if (document["outcome"] == "built") == (document["stage"] is not None):
+        problems.append("/stage: is null exactly when the archive was built")
+    return problems
+
+
+def read_classification(path: Path, build: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """The classification at `path` for the planned `build`, or why it is unusable.
+
+    Returns `(document, None)` or `(None, reason)`; the reason locates the
+    member and each problem. A classification naming another record is
+    refused, as `build_status.parse` refuses such a status.
+    """
+    source = f"{path.parent.name}/{CLASSIFICATION_MEMBER}"
+    try:
+        document = schema.loads_strict(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        return None, f"{source}: (document): {error}"
+    problems = classification_problems(document)
+    if not problems:
+        problems = [
+            f"/{field}: is {json.dumps(document[field])}, but the planned build's is {json.dumps(build[field])}"
+            for field in ("package", "key", "producer", "artifact") if document[field] != build[field]
+        ]
+    if problems:
+        return None, f"{source}: " + "; ".join(problems)
+    return document, None
+
+
+def _unclassified(owner: dict[str, Any] | None) -> tuple[str, dict[str, Any] | None]:
+    """A build with no classification to read: an owner job that was
+    cancelled or failed interrupted it; otherwise nothing is known."""
+    conclusion = owner["conclusion"] if owner else None
+    if conclusion == "cancelled":
+        return "infrastructure", {"failure_class": "cancelled", "compiler_code": None, "text": None}
+    if conclusion == "failure":
+        return "infrastructure", {"failure_class": "build-interrupted", "compiler_code": None, "text": None}
+    return "unavailable", None
+
+
 def build_rows(
     plan: dict[str, Any],
     jobs: list[dict[str, Any]],
@@ -816,6 +1018,16 @@ def build_rows(
     A status is read from `build-status-{package}-{producer}-{key}` only once
     its binding proves it this attempt's or a retained job's, and then
     through `build_status.parse`, which refuses one naming another record.
+    The row's outcome is the classification beside it (`read_classification`):
+    a built archive whose bound upload came from an earlier attempt's
+    retained producer job is `compatible-reuse`, since the binding already
+    proved the same plan (so the same producer, target, and profile). With
+    no artifact or no classification, a cancelled or failed owner job is an
+    `infrastructure` interruption and anything else is `unavailable`; a
+    wrong binding, a refused status, an invalid or foreign classification,
+    or one that disagrees with its status is `unavailable` with the reason
+    in `detail`. Nothing is `built` without the archive identity a
+    classification states.
     """
     import artifact_binding
     import build_status
@@ -830,8 +1042,14 @@ def build_rows(
         directory = artifacts / name
         stage = result = detail = None
         source_attempt = owner["run_attempt"] if owner else None
+        # The outcome comes from a valid classification; without one, from
+        # the owner job when nothing was published to read (`silent`), and
+        # otherwise it is `unavailable`, `detail` saying why.
+        classification = None
+        silent = False
         if not directory.is_dir():
             detail = f"no {name} was published"
+            silent = True
         else:
             problems = artifact_binding.verify_artifact(
                 directory, run_id=run_id, attempt=attempt, admitted_head=admitted_head, plan_sha256=plan_sha256,
@@ -856,6 +1074,30 @@ def build_rows(
                     source_attempt = binding["source_attempt"]
                 except build_status.StatusError as error:
                     detail = str(error)
+                else:
+                    member = directory / CLASSIFICATION_MEMBER
+                    if not member.is_file():
+                        detail = f"{name} holds no {CLASSIFICATION_MEMBER}"
+                        silent = True
+                    else:
+                        classification, detail = read_classification(member, build)
+                        if classification is not None and (classification["outcome"] == "built") != (result == "success"):
+                            detail = (f"{name}/{CLASSIFICATION_MEMBER}: /outcome: is {classification['outcome']}, "
+                                      f"but its status reports {result}")
+                            classification = None
+        completed: list[str] = []
+        archive = None
+        if classification is not None:
+            outcome = classification["outcome"]
+            if outcome == "built" and source_attempt < attempt:
+                outcome = "compatible-reuse"
+            completed, archive, diagnostic = (
+                classification["completed_stages"], classification["archive"], classification["diagnostic"]
+            )
+        elif silent:
+            outcome, diagnostic = _unclassified(owner)
+        else:
+            outcome, diagnostic = "unavailable", None
         rows.append({
             "package": build["package"],
             "key": build["key"],
@@ -874,6 +1116,11 @@ def build_rows(
                  for consumer in build["consumers"]),
                 key=lambda key: (key["package"], key["environment"], key["gate"]),
             ),
+            "job_id": owner["id"] if owner else None,
+            "outcome": outcome,
+            "completed_stages": completed,
+            "archive": archive,
+            "diagnostic": diagnostic,
         })
     return sorted(rows, key=lambda row: (row["package"], row["producer"], row["key"]))
 
@@ -1245,6 +1492,17 @@ _RECORD_BUILD = {
     "job_conclusion": _nullable_text, "job_url": _nullable_text, "source_attempt": _nullable_positive,
     "detail": _nullable_text, "affected_cells": (_list_of(_KEY_FIELDS), "a list of cell keys"),
 }
+#: A version-2 build row: every version-1 field, then `BUILD_V2_FIELDS`.
+_RECORD_BUILD_V2 = {
+    **_RECORD_BUILD,
+    "job_id": _nullable_positive,
+    "outcome": (_member_of(BUILD_OUTCOMES), f"one of {BUILD_OUTCOMES}"),
+    "completed_stages": (_ordered_stages, "the stages completed, each once, in order"),
+    "archive": (lambda value: value is None or not _shape_problems(value, _ARCHIVE_IDENTITY, ""),
+                "an archive identity {realized_digest, archive_blake3} or null"),
+    "diagnostic": (lambda value: value is None or not _shape_problems(value, _DIAGNOSTIC, ""),
+                   "a build diagnostic {failure_class, compiler_code, text} or null"),
+}
 _RECORD_LATENCY = {
     "request_observed_at": _instant_field, "admitted_at": _instant_field,
     "first_os_start_at": _nullable_instant,
@@ -1264,10 +1522,11 @@ def record_problems(document: Any) -> list[str]:
         return [f"(document): must be a {RECORD_KIND} object"]
     if document.get("kind") != RECORD_KIND:
         return [f"/kind: is {json.dumps(document.get('kind'))}, expected {RECORD_KIND!r}"]
-    if not schema.is_version(document.get("schema_version"), RECORD_SCHEMA_VERSION):
+    version = document.get("schema_version")
+    if not any(schema.is_version(version, readable) for readable in READABLE_RECORD_VERSIONS):
         return [
             f"/schema_version: incompatible {RECORD_KIND} version "
-            f"{json.dumps(document.get('schema_version'))}; this reader reads {RECORD_SCHEMA_VERSION}"
+            f"{json.dumps(version)}; this reader reads {' and '.join(map(str, READABLE_RECORD_VERSIONS))}"
         ]
     fields: dict[str, tuple[Any, str]] = {
         "kind": (lambda value: True, ""),
@@ -1290,9 +1549,22 @@ def record_problems(document: Any) -> list[str]:
     problems += _shape_problems(document["admission"], _RECORD_ADMISSION, "/admission")
     problems += _shape_problems(document["github"], _RECORD_GITHUB, "/github")
     problems += _shape_problems(document["latency"], _RECORD_LATENCY, "/latency")
-    for name, shape in (("environments", _RECORD_ENVIRONMENT), ("cells", _RECORD_CELL), ("builds", _RECORD_BUILD)):
+    build_shape = _RECORD_BUILD_V2 if version == 2 else _RECORD_BUILD
+    for name, shape in (("environments", _RECORD_ENVIRONMENT), ("cells", _RECORD_CELL), ("builds", build_shape)):
         for index, entry in enumerate(document[name]):
             problems += _shape_problems(entry, shape, f"/{name}/{index}")
+    builds = [build for build in document["builds"] if isinstance(build, dict)]
+    identities = [(build.get("package"), build.get("producer"), build.get("key")) for build in builds]
+    if len(identities) != len(set(map(json.dumps, identities))):
+        problems.append("/builds: repeats a planned build")
+    if version == 2 and not problems:
+        for index, build in enumerate(document["builds"]):
+            at = f"/builds/{index}"
+            problems += outcome_problems(
+                build["outcome"], None, build["completed_stages"], build["archive"], build["diagnostic"], at
+            )
+            if build["outcome"] == "built" and build["result"] != "success":
+                problems.append(f"{at}/outcome: is built only over a successful status")
     planned = [document[name] is not None for name in ("plan_sha256", "scope_attempt")]
     if planned[0] != planned[1]:
         problems.append("/scope_attempt: is given exactly when /plan_sha256 is")

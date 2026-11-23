@@ -658,6 +658,43 @@ if __name__ == "__main__":
 """
 
 
+#: Every OS `cross-check` ships a leg to; one test per row where each row ships
+#: a whole leg.
+SHIPPED_OSES = ("linux", "windows", "wsl", "macos")
+
+#: The OSes whose default leg runs a relocated archive.
+ARCHIVE_OSES = ("wsl", "windows")
+
+#: Unix legs and the environment each is published for.
+UNIX_LEG_ENVIRONMENTS = {"linux": "ubuntu-latest", "macos": "macos-latest"}
+
+#: The checkout states whose branch a leg names under r2: a named branch, and
+#: a detached checkout, which names none.
+R2_CHECKOUTS = ("feature_branch", "detached")
+
+#: Legs that must run no companion suite: the OS, extra `cross-check`
+#: arguments, whether the node suites are attached, and whether the run's exit
+#: is asserted. The registry attaches these suites to `ubuntu-latest` alone; a
+#: forwarded filter no plan names is smoke, so nothing is run for it. One test
+#: per row, because each row ships a whole leg.
+COMPANION_EXCLUSIONS: dict[str, tuple[str, tuple[str, ...], bool, bool]] = {
+    "wsl": ("wsl", (), True, True),
+    "macos": ("macos", (), True, True),
+    "windows": ("windows", (), True, True),
+    "filtered_linux": ("linux", ("level2_",), True, False),
+    "linux_without_companions": ("linux", (), False, False),
+}
+
+#: Capture markers a remote leg may leave incomplete, `(before, after)`:
+#: `None` means the marker is absent. One test per row, because each row runs
+#: a whole rig leg.
+INCOMPLETE_CAPTURES: dict[str, tuple[str | None, str | None]] = {
+    "both_absent": (None, None),
+    "before_unavailable": ("unavailable", "a" * 64),
+    "after_unavailable": ("b" * 64, "unavailable"),
+}
+
+
 class CrossCheckShipTests(CrossCheckHarness):
     """What a build host is actually handed, per OS and per mode."""
 
@@ -834,26 +871,30 @@ class CrossCheckShipTests(CrossCheckHarness):
         self.assertEqual([], contacted, "no host may be contacted")
         self.assertEqual("", run["remote"])
 
-    def test_without_a_mode_every_leg_runs_and_captures_the_archive(self) -> None:
-        for os_name in ("linux", "windows", "wsl", "macos"):
-            with self.subTest(os=os_name):
-                run = self.ship(os_name)
-                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
-                self.assertIn("mode: archive", run["stdout"])
-                self.assertIn("capture begin", run["remote"])
-                self.assertIn("ci-build", run["remote"])
-                self.assertNotEqual("", run["plan"])
+    def check_default_leg_captures_the_archive(self, os_name: str) -> None:
+        """Without a mode every leg runs and captures the archive."""
+        run = self.ship(os_name)
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertIn("mode: archive", run["stdout"])
+        self.assertIn("capture begin", run["remote"])
+        self.assertIn("ci-build", run["remote"])
+        self.assertNotEqual("", run["plan"])
 
-    def test_an_explicit_archive_mode_is_the_default_sequence(self) -> None:
-        for os_name in ("wsl", "windows"):
-            with self.subTest(os=os_name):
-                default, explicit = self.ship(os_name), self.ship(os_name, "--mode", "archive")
-                self.assertEqual(0, explicit["returncode"], explicit["stdout"] + explicit["stderr"])
-                self.assertIn("mode: archive", explicit["stdout"])
-                steps = lambda text: [line for line in text.splitlines()
-                                      if re.search(r"capture|produce --plan|_ci_build_verify|just _test|--mode", line)
-                                      and "cross-check-" not in line]
-                self.assertEqual(steps(default["remote"]), steps(explicit["remote"]))
+    def test_every_os_has_its_own_default_leg_test(self) -> None:
+        assert_rows_have_tests(self, "test_default_leg_captures_the_archive", SHIPPED_OSES)
+
+    def check_explicit_archive_mode_is_the_default(self, os_name: str) -> None:
+        """An explicit archive mode is the default sequence."""
+        default, explicit = self.ship(os_name), self.ship(os_name, "--mode", "archive")
+        self.assertEqual(0, explicit["returncode"], explicit["stdout"] + explicit["stderr"])
+        self.assertIn("mode: archive", explicit["stdout"])
+        steps = lambda text: [line for line in text.splitlines()
+                              if re.search(r"capture|produce --plan|_ci_build_verify|just _test|--mode", line)
+                              and "cross-check-" not in line]
+        self.assertEqual(steps(default["remote"]), steps(explicit["remote"]))
+
+    def test_every_archive_os_has_its_own_explicit_mode_test(self) -> None:
+        assert_rows_have_tests(self, "test_explicit_archive_mode_is_the_default", ARCHIVE_OSES)
 
     def test_the_archive_leg_captures_its_facts_around_the_verified_tier(self) -> None:
         remote = self.ship("wsl")["remote"]
@@ -932,17 +973,16 @@ class CrossCheckShipTests(CrossCheckHarness):
     def test_every_captured_leg_has_its_own_bytecode_test(self) -> None:
         assert_rows_have_tests(self, "test_no_bytecode_before_the_first_command", CAPTURED_LEGS)
 
-    def test_legs_whose_cell_owes_no_companion_run_none(self) -> None:
-        # The registry attaches these suites to `ubuntu-latest` alone.
-        for os_name in ("wsl", "macos", "windows"):
-            with self.subTest(os=os_name):
-                run = self.ship(os_name, companions=self.NODE_SUITES)
-                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
-                self.assertNotIn("companion_suites.py", run["remote"])
-        # A forwarded filter no plan names is smoke, so nothing is run for it.
-        filtered = self.ship("linux", "level2_", companions=self.NODE_SUITES)
-        self.assertNotIn("companion_suites.py", filtered["remote"])
-        self.assertNotIn("companion_suites.py", self.ship("linux")["remote"])
+    def check_leg_owes_no_companion(self, row: str) -> None:
+        """A leg whose cell owes no companion suite runs none."""
+        os_name, arguments, attach, succeeds = COMPANION_EXCLUSIONS[row]
+        run = self.ship(os_name, *arguments, **({"companions": self.NODE_SUITES} if attach else {}))
+        if succeeds:
+            self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        self.assertNotIn("companion_suites.py", run["remote"])
+
+    def test_every_companion_exclusion_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_leg_owes_no_companion", COMPANION_EXCLUSIONS)
 
     def test_every_capture_declares_the_workspace_install_directories(self) -> None:
         workspace = (ROOT / "pnpm-workspace.yaml").read_text(encoding="utf-8")
@@ -1135,13 +1175,14 @@ class CrossCheckSourceIdentityTests(CrossCheckHarness):
         self.assertEqual("", run["host_dirty"])
         self.assertEqual("fixture\nlocal edit\n", run["host_readme"])
 
-    def test_no_host_is_ever_asked_to_apply_a_patch(self) -> None:
+    def check_host_applies_no_patch(self, os_name: str) -> None:
         """`git apply` over the base is what `build-source-mismatch` refuses."""
-        for os_name in ("linux", "wsl", "macos", "windows"):
-            with self.subTest(os=os_name):
-                remote = self.ship(os_name, prepare=self.dirty_tree)["remote"]
-                self.assertNotIn("git apply", remote)
-                self.assertIn("git fetch --quiet", remote)
+        remote = self.ship(os_name, prepare=self.dirty_tree)["remote"]
+        self.assertNotIn("git apply", remote)
+        self.assertIn("git fetch --quiet", remote)
+
+    def test_every_os_has_its_own_no_patch_test(self) -> None:
+        assert_rows_have_tests(self, "test_host_applies_no_patch", SHIPPED_OSES)
 
     def test_shipping_leaves_the_developers_repository_alone(self) -> None:
         """The commit is a throwaway object, not a change to the working repo."""
@@ -1157,6 +1198,14 @@ class CrossCheckSourceIdentityTests(CrossCheckHarness):
             run["local_refs"],
             "the ref the bundle was cut from must not outlive the run",
         )
+
+
+stamp_row_tests(
+    CrossCheckSourceIdentityTests,
+    "test_host_applies_no_patch",
+    SHIPPED_OSES,
+    CrossCheckSourceIdentityTests.check_host_applies_no_patch,
+)
 
 
 class CrossCheckLayoutTests(CrossCheckHarness):
@@ -1345,6 +1394,24 @@ stamp_row_tests(
     CAPTURED_LEGS,
     CrossCheckShipTests.check_leg_writes_no_bytecode,
 )
+stamp_row_tests(
+    CrossCheckShipTests,
+    "test_default_leg_captures_the_archive",
+    SHIPPED_OSES,
+    CrossCheckShipTests.check_default_leg_captures_the_archive,
+)
+stamp_row_tests(
+    CrossCheckShipTests,
+    "test_explicit_archive_mode_is_the_default",
+    ARCHIVE_OSES,
+    CrossCheckShipTests.check_explicit_archive_mode_is_the_default,
+)
+stamp_row_tests(
+    CrossCheckShipTests,
+    "test_leg_owes_no_companion",
+    COMPANION_EXCLUSIONS,
+    CrossCheckShipTests.check_leg_owes_no_companion,
+)
 
 
 class RigPublicationRunTests(CrossCheckHarness):
@@ -1446,16 +1513,17 @@ class RigPublicationRunTests(CrossCheckHarness):
         self.assertEqual(1, len(fetches), run["calls"])
         self.assertRegex(fetches[0][-2], r"^build-win-native:B:/coding/.+-reports$")
 
-    def test_the_remote_reports_are_discarded_after_each_leg(self) -> None:
-        wsl = self.leg("wsl")
+    def check_remote_reports_are_discarded(self, os_name: str) -> None:
+        """The remote reports are discarded after each leg."""
+        removal = {"wsl": "rm -rf ", "windows": "Remove-Item -Recurse -Force "}[os_name]
+        run = self.leg(os_name)
         self.assertTrue(
-            [c for c in wsl["calls"] if c["tool"] == "ssh" and c["argv"][-1].startswith("rm -rf ")
-             and "-reports" in c["argv"][-1]], wsl["calls"])
-        windows = self.leg("windows")
-        self.assertTrue(
-            [c for c in windows["calls"] if c["tool"] == "ssh"
-             and c["argv"][-1].startswith("Remove-Item -Recurse -Force ") and "-reports" in c["argv"][-1]],
-            windows["calls"])
+            [c for c in run["calls"] if c["tool"] == "ssh"
+             and c["argv"][-1].startswith(removal) and "-reports" in c["argv"][-1]],
+            run["calls"])
+
+    def test_every_archive_os_has_its_own_report_discard_test(self) -> None:
+        assert_rows_have_tests(self, "test_remote_reports_are_discarded", ARCHIVE_OSES)
 
     def test_a_completed_failure_is_published_as_a_failing_observation(self) -> None:
         run = self.leg(
@@ -1527,25 +1595,30 @@ class RigPublicationRunTests(CrossCheckHarness):
             self.assertIsNone(note, f"the r2 path must write no {name} note")
         self.assertEqual([], [r for r in run["remote_refs"] if "ci-local" in r])
 
-    def test_under_r2_a_leg_names_its_branch_and_the_client_decides_the_scope(self) -> None:
+    def check_r2_leg_names_its_branch(self, row: str) -> None:
+        """Under r2 a leg names its branch and the client decides the scope."""
         # The script never claims a scope: it names the branch it tested, and
         # the client records main for a head origin/main reaches, else that
         # branch. A detached checkout names no branch.
         def detach(repo: Path, git: Callable[..., str]) -> None:
             git("checkout", "--quiet", "--detach")
 
-        for options, expected in (({"worktree": "feature"}, ["--branch", "refs/heads/feature"]),
-                                  ({"prepare": detach}, None)):
-            with self.subTest(expected):
-                run = self.leg("wsl", client={"authority": "r2", "predecessor": "obs-9"}, **options)
-                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
-                (predecessor,) = self.client_calls(run, "retry-predecessor")
-                (publish,) = self.client_calls(run, "publish-receipt")
-                for call in (predecessor, publish):
-                    if expected is None:
-                        self.assertNotIn("--branch", call)
-                    else:
-                        self.assertEqual(expected, call[call.index("--branch"):call.index("--branch") + 2])
+        options, expected = {
+            "feature_branch": ({"worktree": "feature"}, ["--branch", "refs/heads/feature"]),
+            "detached": ({"prepare": detach}, None),
+        }[row]
+        run = self.leg("wsl", client={"authority": "r2", "predecessor": "obs-9"}, **options)
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        (predecessor,) = self.client_calls(run, "retry-predecessor")
+        (publish,) = self.client_calls(run, "publish-receipt")
+        for call in (predecessor, publish):
+            if expected is None:
+                self.assertNotIn("--branch", call)
+            else:
+                self.assertEqual(expected, call[call.index("--branch"):call.index("--branch") + 2])
+
+    def test_every_r2_checkout_has_its_own_branch_test(self) -> None:
+        assert_rows_have_tests(self, "test_r2_leg_names_its_branch", R2_CHECKOUTS)
 
     def check_r2_publisher_exit(self, code: str) -> None:
         """Under r2 the publisher's exit keeps its meaning; one test per exit
@@ -1600,26 +1673,31 @@ class RigPublicationRunTests(CrossCheckHarness):
                 for name, note in run["notes"].items():
                     self.assertIsNone(note, f"a paused leg must write no {name} note")
 
-    def test_an_incomplete_remote_capture_passes_no_fact_it_did_not_record(self) -> None:
-        for before, after in ((None, None), ("unavailable", AFTER_ := "a" * 64), (self.BEFORE, "unavailable")):
-            with self.subTest(before=before, after=after):
-                run = self.leg("windows", output=self.markers(before=before, after=after),
-                               client={"authority": "r2", "publish_exit": 3})
-                (publish,) = self.client_calls(run, "publish-receipt")
-                self.assertEqual(before not in (None, "unavailable"), "--capture-session" in publish)
-                self.assertEqual(after not in (None, "unavailable"), "--capture-after" in publish)
-                self.assertNotIn("unavailable", publish)
-        del AFTER_
+    def check_incomplete_capture(self, row: str) -> None:
+        """An incomplete remote capture passes no fact it did not record."""
+        before, after = INCOMPLETE_CAPTURES[row]
+        run = self.leg("windows", output=self.markers(before=before, after=after),
+                       client={"authority": "r2", "publish_exit": 3})
+        (publish,) = self.client_calls(run, "publish-receipt")
+        self.assertEqual(before not in (None, "unavailable"), "--capture-session" in publish)
+        self.assertEqual(after not in (None, "unavailable"), "--capture-after" in publish)
+        self.assertNotIn("unavailable", publish)
 
-    def test_every_captured_leg_is_offered_to_the_client_on_every_os(self) -> None:
-        for os_name, environment in (("linux", "ubuntu-latest"), ("macos", "macos-latest")):
-            with self.subTest(os=os_name):
-                run = self.leg(os_name, client={"authority": "r2"}, reports={"manifest": False})
-                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
-                calls = self.client_calls(run, "publish-receipt")
-                self.assertEqual(1, len(calls), run["stdout"] + run["stderr"])
-                (publish,) = calls
-                self.assertEqual(environment, publish[publish.index("--environment") + 1])
+    def test_every_incomplete_capture_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_incomplete_capture", INCOMPLETE_CAPTURES)
+
+    def check_captured_leg_is_offered_to_the_client(self, os_name: str) -> None:
+        """Every captured leg is offered to the client, on every OS."""
+        environment = UNIX_LEG_ENVIRONMENTS[os_name]
+        run = self.leg(os_name, client={"authority": "r2"}, reports={"manifest": False})
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        calls = self.client_calls(run, "publish-receipt")
+        self.assertEqual(1, len(calls), run["stdout"] + run["stderr"])
+        (publish,) = calls
+        self.assertEqual(environment, publish[publish.index("--environment") + 1])
+
+    def test_every_unix_leg_has_its_own_client_offer_test(self) -> None:
+        assert_rows_have_tests(self, "test_captured_leg_is_offered_to_the_client", UNIX_LEG_ENVIRONMENTS)
 
     # -- the activation picks the generations, or refuses writes -----------------
 
@@ -1676,12 +1754,14 @@ class RigPublicationRunTests(CrossCheckHarness):
             self.assertIsNone(note, f"a declined leg must leave no {name} note")
         self.assertEqual([], run["evidence"], "nothing is retained for a declined leg")
 
-    def test_a_failed_manifest_step_declines_but_the_tests_ran(self) -> None:
-        for os_name in ("wsl", "windows"):
-            with self.subTest(os=os_name):
-                run = self.leg(os_name, output=self.markers(manifest=1))
-                self.assertEqual(0, run["returncode"], "the tests passed, so the leg passes")
-                self.assertDeclined(run, os_name, "expected-test manifest step reported '1'")
+    def check_failed_manifest_step_declines(self, os_name: str) -> None:
+        """A failed manifest step declines, but the tests ran."""
+        run = self.leg(os_name, output=self.markers(manifest=1))
+        self.assertEqual(0, run["returncode"], "the tests passed, so the leg passes")
+        self.assertDeclined(run, os_name, "expected-test manifest step reported '1'")
+
+    def test_every_archive_os_has_its_own_failed_manifest_test(self) -> None:
+        assert_rows_have_tests(self, "test_failed_manifest_step_declines", ARCHIVE_OSES)
 
     def test_a_run_that_never_reached_its_tests_declines(self) -> None:
         run = self.leg("wsl", output="cross-check-tree: {TREE}\n", exit_code=1)
@@ -1840,6 +1920,36 @@ class RigPublicationRunTests(CrossCheckHarness):
         self.assertNotIn("reportsOut -ErrorAction", windows.split("finally")[1])
 
 
+stamp_row_tests(
+    RigPublicationRunTests,
+    "test_captured_leg_is_offered_to_the_client",
+    UNIX_LEG_ENVIRONMENTS,
+    RigPublicationRunTests.check_captured_leg_is_offered_to_the_client,
+)
+stamp_row_tests(
+    RigPublicationRunTests,
+    "test_failed_manifest_step_declines",
+    ARCHIVE_OSES,
+    RigPublicationRunTests.check_failed_manifest_step_declines,
+)
+stamp_row_tests(
+    RigPublicationRunTests,
+    "test_r2_leg_names_its_branch",
+    R2_CHECKOUTS,
+    RigPublicationRunTests.check_r2_leg_names_its_branch,
+)
+stamp_row_tests(
+    RigPublicationRunTests,
+    "test_remote_reports_are_discarded",
+    ARCHIVE_OSES,
+    RigPublicationRunTests.check_remote_reports_are_discarded,
+)
+stamp_row_tests(
+    RigPublicationRunTests,
+    "test_incomplete_capture",
+    INCOMPLETE_CAPTURES,
+    RigPublicationRunTests.check_incomplete_capture,
+)
 stamp_row_tests(
     RigPublicationRunTests,
     "test_under_r2_the_publishers_exit",
