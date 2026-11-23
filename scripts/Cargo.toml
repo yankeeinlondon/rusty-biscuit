@@ -198,6 +198,7 @@ companion-suites = [
     "distribution",
     "test_affected_scope.py",
     "test_artifact_binding.py",
+    "test_artifact_dirs.py",
     "test_build_key.py",
     "test_build_status.py",
     "test_ci_local.py",

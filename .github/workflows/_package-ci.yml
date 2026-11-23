@@ -97,11 +97,6 @@ on:
         type: string
         required: false
         default: ci-resolved-plan
-      attempt-bound:
-        description: "True only on a scoped `main` run: each producer status is uploaded with a `binding.json` naming this run, attempt, admitted head, exact plan bytes, and uploading job, which the area audit checks on a rerun attempt."
-        type: boolean
-        required: false
-        default: false
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -419,12 +414,14 @@ jobs:
             '{package: $package, job: $job, environment: $environment, result: $result, dependents: $dependents}
              + (if $detail == "" then {} else {detail: $detail} end)' \
             >"$RUNNER_TEMP/status/status.json"
-      # SCOPED RUNS ONLY. The status's name carries no attempt, so a rerun
-      # attempt cannot tell it from an earlier attempt's upload by name; the
-      # binding says which run, attempt, plan, and job wrote it (see the
-      # coverage audit's `Drop producer statuses this attempt cannot bind`).
+      # EVERY EVENT. The status's name carries no attempt, so a rerun attempt
+      # (a scoped `main` retry, or a pull request's rerun of failed jobs)
+      # cannot tell it from an earlier attempt's upload by name; the binding
+      # says which run, attempt, plan, and job wrote it, which evidence
+      # ingestion and, on a scoped run, the coverage audit's `Drop producer
+      # statuses this attempt cannot bind` read.
       - name: Bind producer status to this attempt
-        if: ${{ always() && inputs.attempt-bound && steps.cell.outputs.status_artifact != '' }}
+        if: ${{ always() && steps.cell.outputs.status_artifact != '' }}
         shell: bash
         env:
           ARTIFACT: ${{ steps.cell.outputs.status_artifact }}
@@ -1269,12 +1266,14 @@ jobs:
                 else {build: {key: $key, producer: $producer, digest: $digest}} end)
              + (if $timings == {} then {} else {timings: $timings} end)' \
             >"$RUNNER_TEMP/status/status.json"
-      # SCOPED RUNS ONLY. The status's name carries no attempt, so a rerun
-      # attempt cannot tell it from an earlier attempt's upload by name; the
-      # binding says which run, attempt, plan, and job wrote it (see the
-      # coverage audit's `Drop producer statuses this attempt cannot bind`).
+      # EVERY EVENT. The status's name carries no attempt, so a rerun attempt
+      # (a scoped `main` retry, or a pull request's rerun of failed jobs)
+      # cannot tell it from an earlier attempt's upload by name; the binding
+      # says which run, attempt, plan, and job wrote it, which evidence
+      # ingestion and, on a scoped run, the coverage audit's `Drop producer
+      # statuses this attempt cannot bind` read.
       - name: Bind producer status to this attempt
-        if: ${{ always() && inputs.attempt-bound && steps.cell.outputs.status_artifact != '' }}
+        if: ${{ always() && steps.cell.outputs.status_artifact != '' }}
         shell: bash
         env:
           ARTIFACT: ${{ steps.cell.outputs.status_artifact }}
@@ -1824,12 +1823,14 @@ jobs:
              + (if $duration == "" then {} else {duration_s: ($duration | tonumber)} end)
              + (if ($companions | length) == 0 then {} else {companions: $companions} end)' \
             >"$RUNNER_TEMP/status/status.json"
-      # SCOPED RUNS ONLY. The status's name carries no attempt, so a rerun
-      # attempt cannot tell it from an earlier attempt's upload by name; the
-      # binding says which run, attempt, plan, and job wrote it (see the
-      # coverage audit's `Drop producer statuses this attempt cannot bind`).
+      # EVERY EVENT. The status's name carries no attempt, so a rerun attempt
+      # (a scoped `main` retry, or a pull request's rerun of failed jobs)
+      # cannot tell it from an earlier attempt's upload by name; the binding
+      # says which run, attempt, plan, and job wrote it, which evidence
+      # ingestion and, on a scoped run, the coverage audit's `Drop producer
+      # statuses this attempt cannot bind` read.
       - name: Bind producer status to this attempt
-        if: ${{ always() && inputs.attempt-bound && steps.cell.outputs.status_artifact != '' }}
+        if: ${{ always() && steps.cell.outputs.status_artifact != '' }}
         shell: bash
         env:
           ARTIFACT: ${{ steps.cell.outputs.status_artifact }}
@@ -1956,7 +1957,6 @@ jobs:
       evidence-proof: ${{ inputs.evidence-proof }}
       evidence-writes: ${{ inputs.evidence-writes }}
       plan-artifact: ${{ inputs.plan-artifact }}
-      attempt-bound: ${{ inputs.attempt-bound }}
     secrets: inherit
 
   # THERE IS NO `classify` JOB HERE ANY MORE (retired D15 — judgement lives in

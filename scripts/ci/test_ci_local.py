@@ -20,6 +20,7 @@ import affected_scope  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 import tool_guard  # noqa: E402
+from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
 from tool_guard import require_tools, requires_tools  # noqa: E402
 from affected_scope import change_inventory, legacy_scope_document  # noqa: E402
 from workflow_reading import (  # noqa: E402
@@ -583,6 +584,29 @@ GUARD_PLAN = {
 }
 
 
+def _guard_cell(**changes) -> dict:
+    return {**GUARD_PLAN["cells"][0], **changes}
+
+
+#: Guard-owner cells that must launch no guard, by case.
+UNGUARDED_CELLS: dict[str, Callable[[], dict]] = {
+    # A lint cell the guard is not attached to.
+    "no attachment": lambda: _guard_cell(companions=[]),
+    "omitted companions": lambda: {
+        key: value for key, value in GUARD_PLAN["cells"][0].items() if key != "companions"
+    },
+    # The planner attaches companions before applying a prohibition, so a
+    # prohibited cell still names the guard it must not launch.
+    "prohibited": lambda: _guard_cell(
+        execution="omit",
+        origin="none",
+        state="prohibited",
+        prohibition={"owner": "ken", "reason": "fixture", "expiry": "2099-01-01"},
+    ),
+    "another environment": lambda: _guard_cell(environment="macos-latest"),
+}
+
+
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
 class ArchiveGuardLocalExecutionTests(unittest.TestCase):
     """`2026-09-19-less-brittle`: local validation of a planned guard cell.
@@ -642,31 +666,16 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
         self.guard_run(capture, arguments=("--all", "--test-only"))
         self.assertEqual([], capture["companions"])
 
-    def test_no_guard_runs_without_an_executing_ubuntu_guard_attachment(self) -> None:
-        executing = GUARD_PLAN["cells"][0]
-        cases = {
-            # A lint cell the guard is not attached to.
-            "no attachment": {**executing, "companions": []},
-            "omitted companions": {
-                key: value for key, value in executing.items() if key != "companions"
-            },
-            # The planner attaches companions before applying a prohibition,
-            # so a prohibited cell still names the guard it must not launch.
-            "prohibited": {
-                **executing,
-                "execution": "omit",
-                "origin": "none",
-                "state": "prohibited",
-                "prohibition": {"owner": "ken", "reason": "fixture", "expiry": "2099-01-01"},
-            },
-            "another environment": {**executing, "environment": "macos-latest"},
-        }
-        for name, cell in cases.items():
-            with self.subTest(name):
-                capture: dict = {}
-                self.guard_run(capture, guard_cell=cell)
-                self.assertEqual([], capture["companions"])
-                self.assertNotIn("OUTSTANDING", capture["stdout"])
+    def check_no_guard_runs(self, case: str) -> None:
+        """No guard runs without an executing Ubuntu guard attachment; each
+        case is its own test (stamped below the class)."""
+        capture: dict = {}
+        self.guard_run(capture, guard_cell=UNGUARDED_CELLS[case]())
+        self.assertEqual([], capture["companions"])
+        self.assertNotIn("OUTSTANDING", capture["stdout"])
+
+    def test_every_unguarded_cell_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_no_guard_runs", UNGUARDED_CELLS)
 
     def test_the_guard_runs_through_the_registrys_canonical_recipe(self) -> None:
         # The recipe string itself is `companion_suites.py`'s to resolve, from
@@ -733,6 +742,14 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
             [affected_scope.ARCHIVE_GUARD_SUITE],
             [companion["name"] for companion in guard_cells[0]["companions"]],
         )
+
+
+stamp_row_tests(
+    ArchiveGuardLocalExecutionTests,
+    "test_no_guard_runs",
+    UNGUARDED_CELLS,
+    ArchiveGuardLocalExecutionTests.check_no_guard_runs,
+)
 
 
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
@@ -2767,7 +2784,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
         (root / "README.md").write_text("one\n", encoding="utf-8")
         fixture_git(root, "commit", "-q", "-am", "base")
         base = fixture_git(root, "rev-parse", "HEAD")
-        (root / "README.md").write_text("two\n", encoding="utf-8")
+        # `base..head` changes only Rust source. A changed non-source file
+        # makes every planner run scan the whole workspace for its readers
+        # (about 3 s), which no test of this step is about.
         source = root / SOURCE_FILE
         source.parent.mkdir(parents=True)
         source.write_text("pub fn fixture() {}\n", encoding="utf-8")
@@ -2827,7 +2846,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
         event_args = ["--event", self.receipt_event] if self.receipt_event else []
         projection = json.loads(self.tool(
             root, "affected_scope.py", "--plan-out", "receipt-plan.json",
-            "--base", base, "--head", head, *event_args, "--", "README.md", SOURCE_FILE,
+            "--base", base, "--head", head, *event_args, "--", SOURCE_FILE,
         ))
         plan = json.loads((root / "receipt-plan.json").read_text(encoding="utf-8"))
         (root / "tool-calls.log").unlink(missing_ok=True)
@@ -2950,22 +2969,26 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 run = self.run_step("push", authority=authority)
                 self.assert_uncertified_scoped_plan(run)
 
-    def test_a_recheck_is_planned_exactly_as_a_scoped_push(self) -> None:
-        for authority in ("notes", "paused"):
-            with self.subTest(authority=authority):
-                push = self.run_step("push", authority=authority)
-                recheck = self.run_step("workflow_dispatch", mode="recheck", authority=authority)
-                self.assert_uncertified_scoped_plan(recheck)
-                self.assertEqual(push.outputs["full_scope"], recheck.outputs["full_scope"])
-                # Each run has its own fixture history, so only the head differs.
-                self.assertEqual(
-                    [call.replace(push.plan["head"], "HEAD") for call in push.planner_calls],
-                    [call.replace(recheck.plan["head"], "HEAD") for call in recheck.planner_calls],
-                )
-                self.assertEqual(
-                    [(cell["package"], cell["environment"], cell["gate"], cell["execution"]) for cell in push.plan["cells"]],
-                    [(cell["package"], cell["environment"], cell["gate"], cell["execution"]) for cell in recheck.plan["cells"]],
-                )
+    def assert_recheck_planned_as_scoped_push(self, authority: str) -> None:
+        push = self.run_step("push", authority=authority)
+        recheck = self.run_step("workflow_dispatch", mode="recheck", authority=authority)
+        self.assert_uncertified_scoped_plan(recheck)
+        self.assertEqual(push.outputs["full_scope"], recheck.outputs["full_scope"])
+        # Each run has its own fixture history, so only the head differs.
+        self.assertEqual(
+            [call.replace(push.plan["head"], "HEAD") for call in push.planner_calls],
+            [call.replace(recheck.plan["head"], "HEAD") for call in recheck.planner_calls],
+        )
+        self.assertEqual(
+            [(cell["package"], cell["environment"], cell["gate"], cell["execution"]) for cell in push.plan["cells"]],
+            [(cell["package"], cell["environment"], cell["gate"], cell["execution"]) for cell in recheck.plan["cells"]],
+        )
+
+    def test_a_recheck_is_planned_exactly_as_a_scoped_push_under_notes(self) -> None:
+        self.assert_recheck_planned_as_scoped_push("notes")
+
+    def test_a_recheck_is_planned_exactly_as_a_scoped_push_while_paused(self) -> None:
+        self.assert_recheck_planned_as_scoped_push("paused")
 
     def test_a_pull_request_declares_every_deletion_to_the_planner(self) -> None:
         run = self.run_step("pull_request", seed=self.seed_deletion_and_rename)

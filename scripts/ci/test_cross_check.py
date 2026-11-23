@@ -39,6 +39,7 @@ import affected_scope  # noqa: E402
 import evidence_client  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
+from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "cross-check.sh"
@@ -622,6 +623,41 @@ class CrossCheckHarness(unittest.TestCase):
         ])
 
 
+#: Every `os/mode` leg that captures its checkout (WSL2 runs archives only).
+CAPTURED_LEGS = [
+    f"{os_name}/{mode}"
+    for os_name in ("linux", "macos", "wsl", "windows")
+    for mode in ("archive", "native")
+    if (os_name, mode) != ("wsl", "native")
+]
+
+#: Under r2, each publisher exit code and the line it must print (`None`: no
+#: refusal line at all).
+R2_PUBLISHER_EXITS = {
+    "3": None,
+    "4": None,
+    "7": "canonical evidence authority or inbox capability was unavailable (exit 7)",
+    "9": "the publisher failed (exit 9)",
+}
+
+#: The fixture's `observation_notes.py` when its pushes must fail fast: the
+#: real module (renamed beside it) with `publish` given a no-op backoff.
+UNHURRIED_PUBLISHER = """\
+import functools, importlib.util, sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    "observation_notes", Path(__file__).with_name("observation_notes_unhurried.py")
+)
+module = importlib.util.module_from_spec(spec)
+sys.modules["observation_notes"] = module
+spec.loader.exec_module(module)
+module.publish = functools.partial(module.publish, sleep=lambda _seconds: None)
+if __name__ == "__main__":
+    module.main()
+"""
+
+
 class CrossCheckShipTests(CrossCheckHarness):
     """What a build host is actually handed, per OS and per mode."""
 
@@ -872,27 +908,29 @@ class CrossCheckShipTests(CrossCheckHarness):
                 self.assertLess(remote.index("set +e", runs - 200), runs)
                 self.assertIn("exit $run_code", remote[runs:])
 
-    def test_every_captured_leg_writes_no_bytecode_before_its_first_command(self) -> None:
-        # Tests and companions run repository Python in the captured
-        # checkout; an ignored `__pycache__` there makes the after capture
-        # nonreusable, so the setting must precede the before capture, the
-        # manifest, and the tier, for the whole run.
-        settings = {"windows": "$env:PYTHONDONTWRITEBYTECODE = '1'"}
-        for os_name in ("linux", "macos", "wsl", "windows"):
-            for mode in ("archive", "native"):
-                if os_name == "wsl" and mode == "native":
-                    continue
-                with self.subTest(os=os_name, mode=mode):
-                    run = self.ship(os_name, "--mode", mode)
-                    self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
-                    remote = run["remote"]
-                    setting = settings.get(os_name, "\nexport PYTHONDONTWRITEBYTECODE=1\n")
-                    self.assertEqual(1, remote.count(setting), remote)
-                    at = remote.index(setting)
-                    before = "Invoke-Capture before" if os_name == "windows" else "\ncapture before\n"
-                    for command in (before, "just _expected_manifest", "just _test "):
-                        self.assertLess(at, remote.index(command), command)
-                    self.assertNotIn("PYTHONDONTWRITEBYTECODE=0", remote)
+    def check_leg_writes_no_bytecode(self, leg: str) -> None:
+        """Tests and companions run repository Python in the captured
+        checkout; an ignored `__pycache__` there makes the after capture
+        nonreusable, so the setting must precede the before capture, the
+        manifest, and the tier, for the whole run. One test per leg (stamped
+        below the class)."""
+        os_name, mode = leg.split("/")
+        run = self.ship(os_name, "--mode", mode)
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        remote = run["remote"]
+        setting = (
+            "$env:PYTHONDONTWRITEBYTECODE = '1'" if os_name == "windows"
+            else "\nexport PYTHONDONTWRITEBYTECODE=1\n"
+        )
+        self.assertEqual(1, remote.count(setting), remote)
+        at = remote.index(setting)
+        before = "Invoke-Capture before" if os_name == "windows" else "\ncapture before\n"
+        for command in (before, "just _expected_manifest", "just _test "):
+            self.assertLess(at, remote.index(command), command)
+        self.assertNotIn("PYTHONDONTWRITEBYTECODE=0", remote)
+
+    def test_every_captured_leg_has_its_own_bytecode_test(self) -> None:
+        assert_rows_have_tests(self, "test_no_bytecode_before_the_first_command", CAPTURED_LEGS)
 
     def test_legs_whose_cell_owes_no_companion_run_none(self) -> None:
         # The registry attaches these suites to `ubuntu-latest` alone.
@@ -1300,6 +1338,15 @@ class CrossCheckStaleCloneTests(CrossCheckHarness):
         self.assertIn('".cross-check-trash--$name-$PID-', command)
         self.assertNotIn("Remove-Item", command)
 
+
+stamp_row_tests(
+    CrossCheckShipTests,
+    "test_no_bytecode_before_the_first_command",
+    CAPTURED_LEGS,
+    CrossCheckShipTests.check_leg_writes_no_bytecode,
+)
+
+
 class RigPublicationRunTests(CrossCheckHarness):
     """The leg-end publication, EXECUTED against a fixture repository and bare origin.
 
@@ -1500,17 +1547,20 @@ class RigPublicationRunTests(CrossCheckHarness):
                     else:
                         self.assertEqual(expected, call[call.index("--branch"):call.index("--branch") + 2])
 
-    def test_under_r2_the_publishers_exits_keep_their_meaning(self) -> None:
-        for code, expected in ((3, None), (4, None), (7, "canonical evidence authority or inbox capability was unavailable (exit 7)"),
-                               (9, "the publisher failed (exit 9)")):
-            with self.subTest(code):
-                run = self.leg("windows", client={"authority": "r2", "publish_exit": code})
-                self.assertEqual(0, run["returncode"], "the leg passed; publication never fails it")
-                output = run["stdout"] + run["stderr"]
-                if expected is None:
-                    self.assertNotIn("publishing no windows-latest observation", output)
-                else:
-                    self.assertIn(expected, output)
+    def check_r2_publisher_exit(self, code: str) -> None:
+        """Under r2 the publisher's exit keeps its meaning; one test per exit
+        (stamped below the class)."""
+        expected = R2_PUBLISHER_EXITS[code]
+        run = self.leg("windows", client={"authority": "r2", "publish_exit": int(code)})
+        self.assertEqual(0, run["returncode"], "the leg passed; publication never fails it")
+        output = run["stdout"] + run["stderr"]
+        if expected is None:
+            self.assertNotIn("publishing no windows-latest observation", output)
+        else:
+            self.assertIn(expected, output)
+
+    def test_every_r2_publisher_exit_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_under_r2_the_publishers_exit", R2_PUBLISHER_EXITS)
 
     def test_under_r2_a_leg_with_nothing_to_retry_passes_no_predecessor(self) -> None:
         run = self.leg("wsl", client={"authority": "r2"})
@@ -1674,6 +1724,14 @@ class RigPublicationRunTests(CrossCheckHarness):
 
     def test_an_unreachable_origin_keeps_the_observation_local(self) -> None:
         def break_origin(repo: Path, git: Callable[..., str]) -> None:
+            # Every push fails, so the publisher retries; the fixture's copy is
+            # wrapped to skip production's randomized backoff (2-10 s) between
+            # attempts, which this test is not about.
+            scripts = repo / "scripts" / "ci"
+            (scripts / "observation_notes.py").rename(scripts / "observation_notes_unhurried.py")
+            (scripts / "observation_notes.py").write_text(UNHURRIED_PUBLISHER, encoding="utf-8")
+            git("add", "-A")
+            git("commit", "--quiet", "-m", "unhurried publisher")
             git("remote", "set-url", "--push", "origin", str(repo.parent / "gone.git"))
 
         run = self.leg("wsl", prepare=break_origin)
@@ -1780,6 +1838,15 @@ class RigPublicationRunTests(CrossCheckHarness):
         self.assertNotIn("-report.xml", windows)
         # The cleanup removes the consumer directory but not the per-run copy.
         self.assertNotIn("reportsOut -ErrorAction", windows.split("finally")[1])
+
+
+stamp_row_tests(
+    RigPublicationRunTests,
+    "test_under_r2_the_publishers_exit",
+    R2_PUBLISHER_EXITS,
+    RigPublicationRunTests.check_r2_publisher_exit,
+)
+
 
 class RigPublicationContractTests(unittest.TestCase):
     """The shape of the leg-end publication, read from the script.

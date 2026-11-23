@@ -1109,17 +1109,37 @@ constructed revision that adds a `scripts/ci/` path.
 
 **Every job in a run shares one REST budget.** `github.token` is an
 installation token limited to 1,000 REST requests an hour for the whole run,
-plus a secondary limit on bursts. `actions/download-artifact` with `run-id:`
-and `github-token:` costs one request per listed page **and one per artifact
-downloaded**; the tokenless in-run form does not touch that budget. A
-full-scope run carries ~350 artifacts across ~30 areas, and an unnarrowed
-run-wide overlay in every area's `coverage-audit` spent ~7,500 requests.
-That failed the (since retired) nightly's audits and then the
+plus a secondary limit on bursts. A run-wide download (`run-wide: "true"` on
+`.github/actions/download-artifacts`, or `actions/download-artifact` with
+`run-id:` and `github-token:`) costs one request per listed page **and one per
+artifact downloaded**; the tokenless in-run form does not touch that budget. A
+full-scope run now carries at least 1,144 artifacts (four from each of its 286
+executing L1 cells) across 35 areas, so one run-wide listing is 12 or more
+pages. When full runs carried ~350 artifacts, an unnarrowed run-wide overlay in
+every area's `coverage-audit` spent ~7,500 requests. That failed the (since retired) nightly's audits and then the
 `ci-infra-retry` that read the same run (2026-09-28 → 2026-10-03). So the overlay runs only when
 `github.run_attempt > 1` and downloads only the area's own packages, and
 `runner_loss.py` classifies only the area's jobs and waits out a rate limit
 (15 minutes at most) instead of failing. Scale any new REST-reading step by
 area count × artifact count before adding it.
+
+**A pattern download goes through `.github/actions/download-artifacts`.**
+`actions/download-artifact` extracts a lone pattern match into `path` itself,
+not `path/<name>/`, so every reader that finds artifacts by directory name
+(audit, run report, run record, binding verifier, runner-loss, rollup) missed a
+run's only slice or status. The composite action anchors in-run downloads with
+a per-job artifact so zero, one, and many matches all land as `<name>/`, and
+reads run-wide downloads itself (`scripts/ci/artifact_dirs.py fetch`);
+`ci_workflow_contracts::every_pattern_download_places_each_artifact_in_its_own_directory`
+refuses a direct one.
+
+**A run-wide artifact listing is complete at its `total_count`.**
+`artifact_dirs.py`, `hosted_observations.py`, and evidence-client's
+`hosted::list_artifacts` read 100-artifact pages up to 100 pages (10,000
+artifacts, several full-scope attempts), stop as soon as the listed count
+equals the page's `total_count` (so a full last page needs no extra request),
+and refuse an absent or non-integer `total_count`, a count above the cap, a
+page over 100, or a short page before the count. Keep the three bounds equal.
 
 ## Where CI's own suites run, and where area drift is enforced
 
@@ -1153,10 +1173,33 @@ the job. `ci.yml`, `environments.json`, `schema.py`, and `just/ci-local.just`
 are deliberately **not** owned; see the policy's own comment for each reason.
 When nothing else selects `test-toolkit`, the
 plan gains exactly one cell, `{test-toolkit, ubuntu-latest, lint}`, carrying
-`companions_only: true`: its required work is the guard and not Clippy. No
+`companions_only: true`: its required work is the guard and not Clippy. The
+guard is decided before dependent seams are attributed, so `test-toolkit` is
+never also compiled in a changed package's `dependent_seam` (the schema
+refuses a dependent that holds a record). When it would have been, for
+example a `biscuit-hash` source change (a Unix dev-dependency), the same one
+cell instead runs ordinary Clippy over its declared targets, which is that
+consumer compile: `targets` is set, `companions_only` is absent, and it still
+carries only the guard. No
 selection is made unless the event schedules `ubuntu-latest`. The scan is
 always full-tree, and lint cells are never reusable: package-local source
 identity cannot represent a repository-wide scan.
+
+**The same rule holds across anchor groups.** A post-merge plan selects each
+anchor group on its own, so one group can compile or report a package that
+another group, or a reopened or policy-delta cell (`apply_policy_delta`),
+selects. `reconcile_selected_dependents` runs once on the final selection,
+before any generation-11 projection: a package holding a record leaves
+`reverse_dependencies`, every `dependent_seam`, and every check cell's
+`dependents`. Where an Ubuntu check cell really compiled it, its own Ubuntu
+lint cell (Clippy over its declared kinds) takes that compile over: an
+existing one already does, a guard-only cell is turned into a compiling one,
+otherwise its ordinary lint cell is added. A seam from a group without the
+check host compiled nothing, so nothing is added. A dependents-only check
+cell left empty is dropped. The merged record keeps the first group's seam,
+which need not match the Ubuntu check cell, so the check cells are reconciled
+on their own. On a single-group plan the pass is a no-op
+(`SelectedDependentReconciliationTests`, `ReopenedDependentReconciliationTests`).
 
 That field reaches the workflow like every other execution input: the lint
 job resolves its row through `cell_contract.py` and reads
@@ -1208,10 +1251,16 @@ catch: the gate job is scheduled *by* the planner, so a bug in `area_drift`
 itself would skip the check silently. Its `pull_request` trigger is gone —
 on a pull request the gate job already runs the identical class.
 
-The contract asks sniff what area a *directory* resolves to; the cheaper
-inverted query (areas, then packages per area) answers a different question and
-loses `biscuit-test-harness`, which is the one divergence
-`SNIFF_SELF_INCONSISTENT` exists to record.
+The contract asks sniff what area a *directory* resolves to. For a member
+sniff discovers as a package, one `sniff filesystem --json` discovery answers
+that for every member at once: from a package's own directory, `sniff repo
+package-area` returns that package's `package_area`, and the five-layout test
+checks that the two answers agree. A member sniff does not discover is still
+asked from its directory (one `sniff repo package-area` each, a whole-repository
+walk every time); `biscuit-test-harness` is that member, and the one divergence
+`SNIFF_SELF_INCONSISTENT` exists to record. The inverted query (areas, then
+packages per area) answers a different question and loses
+`biscuit-test-harness`.
 
 Three rules when adding a Python suite to the registry:
 

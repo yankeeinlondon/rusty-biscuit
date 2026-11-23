@@ -97,9 +97,11 @@ MEMBER_LIMIT = 64 * 1024 * 1024
 ENVELOPE_LIMIT = 1024 * 1024
 
 #: Artifact listing bounds: `per_page` and the page cap together bound the API
-#: calls one run costs.
+#: calls one run costs. Sized for a full-scope run (at least 1,144 artifacts)
+#: and its reruns; kept equal to `artifact_dirs.py` and evidence-client's
+#: `hosted.rs`.
 PAGE_SIZE = 100
-MAX_PAGES = 10
+MAX_PAGES = 100
 
 #: How many of the newest completed scheduled runs `publish --recent` collects.
 #: Each nightly re-reads this window, so an orphaned observation gets this many
@@ -621,8 +623,14 @@ def gh_fetch(path: str) -> bytes:
 
 
 def list_artifacts(repository: str, run_id: str, fetch: Fetch) -> list[dict[str, Any]]:
-    """Every artifact of a run, page by page, up to `MAX_PAGES`."""
+    """Every artifact of a run, page by page, up to `MAX_PAGES`.
+
+    Complete when `total_count` entries are listed, so a full last page ends
+    it; a short page before that, or a missing or oversized `total_count`, is
+    refused.
+    """
     found: list[dict[str, Any]] = []
+    listed = 0
     for page in range(1, MAX_PAGES + 1):
         body = fetch(
             f"repos/{repository}/actions/runs/{run_id}/artifacts?per_page={PAGE_SIZE}&page={page}"
@@ -634,8 +642,18 @@ def list_artifacts(repository: str, run_id: str, fetch: Fetch) -> list[dict[str,
         batch = document.get("artifacts") if isinstance(document, dict) else None
         if not isinstance(batch, list):
             raise HostedError("the artifact listing has no artifacts list")
+        total = document.get("total_count")
+        if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+            raise HostedError(f"artifact listing page {page}: total_count must be a non-negative integer, not {total!r}")
+        if total > MAX_PAGES * PAGE_SIZE:
+            raise HostedError(f"run {run_id} has {total} artifacts, more than {MAX_PAGES * PAGE_SIZE}")
+        if len(batch) > PAGE_SIZE:
+            raise HostedError(f"artifact listing page {page} holds more than {PAGE_SIZE} artifacts")
         found.extend(entry for entry in batch if isinstance(entry, dict))
-        if len(batch) < PAGE_SIZE:
+        listed += len(batch)
+        if listed > total or (listed < total and len(batch) < PAGE_SIZE):
+            raise HostedError(f"artifact listing page {page}: total_count is {total}, but {listed} artifacts are listed")
+        if listed == total:
             return found
     raise HostedError(f"run {run_id} has more than {MAX_PAGES * PAGE_SIZE} artifacts")
 

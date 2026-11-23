@@ -76,11 +76,6 @@ on:
         type: string
         required: false
         default: ci-resolved-plan
-      attempt-bound:
-        description: "True only on a scoped `main` run: the producer status is uploaded with a `binding.json`. See the same input of `_package-ci.yml`."
-        type: boolean
-        required: false
-        default: false
 
 env:
   # No rustc wrapper is tracked by the repository; cleared explicitly so a stray
@@ -977,9 +972,9 @@ jobs:
                 else {build: {key: $key, producer: $producer, digest: $digest}} end)
              + {timings: $timings}' \
             >"$RUNNER_TEMP/status/status.json"
-      # SCOPED RUNS ONLY, on the HOST: see the same step of `_package-ci.yml`.
+      # EVERY EVENT, on the HOST: see the same step of `_package-ci.yml`.
       - name: Bind producer status to this attempt
-        if: ${{ always() && inputs.attempt-bound && steps.cell.outputs.status_artifact != '' }}
+        if: ${{ always() && steps.cell.outputs.status_artifact != '' }}
         shell: bash
         env:
           ARTIFACT: ${{ steps.cell.outputs.status_artifact }}

@@ -8,8 +8,12 @@ measured suite into an unmeasured one. This runner loads the same module and
 runs it under its own `TestResult`, so the counts come from the objects unittest
 already built rather than from re-reading its output (S3).
 
+It also times every test and, after the run, repeats on stderr each one that
+reached `SLOW_SECONDS`, slowest first, the way Nextest's final summary repeats
+its SLOW tests. A slow test does not fail the suite.
+
 Running a suite directly still works and is unchanged; it simply reports no
-counts. This wrapper is what CI runs, and what the suite registry names as the
+counts and no slow tests. This wrapper is what CI runs, and what the suite registry names as the
 canonical recipe, so the command in the registry is the command a developer can
 reproduce.
 
@@ -36,6 +40,37 @@ if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
 
+# Nextest's `[profile.default] slow-timeout.period` in `.config/nextest.toml`,
+# so a Python contract suite and a Rust suite mark the same tests SLOW.
+SLOW_SECONDS = 5.0
+
+
+class TimedResult(unittest.TextTestResult):
+    """A text result that also records each test's elapsed seconds, setup and
+    teardown included."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.durations: dict[str, float] = {}
+        self._started: dict[str, float] = {}
+
+    def startTest(self, test: unittest.TestCase) -> None:
+        self._started[test.id()] = time.monotonic()
+        super().startTest(test)
+
+    def stopTest(self, test: unittest.TestCase) -> None:
+        super().stopTest(test)
+        started = self._started.pop(test.id(), None)
+        if started is not None:
+            self.durations[test.id()] = time.monotonic() - started
+
+
+def slow_tests(durations: dict[str, float]) -> list[tuple[str, float]]:
+    """Tests at or above `SLOW_SECONDS`, slowest first."""
+    slow = [(name, seconds) for name, seconds in durations.items() if seconds >= SLOW_SECONDS]
+    return sorted(slow, key=lambda item: (-item[1], item[0]))
+
+
 def counts_of(result: unittest.TestResult) -> dict[str, int]:
     """The five-field count document `schema.COUNT_FIELDS` names.
 
@@ -60,7 +95,7 @@ def run_suite(module_name: str) -> tuple[unittest.TestResult, float]:
     """Load `module_name` from this directory and run every test it defines."""
     module = importlib.import_module(module_name)
     tests = unittest.TestLoader().loadTestsFromModule(module)
-    runner = unittest.TextTestRunner(verbosity=2)
+    runner = unittest.TextTestRunner(verbosity=2, resultclass=TimedResult)
     started = time.monotonic()
     result = runner.run(tests)
     return result, time.monotonic() - started
@@ -81,6 +116,15 @@ def main(argv: list[str] | None = None) -> int:
 
     module_name = args.suite.removesuffix(".py")
     result, duration = run_suite(module_name)
+
+    slow = slow_tests(result.durations)
+    if slow:
+        print(
+            f"{len(slow)} test(s) reached the {SLOW_SECONDS:g}s slow threshold:",
+            file=sys.stderr,
+        )
+        for name, seconds in slow:
+            print(f"        SLOW [{seconds:>8.3f}s] {name}", file=sys.stderr)
 
     if args.counts_out is not None:
         document = {**counts_of(result), "duration_s": round(duration, 3)}

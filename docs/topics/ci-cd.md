@@ -762,6 +762,17 @@ visible as failed cells. Conflicting results without an ordering leave the
 producer scheduled. Certification reads the final resolved plan and durable
 evidence for the individual environment.
 
+Environments at different anchors are planned separately and then combined.
+A package that any environment selects, including through a reopened or
+policy-delta cell, is never also an unchanged consumer of another package:
+it is not listed in `reverse_dependencies`, in a record's `dependent_seam`,
+or in a check cell's `dependents`. If the Linux check cell would have
+compiled it as a consumer, its own Linux `lint` cell compiles it instead,
+because Clippy builds every declared target. For example, with WSL2 planned
+in full and the other environments incremental from a `sniff` change, every
+unchanged `sniff` consumer is selected on WSL2. Each one therefore gets its
+own Linux lint cell, and `sniff`'s Linux check compiles only `sniff`.
+
 For example, a main re-check can reuse a seeded Windows L1 observation
 when the input identity matches, execute an unproved Windows L2 cell, and
 carry forward unchanged Linux coverage. Each cell appears in its owning
@@ -1631,7 +1642,10 @@ re-check); the field contract is in
 
 The audit downloads current-attempt reports through the in-run artifact service. On rerun attempts
 only, it overlays run-wide artifacts for its own packages plus shared build statuses. Restricting
-that REST overlay avoids downloading every area's reports once per area. Runner-loss attribution
+that REST overlay avoids downloading every area's reports once per area. Both downloads go through
+the shared action described in [download artifacts by pattern](#download-artifacts-by-pattern), so
+a status that is the only match still reaches the binding check, runner-loss attribution, and the
+rollup. Runner-loss attribution
 likewise requests annotations only for the area's producers and build jobs. Its API helper waits
 up to 15 minutes per call for rate limits; `ci-infra-retry.yml` has a 25-minute timeout and retries
 once only when the first attempt's producer failures were all classified as lost runners. A pull
@@ -1646,6 +1660,49 @@ An area whose every cell is reused **still fans out**, so its local-origin resul
 reported somewhere. `scheduled_areas` is derived from each package's declared gates rather than
 its executing cells, and the audit reads its package membership from the plan rather than from
 the rows, which is what gets this right.
+
+### Download artifacts by pattern
+
+The audit, the run report (`ci-reporting`), and the run record each read every artifact whose name
+matches a pattern, such as `status-*`, and find each one by its directory name:
+`ci-artifacts/status-alpha-L1-ubuntu-latest/status.json`. GitHub's `actions/download-artifact` does
+not always make that directory. When exactly one artifact matches, it extracts that artifact's
+files straight into the destination, so a one-area run's only result slice, or an early failed
+producer's only status, would read as never published.
+
+So a workflow never downloads by `pattern:` with `actions/download-artifact` directly. It uses the
+repository's composite action, which puts zero, one, or many matches in `<path>/<artifact-name>/`:
+
+```yaml
+# The current attempt's artifacts. `key` must be unique to this call in the run.
+- uses: ./.github/actions/download-artifacts
+  with:
+    pattern: '{ci-results-*,build-status-*}'
+    path: record-inputs/artifacts
+    key: record
+
+# Every attempt's newest artifact of each name; the job needs `actions: read`.
+- uses: ./.github/actions/download-artifacts
+  with:
+    pattern: '{ci-results-*,build-status-*}'
+    path: record-inputs/artifacts
+    run-wide: "true"
+```
+
+The current-attempt form first uploads a small **anchor** artifact,
+`ci-download-anchor-<key>-<attempt>`, kept for one day, and adds its name to the pattern. The
+anchor always matches, so the real matches are never alone and each gets its own directory; with
+no real match the anchor is alone, and that is how zero matches is recognized. A layout that
+matches neither shape fails the step rather than guessing a name. The run-wide form lists the run's
+artifacts through the REST API, as `download-artifact` does with `run-id`, keeps the newest of each
+name, checks each archive's SHA-256 digest, and extracts it into its directory. That listing reads
+pages of 100 until it holds the `total_count` GitHub reports, up to 10,000 artifacts; a full-scope
+run uploads at least 1,144 (four from each of its 286 executing L1 cells), so the cap leaves room for
+several reruns. A listing that stops short of its count, or a count above the cap, fails the step
+rather than downloading from a partial listing. Both are
+implemented by `scripts/ci/artifact_dirs.py`. The one direct pattern download left is a
+distribution run's target download, which always matches every target of the package (at least
+four); `ci_workflow_contracts` fails on any other.
 
 ### Governed policy gaps
 

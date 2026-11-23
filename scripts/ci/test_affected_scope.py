@@ -10,6 +10,7 @@ import json
 import ntpath
 import os
 import posixpath
+import re
 import shutil
 import shlex
 import subprocess
@@ -18,6 +19,7 @@ import tempfile
 import unittest
 from datetime import date
 from pathlib import Path, PurePosixPath
+from typing import Callable, Iterable
 
 import unittest.mock
 
@@ -27,9 +29,11 @@ import copy
 import companion_suites
 import diff_scope
 import schema
+import suite_runner
 import test_inputs
 from tool_guard import require_tools
 from pending_contracts import pending
+from row_tests import assert_rows_have_tests, row_test_name, stamp_row_tests
 from affected_scope import (
     EXCLUSION_CLASSES,
     calculate_scope,
@@ -4728,6 +4732,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "homelab-frontend": "homelab-server",
         "test_affected_scope.py": "repo-deps",
         "test_artifact_binding.py": "repo-deps",
+        "test_artifact_dirs.py": "repo-deps",
         "test_build_key.py": "repo-deps",
         "test_build_status.py": "repo-deps",
         "test_ci_local.py": "repo-deps",
@@ -5757,6 +5762,149 @@ class ArchiveGuardOnlyCellTests(unittest.TestCase):
         self.assertNotIn("test-toolkit", plan["reverse_dependencies"])
         self.assertIn("biscuit-test-harness", plan["source_packages"])
 
+    def assert_owner_compiled_by_its_guard_cell(
+        self, plan: dict[str, object], changed: str
+    ) -> None:
+        """The owner holds one record, compiled by its guard lint cell, never a seam."""
+        records = {entry["package"]: entry for entry in plan["packages"]}  # type: ignore[index]
+        record = records["test-toolkit"]
+        self.assertEqual(["lint"], record["gates"])
+        self.assertEqual([], record["tiers"])
+        self.assertEqual(["archive-path-guard"], record["companion_suites"])
+        self.assertEqual(["lib", "bin", "test"], record["targets"])
+        self.assertNotIn("dependent_seam", record)
+        self.assertNotIn("test-toolkit", plan["reverse_dependencies"])
+        for entry in records.values():
+            self.assertNotIn(
+                "test-toolkit", entry.get("dependent_seam", {}).get("dependents", [])
+            )
+        for cell in plan["cells"]:  # type: ignore[union-attr]
+            self.assertNotIn("test-toolkit", cell.get("dependents", []))
+        [cell] = self.toolkit_cells(plan)
+        self.assertEqual(self.GUARD_CELL, (cell["package"], cell["environment"], cell["gate"]))
+        self.assertEqual(["archive-path-guard"], [entry["name"] for entry in cell["companions"]])
+        self.assertEqual(["lib", "bin", "test"], cell["target_kinds"])
+        self.assertNotIn("companions_only", cell, "Clippy is this cell's consumer compile")
+        self.assertEqual("execute", cell["execution"])
+        self.assertIn(f"changed path {changed};", cell["selection_reason"])
+        self.assertIn("compiles it against biscuit-hash", cell["selection_reason"])
+
+    def test_a_guard_owner_that_depends_on_the_change_is_compiled_by_its_guard_cell(
+        self,
+    ) -> None:
+        # `test-toolkit`'s Unix dev-dependency on `biscuit-hash` made the owner an
+        # attributed seam dependent and, later, the guard's selection: the
+        # schema refused the plan. The owner now holds the record and its one
+        # lint cell runs Clippy, which is the consumer compile the seam owed.
+        changed = "biscuit-hash/lib/src/lib.rs"
+        plan = self.plan(changed)
+        self.assert_owner_compiled_by_its_guard_cell(plan, changed)
+        self.assertIn("biscuit-hash", plan["source_packages"])
+        records = {entry["package"]: entry for entry in plan["packages"]}  # type: ignore[index]
+        seam = records["biscuit-hash"]["dependent_seam"]
+        self.assertIn("claudine", seam["dependents"], "the other consumers stay in the seam")
+        [check] = [
+            cell
+            for cell in plan["cells"]  # type: ignore[union-attr]
+            if (cell["package"], cell["environment"], cell["gate"])
+            == ("biscuit-hash", "ubuntu-latest", "check")
+        ]
+        self.assertEqual(seam["dependents"], check["dependents"])
+        contracts = producer_contracts(plan, "test-toolkit")
+        self.assertEqual([("ubuntu-latest", "lint")], sorted(contracts))
+        self.assertEqual("", contracts[("ubuntu-latest", "lint")]["companions_only"])
+
+    def test_the_seam_owner_shape_holds_for_both_events_and_generations(self) -> None:
+        changed = "biscuit-hash/lib/src/lib.rs"
+        for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, schema.REPORTING_PLAN_SCHEMA_VERSION):
+            for event in ("pull_request", "push"):
+                with self.subTest(generation=generation, event=event):
+                    plan = self.plan(changed, event=event, plan_generation=generation)
+                    self.assert_owner_compiled_by_its_guard_cell(plan, changed)
+
+    def test_the_seam_owner_shape_holds_from_a_fully_covered_anchor(self) -> None:
+        # The incremental-anchor path: every scheduled environment shares one
+        # certified anchor whose coverage is the bootstrap plan's required
+        # cells, and the diff since it is the hash change alone.
+        changed = "biscuit-hash/lib/src/lib.rs"
+        anchor, head = "a" * 40, "f" * 40
+
+        def plan_from(rows: list[dict[str, object]], generation: int) -> dict[str, object]:
+            groups = affected_scope.coverage_anchor_groups(
+                {"schema_version": 1, "anchors": rows},
+                head,
+                ROOT,
+                lambda base, tip, root: ([changed], [], []),
+            )
+            with unittest.mock.patch.object(affected_scope, "inherited_blockers", return_value={}):
+                return self.plan(
+                    base="0" * 40, head=head, event="push", coverage_groups=groups,
+                    plan_generation=generation,
+                )
+
+        environments = ("macos-latest", "ubuntu-latest", "windows-latest", "wsl2-ubuntu")
+        for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, schema.REPORTING_PLAN_SCHEMA_VERSION):
+            with self.subTest(generation=generation):
+                bootstrap = plan_from(
+                    [
+                        {
+                            "environment": name, "mode": "full", "anchor": None,
+                            "reason": "bootstrap-no-run",
+                            "source": {"kind": "none", "run_id": None, "head": None},
+                            "covered_cells": None,
+                        }
+                        for name in environments
+                    ],
+                    generation,
+                )
+                plan = plan_from(
+                    [
+                        {
+                            "environment": entry["environment"], "mode": "incremental",
+                            "anchor": anchor, "reason": "certified-ancestor",
+                            "source": {"kind": "nightly-certified", "run_id": 100, "head": anchor},
+                            "covered_cells": [
+                                {"package": cell["package"], "gate": cell["gate"], "contract": cell["contract"]}
+                                for cell in entry["required_cells"]
+                            ],
+                        }
+                        for entry in bootstrap["coverage_anchors"]  # type: ignore[union-attr]
+                    ],
+                    generation,
+                )
+                self.assert_owner_compiled_by_its_guard_cell(plan, changed)
+
+    def assert_owner_selected_before_attribution(self, plan: dict[str, object]) -> None:
+        """The owner's earlier selection stands; the guard adds no record or seam."""
+        self.assertNotIn("test-toolkit", plan["reverse_dependencies"])
+        records = {entry["package"]: entry for entry in plan["packages"]}  # type: ignore[index]
+        self.assertNotIn("test-toolkit", records["biscuit-hash"]["dependent_seam"]["dependents"])
+        self.assertTrue(
+            [cell for cell in self.toolkit_cells(plan) if cell["gate"] != "lint"],
+            "the earlier selection's own work is kept",
+        )
+        [lint] = [cell for cell in self.toolkit_cells(plan) if cell["gate"] == "lint"]
+        self.assertIn("archive-path-guard", [entry["name"] for entry in lint["companions"]])
+
+    # Controls: each second path selects `test-toolkit` before seams are built,
+    # so the hash seam already excluded the owner before this repair.
+
+    def test_an_owner_selected_by_its_own_source_keeps_its_own_shape(self) -> None:
+        plan = self.plan("biscuit-hash/lib/src/lib.rs", "tools/test-toolkit/tests/common/kache.rs")
+        self.assert_owner_selected_before_attribution(plan)
+
+    def test_an_owner_selected_by_a_suite_input_keeps_its_own_shape(self) -> None:
+        plan = self.plan("biscuit-hash/lib/src/lib.rs", "tools/test-audit/package.json")
+        self.assert_owner_selected_before_attribution(plan)
+
+    def test_an_owner_selected_by_a_test_input_keeps_the_guard_only_shape(self) -> None:
+        # A narrowed L1 cell already compiles the owner against the change, so
+        # its guard lint cell stays guard-only.
+        plan = self.plan("biscuit-hash/lib/src/lib.rs", "scripts/kache-host.sh")
+        self.assert_owner_selected_before_attribution(plan)
+        [lint] = [cell for cell in self.toolkit_cells(plan) if cell["gate"] == "lint"]
+        self.assertIs(True, lint["companions_only"])
+
     def test_a_guard_only_selection_adds_no_other_environment_or_build(self) -> None:
         plan = self.plan("claudine/lib/src/lib.rs")
         self.assertEqual(
@@ -5976,30 +6124,33 @@ class ArchiveGuardConfigurationInputTests(unittest.TestCase):
                     ),
                 )
 
-    def test_a_configuration_input_adds_no_cell_at_all(self) -> None:
+    def check_a_configuration_input_adds_no_cell_at_all(self, path: str) -> None:
         # The containment rule for this half of the owned list. Each of these
         # paths already selects the owner, so the guard-specific trigger must
         # add no work of its own: the same three cells, no check
         # cell, no second lint cell, no extra operating system — and the one
         # lint cell carries the guard beside Clippy.
-        for path in self.CONFIGURATION_INPUTS:
-            with self.subTest(path=path):
-                plan = self.plan(path, event="pull_request")
-                [lint] = self.guard_lint(plan)
-                self.assertNotIn("companions_only", lint)
-                cells = [
-                    (cell["environment"], cell["gate"])
-                    for cell in plan["cells"]  # type: ignore[index]
-                    if cell["package"] == "test-toolkit"
-                ]
-                self.assertEqual(
-                    [
-                        ("macos-latest", "L1"),
-                        ("ubuntu-latest", "L1"),
-                        ("ubuntu-latest", "lint"),
-                    ],
-                    sorted(cells),
-                )
+        plan = self.plan(path, event="pull_request")
+        [lint] = self.guard_lint(plan)
+        self.assertNotIn("companions_only", lint)
+        cells = [
+            (cell["environment"], cell["gate"])
+            for cell in plan["cells"]  # type: ignore[index]
+            if cell["package"] == "test-toolkit"
+        ]
+        self.assertEqual(
+            [
+                ("macos-latest", "L1"),
+                ("ubuntu-latest", "L1"),
+                ("ubuntu-latest", "lint"),
+            ],
+            sorted(cells),
+        )
+
+    def test_every_configuration_input_has_its_no_cell_test(self) -> None:
+        assert_rows_have_tests(
+            self, "test_a_configuration_input_adds_no_cell_at_all", self.CONFIGURATION_INPUTS
+        )
 
     def test_the_guard_rides_the_owners_own_lint_cell(self) -> None:
         # `companions_only` stays absent: Clippy is still required work here,
@@ -6062,6 +6213,14 @@ class ArchiveGuardConfigurationInputTests(unittest.TestCase):
         for path in sorted(affected_scope.ARCHIVE_GUARD_OWN_INPUTS):
             with self.subTest(path=path):
                 self.assertTrue((ROOT / path).exists(), path)
+
+
+stamp_row_tests(
+    ArchiveGuardConfigurationInputTests,
+    "test_a_configuration_input_adds_no_cell_at_all",
+    ArchiveGuardConfigurationInputTests.CONFIGURATION_INPUTS,
+    ArchiveGuardConfigurationInputTests.check_a_configuration_input_adds_no_cell_at_all,
+)
 
 
 class CompanionRecipeCheckTests(unittest.TestCase):
@@ -6554,6 +6713,36 @@ class CompanionRunnerTests(unittest.TestCase):
         self.assertEqual(1, counts["passed"])
 
 
+    def test_every_test_is_timed_and_those_at_the_threshold_are_slow(self) -> None:
+        class Sample(unittest.TestCase):
+            def test_fails(self) -> None:
+                self.fail("deliberate")
+
+            def test_passes(self) -> None:
+                pass
+
+        result = suite_runner.TimedResult(io.StringIO(), True, 0)
+        unittest.TestLoader().loadTestsFromTestCase(Sample).run(result)
+        self.assertEqual(
+            {"test_fails", "test_passes"},
+            {name.rsplit(".", 1)[-1] for name in result.durations},
+        )
+        threshold = suite_runner.SLOW_SECONDS
+        self.assertEqual(
+            [("b", threshold + 2), ("a", threshold), ("c", threshold)],
+            suite_runner.slow_tests(
+                {"a": threshold, "b": threshold + 2, "c": threshold, "d": threshold - 0.001}
+            ),
+        )
+
+    def test_the_slow_threshold_is_nextests_slow_period(self) -> None:
+        import tomllib
+
+        config = tomllib.loads((ROOT / ".config" / "nextest.toml").read_text(encoding="utf-8"))
+        period = config["profile"]["default"]["slow-timeout"]["period"]
+        self.assertEqual(f"{suite_runner.SLOW_SECONDS:g}s", period)
+
+
 class L2BackendAxisTests(unittest.TestCase):
     """L2 cells execute where any declared backend is hostable, not only tmux."""
 
@@ -6783,30 +6972,39 @@ class RealWorkspaceDocumentationOnlyTests(unittest.TestCase):
         for path in self.LEVELS:
             self.assertTrue((ROOT / path).is_file(), f"{path} is no longer tracked")
 
-    def test_each_ownership_level_selects_nothing_and_names_its_document(self) -> None:
-        for path in self.LEVELS:
-            with self.subTest(path=path):
-                plan = calculate_scope(
-                    [path], ROOT, self.metadata, self.environments, self.policy
-                )
-                self.assertEqual([], plan["packages"])
-                self.assertEqual([], plan["cells"])
-                self.assertEqual([], plan["areas"])
-                self.assertEqual(
-                    [],
-                    plan["preflight_os"],
-                    "a change that selects no gating package establishes nothing, "
-                    "so preflight must skip too",
-                )
-                inventory = plan["change_inventory"]
-                self.assertTrue(inventory["diff_available"])
-                self.assertEqual([path], inventory["paths"]["documentation"])
-                self.assertEqual(1, inventory["counts"]["total"])
-                self.assertEqual(
-                    [],
-                    legacy_scope_document(plan)["scheduled_areas"],
-                    "no area fans out, so no runner is spent",
-                )
+    def check_the_ownership_level_selects_nothing_and_names_its_document(self, path: str) -> None:
+        plan = calculate_scope([path], ROOT, self.metadata, self.environments, self.policy)
+        self.assertEqual([], plan["packages"])
+        self.assertEqual([], plan["cells"])
+        self.assertEqual([], plan["areas"])
+        self.assertEqual(
+            [],
+            plan["preflight_os"],
+            "a change that selects no gating package establishes nothing, "
+            "so preflight must skip too",
+        )
+        inventory = plan["change_inventory"]
+        self.assertTrue(inventory["diff_available"])
+        self.assertEqual([path], inventory["paths"]["documentation"])
+        self.assertEqual(1, inventory["counts"]["total"])
+        self.assertEqual(
+            [],
+            legacy_scope_document(plan)["scheduled_areas"],
+            "no area fans out, so no runner is spent",
+        )
+
+    def test_every_ownership_level_has_its_selection_test(self) -> None:
+        assert_rows_have_tests(
+            self, "test_each_ownership_level_selects_nothing_and_names_its_document", self.LEVELS
+        )
+
+
+stamp_row_tests(
+    RealWorkspaceDocumentationOnlyTests,
+    "test_each_ownership_level_selects_nothing_and_names_its_document",
+    RealWorkspaceDocumentationOnlyTests.LEVELS,
+    RealWorkspaceDocumentationOnlyTests.check_the_ownership_level_selects_nothing_and_names_its_document,
+)
 
 
 class RealWorkspaceRetirementScopeTests(unittest.TestCase):
@@ -6996,9 +7194,13 @@ class WorkflowContractTests(unittest.TestCase):
         rollup_downloads = area_ci.split(
             "- name: Download the resolved package policy", 1
         )[1].split("- name: Build ci-rollup", 1)[0]
-        policy, plan, current, newest = rollup_downloads.split(
-            "uses: actions/download-artifact@v7"
-        )[1:]
+        named, current, newest = rollup_downloads.split(
+            "uses: ./.github/actions/download-artifacts"
+        )
+        # The two named downloads extract into a fixed `path`; the two
+        # pattern downloads go through the shared action, which gives each
+        # artifact its own `<name>/` directory even when it is the only match.
+        policy, plan = named.split("uses: actions/download-artifact@v7")[1:]
 
         # The physical names come from the caller (`ci.yml` binds a scoped
         # request's plan and policy to its attempt); the paths never change.
@@ -7008,7 +7210,8 @@ class WorkflowContractTests(unittest.TestCase):
         # already satisfied; rolling up without it reports them MISSING.
         self.assertIn("name: ${{ inputs.plan-artifact }}", plan)
         self.assertIn("path: ci-artifacts/ci-resolved-plan", plan)
-        self.assertNotIn("github-token:", current)
+        self.assertNotIn("run-wide:", current)
+        self.assertIn("key: audit-${{ inputs.slug }}", current)
         # Build statuses ride in the same union: a cell blocked by a named
         # build record is only explicable if that record's account arrives too.
         # Completion records ride in it too: an executing cell with a green
@@ -7016,8 +7219,7 @@ class WorkflowContractTests(unittest.TestCase):
         # the records would refuse every executing cell.
         pattern = "pattern: '{junit-*,status-*,build-status-*,completion-*}'"
         self.assertIn(pattern, current)
-        self.assertIn("github-token: ${{ github.token }}", newest)
-        self.assertIn("run-id: ${{ github.run_id }}", newest)
+        self.assertIn('run-wide: "true"', newest)
         # The overlay spends the run's shared REST budget per artifact, so it
         # runs only on a rerun and fetches only this area's packages.
         overlay_step = rollup_downloads.split(
@@ -7448,17 +7650,30 @@ class DirectExecutionOracleTests(ApplyFixture):
             ]
 
         # The corpus predates `2026-09-19-less-brittle`, which selects the
-        # archive-path guard on every Rust change: one guard-only lint cell
-        # for its owner, and that owner's package record. That addition is
-        # named exactly here and set aside, so it cannot hide any other drift.
-        guard_only = [cell for cell in plan["cells"] if cell.get("companions_only")]
+        # archive-path guard on every Rust change: one lint cell for its
+        # owner, and that owner's package record. That addition is named
+        # exactly here and set aside, so it cannot hide any other drift. The
+        # owner now dev-depends on `biscuit-hash`, so the cell is the
+        # compiling guard shape (Clippy over its targets instead of the
+        # seam), not `companions_only`; it is found by its guard companion.
+        guard_only = [
+            cell for cell in plan["cells"]
+            if any(entry["name"] == affected_scope.ARCHIVE_GUARD_SUITE for entry in cell.get("companions", []))
+        ]
         self.assertEqual(
             [("test-toolkit", "ubuntu-latest", "lint", "execute", "pending")],
             cells_of({"cells": guard_only}),
         )
+        self.assertNotIn("companions_only", guard_only[0])
+        self.assertIn("compiles it against biscuit-hash", guard_only[0]["selection_reason"])
         guard_owners = {cell["package"] for cell in guard_only}
+        # The owner holds that one cell and nothing else, so setting the
+        # owner aside below hides no other drift.
+        self.assertEqual(
+            guard_only, [cell for cell in plan["cells"] if cell["package"] in guard_owners]
+        )
         selected = {
-            "cells": [cell for cell in plan["cells"] if not cell.get("companions_only")],
+            "cells": [cell for cell in plan["cells"] if cell["package"] not in guard_owners],
             "packages": [
                 entry for entry in plan["packages"] if entry["package"] not in guard_owners
             ],
@@ -9579,6 +9794,120 @@ class SourceInputSelectionTests(unittest.TestCase):
                     self.policy(self.metadata_with(declared))
 
 
+#: Every path a workspace package declares in `[package.metadata.ci.tests]
+#: source-inputs`, one `RealWorkspaceTestInputTests` test each. Listed rather
+#: than read from the manifests because a test must exist before the suite
+#: runs; `test_every_declared_source_input_has_its_own_test` fails when this
+#: list and the manifests disagree.
+DECLARED_SOURCE_INPUTS = (
+    "biscuit-file/lib/src/file_reference/glob/parse.rs",
+    "biscuit-file/lib/src/file_reference/glob/roots.rs",
+    "biscuit-hash/lib/src/json.rs",
+    "biscuit-hash/lib/src/xx.rs",
+    "biscuit-terminal/lib/tests/l1/parity_helpers.rs",
+    "biscuit-terminal/lib/tests/layout_matrix_support/mod.rs",
+    "claudine/features/_completed/2026-10-20-lifecycle-grammar/spike/gen-action-schema.py",
+    "claudine/lib/tests/common/lifecycle_ownership_scan.rs",
+    "darkmatter/cli/tests/common/context_guard.rs",
+    "darkmatter/cli/tests/common/path_lookup_guard.rs",
+    "darkmatter/cli/tests/common/source_scan.rs",
+    "darkmatter/dmls/src/overlay/schema.rs",
+    "darkmatter/dmls/src/workspace/discover.rs",
+    "darkmatter/lib/src/lifecycle/action_shape.rs",
+    "darkmatter/lib/src/lifecycle/actions.rs",
+    "darkmatter/lib/src/lifecycle/control.rs",
+    "darkmatter/lib/src/lifecycle/executor.rs",
+    "darkmatter/lib/src/lifecycle/executor/host.rs",
+    "darkmatter/lib/src/lifecycle/executor/outcome.rs",
+    "darkmatter/lib/src/lifecycle/executor/shell.rs",
+    "darkmatter/lib/src/lifecycle/md_host.rs",
+    "darkmatter/lib/src/lifecycle/parse.rs",
+    "darkmatter/lib/src/lifecycle/policy.rs",
+    "darkmatter/lib/src/lifecycle/preflight.rs",
+    "darkmatter/lib/src/lifecycle/preflight/candidates.rs",
+    "darkmatter/lib/src/lifecycle/preflight/shell_walk.rs",
+    "darkmatter/lib/src/lifecycle/registry.rs",
+    "darkmatter/lib/src/lifecycle/run.rs",
+    "darkmatter/lib/src/lifecycle/run/protocol.rs",
+    "darkmatter/lib/src/lifecycle/run_guard.rs",
+    "darkmatter/lib/src/lifecycle/runtime.rs",
+    "darkmatter/lib/src/lifecycle/signatures.rs",
+    "darkmatter/lib/src/lifecycle/source_map.rs",
+    "darkmatter/lib/src/lifecycle/validate.rs",
+    "darkmatter/lib/src/markdown/schemas/catalog.rs",
+    "darkmatter/lib/src/markdown/schemas/embedded.rs",
+    "darkmatter/lib/src/markdown/schemas/resolve.rs",
+    "darkmatter/lib/src/markdown/schemas/shipped.rs",
+    "darkmatter/lib/tests/common/clean_parity/mod.rs",
+    "darkmatter/lib/tests/common/dependency_graph.rs",
+    "darkmatter/lib/tests/common/entry_point_parity/mod.rs",
+    "darkmatter/lib/tests/common/type_scope_cases.rs",
+    "darkmatter/lib/tests/common/type_scope_guard.rs",
+    "darkmatter/lib/tests/content_policy_fixtures/mod.rs",
+    "darkmatter/lib/tests/host_fixtures/mod.rs",
+    "darkmatter/lib/tests/position_fixtures/mod.rs",
+    "darkmatter/lib/tests/union_fixtures/mod.rs",
+    "renderable/tests/support/adjacent_code_matrix.rs",
+    "scripts/ci-rollup.rs",
+    "scripts/ci/distribution.py",
+    "scripts/ci/integration_release.py",
+    "scripts/ci/release_path.py",
+    "scripts/ci/schema.py",
+    "scripts/distribution/build.sh",
+    "scripts/distribution/install_check.sh",
+    "scripts/distribution/installers.py",
+    "scripts/distribution/licenses.sh",
+    "scripts/distribution/pinned-python.sh",
+    "scripts/distribution/publish-tap.sh",
+    "scripts/distribution/tap.py",
+    "scripts/distribution/verify_binstall.py",
+    "scripts/kache-config-merge.py",
+    "scripts/kache-host.sh",
+    "scripts/shipped_schemas.py",
+    "simplified-schema/lib/src/claims.rs",
+    "simplified-schema/lib/src/coercion/error.rs",
+    "simplified-schema/lib/src/coercion/mod.rs",
+    "simplified-schema/lib/src/embedded.rs",
+    "simplified-schema/lib/src/envelope.rs",
+    "simplified-schema/lib/src/example.rs",
+    "simplified-schema/lib/src/expression/ast.rs",
+    "simplified-schema/lib/src/expression/lexer.rs",
+    "simplified-schema/lib/src/expression/parser.rs",
+    "simplified-schema/lib/src/file_match.rs",
+    "simplified-schema/lib/src/format.rs",
+    "simplified-schema/lib/src/json_shape.rs",
+    "simplified-schema/lib/src/numeric.rs",
+    "simplified-schema/lib/src/numeric/ingress.rs",
+    "simplified-schema/lib/src/origin.rs",
+    "simplified-schema/lib/src/resolve.rs",
+    "simplified-schema/lib/src/resolve/graph.rs",
+    "simplified-schema/lib/src/resolve/recursive.rs",
+    "simplified-schema/lib/src/shipped/mod.rs",
+    "simplified-schema/lib/src/shipped/records.rs",
+    "simplified-schema/lib/src/shipped/wire.rs",
+    "simplified-schema/lib/src/shipped/wire_support.rs",
+    "simplified-schema/lib/src/simplified/convert.rs",
+    "simplified-schema/lib/src/simplified/definitions.rs",
+    "simplified-schema/lib/src/simplified/grammar.rs",
+    "simplified-schema/lib/src/simplified/mod.rs",
+    "simplified-schema/lib/src/simplified/query.rs",
+    "simplified-schema/lib/src/simplified/serialize.rs",
+    "simplified-schema/lib/src/simplified/source.rs",
+    "simplified-schema/lib/src/simplified/standalone.rs",
+    "simplified-schema/lib/src/simplified/subtype.rs",
+    "simplified-schema/lib/src/simplified/types.rs",
+    "simplified-schema/lib/src/simplified/yaml_scalar.rs",
+    "simplified-schema/lib/src/triggers/assemble.rs",
+    "simplified-schema/lib/src/triggers/envelope.rs",
+    "simplified-schema/lib/src/triggers/grammar.rs",
+    "simplified-schema/lib/src/triggers/prepared.rs",
+    "simplified-schema/lib/src/validate.rs",
+    "simplified-schema/lib/src/yaml_documents/registry.rs",
+    "sniff/lib/src/remote/check_status.rs",
+    "tree-hugger/lib/tests/fixtures/lint/undefined_symbol.py",
+)
+
+
 class RealWorkspaceTestInputTests(unittest.TestCase):
     """The shipped tree: read documents select their tests; unread ones do not."""
 
@@ -9597,8 +9926,20 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
             root=ROOT,
             today=TODAY,
         )
+        # Every plan here searches the same shipped files, which no test of
+        # this class writes, so they are read from disk once.
+        read = affected_scope.worktree_reader(ROOT)
+        texts: dict[str, str | None] = {}
+
+        def read_once(path: str) -> str | None:
+            if path not in texts:
+                texts[path] = read(path)
+            return texts[path]
+
+        cls.read_shipped = staticmethod(read_once)
 
     def plan(self, *files: str, **kwargs: object) -> dict:
+        kwargs.setdefault("input_reader", self.read_shipped)
         plan = calculate_scope(
             list(files),
             ROOT,
@@ -9611,18 +9952,19 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
         self.assertEqual([], schema.validate_resolved_plan(plan))
         return plan
 
-    def test_each_document_the_live_test_reads_selects_it(self) -> None:
-        for document in (
-            "darkmatter/docs/inline/schema-validation.md",
-            ".claude/skills/darkmatter/schema.md",
-        ):
-            with self.subTest(document=document):
-                self.assertTrue((ROOT / document).is_file(), f"{document} is no longer tracked")
-                plan = self.plan(document)
-                cells = [cell for cell in plan["cells"] if cell["package"] == "darkmatter"]
-                self.assertEqual(1, len(cells))
-                self.assertEqual(("ubuntu-latest", "L1"), (cells[0]["environment"], cells[0]["gate"]))
-                self.assertIn(self.LIVE_TEST, cells[0]["test_filter"])
+    #: The documents `LIVE_TEST` reads.
+    LIVE_TEST_DOCUMENTS = (
+        "darkmatter/docs/inline/schema-validation.md",
+        ".claude/skills/darkmatter/schema.md",
+    )
+
+    def check_the_document_the_live_test_reads_selects_it(self, document: str) -> None:
+        self.assertTrue((ROOT / document).is_file(), f"{document} is no longer tracked")
+        plan = self.plan(document)
+        cells = [cell for cell in plan["cells"] if cell["package"] == "darkmatter"]
+        self.assertEqual(1, len(cells))
+        self.assertEqual(("ubuntu-latest", "L1"), (cells[0]["environment"], cells[0]["gate"]))
+        self.assertIn(self.LIVE_TEST, cells[0]["test_filter"])
 
     def test_a_prompts_only_change_schedules_nothing(self) -> None:
         # Every tracked file of the internal prompt folders at once: the opt-in
@@ -9639,13 +9981,13 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
         self.assertEqual([], plan["cells"])
         self.assertEqual([], plan["builds"])
 
-    def test_unread_readme_typos_schedule_nothing(self) -> None:
-        for readme in ("README.md", "biscuit-hash/README.md", "biscuit-file/README.md"):
-            with self.subTest(readme=readme):
-                self.assertTrue((ROOT / readme).is_file(), f"{readme} is no longer tracked")
-                plan = self.plan(readme)
-                self.assertEqual([], plan["cells"])
-                self.assertEqual([], plan["builds"])
+    UNREAD_READMES = ("README.md", "biscuit-hash/README.md", "biscuit-file/README.md")
+
+    def check_an_unread_readme_typo_schedules_nothing(self, readme: str) -> None:
+        self.assertTrue((ROOT / readme).is_file(), f"{readme} is no longer tracked")
+        plan = self.plan(readme)
+        self.assertEqual([], plan["cells"])
+        self.assertEqual([], plan["builds"])
 
     def test_the_darkmatter_readme_selects_only_its_trigger_spelling_guard(self) -> None:
         plan = self.plan("darkmatter/README.md")
@@ -9671,23 +10013,23 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
         self.assertEqual(("ubuntu-latest", "L1"), (cells[0]["environment"], cells[0]["gate"]))
         return cells[0]["test_filter"]
 
-    def test_each_kache_script_selects_the_contract_binaries_that_run_it(self) -> None:
-        # The recipe-level binaries reach both scripts through the fixture
-        # checkout, so each must spell them for its own cell to be scheduled.
-        recipe_level = ("kache_ensure_contracts", "kache_init_contracts", "kache_status_contracts")
-        cases = {
-            "scripts/kache-host.sh": ("kache_host_contracts", *recipe_level),
-            "scripts/kache-config-merge.py": ("kache_config_merge_contracts", *recipe_level),
-        }
-        for script, binaries in cases.items():
-            with self.subTest(script=script):
-                self.assertTrue((ROOT / script).is_file(), f"{script} is no longer tracked")
-                test_filter = self.narrowed_toolkit_filter(script)
-                for binary in binaries:
-                    self.assertIn(f"(binary_id(test-toolkit::{binary}))", test_filter)
+    # The recipe-level binaries reach both scripts through the fixture
+    # checkout, so each must spell them for its own cell to be scheduled.
+    _KACHE_RECIPE_LEVEL = ("kache_ensure_contracts", "kache_init_contracts", "kache_status_contracts")
+    KACHE_SCRIPT_BINARIES = {
+        "scripts/kache-host.sh": ("kache_host_contracts", *_KACHE_RECIPE_LEVEL),
+        "scripts/kache-config-merge.py": ("kache_config_merge_contracts", *_KACHE_RECIPE_LEVEL),
+    }
 
-    def narrowed_filter(self, changed: str, package: str) -> str:
-        plan = self.plan(changed)
+    def check_the_kache_script_selects_the_contract_binaries_that_run_it(self, script: str) -> None:
+        self.assertTrue((ROOT / script).is_file(), f"{script} is no longer tracked")
+        test_filter = self.narrowed_toolkit_filter(script)
+        for binary in self.KACHE_SCRIPT_BINARIES[script]:
+            self.assertIn(f"(binary_id(test-toolkit::{binary}))", test_filter)
+
+    def narrowed_filter(self, changed: str, package: str, plan: dict | None = None) -> str:
+        if plan is None:
+            plan = self.plan(changed)
         cells = [
             cell for cell in plan["cells"]
             if cell["package"] == package and cell.get("test_filter")
@@ -9696,38 +10038,43 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
         self.assertEqual(("ubuntu-latest", "L1"), (cells[0]["environment"], cells[0]["gate"]))
         return cells[0]["test_filter"]
 
-    def test_shipped_schema_inputs_select_each_downstream_freshness_test(self) -> None:
-        # Each shipped artifact is prepared over the ones below it
-        # (simplified-schema -> darkmatter -> claudine), so a lower source,
-        # preparation file, or artifact must run the higher owners'
-        # `shipped_artifact_is_fresh`; the owner itself is selected normally,
-        # because the text or artifact is compiled into it.
+    # Each shipped artifact is prepared over the ones below it
+    # (simplified-schema -> darkmatter -> claudine), so a lower source,
+    # preparation file, or artifact must run the higher owners'
+    # `shipped_artifact_is_fresh`; the owner itself is selected normally,
+    # because the text or artifact is compiled into it.
+    SHIPPED_SCHEMA_DOWNSTREAM = {
+        "simplified-schema/schemas/schema.yaml": ("darkmatter", "claudine"),
+        "simplified-schema/lib/src/resolve.rs": ("darkmatter", "claudine"),
+        # The canonical digests both higher artifacts store, which leave
+        # Simplified Schema's own artifact unchanged.
+        "simplified-schema/lib/src/validate.rs": ("darkmatter", "claudine"),
+        # Recorded only in Darkmatter's artifact (its kind definitions);
+        # Claudine follows when that artifact is regenerated.
+        "simplified-schema/lib/src/claims.rs": ("darkmatter",),
+        # Another package's hashing: every artifact's digests.
+        "biscuit-hash/lib/src/xx.rs": ("simplified-schema", "darkmatter", "claudine"),
+        "simplified-schema/lib/generated/shipped.json": ("darkmatter", "claudine"),
+        "content-policy/schemas/content-policy.yaml": ("darkmatter", "claudine"),
+        "darkmatter/schemas/partials/function-examples/as_tsv.yaml": ("claudine",),
+        "darkmatter/lib/src/markdown/schemas/catalog.rs": ("claudine",),
+        "simplified-schema/lib/src/triggers/grammar.rs": ("claudine",),
+        "darkmatter/lib/generated/shipped.json": ("claudine",),
+    }
+
+    def check_the_shipped_schema_input_selects_each_downstream_freshness_test(
+        self, changed: str
+    ) -> None:
         freshness = "test(=shipped_artifacts::shipped_artifact_is_fresh)"
-        cases = {
-            "simplified-schema/schemas/schema.yaml": ("darkmatter", "claudine"),
-            "simplified-schema/lib/src/resolve.rs": ("darkmatter", "claudine"),
-            # The canonical digests both higher artifacts store, which leave
-            # Simplified Schema's own artifact unchanged.
-            "simplified-schema/lib/src/validate.rs": ("darkmatter", "claudine"),
-            # Recorded only in Darkmatter's artifact (its kind definitions);
-            # Claudine follows when that artifact is regenerated.
-            "simplified-schema/lib/src/claims.rs": ("darkmatter",),
-            # Another package's hashing: every artifact's digests.
-            "biscuit-hash/lib/src/xx.rs": ("simplified-schema", "darkmatter", "claudine"),
-            "simplified-schema/lib/generated/shipped.json": ("darkmatter", "claudine"),
-            "content-policy/schemas/content-policy.yaml": ("darkmatter", "claudine"),
-            "darkmatter/schemas/partials/function-examples/as_tsv.yaml": ("claudine",),
-            "darkmatter/lib/src/markdown/schemas/catalog.rs": ("claudine",),
-            "simplified-schema/lib/src/triggers/grammar.rs": ("claudine",),
-            "darkmatter/lib/generated/shipped.json": ("claudine",),
-        }
-        for changed, downstream in cases.items():
-            for package in downstream:
-                with self.subTest(changed=changed, package=package):
-                    self.assertTrue((ROOT / changed).is_file(), f"{changed} is no longer tracked")
-                    test_filter = self.narrowed_filter(changed, package)
-                    self.assertIn(f"binary_id({package}::l1)", test_filter)
-                    self.assertIn(freshness, test_filter)
+        self.assertTrue((ROOT / changed).is_file(), f"{changed} is no longer tracked")
+        plan = self.plan(changed)
+        for package in self.SHIPPED_SCHEMA_DOWNSTREAM[changed]:
+            with self.subTest(package=package):
+                test_filter = self.narrowed_filter(changed, package, plan)
+                self.assertIn(f"binary_id({package}::l1)", test_filter)
+                self.assertIn(freshness, test_filter)
+
+    def test_each_shipped_artifact_selects_its_owners_full_suite(self) -> None:
         for artifact, owner in (
             ("simplified-schema/lib/generated/shipped.json", "simplified-schema"),
             ("darkmatter/lib/generated/shipped.json", "darkmatter"),
@@ -9752,43 +10099,78 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
             self.narrowed_toolkit_filter("justfile"),
         )
 
-    def test_every_declared_source_input_is_read_by_its_declarer(self) -> None:
+    def test_every_matrix_row_has_its_own_test(self) -> None:
+        for prefix, rows in (
+            ("test_each_document_the_live_test_reads_selects_it", self.LIVE_TEST_DOCUMENTS),
+            ("test_unread_readme_typos_schedule_nothing", self.UNREAD_READMES),
+            (
+                "test_each_kache_script_selects_the_contract_binaries_that_run_it",
+                self.KACHE_SCRIPT_BINARIES,
+            ),
+            (
+                "test_shipped_schema_inputs_select_each_downstream_freshness_test",
+                self.SHIPPED_SCHEMA_DOWNSTREAM,
+            ),
+        ):
+            with self.subTest(prefix=prefix):
+                assert_rows_have_tests(self, prefix, rows)
+
+    def test_every_declared_source_input_has_its_own_test(self) -> None:
+        declared = affected_scope.declared_source_inputs(self.policy)
+        self.assertTrue(declared, "the workspace declares no source-inputs")
+        self.assertEqual(
+            [],
+            sorted(set(declared) - set(DECLARED_SOURCE_INPUTS)),
+            "declared in `source-inputs` but missing from DECLARED_SOURCE_INPUTS",
+        )
+        self.assertEqual(
+            [],
+            sorted(set(DECLARED_SOURCE_INPUTS) - set(declared)),
+            "listed in DECLARED_SOURCE_INPUTS but no longer declared",
+        )
+        assert_rows_have_tests(
+            self, "test_every_declared_source_input_is_read_by_its_declarer", DECLARED_SOURCE_INPUTS
+        )
+
+    def check_the_declared_source_input_is_read_by_its_declarers(self, path: str) -> None:
         # A declaration no test of the declarer spells schedules nothing; it
         # would read as coverage while providing none.
         declared = affected_scope.declared_source_inputs(self.policy)
-        self.assertTrue(declared, "the workspace declares no source-inputs")
-        packages = affected_scope.workspace_packages(self.metadata)
-        for path, declarers in declared.items():
-            for declarer in declarers:
-                with self.subTest(path=path, declarer=declarer):
-                    if not self.policy[declarer]["gates"]:
-                        # A `gates = false` package schedules no cell, so its
-                        # declaration is held for promotion: a test must still
-                        # name the path for it to take effect then.
-                        references = affected_scope.test_input_references(
-                            [path],
-                            ROOT,
-                            packages,
-                            affected_scope.worktree_reader(ROOT),
-                            frozenset(),
-                            declared,
-                        )
-                        self.assertTrue(
-                            any(
-                                reference.package == declarer and reference.unit is not None
-                                for reference in references
-                            ),
-                            f"{declarer} declares {path} but no L1 test of it names the path",
-                        )
-                        continue
-                    plan = self.plan(path)
+        declarers = declared.get(path, frozenset())
+        self.assertTrue(declarers, f"no package declares {path} in `source-inputs` any longer")
+        plan: dict | None = None
+        for declarer in sorted(declarers):
+            with self.subTest(declarer=declarer):
+                if not self.policy[declarer]["gates"]:
+                    # A `gates = false` package schedules no cell, so its
+                    # declaration is held for promotion: a test must still
+                    # name the path for it to take effect then.
+                    references = affected_scope.test_input_references(
+                        [path],
+                        ROOT,
+                        affected_scope.workspace_packages(self.metadata),
+                        self.read_shipped,
+                        frozenset(),
+                        declared,
+                    )
                     self.assertTrue(
                         any(
-                            cell["package"] == declarer and cell.get("test_filter")
-                            for cell in plan["cells"]
+                            reference.package == declarer and reference.unit is not None
+                            for reference in references
                         ),
                         f"{declarer} declares {path} but no L1 test of it names the path",
                     )
+                    continue
+                # One plan answers every declarer of the path.
+                if plan is None:
+                    plan = self.plan(path)
+                self.assertTrue(
+                    any(
+                        cell["package"] == declarer and cell.get("test_filter")
+                        for cell in plan["cells"]
+                    ),
+                    f"{declarer} declares {path} but no L1 test of it names the path",
+                )
 
     def test_a_guard_only_owner_gains_the_narrowed_cell_on_its_one_record(self) -> None:
         # `claudine/lib/src/lib.rs` selects `test-toolkit` for the archive-path
@@ -9807,6 +10189,35 @@ class RealWorkspaceTestInputTests(unittest.TestCase):
         self.assertTrue(toolkit[("ubuntu-latest", "lint")]["companions_only"])
         self.assertIn("test_filter", toolkit[("ubuntu-latest", "L1")])
 
+
+for _prefix, _rows, _check in (
+    (
+        "test_each_document_the_live_test_reads_selects_it",
+        RealWorkspaceTestInputTests.LIVE_TEST_DOCUMENTS,
+        RealWorkspaceTestInputTests.check_the_document_the_live_test_reads_selects_it,
+    ),
+    (
+        "test_unread_readme_typos_schedule_nothing",
+        RealWorkspaceTestInputTests.UNREAD_READMES,
+        RealWorkspaceTestInputTests.check_an_unread_readme_typo_schedules_nothing,
+    ),
+    (
+        "test_each_kache_script_selects_the_contract_binaries_that_run_it",
+        RealWorkspaceTestInputTests.KACHE_SCRIPT_BINARIES,
+        RealWorkspaceTestInputTests.check_the_kache_script_selects_the_contract_binaries_that_run_it,
+    ),
+    (
+        "test_shipped_schema_inputs_select_each_downstream_freshness_test",
+        RealWorkspaceTestInputTests.SHIPPED_SCHEMA_DOWNSTREAM,
+        RealWorkspaceTestInputTests.check_the_shipped_schema_input_selects_each_downstream_freshness_test,
+    ),
+    (
+        "test_every_declared_source_input_is_read_by_its_declarer",
+        DECLARED_SOURCE_INPUTS,
+        RealWorkspaceTestInputTests.check_the_declared_source_input_is_read_by_its_declarers,
+    ),
+):
+    stamp_row_tests(RealWorkspaceTestInputTests, _prefix, _rows, _check)
 
 
 class ArgumentsFileTests(unittest.TestCase):
@@ -12971,6 +13382,404 @@ class QueueCarryForwardTests(unittest.TestCase):
             {"zulu-core"}, {cell["package"] for cell in narrow["cells"]},
             "a diff from the previous push misses xray (cancelled) and yankee (replaced)",
         )
+
+
+
+def seam_conflicts(plan: dict[str, object]) -> list[str]:
+    """Every place `plan` compiles or reports a package that holds a record.
+
+    The schema refuses a record's `dependent_seam` and `reverse_dependencies`
+    naming a selected package; a check cell's `dependents` must agree with its
+    record's seam, which is what the producer actually compiles. A cell moved
+    into the selection must also leave its anchor's `inherited_cells`, and the
+    probe certification compares with them.
+    """
+    records = {record["package"]: record for record in plan["packages"]}
+    problems = [f"reported {name}" for name in plan["reverse_dependencies"] if name in records]
+    for record in records.values():
+        seam = record.get("dependent_seam", {}).get("dependents", [])
+        problems += [f"{record['package']} seam {name}" for name in seam if name in records]
+    for cell in plan["cells"]:
+        if cell["gate"] != "check" or "dependents" not in cell:
+            continue
+        seam = records[cell["package"]].get("dependent_seam", {}).get("dependents", [])
+        if sorted(cell["dependents"]) != sorted(seam):
+            problems.append(f"{cell['package']} check {cell['dependents']} != seam {seam}")
+        problems += [f"{cell['package']} check {name}" for name in cell["dependents"] if name in records]
+    # A cell the plan selects is not also lent by its environment's anchor.
+    selected = {(c["package"], c["environment"], c["gate"]) for c in plan["cells"]}
+    for entry in plan.get("coverage_anchors", []):
+        lent = {(c["package"], entry["environment"], c["gate"]) for c in entry["inherited_cells"]}
+        problems += [f"inherited and selected {key}" for key in sorted(lent & selected)]
+        probed = {
+            (c["package"], c["environment"], c["gate"]) for c in entry["inherited_probe"]["cells"]
+        }
+        if probed != lent:
+            problems.append(f"{entry['environment']} probe differs from its inherited cells")
+    return problems
+
+
+class SelectedDependentReconciliationTests(unittest.TestCase):
+    """A dependent selected by any group is neither compiled in a seam nor reported.
+
+    Anchor groups attribute dependents on their own, and `apply_policy_delta`
+    adds records afterwards; `reconcile_selected_dependents` runs on the final
+    selection. Real-workspace cases model a post-merge queue whose
+    environments sit at different anchors; the fixture cases reopen or
+    re-require an inherited cell of an unchanged dependent.
+    """
+
+    ENVIRONMENTS = ("macos-latest", "ubuntu-latest", "windows-latest", "wsl2-ubuntu")
+    OLD, NEW = "a" * 40, "b" * 40
+    HEAD = "f" * 40
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.metadata = load_metadata(ROOT)
+        cls.table = load_environments(ENVIRONMENTS_CONFIG, today=TODAY)
+        cls.policy = package_ci_policy(
+            workspace_packages(cls.metadata),
+            runner_labels={environment["runner"] for environment in cls.table},
+            root=ROOT,
+            today=TODAY,
+        )
+        cls.declared = {
+            entry["name"]: affected_scope.declared_target_kinds(entry)
+            for entry in workspace_packages(cls.metadata).values()
+        }
+
+    @staticmethod
+    def full(environment: str) -> dict[str, object]:
+        return {
+            "environment": environment, "mode": "full", "anchor": None,
+            "reason": "bootstrap-no-run",
+            "source": {"kind": "none", "run_id": None, "head": None},
+            "covered_cells": None,
+        }
+
+    def real_plan(
+        self, anchor_of: dict[str, str | None], changed: dict[str, list[str]], generation: int,
+    ) -> dict[str, object]:
+        """A post-merge plan of the real workspace; `None` plans an environment in full.
+
+        Each incremental anchor is certified for every cell a bootstrap plan
+        requires, and nothing published reopens one.
+        """
+        def scope(rows: list[dict[str, object]], diffs: dict[str, list[str]]) -> dict[str, object]:
+            groups = affected_scope.coverage_anchor_groups(
+                {"schema_version": 1, "anchors": rows}, self.HEAD, ROOT,
+                changes=lambda anchor, head, root: (diffs[anchor], [], []),
+            )
+            with unittest.mock.patch.object(affected_scope, "inherited_blockers", return_value={}):
+                return calculate_scope(
+                    [], ROOT, self.metadata, self.table, self.policy, base="0" * 40,
+                    head=self.HEAD, event="push", coverage_groups=groups,
+                    plan_generation=generation,
+                )
+
+        bootstrap = scope([self.full(name) for name in self.ENVIRONMENTS], {})
+        rows = []
+        for entry in bootstrap["coverage_anchors"]:
+            anchor = anchor_of[entry["environment"]]
+            if anchor is None:
+                rows.append(self.full(entry["environment"]))
+                continue
+            rows.append({
+                "environment": entry["environment"], "mode": "incremental", "anchor": anchor,
+                "reason": "certified-ancestor",
+                "source": {"kind": "nightly-certified", "run_id": 100, "head": anchor},
+                "covered_cells": [
+                    {"package": c["package"], "gate": c["gate"], "contract": c["contract"]}
+                    for c in entry["required_cells"]
+                ],
+            })
+        plan = scope(rows, changed)
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        self.assertEqual([], seam_conflicts(plan))
+        return plan
+
+    def single_seam(self, path: str) -> list[str]:
+        """The dependents a single-group plan of `path` compiles in its owner's seam."""
+        plan = calculate_scope(
+            [path], ROOT, self.metadata, self.table, self.policy,
+            base="0" * 40, head=self.HEAD, event="push",
+        )
+        return [
+            name
+            for record in plan["packages"]
+            for name in record.get("dependent_seam", {}).get("dependents", [])
+        ]
+
+    def assert_compiled_by_own_lint(self, plan: dict[str, object], names: list[str]) -> None:
+        records = {record["package"]: record for record in plan["packages"]}
+        lint = {
+            cell["package"]: cell for cell in plan["cells"]
+            if cell["environment"] == "ubuntu-latest" and cell["gate"] == "lint"
+        }
+        for name in names:
+            self.assertIn(name, records, f"{name} holds a record")
+            self.assertIn("lint", records[name]["gates"])
+            self.assertIn(name, lint, f"{name} needs its own ubuntu lint cell")
+            self.assertEqual(self.declared[name], lint[name]["target_kinds"])
+            self.assertNotIn("companions_only", lint[name])
+
+    def assert_wsl_full_sniff(self, generation: int) -> None:
+        former = self.single_seam("sniff/lib/src/lib.rs")
+        self.assertGreater(len(former), 20, "the seam this case moves is not vacuous")
+        anchor_of = {name: self.OLD for name in self.ENVIRONMENTS} | {"wsl2-ubuntu": None}
+        plan = self.real_plan(anchor_of, {self.OLD: ["sniff/lib/src/lib.rs"]}, generation)
+
+        self.assert_compiled_by_own_lint(plan, former)
+        self.assertEqual([], [n for n in former if n in plan["reverse_dependencies"]])
+        sniff = next(record for record in plan["packages"] if record["package"] == "sniff")
+        self.assertNotIn("dependent_seam", sniff)
+        check = next(
+            cell for cell in plan["cells"]
+            if (cell["package"], cell["environment"], cell["gate"]) == ("sniff", "ubuntu-latest", "check")
+        )
+        self.assertNotIn("dependents", check)
+        self.assertNotIn("unchanged dependent", check["selection_reason"])
+        self.assertTrue(check["reusable"])
+        # The producer's resolved contract compiles no dependent either.
+        contracts = producer_contracts(plan, "sniff")
+        self.assertEqual("[]", contracts[("ubuntu-latest", "check")]["dependents"])
+
+    def test_f1_11_wsl2_full_beside_incremental_sniff_generation_10(self) -> None:
+        self.assert_wsl_full_sniff(schema.RESOLVED_PLAN_SCHEMA_VERSION)
+
+    def test_f1_11_wsl2_full_beside_incremental_sniff_generation_11(self) -> None:
+        self.assert_wsl_full_sniff(REPORTING)
+
+    def test_f1_10_a_seam_from_a_group_without_the_check_host_adds_nothing(self) -> None:
+        anchor_of = {name: self.OLD for name in self.ENVIRONMENTS} | {"ubuntu-latest": self.NEW}
+        changed = {
+            self.OLD: ["biscuit-hash/lib/src/lib.rs", "claudine/lib/src/lib.rs"],
+            self.NEW: ["claudine/lib/src/lib.rs"],
+        }
+        plan = self.real_plan(anchor_of, changed, REPORTING)
+
+        records = {record["package"]: record for record in plan["packages"]}
+        self.assertNotIn(
+            "test-toolkit", records["biscuit-hash"].get("dependent_seam", {}).get("dependents", [])
+        )
+        guard = [
+            cell for cell in plan["cells"]
+            if cell["package"] == "test-toolkit"
+        ]
+        self.assertEqual(
+            [("ubuntu-latest", "lint", [], True)],
+            [(c["environment"], c["gate"], c["target_kinds"], c.get("companions_only")) for c in guard],
+            "no check cell compiled test-toolkit, so its guard cell keeps the guard-only shape",
+        )
+        self.assertEqual([], records["test-toolkit"]["targets"])
+
+    def test_f1_13_a_check_cell_never_compiles_a_package_another_group_selected(self) -> None:
+        # The macOS-side group selects sniff-detection-cli; the Ubuntu group,
+        # whose diff is sniff alone, compiles it in sniff's check cell. The
+        # merged record kept the first group's seam, which did not name it.
+        anchor_of = {name: self.OLD for name in self.ENVIRONMENTS} | {"ubuntu-latest": self.NEW}
+        changed = {
+            self.OLD: ["sniff/lib/src/lib.rs", "sniff/cli/src/main.rs"],
+            self.NEW: ["sniff/lib/src/lib.rs"],
+        }
+        plan = self.real_plan(anchor_of, changed, schema.RESOLVED_PLAN_SCHEMA_VERSION)
+        self.assert_compiled_by_own_lint(plan, ["sniff-detection-cli"])
+
+    def test_a_guard_only_owner_compiled_in_a_seam_becomes_a_compiling_guard(self) -> None:
+        # No merged plan reaches this today: the guard owner and every
+        # dependents check share the lint host's group, which already keeps
+        # the owner out of its seams. Built by hand from the state it repairs.
+        plan = calculate_scope(
+            ["biscuit-hash/lib/src/lib.rs"], ROOT, self.metadata, self.table, self.policy,
+            base="0" * 40, head=self.HEAD, event="push",
+        )
+        records = {record["package"]: record for record in plan["packages"]}
+        guard = next(c for c in plan["cells"] if c["package"] == "test-toolkit")
+        guard.update(target_kinds=[], companions_only=True)
+        records["test-toolkit"].update(targets=[])
+        check = next(
+            c for c in plan["cells"]
+            if (c["package"], c["environment"], c["gate"]) == ("biscuit-hash", "ubuntu-latest", "check")
+        )
+        check["dependents"] = sorted([*check["dependents"], "test-toolkit"])
+        seam = records["biscuit-hash"]["dependent_seam"]
+        seam["dependents"] = check["dependents"]
+        selection = {
+            "package_records": plan["packages"], "cells": plan["cells"],
+            "reverse_ids": set(), "guard_reason": "a changed Rust file",
+        }
+        packages = workspace_packages(self.metadata)
+
+        added = affected_scope.reconcile_selected_dependents(
+            selection, {e["name"]: e for e in self.table}, packages,
+            member_dependency_graph(self.metadata), self.policy,
+        )
+
+        self.assertEqual([], added, "the guard cell is reshaped, not duplicated")
+        self.assertEqual(self.declared["test-toolkit"], guard["target_kinds"])
+        self.assertNotIn("companions_only", guard)
+        self.assertEqual(self.declared["test-toolkit"], records["test-toolkit"]["targets"])
+        self.assertEqual(
+            affected_scope.archive_guard_lint_reason(
+                "a changed Rust file", "test-toolkit", ["biscuit-hash"]
+            ),
+            guard["selection_reason"],
+        )
+        self.assertNotIn("test-toolkit", check["dependents"])
+        self.assertNotIn("test-toolkit", records["biscuit-hash"]["dependent_seam"]["dependents"])
+
+    def test_a_single_group_plan_is_unchanged_by_reconciliation(self) -> None:
+        for event in ("pull_request", "push"):
+            for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, REPORTING):
+                with self.subTest(event=event, generation=generation):
+                    def scope() -> dict[str, object]:
+                        return calculate_scope(
+                            ["sniff/lib/src/lib.rs"], ROOT, self.metadata, self.table,
+                            self.policy, base="0" * 40, head=self.HEAD, event=event,
+                            plan_generation=generation,
+                        )
+                    reconciled = scope()
+                    with unittest.mock.patch.object(
+                        affected_scope, "reconcile_selected_dependents", return_value=[]
+                    ):
+                        bypassed = scope()
+                    self.assertEqual(schema.canonical(bypassed), schema.canonical(reconciled))
+
+
+class ReopenedDependentReconciliationTests(unittest.TestCase):
+    """An unchanged dependent whose inherited cell is reselected leaves its owner's seam.
+
+    beta-core depends on alpha-core; alpha changed since one certified anchor
+    every environment shares, so beta is compiled in alpha's Linux check.
+    Reopening one of beta's Linux cells, or a policy delta on one, gives beta
+    a record; its lint then compiles it, and alpha's dependents-only check goes.
+    """
+
+    ANCHOR = "1" * 40
+    ALPHA = "alpha/lib/src/lib.rs"
+    LINUX = "ubuntu-latest"
+
+    def setUp(self) -> None:
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary_directory.cleanup)
+        self.root = Path(self.temporary_directory.name)
+        seed_build_inputs(self.root)
+        packages = [
+            package(self.root, "alpha-core", "alpha/lib/Cargo.toml", targets=["lib"]),
+            package(self.root, "beta-core", "beta/lib/Cargo.toml", targets=["lib"]),
+        ]
+        self.metadata = {
+            "workspace_members": [item["id"] for item in packages],
+            "packages": packages,
+            "resolve": None,
+        }
+        declare_dependencies(self.metadata, {"beta-core": ["alpha-core"]})
+        self.policy = package_ci_policy(
+            workspace_packages_from(self.metadata),
+            runner_labels={"ubuntu-latest", "windows-latest", "macos-latest"},
+            root=self.root,
+            today=TODAY,
+        )
+        self.table = EventSchedulingTests.shipped_events()
+        self.head = commit_fixture_repository(self.root)
+
+    def plan(
+        self,
+        anchors: list[dict[str, object]],
+        changed: list[str],
+        blocked: dict[tuple[str, str, str], str],
+        generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
+    ) -> dict[str, object]:
+        groups = affected_scope.coverage_anchor_groups(
+            {"schema_version": 1, "anchors": anchors}, self.head, self.root,
+            lambda anchor, head, root: (changed, [], []),
+        )
+        with unittest.mock.patch.object(
+            affected_scope, "inherited_blockers",
+            lambda cells, *args: {key: why for key, why in blocked.items()
+                                  if any((c["package"], c["environment"], c["gate"]) == key for c in cells)},
+        ):
+            plan = calculate_scope(
+                [], self.root, self.metadata, self.table, self.policy, base="0" * 40,
+                head=self.head, event="workflow_dispatch", coverage_groups=groups,
+                plan_generation=generation,
+            )
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        self.assertEqual([], seam_conflicts(plan))
+        return plan
+
+    def anchors(self, omit: tuple[str, str, str] | None = None) -> list[dict[str, object]]:
+        """One certified anchor per environment covering what a bootstrap requires, less `omit`."""
+        def full(environment: str) -> dict[str, object]:
+            return {
+                "environment": environment, "mode": "full", "anchor": None,
+                "reason": "bootstrap-no-run",
+                "source": {"kind": "none", "run_id": None, "head": None},
+                "covered_cells": None,
+            }
+        names = [environment["name"] for environment in self.table]
+        bootstrap = self.plan([full(name) for name in names], [], {})
+        return [
+            {
+                "environment": entry["environment"], "mode": "incremental", "anchor": self.ANCHOR,
+                "reason": "certified-ancestor",
+                "source": {"kind": "nightly-certified", "run_id": 7, "head": self.ANCHOR},
+                "covered_cells": [
+                    {"package": c["package"], "gate": c["gate"], "contract": c["contract"]}
+                    for c in entry["required_cells"]
+                    if (c["package"], entry["environment"], c["gate"]) != omit
+                ],
+            }
+            for entry in bootstrap["coverage_anchors"]
+        ]
+
+    def assert_beta_moves_to_its_own_lint(self, plan: dict[str, object]) -> None:
+        records = {record["package"]: record for record in plan["packages"]}
+        self.assertIn("beta-core", records)
+        self.assertNotIn("dependent_seam", records["alpha-core"])
+        self.assertNotIn("beta-core", plan["reverse_dependencies"])
+        keys = {(c["package"], c["environment"], c["gate"]): c for c in plan["cells"]}
+        self.assertNotIn(
+            ("alpha-core", self.LINUX, "check"), keys,
+            "alpha's check existed for its seam alone",
+        )
+        self.assertNotIn("check", records["alpha-core"]["gates"])
+        lint = keys[("beta-core", self.LINUX, "lint")]
+        self.assertEqual(["lib"], lint["target_kinds"])
+        self.assertIn("lint", records["beta-core"]["gates"])
+
+    def test_the_diff_alone_compiles_beta_in_alphas_seam(self) -> None:
+        plan = self.plan(self.anchors(), [self.ALPHA], {})
+        alpha = next(record for record in plan["packages"] if record["package"] == "alpha-core")
+        self.assertEqual(["beta-core"], alpha["dependent_seam"]["dependents"])
+        self.assertEqual(["beta-core"], plan["reverse_dependencies"])
+
+    def test_f1_12_a_reopened_dependent_cell_moves_the_seam_to_its_lint(self) -> None:
+        for generation in (schema.RESOLVED_PLAN_SCHEMA_VERSION, REPORTING):
+            with self.subTest(generation=generation):
+                plan = self.plan(
+                    self.anchors(), [self.ALPHA],
+                    {("beta-core", self.LINUX, "L1"): "a later failure"}, generation,
+                )
+                self.assert_beta_moves_to_its_own_lint(plan)
+                linux = next(e for e in plan["coverage_anchors"] if e["environment"] == self.LINUX)
+                self.assertEqual([{"package": "beta-core", "gate": "L1"}], linux["reopened_cells"])
+
+    def test_f1_12_a_reopened_dependent_lint_cell_is_the_compile(self) -> None:
+        plan = self.plan(
+            self.anchors(), [self.ALPHA], {("beta-core", self.LINUX, "lint"): "a later failure"},
+        )
+        self.assert_beta_moves_to_its_own_lint(plan)
+        self.assertEqual(
+            1, sum(1 for c in plan["cells"] if (c["package"], c["gate"]) == ("beta-core", "lint")),
+            "the reopened lint cell already compiles beta; none is added",
+        )
+
+    def test_f1_12_a_policy_delta_on_a_dependent_moves_the_seam_to_its_lint(self) -> None:
+        plan = self.plan(self.anchors(omit=("beta-core", self.LINUX, "L1")), [self.ALPHA], {})
+        self.assert_beta_moves_to_its_own_lint(plan)
+        linux = next(e for e in plan["coverage_anchors"] if e["environment"] == self.LINUX)
+        self.assertEqual([{"package": "beta-core", "gate": "L1"}], linux["policy_delta"])
 
 
 if __name__ == "__main__":

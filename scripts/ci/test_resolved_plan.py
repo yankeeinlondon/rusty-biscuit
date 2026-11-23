@@ -18,7 +18,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 from pathlib import Path
 
@@ -127,6 +126,29 @@ def sniff_package_area(directory: Path) -> str:
         timeout=180,
     )
     return planner_area_name(json.loads(completed.stdout)["name"])
+
+
+def sniff_package_areas() -> dict[Path, str]:
+    """The area sniff reports for each package it discovers, by its directory.
+
+    One whole-repository discovery answers every member at once: from a
+    package's own directory, `sniff repo package-area` answers that package's
+    `package_area` (`RepoInfo::package_area_for_dir`), the field read here. A
+    member sniff does not discover as a package is absent, and only
+    `sniff_package_area` answers for it.
+    """
+    completed = subprocess.run(
+        ["sniff", "filesystem", "--json"],
+        check=True,
+        capture_output=True,
+        text=True,
+        cwd=ROOT,
+        timeout=180,
+    )
+    return {
+        Path(package["path"]).resolve(): planner_area_name(package["package_area"])
+        for package in json.loads(completed.stdout)["repo"]["packages"]
+    }
 
 
 def planner_area_name(sniff_area: str) -> str:
@@ -339,43 +361,52 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
             [], affected_scope.validate_suite_registry(declared, declarations)
         )
 
-    def test_each_tooling_trigger_selects_exactly_its_owner(self) -> None:
-        # Ownership is the whole-tier selection. Several of these files are
-        # also read by `test-toolkit`'s contract tests, `sniff`'s lockfile
-        # parser tests, or `darkmatter`'s shipped schema corpus tests, which a
-        # changed test input schedules separately as one
-        # narrowed Linux L1 cell; that is
-        # the second column, and it never widens into ownership.
-        for path, owners, readers in (
-            (".github/ci/ci-baseline.toml", ["repo-deps"], ["test-toolkit"]),
-            (".github/ci/environments.json", ["repo-deps"], ["test-toolkit"]),
-            ("scripts/Cargo.toml", ["repo-deps"], ["test-toolkit"]),
-            (".github/workflows/ci.yml", ["test-toolkit"], []),
-            (".github/workflows/_area-ci.yml", ["test-toolkit"], []),
-            ("tools/test-audit/package.json", ["test-toolkit"], []),
-            ("pnpm-lock.yaml", ["test-toolkit"], ["sniff"]),
-            ("pnpm-workspace.yaml", ["test-toolkit"], ["repo-deps"]),
-            ("tools/test-toolkit/Cargo.toml", ["test-toolkit"], []),
-            ("docs/topics/ci-cd.md", [], ["darkmatter", "test-toolkit"]),
-            ("darkmatter/README.md", [], ["darkmatter"]),
-        ):
-            with self.subTest(path=path):
-                plan = self.plan(path)
-                narrowed = sorted(
-                    {cell["package"] for cell in self.cells(plan) if cell.get("test_filter")}
+    # Ownership is the whole-tier selection. Several of these files are
+    # also read by `test-toolkit`'s contract tests, `sniff`'s lockfile
+    # parser tests, or `darkmatter`'s shipped schema corpus tests, which a
+    # changed test input schedules separately as one
+    # narrowed Linux L1 cell; that is
+    # the second column, and it never widens into ownership.
+    TOOLING_TRIGGERS = {
+        ".github/ci/ci-baseline.toml": (["repo-deps"], ["test-toolkit"]),
+        ".github/ci/environments.json": (["repo-deps"], ["test-toolkit"]),
+        "scripts/Cargo.toml": (["repo-deps"], ["test-toolkit"]),
+        ".github/workflows/ci.yml": (["test-toolkit"], []),
+        ".github/workflows/_area-ci.yml": (["test-toolkit"], []),
+        "tools/test-audit/package.json": (["test-toolkit"], []),
+        "pnpm-lock.yaml": (["test-toolkit"], ["sniff"]),
+        "pnpm-workspace.yaml": (["test-toolkit"], ["repo-deps"]),
+        "tools/test-toolkit/Cargo.toml": (["test-toolkit"], []),
+        "docs/topics/ci-cd.md": ([], ["darkmatter", "test-toolkit"]),
+        "darkmatter/README.md": ([], ["darkmatter"]),
+    }
+
+    def check_the_tooling_trigger_selects_exactly_its_owner(self, path: str) -> None:
+        owners, readers = self.TOOLING_TRIGGERS[path]
+        plan = self.plan(path)
+        narrowed = sorted(
+            {cell["package"] for cell in self.cells(plan) if cell.get("test_filter")}
+        )
+        self.assertEqual(readers, narrowed)
+        self.assertEqual(
+            owners,
+            [
+                package
+                for package in self.job_packages(plan)
+                if any(
+                    cell["package"] == package and not cell.get("test_filter")
+                    for cell in self.cells(plan)
                 )
-                self.assertEqual(readers, narrowed)
-                self.assertEqual(
-                    owners,
-                    [
-                        package
-                        for package in self.job_packages(plan)
-                        if any(
-                            cell["package"] == package and not cell.get("test_filter")
-                            for cell in self.cells(plan)
-                        )
-                    ],
-                )
+            ],
+        )
+
+    def test_every_tooling_trigger_has_its_own_test(self) -> None:
+        expected = {tooling_trigger_test_name(path) for path in self.TOOLING_TRIGGERS}
+        stamped = {
+            name for name in dir(type(self)) if name.startswith(f"{TOOLING_TRIGGER_PREFIX}__")
+        }
+        self.assertEqual([], sorted(expected - stamped), "triggers without their own test")
+        self.assertEqual([], sorted(stamped - expected), "tests whose trigger is gone")
 
     def test_a_trigger_selection_compiles_no_reverse_dependents(self) -> None:
         # A workflow edit says nothing about test-toolkit's public API, so the
@@ -403,6 +434,26 @@ class SuiteOwnershipCorpusTests(PlannerFixture):
             self.package_record(sourced, "test-toolkit"),
             "a real source change must still carry the seam",
         )
+
+
+TOOLING_TRIGGER_PREFIX = "test_each_tooling_trigger_selects_exactly_its_owner"
+
+
+def tooling_trigger_test_name(path: str) -> str:
+    return f"{TOOLING_TRIGGER_PREFIX}__{re.sub(r'[^0-9A-Za-z]+', '_', path).strip('_').lower()}"
+
+
+# One discovered test per trigger, so the matrix never shares one test's
+# Level 1 time budget; `test_every_tooling_trigger_has_its_own_test` guards it.
+for _path in SuiteOwnershipCorpusTests.TOOLING_TRIGGERS:
+
+    def _test(self: SuiteOwnershipCorpusTests, path: str = _path) -> None:
+        self.check_the_tooling_trigger_selects_exactly_its_owner(path)
+
+    _test.__name__ = tooling_trigger_test_name(_path)
+    if hasattr(SuiteOwnershipCorpusTests, _test.__name__):
+        raise RuntimeError(f"{_test.__name__} would test two triggers")
+    setattr(SuiteOwnershipCorpusTests, _test.__name__, _test)
 
 
 class DependentSeamTests(PlannerFixture):
@@ -498,6 +549,9 @@ class AreaGroupingTests(PlannerFixture):
         plan = self.plan(force_all=True)
         self.selected_areas(plan)
         derived = {entry["package"]: entry["area"] for entry in plan["packages"]}
+        # The all-member contract reads these answers from one discovery; each
+        # layout is where that reading could part from the per-directory one.
+        discovered = sniff_package_areas()
         mismatched = []
         for name in (
             "claudine",  # area/lib
@@ -509,9 +563,12 @@ class AreaGroupingTests(PlannerFixture):
             if name not in derived:
                 mismatched.append((name, "absent from the plan", ""))
                 continue
-            actual = sniff_package_area(self.manifest_directory(name))
+            directory = self.manifest_directory(name)
+            actual = sniff_package_area(directory)
             if derived[name] != actual:
                 mismatched.append((name, derived[name], actual))
+            if discovered.get(directory.resolve(), actual) != actual:
+                mismatched.append((name, "one discovery", discovered[directory.resolve()]))
         self.assertEqual([], mismatched)
 
     def test_every_workspace_members_area_matches_sniff(self) -> None:
@@ -532,15 +589,17 @@ class AreaGroupingTests(PlannerFixture):
         )
 
         names = sorted(directories)
-        # 8 is where the wall time stops improving: 10.9s serial, 7.1s at four,
-        # 6.2s at eight, 6.1s at sixteen. The ~70s of system time is inside
-        # sniff's own per-invocation walk and is flat across every pool width,
-        # so narrowing the pool buys nothing and costs 4.7s (measured
-        # 2026-09-15, `reviews/2026-09-15-python-test-code/spike-4-results.md`).
-        with ThreadPoolExecutor(max_workers=8) as pool:
-            answers = dict(
-                zip(names, pool.map(sniff_package_area, [directories[n] for n in names]))
+        # One discovery, not one per member: each `sniff repo package-area`
+        # repeats the whole-repository walk.
+        discovered = sniff_package_areas()
+        answers = {
+            name: (
+                discovered[directories[name].resolve()]
+                if directories[name].resolve() in discovered
+                else sniff_package_area(directories[name])
             )
+            for name in names
+        }
 
         mismatched = {
             name: (derived[name], answers[name])

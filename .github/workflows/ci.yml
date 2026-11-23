@@ -2072,15 +2072,17 @@ jobs:
       # states the absence. Every area uploads its slice under `always()`, so a
       # missing one here means the area never started. A scoped request's slices
       # are attempt-bound (`ci-results-<slug>-<attempt>`), so a retried area can
-      # leave one per attempt; the report reads each area's newest.
+      # leave one per attempt; the report reads each area's newest. The shared
+      # action gives a one-area run's lone slice its `ci-results-*/` directory,
+      # which `download-artifact` alone would not.
       - name: Download this run's area result slices
         if: ${{ needs.scope.result == 'success' }}
         continue-on-error: true
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/download-artifacts
         with:
           pattern: 'ci-results-*'
           path: ci-artifacts
-          merge-multiple: false
+          key: report
       # Absent whenever the scope job published none; the report then states
       # the scope job's reason code instead.
       - name: Download the evidence advisory
@@ -2247,7 +2249,9 @@ jobs:
         with:
           ref: ${{ needs.validation.outputs.head }}
           path: record-tools
-          sparse-checkout: scripts/ci
+          sparse-checkout: |
+            scripts/ci
+            .github/actions/download-artifacts
           persist-credentials: false
       # Run-wide: a partial rerun keeps an earlier attempt's admission.
       - name: Download the admission
@@ -2267,23 +2271,24 @@ jobs:
           path: record-inputs/plan
           github-token: ${{ github.token }}
           run-id: ${{ github.run_id }}
+      # Both through the shared action, which the sparse checkout carries, so
+      # a run with one slice or one build status still gives the writer
+      # `record-inputs/artifacts/<name>/`.
       - name: Download current-attempt slices and build statuses
         continue-on-error: true
-        uses: actions/download-artifact@v7
+        uses: ./record-tools/.github/actions/download-artifacts
         with:
           pattern: '{ci-results-*,build-status-*}'
           path: record-inputs/artifacts
-          merge-multiple: false
+          key: record
       - name: Overlay retained run-wide slices and build statuses
         if: github.run_attempt > 1
         continue-on-error: true
-        uses: actions/download-artifact@v7
+        uses: ./record-tools/.github/actions/download-artifacts
         with:
           pattern: '{ci-results-*,build-status-*}'
           path: record-inputs/artifacts
-          merge-multiple: false
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
+          run-wide: "true"
       - name: Write the run record
         shell: bash
         env:

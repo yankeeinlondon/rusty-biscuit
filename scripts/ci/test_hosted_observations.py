@@ -42,6 +42,7 @@ import local_evidence  # noqa: E402
 import observation_notes  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
+from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
 
 REPOSITORY = "owner/repo"
 WORKFLOW_REF = "owner/repo/.github/workflows/ci.yml@refs/heads/main"
@@ -810,6 +811,23 @@ class PublishTests(HostedFixture):
         self.assertIsNotNone(self.remote_collection("wsl2-ubuntu", self.second))
 
 
+_JUNIT = "junit-alpha-L1-ubuntu-latest"
+_COMPLETION = "completion-alpha-L1-ubuntu-latest"
+
+#: What each `DiscoveryTests` artifact scenario does to the passing run's
+#: artifacts before verification.
+ARTIFACT_DAMAGE = {
+    "control": lambda github: None,
+    "report altered": lambda github: github.alter("100", _JUNIT, "L1/alpha.xml", b"<testsuites/>"),
+    "listing altered": lambda github: github.alter("100", _JUNIT, "expected-L1.json", b"{}"),
+    "artifact deleted": lambda github: github.delete("100", _JUNIT),
+    "junit expired": lambda github: github.expire("100", _JUNIT),
+    "completion altered": lambda github: github.alter("100", _COMPLETION, "completion.json", b"{}"),
+    "completion expired": lambda github: github.expire("100", _COMPLETION),
+    "api down": lambda github: setattr(github, "broken", True),
+}
+
+
 class DiscoveryTests(HostedFixture):
     """`gh_probe` through the public verifier: credit only for bytes that match."""
 
@@ -833,35 +851,23 @@ class DiscoveryTests(HostedFixture):
         self.assertEqual(2, len(downloads), "the junit and completion archives, once each")
         self.assertEqual(1, len([c for c in self.github.calls if "/runs/" in c]))
 
-    def test_altered_expired_or_missing_artifacts_earn_no_credit(self) -> None:
-        junit = "junit-alpha-L1-ubuntu-latest"
-        completion_name = "completion-alpha-L1-ubuntu-latest"
-        scenarios = {
-            "control": lambda: None,
-            "report altered": lambda: self.github.alter("100", junit, "L1/alpha.xml", b"<testsuites/>"),
-            "listing altered": lambda: self.github.alter("100", junit, "expected-L1.json", b"{}"),
-            "artifact deleted": lambda: self.github.delete("100", junit),
-            "junit expired": lambda: self.github.expire("100", junit),
-            "completion altered": lambda: self.github.alter(
-                "100", completion_name, "completion.json", b"{}"),
-            "completion expired": lambda: self.github.expire("100", completion_name),
-            "api down": lambda: setattr(self.github, "broken", True),
-        }
-        for label, damage in scenarios.items():
-            with self.subTest(label):
-                self.reset_notes()
-                self.github = FakeGitHub()
-                self.published_pass()
-                damage()
-                accepted, rejections = self.verify(self.plan_file(), self.first, self.second)
-                if label == "control":
-                    self.assertEqual(["alpha"], [c["package"] for c in accepted])
-                else:
-                    self.assertEqual([], accepted)
-                    self.assertTrue(
-                        any(r.startswith("observation-report-unavailable") for r in rejections),
-                        rejections,
-                    )
+    def check_artifact_damage(self, label: str) -> None:
+        """One altered, expired, or missing artifact earns no credit; the
+        undamaged control does. Each scenario is its own test (stamped below)."""
+        self.published_pass()
+        ARTIFACT_DAMAGE[label](self.github)
+        accepted, rejections = self.verify(self.plan_file(), self.first, self.second)
+        if label == "control":
+            self.assertEqual(["alpha"], [c["package"] for c in accepted])
+        else:
+            self.assertEqual([], accepted)
+            self.assertTrue(
+                any(r.startswith("observation-report-unavailable") for r in rejections),
+                rejections,
+            )
+
+    def test_every_artifact_damage_scenario_has_its_own_test(self) -> None:
+        assert_rows_have_tests(self, "test_artifact_damage", ARTIFACT_DAMAGE)
 
     def test_the_probe_never_raises(self) -> None:
         self.published_pass()
@@ -975,6 +981,11 @@ class DiscoveryTests(HostedFixture):
         self.assertEqual([], [o for o in collection["observations"] if "retry_of" in o],
                          "a stored observation is never re-identified")
         self.assertEqual([], self.credited(self.plan_file(), self.first, self.second))
+
+
+stamp_row_tests(
+    DiscoveryTests, "test_artifact_damage", ARTIFACT_DAMAGE, DiscoveryTests.check_artifact_damage
+)
 
 
 class RecoveryTests(HostedFixture):
@@ -1110,6 +1121,49 @@ class RecoveryTests(HostedFixture):
         self.assertIn("cannot list earlier scheduled runs", errors)
         self.github.broken = False
         self.assertEqual([], self.credited(self.plan_file(), self.first, self.second))
+
+
+class ListingCapacityTests(unittest.TestCase):
+    """The artifact listing is complete at `total_count`, within the page cap.
+
+    1,144 is the shipped full plan's 286 executing L1 cells times their four
+    uploads; `artifact_dirs.py` and evidence-client share these bounds.
+    """
+
+    def serve(self, count: int, total: object = None) -> tuple[list[int], hosted_observations.Fetch]:
+        rows = [{"id": index + 1, "name": f"observation-{index + 1}", "expired": False} for index in range(count)]
+        pages: list[int] = []
+
+        def fetch(path: str) -> bytes:
+            page = int(re.search(r"[?&]page=(\d+)", path).group(1))
+            pages.append(page)
+            size = hosted_observations.PAGE_SIZE
+            body: dict = {"artifacts": rows[(page - 1) * size:page * size]}
+            if total != "absent":
+                body["total_count"] = count if total is None else total
+            return json.dumps(body).encode()
+        return pages, fetch
+
+    def test_a_full_scope_listing_completes_at_its_total_count(self) -> None:
+        for count, wanted in ((999, 10), (1_000, 10), (1_144, 12)):
+            with self.subTest(count=count):
+                pages, fetch = self.serve(count)
+                self.assertEqual(count, len(hosted_observations.list_artifacts(REPOSITORY, "500", fetch)))
+                self.assertEqual(list(range(1, wanted + 1)), pages)
+
+    def test_an_oversized_incomplete_or_uncounted_listing_is_refused(self) -> None:
+        cap = hosted_observations.MAX_PAGES * hosted_observations.PAGE_SIZE
+        for label, count, total, message in (
+            ("over the cap", 100, cap + 1, f"has {cap + 1} artifacts, more than {cap}"),
+            ("short page", 150, 250, "page 2: total_count is 250, but 150"),
+            ("absent", 5, "absent", "page 1: total_count must be a non-negative integer"),
+            ("negative", 5, -1, "page 1: total_count must be a non-negative integer"),
+            ("a boolean", 5, True, "page 1: total_count must be a non-negative integer"),
+        ):
+            with self.subTest(label):
+                _, fetch = self.serve(count, total)
+                with self.assertRaisesRegex(hosted_observations.HostedError, message):
+                    hosted_observations.list_artifacts(REPOSITORY, "500", fetch)
 
 
 class ObservationFieldMatrixTests(HostedFixture):

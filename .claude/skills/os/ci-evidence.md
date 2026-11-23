@@ -62,7 +62,9 @@ reused.
   tested package's build closure plus that gate's global inputs) is unchanged
   across the two trees.
 - Two disagreeing results for one cell that cannot be ordered (no retry link,
-  neither commit descends from the other) make the cell execute.
+  not a later attempt of the same hosted run, neither commit descends from
+  the other) make the cell execute. A hosted rerun attempt's result outranks
+  the earlier attempt's of the same run and commit.
 - The one cross-environment exception is a narrowed test-input cell: an
   exact-tree run carrying the same filter satisfies it from any host, though
   the attempt must still meet the contract of the environment it ran on.

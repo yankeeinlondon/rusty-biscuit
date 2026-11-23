@@ -249,6 +249,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
         for suite in (
             "test_affected_scope.py",
             "test_artifact_binding.py",
+            "test_artifact_dirs.py",
             "test_build_key.py",
             "test_build_status.py",
             "test_ci_local.py",
@@ -3130,6 +3131,35 @@ def direct_command_evidence(generation: int) -> bool:
     return generation >= schema.REPORTING_PLAN_SCHEMA_VERSION
 
 
+def dependent_seam_reason(package: str, dependents: Sequence[str]) -> str:
+    """The clause a check cell's selection reason carries for its compiled seam.
+
+    `reconcile_selected_dependents` finds and rewrites this exact clause when
+    it takes a dependent out of the seam, so both build it here.
+    """
+    return (
+        f"also compiles {len(dependents)} unchanged dependent(s) against {package}'s "
+        f"public API: {', '.join(dependents)}"
+    )
+
+
+def seam_native(
+    dependents: Sequence[str],
+    packages_by_name: dict[str, dict[str, Any]],
+    graph: MemberGraph,
+    packages: dict[str, dict[str, Any]],
+    policy: dict[str, dict[str, Any]],
+) -> list[str]:
+    """The native prerequisites `DEPENDENTS_ENVIRONMENT` needs to compile `dependents`."""
+    return sorted({
+        prerequisite
+        for dependent in dependents
+        for prerequisite in native_closure(
+            packages_by_name[dependent]["id"], graph, packages, policy
+        ).get(DEPENDENTS_ENVIRONMENT, [])
+    })
+
+
 def never_reusable(cell: dict[str, Any]) -> bool:
     """A cell whose required work no attempt elsewhere can prove.
 
@@ -3462,10 +3492,7 @@ def package_cells(
 
     unchecked = uncovered_target_kinds(target_kinds)
     seam = sorted(dependents)
-    seam_reason = (
-        f"also compiles {len(seam)} unchanged dependent(s) against {package}'s "
-        f"public API: {', '.join(seam)}"
-    )
+    seam_reason = dependent_seam_reason(package, seam)
     if unchecked:
         # One environment, whichever the event scheduled: a plan that does not
         # carry the check host (a run scheduling only deferred environments)
@@ -4294,6 +4321,12 @@ def merge_selections(selections: Sequence[dict[str, Any]]) -> dict[str, Any]:
     one (an incremental group), falling back to the first. A
     plan is `full_scope` only when every group is: a full-scope environment
     beside an incremental one must not relabel the incremental one's areas.
+
+    Each group attributed its dependent seams and reverse dependencies
+    knowing only its own records, so the union can name, in one group's
+    seam or report, a package another group selected. The merge does not
+    settle that; `reconcile_selected_dependents` does, once every record of
+    the final selection exists.
     """
     records: dict[str, dict[str, Any]] = {}
     for selection in selections:
@@ -4332,6 +4365,10 @@ def merge_selections(selections: Sequence[dict[str, Any]]) -> dict[str, Any]:
         "full_scope": all_full,
         "full_gates": set(selections[0]["full_gates"]) if all_full else set(),
         "inventory": described["inventory"],
+        # Only the group planning the lint host can select the guard owner.
+        "guard_reason": next(
+            (s["guard_reason"] for s in selections if s["guard_reason"] is not None), None
+        ),
     }
 
 
@@ -4541,6 +4578,11 @@ def apply_policy_delta(
     candidate projection it asked about, which the row keeps, narrowed to its
     final inherited cells, as `inherited_probe` for certification to
     re-verify.
+
+    A record added here for a reopened or policy-delta cell can belong to a
+    package another record's dependent seam still compiles, or that
+    `reverse_ids` still reports; `reconcile_selected_dependents` resolves
+    that after the last group's delta.
     """
     full_records = {record["package"]: record for record in required["package_records"]}
     for name in group["environments"]:
@@ -4614,6 +4656,154 @@ def apply_policy_delta(
     for record in selection["package_records"]:
         record["gates"] = [gate for gate in schema.GATES if gate in owned.get(record["package"], ())]
     selection["package_records"].sort(key=lambda record: record["package"])
+
+
+def reconcile_selected_dependents(
+    selection: dict[str, Any],
+    environments: dict[str, dict[str, Any]],
+    packages: dict[str, dict[str, Any]],
+    graph: MemberGraph,
+    policy: dict[str, dict[str, Any]],
+    generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
+) -> list[dict[str, Any]]:
+    """Make a selected package neither a reported nor a compiled dependent, in place.
+
+    Invariant (`schema.validate_resolved_plan` refuses its breach): a package
+    named in `reverse_ids` or in a record's `dependent_seam` holds no package
+    record, because a dependent is reported, or compiled inside the changed
+    package's check, exactly when it is selected nowhere. `select_group`
+    keeps it for one group. Merging anchor groups, and the records
+    `apply_policy_delta` adds, can select a package after another group
+    attributed it, so this runs once on the final selection.
+
+    A held package leaves `reverse_ids` and every seam. Where a check cell
+    actually compiled it as a dependent, that consumer compile moves to its
+    own lint cell on the check cell's environment, whose Clippy
+    `--all-targets` compiles every declared target kind: an existing lint
+    cell already does; the guard owner's guard-only cell is turned into one
+    (`compile_guard_owner`); otherwise its ordinary lint cell is added. A
+    seam attributed by a group that schedules no check host compiled nothing,
+    so its removal adds nothing. A check cell left with no dependents is
+    dropped when it existed for them alone, and otherwise becomes an ordinary
+    check.
+
+    `environments` are the scheduled environments by name. Returns the cells
+    it added, which the caller projects where the generation already
+    projected the rest.
+    """
+    by_name = {entry["name"]: entry for entry in packages.values()}
+    records = {record["package"]: record for record in selection["package_records"]}
+    held = set(records)
+    selection["reverse_ids"] = {
+        package_id for package_id in selection["reverse_ids"]
+        if packages[package_id]["name"] not in held
+    }
+    cells = selection["cells"]
+    compiled_against: dict[tuple[str, str], set[str]] = {}
+    touched: set[str] = set()
+    for record in selection["package_records"]:
+        owner = record["package"]
+        seam = record.get("dependent_seam")
+        # The check cell is read on its own: the merged record kept the first
+        # group's seam, which another group's check cell need not match.
+        checks = [
+            cell for cell in cells
+            if cell["package"] == owner
+            and cell["gate"] == "check"
+            and held & set(cell.get("dependents", ()))
+        ]
+        if not checks and not (seam and held & set(seam["dependents"])):
+            continue
+        for check in checks:
+            kept = [name for name in check["dependents"] if name not in held]
+            for name in check["dependents"]:
+                if name in held:
+                    compiled_against.setdefault((name, check["environment"]), set()).add(owner)
+            check["selection_reason"] = check["selection_reason"].replace(
+                f"; {dependent_seam_reason(owner, check['dependents'])}",
+                f"; {dependent_seam_reason(owner, kept)}" if kept else "",
+            )
+            if kept:
+                check["dependents"] = kept
+                continue
+            del check["dependents"]
+            touched.add(owner)
+            if not check["target_kinds"]:
+                cells.remove(check)
+            else:
+                # A generation-10 cell was projected while it was never
+                # reusable. It stays executing rather than being projected
+                # again: that adds a run and loses no coverage.
+                check["reusable"] = not never_reusable(check)
+        if not seam:
+            continue
+        remaining = dependent_seam(
+            [name for name in seam["dependents"] if name not in held], by_name
+        )
+        if remaining is None:
+            del record["dependent_seam"]
+        else:
+            remaining["native"] = seam_native(
+                remaining["dependents"], by_name, graph, packages, policy
+            )
+            record["dependent_seam"] = remaining
+
+    added: list[dict[str, Any]] = []
+    for (name, environment), owners in sorted(compiled_against.items()):
+        record = records[name]
+        kinds = declared_target_kinds(by_name[name])
+        lint = next(
+            (
+                cell for cell in cells
+                if cell["package"] == name
+                and cell["environment"] == environment
+                and cell["gate"] == "lint"
+            ),
+            None,
+        )
+        if lint is not None and lint.get("companions_only"):
+            compile_guard_owner(record, lint, kinds)
+            lint["selection_reason"] = record["selection_reason"] = archive_guard_lint_reason(
+                selection["guard_reason"], name, sorted(owners)
+            )
+        elif lint is None:
+            # The dependent's ordinary lint gate, companions included; with no
+            # tier and no seam of its own `package_cells` makes no other cell
+            # that matters here, and any check it would add is Clippy's too.
+            owned = [
+                cell
+                for cell in package_cells(
+                    {**policy[name], "tiers": []},
+                    record["area"],
+                    kinds,
+                    [environments[environment]],
+                    {},
+                    generation=generation,
+                )
+                if cell["gate"] == "lint"
+            ]
+            if not owned:
+                raise RuntimeError(
+                    f"{name} was compiled as a dependent on {environment}, which hosts no lint gate"
+                )
+            for cell in owned:
+                cell["selection_reason"] = (
+                    f"lint gate for {name}, hosted on {environment}; Clippy over its "
+                    f"targets compiles it against {', '.join(sorted(owners))} as an "
+                    "unchanged direct dependent, because another selection holds "
+                    f"a record for {name}"
+                )
+            cells.extend(owned)
+            added.extend(owned)
+            touched.add(name)
+    owned_gates: dict[str, set[str]] = {}
+    for cell in cells:
+        owned_gates.setdefault(cell["package"], set()).add(cell["gate"])
+    for name in touched:
+        records[name]["gates"] = [
+            gate for gate in schema.GATES if gate in owned_gates.get(name, ())
+        ]
+    return added
 
 
 def anchor_row(entry: dict[str, Any]) -> dict[str, Any]:
@@ -4977,12 +5167,34 @@ def calculate_scope(
             else set()
         )
 
+        # The archive-path guard is decided here, before any seam exists, because
+        # its owner then holds a record: like an input reader it must never be
+        # compiled as an unselected dependent. Its inputs are the change list and
+        # the environments alone. A workspace without the owner (a fixture)
+        # selects nothing; a real one that lost it is caught by
+        # `validate_suite_registry`, which is where an unclaimed suite belongs.
+        guard_reason = archive_guard_selection_reason(
+            files,
+            full_scope,
+            deleted,
+            {environment["name"] for environment in cell_environments},
+        )
+        guard_owner = SUITE_REGISTRY[ARCHIVE_GUARD_SUITE]["owner"]
+        guard_owner_id = (
+            packages_by_name[guard_owner]["id"]
+            if guard_reason is not None
+            and policy.get(guard_owner, {}).get("gates")
+            and packages_by_name[guard_owner]["id"] not in affected_ids
+            else None
+        )
+
         def attributed_dependents(package_id: str) -> list[str]:
             return sorted(
                 packages[dependent]["name"]
                 for dependent in reverse_map[package_id]
                 if dependent not in affected_ids
                 and dependent not in input_reader_ids
+                and dependent != guard_owner_id
                 # A `gates = false` member is a governed "CI launches nothing for
                 # this package"; compiling it here would launch something.
                 and policy[packages[dependent]["name"]]["gates"]
@@ -5072,13 +5284,9 @@ def calculate_scope(
             if unimplemented:
                 package_record["unimplemented"] = unimplemented
             if seam:
-                seam["native"] = sorted({
-                    prerequisite
-                    for dependent in seam["dependents"]
-                    for prerequisite in native_closure(
-                        packages_by_name[dependent]["id"], graph, packages, policy
-                    ).get(DEPENDENTS_ENVIRONMENT, [])
-                })
+                seam["native"] = seam_native(
+                    seam["dependents"], packages_by_name, graph, packages, policy
+                )
                 package_record["dependent_seam"] = seam
             package_records.append(package_record)
 
@@ -5093,46 +5301,47 @@ def calculate_scope(
             if release_packages is not None
             else change_inventory(files, full_scope, deleted)
         )
-        guard_reason = archive_guard_selection_reason(
-            files,
-            full_scope,
-            deleted,
-            {environment["name"] for environment in cell_environments},
-        )
-        guard_owner = SUITE_REGISTRY[ARCHIVE_GUARD_SUITE]["owner"]
         # Already-selected is the other half of the contract and needs no code: the
         # owner's ordinary lint cell carries the guard because its manifest declares
         # the suite, so nothing new is scheduled and `companions_only` stays absent.
-        # A workspace without the owner (a fixture) schedules nothing; a real one
-        # that lost it is caught by `validate_suite_registry`, which is where an
-        # unclaimed suite belongs.
-        if (
-            guard_reason is not None
-            and guard_owner not in set(impacted)
-            and policy.get(guard_owner, {}).get("gates")
-        ):
-            owner_id = packages_by_name[guard_owner]["id"]
+        if guard_owner_id is not None:
+            # The seam the owner was kept out of above: every gating package
+            # whose own dependent seam would otherwise have compiled it. Its
+            # guard lint cell then runs Clippy over its targets as well, so
+            # holding a record costs that consumer compile nothing.
+            compiled_against = (
+                []
+                if guard_owner_id in input_reader_ids
+                else sorted(
+                    packages[package_id]["name"]
+                    for package_id in affected_ids - suite_ids
+                    if guard_owner_id in reverse_map[package_id]
+                    and policy[packages[package_id]["name"]]["gates"]
+                )
+            )
             record, owned = archive_guard_only_selection(
                 policy[guard_owner],
-                package_area(manifest_directory(root, packages[owner_id])),
+                package_area(manifest_directory(root, packages[guard_owner_id])),
                 cell_environments,
-                f"archive-path guard selected by {guard_reason}; this lint cell runs "
-                f"the guard alone and no other {guard_owner} work",
-                native_closure(owner_id, graph, packages, policy),
-                closure_directories(owner_id, root, graph, packages),
+                archive_guard_lint_reason(guard_reason, guard_owner, compiled_against),
+                native_closure(guard_owner_id, graph, packages, policy),
+                closure_directories(guard_owner_id, root, graph, packages),
                 plan_generation,
+                target_kinds=(
+                    declared_target_kinds(packages[guard_owner_id]) if compiled_against else []
+                ),
             )
-            if owned:
-                package_records.append(record)
-                cells.extend(owned)
-                # The area's selection reason must not claim a source change it
-                # never saw: what selected the guard was a trigger outside the
-                # owner's own source.
-                suite_ids = suite_ids | {owner_id}
-                # `reverse_ids` was settled before this selection existed. An owner
-                # that is also an unchanged direct dependent now holds a record, and
-                # a reported dependent is one selected nowhere.
-                reverse_ids = reverse_ids - {owner_id}
+            # `guard_reason` requires the lint host, so `owned` is never empty.
+            package_records.append(record)
+            cells.extend(owned)
+            # The area's selection reason must not claim a source change it
+            # never saw: what selected the guard was a trigger outside the
+            # owner's own source.
+            suite_ids = suite_ids | {guard_owner_id}
+            # `reverse_ids` was settled before this selection existed. An owner
+            # that is also an unchanged direct dependent now holds a record, and
+            # a reported dependent is one selected nowhere.
+            reverse_ids = reverse_ids - {guard_owner_id}
 
         input_ids = select_test_inputs(
             references,
@@ -5159,6 +5368,9 @@ def calculate_scope(
             "full_scope": full_scope,
             "full_gates": full_gates,
             "inventory": inventory,
+            # What selected the guard owner's lint cell, when this group did;
+            # `reconcile_selected_dependents` rewrites that cell's reason.
+            "guard_reason": guard_reason if guard_owner_id is not None else None,
         }
 
     by_name = {environment["name"]: environment for environment in cell_environments}
@@ -5239,6 +5451,28 @@ def calculate_scope(
                 ), projection
 
             apply_policy_delta(selection, chosen, required, group, coverage_anchors, blockers)
+    # On the final selection, before the reporting generation projects any
+    # cell; a single group is already consistent, so this changes nothing there.
+    added = reconcile_selected_dependents(
+        selection, by_name, packages, graph, policy, plan_generation
+    )
+    for cell in added:
+        if not select_first:
+            project_cell(cell, accepted, whole_environments, prohibitions, plan_generation)
+    # A cell is selected or inherited, never both: an added lint cell the
+    # anchor would have lent leaves `inherited_cells`, and the probe that
+    # certification compares with them.
+    taken = {(cell["environment"], cell["package"], cell["gate"]) for cell in added}
+    for entry in coverage_anchors:
+        kept = [
+            cell for cell in entry["inherited_cells"]
+            if (entry["environment"], cell["package"], cell["gate"]) not in taken
+        ]
+        if len(kept) != len(entry["inherited_cells"]):
+            entry["inherited_cells"] = kept
+            entry["inherited_probe"] = inherited_probe(
+                entry["inherited_probe"], {(cell["package"], cell["gate"]) for cell in kept}
+            )
     package_records = selection["package_records"]
     cells = selection["cells"]
     source_ids = selection["source_ids"]
@@ -5897,21 +6131,29 @@ def archive_guard_only_selection(
     native: dict[str, list[str]],
     input_paths: list[str],
     generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
+    *,
+    target_kinds: Sequence[str] = (),
 ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """The guard owner's lint-only package record and its single cell.
 
     Selecting the owner the ordinary way would schedule its L1 on four
     environments, its Node companions, and the reverse-dependency seam its
     public API carries — work a Rust file in another area says nothing about.
-    So `package_cells` is handed a policy with no tier and no target kind,
-    which is what makes exactly one cell exist: `{owner, ubuntu-latest, lint}`.
+    So `package_cells` is handed a policy with no tier, which is what makes
+    exactly one cell exist: `{owner, ubuntu-latest, lint}`.
 
-    `companions_only` marks that cell's required work as its companions rather
-    than the package's own Clippy, which this selection did not ask for.
+    With no `target_kinds` the cell is guard-only: `companions_only` marks its
+    required work as its companions rather than the package's own Clippy,
+    which this selection did not ask for. `target_kinds` (the owner's declared
+    kinds) is passed when the owner holds this record instead of being
+    compiled in a changed package's dependent seam; the cell is then an
+    ordinary Clippy lint over those kinds (`compile_guard_owner`), which is
+    that consumer compile, and it still carries the guard and nothing else.
 
     `reason` is the whole selection reason the record and its cell carry;
-    the caller builds it from [`archive_guard_selection_reason`], so it names
-    the trigger and never claims a changed-file scan.
+    the caller builds it with [`archive_guard_lint_reason`] from
+    [`archive_guard_selection_reason`], so it names the trigger and never
+    claims a changed-file scan.
 
     A cell carrying the guard is never reusable (`never_reusable`): the scan
     reads every eligible file in the checkout, and no evidence identity here
@@ -5944,7 +6186,47 @@ def archive_guard_only_selection(
         "native": native,
         "input_paths": input_paths,
     }
+    if target_kinds:
+        for cell in cells:
+            compile_guard_owner(package_record, cell, target_kinds)
     return package_record, cells
+
+
+def archive_guard_lint_reason(
+    guard_reason: str, owner: str, compiled_against: Sequence[str]
+) -> str:
+    """The selection reason of the guard owner's lint cell and record.
+
+    `compiled_against` names the changed packages whose dependent seam the
+    owner would otherwise have been compiled in; empty, the cell is guard-only.
+    """
+    if compiled_against:
+        return (
+            f"archive-path guard selected by {guard_reason}; this lint cell runs "
+            f"the guard and Clippy over {owner}'s targets, which compiles "
+            f"it against {', '.join(compiled_against)} as an unchanged direct "
+            f"dependent, and no other {owner} work"
+        )
+    return (
+        f"archive-path guard selected by {guard_reason}; this lint cell runs "
+        f"the guard alone and no other {owner} work"
+    )
+
+
+def compile_guard_owner(
+    record: dict[str, Any], cell: dict[str, Any], target_kinds: Sequence[str]
+) -> None:
+    """Turn the guard owner's guard-only lint `cell` into Clippy over `target_kinds`, in place.
+
+    The cell then requires the owner's own lint as well as the guard, so it
+    loses `companions_only`, and `record` names the kinds it compiles. No
+    check cell is added: Clippy's `--all-targets` already compiles them.
+    """
+    kinds = list(target_kinds)
+    cell["target_kinds"] = kinds
+    cell.pop("companions_only", None)
+    record["targets"] = kinds
+    record["check_args"] = check_arguments(record["package"], kinds, "")
 
 
 def worktree_reader(root: Path) -> Callable[[str], str | None]:

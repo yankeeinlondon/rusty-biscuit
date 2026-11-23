@@ -41,10 +41,12 @@ The first costs one narrowed cell, the second is the status quo.
 from __future__ import annotations
 
 import bisect
+import functools
 import posixpath
 import re
 from dataclasses import dataclass, field, replace
-from typing import Callable, Iterable
+from types import MappingProxyType
+from typing import Callable, Iterable, Mapping
 
 #: Test-name markers the L1 tier excludes (`just _tier_filter L1`). A test
 #: carrying one is not an L1 test, so a narrowed L1 cell must not name it: the
@@ -383,7 +385,7 @@ def _depth(literal: str) -> int:
 
 
 def _rooted_base(
-    match: re.Match[str], manifest_dir: str, bound: dict[str, str]
+    match: re.Match[str], manifest_dir: str, bound: Mapping[str, str]
 ) -> str | None:
     """The repository path a rooted expression evaluates to, `""` being the root.
 
@@ -493,13 +495,13 @@ def _scan_file(
     lines.extend(match.end() for match in re.finditer("\n", text))
     stack: list[_Scope] = []
     boundary = 0
-    bound: dict[str, str] | None = None
+    bound: Mapping[str, str] | None = None
     anchored: bool | None = None
 
-    def roots() -> dict[str, str]:
+    def roots() -> Mapping[str, str]:
         nonlocal bound
         if bound is None:
-            bound = _bindings(text, target.manifest_dir)
+            bound = _file_bindings(text, target.manifest_dir)
         return bound
 
     def anchored_file() -> bool:
@@ -513,15 +515,7 @@ def _scan_file(
         """
         nonlocal anchored
         if anchored is None:
-            anchored = bool(roots()) or any(
-                match.group("manifest")
-                or (
-                    match.group("call")
-                    and match.group("name") in REPOSITORY_ROOTS
-                    and not match.group("dot")
-                )
-                for match in _ANY_ROOT.finditer(text)
-            )
+            anchored = bool(roots()) or _names_a_root(text)
         return anchored
 
     def line_of(offset: int) -> int:
@@ -638,10 +632,65 @@ def _scan_file(
         boundary = match.end()
 
 
+# A file's own facts, which no candidate set changes, are memoized on its text
+# for the life of the process: each scan walks every workspace file, and these
+# patterns try every offset of it (`_MOD_LINE` alone is about 1.5 s over the
+# workspace), so a process planning many change sets (the planner's contract
+# suites) would otherwise pay for them once per plan. Keying on the text, not
+# the path, keeps a rewritten or different tree from reusing stale facts.
+_TEXT_MEMO = 1 << 15
+
+
+# Every `_MOD_LINE` match contains one of these, and the search for it is far
+# cheaper than trying `_MOD_LINE` at every offset of a file that has none.
+_MOD_LINE_TAIL = re.compile(r"mod\s+(?:r#)?[A-Za-z_]\w*\s*;")
+
+
+@functools.lru_cache(maxsize=_TEXT_MEMO)
+def _module_lines(text: str) -> tuple[re.Match[str], ...]:
+    if not _MOD_LINE_TAIL.search(text):
+        return ()
+    return tuple(_MOD_LINE.finditer(text))
+
+
+@functools.lru_cache(maxsize=_TEXT_MEMO)
+def _literal_tails(text: str) -> frozenset[str]:
+    """The last path component of every literal in `text` (`_Matcher.may_match`'s key)."""
+    return frozenset(literal.rstrip("/").rsplit("/", 1)[-1] for literal in _LITERAL.findall(text))
+
+
+@functools.lru_cache(maxsize=_TEXT_MEMO)
+def _file_bindings(text: str, manifest_dir: str) -> Mapping[str, str]:
+    """`_bindings`, shared read-only between every scan of the same file."""
+    return MappingProxyType(_bindings(text, manifest_dir))
+
+
+#: A substring every root `_names_a_root` accepts contains.
+_ROOT_SPELLINGS = ("manifest_dir!", "CARGO_MANIFEST_DIR", *REPOSITORY_ROOTS)
+
+
+@functools.lru_cache(maxsize=_TEXT_MEMO)
+def _names_a_root(text: str) -> bool:
+    """Whether `text` spells a root expression (`_scan_file`'s `anchored_file`)."""
+    # `_ANY_ROOT` matches every identifier, so a file naming no root at all is
+    # answered without walking them.
+    if not any(spelling in text for spelling in _ROOT_SPELLINGS):
+        return False
+    return any(
+        match.group("manifest")
+        or (
+            match.group("call")
+            and match.group("name") in REPOSITORY_ROOTS
+            and not match.group("dot")
+        )
+        for match in _ANY_ROOT.finditer(text)
+    )
+
+
 def _declarations(text: str, unit: _File, mod_lines: Iterable[re.Match[str]]) -> None:
     """The top-level `mod name;` declarations of a file, with their attributes.
 
-    `mod_lines` is `_MOD_LINE.finditer(text)`, which `scan` has already run to
+    `mod_lines` is `_module_lines(text)`, which `scan` has already used to
     decide this file needs no full scan. Only valid for a file whose
     declarations are all at column zero; `scan` routes every other file through
     the full scanner.
@@ -700,14 +749,6 @@ def scan(
         return cache[path]
 
     hot: dict[str, bool] = {}
-    # `_MOD_LINE` tries every offset of a file, about 1.5 s over the workspace,
-    # so its matches are kept for `_declarations` rather than found twice.
-    mod_lines: dict[str, list[re.Match[str]]] = {}
-
-    def module_lines(path: str, text: str) -> list[re.Match[str]]:
-        if path not in mod_lines:
-            mod_lines[path] = list(_MOD_LINE.finditer(text))
-        return mod_lines[path]
 
     def needs_tokens(path: str, text: str) -> bool:
         """Whether a file needs the full scanner rather than its declarations alone.
@@ -719,9 +760,9 @@ def scan(
         line-level pattern cannot know.
         """
         if path not in hot:
-            hot[path] = any(
-                matcher.may_match(literal) for literal in _LITERAL.findall(text)
-            ) or any(match.group("indent") for match in module_lines(path, text))
+            hot[path] = not matcher.needles.isdisjoint(_literal_tails(text)) or any(
+                match.group("indent") for match in _module_lines(text)
+            )
         return hot[path]
 
     wide: dict[Target, list[Reference]] = {}
@@ -757,7 +798,7 @@ def scan(
                     wide=wide.setdefault(target, []),
                 )
             else:
-                _declarations(text, unit, module_lines(unit.path, text))
+                _declarations(text, unit, _module_lines(text))
             for name, module, is_test, path_attribute in unit.children:
                 if path_attribute is not None:
                     candidates_for_child = [

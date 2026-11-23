@@ -265,6 +265,23 @@ retained job's output from a stale one:
   when GitHub's job listing for the attempt being certified shows its
   producer job was retained from that attempt. A job that ran again never
   falls back to its older upload.
+- **Producer outputs keep one name.** Observations, JUnit reports,
+  completion records, statuses, and command proofs are uploaded under the
+  same name by every attempt that runs their producer. Ingestion reads, for
+  the attempt it imports, the upload its content binds to that attempt: the
+  envelope's producer attempt, the digests the observation recorded, the
+  status binding, or the attempt a record or proof names. Each attempt's
+  evidence is ingested for that attempt, so an earlier failure and a later
+  passing rerun are both kept (see
+  [`hosted.md`](../../evidence-client/docs/hosted.md#an-artifact-name-a-rerun-uploads-again)).
+  Producer statuses carry their `binding.json` on every event, so a pull
+  request's rerun of failed jobs is read the same way.
+- **A later attempt outranks an earlier one.** Qualification orders two
+  results of one cell from the same workflow run and commit by their
+  verified attempt numbers: attempt 2's pass supersedes attempt 1's
+  failure, and attempt 2's failure supersedes attempt 1's pass. The earlier
+  result stays stored. Results of different runs stay unordered (see
+  [the resolver](../../evidence-client/docs/qualification.md#the-resolver)).
 - **Ambiguity is unavailable.** Two candidate artifacts that both validate,
   or one that cannot be bound, leave the cell's evidence unavailable for
   this attempt.
@@ -296,7 +313,11 @@ The `ci.yml` job **Record post-merge observations (advisory)** runs for
 every admitted scoped attempt after everything else, even when earlier jobs
 failed. It holds read scopes only, is outside `ci-gate`, and uploads
 `post-merge-record.json` (kind `ci_post_merge_record`, version 1) as
-`ci-post-merge-record-<attempt>`. A missing slice or build status still
+`ci-post-merge-record-<attempt>`. It reads the slices and build statuses
+from `record-inputs/artifacts/<artifact-name>/`, which the shared pattern
+download fills for one artifact as for many
+([download artifacts by pattern](../topics/ci-cd.md#download-artifacts-by-pattern)).
+A missing slice or build status still
 produces a record that says which cells it leaves `unavailable`, and a
 missing plan produces one with a `plan_unavailable_reason`. An attempt with
 no admission writes none.

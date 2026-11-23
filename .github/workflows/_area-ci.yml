@@ -69,7 +69,7 @@ on:
         required: false
         default: ci-scope
       attempt-bound:
-        description: "True only on a scoped `main` run. The slice is then uploaded as `ci-results-<slug>-<run attempt>` with a `binding.json`, producer statuses carry their own `binding.json`, and a rerun attempt's audit drops every status whose binding does not prove it current or retained."
+        description: "True only on a scoped `main` run. The slice is then uploaded as `ci-results-<slug>-<run attempt>` with a `binding.json`, and a rerun attempt's audit drops every producer status whose own `binding.json` (written on every event) does not prove it current or retained."
         type: boolean
         required: false
         default: false
@@ -129,7 +129,6 @@ jobs:
       evidence-proof: ${{ inputs.evidence-proof }}
       evidence-writes: ${{ inputs.evidence-writes }}
       plan-artifact: ${{ inputs.plan-artifact }}
-      attempt-bound: ${{ inputs.attempt-bound }}
     secrets: inherit
 
   # This area's accepted policy gaps, published the moment the area starts
@@ -275,31 +274,35 @@ jobs:
           echo "overlay=$overlay" >>"$GITHUB_OUTPUT"
       # The in-run artifact service sees the current attempt atomically.
       # `completion-*` is each executing cell's proof: without it every
-      # executing cell reads as unproven.
+      # executing cell reads as unproven. Through the shared action, not
+      # `download-artifact` itself, which extracts a lone match into `path`
+      # with no `<name>/` directory, so a status that is the only match (an
+      # early failed producer) would reach no reader below.
       - name: Download current-attempt result and status artifacts
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/download-artifacts
         with:
           pattern: '{junit-*,status-*,build-status-*,completion-*}'
           path: ci-artifacts
-          merge-multiple: false
+          key: audit-${{ inputs.slug }}
       # The run-wide overlay lets a current result win when a rerun produced
       # the same artifact name twice, so attempt 1 has nothing to overlay.
       #
       # It goes through the REST API on the run's installation token (1,000
       # requests an hour, shared by every job in the run): one request per
       # listed page and one per artifact downloaded. A full-scope run carries
-      # ~350 artifacts across ~30 areas, so an unnarrowed overlay in every
-      # area cost ~7,500 requests and failed the nightly audits — and the
+      # at least 1,144 artifacts (four from each of its 286 executing L1
+      # cells) across 35 areas, so each area's listing alone is 12 or more
+      # pages, and only this area's narrowed pattern is downloaded. When
+      # full runs carried ~350 artifacts, an unnarrowed overlay in every area
+      # cost ~7,500 requests and failed the nightly audits — and the
       # `ci-infra-retry` that followed them — on the exhausted budget.
       - name: Overlay newest run-wide result and status artifacts
         if: ${{ github.run_attempt > 1 }}
-        uses: actions/download-artifact@v7
+        uses: ./.github/actions/download-artifacts
         with:
           pattern: ${{ steps.area.outputs.overlay }}
           path: ci-artifacts
-          merge-multiple: false
-          github-token: ${{ github.token }}
-          run-id: ${{ github.run_id }}
+          run-wide: "true"
       # The overlay is newest-wins by NAME, so on a scoped rerun it would hand
       # a job that ran again, and uploaded nothing, its previous attempt's
       # status. Each status carries a `binding.json`, and GitHub's job listing

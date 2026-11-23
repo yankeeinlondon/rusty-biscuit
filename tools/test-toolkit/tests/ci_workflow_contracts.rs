@@ -3739,10 +3739,13 @@ fn every_producer_job_emits_an_explicit_status_artifact() {
             1,
             "{file}: `{name}` must guard the status write with always()"
         );
-        assert_eq!(
-            tail.matches("if: ${{ always() && steps.cell.outputs.status_artifact != '' }}")
-                .count(),
-            1,
+        // The binding step shares this guard, so read the upload step's own.
+        let upload = &tail[tail
+            .find("name: Upload producer status")
+            .unwrap_or_else(|| panic!("{file}: `{name}` must upload its producer status"))..];
+        let upload = &upload[..upload[1..].find("- name:").map_or(upload.len(), |end| end + 1)];
+        assert!(
+            upload.contains("if: ${{ always() && steps.cell.outputs.status_artifact != '' }}"),
             "{file}: `{name}` must guard the status upload with always() and a named artifact"
         );
     }
@@ -10361,7 +10364,6 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
                 "evidence-proof",
                 "evidence-writes",
                 "plan-artifact",
-                "attempt-bound",
             ],
         ),
         (
@@ -10373,7 +10375,6 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
                 "evidence-proof",
                 "evidence-writes",
                 "plan-artifact",
-                "attempt-bound",
             ],
         ),
     ];
@@ -10392,9 +10393,7 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
         ("_area-ci.yml", "scope-artifact", "ci-scope"),
         ("_area-ci.yml", "attempt-bound", "false"),
         ("_package-ci.yml", "plan-artifact", "ci-resolved-plan"),
-        ("_package-ci.yml", "attempt-bound", "false"),
         ("_wsl-ci.yml", "plan-artifact", "ci-resolved-plan"),
-        ("_wsl-ci.yml", "attempt-bound", "false"),
     ] {
         let source = workflow(file);
         let block: String = source
@@ -10409,6 +10408,26 @@ fn the_reusable_workflows_accept_only_rows_and_run_scalars() {
             block.contains("required: false") && block.contains(&format!("default: {default}")),
             "{file} `{input}` must be optional with default `{default}`: {block}"
         );
+    }
+}
+
+/// Every producer status is bound to the attempt that wrote it on every
+/// event: a status names no attempt, so a pull request's rerun of failed
+/// jobs uploads the same name twice, and only the binding lets evidence
+/// ingestion read the rerun attempt's own status.
+#[test]
+fn every_producer_status_is_bound_on_every_event() {
+    for (file, count) in [("_package-ci.yml", 3), ("_wsl-ci.yml", 1)] {
+        let source = workflow(file);
+        let steps: Vec<&str> = source.split("- name: Bind producer status to this attempt\n").skip(1).collect();
+        assert_eq!(steps.len(), count, "{file} binds each producer status it uploads");
+        for step in steps {
+            let guard = step.lines().next().unwrap_or_default().trim();
+            assert_eq!(
+                guard, "if: ${{ always() && steps.cell.outputs.status_artifact != '' }}",
+                "{file}: a status binding is never limited to scoped runs"
+            );
+        }
     }
 }
 
@@ -14000,11 +14019,177 @@ fn post_merge_record_reads_the_exact_attempt_and_uploads_its_attempt_bound_recor
     let current = step_named(&steps, "Download current-attempt slices and build statuses").expect("current artifacts");
     assert!(!current.contains("run-id:"), "current-attempt artifacts come from the in-run service");
     let overlay = step_named(&steps, "Overlay retained run-wide slices and build statuses").expect("retained artifacts");
-    assert!(overlay.contains("if: github.run_attempt > 1") && overlay.contains("run-id: ${{ github.run_id }}"));
+    assert!(overlay.contains("if: github.run_attempt > 1") && overlay.contains("run-wide: \"true\""));
     for step in [admission, plan, current, overlay] {
         assert!(step.contains("continue-on-error: true"), "a missing input still produces a record:\n{step}");
     }
     let upload = step_named(&steps, "Upload the run record").expect("the record is uploaded");
     assert!(upload.contains("name: ci-post-merge-record-${{ github.run_attempt }}"));
     assert!(upload.contains("path: post-merge-record/post-merge-record.json"));
+}
+
+// --- pattern downloads: one directory per artifact ---------------------------
+
+/// The shared action every pattern download goes through.
+const DOWNLOAD_ARTIFACTS: &str = ".github/actions/download-artifacts";
+
+/// The one direct `download-artifact` pattern download left: a distribution
+/// run's `package` job needs every `build` matrix job, and the matrix is the
+/// selection's target list, which `distribution.py` refuses unless it is the
+/// package's whole list (four targets or more), so it always selects several
+/// artifacts and the action gives each its directory.
+const DIRECT_PATTERN_DOWNLOADS: &[(&str, &str)] =
+    &[("distribute-binaries.yml", "Download every target's outputs")];
+
+/// `(file, step)` for every step of every workflow.
+fn workflow_steps() -> Vec<(String, String)> {
+    workflow_files()
+        .into_iter()
+        .flat_map(|file| {
+            let source = workflow(&file);
+            jobs(&source)
+                .into_iter()
+                .flat_map(|job| steps(&job))
+                .map(|step| (file.clone(), executable_lines(&step)))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// Whether `step` runs the shared download action.
+fn uses_shared_download(step: &str) -> bool {
+    step.lines().any(|line| {
+        line.trim()
+            .strip_prefix("uses: ")
+            .is_some_and(|action| action.ends_with(DOWNLOAD_ARTIFACTS))
+    })
+}
+
+fn step_input<'a>(step: &'a str, input: &str) -> Option<&'a str> {
+    step.lines()
+        .find_map(|line| line.trim().strip_prefix(&format!("{input}: ")))
+        .map(|value| value.trim_matches(|c| c == '\'' || c == '"'))
+}
+
+/// `download-artifact` extracts a lone pattern match straight into `path`,
+/// so a reader that finds an artifact by its directory name misses it. Every
+/// pattern download therefore goes through the shared action, which places
+/// zero, one, or many matches as `<path>/<name>/`; a new direct pattern
+/// download fails here before it can drop a one-artifact run from a report.
+#[test]
+fn every_pattern_download_places_each_artifact_in_its_own_directory() {
+    let mut shared = 0;
+    let mut direct = Vec::new();
+    for (file, step) in workflow_steps() {
+        let name = step
+            .lines()
+            .next()
+            .and_then(|line| line.trim().strip_prefix("- name: "))
+            .unwrap_or("")
+            .to_owned();
+        if step.contains("uses: actions/download-artifact@") && step_input(&step, "pattern").is_some() {
+            direct.push((file.clone(), name.clone()));
+        }
+        if uses_shared_download(&step) {
+            shared += 1;
+            assert!(
+                step.contains(&format!("uses: ./{DOWNLOAD_ARTIFACTS}\n"))
+                    || step.contains(&format!("uses: ./record-tools/{DOWNLOAD_ARTIFACTS}\n")),
+                "{file} `{name}` must use the action from a checkout of this repository"
+            );
+            assert!(
+                step_input(&step, "pattern").is_some() && step_input(&step, "path").is_some(),
+                "{file} `{name}` must name its pattern and destination"
+            );
+        }
+    }
+    let allowed: Vec<(String, String)> = DIRECT_PATTERN_DOWNLOADS
+        .iter()
+        .map(|(file, name)| ((*file).to_owned(), (*name).to_owned()))
+        .collect();
+    assert_eq!(
+        allowed, direct,
+        "a pattern download must go through ./{DOWNLOAD_ARTIFACTS}, not download-artifact itself"
+    );
+    assert!(shared >= 5, "the report, record, and audit downloads must all be found, got {shared}");
+    let targets = read("scripts/ci/distribution.py");
+    assert!(
+        targets.contains("if fields.strings([\"targets\"], allow_empty=False) != list(package_targets(package)):"),
+        "the exempt distribution download relies on a selection naming every target of its package"
+    );
+}
+
+/// An in-run use names a key no other call shares, because the key names the
+/// anchor artifact the job uploads; a run-wide use reads through the REST API
+/// and so runs in a job that holds `actions: read`.
+#[test]
+fn each_shared_download_has_a_unique_anchor_or_reads_run_wide_with_actions_read() {
+    let mut keys = Vec::new();
+    for file in workflow_files() {
+        let source = workflow(&file);
+        for job in jobs(&source) {
+            for step in steps(&job).iter().map(|step| executable_lines(step)) {
+                if !uses_shared_download(&step) {
+                    continue;
+                }
+                if step_input(&step, "run-wide") == Some("true") {
+                    assert!(
+                        job_permissions(&job).contains(&("actions".to_owned(), "read".to_owned())),
+                        "{file}: a run-wide download needs `actions: read`:\n{job}"
+                    );
+                    assert!(step_input(&step, "key").is_none(), "{file}: a run-wide download uploads no anchor");
+                } else {
+                    let key = step_input(&step, "key")
+                        .unwrap_or_else(|| panic!("{file}: an in-run download needs a key:\n{step}"));
+                    keys.push(key.to_owned());
+                }
+            }
+        }
+    }
+    let mut unique = keys.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(keys.len(), unique.len(), "anchor keys must not repeat: {keys:?}");
+    assert!(
+        keys.iter().any(|key| key.contains("${{ inputs.slug }}")),
+        "every area's audit runs the same step, so its key must carry the area slug: {keys:?}"
+    );
+}
+
+/// The action's in-run form uploads its anchor before the download, widens
+/// the pattern by exactly that anchor, downloads into a staging directory of
+/// its own, and only then places the artifacts; its run-wide form never
+/// hands `run-id` to `download-artifact`, whose lone match would flatten.
+#[test]
+fn the_shared_download_action_anchors_then_normalizes() {
+    let action = read(&format!("{DOWNLOAD_ARTIFACTS}/action.yml"));
+    let position = |needle: &str| {
+        action
+            .find(needle)
+            .unwrap_or_else(|| panic!("the action must contain `{needle}`"))
+    };
+    let anchor = position("artifact_dirs.py\" anchor");
+    let upload = position("uses: actions/upload-artifact@");
+    let download = position("uses: actions/download-artifact@");
+    let normalize = position("artifact_dirs.py\" normalize");
+    assert!(anchor < upload && upload < download && download < normalize, "anchor, upload, download, normalize");
+    for fragment in [
+        "ANCHOR: ci-download-anchor-${{ inputs.key }}-${{ github.run_attempt }}",
+        "name: ${{ steps.anchor.outputs.name }}",
+        "pattern: ${{ steps.anchor.outputs.pattern }}",
+        "path: ${{ steps.anchor.outputs.download }}",
+        "merge-multiple: false",
+        "--download \"$DOWNLOAD\" --anchor \"$ANCHOR\" --dest \"$DEST\"",
+        "artifact_dirs.py\" fetch",
+        "GH_TOKEN: ${{ inputs.github-token }}",
+    ] {
+        assert!(action.contains(fragment), "the action must contain `{fragment}`");
+    }
+    assert!(!action.contains("run-id:"), "the run-wide form is `fetch`, never download-artifact's `run-id`");
+    assert_eq!(1, action.matches("uses: actions/download-artifact@").count());
+    let record = executable_lines(&job_block("ci.yml", "  post-merge-record:"));
+    assert!(
+        record.contains("            .github/actions/download-artifacts\n"),
+        "the record's sparse checkout must carry the action it uses"
+    );
 }

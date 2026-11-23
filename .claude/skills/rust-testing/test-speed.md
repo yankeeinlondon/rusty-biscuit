@@ -112,6 +112,21 @@ key), rename it into place from a temporary directory so racing processes are
 safe, and copy it per test. Example: `template()` in
 `worktree/cli/tests/remove.rs` (fixtures about 0.65 s → 0.2 s each on Windows).
 
+The Python companion suites (`scripts/ci/test_*.py`) are the opposite case:
+unittest runs every test in one process, so a memo keyed on content is shared
+by the whole suite. `scripts/ci/test_inputs.py` keeps each file's
+candidate-independent facts on its text, so every plan after the first skips
+them, and the real-workspace matrices give each row its own test with
+`stamp_row_tests` and `assert_rows_have_tests` from `scripts/ci/row_tests.py`
+(the source-inputs matrix went from one 574 s test to 105 tests of at most
+2.3 s, the suite from 750 s to 200 s). A row run alone still pays one cold
+workspace scan, about 4 s for the heaviest. `scripts/ci/suite_runner.py`
+times every Python test and lists each one at or over Nextest's 5 s slow
+period after the run, so run a suite through it, not bare `unittest`, to see
+which tests need this. A test that exercises a retrying failure path passes
+the function's `sleep` seam a no-op rather than waiting through production
+backoff.
+
 ### 5. A process per question on Windows
 
 A process spawn costs ~1–5 ms on macOS and Linux and ~25–47 ms on native
