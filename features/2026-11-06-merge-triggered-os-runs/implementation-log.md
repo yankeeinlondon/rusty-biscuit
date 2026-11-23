@@ -1100,14 +1100,16 @@ Example v1 records for downstream consumers:
 (none for the race, which writes no record). The replay changed one
 `evaluate.rs` diagnostic (names the missing current slice).
 
-**Finding, not fixed (pre-existing ingestion behavior):** `collect_run`
-refuses an `observation-*` artifact that the run lists more than once. If
-GitHub lists a rerun producer's same-named upload once per attempt, the
-rerun's pass is never ingested and attempt 1's failure stays durable, so
-a reusable cell of that rerun cannot certify. Rule 9 says an ambiguous
-name is unavailable, which is what happens; the cure (bind observations to
-their producer attempt) is outside this plan. Whether GitHub lists both
-uploads is a post-merge observation.
+**Corrected 2026-11-22 during review 2:** The original entry said duplicate
+`observation-*` names were an unfixed ingestion defect outside the plan.
+That described the Phase 3 implementation but is no longer true after the
+review-1 repair. `collect_run` selects the imported attempt's observation,
+resolves its cited report and completion by digest, and qualification
+orders verified attempts of the same hosted run. The public-API replay
+`a_failed_producer_rerun_certifies_the_later_attempts_pass_and_keeps_the_earlier_failure`
+verifies ingestion, Windows certification, retained earlier failure, and
+subsequent planning. It passed in review 2's `just test` in
+`evidence-client/` (826 passed, 1 skipped, none at or above 5 seconds).
 
 ### Fixture proof versus post-merge observation
 
@@ -1397,11 +1399,11 @@ GitHub and R2 APIs. No CI run was dispatched.
     bump.
   - Admission is written after a sparse `scripts/ci` checkout, not "before
     checkout".
-- **Still open, needs post-merge observation:** `hosted.rs::collect_run` refuses
-  an `observation-*` name listed once per attempt (a rerun producer), so a
-  reusable cell proved only by a rerun cannot be ingested (Phase 3). So do the
-  GitHub facts listed under Phase 3's "Fixture proof versus post-merge
-  observation".
+- **Corrected 2026-11-22 during review 2:** Duplicate-name ingestion is
+  repaired and verified by the failed-then-passing public-API replay above;
+  the original statement that it remained open was stale. Live GitHub facts
+  listed under Phase 3's "Fixture proof versus post-merge observation"
+  still require the planned post-merge observation.
 
 ### Prepare review evidence
 

@@ -4,7 +4,7 @@ ready: false
 findings:
   - 'R1-F1 (high): Rerun evidence is rejected when artifact names repeat'
   - 'R1-F2 (high): Single-artifact downloads disappear from run reports'
-human_review: false
+human_review: true
 human_in_the_loop: null
 has_blocked_findings: false
 blocked: false
@@ -12,9 +12,15 @@ reviewed_by: codex/gpt-6.1-sol
 recurrence: false
 created: '2026-11-22T08:56:06-08:00'
 spec: 2026-11-06-merge-triggered-os-runs/spec.md
-implemented: false
+implemented: true
 description: A **feature** review of `2026-11-06-merge-triggered-os-runs/spec.md`
 feature: 2026-11-06-merge-triggered-os-runs/review-1.md
+next: 2026-11-06-merge-triggered-os-runs/review-2.md
+log: /Volumes/coding/rusty-biscuit/features/2026-11-06-merge-triggered-os-runs/log.md
+implemented_by: claude/opus
+human_review_items:
+  - 'R1-F1.10: qualification now orders two stored hosted observations of the same cell, commit and workflow run by verified attempt number (later wins), restoring the note-era rerun link; confirm this trust rule'
+  - 'R1-F2: current-attempt pattern downloads add a one-day anchor artifact per job and assume it is listed immediately after upload; confirm on the first real run'
 ---
 
 # Review 1
