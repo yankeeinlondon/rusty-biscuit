@@ -33,7 +33,8 @@ $schema:
 reviewed: true
 reviewed_by: codex/gpt-6.2-sol
 reviewed_on: 2026-11-19
-review_iterations: 5
+review_iterations: 8
+completed: true
 needs_rulings: false
 rulings:
 - id: post-merge-queue

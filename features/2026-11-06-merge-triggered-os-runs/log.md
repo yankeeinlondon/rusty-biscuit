@@ -5,6 +5,8 @@ implementation_2: '2026-11-22T12:05:27-08:00'
 implementation_3: '2026-11-22T12:50:42-08:00'
 implementation_4: '2026-11-22T14:03:25-08:00'
 implementation_5: '2026-11-22T21:20:00-08:00'
+implementation_6: '2026-11-22T22:36:20-08:00'
+implementation_7: '2026-11-22T22:58:56-08:00'
 ---
 
 ## Implementation of Review Findings #1
@@ -436,7 +438,7 @@ assertion counts above have not been changed into timing passes.
 - `.claude/skills/rust-testing/test-speed.md` names the module and the runner's slow listing, and says to give a retrying failure path a no-op sleep
 - the full sweep found one non-timing failure: `test_distribution` cannot import `semver` under the bare `python3`. That is the environment; its canonical runner `scripts/distribution/run_suites.py` provides the dependency
 - not changed: the evidence-client qualification corpus (`evidence-client/tests/fixtures/qualification/`) names some renamed Python test IDs in its case file names. Those are frozen recordings that the Rust replay reads by file, not live test references. Earlier changes under `scripts/ci/` in this feature did not regenerate it either
-- noted, not repaired: `CiLocalTests.test_a_run_that_cannot_earn_reuse_says_why_and_never_starts_the_hook` took 5.23 s in a suite run at load 5.5 and 2.7–2.9 s alone. That is within the loaded-host allowance
+- noted, not repaired: `CiLocalTests.test_a_run_that_cannot_earn_reuse_says_why_and_never_starts_the_hook` took 5.23 s in a suite run at load 5.5 and 2.7–2.9 s alone. That recorded run does not qualify for the loaded-host allowance: load 5.5 is below the host's 10 logical cores. The isolated 2.7–2.9 s result does not clear a quiet-run duration above 5 s
 
 ### Completion Report
 
@@ -449,7 +451,173 @@ assertion counts above have not been changed into timing passes.
         - `test_hosted_observations`: 54 passed, no SLOW
         - `test_local_evidence`: 37 passed, no SLOW
         - `test_cross_check`: 93 passed, no SLOW
-        - `test_ci_local`: 136 passed, one loaded-host SLOW at 5.23 s (2.7–2.9 s alone, noted above)
+        - `test_ci_local`: 136 passed, one SLOW at 5.23 s (2.7–2.9 s alone, noted above); the recorded load does not qualify for the loaded-host allowance
         - the other 23 suites from the initial sweep: passed with no SLOW, apart from `test_distribution`'s missing `semver` under bare `python3`
 - changed files this cycle: `scripts/ci/suite_runner.py`, `scripts/ci/row_tests.py` (new), `scripts/ci/test_affected_scope.py`, `scripts/ci/test_evidence_reuse.py`, `scripts/ci/test_hosted_observations.py`, `scripts/ci/test_ci_local.py`, `scripts/ci/test_cross_check.py`, `.claude/skills/rust-testing/test-speed.md`
 - no production behavior changed; no Rust, workflow, or schema file changed
+
+**Correction 2026-11-22 during review 6:** The review-5 repair described the
+5.23 s `CiLocalTests.test_a_run_that_cannot_earn_reuse_says_why_and_never_starts_the_hook`
+result as cleared by the loaded-host allowance. That was incorrect: its
+recorded load of 5.5 (final-run range 3.8–5.9) is below the recorded ten
+logical cores, whereas the review rule requires load well above the core
+count. Reading the recorded measurements against that rule verifies the
+classification error; `sniff cpu --json` independently confirms ten logical
+cores on this host. The 2.7–2.9 s isolated measurement remains valid as
+historical evidence, but does not clear this quiet-run failure. Review 6
+assesses the remaining four-scenario test as a separate timing sibling.
+
+## Implementation of Review Findings #6
+
+> **started at:** 2026-11-22T22:36:20-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-11-06-merge-triggered-os-runs/review-6.md'
+- this is iteration 6 of the review-to-implement cycle 
+- the review's `implemented` flag was confirmed `false` before repairs began
+- the review has no `human_in_the_loop` items and no blocked findings; R6-F1 is its only finding
+- R6-F1 is two test splits in one file, so the orchestrator made the repair itself rather than dispatching a subagent (a subagent would have needed the same few edits and more context)
+- starting the work on 'R6-F1 — Two local-validation matrices retain Level 1 duration failures' at 22:36:50
+        - defect class: a single discovered test runs a repeated set of subprocess-backed scenarios, so their combined cost lands inside one Level 1 test's five-second budget
+        - sweep: every loop in `scripts/ci/test_ci_local.py` that calls `run_recipe` or `run_policy`, plus the cross-check, evidence-reuse and hosted loop sites review 6 listed as R6-F1.3–.30
+        - `test_a_run_that_cannot_earn_reuse_says_why_and_never_starts_the_hook` became `SMOKE_RUNS` (four rows) stamped by `row_tests.stamp_row_tests` as `test_smoke_run__{smoke_flag,all_packages,lint_only,dirty_checkout}`, with guard `test_every_smoke_run_has_its_own_test`; arguments, checkout state, reason strings and both assertions are unchanged
+        - `test_each_ci_marker_keeps_all_cores_on_small_runners` became `CI_MARKERS` (three rows) stamped as `test_ci_marker__{ci,github_actions,biscuit_ci_environment}`, each still asserting all seven core counts, with guard `test_every_ci_marker_has_its_own_test`
+        - the class sweep also split R6-F1.6, `test_l2_policy_takes_half_the_cores_rounded_down_on_every_host` (28 `just` runs in one test, 3.945 s in review 6's run, the next one over the bar under load), into `L2_POLICY_HOSTS` (four rows) stamped as `test_l2_policy__{local,ci,github_actions,biscuit_ci_environment}` with guard `test_every_l2_policy_host_has_its_own_test`; a choice the review did not require, recorded here
+        - the other loop sites hold 2–7 subprocess runs and measured below 2 s; they are left as they are (clean)
+        - guards are load-bearing: deleting `test_ci_marker__ci` fails `test_every_ci_marker_has_its_own_test` ("rows without their own test"), and adding an unstamped `SMOKE_RUNS` row fails `test_every_smoke_run_has_its_own_test`
+        - one-minute load was 5.47 before and 5.73 after the full-suite run on ten logical cores (a quiet host by the rule), so the five-second bar applies
+- work completed for 'R6-F1 — Two local-validation matrices retain Level 1 duration failures' at 22:42:40
+
+### Finding Ledger
+
+| ID      | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| ------- | --------------------------------------------------------- | ----------- | -------------------------------- |
+| R6-F1   | Two local-validation matrices retain Level 1 duration failures | fixed | both required children fixed, the class sibling R6-F1.6 split too, every other site clean; canonical `python3 scripts/ci/suite_runner.py test_ci_local.py`: 147 passed, 0 SLOW, maximum 3.800 s (`WorkflowScopeStepTests`, untouched) |
+| R6-F1.1 | Smoke/no-hook test: all four scenarios below 5 s each, in discovered tests | fixed | four `test_smoke_run__*` tests: in suite 0.727–0.792 s, alone 0.642–0.773 s; guard passes and fails when a row is unstamped |
+| R6-F1.2 | CI-marker thread policy: all 3 markers × 7 core counts below 5 s | fixed | three `test_ci_marker__*` tests: in suite 0.821 / 0.968 / 2.790 s, alone 0.633–0.654 s; guard passes and fails when a row's test is removed |
+| R6-F1.3 | `test_explicit_thread_override_is_preserved_for_every_package` | clean | 1.369 s in suite; 2 runs |
+| R6-F1.4 | `test_an_unhostable_l2_cell_fails_only_where_the_plan_executes_it` | clean | 1.923 s in suite |
+| R6-F1.5 | `test_local_policy_leaves_two_cores_with_one_thread_floor` | clean | 0.862 s in suite; 7 runs |
+| R6-F1.6 | `test_l2_policy_takes_half_the_cores_rounded_down_on_every_host` | fixed | class sweep: 28 runs in one test at 3.945 s; now four `test_l2_policy__*` tests, 0.867–0.968 s in suite, 0.708–0.772 s alone; guard added |
+| R6-F1.7–.23 | `test_cross_check` loop sites (17 rows) | clean | file not changed by this cycle; review 6 measured each in the complete suite at 1.595–4.535 s, all below 5 s |
+| R6-F1.24–.26 | `test_evidence_reuse` loop sites (3 rows) | clean | file not changed; review 6: 0.609–2.040 s |
+| R6-F1.27 | `test_hosted_observations` digest matrix | clean | file not changed; review 6: 1.963 s |
+| R6-F1.28 | `test_false_ci_markers_keep_local_policy` | clean | 0.129 s in suite |
+| R6-F1.29 | `test_platform_fallback_retains_policy_when_sniff_fails` | clean | 0.470 s in suite |
+| R6-F1.30 | `test_canonical_l1_forwards_default_and_preserves_explicit_override` | clean | 1.298 s in suite; 3 runs |
+
+### Completion Report
+
+- outcome: **complete**; elapsed about 7 minutes (22:36:20 → 22:43)
+- parent findings: total 1 = fixed 1 + already fixed 0 + blocked 0 + unresolved 0 + disputed 0
+- instance rows: R6-F1.1, R6-F1.2 and R6-F1.6 fixed; R6-F1.3–.5 and R6-F1.7–.30 clean
+- verified repairs: the two slow matrices, and the 28-run L2 policy matrix found by the class sweep, now run one discovered test per row through the existing `stamp_row_tests` helper, each with an `assert_rows_have_tests` guard; no assertion, fixture, tier, timeout or production code changed
+- open findings: none
+- changed files:
+        - `scripts/ci/test_ci_local.py` (R6-F1.1, R6-F1.2, R6-F1.6)
+        - this log, and review 6's frontmatter
+- verification:
+        - `python3 scripts/ci/suite_runner.py test_ci_local.py --counts-out …` → 147 total, 147 passed, 0 failed, 0 SLOW lines, 123.7 s; load 4.58 → 5.77 on ten cores (R6-F1)
+        - the in-process `run_suite` timing run → 147 passed, slowest 3.800 s; per-row timings in the ledger (R6-F1.1, .2, .6)
+        - isolated run of the eleven new row tests → all passed, 0.633–0.773 s each; both guard negative controls fail as expected
+        - `python3 -m py_compile scripts/ci/test_ci_local.py` → ok
+        - no Rust source, other suite, or workflow changed, so the Rust package runs and the other Python suites review 6 recorded are unaffected and were not rerun; no cross-OS risk (test-only split of POSIX-stub suites), so no cross-check was run
+
+## Implementation of Review Findings #7
+
+> **started at:** 2026-11-22T22:58:56-08:00
+
+- this implementation is attempting to implement _all_ of the review findings found in '/Volumes/coding/rusty-biscuit/features/2026-11-06-merge-triggered-os-runs/review-7.md'
+- this is iteration 7 of the review-to-implement cycle 
+- the review's `implemented` flag was confirmed `false` before repairs began
+- the review has no `human_in_the_loop` items and no blocked findings; R7-F1 is its only finding
+- R7-F1 is test-only splits in three Python suites, so the orchestrator made the repair itself rather than dispatching a subagent (a subagent would have needed the same edits and more context)
+- starting the work on 'R7-F1 — Four previously clean matrices exceed the Level 1 duration limit' at 22:59:40
+        - defect class: a discovered test runs a table of independent subprocess-backed scenarios, so their summed cost lands in one Level 1 test's five-second budget and climbs toward it as fixtures grow or the host is busy
+        - why the previous sweep missed these: it cleared every looped site that measured below 5 s, and four sites at 1.9–4.9 s crossed the bar in the reviewer's run; this cycle's sweep therefore also splits every looped or repeated-scenario test that measured 3.3 s or more in the reviewer's or this cycle's complete-suite run, not only those over 5 s
+        - the four required sites now give each row its own test through `row_tests.stamp_row_tests`, each with an `assert_rows_have_tests` guard; fixtures, expected values and assertions are unchanged:
+                - R7-F1.1 `UNHOSTABLE_L2_EXECUTIONS` (`execute`, `omit`, `reuse`) → `test_unhostable_l2_cell__*`
+                - R7-F1.2 `COMPANION_EXCLUSIONS` (`wsl`, `macos`, `windows`, `filtered_linux`, `linux_without_companions`) → `test_leg_owes_no_companion__*`; the row records whether the exit is asserted, which the original asserted only for the three non-Linux legs
+                - R7-F1.3 `INCOMPLETE_CAPTURES` (`both_absent`, `before_unavailable`, `after_unavailable`) → `test_incomplete_capture__*`; the `after_unavailable` row's before digest is the literal `"b" * 64`, the same value as `RigPublicationRunTests.BEFORE`
+                - R7-F1.4 `OBSERVATION_FIELDS` (all nine fields) → `test_observation_field__*`; `observation_id` and `retry_of` keep their own non-`walk` loops (so the reseal does not repair a deliberately wrong id), and the positive control is `test_hook_control_is_credited`
+        - class sweep, split by the same rule (each was clean by the bar but at 3.3–4.5 s in one run):
+                - R7-F1.10 `test_without_a_mode_every_leg_runs_and_captures_the_archive` → `test_default_leg_captures_the_archive__{linux,windows,wsl,macos}` (`SHIPPED_OSES`)
+                - R7-F1.11 `test_an_explicit_archive_mode_is_the_default_sequence` → `test_explicit_archive_mode_is_the_default__{wsl,windows}` (`ARCHIVE_OSES`)
+                - R7-F1.14 `test_no_host_is_ever_asked_to_apply_a_patch` → `test_host_applies_no_patch__*` (`SHIPPED_OSES`)
+                - R7-F1.16 `test_under_r2_a_leg_names_its_branch_and_the_client_decides_the_scope` → `test_r2_leg_names_its_branch__{feature_branch,detached}` (`R2_CHECKOUTS`)
+                - R7-F1.18 `test_every_captured_leg_is_offered_to_the_client_on_every_os` → `test_captured_leg_is_offered_to_the_client__{linux,macos}` (`UNIX_LEG_ENVIRONMENTS`)
+                - R7-F1.19 `test_a_failed_manifest_step_declines_but_the_tests_ran` → `test_failed_manifest_step_declines__{wsl,windows}` (3.795 s in this cycle's first run)
+                - R7-F1.32 `test_report_reference_fields` → `test_report_reference_field__{path,sha256,bytes,store}` (`REPORT_REFERENCE_FIELDS`)
+                - R7-F1.33 (new row) `ObservationMatrixTests.test_collection_envelope`, 3.649 s, not in the review's inventory → `test_envelope_field__*` (`ENVELOPE_FIELDS`); `observations` keeps its own zero-proof and rejection checks
+                - R7-F1.34 (new row) `RigPublicationRunTests.test_the_remote_reports_are_discarded_after_each_leg`, two legs unrolled, 3.334 s → `test_remote_reports_are_discarded__{wsl,windows}`
+                - R7-F1.35 (new row) `WorkflowScopeStepTests.test_a_scoped_request_never_consults_a_matching_receipt`, two scope-step runs, 3.530 s → `test_scoped_request_ignores_receipt__{push,recheck}` (`SCOPED_REQUEST_EVENTS`)
+        - `ObservationMatrixTests.R` and `.ALL_REJECT` were removed: `ALL_REJECT` was read only by the matrices moved into module tables, and `R` was read nowhere
+        - checked and left as they are: `test_a_receipt_for_another_base_falls_back_with_its_code` (3.8–3.9 s, one scope-step run, no matrix) and `test_a_leg_retries_the_observation_that_existed_when_it_started` (3.4 s, two dependent legs, not independent rows); neither belongs to this class, and both are below 5 s
+        - the evidence-client qualification corpus (`evidence-client/tests/fixtures/qualification/`) names the old `test_collection_envelope`/`test_observation_fields`/`test_report_reference_fields` IDs; it is a frozen 2026-11-15 parity snapshot that already names `test_cell_fields` and `test_producer_and_proof_fields`, which earlier cycles split. Its cases record calls, not whether a test name exists, so it is unaffected and was not recaptured
+        - guards are load-bearing: all 14 new guards pass, and each fails both when one of its stamped tests is deleted and when an unstamped row is added (28 negative controls, run in-process; no repository file was mutated)
+- work completed for 'R7-F1 — Four previously clean matrices exceed the Level 1 duration limit' at 23:27:00
+
+### Finding Ledger
+
+| ID      | Finding or required instance/consumer and expected result | Disposition | Verification evidence or blocker |
+| ------- | --------------------------------------------------------- | ----------- | -------------------------------- |
+| R7-F1   | Four previously clean matrices exceed the Level 1 duration limit | fixed | all four required children fixed; sweep split ten more near-limit sites; every other site clean; final complete-suite runs: `test_ci_local` 152 passed, max 3.827 s; `test_cross_check` 119 passed, max 3.371 s; `test_evidence_reuse` 224 passed, max 2.447 s; load 3.0–4.1 on ten cores |
+| R7-F1.1 | Backend-policy matrix: execute/omit/reuse, each below 5 s | fixed | `test_unhostable_l2_cell__*`: 0.609–0.639 s in suite; guard passes and fails both mutations |
+| R7-F1.2 | Companion exclusions: WSL2, macOS, Windows, filtered Linux, Linux without suites | fixed | `test_leg_owes_no_companion__*`: 0.857–0.888 s; guard verified |
+| R7-F1.3 | Incomplete capture: three marker pairs | fixed | `test_incomplete_capture__*`: 1.375–1.404 s; guard verified |
+| R7-F1.4 | Observation fields: nine fields, special id/retry handling, positive control | fixed | `test_observation_field__*`: 0.527–1.171 s; `test_hook_control_is_credited` 0.378 s; guard verified |
+| R7-F1.5 | `test_explicit_thread_override_is_preserved_for_every_package` | clean | file region unchanged; below 2 s in every complete run this cycle |
+| R7-F1.6 | `test_local_policy_leaves_two_cores_with_one_thread_floor` | clean | unchanged; below 1.1 s |
+| R7-F1.7 | `test_each_unix_host_is_shipped_the_producer_consumer_sequence` | clean | unchanged; 2.529 s (run 2), below 3 s every run |
+| R7-F1.8 | `test_no_unix_consumer_can_reach_a_compiler_for_the_package` | clean | unchanged; 2.463–2.784 s |
+| R7-F1.9 | `test_the_run_script_is_not_handed_to_a_login_shell` | clean | unchanged; 2.459 s (run 2) |
+| R7-F1.10 | `test_without_a_mode_every_leg_runs_and_captures_the_archive` | fixed | class sweep (3.857 s in review); four rows 0.864–0.883 s; guard verified |
+| R7-F1.11 | `test_an_explicit_archive_mode_is_the_default_sequence` | fixed | class sweep (4.178 s in review); two rows 1.732–1.777 s; guard verified |
+| R7-F1.12 | `test_a_linux_leg_runs_its_cells_companion_suites_into_the_staged_reports` | clean | unchanged; below 2.5 s |
+| R7-F1.13 | `test_every_capture_declares_the_workspace_install_directories` | clean | unchanged; below 2.5 s |
+| R7-F1.14 | `test_no_host_is_ever_asked_to_apply_a_patch` | fixed | class sweep (4.466 s in review, 4.247 s this cycle); four rows 0.922–0.971 s; guard verified |
+| R7-F1.15 | `test_a_unix_host_defaults_to_its_home_coding_dir` | clean | unchanged; below 3 s |
+| R7-F1.16 | `test_under_r2_a_leg_names_its_branch_and_the_client_decides_the_scope` | fixed | class sweep (3.725 s in review); two rows 1.404–1.490 s; guard verified |
+| R7-F1.17 | `test_paused_keeps_the_leg_as_a_pending_bundle_and_names_no_predecessor` | clean | unchanged single-row loop; below 2 s |
+| R7-F1.18 | `test_every_captured_leg_is_offered_to_the_client_on_every_os` | fixed | class sweep (3.931 s in review); two rows 1.399–1.409 s; guard verified |
+| R7-F1.19 | `test_a_failed_manifest_step_declines_but_the_tests_ran` | fixed | class sweep (3.795 s this cycle); two rows 1.294–1.329 s; guard verified |
+| R7-F1.20 | `test_a_native_mode_run_publishes_nothing_and_fetches_nothing` | clean | unchanged; below 2.5 s |
+| R7-F1.21 | `test_every_rig_lists_its_expected_tests_before_running_them` | clean | unchanged; below 2.5 s |
+| R7-F1.22 | `test_a_rig_pass_is_rechecked_against_the_documents_its_proof_cites` | clean | unchanged; below 1.3 s |
+| R7-F1.23 | `test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry` | clean | unchanged; 1.924–2.447 s |
+| R7-F1.24 | `test_a_retry_naming_its_predecessor_supersedes_it` | clean | unchanged; 1.969–2.324 s |
+| R7-F1.25 | `test_hosted_observations` digest matrix | clean | file not changed; review 7: 2.317 s |
+| R7-F1.26 | `test_false_ci_markers_keep_local_policy` | clean | unchanged; one run |
+| R7-F1.27 | `test_platform_fallback_retains_policy_when_sniff_fails` | clean | unchanged; two runs |
+| R7-F1.28 | `test_canonical_l1_forwards_default_and_preserves_explicit_override` | clean | unchanged; below 2 s |
+| R7-F1.29 | Four smoke rows and guard | clean | unchanged; below 1.1 s |
+| R7-F1.30 | Three CI-marker rows and guard | clean | unchanged; below 3 s |
+| R7-F1.31 | Four L2-policy rows and guard | clean | unchanged; below 3.2 s |
+| R7-F1.32 | `test_report_reference_fields` | fixed | class sweep (3.025–3.142 s); four rows 0.890–0.898 s; guard verified |
+| R7-F1.33 | `test_collection_envelope` (found by this sweep) | fixed | 3.649 s; five rows 0.788–0.910 s; guard verified |
+| R7-F1.34 | `test_the_remote_reports_are_discarded_after_each_leg` (found by this sweep) | fixed | 3.334 s; two rows 1.608–1.647 s; guard verified |
+| R7-F1.35 | `test_a_scoped_request_never_consults_a_matching_receipt` (found by this sweep) | fixed | 3.530 s; two rows 1.672–1.676 s; guard verified |
+| R7-F1.36 | Generated matrices the review called clean (hosted damage, cell, producer/proof, archive-guard, capture legs, publisher exits) | clean | unchanged; every row below 2 s in this cycle's runs |
+| R7-F1.37 | evidence-client qualification corpus naming the renamed tests | clean | frozen parity snapshot keyed on recorded calls; already names tests split in earlier cycles; no consumer requires the names to exist |
+
+### Completion Report
+
+- outcome: **complete**; elapsed about 29 minutes (22:58:56 → 23:28)
+- parent findings: total 1 = fixed 1 + already fixed 0 + blocked 0 + unresolved 0 + disputed 0
+- instance rows: R7-F1.1–.4 fixed (required); R7-F1.10, .11, .14, .16, .18, .19, .32, .33, .34, .35 fixed by the class sweep; the other 23 rows clean
+- verified repairs: 14 looped or repeated-scenario tests now give each row its own discovered test through the existing `stamp_row_tests` helper, each with a guard; no assertion, fixture, case, tier, timeout or production code changed
+- open findings: none
+- changed files:
+        - `scripts/ci/test_ci_local.py` (R7-F1.1, R7-F1.35)
+        - `scripts/ci/test_cross_check.py` (R7-F1.2, .3, .10, .11, .14, .16, .18, .19, .34)
+        - `scripts/ci/test_evidence_reuse.py` (R7-F1.4, .32, .33)
+        - this log, and review 7's frontmatter
+        - the uncommitted review-6 repair in `scripts/ci/test_ci_local.py` is still in the working tree, unchanged by this cycle
+- verification:
+        - `run_suite` (what `suite_runner.py` runs) per-test timing, final run, serial: `test_ci_local` 152 passed, max 3.827 s, load 3.99 → 3.00; `test_cross_check` 119 passed, max 3.371 s, load 3.00 → 3.28; `test_evidence_reuse` 224 passed, max 2.447 s, load 3.28 → 4.07; ten logical cores, so the five-second bar applies; 0 tests at or above 5 s (R7-F1)
+        - `python3 scripts/ci/suite_runner.py test_evidence_reuse.py` → 224 tests OK, no SLOW lines
+        - discovered counts moved 147 → 152, 93 → 119 and 205 → 224, exactly the rows and guards added minus the tests they replace
+        - guard controls: 14 guards pass; 28 in-process mutations (one deleted stamped test, one unstamped row per guard) each fail their guard
+        - `python3 -m py_compile` on the three files → ok
+        - `just test repo-deps` → 1151 passed, 1 skipped, "none at or above 5.0s", exit 0; host load spiked to 15 after it finished, from other work on the host
+        - `just lint` was not run: no Rust source changed, the root recipe lints every area's Rust, and the repository has no Python linter. `py_compile` is the only check that applies to the changed files
+        - no workflow, Rust, schema or production code changed, so `actionlint`, cross-OS checks and the other Python suites are unaffected and were not rerun; the split suites run POSIX stubs in-process and carry no OS-specific risk

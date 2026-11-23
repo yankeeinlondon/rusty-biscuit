@@ -18,6 +18,7 @@ feature: 2026-11-06-merge-triggered-os-runs/review-5.md
 previous: 2026-11-06-merge-triggered-os-runs/review-4.md
 log: /Volumes/coding/rusty-biscuit/features/2026-11-06-merge-triggered-os-runs/log.md
 implemented_by: claude/opus
+next: 2026-11-06-merge-triggered-os-runs/review-6.md
 ---
 
 # Review 5
