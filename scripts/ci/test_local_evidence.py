@@ -380,6 +380,24 @@ class ScopeReceiptTests(RepositoryFixture):
         _, reason = verify_scope(self.base, self.head)
         self.assertTrue(reason.startswith("scope-malformed:"), reason)
 
+    def test_a_receipt_carrying_a_release_comparison_is_never_reused(self) -> None:
+        # Only the trusted planner projects a release comparison; a receipt
+        # the hook recorded cannot supply one, on any route.
+        document = json.loads(self.receipt())
+        document["plan"]["release_comparison"] = {
+            "head": self.head, "outcome": "unavailable", "reason": "record-missing",
+            "applied_environments": [],
+        }
+        self.add_scope_note(schema.canonical(document))
+        for event in (None, "pull_request", "push"):
+            with self.subTest(event=event):
+                found, reason = verify_scope(self.base, self.head, event)
+                self.assertIsNone(found)
+                self.assertTrue(reason.startswith("scope-malformed:"), reason)
+                self.assertIn("trusted planner", reason)
+        self.add_scope_note(self.receipt())
+        self.assertEqual("", verify_scope(self.base, self.head)[1], "control")
+
     def test_an_older_commits_note_is_never_consulted(self) -> None:
         # Scope binds to an exact head: a note on the parent, however valid
         # for the parent, says nothing about this head.

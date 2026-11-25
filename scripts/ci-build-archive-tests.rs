@@ -931,13 +931,27 @@ fn fixture_git(workspace: &Path, args: &[&str]) -> String {
     String::from_utf8_lossy(&output.stdout).trim().to_owned()
 }
 
+/// `git add -A` and `git commit -m message` in-process, as the fixture
+/// identity: each Git start is 30-60 ms on native Windows, and a fixture
+/// history takes several.
+fn fixture_commit_all(repo: &git2::Repository, message: &str) -> git2::Oid {
+    let mut index = repo.index().expect("the fixture index");
+    index.add_all(["*"], git2::IndexAddOption::DEFAULT, None).expect("staging the fixture");
+    index.update_all(["*"], None).expect("staging the fixture's removals");
+    index.write().expect("writing the fixture index");
+    let tree = repo.find_tree(index.write_tree().expect("writing the fixture tree")).expect("the fixture tree");
+    let signature = git2::Signature::now("Fixture", "fixture@example.com").expect("the fixture identity");
+    let parent = repo.head().ok().and_then(|head| head.peel_to_commit().ok());
+    let parents: Vec<&git2::Commit<'_>> = parent.iter().collect();
+    repo.commit(Some("HEAD"), &signature, &signature, message, &tree, &parents).expect("committing the fixture")
+}
+
 fn fixture_checkout(dir: &Path, source: &Path) -> String {
     let workspace = dir.join("workspace");
     if !workspace.join(".git").exists() {
         copy_tree(source, &workspace);
-        fixture_git(&workspace, &["init", "--quiet"]);
-        fixture_git(&workspace, &["add", "-A"]);
-        fixture_git(&workspace, &["commit", "--quiet", "-m", "fixture"]);
+        let repo = git2::Repository::init(&workspace).expect("initializing the fixture repository");
+        return fixture_commit_all(&repo, "fixture").to_string();
     }
     fixture_git(&workspace, &["rev-parse", "HEAD"])
 }
@@ -3336,24 +3350,39 @@ fn produce_accepts_the_planned_head_and_refuses_the_merge_revision() {
     let dir = Scratch::new("pr-merge-identity");
     let workspace = dir.path().join("workspace");
     let plan_path = fixture_plan(dir.path(), &host_triple());
-    let base = fixture_git(&workspace, &["rev-parse", "HEAD"]);
+    // Built in-process: the history's dozen Git commands took most of a
+    // second on native Windows.
+    let repo = git2::Repository::open(&workspace).expect("opening the fixture repository");
+    let base = repo.head().unwrap().peel_to_commit().unwrap();
+    let force = || {
+        let mut checkout = git2::build::CheckoutBuilder::new();
+        checkout.force();
+        checkout
+    };
 
     // The PR head: one commit off the base, carrying the tested change.
-    fixture_git(&workspace, &["checkout", "--quiet", "-b", "feature"]);
+    repo.branch("feature", &base, false).unwrap();
+    repo.set_head("refs/heads/feature").unwrap();
     let source = workspace.join("crate/src/lib.rs");
     let original = fs::read_to_string(&source).expect("reading the fixture crate");
     fs::write(&source, format!("{original}\n// pull-request change\n")).unwrap();
-    fixture_git(&workspace, &["commit", "--quiet", "-am", "pull-request change"]);
-    let head = fixture_git(&workspace, &["rev-parse", "HEAD"]);
+    let head = fixture_commit_all(&repo, "pull-request change");
 
     // The base branch moves on, and GitHub's merge ref is the result.
-    fixture_git(&workspace, &["checkout", "--quiet", "-B", "base", &base]);
+    repo.branch("base", &base, true).unwrap();
+    repo.checkout_tree(base.as_object(), Some(&mut force())).unwrap();
+    repo.set_head("refs/heads/base").unwrap();
     fs::write(workspace.join("BASE-MOVED.txt"), "base advanced\n").unwrap();
-    fixture_git(&workspace, &["add", "-A"]);
-    fixture_git(&workspace, &["commit", "--quiet", "-m", "base advanced"]);
-    fixture_git(&workspace, &["merge", "--quiet", "--no-ff", "-m", "merge", "feature"]);
-    let merge = fixture_git(&workspace, &["rev-parse", "HEAD"]);
+    let moved = repo.find_commit(fixture_commit_all(&repo, "base advanced")).unwrap();
+    let feature = repo.find_commit(head).unwrap();
+    let mut merged = repo.merge_commits(&moved, &feature, None).unwrap();
+    assert!(!merged.has_conflicts(), "the fixture's merge is clean");
+    let tree = repo.find_tree(merged.write_tree_to(&repo).unwrap()).unwrap();
+    repo.checkout_tree(tree.as_object(), Some(&mut force())).unwrap();
+    let signature = git2::Signature::now("Fixture", "fixture@example.com").unwrap();
+    let merge = repo.commit(Some("HEAD"), &signature, &signature, "merge", &tree, &[&moved, &feature]).unwrap();
     assert_ne!(merge, head, "the merge revision is not the pull-request head");
+    let head = head.to_string();
 
     let mut plan: Value = serde_json::from_str(&fs::read_to_string(&plan_path).unwrap()).unwrap();
     plan["head"] = json!(head);
@@ -3369,7 +3398,8 @@ fn produce_accepts_the_planned_head_and_refuses_the_merge_revision() {
     assert!(!dir.path().join("target").exists(), "nothing may compile before the verdict");
 
     // The pinned checkout: the same plan, the same producer, and it produces.
-    fixture_git(&workspace, &["checkout", "--quiet", "--detach", &head]);
+    repo.checkout_tree(feature.as_object(), Some(&mut force())).unwrap();
+    repo.set_head_detached(feature.id()).unwrap();
     let output = produce_with(dir.path(), &plan_path, &[]);
     assert!(
         output.status.success(),

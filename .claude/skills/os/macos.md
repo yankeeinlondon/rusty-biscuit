@@ -116,6 +116,16 @@ before `main`, so in-process timing never sees it, and `sample` shows it as
   binary once before any test starts; do the same for another large binary
   whose tests spawn it, rather than accepting the cost inside a test.
 
+When `syspolicyd` is backlogged (seen 2026-11-23 at 140–170% CPU for
+days), that first-exec check costs 25–30 s per test binary, and a nextest
+run with hundreds of concurrent first execs times out wholesale: unrelated
+0.01 s tests report `TIMEOUT [30s]`, and `sample <pid>` shows every one
+parked at `_dyld_start`. It is not the tests. `cargo nextest list` does not
+re-create the `target/debug/deps` test binaries, so warm them serially and
+rerun: list the binaries with `cargo nextest list -p <pkg> --message-format
+json` (`rust-suites.*.binary-path`), run each with `--list` once (about
+3 min for 31 binaries), then the same `just test` passes at normal speed.
+
 Measured 2026-11-11. On this host `/usr/bin/git` is also Xcode's `xcrun`
 launcher: about 12 ms a call against 5 ms for
 `/Library/Developer/CommandLineTools/usr/bin/git`, which a fixture that
@@ -149,10 +159,14 @@ takes `git` from `PATH` pays on every call.
     include it.
   - Put the source copy and the target dir under `$HOME`, for example
     `~/.cache/<scratch>/{src,target}`. Docker's file sharing rejects bind
-    mounts from `/Volumes/…` and `/tmp` (`/private`) with
-    `mkdir …: read-only file system`. A mount from `/Volumes/…` can also hang
-    instead of failing, so copy helper scripts into the already-mounted
-    directory (as `scripts/distribution/build.sh container` does).
+    mounts from `/Volumes/…` with `mkdir …: read-only file system`, and a
+    mount from `/Volumes/…` can also hang instead of failing, so copy helper
+    scripts into the already-mounted directory (as
+    `scripts/distribution/build.sh container` does). Mounts from
+    `/private/tmp/…` worked on 2026-11-23: `build.sh container` ran the
+    pinned Ubuntu image with its staging and output under `/tmp`, for both
+    `linux/arm64` and emulated `linux/amd64`. The emulated `amd64` build of
+    `bh` took about 13 minutes.
   - A file rewritten under the same name on a bind mount can reach the
     container stale and truncated to the old file's length. A headless
     Chromium `--dump-dom` of a regenerated page silently lacked its last
@@ -184,6 +198,13 @@ takes `git` from `PATH` pays on every call.
   details, and why msvc is not allowed, are in [windows.md](windows.md).
 - **Behavioral Windows and WSL2 evidence:** use the build hosts
   ([build-hosts.md](build-hosts.md), [wsl.md](wsl.md)).
+- **Copying a tree to a Linux host with `tar`:** this Mac's bsdtar adds an
+  AppleDouble `._<name>` member beside every file that carries extended
+  attributes (`com.apple.provenance` marks almost every file), and GNU tar
+  on the far side extracts them as real files. A strict directory check then
+  fails: a distribution bundle copied this way was refused for its
+  `._assets`, `._bundle.json`, and so on. Pack with
+  `COPYFILE_DISABLE=1 tar --no-xattrs -cf - …`.
 
 ## The `macos-latest` leg
 
@@ -472,6 +493,17 @@ no longer watches files, so its user docs no longer describe fseventsd.
     35 s in its Rust render alone and timed out at nextest's 30 s. Run
     outside nextest it passes in about 42 s. A timeout there says how big
     `target/debug/deps` is, not that the code regressed.
+- **A debug test binary's HTTPS request stalls 10–40 s in certificate
+  verification.** On 2026-11-23, sniff's live WAN-IP lookup took 12–39 s in a
+  `target/debug` test binary, while the installed release `sniff network`
+  finished in 0.1 s and `curl` reached both endpoints in about 60 ms. A
+  `sample` of the stalled process showed the time inside
+  `rustls_platform_verifier`'s Apple verifier (`SecTrust` evaluation). That
+  call runs synchronously inside the TLS handshake, so reqwest's
+  `timeout(2 s)` cannot interrupt it. Keep live HTTPS out of L1, and use a
+  local `http://` fake (wiremock) or a seeded cache there. A `real_` test
+  that makes a live HTTPS request can hit nextest's 30 s timeout on this
+  host, and that does not mean the code regressed.
 - **L1 timeouts when heavy jobs run at the same time.** Sniff's CoreAudio and
   network-interface probes, and tree-hugger's corpus tests, can exceed the
   30 s L1 budget when they run beside Clippy, other compiles, or other suites

@@ -303,6 +303,19 @@ class SelectionTests(PlannerFixture):
         self.assertEqual("package", plan["change_class"])
 
 
+class ReleaseInventoryTests(PlannerFixture):
+    """A conforming release narrows what the plan selects, never what it reports."""
+
+    def test_a_narrowed_selection_still_reports_the_actual_release_diff(self) -> None:
+        release = ["Cargo.lock", "sniff/cli/CHANGELOG.md", "sniff/cli/Cargo.toml"]
+        plan = self.plan(inventory_changes=(release, []))
+        self.assertEqual([], plan["cells"], "the release edit itself selects nothing")
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        reported = self.plan(*release)["change_inventory"]
+        self.assertEqual(reported, plan["change_inventory"])
+        self.assertEqual(release, sorted(p for paths in reported["paths"].values() for p in paths))
+
+
 class SuiteOwnershipCorpusTests(PlannerFixture):
     """AC4/AC5 against the shipped registry, manifests, and workspace graph.
 

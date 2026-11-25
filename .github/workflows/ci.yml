@@ -459,7 +459,6 @@ jobs:
       # against it: an owner cannot start before the plan that names it exists,
       # so this — not the run's own creation — is the moment it became
       # schedulable.
-      release_comparison: ${{ steps.scope.outputs.release_comparison }}
       plan_epoch: ${{ steps.plan_published.outputs.epoch }}
       # The run's one activation decision (`evidence-client activation`),
       # read once by the `activation` step. `evidence_proof` is what every
@@ -473,6 +472,11 @@ jobs:
       # Why no `ci-evidence-advisory` artifact was published (a reason code),
       # or empty when one was; the advisory report states it.
       advisory_unavailable: ${{ steps.scope.outputs.advisory_unavailable }}
+      # Whether this event may be a Release PR: the prefilter matched and the
+      # trusted comparison did not report it ordinary. Both steps run before
+      # the planner, so a failed scope step still runs the Release guard,
+      # which then fails on the missing plan.
+      release_classified: ${{ steps.release_probe.outputs.possible == 'true' && steps.release_comparison.outputs.ordinary != 'true' }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -587,7 +591,12 @@ jobs:
           git checkout --quiet --detach "$trusted"
           cargo build --locked -p release-guard -p evidence-client-cli
 
+      # The trusted client prints one comparison document for every outcome.
+      # A client that fails is recorded as `comparison-unavailable`, which the
+      # planner projects as an unavailable release comparison, so scope still
+      # plans the candidate in full and the Release guard fails.
       - name: Verify the release comparison
+        id: release_comparison
         if: steps.release_probe.outputs.possible == 'true'
         shell: bash
         env:
@@ -602,13 +611,20 @@ jobs:
           EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
         run: |
           set -euo pipefail
-          trusted="$RUNNER_TEMP/release-trusted"
+          client="$RUNNER_TEMP/release-trusted/target/debug/evidence-client"
+          document="$RUNNER_TEMP/release-comparison.json"
           if [[ "$EVENT" == "workflow_dispatch" ]]; then EVENT=push; fi
           pr=()
-          if [[ -n "$PR_NUMBER" ]]; then pr+=(--pr "$PR_NUMBER"); fi
-          python3 "$trusted/scripts/ci/release_path.py" comparison \
-            --event "$EVENT" --head "$HEAD_SHA" "${pr[@]}" --repo "$GITHUB_WORKSPACE" \
-            --evidence-client "$trusted/target/debug/evidence-client" --output "$RUNNER_TEMP/release-comparison.json"
+          if [[ -n "$PR_NUMBER" ]]; then pr=(--pr "$PR_NUMBER"); fi
+          if ! "$client" release comparison --event "$EVENT" --head "$HEAD_SHA" "${pr[@]}" \
+              --repo "$GITHUB_WORKSPACE" --output json > "$document"; then
+            echo "::warning title=Release comparison::the trusted comparison failed; the plan records it as unavailable"
+            jq -n --arg head "$HEAD_SHA" --arg pr "$PR_NUMBER" \
+              '{schema_version: 1, head: $head, outcome: "unavailable", reason: "comparison-unavailable"}
+                + (if $pr == "" then {} else {pr: ($pr | tonumber)} end)' > "$document"
+          fi
+          ordinary="$(jq -r --arg head "$HEAD_SHA" '.head == $head and .outcome == "ordinary"' "$document" 2>/dev/null || echo false)"
+          echo "ordinary=$ordinary" >>"$GITHUB_OUTPUT"
 
       # No toolchain step here on purpose: the receipt path is Python and jq
       # end to end, and the calculate step materializes the pinned toolchain
@@ -1011,7 +1027,6 @@ jobs:
             # checkout in this run is this value, and `ci-build` refuses any
             # checkout that is not `plan.head`.
             echo "head=$(jq -r '.head' resolved-plan.json)"
-            echo "release_comparison=$(jq -r '.release_comparison.outcome // "ordinary"' resolved-plan.json)"
             echo "advisory_unavailable=${advisory_unavailable}"
           } >>"$GITHUB_OUTPUT"
 
@@ -1157,6 +1172,108 @@ jobs:
         shell: bash
         run: echo "epoch=$(date +%s)" >>"$GITHUB_OUTPUT"
 
+  # The Release guard check: the trusted planner's release comparison for a
+  # classified Release PR, read from this run's exact plan artifact. It runs
+  # whenever the scope job classified the event, even when scope failed, and
+  # fails unless the plan exists, names the validated head, and projects a
+  # conforming comparison. An ordinary event skips it, which `ci-gate` folds
+  # as a pass. It checks out nothing and builds nothing: every
+  # candidate-derived string reaches the summary through jq's Markdown
+  # escaping, never through an expression.
+  release-guard:
+    name: Release guard
+    needs: [validation, scope]
+    if: always() && needs.scope.outputs.release_classified == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Download the resolved execution plan
+        if: needs.scope.outputs.plan_artifact != ''
+        uses: actions/download-artifact@v7
+        with:
+          name: ${{ needs.scope.outputs.plan_artifact }}
+      - name: Report the planner's release verdict
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          EXPECTED_HEAD: ${{ needs.validation.outputs.head }}
+          PLAN_ARTIFACT: ${{ needs.scope.outputs.plan_artifact }}
+        run: |
+          set -euo pipefail
+          plan=resolved-plan.json
+          fail() {
+            local message="$1" percent=% cr=$'\r' lf=$'\n'
+            message="${message//$percent/%25}"
+            message="${message//$cr/%0D}"
+            message="${message//$lf/%0A}"
+            echo "::error title=Release guard::${message}"
+            exit 1
+          }
+          # One state per plan: `absent`, `missing`, `stale`, `unusable`, or
+          # the projected outcome.
+          state() {
+            jq -r --arg head "$EXPECTED_HEAD" '
+              .release_comparison as $c
+              | if $c == null then "missing"
+                elif .head != $head or $c.head != $head then "stale"
+                elif ($c | type) != "object" or ($c.outcome | type) != "string" then "unusable"
+                elif $c.outcome != "conforming" then $c.outcome
+                elif $c.reason != "verified" or ($c.pr | type) != "number"
+                  or ($c.base | type) != "string" or ($c.verdict | type) != "object"
+                  or $c.verdict.outcome != "conforming" or $c.verdict.head != $head
+                  or $c.verdict.base != $c.base
+                  or ($c.verdict.packages | type) != "array" or ($c.verdict.packages | length) == 0
+                  or (($c.verdict.violations // []) | length) != 0 then "unusable"
+                else "conforming" end' "$plan"
+          }
+          if [[ ! -f "$plan" ]]; then
+            verdict=absent
+          elif ! verdict="$(state 2>/dev/null)"; then
+            verdict=unusable
+          fi
+          {
+            echo "## Release guard"
+            echo
+            if [[ "$verdict" == absent || "$verdict" == unusable || "$verdict" == missing ]]; then
+              echo "The plan artifact \`${PLAN_ARTIFACT:-unnamed}\` carries no usable release comparison (${verdict})."
+            else
+              jq -r '
+                def md: tostring
+                  | gsub("\r\n|\r|\n"; " ")
+                  | gsub("&"; "&amp;") | gsub("<"; "&lt;") | gsub(">"; "&gt;")
+                  | gsub("(?<c>[\\\\|`*_\\[\\]])"; "\\\(.c)");
+                .release_comparison as $c
+                | "| Field | Value |", "| --- | --- |",
+                  "| outcome | \($c.outcome | md) |",
+                  "| reason | \($c.reason | md) |",
+                  "| pull request | \(if $c.pr == null then "none" else "#\($c.pr | md)" end) |",
+                  "| base | \($c.base // "none" | md) |",
+                  "| head | \($c.head | md) |",
+                  (if ($c.path // null) != null then "| path | \($c.path | md) |" else empty end),
+                  "",
+                  (($c.verdict.packages // []) as $packages
+                    | if ($packages | length) == 0 then "No packages were compared."
+                      else "| Package | From | To |", "| --- | --- | --- |",
+                        ($packages[] | "| \(.name | md) | \(.from | md) | \(.to | md) |") end),
+                  "",
+                  (($c.verdict.violations // []) as $violations
+                    | if ($violations | length) == 0 then "No violations."
+                      else "| Path | Code | Detail |", "| --- | --- | --- |",
+                        ($violations[] | "| \(.path | md) | \(.code | md) | \(.detail | md) |") end)
+              ' "$plan"
+            fi
+          } >>"$GITHUB_STEP_SUMMARY"
+          case "$verdict" in
+            conforming) echo "the release comparison conforms" ;;
+            absent) fail "the plan artifact ${PLAN_ARTIFACT:-unnamed} is absent; the scope job did not publish a plan" ;;
+            missing) fail "the plan carries no release comparison for a classified Release PR" ;;
+            stale) fail "the plan does not name the validated head ${EXPECTED_HEAD}" ;;
+            unusable) fail "the plan's release comparison is unusable" ;;
+            *) fail "the release comparison is ${verdict} ($(jq -r '.release_comparison.reason' "$plan"))" ;;
+          esac
+
   # Bootstrap preflight (D3). Verifies a clean runner can initialize the shared
   # toolchain, discover scope, and pass the canonical-recipe guard on every
   # selected OS BEFORE any package fans out. Prerequisites ONLY: CI's own test
@@ -1183,24 +1300,6 @@ jobs:
   # prerequisites (ubuntu-latest)` (the static-name shape display check run
   # 42963148323 observed); this job owns no result cell, so nothing reads its
   # label.
-  release-guard:
-    name: Release guard
-    needs: scope
-    if: needs.scope.outputs.release_comparison != '' && needs.scope.outputs.release_comparison != 'ordinary'
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-    steps:
-      - uses: actions/download-artifact@v7
-        with:
-          name: ${{ needs.scope.outputs.plan_artifact }}
-      - name: Report the planner's release verdict
-        shell: bash
-        run: |
-          set -euo pipefail
-          jq '.release_comparison' resolved-plan.json
-          jq -e '.release_comparison.outcome == "conforming"' resolved-plan.json > /dev/null
-
   preflight:
     name: Verify build prerequisites
     needs: scope

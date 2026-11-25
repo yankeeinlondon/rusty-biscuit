@@ -249,6 +249,47 @@
       "base": false,
       "verdict": false,
       "path": false
+    },
+    "release_comparison_reasons": {
+      "conforming": [
+        "verified"
+      ],
+      "rejected": [
+        "guard-rejected",
+        "package-selection",
+        "changelog-input"
+      ],
+      "unavailable": [
+        "record-missing",
+        "record-invalid",
+        "association-mismatch",
+        "stale-base",
+        "tree-mismatch",
+        "comparison-unavailable"
+      ]
+    },
+    "release_verdict": {
+      "schema_version": true,
+      "base": true,
+      "head": true,
+      "base_tree": true,
+      "head_tree": true,
+      "outcome": true,
+      "packages": true,
+      "paths": true,
+      "violations": true
+    },
+    "release_verdict_package": {
+      "name": true,
+      "manifest": true,
+      "changelog": true,
+      "from": true,
+      "to": true
+    },
+    "release_verdict_violation": {
+      "path": true,
+      "code": true,
+      "detail": true
     }
   },
   "certification": {

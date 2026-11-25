@@ -3083,10 +3083,141 @@ fn release_path_the_bootstrap_commands_check_then_publish_once() {
     );
 }
 
+/// The notes provider's key reaches one step of the protected draft job, and
+/// inside the notes action only the step that sends requests; the splice, the
+/// calculation, and every write step hold no provider key.
+#[test]
+fn the_notes_provider_key_reaches_only_the_notes_step() {
+    let job = named_job("release-publication.yml", "publish");
+    let job_steps = steps(&job);
+    let holders: Vec<&String> = job_steps.iter().filter(|step| step.contains("ZAI_API_KEY")).collect();
+    assert_eq!(holders.len(), 1, "exactly one release step receives the provider key");
+    let notes = holders[0];
+    assert!(notes.starts_with("      - name: Draft release notes\n"), "{notes}");
+    assert!(notes.contains("uses: ./.github/actions/draft-release-notes"), "{notes}");
+    assert!(notes.contains("continue-on-error: true"), "a notes failure never stops the draft:\n{notes}");
+    assert_eq!(notes.matches("secrets.").count(), 1, "the notes step holds no other secret:\n{notes}");
+    for forbidden in ["github.token", "app-token", "GIT_TOKEN", "EVIDENCE_R2_", "GITHUB_TOKEN"] {
+        assert!(!notes.contains(forbidden), "the notes step must not receive `{forbidden}`:\n{notes}");
+    }
+    let order = |name: &str| {
+        job_steps.iter().position(|step| step.starts_with(&format!("      - name: {name}\n")))
+            .unwrap_or_else(|| panic!("the release job has a `{name}` step"))
+    };
+    let (calculate, draft, apply, token) =
+        (order("Calculate the draft"), order("Draft release notes"), order("Apply the drafted notes"), order("Mint the release App token"));
+    assert!(calculate < draft && draft < apply && apply < token, "notes are drafted and applied before any write credential exists");
+    assert!(job_steps[calculate].contains("release_path.py draft-content") && !job_steps[calculate].contains("--notes"));
+    assert!(job_steps[apply].contains("release_path.py draft-content") && job_steps[apply].contains("--notes"));
+
+    let action = read(".github/actions/draft-release-notes/action.yml");
+    let action_steps: Vec<&str> = action.split("\n    - name: ").skip(1).collect();
+    let keyed: Vec<&&str> = action_steps.iter().filter(|step| step.contains("ZAI_API_KEY")).collect();
+    assert_eq!(keyed.len(), 1, "one action step holds the key:\n{action}");
+    assert!(keyed[0].starts_with("Draft\n") && keyed[0].contains("notes.ts\" draft"), "{}", keyed[0]);
+    assert!(!action.contains("secrets."), "the action reads only its inputs");
+    assert!(action.contains("node --experimental-strip-types"));
+}
+
+/// The dry run proves and describes the calculated draft without the notes
+/// step: it holds no provider key and keeps the private draft report out of
+/// the uploaded diagnostics.
+#[test]
+fn the_release_dry_run_describes_the_guarded_draft_without_notes() {
+    let dry_run = job_block("release-plz.yml", "  release-dry-run:");
+    let describe = steps(&dry_run)
+        .into_iter()
+        .find(|step| step.contains("release_path.py draft-content"))
+        .expect("the dry run guards and describes the calculated draft");
+    assert!(!describe.contains("--notes") && !dry_run.contains("ZAI_API_KEY") && !dry_run.contains("draft-release-notes"));
+    assert!(describe.contains("--report \"${RUNNER_TEMP}/release-calculation-private.json\""), "{describe}");
+    assert!(dry_run.contains("path: ${{ runner.temp }}/release-diagnostics\n"));
+    assert!(!"${RUNNER_TEMP}/release-calculation-private.json".contains("release-diagnostics"));
+}
+
+/// Runs one `describe` group of the notes adapter's Node suite. Node 22.6 or
+/// later is required for `--experimental-strip-types`; without it the group
+/// is reported as skipped, as the Python driver is without Python.
+fn run_notes_group(suite: &Path, sources: &[PathBuf], group: &str) {
+    for source in sources {
+        assert!(source.is_file(), "{} must exist", source.display());
+    }
+    let usable = Command::new("node")
+        .args(["--experimental-strip-types", "-e", ""])
+        .output()
+        .is_ok_and(|probe| probe.status.success());
+    if !usable {
+        eprintln!("no Node.js with type stripping is available; skipping the notes adapter suite");
+        return;
+    }
+    let run = Command::new("node")
+        .args(["--experimental-strip-types", "--no-warnings", "--test", "--test-reporter=tap"])
+        .arg(format!("--test-name-pattern=^{group}"))
+        .arg(suite)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("the probed Node runs");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(run.status.success(), "notes suite `{group}` failed:\n{stdout}\n{}", String::from_utf8_lossy(&run.stderr));
+    assert!(stdout.contains(&format!("ok 1 - {group}")) || stdout.contains(&format!("- {group}\n")), "group `{group}` ran no tests:\n{stdout}");
+    assert!(!stdout.lines().any(|line| line.starts_with("# pass 0")), "group `{group}` passed no test:\n{stdout}");
+}
+
+macro_rules! notes_adapter_groups {
+    ($($name:ident: $group:literal;)*) => {
+        /// Every `describe` group in the suite has a test here.
+        #[test]
+        fn notes_adapter_groups_cover_the_suite() {
+            let suite = read(".github/actions/draft-release-notes/notes.test.ts");
+            let declared: Vec<&str> = suite
+                .lines()
+                .filter_map(|line| line.strip_prefix("describe(\""))
+                .map(|rest| rest.split('"').next().unwrap())
+                .collect();
+            assert_eq!(declared, [$($group),*]);
+        }
+        /// The normal suite never reads a repository file such as the live
+        /// `prompts/release.md`, which may be a draft: its prompts are
+        /// committed to temporary Git fixtures, and the live prompt's own
+        /// test is the opt-in `prompt.test.ts` run by `just test-prompts`.
+        #[test]
+        fn notes_adapter_suite_reads_no_repository_file() {
+            let suite = read(".github/actions/draft-release-notes/notes.test.ts");
+            assert!(!suite.contains("import.meta.url"), "notes.test.ts resolves a path in the repository");
+            let recipes = read("justfile");
+            assert!(recipes.contains(".github/actions/draft-release-notes/prompt.test.ts"), "`just test-prompts` runs the opt-in prompt test");
+        }
+        $(
+            #[test]
+            fn $name() {
+                run_notes_group(
+                    &repo_root().join(".github/actions/draft-release-notes/notes.test.ts"),
+                    &[
+                        repo_root().join(".github/actions/draft-release-notes/notes.ts"),
+                        repo_root().join(".github/lib/strict-json/loader.ts"),
+                        repo_root().join(".github/lib/strict-json/json.ts"),
+                    ],
+                    $group,
+                );
+            }
+        )*
+    };
+}
+
+notes_adapter_groups! {
+    release_notes_drafting: "draft";
+    release_notes_reply_validation: "reply validation";
+    release_notes_input_confinement: "input confinement";
+    release_notes_report_loader: "report loader";
+    release_notes_splice: "splice";
+    release_notes_command_line: "command line";
+}
+
 const REVIEWED_RELEASE_CASES: &[&str] = &[
     "protected_draft_is_idempotent_and_checks_main_after_readiness",
-    "declined_release_notes_preserve_the_deterministic_section",
-    "release_comparison_requires_the_live_app_and_record",
+    "draft_notes_documents_fall_back_on_every_malformed_shape",
+    "draft_body_names_sources_and_caps_copies",
 ];
 
 #[test]
@@ -3096,6 +3227,43 @@ fn release_path_stages_and_recovers_reviewed_drafts() {
         &[repo_root().join("scripts/ci/release_path.py")],
         REVIEWED_RELEASE_CASES,
     );
+}
+
+// The draft lifecycle around a moving main and a lost record, and the
+// accepted Release PR at publication: its commit and changelog are what is
+// tagged and published. One test per case, each with its own Git fixture.
+const RELEASE_HANDOFF_CASES: &[&str] = &[
+    "protected_draft_is_closed_when_main_moves_during_or_after_its_write",
+    "protected_draft_without_its_record_is_replaced_on_rerun",
+    "accepted_release_tags_its_commit_with_the_authors_changelog_section",
+    "accepted_release_refuses_a_changed_selection_tag_or_comparison_before_any_write",
+    "accepted_release_is_refused_when_the_evidence_at_its_base_no_longer_qualifies",
+    "accepted_release_resumes_after_its_first_tag_with_the_accepted_notes",
+    "admission_publishes_only_a_merged_conforming_release",
+];
+const _: () = assert!(RELEASE_HANDOFF_CASES.len() == 7);
+
+macro_rules! release_handoff_tests {
+    ($($name:ident: $index:literal;)*) => {$(
+        #[test]
+        fn $name() {
+            run_release_path_cases(
+                &repo_root().join("tools/test-toolkit/tests/fixtures/release_path/driver.py"),
+                &[repo_root().join("scripts/ci/release_path.py")],
+                &[RELEASE_HANDOFF_CASES[$index]],
+            );
+        }
+    )*};
+}
+
+release_handoff_tests! {
+    release_draft_is_closed_when_main_moves_around_its_write: 0;
+    release_draft_without_its_record_is_replaced_on_rerun: 1;
+    accepted_release_is_tagged_at_its_commit_with_its_changelog_notes: 2;
+    accepted_release_refuses_a_changed_selection_tag_or_comparison: 3;
+    accepted_release_is_refused_when_the_evidence_at_its_base_no_longer_qualifies: 4;
+    accepted_release_recovery_keeps_the_accepted_notes: 5;
+    release_admission_publishes_only_a_merged_conforming_release: 6;
 }
 
 #[test]
@@ -3127,6 +3295,7 @@ fn release_path_case_groups_cover_every_driver_case() {
         RELEASE_DRY_RUN_COMMAND_CASES,
         RELEASE_BOOTSTRAP_CASES,
         REVIEWED_RELEASE_CASES,
+        RELEASE_HANDOFF_CASES,
     ]
     .concat()
     .into_iter()
@@ -4569,18 +4738,263 @@ fn every_top_level_job_is_either_folded_by_ci_gate_or_the_advisory_report() {
     assert_eq!(headers, gated, "every other top-level job must be folded by ci-gate");
 }
 
+const RELEASE_TRUSTED: &str = "$RUNNER_TEMP/release-trusted";
+
+fn scope_step(name: &str) -> String {
+    step_named(&steps(&named_job("ci.yml", "scope")), name)
+        .unwrap_or_else(|| panic!("ci.yml: `scope` must carry the `{name}` step"))
+        .clone()
+}
+
+/// The comparison client, the guard, and the planner on the classified path
+/// are built from a clone of fetched `main`, never from the candidate's
+/// workspace, and the Python comparison no longer exists.
 #[test]
-fn release_guard_reports_the_trusted_planners_resolved_verdict() {
-    let source = workflow("ci.yml");
-    let scope = job_block("ci.yml", "  scope:");
-    let report = job_block("ci.yml", "  release-guard:");
-    assert!(scope.contains("cargo build --locked -p release-guard -p evidence-client-cli"));
-    assert!(scope.contains("$RUNNER_TEMP/release-trusted/scripts/ci/affected_scope.py"));
-    assert!(report.contains("name: ${{ needs.scope.outputs.plan_artifact }}"));
-    assert!(report.contains(".release_comparison.outcome"));
-    assert!(!report.contains("release_path.py") && !report.contains("cargo build"));
-    assert!(job_block("ci.yml", "  ci-gate:").contains("release-guard"));
-    assert!(source.contains(r#"scope_source="CI (trusted release comparison)""#));
+fn release_comparison_tools_come_from_the_trusted_main_build() {
+    let build = executable_lines(&scope_step("Build the release comparison tools from main"));
+    let fetch = build.find("git fetch --no-tags origin refs/heads/main").expect("main is fetched");
+    let clone = build
+        .find(&format!(r#"git clone --quiet --no-checkout "$GITHUB_WORKSPACE" "{RELEASE_TRUSTED}""#))
+        .expect("a separate trusted clone");
+    let checkout = build.find(r#"git checkout --quiet --detach "$trusted""#).expect("main's commit is checked out");
+    let cargo = build.find("cargo build --locked -p release-guard -p evidence-client-cli").expect("both tools are built");
+    assert!(build.contains(r#"trusted="$(git rev-parse FETCH_HEAD)""#));
+    assert!(fetch < clone && clone < checkout && checkout < cargo, "fetch main, clone, check it out, then build");
+    assert!(build.contains(&format!(r#"cd "{RELEASE_TRUSTED}""#)), "the build runs in the trusted clone");
+
+    let compare = executable_lines(&scope_step("Verify the release comparison"));
+    assert!(compare.contains(&format!(r#"client="{RELEASE_TRUSTED}/target/debug/evidence-client""#)));
+    assert!(compare.contains(r#""$client" release comparison --event "$EVENT""#));
+    assert!(!compare.contains("release_path.py"), "the comparison is the Rust command");
+
+    let plan = executable_lines(&scope_step("Calculate package and area scope"));
+    assert!(plan.contains(&format!(r#"planner="{RELEASE_TRUSTED}/scripts/ci/affected_scope.py""#)));
+    assert!(plan.contains(&format!(r#"--release-guard "{RELEASE_TRUSTED}/target/debug/release-guard""#)));
+    assert!(workflow("ci.yml").contains(r#"scope_source="CI (trusted release comparison)""#));
+    let scope = executable_lines(&named_job("ci.yml", "scope"));
+    for workspace_tool in ["$GITHUB_WORKSPACE/target", "./target/debug/release-guard", "./target/debug/evidence-client"] {
+        assert!(!scope.contains(workspace_tool), "scope must not run a candidate-built `{workspace_tool}`");
+    }
+
+    let release_path = read("scripts/ci/release_path.py");
+    for retired in ["add_parser(\"comparison\"", "\"comparison\": _command_comparison", "def compare_release("] {
+        assert!(!release_path.contains(retired), "release_path.py must not keep `{retired}`");
+    }
+    assert!(
+        release_path.contains(r#"self._run("comparison", "--event", "push", "--head", head)"#),
+        "admission and publication ask the client for the comparison"
+    );
+}
+
+/// The comparison binds the validated head and the event's own number, and a
+/// client failure still leaves a document the planner records as unavailable.
+#[test]
+fn release_comparison_binds_the_validated_head_and_survives_a_client_failure() {
+    let step = scope_step("Verify the release comparison");
+    let env = step_env(&step);
+    let value = |key: &str| env.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str());
+    assert_eq!(value("HEAD_SHA"), Some("${{ needs.validation.outputs.head }}"));
+    assert_eq!(value("PR_NUMBER"), Some("${{ github.event.pull_request.number }}"));
+    let script = step_script(&step);
+    assert!(!script.contains("${{"), "event data reaches the script only through env");
+    assert!(script.contains(r#"--head "$HEAD_SHA" "${pr[@]}""#));
+    assert!(script.contains(r#"--repo "$GITHUB_WORKSPACE" --output json > "$document""#));
+    assert!(script.contains(r#"if [[ "$EVENT" == "workflow_dispatch" ]]; then EVENT=push; fi"#));
+    assert!(script.contains(r#"reason: "comparison-unavailable""#), "a failed client is recorded, not fatal");
+    assert!(step_condition(&step) == "steps.release_probe.outputs.possible == 'true'");
+    let probe = step_with_id(&steps(&named_job("ci.yml", "scope")), "release_probe")
+        .expect("scope carries the release prefilter")
+        .clone();
+    assert!(!step_script(&probe).contains("${{"), "the PR login reaches the prefilter only through env");
+}
+
+/// The scope job reads pull requests and nothing more; R2 read credentials
+/// reach only the comparison and the planner; and neither the scope job nor
+/// the Release guard holds a writer, App, or notes-provider credential.
+#[test]
+fn release_comparison_credentials_stay_on_their_steps() {
+    let scope = named_job("ci.yml", "scope");
+    assert_eq!(
+        job_permissions(&scope),
+        [("contents", "read"), ("actions", "read"), ("pull-requests", "read")]
+            .map(|(scope, access)| (scope.to_owned(), access.to_owned()))
+    );
+    let readers: Vec<String> = steps(&scope)
+        .iter()
+        .filter(|step| step.contains("EVIDENCE_R2_READ_"))
+        .map(|step| step_name(step))
+        .collect();
+    assert_eq!(readers, ["Verify the release comparison", "Calculate package and area scope"]);
+    let guard = executable_lines(&named_job("ci.yml", "release-guard"));
+    assert!(!guard.contains("secrets."), "the Release guard holds no secret");
+    for job in [executable_lines(&scope), guard] {
+        for credential in ["EVIDENCE_R2_ACCESS_KEY_ID", "EVIDENCE_R2_SECRET_ACCESS_KEY", "RELEASE_APP_PRIVATE_KEY", "create-github-app-token", "GIT_TOKEN"] {
+            assert!(!job.contains(credential), "`{credential}` must not reach the release comparison path");
+        }
+    }
+    let ci = executable_lines(&workflow("ci.yml"));
+    for credential in ["ZAI_API_KEY", "create-github-app-token", "RELEASE_APP_PRIVATE_KEY"] {
+        assert!(!ci.contains(credential), "ci.yml must not carry `{credential}`");
+    }
+}
+
+/// The Release guard runs for every classified event, even after a failed
+/// scope step, reads only the exact plan artifact, plans and builds nothing,
+/// and is folded by `ci-gate`.
+#[test]
+fn release_guard_runs_for_classified_events_from_the_exact_plan_only() {
+    let scope = executable_lines(&named_job("ci.yml", "scope"));
+    assert!(scope.contains(
+        "release_classified: ${{ steps.release_probe.outputs.possible == 'true' && steps.release_comparison.outputs.ordinary != 'true' }}"
+    ));
+    let job = executable_lines(&named_job("ci.yml", "release-guard"));
+    assert!(job.contains("    needs: [validation, scope]\n"));
+    assert!(job.contains("    if: always() && needs.scope.outputs.release_classified == 'true'\n"));
+    assert_eq!(job_permissions(&job), [("actions".to_owned(), "read".to_owned())]);
+    let all = steps(&job);
+    assert_eq!(
+        all.iter().map(|step| step_name(step)).collect::<Vec<_>>(),
+        ["Download the resolved execution plan", "Report the planner's release verdict"]
+    );
+    let download = &all[0];
+    assert!(download.contains("uses: actions/download-artifact@"));
+    assert!(download.contains("name: ${{ needs.scope.outputs.plan_artifact }}"));
+    assert_eq!(step_condition(download), "needs.scope.outputs.plan_artifact != ''");
+    assert_eq!(step_condition(&all[1]), "${{ !cancelled() }}", "an absent plan is still reported");
+    for unplanned in ["actions/checkout", "cargo", "release_path.py", "affected_scope.py", "rustup", "evidence-client"] {
+        assert!(!job.contains(unplanned), "the Release guard must not run `{unplanned}`");
+    }
+    let report = step_script(&all[1]);
+    assert!(!report.contains("${{"), "candidate data reaches the report only through the plan file");
+    assert!(step_env(&all[1]).contains(&("EXPECTED_HEAD".to_owned(), "${{ needs.validation.outputs.head }}".to_owned())));
+
+    let gate = job_block("ci.yml", "  ci-gate:");
+    assert!(gate.contains("      - release-guard\n"));
+    assert!(gate.contains("release-guard:${{ needs.release-guard.result }}"));
+}
+
+#[cfg(unix)]
+struct ReleaseGuardRun {
+    exit_code: Option<i32>,
+    summary: String,
+    output: String,
+}
+
+/// Runs the Release guard's report step in a scratch directory holding `plan`
+/// as `resolved-plan.json` (or no plan at all).
+#[cfg(unix)]
+fn run_release_guard(plan: Option<&serde_json::Value>, expected_head: &str) -> ReleaseGuardRun {
+    let job = named_job("ci.yml", "release-guard");
+    let script = step_script(
+        step_named(&steps(&job), "Report the planner's release verdict").expect("the Release guard reports"),
+    );
+    let temp = tempfile::tempdir().expect("temp dir");
+    if let Some(plan) = plan {
+        fs::write(temp.path().join("resolved-plan.json"), plan.to_string()).expect("the plan is written");
+    }
+    let summary = temp.path().join("summary.md");
+    fs::write(&summary, "").expect("the summary file exists");
+    let output = Command::new(host_bash())
+        .arg("-c")
+        .arg(&script)
+        .current_dir(temp.path())
+        .env_clear()
+        .env("PATH", std::env::var("PATH").unwrap_or_default())
+        .env("GITHUB_STEP_SUMMARY", &summary)
+        .env("EXPECTED_HEAD", expected_head)
+        .env("PLAN_ARTIFACT", "ci-resolved-plan")
+        .output()
+        .expect("bash must be runnable");
+    ReleaseGuardRun {
+        exit_code: output.status.code(),
+        summary: fs::read_to_string(&summary).expect("the summary is readable"),
+        output: format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr)),
+    }
+}
+
+/// The Release guard passes only a conforming projection for the validated
+/// head, and renders a conforming and a rejected plan through the same
+/// escaped summary table.
+#[cfg(unix)]
+#[test]
+fn release_guard_verdict_and_summary_follow_the_projection() {
+    if Command::new("jq").arg("--version").output().is_err() {
+        eprintln!("no jq is available; skipping the Release guard step");
+        return;
+    }
+    let head = "a".repeat(40);
+    let base = "b".repeat(40);
+    let plan = |outcome: &str, reason: &str, packages: serde_json::Value, violations: serde_json::Value| {
+        serde_json::json!({
+            "head": head,
+            "release_comparison": {
+                "head": head, "pr": 7, "base": base, "outcome": outcome, "reason": reason,
+                "applied_environments": [],
+                "verdict": {
+                    "schema_version": 1, "base": base, "head": head, "outcome": outcome,
+                    "packages": packages, "paths": [], "violations": violations,
+                },
+            },
+        })
+    };
+    let conforming = plan(
+        "conforming",
+        "verified",
+        serde_json::json!([{"name": "git-wt-cli", "manifest": "worktree/cli/Cargo.toml",
+            "changelog": "worktree/cli/CHANGELOG.md", "from": "0.1.0", "to": "0.2.0"}]),
+        serde_json::json!([]),
+    );
+    let run = run_release_guard(Some(&conforming), &head);
+    assert_eq!(run.exit_code, Some(0), "{}", run.output);
+    for row in [
+        "| outcome | conforming |",
+        "| reason | verified |",
+        "| pull request | #7 |",
+        &format!("| base | {base} |"),
+        &format!("| head | {head} |"),
+        "| git-wt-cli | 0.1.0 | 0.2.0 |",
+        "No violations.",
+    ] {
+        assert!(run.summary.contains(row), "missing `{row}`:\n{}", run.summary);
+    }
+
+    let rejected = plan(
+        "rejected",
+        "guard-rejected",
+        serde_json::json!([]),
+        serde_json::json!([{"path": "a|b`<x>.md", "code": "edit", "detail": "line one\nline two | 100%"}]),
+    );
+    let run = run_release_guard(Some(&rejected), &head);
+    assert_eq!(run.exit_code, Some(1), "{}", run.output);
+    assert!(run.summary.contains("| outcome | rejected |"), "{}", run.summary);
+    assert!(
+        run.summary.contains(r"| a\|b\`&lt;x&gt;.md | edit | line one line two \| 100% |"),
+        "candidate strings are escaped:\n{}",
+        run.summary
+    );
+    assert!(run.output.contains("::error title=Release guard::the release comparison is rejected (guard-rejected)"));
+
+    let mut conforming_but_dirty = conforming.clone();
+    conforming_but_dirty["release_comparison"]["verdict"]["violations"] =
+        serde_json::json!([{"path": "x", "code": "edit", "detail": "50%\r\nmore"}]);
+    let mut unavailable = conforming.clone();
+    unavailable["release_comparison"] = serde_json::json!({
+        "head": head, "pr": 7, "outcome": "unavailable", "reason": "record-missing", "applied_environments": [],
+    });
+    let mut missing = conforming.clone();
+    missing.as_object_mut().unwrap().remove("release_comparison");
+    for (label, document, expected_head, message) in [
+        ("absent", None, head.as_str(), "the plan artifact ci-resolved-plan is absent"),
+        ("missing", Some(&missing), head.as_str(), "carries no release comparison"),
+        ("stale", Some(&conforming), base.as_str(), "does not name the validated head"),
+        ("unusable", Some(&conforming_but_dirty), head.as_str(), "is unusable"),
+        ("unavailable", Some(&unavailable), head.as_str(), "is unavailable (record-missing)"),
+    ] {
+        let run = run_release_guard(document, expected_head);
+        assert_eq!(run.exit_code, Some(1), "{label}: {}", run.output);
+        assert!(run.output.contains(message), "{label}: {}", run.output);
+        assert!(run.summary.starts_with("## Release guard\n"), "{label}: {}", run.summary);
+    }
 }
 
 /// A push to `main` and a main re-check plan their own scope. No job reuses a
@@ -11673,7 +12087,8 @@ fn job_condition(block: &str) -> String {
 /// only `reuse-bundle`, `bootstrap-certificate`, and the two jobs that verify
 /// the bootstrap proof (`preflight`, `upload`) may read the Actions API. The
 /// tap token
-/// reaches the tap publisher only; the evidence bucket's read-only
+/// reaches the tap publisher only; the npm first-publish token and the OIDC
+/// permission reach the npm publisher only; the evidence bucket's read-only
 /// credential reaches the two jobs that ask the evidence client for release
 /// authorization; and no job holds any other secret, least of all the
 /// bucket's writer credential.
@@ -11698,6 +12113,11 @@ fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
                 ("contents".to_owned(), "read".to_owned()),
                 ("actions".to_owned(), "read".to_owned()),
             ],
+            "npm-publish" | "pypi-publish" => vec![
+                ("contents".to_owned(), "read".to_owned()),
+                ("actions".to_owned(), "read".to_owned()),
+                ("id-token".to_owned(), "write".to_owned()),
+            ],
             _ => read_only.to_vec(),
         };
         assert_eq!(job_permissions(&block), expected, "`{id}` declares the wrong permissions");
@@ -11709,11 +12129,18 @@ fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
             .collect();
         let allowed: &[&str] = match id.as_str() {
             "homebrew-tap" => &["HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}"],
-            "preflight" | "upload" => &[
+            "preflight" | "upload" | "pypi-publish" => &[
                 "EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}",
                 "EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}",
                 "EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}",
                 "EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}",
+            ],
+            "npm-publish" => &[
+                "EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}",
+                "EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}",
+                "EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}",
+                "EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}",
+                "NPM_FIRST_PUBLISH_TOKEN: ${{ secrets.NPM_FIRST_PUBLISH_TOKEN }}",
             ],
             _ => &[],
         };
@@ -11746,6 +12173,12 @@ fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
         "binstall",
         "homebrew-tap",
         "brew-install",
+        "npm-fixture-install",
+        "npm-publish",
+        "npm-install",
+        "pypi-fixture-install",
+        "pypi-publish",
+        "pypi-install",
         "rollout-candidate",
     ] {
         assert!(seen.iter().any(|job| job == id), "{DISTRIBUTION} must define `{id}`: {seen:?}");
@@ -11759,7 +12192,7 @@ fn distribution_scopes_each_credential_to_the_one_job_that_needs_it() {
 #[test]
 fn distribution_verification_runs_cannot_reach_publication() {
     let production = "(github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'recover'))";
-    for id in ["upload", "homebrew-tap", "brew-install", "rollout-candidate"] {
+    for id in ["upload", "homebrew-tap", "brew-install", "npm-publish", "pypi-publish", "rollout-candidate"] {
         let condition = job_condition(&named_job(DISTRIBUTION, id));
         assert!(
             condition.contains("needs.preflight.outputs.publishable == 'true'") && condition.contains(production),
@@ -11889,7 +12322,9 @@ fn distribution_records_brew_pass_only_after_homebrew_installs_on_every_target()
 
     let candidate = job("rollout-candidate");
     assert!(
-        candidate.contains("\n    needs: [preflight, upload, install, binstall, homebrew-tap, brew-install]\n"),
+        candidate.contains(
+            "\n    needs: [preflight, upload, install, binstall, homebrew-tap, brew-install, npm-publish, npm-install, pypi-publish,\n            pypi-install]\n"
+        ),
         "`rollout-candidate` must wait for `brew-install`:\n{candidate}"
     );
     for wiring in [
@@ -11943,6 +12378,8 @@ fn distribution_serializes_publication_without_canceling() {
     for (id, group) in [
         ("upload", "distribute-binaries-${{ needs.preflight.outputs.package }}"),
         ("homebrew-tap", "homebrew-tap"),
+        ("npm-publish", "npm-publish-${{ needs.preflight.outputs.npm }}"),
+        ("pypi-publish", "pypi-publish-${{ needs.preflight.outputs.uv }}"),
     ] {
         assert!(
             named_job(DISTRIBUTION, id).contains(&format!(
@@ -12028,6 +12465,371 @@ fn distribution_recovery_reuses_only_a_verified_original_bundle() {
             && upload.contains(r#"[ "${REUSED_BUNDLE}" != true ] || check+=(--run "${RUNNER_TEMP}/bundle-run/run.json" --jobs "${RUNNER_TEMP}/bundle-run/jobs.json")"#),
         "`upload` rechecks a reused bundle against its original run's records:\n{upload}"
     );
+    // Each registry publisher checks a reused bundle against its original
+    // run in every step that reads the bundle; a newly enabled channel or
+    // destination never borrows old bytes (the bundle check's identity rule).
+    for (id, steps_reading) in [("npm-publish", 3), ("pypi-publish", 2)] {
+        let job = named_job(DISTRIBUTION, id);
+        assert!(
+            job.contains("\n          name: distribution-bundle-run\n")
+                && job.contains("REUSED_BUNDLE: ${{ needs.preflight.outputs.bundle_run_id != '' }}"),
+            "`{id}` downloads the original run's records for a reused bundle:\n{job}"
+        );
+        assert_eq!(
+            job.matches(r#"[ "${REUSED_BUNDLE}" != true ] || args+=(--bundle-run "${RUNNER_TEMP}/bundle-run/run.json" --bundle-jobs "${RUNNER_TEMP}/bundle-run/jobs.json")"#)
+                .count(),
+            steps_reading,
+            "every `{id}` step that reads the bundle checks it against its original run:\n{job}"
+        );
+    }
+}
+
+/// The npm and PyPI payloads are built on the production path and kept in
+/// the bundle, and only `npm-publish` and `pypi-publish` can write one to a
+/// registry.
+/// Each target's build receives the selection (so a `uv` selection wraps its
+/// inspected archive); `package` drops dist's raw npm line from `sha256.sum`
+/// before the checksums are verified, hardens the wrapper only after, and
+/// bundles the registry payloads before the bundle is checked and kept. The
+/// verify inputs reach the selector only through the environment, and the
+/// wheel tools install from hash-pinned requirements.
+#[test]
+fn distribution_registry_payloads_reach_the_bundle_before_any_registry_writer() {
+    let source = workflow(DISTRIBUTION);
+    for input in ["npm", "uv"] {
+        let declaration = format!("\n      {input}:\n        description: \"verify: ");
+        let declared = source.split_once(&declaration).map(|(_, rest)| rest).unwrap_or_default();
+        assert!(
+            declared.contains("\n        type: string\n        default: \"\"\n"),
+            "`{input}` is a string verify input that is off when empty"
+        );
+    }
+    let select = steps(&named_job(DISTRIBUTION, "preflight"));
+    let select = step_with_id(&select, "select").expect("preflight has a `select` step");
+    assert!(
+        select.contains("          NPM: ${{ inputs.npm }}\n")
+            && select.contains("          UV: ${{ inputs.uv }}\n")
+            && select.contains(r#"[ -z "${NPM}" ] || args+=(--npm "${NPM}")"#)
+            && select.contains(r#"[ -z "${UV}" ] || args+=(--uv "${UV}")"#),
+        "the verify names reach verify-select through env and argv only:\n{select}"
+    );
+
+    let build = named_job(DISTRIBUTION, "build");
+    assert_eq!(
+        build.matches(r#""${RUNNER_TEMP}/inputs/selection.json""#).count(),
+        2,
+        "both build branches hand the selection to build.sh:\n{build}"
+    );
+
+    let package = steps(&named_job(DISTRIBUTION, "package"));
+    let generate = package
+        .iter()
+        .find(|step| step.contains("name: Generate the installer, formula, and checksums"))
+        .expect("package generates the global artifacts");
+    let position = |needle: &str| generate.find(needle).unwrap_or_else(|| panic!("package runs `{needle}`:\n{generate}"));
+    let detach = position("scripts/ci/distribution.py detach-npm-sum ");
+    let sums = position("scripts/distribution/installers.py check-sums ");
+    let harden = position("scripts/distribution/npm_package.py harden ");
+    assert!(detach < sums && sums < harden, "detach, then check-sums, then harden:\n{generate}");
+    assert!(
+        generate.contains(r#"cp "${dir}"/wheel/*.whl "${RUNNER_TEMP}/registries/uv/""#)
+            && generate.contains(r#"cp "${dir}/wheel/audits/${target}.json" "${RUNNER_TEMP}/registries/audits/""#),
+        "package collects every target's wheel and audit:\n{generate}"
+    );
+    let record = package
+        .iter()
+        .find(|step| step.contains("name: Record provenance and keep the verified bundle"))
+        .expect("package records the bundle");
+    let bundled = record.find("\"${registries[@]}\"").expect("the bundle receives the registry payloads");
+    let checked = record.find("check-bundle").expect("package checks its bundle");
+    assert!(
+        record.contains(r#"registries=(--registries-dir "${RUNNER_TEMP}/registries")"#) && bundled < checked,
+        "the registry payloads are bundled before the bundle is checked:\n{record}"
+    );
+
+    let executable = executable_lines(&source);
+    for writer in ["npm publish", "twine upload", "uv publish", "NODE_AUTH_TOKEN", "NPM_TOKEN", "PYPI_API_TOKEN", "password:"] {
+        assert!(!executable.contains(writer), "{DISTRIBUTION} has no such registry writer; found `{writer}`");
+    }
+    for block in jobs(&source) {
+        let id = job_id(&block);
+        let executable = executable_lines(&block);
+        let writer = id == "npm-publish" || id == "pypi-publish";
+        for credential in ["id-token", "registry_publish.py", "environment:"] {
+            assert!(writer || !executable.contains(credential), "only the registry publishers may name `{credential}`; `{id}` does");
+        }
+        for (credential, owner) in [("NPM_FIRST_PUBLISH_TOKEN", "npm-publish"), ("gh-action-pypi-publish", "pypi-publish")] {
+            assert!(id == owner || !executable.contains(credential), "only `{owner}` may name `{credential}`; `{id}` does");
+        }
+    }
+
+    let build_sh = read("scripts/distribution/build.sh");
+    assert!(
+        build_sh.contains("--require-hashes --only-binary :all: --no-deps -r \"$requirements\""),
+        "build.sh installs the wheel tools from hashes only"
+    );
+    for requirements in ["scripts/distribution/requirements-wheel.txt", "scripts/distribution/requirements-wheel-linux.txt"] {
+        let text = read(requirements);
+        let pins: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
+        assert!(!pins.is_empty(), "{requirements} pins the wheel tools");
+        for pin in pins {
+            let (requirement, digest) = pin.split_once(" --hash=sha256:").unwrap_or_else(|| panic!("`{pin}` needs a SHA-256"));
+            assert!(requirement.split_once("==").is_some_and(|(name, version)| !name.is_empty() && !version.is_empty()), "`{pin}` is an exact pin");
+            assert!(digest.len() == 64 && digest.chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()), "`{pin}` names a SHA-256");
+        }
+    }
+    assert!(read("scripts/distribution/requirements-wheel-linux.txt").contains("auditwheel==6.8.2 "), "auditwheel is pinned at 6.8.2");
+}
+
+/// npm is published once, by one job, from the verified bundle: `npm-publish`
+/// starts only after the Release upload and every target's install passed,
+/// runs in the `npm` environment, queues per destination, installs its tools
+/// before the publisher's first authorization, and keeps its receipt even
+/// when it fails. Only the first-publish step, gated on the read-only plan's
+/// route, sees `NPM_FIRST_PUBLISH_TOKEN`; the trusted step never does.
+/// `npm-install` proves the public registry on every target without any
+/// credential and only after a successful publisher; a verify run's
+/// `npm-fixture-install` installs the bundle's package instead and cannot
+/// reach the publisher. The candidate receives both jobs' results and their
+/// receipts.
+#[test]
+fn distribution_npm_publishes_once_from_the_bundle_and_installs_on_every_target() {
+    let publish = named_job(DISTRIBUTION, "npm-publish");
+    assert!(publish.contains("\n    needs: [preflight, upload, install]\n"), "`npm-publish` follows upload and install:\n{publish}");
+    let condition = job_condition(&publish);
+    for required in [
+        "always()",
+        "needs.upload.result == 'success'",
+        "needs.install.result == 'success'",
+        "needs.preflight.outputs.npm != ''",
+    ] {
+        assert!(condition.contains(required), "`npm-publish` must require `{required}`: {condition}");
+    }
+    assert!(
+        publish.contains("\n    environment: npm\n") && publish.contains("\n    runs-on: ubuntu-latest\n"),
+        "`npm-publish` runs on a hosted Linux runner in the `npm` environment:\n{publish}"
+    );
+    let publish_steps = steps(&publish);
+    let position = |needle: &str| {
+        publish_steps
+            .iter()
+            .position(|step| step.contains(needle))
+            .unwrap_or_else(|| panic!("`npm-publish` has a step containing `{needle}`"))
+    };
+    let tools = position("uses: ./.github/actions/setup-dist");
+    let plan = position("name: Plan the npm publication");
+    let first = position("name: First publish to npm");
+    let trusted = position("name: Publish to npm with trusted publishing");
+    let keep = position("name: distribution-npm-publication");
+    assert!(publish_steps[tools].contains("\n          npm: \"true\"\n"), "the publisher installs the pinned npm");
+    assert!(tools < plan && plan < first && first < trusted && trusted < keep, "tools, plan, publish, then keep the receipt");
+    assert!(
+        publish_steps[plan].contains("args=(npm-plan ") && !publish_steps[plan].contains("secrets."),
+        "the plan is read-only and sees no secret:\n{}",
+        publish_steps[plan]
+    );
+    let first_step = &publish_steps[first];
+    assert!(
+        step_condition(first_step).contains("steps.plan.outputs.route == 'first-publish'")
+            && first_step.contains("NPM_FIRST_PUBLISH_TOKEN: ${{ secrets.NPM_FIRST_PUBLISH_TOKEN }}")
+            && first_step.contains("args=(npm --route first-publish "),
+        "only the first-publish route sees the first-publish token:\n{first_step}"
+    );
+    let trusted_step = &publish_steps[trusted];
+    assert!(
+        step_condition(trusted_step).contains("steps.plan.outputs.route == 'trusted'")
+            && trusted_step.contains("args=(npm --route trusted ")
+            && !trusted_step.contains("NPM_FIRST_PUBLISH_TOKEN"),
+        "trusted publishing never sees a token:\n{trusted_step}"
+    );
+    assert_eq!(
+        executable_lines(&publish).lines().filter(|line| line.contains("NPM_FIRST_PUBLISH_TOKEN")).count(),
+        1,
+        "the token is bound in exactly one step"
+    );
+    for step in [first_step, trusted_step] {
+        assert!(
+            step.contains("--current-root current") && step.contains("--receipt \"${RUNNER_TEMP}/npm-publication.json\""),
+            "the publisher rechecks main and writes its receipt:\n{step}"
+        );
+    }
+    assert!(step_condition(&publish_steps[keep]).contains("always()"), "the receipt is kept when the attempt fails");
+
+    let install = named_job(DISTRIBUTION, "npm-install");
+    assert!(install.contains("\n    needs: [preflight, npm-publish]\n"), "`npm-install` follows the publisher:\n{install}");
+    assert!(
+        job_condition(&install).contains("needs.npm-publish.result == 'success'")
+            && install.contains("\n    runs-on: ${{ matrix.runner }}\n")
+            && install.contains("\n      fail-fast: false\n")
+            && install.contains("\n        include: ${{ fromJSON(needs.preflight.outputs.build_matrix) }}\n"),
+        "`npm-install` runs on every build target after a successful publisher:\n{install}"
+    );
+    let executable = executable_lines(&install);
+    assert!(
+        executable.contains(r#".status == "complete""#)
+            && executable.contains("scripts/distribution/verify_registry_install.py npm ")
+            && executable.contains("--mode public")
+            && executable.contains("name: distribution-npm-install-${{ matrix.target }}"),
+        "`npm-install` requires a complete receipt, installs from the public registry, and keeps its receipt:\n{install}"
+    );
+
+    let fixture = named_job(DISTRIBUTION, "npm-fixture-install");
+    let condition = job_condition(&fixture);
+    assert!(
+        condition.contains("needs.preflight.outputs.publishable == 'false'")
+            && condition.contains("inputs.mode == 'verify'")
+            && executable_lines(&fixture).contains("--mode fixture"),
+        "the npm dry run belongs to verify mode only:\n{fixture}"
+    );
+    for id in ["npm-install", "npm-fixture-install"] {
+        let executable = executable_lines(&named_job(DISTRIBUTION, id));
+        for credential in ["secrets.", "github.token", "GITHUB_TOKEN", "id-token"] {
+            assert!(!executable.contains(credential), "`{id}` installs anonymously; it must not name `{credential}`");
+        }
+        assert!(!executable.contains("--mode public") || id == "npm-install", "`{id}` never installs from the live registry");
+    }
+
+    let candidate = named_job(DISTRIBUTION, "rollout-candidate");
+    for wiring in [
+        "NPM_PUBLISH_RESULT: ${{ needs.npm-publish.result }}",
+        "NPM_INSTALL_RESULT: ${{ needs.npm-install.result }}",
+        r#"--npm-publish "${NPM_PUBLISH_RESULT}" --npm-install "${NPM_INSTALL_RESULT}""#,
+        r#"--receipts "${RUNNER_TEMP}/receipts""#,
+        "pattern: distribution-npm-*",
+    ] {
+        assert!(candidate.contains(wiring), "`rollout-candidate` must pass `{wiring}`:\n{candidate}");
+    }
+    let tap = named_job(DISTRIBUTION, "homebrew-tap");
+    assert!(
+        tap.contains("--current-root current") && tap.contains("\n          path: current\n"),
+        "the tap publisher rechecks main's policy immediately before its commit:\n{tap}"
+    );
+}
+
+/// PyPI is published by one job, from the verified bundle, through trusted
+/// publishing only: `pypi-publish` starts after the Release upload and every
+/// target's install, runs in the `pypi` environment, queues per destination,
+/// installs its tools before the plan's authorizations, and runs the pinned
+/// upload action exactly once, only over the plan's staged wheels, with its
+/// own verdict ignored. The reconciliation decides the job and the receipt is
+/// kept even on failure. `pypi-install` proves the public index on every
+/// target without any credential and only after a successful publisher; a
+/// verify run's `pypi-fixture-install` installs the bundle's wheels instead.
+/// The candidate receives both jobs' results and their receipts.
+#[test]
+fn distribution_pypi_publishes_missing_wheels_once_and_installs_on_every_target() {
+    let publish = named_job(DISTRIBUTION, "pypi-publish");
+    assert!(publish.contains("\n    needs: [preflight, upload, install]\n"), "`pypi-publish` follows upload and install:\n{publish}");
+    let condition = job_condition(&publish);
+    for required in [
+        "always()",
+        "needs.upload.result == 'success'",
+        "needs.install.result == 'success'",
+        "needs.preflight.outputs.uv != ''",
+    ] {
+        assert!(condition.contains(required), "`pypi-publish` must require `{required}`: {condition}");
+    }
+    assert!(
+        publish.contains("\n    environment: pypi\n") && publish.contains("\n    runs-on: ubuntu-latest\n"),
+        "`pypi-publish` runs on a hosted Linux runner in the `pypi` environment:\n{publish}"
+    );
+    let publish_steps = steps(&publish);
+    let position = |needle: &str| {
+        publish_steps
+            .iter()
+            .position(|step| step.contains(needle))
+            .unwrap_or_else(|| panic!("`pypi-publish` has a step containing `{needle}`"))
+    };
+    let tools = position("uses: ./.github/actions/setup-dist");
+    let plan = position("name: Plan and stage the PyPI upload");
+    let upload = position("name: Upload the staged wheels to PyPI");
+    let reconcile = position("name: Reconcile PyPI after the upload");
+    let keep = position("name: distribution-pypi-publication");
+    assert!(tools < plan && plan < upload && upload < reconcile && reconcile < keep, "tools, plan, upload, reconcile, then keep");
+    assert!(
+        publish_steps[plan].contains("args=(pypi-plan ")
+            && publish_steps[plan].contains("--current-root current")
+            && publish_steps[plan].contains(r#"--stage "${RUNNER_TEMP}/pypi-stage""#)
+            && publish_steps[plan].contains(r#"--receipt "${RUNNER_TEMP}/pypi-publication.json""#)
+            && publish_steps[plan].contains(r#"echo "upload=true" >> "$GITHUB_OUTPUT""#),
+        "the plan authorizes against main, stages into the action's directory, and writes the receipt:\n{}",
+        publish_steps[plan]
+    );
+    let action = &publish_steps[upload];
+    assert_eq!(
+        executable_lines(&workflow(DISTRIBUTION)).matches("uses: pypa/gh-action-pypi-publish@").count(),
+        1,
+        "the upload action runs in exactly one step"
+    );
+    assert!(
+        action.contains("uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3\n")
+            && step_condition(action).contains("steps.plan.outputs.upload == 'true'")
+            && action.contains("\n        continue-on-error: true\n")
+            && action.contains("packages-dir: ${{ runner.temp }}/pypi-stage\n")
+            && action.contains("attestations: true\n")
+            && action.contains("skip-existing: false\n")
+            && !action.contains("password:")
+            && !action.contains("repository-url:"),
+        "the pinned action uploads only the staged wheels to the default index, attested, with trusted publishing:\n{action}"
+    );
+    let reconcile_step = &publish_steps[reconcile];
+    assert!(
+        step_condition(reconcile_step).contains("always()")
+            && step_condition(reconcile_step).contains("steps.plan.outputs.upload == 'true'")
+            && reconcile_step.contains("ACTION_OUTCOME: ${{ steps.upload.outcome }}")
+            && reconcile_step.contains("args=(pypi-reconcile ")
+            && !reconcile_step.contains("continue-on-error"),
+        "every attempted upload is reconciled, and the reconciliation decides the job:\n{reconcile_step}"
+    );
+    assert!(step_condition(&publish_steps[keep]).contains("always()"), "the receipt is kept when the attempt fails");
+    assert!(!executable_lines(&publish).contains("NPM_FIRST_PUBLISH_TOKEN"), "PyPI has no token path");
+
+    let install = named_job(DISTRIBUTION, "pypi-install");
+    assert!(install.contains("\n    needs: [preflight, pypi-publish]\n"), "`pypi-install` follows the publisher:\n{install}");
+    assert!(
+        job_condition(&install).contains("needs.pypi-publish.result == 'success'")
+            && install.contains("\n    runs-on: ${{ matrix.runner }}\n")
+            && install.contains("\n      fail-fast: false\n")
+            && install.contains("\n        include: ${{ fromJSON(needs.preflight.outputs.build_matrix) }}\n"),
+        "`pypi-install` runs on every build target after a successful publisher:\n{install}"
+    );
+    let executable = executable_lines(&install);
+    assert!(
+        executable.contains(r#".channel == "uv" and .status == "complete""#)
+            && executable.contains("scripts/distribution/verify_registry_install.py uv ")
+            && executable.contains("--mode public")
+            && executable.contains("name: distribution-pypi-install-${{ matrix.target }}"),
+        "`pypi-install` requires a complete receipt, installs from the public index, and keeps its receipt:\n{install}"
+    );
+
+    let fixture = named_job(DISTRIBUTION, "pypi-fixture-install");
+    let condition = job_condition(&fixture);
+    assert!(
+        condition.contains("needs.preflight.outputs.publishable == 'false'")
+            && condition.contains("inputs.mode == 'verify'")
+            && executable_lines(&fixture).contains("--mode fixture"),
+        "the PyPI dry run belongs to verify mode only:\n{fixture}"
+    );
+    for id in ["pypi-install", "pypi-fixture-install"] {
+        let job = named_job(DISTRIBUTION, id);
+        let executable = executable_lines(&job);
+        for credential in ["secrets.", "github.token", "GITHUB_TOKEN", "id-token"] {
+            assert!(!executable.contains(credential), "`{id}` installs anonymously; it must not name `{credential}`");
+        }
+        assert!(!executable.contains("--mode public") || id == "pypi-install", "`{id}` never installs from the live index");
+        let tools = steps(&job).into_iter().find(|step| step.contains("uses: ./.github/actions/setup-dist")).expect("setup-dist");
+        assert!(tools.contains("\n          uv: \"true\"\n"), "`{id}` installs with the pinned uv");
+    }
+
+    let candidate = named_job(DISTRIBUTION, "rollout-candidate");
+    for wiring in [
+        "PYPI_PUBLISH_RESULT: ${{ needs.pypi-publish.result }}",
+        "PYPI_INSTALL_RESULT: ${{ needs.pypi-install.result }}",
+        r#"--uv-publish "${PYPI_PUBLISH_RESULT}" --uv-install "${PYPI_INSTALL_RESULT}""#,
+        "pattern: distribution-pypi-*",
+    ] {
+        assert!(candidate.contains(wiring), "`rollout-candidate` must pass `{wiring}`:\n{candidate}");
+    }
 }
 
 /// The subcommands a distribution script dispatches: argparse's
@@ -12059,9 +12861,12 @@ fn distribution_workflow_calls_only_declared_script_entry_points() {
         ("scripts/distribution/install_check.sh", read("scripts/distribution/install_check.sh")),
         ("scripts/distribution/installers.py", read("scripts/distribution/installers.py")),
         ("scripts/distribution/licenses.sh", read("scripts/distribution/licenses.sh")),
+        ("scripts/distribution/npm_package.py", read("scripts/distribution/npm_package.py")),
         ("scripts/distribution/publish-tap.sh", read("scripts/distribution/publish-tap.sh")),
+        ("scripts/distribution/registry_publish.py", read("scripts/distribution/registry_publish.py")),
         ("scripts/distribution/tap.py", read("scripts/distribution/tap.py")),
         ("scripts/distribution/verify_binstall.py", read("scripts/distribution/verify_binstall.py")),
+        ("scripts/distribution/verify_registry_install.py", read("scripts/distribution/verify_registry_install.py")),
     ];
     let source = executable_lines(&workflow(DISTRIBUTION));
 
@@ -12098,6 +12903,11 @@ fn distribution_workflow_calls_only_declared_script_entry_points() {
         ("args=(publish ", "scripts/ci/distribution.py"),
         ("args=(bootstrap-select ", "scripts/ci/distribution.py"),
         ("check=(check-bundle ", "scripts/ci/distribution.py"),
+        ("args=(rollout-candidate ", "scripts/ci/distribution.py"),
+        ("args=(npm-plan ", "scripts/distribution/registry_publish.py"),
+        ("args=(npm ", "scripts/distribution/registry_publish.py"),
+        ("args=(pypi-plan ", "scripts/distribution/registry_publish.py"),
+        ("args=(pypi-reconcile ", "scripts/distribution/registry_publish.py"),
         ("mode=native", "scripts/distribution/install_check.sh"),
         ("mode=container", "scripts/distribution/install_check.sh"),
         ("mode=archive", "scripts/distribution/install_check.sh"),
@@ -12187,6 +12997,7 @@ fn distribution_tools_are_pinned_by_version_and_digest() {
     for line in action.lines().map(str::trim) {
         let value = line
             .strip_prefix("CARGO_ABOUT_SHA256: ")
+            .or_else(|| line.strip_prefix("NPM_TARBALL_SHA256: "))
             .or_else(|| line.strip_prefix("sha="))
             .map(|value| value.trim_end_matches(" ;;"));
         if let Some(value) = value {
@@ -12194,11 +13005,32 @@ fn distribution_tools_are_pinned_by_version_and_digest() {
             digests_in_action += 1;
         }
     }
-    assert_eq!(digests_in_action, 5, "cargo-about once and cargo-binstall once per build host");
-    assert_eq!(action.matches("| shasum -a 256 -c -").count(), 3, "each download is checked before it is unpacked");
+    assert_eq!(
+        digests_in_action, 10,
+        "cargo-about and the npm tarball once, cargo-binstall and Node.js once per build host"
+    );
+    assert_eq!(action.matches("| shasum -a 256 -c -").count(), 5, "each download is checked before it is unpacked");
+    assert!(
+        action.contains("NODE_VERSION: 24.14.0\n") && action.contains("NPM_VERSION: 11.21.0\n"),
+        "the npm jobs run Node 24.14.0 with npm 11.21.0"
+    );
     for unpinned in ["cargo install", "cargo binstall", "pip install --upgrade", "@latest", "releases/latest"] {
         assert!(!executable_lines(&action).contains(unpinned), "setup-dist must not use `{unpinned}`");
     }
+
+    // uv installs from its hash-pinned requirements into the pinned
+    // interpreter's environment, for the suites and for the install jobs.
+    let uv = read("scripts/distribution/requirements-uv.txt");
+    let uv: Vec<&str> = uv.lines().map(str::trim).filter(|line| !line.is_empty() && !line.starts_with('#')).collect();
+    assert_eq!(uv.first().copied(), Some("uv==0.9.5 \\"), "uv is pinned at exactly 0.9.5");
+    let hashes: Vec<&str> = uv.iter().skip(1).map(|line| line.trim_end_matches(" \\")).collect();
+    assert!(
+        hashes.len() >= 4 && hashes.iter().all(|line| line.strip_prefix("--hash=sha256:").is_some_and(is_digest)),
+        "every uv wheel the hosts install is named by SHA-256: {hashes:?}"
+    );
+    let install = "--require-hashes --only-binary :all: -r scripts/distribution/requirements-uv.txt";
+    assert!(action.contains(install) && action.contains(r#""uv 0.9.5" | "uv 0.9.5 "*) ;;"#), "setup-dist installs and checks the pinned uv");
+    assert!(read("scripts/distribution/pinned-python.sh").contains(install), "the suites run the pinned uv");
 }
 
 /// `just distribution-test` is the one command that runs the distribution
@@ -12575,6 +13407,14 @@ fn evidence_ingestion_runs_only_trusted_default_branch_code() {
             "        description: Exact current main SHA to admit for recovery.",
             "        required: true",
             "        type: string",
+            "      source_run_id:",
+            "        description: Replay exactly this ci.yml run's ingestion (with source_attempt).",
+            "        required: false",
+            "        type: string",
+            "      source_attempt:",
+            "        description: The attempt of source_run_id to replay.",
+            "        required: false",
+            "        type: string",
         ]
     );
     assert!(
@@ -12610,8 +13450,14 @@ fn evidence_ingestion_runs_only_trusted_default_branch_code() {
     assert!(!uses.is_empty(), "{FILE} declares its actions");
     for used in &uses {
         assert!(
-            ["actions/checkout@v5", "actions/upload-artifact@v6", "./.github/actions/setup-evidence-client", "./.github/workflows/release-publication.yml"]
-                .contains(used),
+            [
+                "actions/checkout@v5",
+                "actions/upload-artifact@v6",
+                "actions/download-artifact@v7",
+                "./.github/actions/setup-evidence-client",
+                "./.github/workflows/release-publication.yml",
+            ]
+            .contains(used),
             "{FILE} uses `{used}`; only pinned actions and default-branch definitions may run"
         );
     }
@@ -12723,6 +13569,89 @@ fn post_merge_ingestion_certifies_before_it_releases() {
         }
     }
     assert_eq!(token_uses, ["evidence-ingest.yml:inbox"]);
+}
+
+/// Run records and the source receipt: `ingest` stores a scoped `main`
+/// request's run records (or a manual replay's exact attempt) only when the
+/// pinned client advertises the run-record receipt, keeps the receipt even
+/// when ingestion fails, and the `receipt` job publishes `source.json` with
+/// read scopes only, after every protected job, whatever they concluded.
+#[test]
+fn evidence_ingestion_stores_run_records_and_publishes_a_source_receipt() {
+    const FILE: &str = "evidence-ingest.yml";
+    let ingest = named_job(FILE, "ingest");
+    let step = steps(&ingest)
+        .into_iter()
+        .find(|step| step.contains("evidence-client hosted ingest"))
+        .expect("the ingestion step");
+    let body = executable_lines(&step);
+    assert!(
+        body.contains("jq -e '.introduced.ci_run_record_receipt == 1'")
+            && body.contains("records=(--source-receipt-out run-record-receipt/receipt.json)")
+            && body.contains("::notice title=run records not stored::"),
+        "run records are gated on the pinned client's compatibility, with a named notice otherwise:\n{body}"
+    );
+    for required in [
+        "github.event_name == 'workflow_run' &&",
+        "github.event.workflow_run.path == '.github/workflows/ci.yml' &&",
+        "github.event.workflow_run.head_branch == github.event.repository.default_branch &&",
+        "(github.event.workflow_run.event == 'push' || github.event.workflow_run.event == 'workflow_dispatch') }}",
+    ] {
+        assert!(body.contains(required), "run records follow only a scoped main request; missing `{required}`");
+    }
+    assert!(
+        body.contains(r#"--run-id "$RUN_ID" --attempt "$RUN_ATTEMPT" "${records[@]}" --repo ."#),
+        "a completed run's exact attempt carries the run-record flag"
+    );
+    assert!(
+        body.contains(r#"--run-id "$SOURCE_RUN_ID" --attempt "$SOURCE_ATTEMPT" --expected-main "$EXPECTED_MAIN""#)
+            && body.contains(r#"[[ ! "$SOURCE_RUN_ID" =~ ^[1-9][0-9]{0,19}$ || ! "$SOURCE_ATTEMPT" =~ ^[1-9][0-9]{0,9}$ ]]"#),
+        "a manual replay names one validated attempt and keeps the expected-main fence"
+    );
+    let recent = body.lines().find(|line| line.contains("--recent 20")).expect("recovery of recent runs");
+    assert!(!recent.contains("records"), "`--recent` recovery never stores run records: {recent}");
+    let run_block = |step: &str| step.split_once("        run: |\n").map(|(_, script)| script.to_owned()).unwrap_or_default();
+    assert!(!run_block(&step).contains("${{"), "event data reaches the ingestion script only through env:");
+    let keep = steps(&ingest)
+        .into_iter()
+        .find(|step| step.contains("name: ci-run-record-receipt-${{ github.run_attempt }}"))
+        .expect("the receipt is kept");
+    assert!(keep.contains("if: ${{ !cancelled() }}") && keep.contains("path: run-record-receipt/receipt.json"), "{keep}");
+
+    let receipt = named_job(FILE, "receipt");
+    assert!(receipt.contains("\n    needs: [authority, ingest, certify]\n"), "the receipt follows every protected job");
+    let condition = job_condition(&receipt);
+    assert!(condition.trim_start().starts_with("always() &&"), "the receipt is published whatever the protected jobs concluded: {condition}");
+    for required in [
+        "github.repository == 'yankeeinlondon/rusty-biscuit'",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+        "github.event.workflow_run.repository.full_name == github.repository",
+        "github.event.workflow_run.path == '.github/workflows/ci.yml'",
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.source_run_id != ''",
+    ] {
+        assert!(condition.contains(required), "the receipt job requires `{required}`: {condition}");
+    }
+    assert!(!receipt.contains("environment:"), "the receipt job is outside evidence-operator");
+    assert!(!executable_lines(&receipt).contains("secrets."), "the receipt job holds no secret");
+    assert!(
+        receipt.contains("\n    permissions:\n      actions: read\n      contents: read\n    steps:\n"),
+        "the receipt job reads runs and artifacts only:\n{receipt}"
+    );
+    let script = executable_lines(&receipt);
+    for step in steps(&receipt) {
+        assert!(!run_block(&step).contains("${{"), "event data reaches the receipt script only through env:\n{step}");
+    }
+    assert!(
+        script.contains("evidence-client hosted source-receipt")
+            && script.contains(r#"--source-run-id "$SOURCE_RUN_ID" --source-attempt "$SOURCE_ATTEMPT""#)
+            && script.contains("SOURCE_RUN_ID: ${{ github.event.workflow_run.id || inputs.source_run_id }}")
+            && script.contains("INGEST_RESULT: ${{ needs.ingest.result }}")
+            && script.contains("CERTIFY_RESULT: ${{ needs.certify.result }}")
+            && script.contains("name: ci-run-record-receipt-${{ github.run_attempt }}")
+            && script.contains("name: ci-ingestion-source-${{ github.run_attempt }}")
+            && script.contains("path: ingestion-source/source.json"),
+        "the receipt job cites this run's receipt artifact and publishes source.json:\n{script}"
+    );
 }
 
 /// The certify step's exit routing, executed: a validated attempt (exit 0)
@@ -14192,4 +15121,311 @@ fn the_shared_download_action_anchors_then_normalizes() {
         record.contains("            .github/actions/download-artifacts\n"),
         "the record's sparse checkout must carry the action it uses"
     );
+}
+
+// ---------------------------------------------------------------------------
+// OS failure reports: the trusted reporter workflow
+// ---------------------------------------------------------------------------
+
+/// The script of a step's `run: |` block, empty for an action step.
+fn run_script(step: &str) -> String {
+    step.split_once("        run: |\n").map(|(_, script)| script.to_owned()).unwrap_or_default()
+}
+
+/// The reporter wakes on every completion of `Evidence ingestion` and on a
+/// dispatch with exactly `mode`, `environment`, `head`, and `closed_pr`; it
+/// runs one serialized lane with no default token scope, executes only the
+/// default branch's code, and hands event data to scripts only through
+/// `env:` and the event file.
+#[test]
+fn os_failure_reports_runs_only_trusted_default_branch_code() {
+    const FILE: &str = "os-failure-reports.yml";
+    let source = workflow(FILE);
+    let on = source
+        .split_once("\non:\n")
+        .and_then(|(_, rest)| rest.split_once("\npermissions:"))
+        .expect("os-failure-reports.yml declares `on:` before `permissions:`")
+        .0;
+    let triggers: Vec<&str> = on
+        .lines()
+        .filter(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+        .filter(|line| !line.trim_start().starts_with("description:"))
+        .collect();
+    assert_eq!(
+        triggers,
+        [
+            "  workflow_run:",
+            r#"    workflows: ["Evidence ingestion"]"#,
+            "    types:",
+            "      - completed",
+            "  workflow_dispatch:",
+            "    inputs:",
+            "      mode:",
+            "        required: true",
+            "        default: preview",
+            "        type: choice",
+            "        options:",
+            "          - preview",
+            "          - reconcile",
+            "          - resume",
+            "      environment:",
+            "        required: true",
+            "        default: all",
+            "        type: choice",
+            "        options:",
+            "          - all",
+            "          - windows-latest",
+            "          - wsl2-ubuntu",
+            "      head:",
+            "        required: false",
+            "        type: string",
+            "      closed_pr:",
+            "        required: false",
+            "        type: string",
+        ],
+        "any ingestion conclusion wakes the reporter; dispatch inputs are fixed"
+    );
+    assert!(
+        workflow("evidence-ingest.yml").starts_with("name: Evidence ingestion\n"),
+        "the reporter listens to the workflow titled `Evidence ingestion`"
+    );
+    let preamble = source.split_once("\njobs:\n").expect("jobs").0;
+    assert!(preamble.contains("\npermissions: {}\n"), "the default token holds no scope");
+    assert!(
+        preamble.contains("\nconcurrency:\n  group: os-failure-reports\n  cancel-in-progress: false\n  queue: max\n"),
+        "one lane for every invocation, never cancelled, pending requests retained"
+    );
+    assert_eq!(jobs(&source).iter().map(|block| job_id(block)).collect::<Vec<_>>(), ["evaluate", "publish"]);
+
+    let condition = job_condition(&named_job(FILE, "evaluate"));
+    for required in [
+        "github.repository == 'yankeeinlondon/rusty-biscuit'",
+        "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'",
+        "github.event.workflow_run.head_repository.full_name == github.repository",
+        "github.event.workflow_run.repository.full_name == github.repository",
+        "github.event.workflow_run.path == '.github/workflows/evidence-ingest.yml'",
+    ] {
+        assert!(condition.contains(required), "evaluate must require `{required}`: {condition}");
+    }
+    assert!(!condition.contains("conclusion"), "a failed or cancelled ingestion is still reported: {condition}");
+
+    let executable = executable_lines(&source);
+    let uses: Vec<&str> = executable
+        .lines()
+        .filter_map(|line| line.trim().trim_start_matches("- ").strip_prefix("uses: "))
+        .map(str::trim)
+        .collect();
+    for used in &uses {
+        assert!(
+            [
+                "actions/checkout@v5",
+                "actions/upload-artifact@v6",
+                "actions/download-artifact@v7",
+                "actions/create-github-app-token@v2",
+                "./.github/actions/setup-evidence-client",
+            ]
+            .contains(used),
+            "{FILE} uses `{used}`; only pinned actions and default-branch definitions may run"
+        );
+    }
+    for block in jobs(&source) {
+        let checkouts: Vec<String> =
+            steps(&block).into_iter().filter(|step| step.contains("uses: actions/checkout@")).collect();
+        assert_eq!(checkouts.len(), 1, "`{}` checks out once", job_id(&block));
+        for required in [
+            "\n          ref: ${{ github.event.repository.default_branch }}\n",
+            "\n          fetch-depth: 0\n",
+            "\n          persist-credentials: false\n",
+        ] {
+            assert!(checkouts[0].contains(required), "`{}` checkout must set `{}`", job_id(&block), required.trim());
+        }
+        for step in steps(&block) {
+            assert!(!run_script(&step).contains("${{"), "event data reaches a script only through env:\n{step}");
+        }
+    }
+    for forbidden in [
+        "inputs.head",
+        "inputs.closed_pr",
+        "inputs.environment",
+        "workflow_run.head_sha",
+        "workflow_run.head_branch",
+        "pull_request_target",
+        "cargo install",
+        "pip install",
+    ] {
+        assert!(!executable.contains(forbidden), "{FILE} must not expand or run `{forbidden}`; the CLI reads the event file");
+    }
+}
+
+/// Exact per-job scopes: evaluation reads, publication adds only
+/// `pull-requests: write` for the marked comment. No job deploys to
+/// `evidence-operator` or names the bucket's writer credential; the App's
+/// private key reaches the token step alone.
+#[test]
+fn os_failure_reports_scopes_each_credential_to_its_step() {
+    const FILE: &str = "os-failure-reports.yml";
+    let evaluate = named_job(FILE, "evaluate");
+    assert!(
+        evaluate.contains("\n    permissions:\n      actions: read\n      contents: read\n      pull-requests: read\n    outputs:\n"),
+        "evaluate reads runs, contents, and pull requests only:\n{evaluate}"
+    );
+    let publish = named_job(FILE, "publish");
+    assert!(
+        publish.contains("\n    permissions:\n      actions: read\n      contents: read\n      pull-requests: write\n    steps:\n"),
+        "publish writes pull requests (the marked comment) and nothing else:\n{publish}"
+    );
+    for block in jobs(&workflow(FILE)) {
+        let id = job_id(&block);
+        assert!(!block.contains("environment:"), "`{id}` must not deploy to an environment");
+        assert!(!holds_the_writer_credential(&executable_lines(&block)), "`{id}` must not hold the writer credential");
+        for line in executable_lines(&block).lines().filter(|line| line.contains("secrets.")) {
+            assert!(
+                line.contains("secrets.EVIDENCE_R2_READ_") || line.contains("secrets.OS_FAILURE_REPORTS_APP_PRIVATE_KEY"),
+                "`{id}` names an unexpected secret: {line}"
+            );
+        }
+    }
+    let key_holders: Vec<String> = steps(&publish)
+        .into_iter()
+        .filter(|step| step.contains("OS_FAILURE_REPORTS_APP_PRIVATE_KEY"))
+        .collect();
+    assert_eq!(key_holders.len(), 1);
+    assert!(key_holders[0].contains("uses: actions/create-github-app-token@"), "{}", key_holders[0]);
+    let token_holders: Vec<String> = steps(&publish)
+        .into_iter()
+        .filter(|step| step.contains("steps.app-token.outputs.token"))
+        .collect();
+    assert_eq!(token_holders.len(), 1, "the App token reaches one step");
+    assert!(
+        token_holders[0].contains("OS_FAILURE_REPORTS_APP_TOKEN: ${{ steps.app-token.outputs.token }}")
+            && token_holders[0].contains("evidence-client failure-report publish"),
+        "only the publish step holds the App token:\n{}",
+        token_holders[0]
+    );
+    assert!(!executable_lines(&evaluate).contains("app-token"), "evaluation never mints a token");
+}
+
+/// Evaluation stops before any store read under a `notes` or `paused`
+/// authority, runs only under a client that advertises the proposal format,
+/// summarizes every evaluation, and keeps the artifact even when evaluation
+/// fails, so failed sources stay visible without a publication job.
+#[test]
+fn os_failure_reports_evaluates_behind_the_authority_and_compatibility_gates() {
+    const FILE: &str = "os-failure-reports.yml";
+    let evaluate = named_job(FILE, "evaluate");
+    let all = steps(&evaluate);
+    let authority = step_with_id(&all, "authority").expect("the authority step");
+    assert!(
+        authority.contains("python3 scripts/ci/evidence_client.py authority")
+            && authority.contains("notes|paused|r2) ;;")
+            && authority.contains(">>\"$GITHUB_STEP_SUMMARY\""),
+        "the authority is read and a non-r2 authority is summarized:\n{authority}"
+    );
+    let run = step_with_id(&all, "evaluate").expect("the evaluate step");
+    assert!(run.contains("if: steps.authority.outputs.authority == 'r2'"), "nothing is read under notes or paused");
+    let script = run_script(run);
+    assert!(
+        script.contains("jq -e '.introduced.ci_failure_report_proposal == 1'")
+            && script.contains("::notice title=OS failure reports not evaluated::"),
+        "an older pin is named and skipped:\n{script}"
+    );
+    assert!(
+        script.contains(r#"evidence-client failure-report evaluate --event-file "$GITHUB_EVENT_PATH" --repo ."#)
+            && script.contains(r#"--out "$RUNNER_TEMP/failure-report""#),
+        "the trusted entry point reads the event file:\n{script}"
+    );
+    assert!(
+        script.contains(r#"cat "$RUNNER_TEMP/failure-report/summary.md" >>"$GITHUB_STEP_SUMMARY""#)
+            && script.contains(r#"exit "$status""#),
+        "the summary is kept whatever evaluation concluded:\n{script}"
+    );
+    let proposal = step_with_id(&all, "proposal").expect("the proposal output step");
+    assert!(proposal.contains("if: ${{ !cancelled() }}") && proposal.contains("failure-report/proposal.json"));
+    assert!(evaluate.contains("\n      proposal: ${{ steps.proposal.outputs.proposal }}\n"));
+    let keep = all
+        .iter()
+        .find(|step| step.contains("uses: actions/upload-artifact@"))
+        .expect("the artifact is kept");
+    for required in [
+        "if: ${{ !cancelled() }}",
+        "name: os-failure-report-${{ github.run_attempt }}",
+        "path: ${{ runner.temp }}/failure-report",
+        "retention-days: 30",
+    ] {
+        assert!(keep.contains(required), "the artifact step must contain `{required}`:\n{keep}");
+    }
+}
+
+/// Publication follows only a proposal from a non-preview run, reads this
+/// run's exact artifact, and mints the App token only after
+/// `check-publication` passes. A disabled reporter (the client's exit 3) is a
+/// read-only evaluation; every other refusal, a disabled resume included,
+/// fails.
+#[test]
+fn os_failure_reports_mints_the_app_token_only_after_check_publication() {
+    const FILE: &str = "os-failure-reports.yml";
+    let publish = named_job(FILE, "publish");
+    assert!(publish.contains("\n    needs: evaluate\n"));
+    let condition = job_condition(&publish);
+    assert!(
+        condition.contains("needs.evaluate.outputs.proposal == 'true'")
+            && condition.contains("(github.event_name == 'workflow_run' || inputs.mode != 'preview')"),
+        "a preview never reaches publication: {condition}"
+    );
+    let all = steps(&publish);
+    let position = |needle: &str| {
+        all.iter()
+            .position(|step| step.contains(needle))
+            .unwrap_or_else(|| panic!("publish must have a step containing `{needle}`"))
+    };
+    let download = position("uses: actions/download-artifact@");
+    let check = position("evidence-client failure-report check-publication");
+    let mint = position("uses: actions/create-github-app-token@");
+    let write = position("evidence-client failure-report publish");
+    assert!(download < check && check < mint && mint < write, "download, check, mint, publish");
+
+    let fetched = &all[download];
+    assert!(
+        fetched.contains("name: os-failure-report-${{ github.run_attempt }}") && !fetched.contains("run-id:") && !fetched.contains("pattern:"),
+        "only this run's exact artifact is read:\n{fetched}"
+    );
+    let gate = &all[check];
+    let script = run_script(gate);
+    for required in [
+        "OS_FAILURE_REPORTS_ENABLED: ${{ vars.OS_FAILURE_REPORTS_ENABLED }}",
+        "EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}",
+        "jq -e '.introduced.ci_failure_report_state == 1'",
+        r#"--proposal "$RUNNER_TEMP/failure-report/proposal.json""#,
+        r#"if [[ "$status" -eq 3 ]]; then"#,
+        "publication is disabled; this run is a read-only evaluation",
+    ] {
+        assert!(gate.contains(required), "check-publication must contain `{required}`:\n{gate}");
+    }
+    assert!(!gate.contains("MODE"), "the client, not the script, decides that a resume is never disabled:\n{gate}");
+    let disabled = script.find("publication is disabled").expect("disabled branch");
+    assert!(
+        script[..disabled].contains(r#"echo "ready=true" >>"$GITHUB_OUTPUT""#) && script.trim_end().ends_with(r#"exit "$status""#),
+        "only a passing check sets ready, and any other refusal (a disabled resume included) fails:\n{script}"
+    );
+    let token = &all[mint];
+    for required in [
+        "if: steps.check.outputs.ready == 'true'",
+        "app-id: ${{ vars.OS_FAILURE_REPORTS_APP_ID }}",
+        "private-key: ${{ secrets.OS_FAILURE_REPORTS_APP_PRIVATE_KEY }}",
+        "repositories: ${{ github.event.repository.name }}",
+        "permission-contents: write",
+        "permission-pull-requests: write",
+    ] {
+        assert!(token.contains(required), "the App token step must contain `{required}`:\n{token}");
+    }
+    let publishing = &all[write];
+    for required in [
+        "if: steps.check.outputs.ready == 'true'",
+        "GITHUB_TOKEN: ${{ github.token }}",
+        "OS_FAILURE_REPORTS_BOT_LOGIN: ${{ vars.OS_FAILURE_REPORTS_BOT_LOGIN }}",
+        r#"evidence-client failure-report publish \"#,
+        r#">>"$GITHUB_STEP_SUMMARY""#,
+    ] {
+        assert!(publishing.contains(required), "the publish step must contain `{required}`:\n{publishing}");
+    }
 }

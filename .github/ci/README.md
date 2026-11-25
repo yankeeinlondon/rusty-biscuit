@@ -288,6 +288,20 @@ fields derived from them (`accepted_evidence`, `evidence_rejections`,
 attribute reaches the fan-out as the hook resolved it. The same operation
 applies evidence on a scope miss, after the one selection run.
 
+**Planned: published selections replace the scope receipt.** A single change
+will switch every planner caller to the Rust `ci-planner` and retire the
+receipt. After it, a calculated selection (the plan before evidence and local
+bans) is published by the protected ingestion job to
+`rb/plans/sha256/{digest}`, and a lookup record at
+`rb/plans/context/sha256/{context-digest}.json` names it for one complete
+planning context. A host carries its committed selection in an
+`evidence/inbox/{id}` submission instead of the note. A hit still verifies
+current evidence per cell and re-projects the dispatch outputs. Any miss,
+including a conflict marker at `rb/plans/conflicts/sha256/{context-digest}.json`,
+calculates scope as a receipt miss does today. Until that change lands, the
+receipt described above is the only reuse path. See
+[What the planner decides](../../docs/topics/ci-cd.md#what-the-planner-decides).
+
 The **validation receipt** is what a host measured. The pre-push hook runs
 lint plus L1 and hostable L2 for source-changed packages. On a clean outgoing
 `HEAD` with no `RUSTY_BISCUIT_PRE_PUSH_AREAS` override it runs them FROM the
@@ -1418,6 +1432,12 @@ The resolved plan and the validation receipt are defined and validated in
 `scripts/ci/schema.py` and documented in [`schemas/README.md`](schemas/README.md).
 `schemas/contract.json` is the field contract dumped from that module for Rust
 tooling; regenerate it with `python3 scripts/ci/schema.py`.
+
+**Planned:** published selections add four documents with their own version
+1, independent of the resolved plan's version: the planning context, the
+publication envelope (the lookup record), the conflict marker, and the
+planner's compatibility report. The resolved plan and build-key versions do
+not change for the port.
 
 ### `change_inventory`
 

@@ -548,32 +548,28 @@ fn scripts_manifest() -> PathBuf {
         .join("Cargo.toml")
 }
 
-/// A private copy of a freshly built `ci-build`, the wrapper CI's owner and the
-/// timed pass both use.
-///
-/// Mirrors `shipped_wrapper` in `ci-build-tests.rs`, which lives in another
-/// binary's test crate: rebuild unconditionally (a `[[bin]]` test harness does
-/// not build its sibling, so an existing file may be stale), take the path
-/// Cargo reports, and exec a private link so a concurrent rebuild by another
-/// test process cannot swap the file out from under this build.
+/// The freshly built `ci-build` the wrapped builds run under: the wrapper CI's
+/// owner and the timed pass both use.
 ///
 /// Under Nextest the run's `build-ci-build` setup script has already built it
 /// and names it in `BISCUIT_CI_BUILD_SHIPPED`; a Cargo call here would be a
 /// no-op that still queues on the scripts target directory's lock behind every
-/// other fixture build of the run.
+/// other fixture build of the run. That path is used as it is, not linked:
+/// nothing in the run rebuilds it after the setup script, and on the native
+/// Windows rig an executable's first launch from a path it has not run from
+/// costs about 0.45 s, which the setup script pays once for this path.
+///
+/// Otherwise this mirrors `shipped_wrapper` in `ci-build-tests.rs`, which
+/// lives in another binary's test crate: rebuild unconditionally (a `[[bin]]`
+/// test harness does not build its sibling, so an existing file may be stale),
+/// take the path Cargo reports, and exec a private link so a concurrent
+/// rebuild by another test process cannot swap the file out from under this
+/// build.
 fn wrapper_in(scratch: &Path) -> PathBuf {
-    let private = scratch.join(format!("ci-build{}", std::env::consts::EXE_SUFFIX));
-    let link = |built: &Path| {
-        if fs::hard_link(built, &private).is_err() {
-            fs::copy(built, &private).expect("copying ci-build");
+    if let Some(shipped) = std::env::var_os("BISCUIT_CI_BUILD_SHIPPED").map(PathBuf::from) {
+        if shipped.is_file() {
+            return shipped;
         }
-    };
-    match std::env::var_os("BISCUIT_CI_BUILD_SHIPPED").map(PathBuf::from) {
-        Some(shipped) if shipped.is_file() => {
-            link(&shipped);
-            return private;
-        }
-        _ => {}
     }
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
     let output = Command::new(cargo)
@@ -590,7 +586,10 @@ fn wrapper_in(scratch: &Path) -> PathBuf {
         .filter(|message| message["reason"] == "compiler-artifact" && message["target"]["name"] == "ci-build")
         .find_map(|message| message["executable"].as_str().map(PathBuf::from))
         .expect("cargo reports the ci-build executable");
-    link(&built);
+    let private = scratch.join(format!("ci-build{}", std::env::consts::EXE_SUFFIX));
+    if fs::hard_link(&built, &private).is_err() {
+        fs::copy(&built, &private).expect("copying ci-build");
+    }
     private
 }
 
@@ -669,15 +668,7 @@ fn wrapped_build(
         }
     }
 
-    let fixture_members: BTreeSet<String> = cargo_metadata::MetadataCommand::new()
-        .manifest_path(workspace.join("Cargo.toml"))
-        .no_deps()
-        .exec()
-        .expect("fixture metadata")
-        .workspace_packages()
-        .iter()
-        .map(|package| package.name.to_string())
-        .collect();
+    let fixture_members = member_names(workspace);
     let mut observed = Observed::default();
     let mut harnesses: BTreeSet<String> = BTreeSet::new();
     for entry in fs::read_dir(&events).expect("the wrapper recorded events") {
@@ -700,6 +691,29 @@ fn wrapped_build(
         }
     }
     (events, observed, harnesses)
+}
+
+/// The package name of every `[workspace] members` entry of `workspace`, read
+/// from the manifests rather than from `cargo metadata`: on native Windows that
+/// process start alone took about 75 ms of the wrapped tests' 5 s budget. The
+/// fixture lists its members as plain directories, never globs.
+fn member_names(workspace: &Path) -> BTreeSet<String> {
+    let manifest = |dir: &Path| -> toml::Table {
+        fs::read_to_string(dir.join("Cargo.toml"))
+            .expect("a fixture manifest")
+            .parse()
+            .expect("the fixture manifest parses")
+    };
+    let root = manifest(workspace);
+    root["workspace"]["members"]
+        .as_array()
+        .expect("the fixture lists its members")
+        .iter()
+        .map(|member| {
+            let member = manifest(&workspace.join(member.as_str().expect("a member is a path")));
+            member["package"]["name"].as_str().expect("a member has a name").to_owned()
+        })
+        .collect()
 }
 
 /// Each configuration of `report`, counted per `(first owner, crate)`.

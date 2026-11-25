@@ -69,6 +69,24 @@ its post-merge record. User-facing walk-through:
   (WSL2); a cancelled attempt advances nothing; the notes path certifies
   nothing. Release is called only for a validated scoped request
   (`scoped_request=true`).
+- For a scoped `main` run, `ingest` also stores the attempt's run records
+  (`hosted ingest --source-receipt-out`, gated on the pin advertising
+  `ci_run_record_receipt`), and the read-only `receipt` job (`always()`, no
+  `evidence-operator`) publishes `ci-ingestion-source-<attempt>`. Repair a
+  missing run record by dispatching `evidence-ingest.yml` on main with
+  `expected-main`, `source_run_id`, and `source_attempt`.
+- `os-failure-reports.yml` runs on every completed `Evidence ingestion`
+  (`workflow_run`, any conclusion) and by dispatch (`preview`, `reconcile`,
+  `resume`), always from main, in one never-cancelled concurrency group. It
+  is outside `ci-gate`, schedules no tests, holds only `EVIDENCE_R2_READ_*`
+  (its store refuses writes), and gets the report App token only after
+  `failure-report check-publication` passes. Its decisions live in
+  `evidence_client::failure_reports`; keep the workflow thin, keep any new
+  event input out of `run:` scripts (the client validates
+  `$GITHUB_EVENT_PATH`), and update `ci_workflow_contracts::os_failure_reports_*`
+  with it. Delivery state is on `ci/report-state` (App-signed CAS commits);
+  a report-only diff under `fixes/` selects no cells. Operator runbook:
+  `docs/cicd/os-failure-reports.md`.
 
 **No job owns a test suite on CI's behalf.** `preflight` is bootstrap
 prerequisites only — checkout, `rustup show`, `just`, nextest, the
@@ -92,6 +110,19 @@ expression text. `preflight` carries the literal `Verify build prerequisites`;
 
 `scripts/ci/affected_scope.py` is the canonical deterministic calculator for
 local and hosted runs. Its package policy is deliberately narrow:
+
+- **The frozen reference corpus guards its output.**
+  `ci-planner/tests/fixtures/reference/` holds real pushes and synthetic
+  requests with every input the planner read (files, listings, stats,
+  `cargo metadata`, Git and `ci-build key` tapes, fixed verifier and guard
+  answers, argv, policy date) and the plan and stdout it produced.
+  `python3 -I ci-planner/tests/fixtures/reference/capture.py --check` replays
+  them with no Git, Cargo, or network; `PlannerReferenceCorpusTests` in
+  `test_affected_scope.py` runs one test per case. A planner change that moves
+  a plan recaptures (`capture.py`, needs `target/debug/ci-build`) in the same
+  change. The Rust `ci-planner` port must reproduce the same bytes from the
+  same records. Stored inputs are minimized only where a replay proves the
+  result unchanged.
 
 - **Release mode plans what a release needs.** `--release-packages-file`
   takes `{"kind": "release_packages", "schema_version": 1, "packages": [...]}`,
@@ -1763,7 +1794,13 @@ are a coarse filter, not the authority.
    reaches it too after a successful ingestion; a full dispatch never does. It runs on the R2 path only. It checks out
    the default branch (not a SHA: release-plz needs `@{upstream}`) and runs
    `release_path.py admit` at that tip, which selects one mode. `draft`
-   (an ordinary tip): `release_path.py draft-calculate`, then, with the App
+   (an ordinary tip): `release_path.py draft-calculate` (release-plz's
+   `--release-draft-report` edit at H, committed in a disposable clone and
+   guarded), `draft-content` (spans and deterministic description), the
+   `draft-release-notes` action (the only step with `ZAI_API_KEY`;
+   `notes.ts draft` then `splice`, `continue-on-error`), `draft-content
+   --notes` (byte check plus second guard, restoring release-plz's sections
+   on any failure), then, with the App
    token, `release_path.py propose`, which pushes a `release-plz-*` branch
    and opens or maintains the one draft Release PR once its plan is ready on
    all four environments (item 4). `publish` (the tip is the merge of an
@@ -1801,10 +1838,35 @@ are a coarse filter, not the authority.
    record is keyed by pull request number. At A the trusted planner checks
    scoped Cargo, lockfile, and changelog edits with `release-guard`. Its
    comparison projection is the input of `release authorize --accepted-plan`.
+   The forge and record proof is `evidence-client release comparison` (Rust;
+   `EvidenceClientRunner.comparison` in admission and publication; the
+   Python `release_path.py comparison` is gone). In `ci.yml` the `scope` job
+   (`pull-requests: read`) prefilters by bot login, builds `release-guard`
+   and `evidence-client` from a clone of fetched main in
+   `$RUNNER_TEMP/release-trusted`, runs the comparison with `--head` from
+   `needs.validation.outputs.head` (a nonzero exit writes an `unavailable`
+   document), and plans with main's `affected_scope.py`. It exposes
+   `release_classified` (prefilter matched and comparison not `ordinary`),
+   set before the planner, so the `release-guard` job (`always()` on that
+   flag, `actions: read`, no checkout or build) still runs after a failed
+   scope step. It fails on an absent plan artifact, a missing or stale
+   `release_comparison`, a non-`conforming` or incomplete projection, and
+   writes the escaped summary from jq. Contract tests:
+   `ci_workflow_contracts::release_comparison_*` and `release_guard_*`.
    The evidence client pins and checks the plan at H and selects an immutable
-   attempt for A. Publication reads exact notes at A and records what the
-   forge shows after each package. The read-only distribution command verifies
-   the selected manifest and recorded Release. See `docs/releases.md`.
+   attempt for A (manifest v2 `approval`). Publication reads exact notes at A
+   (the new version's changelog section only, never the PR body) and records
+   what the forge shows after each package. The read-only distribution
+   command verifies the selected manifest and recorded Release.
+   Admission: `ordinary` → `draft` only; `conforming` → `publish`;
+   `rejected` (e.g. `changelog-input`) or `unavailable` (e.g.
+   `record-missing`) → `refused`, exit 1. `recover` re-guards the stored
+   `approval.base` against A and keeps A's notes. Draft lifecycle in
+   `propose`/`maintain_drafts`: main is checked before opening and again
+   after `proposal-put`, closing the run's own draft if it moved; a recorded
+   same-H draft is kept with its edits; stale or unrecorded App drafts are
+   closed (a failed record write leaves a `record-missing` draft that the
+   next same-H attempt replaces). See `docs/releases.md#how-the-draft-is-kept-current`.
 5. **Inventory and recovery**: every candidate's remote tag (peeled) and
    Release is classified before any write: `new`, `recovery` (correct tag,
    no Release), `complete`; a tag at another commit, a Release without its
@@ -1821,10 +1883,11 @@ are a coarse filter, not the authority.
    diagnostics. Both jobs get release-plz and the `rust-toolchain.toml`
    toolchain through `.github/actions/setup-release-plz`, which builds 0.4.3
    from the upstream tag archive (SHA-256 pinned in the action) with the
-   in-repo `release-plz-0.4.3-historical-manifest-path.patch`, runs the
-   patch's upstream unit tests, `cargo build --locked`, checks the version,
-   and only then saves the binary with `actions/cache/save` (key: version,
-   archive SHA, `hashFiles` of the patch, toolchain, runner OS/arch). No
+   in-repo `release-plz-0.4.3-historical-manifest-path.patch` and
+   `release-plz-0.4.3-draft-report.patch`, runs the patches' upstream unit
+   tests, `cargo build --locked`, checks the version, and only then saves the
+   binary with `actions/cache/save` (key: version, archive SHA, `hashFiles`
+   of both patches, toolchain, runner OS/arch). No
    binstall, prebuilt, or unpatched fallback exists.
    The dry run (`release_path.py update`) calculates in one
    environment, `calculation_env`: a temporary `core.attributesFile` with the
@@ -1865,10 +1928,13 @@ silently turn on crates.io. A new registry, installer generator, signing path,
 or binary matrix is a separate design decision whose credentials, target
 coverage, checksums, and rollback behavior must be explicit.
 
-**Planned:** installable binaries (GitHub Release archives, cargo-binstall,
-Homebrew, shell/PowerShell, npm, PyPI) built by `dist` from release-plz's
-tags, and crates.io publication where a crate's name is free. The design and
-its open questions are in `2026-10-03-binary-releases`.
+Installable binaries are built by `dist` from release-plz's tags in
+`distribute-binaries.yml`: GitHub Release archives, the shell installer,
+Homebrew, cargo-binstall, npm, and PyPI are implemented, though none is live
+until the rollout ledger records it (`docs/distribution.md`). **Planned:** the
+PowerShell installer, Windows binaries beyond `evidence-client-cli`, and
+crates.io publication where a crate's name is free. The design and its open
+questions are in `2026-10-03-binary-releases`.
 
 ## Verification boundaries
 

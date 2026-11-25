@@ -111,6 +111,10 @@ on disk beside the test binary, keyed by the binary (a rebuild gets a new
 key), rename it into place from a temporary directory so racing processes are
 safe, and copy it per test. Example: `template()` in
 `worktree/cli/tests/remove.rs` (fixtures about 0.65 s → 0.2 s each on Windows).
+`repository_template` in `scripts/ci-push/integration/evidence_fixture.rs`
+also keys on the files it writes and stores Python bytecode compiled with
+`CHECKED_HASH` invalidation, which stays valid in the copy whatever
+its modification time.
 
 The Python companion suites (`scripts/ci/test_*.py`) are the opposite case:
 unittest runs every test in one process, so a memo keyed on content is shared
@@ -260,6 +264,27 @@ Nextest test group (`repo-deps-fixture-compiles`, `max-threads = 4`, in
 its time is not counted, and the run's wall-clock stayed about 10.8 s. Keep
 cheap inspections out of the group, and add a new fixture-compiling test to
 the group's override filter.
+
+On a Windows host the bottleneck is process starts, not only compiles, so
+repo-deps' Windows overrides put every process-heavy test (`ci-push` launcher
+and parity pushes, `ci-build` archive tests, feature attribution) in one
+group, `repo-deps-processes-windows` (`max-threads = 4`), with
+`priority = -1` so they start after the cheap tests. A compile also takes
+three of the four slots through `threads-required`, and the three longest
+compiles all four. Before this, twelve of them were 5.0-7.1 s in the
+package run against 2.7-4.2 s alone; after, the slowest was 4.4 s and the
+run went from 75 s to about 110 s. A cap only helps once the test does
+not wait on something outside the host: see section 12.
+
+### 12. A test that waits on the network
+
+A test whose time is mostly idle CPU is waiting, not contending. The `ci-push`
+launcher tests started the real `ci-push`, which read the evidence authority
+from GitHub: five of them sat at about 5% host CPU for 6 s and finished
+together (8.8-10.7 s against about 2.1 s). Give such a process the fixtures'
+offline answer (`seed_notes_authority` and `offline_authority` in
+`scripts/ci-push/integration/evidence_fixture.rs`): it is faster, and the
+result no longer depends on GitHub's anonymous rate limit.
 
 A test that compares a model against two independent builds is two tests.
 `a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared`

@@ -3426,5 +3426,214 @@ class BlockingEvidenceValidationTests(unittest.TestCase):
                 )
 
 
+class ReleaseComparisonValidationTests(unittest.TestCase):
+    """`validate_resolved_plan`'s check of the optional `release_comparison`.
+
+    One valid control per outcome, then one malformed field per case. Every
+    case is asserted by the field it names, so a case that fails for some
+    other reason is not mistaken for coverage.
+    """
+
+    TODAY = "2026-09-20"
+    TREE_A, TREE_B = "d" * 40, "e" * 40
+
+    def verdict(self, outcome: str = "conforming", **changes: object) -> dict:
+        conforming = outcome == "conforming"
+        document = {
+            "schema_version": 1, "base": SHA_A, "head": SHA_B, "base_tree": self.TREE_A,
+            "head_tree": self.TREE_B, "outcome": outcome,
+            "packages": [
+                {"name": "alpha", "manifest": "alpha/Cargo.toml", "changelog": "alpha/CHANGELOG.md",
+                 "from": "0.1.0", "to": "0.1.1"},
+                {"name": "beta", "manifest": "beta/Cargo.toml", "changelog": "beta/CHANGELOG.md",
+                 "from": "1.0.0", "to": "1.1.0"},
+            ] if conforming else [],
+            "paths": ["Cargo.lock", "alpha/CHANGELOG.md", "alpha/Cargo.toml"],
+            "violations": [] if conforming else [
+                {"path": "alpha/src/lib.rs", "code": "unsupported-path", "detail": "outside the edit"}
+            ],
+        }
+        document.update(changes)
+        return document
+
+    def comparison(self, outcome: str = "conforming", **changes: object) -> dict:
+        document: dict = {
+            "head": SHA_B, "outcome": outcome, "pr": 8, "base": SHA_A, "applied_environments": [],
+        }
+        if outcome == "conforming":
+            document.update(reason="verified", verdict=self.verdict(),
+                            applied_environments=["macos-latest", "ubuntu-latest"])
+        elif outcome == "rejected":
+            document.update(reason="guard-rejected", verdict=self.verdict("rejected"))
+        else:
+            document.update(reason="stale-base")
+        document.update(changes)
+        return {key: value for key, value in document.items() if value is not ABSENT}
+
+    def problems(self, comparison: object) -> list[str]:
+        document = DirectExecutionSchemaOracleTests("test_version_10_is_the_plans_schema_and_the_receipts_do_not_move").v5_plan()
+        document["release_comparison"] = comparison
+        return schema.validate_resolved_plan(document, today=self.TODAY)
+
+    def assert_refused(self, comparison: object, fragment: str) -> None:
+        problems = self.problems(comparison)
+        self.assertTrue(any("release_comparison" in p and fragment in p for p in problems),
+                        f"expected a release_comparison problem naming {fragment!r}: {problems}")
+
+    def test_each_valid_shape_and_an_absent_field_are_admitted(self) -> None:
+        plan = DirectExecutionSchemaOracleTests("test_version_10_is_the_plans_schema_and_the_receipts_do_not_move").v5_plan()
+        self.assertEqual([], schema.validate_resolved_plan(plan, today=self.TODAY), "absent")
+        for name, comparison in {
+            "conforming": self.comparison(),
+            "conforming, nothing narrowed": self.comparison(applied_environments=[]),
+            "guard-rejected": self.comparison("rejected"),
+            "package-selection": self.comparison("rejected", reason="package-selection", verdict=self.verdict()),
+            "changelog-input": self.comparison("rejected", reason="changelog-input", verdict=self.verdict(),
+                                               path="beta/CHANGELOG.md"),
+            "unavailable with its pull request": self.comparison("unavailable"),
+            "unavailable without a pull request": self.comparison("unavailable", pr=ABSENT, base=ABSENT,
+                                                                  reason="association-mismatch"),
+            "rejected violation without a path": self.comparison("rejected", verdict=self.verdict(
+                "rejected", violations=[{"path": "", "code": "no-version-bump", "detail": "none"}])),
+        }.items():
+            with self.subTest(name):
+                self.assertEqual([], self.problems(comparison))
+
+    def test_the_field_itself_is_an_object_when_present(self) -> None:
+        for value in (None, [], "conforming", 1):
+            with self.subTest(value=value):
+                self.assert_refused(value, "must be an object")
+
+    def test_required_and_unknown_fields(self) -> None:
+        for name in ("head", "outcome", "reason", "applied_environments"):
+            with self.subTest(missing=name):
+                self.assert_refused(self.comparison(**{name: ABSENT}), f"missing required field '{name}'")
+        self.assert_refused(self.comparison(notes="x"), "unknown field 'notes'")
+        for name in ("pr", "base", "verdict"):
+            for outcome in ("conforming", "rejected"):
+                with self.subTest(outcome=outcome, missing=name):
+                    self.assert_refused(self.comparison(outcome, **{name: ABSENT}), f"must carry {name}")
+
+    def test_head_binds_the_plan(self) -> None:
+        for value, fragment in ((None, "not a full Git object ID"), ("b" * 39, "not a full Git object ID"),
+                                (SHA_A, "differs from the plan's head")):
+            with self.subTest(head=value):
+                self.assert_refused(self.comparison(head=value), fragment)
+
+    def test_outcome_and_reason_vocabularies(self) -> None:
+        for value in (None, "", "verified", "error", ["conforming"]):
+            with self.subTest(outcome=value):
+                self.assert_refused(self.comparison(outcome=value), "outcome")
+        for outcome, reasons in schema.RELEASE_COMPARISON_REASONS.items():
+            for reason in sorted({r for rs in schema.RELEASE_COMPARISON_REASONS.values() for r in rs} - set(reasons)):
+                with self.subTest(outcome=outcome, reason=reason):
+                    self.assert_refused(self.comparison(outcome, reason=reason), "reason")
+        for value in (None, "", 7):
+            with self.subTest(reason=value):
+                self.assert_refused(self.comparison(reason=value), "reason")
+
+    def test_pr_base_and_path_shapes(self) -> None:
+        for value in (None, 0, -1, True, "8", 8.0):
+            with self.subTest(pr=value):
+                self.assert_refused(self.comparison(pr=value), "pr must be a positive integer")
+        for value in (None, "", "a" * 39, "A" * 40):
+            with self.subTest(base=value):
+                self.assert_refused(self.comparison(base=value), "base")
+        self.assert_refused(self.comparison("rejected", reason="changelog-input", verdict=self.verdict()),
+                            "path exactly on changelog-input")
+        self.assert_refused(self.comparison(path="alpha/CHANGELOG.md"), "path exactly on changelog-input")
+        for value, fragment in ((None, "repository path"), ("", "repository path"),
+                                ("/alpha/CHANGELOG.md", "repository path"),
+                                ("gamma/CHANGELOG.md", "not a released package's changelog")):
+            with self.subTest(path=value):
+                self.assert_refused(self.comparison("rejected", reason="changelog-input", verdict=self.verdict(),
+                                                    path=value), fragment)
+
+    def test_applied_environments_require_a_conforming_result_in_the_plan(self) -> None:
+        for value, fragment in ((None, "list of strings"), ("ubuntu-latest", "list of strings"),
+                                ([1], "list of strings"),
+                                (["ubuntu-latest", "macos-latest"], "sorted and distinct"),
+                                (["ubuntu-latest", "ubuntu-latest"], "sorted and distinct"),
+                                (["nowhere"], "unplanned environment")):
+            with self.subTest(applied=value):
+                self.assert_refused(self.comparison(applied_environments=value), fragment)
+        for outcome in ("rejected", "unavailable"):
+            with self.subTest(outcome=outcome):
+                self.assert_refused(self.comparison(outcome, applied_environments=["ubuntu-latest"]),
+                                    f"applies an {outcome} comparison")
+
+    def test_the_verdict_is_present_exactly_when_decided_and_matches_the_outcome(self) -> None:
+        self.assert_refused(self.comparison("unavailable", verdict=self.verdict()), "must not carry a verdict")
+        self.assert_refused(self.comparison("unavailable", verdict=None), "must not carry a verdict")
+        for value in (None, [], "conforming"):
+            with self.subTest(verdict=value):
+                self.assert_refused(self.comparison(verdict=value), "verdict must be an object")
+        self.assert_refused(self.comparison(verdict=self.verdict("rejected")), "verified needs a conforming verdict")
+        self.assert_refused(self.comparison("rejected", verdict=self.verdict()),
+                            "guard-rejected needs a rejected verdict")
+        self.assert_refused(self.comparison("rejected", reason="package-selection"),
+                            "package-selection needs a conforming verdict")
+        for name, value in (("head", SHA_T), ("base", SHA_T)):
+            with self.subTest(binding=name):
+                self.assert_refused(self.comparison(verdict=self.verdict(**{name: value})),
+                                    "verdict compares other commits")
+
+    def test_the_verdict_shape(self) -> None:
+        package = self.verdict()["packages"][0]
+        violation = self.verdict("rejected")["violations"][0]
+        cases = [
+            ({"schema_version": ABSENT}, "missing required field 'schema_version'"),
+            ({"notes": "x"}, "unknown field 'notes'"),
+            ({"schema_version": 2}, "schema_version must be 1"),
+            ({"schema_version": True}, "schema_version must be 1"),
+            ({"base_tree": "tree"}, "base_tree"),
+            ({"head_tree": None}, "head_tree"),
+            ({"outcome": "error"}, "outcome"),
+            ({"packages": None}, "packages must be a list"),
+            ({"packages": []}, "must name packages and paths"),
+            ({"packages": [package, package]}, "sorted by distinct name"),
+            ({"packages": list(reversed(self.verdict()["packages"]))}, "sorted by distinct name"),
+            ({"packages": [{k: v for k, v in package.items() if k != "to"}]}, "missing required field 'to'"),
+            ({"packages": [{**package, "extra": "x"}]}, "unknown field 'extra'"),
+            ({"packages": [{**package, "from": ""}]}, "must hold non-empty strings"),
+            ({"packages": ["alpha"]}, "package must be an object"),
+            ({"paths": None}, "paths must be a list of non-empty strings"),
+            ({"paths": [""]}, "paths must be a list of non-empty strings"),
+            ({"paths": []}, "must name packages and paths"),
+            ({"paths": ["b", "a"]}, "paths must be sorted and distinct"),
+            ({"paths": ["a", "a"]}, "paths must be sorted and distinct"),
+            ({"violations": None}, "violations must be a list"),
+            ({"violations": [violation]}, "no violation"),
+        ]
+        for changes, fragment in cases:
+            verdict = {key: value for key, value in self.verdict(**changes).items() if value is not ABSENT}
+            with self.subTest(changes=changes):
+                self.assert_refused(self.comparison(verdict=verdict), fragment)
+        for changes, fragment in (
+            ({"violations": []}, "must locate a violation"),
+            ({"violations": [{**violation, "code": ""}]}, "must hold a path, code, and detail"),
+            ({"violations": [{**violation, "path": None}]}, "must hold a path, code, and detail"),
+            ({"violations": [{k: v for k, v in violation.items() if k != "detail"}]},
+             "missing required field 'detail'"),
+            ({"violations": [{**violation, "path": "z"}, violation]}, "violations must be sorted"),
+        ):
+            with self.subTest(changes=changes):
+                self.assert_refused(self.comparison("rejected", verdict=self.verdict("rejected", **changes)),
+                                    fragment)
+
+    def test_the_contract_carries_the_reason_vocabulary(self) -> None:
+        shipped = json.loads(schema.CONTRACT_PATH.read_text(encoding="utf-8"))["resolved_plan"]
+        self.assertIs(False, shipped["document"]["release_comparison"], "optional")
+        self.assertEqual(
+            {outcome: list(reasons) for outcome, reasons in schema.RELEASE_COMPARISON_REASONS.items()},
+            shipped["release_comparison_reasons"],
+        )
+        self.assertEqual(schema.RELEASE_VERDICT_FIELDS, shipped["release_verdict"])
+
+
+#: A field a test case removes rather than sets.
+ABSENT = object()
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

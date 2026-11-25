@@ -559,18 +559,79 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     #: table that own no cell (`RELEASE_SCOPE_FIELDS`). Optional and absent on
     #: every other plan, so no other plan changes by a byte.
     "release_scope": False,
+    #: Present exactly when the planner was handed a release comparison that
+    #: is not an ordinary change (`RELEASE_COMPARISON_FIELDS`). Optional and
+    #: absent on every other plan; a present null is invalid.
     "release_comparison": False,
 }
 
 RELEASE_COMPARISON_FIELDS: dict[str, bool] = {
+    #: The plan's own head: the proposed or accepted release commit.
     "head": True,
     "outcome": True,
+    #: One of `RELEASE_COMPARISON_REASONS[outcome]`.
     "reason": True,
+    #: The environments whose selection read the narrowed range, sorted.
+    #: Non-empty only on a `conforming` outcome; empty when no range was
+    #: narrowed (an explicit full run, full or incomparable anchors).
     "applied_environments": True,
+    #: The Release PR. Required on `conforming` and `rejected`; an
+    #: `unavailable` comparison omits it when it never identified one.
     "pr": False,
+    #: H, the tested commit the release edit is compared with. Required on
+    #: `conforming` and `rejected`.
     "base": False,
+    #: The parsed `release-guard check` result (`RELEASE_VERDICT_FIELDS`).
+    #: Required on `conforming` and `rejected`, absent on `unavailable`.
     "verdict": False,
+    #: The embedded or test-read changelog, exactly on `changelog-input`.
     "path": False,
+}
+
+#: The reasons each `release_comparison` outcome admits. A `rejected`
+#: outcome is the guard's own (`guard-rejected`), a package set that differs
+#: from the compared Release PR's (`package-selection`), or a conforming edit
+#: whose changelog compiled code reads (`changelog-input`); `unavailable`
+#: carries the forge comparison's failure or the planner's own.
+RELEASE_COMPARISON_REASONS: dict[str, tuple[str, ...]] = {
+    "conforming": ("verified",),
+    "rejected": ("guard-rejected", "package-selection", "changelog-input"),
+    "unavailable": (
+        "record-missing", "record-invalid", "association-mismatch", "stale-base",
+        "tree-mismatch", "comparison-unavailable",
+    ),
+}
+
+#: `release-guard check`'s verdict (`release/docs/guard.md`), as a plan
+#: carries it. Every field is required.
+RELEASE_VERDICT_FIELDS: dict[str, bool] = {
+    "schema_version": True,
+    "base": True,
+    "head": True,
+    "base_tree": True,
+    "head_tree": True,
+    "outcome": True,
+    #: Sorted by name; non-empty on a conforming verdict.
+    "packages": True,
+    #: Every changed path, sorted; non-empty on a conforming verdict.
+    "paths": True,
+    #: Sorted; empty exactly on a conforming verdict.
+    "violations": True,
+}
+
+RELEASE_VERDICT_PACKAGE_FIELDS: dict[str, bool] = {
+    "name": True,
+    "manifest": True,
+    "changelog": True,
+    "from": True,
+    "to": True,
+}
+
+RELEASE_VERDICT_VIOLATION_FIELDS: dict[str, bool] = {
+    #: Empty when the violation names no single path (`no-version-bump`).
+    "path": True,
+    "code": True,
+    "detail": True,
 }
 
 RELEASE_SCOPE_FIELDS: dict[str, bool] = {
@@ -1311,6 +1372,12 @@ def contract() -> dict[str, Any]:
             "inherited_probe": INHERITED_PROBE_FIELDS,
             "release_scope": RELEASE_SCOPE_FIELDS,
             "release_comparison": RELEASE_COMPARISON_FIELDS,
+            "release_comparison_reasons": {
+                outcome: list(reasons) for outcome, reasons in RELEASE_COMPARISON_REASONS.items()
+            },
+            "release_verdict": RELEASE_VERDICT_FIELDS,
+            "release_verdict_package": RELEASE_VERDICT_PACKAGE_FIELDS,
+            "release_verdict_violation": RELEASE_VERDICT_VIOLATION_FIELDS,
         },
         "certification": {
             "schema_version": CERTIFICATION_SCHEMA_VERSION,
@@ -2557,44 +2624,127 @@ def _cell_against_requirement(label: str, cell: dict[str, Any], coverage: Any) -
 
 
 def _release_comparison(document: dict[str, Any]) -> list[str]:
+    """Every reason a plan's `release_comparison` disagrees with the plan it rides in.
+
+    The comparison is bound to the plan's head, its reason to its outcome,
+    and its verdict to its base; only a conforming result may name the
+    environments whose selection it narrowed.
+    """
     where = "resolved plan release_comparison"
     value = document["release_comparison"]
     problems = _keys(where, value, RELEASE_COMPARISON_FIELDS)
     if problems:
         return problems
-    declared = document.get("environments")
-    planned = {
-        env["name"] for env in declared
-        if isinstance(env, dict) and isinstance(env.get("name"), str)
-    } if isinstance(declared, list) else set()
-    environments = value["applied_environments"]
-    problems += _str_list(f"{where} applied_environments", environments)
     outcome = value["outcome"]
-    if outcome not in ("conforming", "rejected", "unavailable"):
-        problems.append(f"malformed-receipt: {where} outcome is invalid")
-    if not isinstance(value["reason"], str) or not value["reason"]:
-        problems.append(f"malformed-receipt: {where} reason must be a nonempty string")
+    problems += _member(f"{where} outcome", outcome, tuple(RELEASE_COMPARISON_REASONS), "malformed-receipt")
+    if problems:
+        return problems
+    problems += _member(f"{where} reason", value["reason"], RELEASE_COMPARISON_REASONS[outcome],
+                        "malformed-receipt")
+    problems += _sha(f"{where} head", value["head"])
     if value["head"] != document.get("head"):
-        problems.append(f"malformed-receipt: {where} head differs from the plan")
-    for key in ("base", "head"):
-        if key in value and (not isinstance(value[key], str) or not re.fullmatch(r"[a-f0-9]{40}", value[key])):
-            problems.append(f"malformed-receipt: {where} {key} must be a full lowercase Git SHA")
+        problems.append(f"malformed-receipt: {where} head differs from the plan's head")
+    decided = outcome != "unavailable"
+    for name in ("pr", "base", "verdict"):
+        if decided and name not in value:
+            problems.append(f"malformed-receipt: {where} is {outcome} and must carry {name}")
+    if "verdict" in value and not decided:
+        problems.append(f"malformed-receipt: {where} is unavailable and must not carry a verdict")
     if "pr" in value and (type(value["pr"]) is not int or value["pr"] < 1):
         problems.append(f"malformed-receipt: {where} pr must be a positive integer")
-    if "path" in value and (not isinstance(value["path"], str) or not value["path"]):
-        problems.append(f"malformed-receipt: {where} path must be nonempty")
-    if not problems and (sorted(set(environments)) != environments or not set(environments) <= planned
-                         or environments and outcome != "conforming"):
-        problems.append(f"malformed-receipt: {where} environments must name applied work in the plan")
-    if outcome == "conforming" and (
-        "base" not in value or "pr" not in value or not isinstance(value.get("verdict"), dict)
-        or value["verdict"].get("outcome") != "conforming"
-        or value["verdict"].get("head") != value["head"]
-        or value["verdict"].get("base") != value["base"]
-    ):
-        problems.append(f"malformed-receipt: {where} does not bind a conforming guard verdict")
-    if "verdict" in value and not isinstance(value["verdict"], dict):
-        problems.append(f"malformed-receipt: {where} verdict must be an object")
+    if "base" in value:
+        problems += _sha(f"{where} base", value["base"])
+    if (value["reason"] == "changelog-input") != ("path" in value):
+        problems.append(f"malformed-receipt: {where} carries path exactly on changelog-input")
+    if "path" in value and not (isinstance(value["path"], str) and _is_normalized_relative_path(value["path"])):
+        problems.append(f"malformed-receipt: {where} path must be a repository path")
+    verdict = value.get("verdict")
+    if "verdict" in value and decided:
+        found = release_verdict_problems(f"{where} verdict", verdict)
+        problems += found
+        if not found:
+            # Only the guard rejects with `guard-rejected`; the other
+            # rejections are the planner's own, on a conforming edit.
+            expected = "rejected" if value["reason"] == "guard-rejected" else "conforming"
+            if verdict["outcome"] != expected:
+                problems.append(f"malformed-receipt: {where} {value['reason']} needs a {expected} verdict")
+            if verdict["head"] != value["head"] or verdict["base"] != value.get("base"):
+                problems.append(f"malformed-receipt: {where} verdict compares other commits")
+            if "path" in value and value["path"] not in {p["changelog"] for p in verdict["packages"]}:
+                problems.append(f"malformed-receipt: {where} path is not a released package's changelog")
+    environments = value["applied_environments"]
+    shape = _str_list(f"{where} applied_environments", environments)
+    problems += shape
+    if not shape:
+        declared = document.get("environments")
+        planned = {
+            env["name"] for env in declared
+            if isinstance(env, dict) and isinstance(env.get("name"), str)
+        } if isinstance(declared, list) else set()
+        if environments != sorted(set(environments)):
+            problems.append(f"malformed-receipt: {where} applied_environments must be sorted and distinct")
+        if not set(environments) <= planned:
+            problems.append(f"malformed-receipt: {where} applied_environments names an unplanned environment")
+        if environments and outcome != "conforming":
+            problems.append(f"malformed-receipt: {where} applies an {outcome} comparison to the selection")
+    return problems
+
+
+def release_verdict_problems(where: str, verdict: Any) -> list[str]:
+    """Every reason `verdict` is not one `release-guard check` result.
+
+    Shape and ordering only: the planner binds the commits it names to its
+    own comparison, and a plan binds them to its `release_comparison`.
+    """
+    problems = _keys(where, verdict, RELEASE_VERDICT_FIELDS)
+    if problems:
+        return problems
+    if type(verdict["schema_version"]) is not int or verdict["schema_version"] != 1:
+        problems.append(f"malformed-receipt: {where} schema_version must be 1")
+    for name in ("base", "head", "base_tree", "head_tree"):
+        problems += _sha(f"{where} {name}", verdict[name])
+    outcome = verdict["outcome"]
+    problems += _member(f"{where} outcome", outcome, ("conforming", "rejected"), "malformed-receipt")
+    packages = verdict["packages"]
+    if not isinstance(packages, list):
+        problems.append(f"malformed-receipt: {where} packages must be a list")
+        packages = []
+    for entry in packages:
+        found = _keys(f"{where} package", entry, RELEASE_VERDICT_PACKAGE_FIELDS)
+        if not found and not all(isinstance(entry[name], str) and entry[name] for name in entry):
+            found = [f"malformed-receipt: {where} package {entry!r} must hold non-empty strings"]
+        problems += found
+    names = [entry["name"] for entry in packages if isinstance(entry, dict) and isinstance(entry.get("name"), str)]
+    if len(names) == len(packages) and names != sorted(set(names)):
+        problems.append(f"malformed-receipt: {where} packages must be sorted by distinct name")
+    paths = verdict["paths"]
+    if not isinstance(paths, list) or not all(isinstance(path, str) and path for path in paths):
+        problems.append(f"malformed-receipt: {where} paths must be a list of non-empty strings")
+    elif paths != sorted(set(paths)):
+        problems.append(f"malformed-receipt: {where} paths must be sorted and distinct")
+    violations = verdict["violations"]
+    if not isinstance(violations, list):
+        problems.append(f"malformed-receipt: {where} violations must be a list")
+        violations = []
+    keys = []
+    for entry in violations:
+        found = _keys(f"{where} violation", entry, RELEASE_VERDICT_VIOLATION_FIELDS)
+        if not found and not (
+            isinstance(entry["path"], str)
+            and all(isinstance(entry[name], str) and entry[name] for name in ("code", "detail"))
+        ):
+            found = [f"malformed-receipt: {where} violation {entry!r} must hold a path, code, and detail"]
+        problems += found
+        if not found:
+            keys.append((entry["path"], entry["code"], entry["detail"]))
+    if len(keys) == len(violations) and keys != sorted(keys):
+        problems.append(f"malformed-receipt: {where} violations must be sorted")
+    if outcome == "conforming" and (not packages or not paths or violations):
+        problems.append(
+            f"malformed-receipt: {where} is conforming and must name packages and paths with no violation"
+        )
+    if outcome == "rejected" and not violations:
+        problems.append(f"malformed-receipt: {where} is rejected and must locate a violation")
     return problems
 
 

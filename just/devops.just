@@ -88,6 +88,12 @@ _ci_build_for_tests:
     binary="$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "ci-build") | .executable // empty' \
         <<<"${messages}" 2>/dev/null | tail -n 1 || true)"
     if [[ -n "${binary}" ]]; then
+        # On the native Windows rig the first launch of an executable from a
+        # path costs about 0.45 s; run it once here so the first test that
+        # executes this path does not pay it inside its 5 s budget. Bash runs
+        # a command word as a path only when it contains `/`, so Cargo's
+        # `B:\…` spelling is converted.
+        "${binary//\\//}" --help >/dev/null 2>&1 || true
         { printf 'BISCUIT_CI_BUILD_SHIPPED=%s\n' "${binary}" >>"${NEXTEST_ENV}"; } 2>/dev/null || true
     fi
 

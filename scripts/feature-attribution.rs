@@ -1256,28 +1256,59 @@ fn collect(
     ordered.dedup();
 
     let mut owner_features = Vec::new();
-    let mut invocations = Vec::new();
+    // Each invocation's `(owner, label, package, features, dev edges)`.
+    let mut requests: Vec<(String, String, String, Vec<String>, bool)> = Vec::new();
     for owner in &ordered {
         let spec = specs
             .get(owner)
             .with_context(|| format!("'{owner}' is not a workspace package"))?;
         owner_features.push((owner.clone(), spec.features.clone()));
-        invocations.push(Invocation {
-            owner: owner.clone(),
-            label: "archive".to_owned(),
-            tree: cargo_tree(workspace, target, owner, &spec.features, true)?,
-        });
+        requests.push((owner.clone(), "archive".to_owned(), owner.clone(), spec.features.clone(), true));
         for name in &spec.sidecars {
             let sidecar = sidecars
                 .and_then(|table| table.sidecars.get(name))
                 .with_context(|| format!("sidecar '{name}' declared by {owner} is not in the sidecar table"))?;
-            invocations.push(Invocation {
-                owner: owner.clone(),
-                label: format!("sidecar {name}"),
-                tree: cargo_tree(workspace, target, &sidecar.package, &sidecar.features, false)?,
-            });
+            requests.push((
+                owner.clone(),
+                format!("sidecar {name}"),
+                sidecar.package.clone(),
+                sidecar.features.clone(),
+                false,
+            ));
         }
     }
+
+    // Every `cargo tree` only reads the resolve, so all but the first run
+    // concurrently, a batch per available core. The first runs alone: its
+    // compiler probes fill the rustc cache in the workspace's target directory
+    // (Cargo keeps none when that directory does not exist), which the rest
+    // then read, so a rustc wrapper sees no concurrent probes (kache refused
+    // them on a development host).
+    let tree = |(_, _, package, features, dev): &(String, String, String, Vec<String>, bool)| {
+        cargo_tree(workspace, target, package, features, *dev)
+    };
+    let mut trees = Vec::with_capacity(requests.len());
+    if let Some((first, rest)) = requests.split_first() {
+        trees.push(tree(first)?);
+        let batch = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        for chunk in rest.chunks(batch) {
+            let resolved: Vec<Result<Tree>> = std::thread::scope(|scope| {
+                let handles: Vec<_> = chunk.iter().map(|request| scope.spawn(|| tree(request))).collect();
+                handles
+                    .into_iter()
+                    .map(|handle| handle.join().expect("a cargo tree thread does not panic"))
+                    .collect()
+            });
+            for resolved in resolved {
+                trees.push(resolved?);
+            }
+        }
+    }
+    let invocations = requests
+        .into_iter()
+        .zip(trees)
+        .map(|((owner, label, ..), tree)| Invocation { owner, label, tree })
+        .collect();
     Ok(Selection {
         members,
         tables,

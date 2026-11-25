@@ -9,9 +9,9 @@ planning cross-OS evidence, and say which hosts were declared when you report.
 
 | Variable | Provides | Notes |
 |---|---|---|
-| `BUILD_LINUX` | Native Linux | Has `tmux` and `wezterm`, but no `Xvfb`, `kitty`, or `xdotool`, so X11 Level 3 tests skip there. Run those in Docker instead ([macos.md](macos.md)). It has no `rsync` (copy a tree with `tar` over `ssh`) and no Chrome or Chromium, so a Linux browser reading runs in Docker too. Do not install packages on it. |
+| `BUILD_LINUX` | Native Linux | Has `tmux` and `wezterm`, but no `Xvfb`, `kitty`, or `xdotool`, so X11 Level 3 tests skip there. Run those in Docker instead ([macos.md](macos.md)). It has no `rsync` (copy a tree with `tar` over `ssh`) and no Chrome or Chromium, so a Linux browser reading runs in Docker too. It has no Docker either, so the distribution build's pinned container runs on this Mac instead. Its Python has neither `pip` nor `ensurepip`, so `python3 -m venv` fails. For a throwaway install, use `python3 -m venv --without-pip venv` and run pip from a copied pip wheel (`venv/bin/python pip-24.2-py3-none-any.whl/pip install …`). Do not install packages on it. |
 | `BUILD_WIN` | Native Windows, with PowerShell as the remote shell | Git's stderr appears as a red `NativeCommandError`; ignore it. Redirecting a native program with `*>` wraps each stderr line in a `RemoteException` record hard-wrapped at console width, so a long line splits; read structured output from a file the program writes. `scp` to a non-system drive spells the drive in the path: `"${BUILD_WIN}":/B:/coding/…`. |
-| `BUILD_WSL` | A WSL2 Ubuntu guest | `cross-check` runs CI's archive mode here ([wsl.md](wsl.md)). For ad hoc commands, wrap them in `bash -lc`: non-login shells do not have `~/.cargo/bin` on `PATH`. |
+| `BUILD_WSL` | A WSL2 Ubuntu guest | `cross-check` runs CI's archive mode here ([wsl.md](wsl.md)). For ad hoc commands, wrap them in `bash -lc`: non-login shells do not have `~/.cargo/bin` on `PATH`. It has no Docker. `pip3` exists, but `ensurepip` does not, so `python3 -m venv` fails there too; use the `--without-pip` approach above. |
 | `BUILD_MACOS` | A macOS host other than this one | Same flow as Linux. |
 
 Each value is an SSH destination (an `~/.ssh/config` alias or `user@host`).

@@ -36,6 +36,11 @@ pub const GITHUB_URL: &str = "git@github.com:acme/widgets.git";
 /// The reason every whole-environment prohibition here states.
 pub const PROHIBITION_REASON: &str = "do not rerun WSL for this branch";
 
+/// The fixture's global Git configuration. Automatic maintenance is off: a
+/// push otherwise starts `git maintenance run --auto` on both ends, two
+/// more processes (20–50 ms each on Windows) that no assertion reads.
+const FIXTURE_GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
+
 const STUB_PLANNER: &str = include_str!("../../ci/fixtures/pre-push/affected_scope_stub.py");
 
 /// The host's CI environment, as `ci-push` derives it.
@@ -153,37 +158,136 @@ fn recipe_bash() -> PathBuf {
 }
 
 /// A Python 3.10 or newer from the inherited `PATH`, as `ci-push` will find
-/// it once its directory leads the fixture `PATH`. With `compile`, the same
-/// interpreter start also writes the bytecode of every module in that
-/// directory beside it (in `__pycache__`, which a fixture checkout ignores).
-/// `ci-push` runs its helpers with `PYTHONDONTWRITEBYTECODE=1`, which stops
-/// them writing bytecode but not reading it: without this, every helper
-/// start recompiles thousands of lines, about 55 ms each on native Windows.
-fn real_python(compile: Option<&Path>) -> PathBuf {
+/// it once its directory leads the fixture `PATH`.
+fn real_python() -> PathBuf {
     for name in ["python3", "python"] {
         let Some(candidate) = find_tool(name) else {
             continue;
         };
-        let mut probe = Command::new(&candidate);
-        probe.args([
-            "-c",
-            "import sys\n\
-             if sys.version_info < (3, 10): sys.exit(1)\n\
-             if len(sys.argv) > 1:\n\
-             \x20   import compileall\n\
-             \x20   sys.exit(0 if compileall.compile_dir(sys.argv[1], quiet=1) else 86)\n",
-        ]);
-        if let Some(directory) = compile {
-            probe.arg(directory);
-        }
-        let output = probe.stdin(Stdio::null()).output();
-        match output.map(|output| output.status.code()) {
-            Ok(Some(0)) => return candidate,
-            Ok(Some(86)) => panic!("{} could not compile {compile:?}", candidate.display()),
-            _ => continue,
+        let qualifies = Command::new(&candidate)
+            .args(["-c", "import sys; sys.exit(sys.version_info < (3, 10))"])
+            .stdin(Stdio::null())
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if qualifies {
+            return candidate;
         }
     }
     panic!("python3 (3.10 or newer) must be on PATH: this L1 test runs the real evidence helpers");
+}
+
+/// The start every repository fixture copies: `repo/` with `main` checked
+/// out and on the bare `origin.git/`, its helpers' bytecode in
+/// `scripts/ci/__pycache__` (which the checkout ignores). Built once per
+/// build of this test binary, interpreter, and set of helper sources, and
+/// shared by its test processes (nextest runs each test in a process of its
+/// own): building it starts an interpreter and writes some forty files,
+/// about 0.4 s on native Windows, against tens of milliseconds to copy.
+///
+/// `ci-push` runs its helpers with `PYTHONDONTWRITEBYTECODE=1`, which stops
+/// them writing bytecode but not reading it: without it, every helper start
+/// recompiles thousands of lines, about 55 ms each on native Windows. The
+/// bytecode is hash-checked, so a module a test rewrites is recompiled by the
+/// interpreter that runs it, never run stale.
+///
+/// It lives beside the binary, keyed by the binary and every input; a process
+/// that finds none builds one and renames it into place (a racing process's
+/// copy is discarded), and removes other keys' templates. `origin`'s URL in
+/// it names the build directory; [`Evidence::with_feature`] repoints it.
+fn repository_template(python: &Path) -> PathBuf {
+    use std::hash::Hasher as _;
+    let mut files = ci_helpers();
+    files.push(("scripts/ci/affected_scope.py".to_owned(), STUB_PLANNER.to_owned()));
+    // The helpers' bytecode must never dirty the tree.
+    files.push((".gitignore".to_owned(), "__pycache__/\n".to_owned()));
+    files.push(("README.md".to_owned(), "base\n".to_owned()));
+    files.push(("pkg/alpha/src/lib.rs".to_owned(), "base lib\n".to_owned()));
+    files.push((
+        ".github/ci/policy.json".to_owned(),
+        "{\"preflight_reason\": \"committed policy\"}\n".to_owned(),
+    ));
+    let exe = std::env::current_exe().unwrap();
+    let metadata = std::fs::metadata(&exe).unwrap();
+    let modified = metadata.modified().unwrap().duration_since(std::time::UNIX_EPOCH).unwrap();
+    let mut key = biscuit_hash::XxHasher::new();
+    // Every variable-length field is length-prefixed, so no two different
+    // inputs feed the same byte stream.
+    let mut field = |bytes: &[u8]| {
+        key.write(&(bytes.len() as u64).to_le_bytes());
+        key.write(bytes);
+    };
+    field(exe.as_os_str().as_encoded_bytes());
+    field(&metadata.len().to_le_bytes());
+    field(&modified.as_nanos().to_le_bytes());
+    field(python.as_os_str().as_encoded_bytes());
+    for (relative, text) in &files {
+        field(relative.as_bytes());
+        field(text.as_bytes());
+    }
+    let parent = exe.parent().unwrap().join("ci-push-repository-templates");
+    let template = parent.join(format!("{:016x}", key.finish()));
+    if template.is_dir() {
+        return template;
+    }
+    std::fs::create_dir_all(&parent).unwrap();
+    let building = tempfile::tempdir_in(&parent).unwrap();
+    let repo = building.path().join("repo");
+    let origin = building.path().join("origin.git");
+    let git = init(&repo);
+    for (relative, text) in &files {
+        write(&repo, relative, text);
+    }
+    commit_all(&git, "base");
+    let mut options = git2::RepositoryInitOptions::new();
+    options.bare(true).initial_head("main");
+    git2::Repository::init_opts(&origin, &options).unwrap();
+    git.remote("origin", origin.to_str().unwrap()).unwrap();
+    push(&git, &["refs/heads/main:refs/heads/main"]);
+    drop(git);
+    let compiled = Command::new(python)
+        .args([
+            "-c",
+            "import compileall, py_compile, sys\n\
+             sys.exit(0 if compileall.compile_dir(sys.argv[1], quiet=1, \
+             invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH) else 1)\n",
+        ])
+        .arg(repo.join("scripts").join("ci"))
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    assert!(
+        compiled.status.success(),
+        "{} could not compile the helpers: {}",
+        python.display(),
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let built = building.keep();
+    if std::fs::rename(&built, &template).is_err() {
+        assert!(template.is_dir(), "the repository template could not be put in place at {template:?}");
+        let _ = std::fs::remove_dir_all(&built);
+    }
+    // Another key is an earlier build's or sources'; an unfinished build is a
+    // racing process's.
+    for entry in std::fs::read_dir(&parent).unwrap().flatten() {
+        let name = entry.file_name();
+        if name.len() == 16 && name != template.file_name().unwrap() {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
+    template
+}
+
+/// Copies the directory `from` to `to`.
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()));
+        } else {
+            std::fs::copy(entry.path(), to.join(entry.file_name())).unwrap();
+        }
+    }
 }
 
 /// What a fixture `_test <pkg>` does in the real-recipe runs.
@@ -323,31 +427,20 @@ impl Evidence {
         for directory in [&home, &root.path().join("tmp")] {
             std::fs::create_dir_all(directory).unwrap();
         }
-        std::fs::write(root.path().join("gitconfig"), "").unwrap();
+        std::fs::write(root.path().join("gitconfig"), FIXTURE_GITCONFIG).unwrap();
 
-        let git = init(&repo);
-        copy_ci_helpers(&repo.join("scripts").join("ci"));
-        write(&repo, "scripts/ci/affected_scope.py", STUB_PLANNER);
-        // The helpers' bytecode must never dirty the tree.
-        write(&repo, ".gitignore", "__pycache__/\n");
-        write(&repo, "README.md", "base\n");
-        write(&repo, "pkg/alpha/src/lib.rs", "base lib\n");
-        write(
-            &repo,
-            ".github/ci/policy.json",
-            "{\"preflight_reason\": \"committed policy\"}\n",
-        );
-        let main = commit_all(&git, "base");
-        let mut options = git2::RepositoryInitOptions::new();
-        options.bare(true).initial_head("main");
-        git2::Repository::init_opts(&origin, &options).unwrap();
-        git.remote("origin", origin.to_str().unwrap()).unwrap();
-        push(&git, &["refs/heads/main:refs/heads/main"]);
+        let python = real_python();
+        let template = repository_template(&python);
+        copy_tree(&template.join("repo"), &repo);
+        copy_tree(&template.join("origin.git"), &origin);
+        let git = git2::Repository::open(&repo).unwrap();
+        git.remote_set_url("origin", origin.to_str().unwrap()).unwrap();
+        let main = git.refname_to_id("refs/heads/main").unwrap();
         switch(&git, "feature", main);
         write(&repo, file, &format!("{content}\n"));
         commit_all(&git, "head");
 
-        Self::assemble(root, repo, origin, main)
+        Self::assemble(root, repo, origin, main, python)
     }
 
     /// A fixture for running the real recipe directly ([`Self::run_recipe`]):
@@ -362,13 +455,11 @@ impl Evidence {
         for directory in [&repo, &root.path().join("home"), &root.path().join("tmp")] {
             std::fs::create_dir_all(directory).unwrap();
         }
-        std::fs::write(root.path().join("gitconfig"), "").unwrap();
-        Self::assemble(root, repo, origin, git2::Oid::zero())
+        std::fs::write(root.path().join("gitconfig"), FIXTURE_GITCONFIG).unwrap();
+        Self::assemble(root, repo, origin, git2::Oid::zero(), real_python())
     }
 
-    fn assemble(root: TempDir, repo: PathBuf, origin: PathBuf, main: git2::Oid) -> Self {
-        let helpers = repo.join("scripts").join("ci");
-        let python = real_python(Some(helpers.as_path()).filter(|helpers| helpers.is_dir()));
+    fn assemble(root: TempDir, repo: PathBuf, origin: PathBuf, main: git2::Oid, python: PathBuf) -> Self {
         let environment = host_environment();
         let tools = Fixture::new(&["just", "gh", "sniff"], json!({}));
         let mut behaviors = Map::new();
@@ -1581,14 +1672,15 @@ fn init(path: &Path) -> git2::Repository {
 
 /// The real helpers `ci-push` calls (`local_evidence.py` and
 /// `observation_notes.py`) and every helper module they import, found by
-/// following their `import` statements. The rest of `scripts/ci` is never
-/// run from the checkout, and every committed file costs a fresh write, read,
-/// and object on Windows (about 15 ms each there).
-fn copy_ci_helpers(destination: &Path) {
+/// following their `import` statements, each as its checkout path and text.
+/// The rest of `scripts/ci` is never run from the checkout, and every
+/// committed file costs a fresh write, read, and object on Windows (about
+/// 15 ms each there).
+fn ci_helpers() -> Vec<(String, String)> {
     let helpers = biscuit_test_harness::manifest_dir!().join("ci");
-    std::fs::create_dir_all(destination).unwrap();
     let mut pending = vec!["local_evidence".to_owned(), "observation_notes".to_owned()];
     let mut copied = std::collections::BTreeSet::new();
+    let mut files = Vec::new();
     while let Some(module) = pending.pop() {
         // The checkout's planner is the stub, written separately.
         if module == "affected_scope" || !copied.insert(module.clone()) {
@@ -1609,8 +1701,9 @@ fn copy_ci_helpers(destination: &Path) {
                 }
             }
         }
-        std::fs::write(destination.join(&file), text).unwrap();
+        files.push((format!("scripts/ci/{file}"), text));
     }
+    files
 }
 
 pub fn write(root: &Path, relative: &str, content: &str) {

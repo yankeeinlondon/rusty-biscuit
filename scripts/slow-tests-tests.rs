@@ -262,9 +262,15 @@ fn the_repository_config_declares_a_readable_threshold() {
 
 #[test]
 fn durations_accept_nextest_units() {
-    assert_eq!(parse_duration("500ms").unwrap(), 0.5);
-    assert_eq!(parse_duration("2m").unwrap(), 120.0);
-    assert!(parse_duration("5 fortnights").is_err());
+    assert_eq!(threshold::parse_duration("500ms").unwrap(), 0.5);
+    assert_eq!(threshold::parse_duration("2m").unwrap(), 120.0);
+    assert!(threshold::parse_duration("5 fortnights").is_err());
+}
+
+#[test]
+fn the_threshold_is_the_one_failure_reports_read() {
+    let error = default_slow_period("[profile.default]\nslow-timeout = { period = 5 }\n").unwrap_err();
+    assert_eq!(error.to_string(), "profile.default.slow-timeout.period: expected a string, found integer");
 }
 
 #[test]

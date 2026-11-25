@@ -17,7 +17,7 @@ set positional-arguments
 #
 # It must reach bash through the environment rather than just's `export`, which
 # covers recipe shells but NOT the shells just spawns to evaluate backtick
-# assignments — `KACHE_MIN_VERSION` below is one.
+# assignments.
 set shell := ["env", "CYG_SYS_BASHRC=1", "bash", "-eu", "-o", "pipefail", "-c"]
 
 import "./just/lifecycle.just"
@@ -57,7 +57,10 @@ YELLOW := '\033[33m'
 # Single kache version FLOOR (D2). Hosts run the latest kache; the repository
 # only states the minimum it has verified against (0.7.x was silently
 # write-only). Read here and by the maintenance audit, so the two cannot drift.
-KACHE_MIN_VERSION := trim(`cat .github/kache-min-version`)
+# `read()`, not a backtick: every `just` start evaluates every assignment, and
+# a backtick is a bash start (about 0.1 s on native Windows) paid by each of
+# the nested `just` calls a recipe makes.
+KACHE_MIN_VERSION := trim(read(source_directory() / ".github/kache-min-version"))
 
 default:
     #!/usr/bin/env bash
@@ -120,6 +123,8 @@ test-prompts:
     step "claudine-cli L2" just _test_l2 claudine-cli \
         --features terminal-tests,test-fixtures,prompt-tests --test level2 shipped_implement
     step "darkmatter" cargo nextest run -p darkmatter -F prompt-tests --test prompts
+    step "release notes prompt" node --experimental-strip-types --no-warnings --test \
+        .github/actions/draft-release-notes/prompt.test.ts
     echo
     if (( ${#failed[@]} )); then
         echo "Prompt tests failed (informational; prompts may be drafts): ${failed[*]}"

@@ -748,6 +748,19 @@ path keeps publishing observations but advances no anchor. The commands,
 exit codes, and recovery steps are in
 [evidence ingestion and post-merge CI](../cicd/evidence-ingestion.md).
 
+#### Windows and WSL2 failure reports
+
+Post-merge Windows and WSL2 failures are fixed forward, and
+`os-failure-reports.yml` turns them into work. Every completed
+`Evidence ingestion` run wakes it; it evaluates `main`'s tip from the
+evidence bucket and, for each environment with failing or slow tests or
+failed builds, keeps one draft pull request with a generated fix spec under
+`fixes/` and one comment refreshed after each later run. It is advisory: it
+runs no tests, is not a `ci-gate` dependency, writes nothing to the bucket,
+and a pull request touching only a report spec schedules no CI cells.
+Preview, reconcile, resume, recovery, and rollout are in
+[Windows and WSL2 failure reports](../cicd/os-failure-reports.md).
+
 #### How the planner uses an anchor
 
 Each environment's `coverage_anchors` entry names its comparison commit and
@@ -1030,7 +1043,7 @@ only.
 
 `ci.yml` defines exactly 13 top-level jobs: `validation`
 (admit the request: its mode, and on `main`'s post-merge queue the tested head), `promote` (R2 path: copy merged
-pull requests' evidence into `main` before planning), `scope` (source the plan), `release-guard` (report its Release PR verdict), `preflight`
+pull requests' evidence into `main` before planning), `scope` (source the plan), `release-guard` (pass or fail a Release PR on the plan's release comparison), `preflight`
 (bootstrap prerequisites per selected OS — no test suite), `build` (the native build owners),
 `area-ci` (one caller identity per selected area), `area-drift` (the planner's areas match
 `sniff`), `permission-scope` (does this change widen the repository's permissions? see
@@ -1159,7 +1172,7 @@ is what `needs:`, the plan, and the scripts use; the name is only what you see.
 | `validation` | `Admit CI request` | admits the request: its mode, and on a `main` push or re-check the tested head |
 | `promote` | `Promote merged evidence` | R2 path: copies merged pull requests' evidence into `main` before planning |
 | `scope` | `Choose required work` | computes the one resolved plan |
-| `release-guard` | `Release guard` | reports the release comparison from that plan |
+| `release-guard` | `Release guard` | for a possible Release PR only: fails unless that plan's release comparison conforms for the validated head ([details](../releases.md#the-release-guard-check)) |
 | `preflight` | `Verify build prerequisites (<runner>)` | checks toolchains and tools per selected OS; runs no tests |
 | `build` | automatic: `build (<producer>)` | prepares test archives (see below) |
 | `area-ci` | automatic: `area-ci (<area directory>)` | one entry per selected package area |
@@ -1419,6 +1432,97 @@ print(t.derived_edges(nd) == t.resolved_edges(full))"
 
 It must print `True`. A recurring check on the real workspace is deliberately not scheduled, so
 a manifest change that makes the two diverge is found by this command, not by CI.
+
+### What the planner decides
+
+The planner (`scripts/ci/affected_scope.py`) turns one request into the resolved plan: which
+**cells** (one package, one environment, one gate such as `lint`, `check`, or `L1`) must run,
+which may reuse earlier evidence, and how they are dispatched. The hook, `just ci-local`,
+`just ci-seed`, `just cross-check`, the CI scope and promotion jobs, and the release workflow all
+take their work from that plan; none of them decides scope on its own. A request is the change
+(three path lists, or `--all`), the event, and any proof or anchors the caller holds.
+
+The rules below are the planner's contract. Any change to the planner, and any reimplementation
+of it, must produce the same plan for the same request.
+
+| Concern | Rule | What you see in the plan |
+| --- | --- | --- |
+| Event scheduling | Only environments the event schedules own cells. A pull request plans Linux and macOS; a push to `main` or a manual run plans all four; the `ci:all-os` label (`--all-environments`) plans all four for a pull request. An environment kept only to build archives for another owns no cells. A caller's event name is not proof that its work passed. | `environments`, `deferred_environments`, `proven_environments`, `producing_environments` |
+| Changed inputs | A changed file selects the package that owns it as source, a package whose shipped code embeds it, and, narrowed to exactly those tests, a package whose tests read it ([details](../cicd/test-inputs.md)). A manifest, the lockfile, a document, or a Just recipe is never a blanket trigger for the workspace. Files under the internal `prompts/` folders select nothing. | `packages[].selection_reason`, `change_inventory` |
+| Dependencies | An unchanged package that depends directly on a changed one is reported by name and compiled inside the changed package's Linux `check` cell. It gets no cells and no area of its own, and that check never reuses package-only evidence. Ordinary dependencies and transitive dependents are not selected. | `reverse_dependencies`, a `check` cell's `dependents` and `reusable: false` |
+| Compile and test coverage | Declared target kinds, features, L2 backends, companion suites, and native prerequisites decide each cell's work. Every executing test cell names one build, compiled by its native producer. A passing L1 can satisfy a `check` cell on the same environment, but never the reverse. A reused cell stays in the plan with its proof. | `cells[].target_kinds`, `compile_coverage_from`, `builds`, `accepted_evidence` |
+| Post-merge coverage | Each scheduled environment is planned from the diff since its own certified anchor, or in full when it has none. A changed coverage contract selects the cell again, and a qualifying failure or conflict reopens an inherited cell. | `coverage_anchors`, `required_cells`, `inherited_cells`, `reopened_cells` |
+| Gaps and skips | A governed capability gap is its own state, never a pass. The plan snapshots the skip baseline it was evaluated against. A missing report is still missing proof, even when a skip approval names the test. | `policy_gaps`, `skip_policy` |
+| Constraints | A host's execution bans apply after evidence, to work it still owes. They are never published as shared scheduling policy. | `prohibited_cells` |
+| Release readiness | The named candidates are checked for release eligibility and planned on all four environments, with lint and `check` on Linux only. Release authorization verifies its own evidence. A pull request or post-merge plan with a trusted release comparison records the release guard's verdict. | `release_scope`, `release_comparison` |
+| Dispatch | Rows, build owners, preflight runners, the job estimate, and the legacy `scope.json` outputs are all derived from the same plan. An area may dispatch at most 256 rows, an area's row document at most 16 KiB, and all row documents together at most 512 KiB. An invalid plan is refused before any runnable output is written. | `rows`, `preflight_os`, `job_estimate` |
+
+For example, take a library `alpha-core` with no example or bench target and its unchanged
+consumer `beta-app`, and change only `alpha/lib/src/lib.rs`:
+
+- On a pull request, the plan has `alpha-core`'s lint, L1, and one Linux `check` cell whose
+  `dependents` is `["beta-app"]`. `beta-app` has no cell of its own.
+- On the push that lands it, with the pull request's run as proof, Linux and macOS move to
+  `proven_environments`. Windows and WSL2 run L1, and Linux appears only in
+  `producing_environments` as WSL2's archive producer. No Linux `check` cell is planned, because
+  Linux owns no cells on that push.
+
+#### Check a planner change against the frozen corpus
+
+`ci-planner/tests/fixtures/reference/` holds real pushes and focused synthetic requests, each with
+everything the planner read: the files and directory listings it observed, the `cargo metadata`
+output, every Git and build-key subprocess with its answer, the fixed answers of the evidence
+verifier and release guard, its argv and argument files, and the policy date. Each case also holds
+the plan and stdout the planner produced. Replaying a case needs no network, no Cargo, and no Git
+history:
+
+```sh
+python3 -I ci-planner/tests/fixtures/reference/capture.py --check
+```
+
+The command prints `ok` or `FAIL` for each case and exits 1 if any case differs. A planner change
+that moves a plan on purpose recaptures the corpus in the same change
+(`python3 -I ci-planner/tests/fixtures/reference/capture.py`) and explains the difference.
+`ci-planner/tests/fixtures/reference/README.md` lists the cases.
+
+#### Planned: one Rust planner and published selections
+
+**Planned.** The planner moves to a Rust library and command, `ci-planner` and `ci-planner-cli`,
+which the hook calls in-process and CI runs as a pinned, checksummed release asset. The rules
+above do not change, and the resolved plan keeps its fields and canonical bytes. What changes is
+how a calculated selection is reused:
+
+- The selection, the plan before evidence and local bans are applied, is stored at
+  `rb/plans/sha256/{digest}` in the evidence bucket. A lookup record at
+  `rb/plans/context/sha256/{context-digest}.json` names it for one complete planning context:
+  repository, integration ref, base, head, tree, the full change inventory, event and overrides,
+  any proof that removed environments, the planner and policy identity, the effective approvals,
+  and the plan and build-key versions.
+- A hit skips package discovery. Current evidence is still verified for every selected cell, and
+  local bans are applied afterwards, so evidence can restore a cell that an earlier run reused.
+  Post-merge selection is always calculated afresh, because its inherited coverage depends on
+  current evidence.
+- Only the protected ingestion job writes selections and lookup records. A host sends its
+  committed selection in an `evidence/inbox/{id}` submission, and a trusted default-branch run
+  hands its selection to ingestion. Two publishers that disagree leave the first record in place
+  and an immutable conflict marker at `rb/plans/conflicts/sha256/{context-digest}.json`, which
+  disables reuse for that context.
+- A missing, invalid, stale, or conflicting candidate costs a recalculation; it never removes
+  work. An invalid request fails the scope job before dispatch.
+- The scope receipt on `refs/notes/ci-local/scope` stays the reuse path until the change that
+  switches every planner caller at once. After that change nothing reads or writes the note.
+
+```mermaid
+flowchart TD
+    Request[Request and complete planning context] --> Lookup{Valid published selection?}
+    Lookup -->|yes, ordinary request| Load[Load the stored selection]
+    Lookup -->|no, unavailable, or post-merge| Select[Calculate the selection]
+    Load --> Verify[Verify current evidence for every selected cell]
+    Select --> Verify
+    Verify --> Apply[Apply verified decisions, then local bans]
+    Apply --> Project[Validate the final plan and derive dispatch outputs]
+    Select -.->|trusted committed selection| Publish[Submit for protected publication]
+```
 
 ### One native owner compiles, every tier consumes
 

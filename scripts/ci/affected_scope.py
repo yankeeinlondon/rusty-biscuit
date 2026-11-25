@@ -19,6 +19,7 @@ and build-owner lists `ci-rollup` reads.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import copy
 import json
 import os
@@ -4959,6 +4960,7 @@ def calculate_scope(
     release_eligible: frozenset[str] = frozenset(),
     plan_generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
     selected_environments: Sequence[str] | None = None,
+    inventory_changes: tuple[Sequence[str], Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """The canonical resolved plan for one event.
 
@@ -5015,6 +5017,12 @@ def calculate_scope(
     (`local_evidence.verify_cells`). Without groups the single
     `files`/`force_all` selection applies to every scheduled environment,
     exactly as before.
+
+    `inventory_changes` is the `(files, deleted)` the change inventory
+    reports when the selection reads a narrower diff: a conforming release
+    comparison selects only the work before its tested base, yet the plan
+    still describes the event's actual diff. A group carries its own as
+    `inventory`.
 
     `release_packages` resolves a release-readiness plan instead of a diff's:
     the named workspace members are selected as if their source changed, on
@@ -5091,6 +5099,7 @@ def calculate_scope(
         renamed_from: Sequence[str],
         force_all: bool,
         cell_environments: list[dict[str, Any]],
+        inventory_of: tuple[Sequence[str], Sequence[str]] | None = None,
     ) -> dict[str, Any]:
         """One diff's selection over `cell_environments`: packages and cells.
 
@@ -5290,6 +5299,7 @@ def calculate_scope(
                 package_record["dependent_seam"] = seam
             package_records.append(package_record)
 
+        described, described_deleted = inventory_of or (files, deleted)
         inventory = (
             {
                 "diff_available": False,
@@ -5299,7 +5309,7 @@ def calculate_scope(
                 ),
             }
             if release_packages is not None
-            else change_inventory(files, full_scope, deleted)
+            else change_inventory(described, full_scope, described_deleted)
         )
         # Already-selected is the other half of the contract and needs no code: the
         # owner's ordinary lint cell carries the guard because its manifest declares
@@ -5381,6 +5391,7 @@ def calculate_scope(
             "deleted": list(deleted),
             "renamed_from": list(renamed_from),
             "full": force_all,
+            "inventory": inventory_changes,
         }]
     else:
         groups = list(coverage_groups)
@@ -5417,6 +5428,7 @@ def calculate_scope(
             group["renamed_from"],
             group["full"],
             [by_name[name] for name in group["environments"]],
+            group.get("inventory"),
         ))
         for group in groups
     ]
@@ -7194,13 +7206,140 @@ def read_evidence_rejections(source: str | None) -> list[str]:
     return document
 
 
+#: The forge comparison's reasons for each of its outcomes, as
+#: `evidence-client release comparison` writes them. Its failures are the
+#: plan's `unavailable` reasons.
+COMPARISON_REASONS: dict[str, tuple[str, ...]] = {
+    "ordinary": ("ordinary-change",),
+    "verified": ("verified",),
+    "unavailable": schema.RELEASE_COMPARISON_REASONS["unavailable"],
+}
+
+
+def read_release_comparison(path: str, head: str) -> dict[str, Any]:
+    """The forge comparison document at `path`, for the planned `head`.
+
+    A `verified` comparison carries every field and a non-empty sorted
+    package set; an `ordinary` one carries none beyond its outcome; an
+    `unavailable` one may name its pull request.
+
+    ## Errors
+
+    Raises ``RuntimeError`` or ``release_path.ReleasePathError`` for a shape
+    the comparison client never writes, before any guard runs.
+    """
+    import release_path
+
+    where = "release comparison"
+    document = schema.loads_strict(Path(path).read_text(encoding="utf-8"))
+    optional = ("pr", "base", "base_tree", "head_tree", "packages")
+    release_path._exact(document, where, ("schema_version", "head", "outcome", "reason"), optional)
+    if release_path.req_int(document, "schema_version") != 1:
+        raise RuntimeError(f"{where}.schema_version must be 1")
+    if release_path.req_sha(document, "head") != head:
+        raise RuntimeError(f"{where}.head is not the planned head")
+    outcome = release_path._one_of(document["outcome"], f"{where}.outcome", tuple(COMPARISON_REASONS))
+    release_path._one_of(document["reason"], f"{where}.reason", COMPARISON_REASONS[outcome])
+    carried = [key for key in optional if key in document]
+    if outcome == "ordinary" and carried:
+        raise RuntimeError(f"{where} is ordinary and carries {', '.join(carried)}")
+    if outcome == "unavailable" and carried not in ([], ["pr"]):
+        raise RuntimeError(f"{where} is unavailable and carries more than its pull request")
+    if outcome == "verified" and carried != list(optional):
+        raise RuntimeError(f"{where} is verified and lacks {', '.join(sorted(set(optional) - set(carried)))}")
+    if "pr" in document:
+        release_path._positive(document, where, "pr")
+    if outcome == "verified":
+        for key in ("base", "base_tree", "head_tree"):
+            release_path.req_sha(document, key)
+        names = list(release_path._strings(document["packages"], f"{where}.packages"))
+        if not names or names != sorted(set(names)):
+            raise RuntimeError(f"{where}.packages must be a non-empty, sorted set of names")
+    return document
+
+
+@contextlib.contextmanager
+def committed_reader(root: Path, commit: str, tracked: frozenset[str]):
+    """A test-input reader over `commit`'s tree, through one `git cat-file --batch`.
+
+    A path outside `tracked`, or a blob that is not UTF-8, reads as absent,
+    exactly as `worktree_reader` treats a missing or undecodable file.
+    """
+    process = subprocess.Popen(
+        ["git", "cat-file", "--batch"], cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+    )
+    assert process.stdin is not None and process.stdout is not None
+
+    def read(path: str) -> str | None:
+        if path not in tracked or "\n" in path:
+            return None
+        process.stdin.write(f"{commit}:".encode() + os.fsencode(path) + b"\n")
+        process.stdin.flush()
+        header = process.stdout.readline().split()
+        if len(header) != 3:
+            raise RuntimeError(f"git cat-file cannot read tracked {path!r} at {commit[:9]}")
+        data = process.stdout.read(int(header[2]))
+        process.stdout.read(1)
+        if header[1] != b"blob":
+            return None
+        try:
+            return data.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+
+    try:
+        yield read
+    finally:
+        process.stdin.close()
+        process.stdout.close()
+        process.wait(timeout=120)
+
+
+def changelog_input(
+    root: Path,
+    head: str,
+    changelogs: Sequence[str],
+    packages: dict[str, dict[str, Any]],
+    policy: dict[str, dict[str, Any]],
+) -> str | None:
+    """The first of `changelogs` that compiled code at `head` embeds or a test reads.
+
+    The same search ordinary selection runs (`test_input_references`, with
+    `select_group`'s package and policy arguments), over the committed
+    candidate tree rather than the checkout, Markdown transclusion included.
+    """
+    listing = subprocess.run(
+        ["git", "ls-tree", "-rz", "--name-only", head], cwd=root, check=True,
+        capture_output=True, timeout=120,
+    ).stdout
+    tracked = frozenset(os.fsdecode(path) for path in listing.split(b"\0") if path)
+    tops = {path.split("/", 1)[0] for path in changelogs if "/" in path}
+    documents = sorted(path for path in tracked if path.endswith(".md") and path.split("/", 1)[0] in tops)
+    with committed_reader(root, head, tracked) as read:
+        references = test_input_references(
+            changelogs, root, packages, read,
+            frozenset(name for name, record in policy.items() if record.get("l1_include_slow")),
+            declared_source_inputs(policy), documents=documents,
+        )
+    return references[0].path if references else None
+
+
 def release_comparison(
     args: argparse.Namespace,
     root: Path,
     packages: dict[str, dict[str, Any]],
     policy: dict[str, dict[str, Any]],
 ) -> dict[str, Any] | None:
-    """Verify the trusted forge comparison and check candidate changelog inputs."""
+    """The plan's `release_comparison`, or `None` for an ordinary change.
+
+    A verified forge comparison runs the trusted guard once over its base and
+    the planned head. Anything that cannot be verified — a malformed
+    comparison, a guard error, a verdict that binds other objects — is
+    `unavailable` with no verdict, so the selection stays ordinary. A
+    conforming verdict whose package set differs from the comparison's, or
+    whose changelog compiled code reads, is rejected and keeps its verdict.
+    """
     if args.release_comparison is None:
         return None
     import release_path
@@ -7209,95 +7348,93 @@ def release_comparison(
         "head": args.head, "outcome": "unavailable", "reason": "comparison-unavailable",
         "applied_environments": [],
     }
+    failures = (ValueError, RuntimeError, OSError, release_path.ReleasePathError, subprocess.SubprocessError)
     try:
-        document = schema.loads_strict(Path(args.release_comparison).read_text(encoding="utf-8"))
-        release_path._exact(document, "release comparison", ("schema_version", "head", "outcome", "reason"),
-                            ("pr", "base", "base_tree", "head_tree", "packages"))
-        if release_path.req_int(document, "schema_version") != 1 or release_path.req_sha(document, "head") != args.head:
-            raise RuntimeError("comparison schema or head mismatch")
-        status = release_path._one_of(document["outcome"], "release comparison.outcome",
-                                     ("ordinary", "unavailable", "verified"))
-        if status == "ordinary":
-            return None
-        if "pr" in document:
-            result["pr"] = release_path._positive(document, "release comparison", "pr")
-        if status == "unavailable":
-            reason = release_path.req_str(document, "reason")
-            if reason in {"record-invalid", "record-missing", "association-mismatch", "stale-base", "tree-mismatch"}:
-                result["reason"] = reason
-            return result
-        if "pr" not in result or args.event not in ("pull_request", "push", "workflow_dispatch"):
-            raise RuntimeError("verified release comparison needs the pull request and supported event")
-        result["base"] = release_path.req_sha(document, "base")
-        if args.event == "pull_request" and result["base"] != args.base:
-            raise RuntimeError("comparison base does not match the pull request plan")
-        verdict = release_path._guard(release_path.Runner(), root, args.release_guard, result["base"], args.head)
-        if any(verdict[key] != release_path.req_sha(document, key) for key in ("base_tree", "head_tree")):
-            raise RuntimeError("guard and forge comparison cite different trees")
+        document = read_release_comparison(args.release_comparison, args.head)
+    except failures as error:
+        print(f"release comparison: {error}", file=sys.stderr)
+        return result
+    if document["outcome"] == "ordinary":
+        return None
+    if "pr" in document:
+        result["pr"] = document["pr"]
+    if document["outcome"] == "unavailable":
+        return {**result, "reason": document["reason"]}
+    try:
+        if args.event not in ("pull_request", "push", "workflow_dispatch"):
+            raise RuntimeError(f"a release comparison does not apply to event {args.event!r}")
+        if args.event == "pull_request" and document["base"] != args.base:
+            raise RuntimeError("the comparison's base is not the pull request's base")
+        result["base"] = document["base"]
+        # `_guard` binds the verdict's commits and trees to Git and its exit
+        # status to its outcome; the forge comparison must name the same trees.
+        verdict = release_path._guard(release_path.Runner(), root, args.release_guard, document["base"], args.head)
+        problems = schema.release_verdict_problems("release-guard", verdict)
+        if problems:
+            raise RuntimeError("; ".join(problems))
+        if (verdict["base_tree"], verdict["head_tree"]) != (document["base_tree"], document["head_tree"]):
+            raise RuntimeError("the guard and the forge comparison cite different trees")
         result["verdict"] = verdict
         if verdict["outcome"] == "rejected":
             return {**result, "outcome": "rejected", "reason": "guard-rejected"}
-        if tuple(p["name"] for p in verdict["packages"]) != release_path._strings(document["packages"], "release comparison.packages"):
+        if [entry["name"] for entry in verdict["packages"]] != document["packages"]:
             return {**result, "outcome": "rejected", "reason": "package-selection"}
-        paths = [p["changelog"] for p in verdict["packages"]]
-        # The same test-input index as ordinary scope scans the exact committed
-        # candidate, including Markdown transclusion routes.
-        listing = subprocess.run(
-            ["git", "ls-tree", "-rz", "--name-only", args.head], cwd=root, check=True,
-            capture_output=True, timeout=120,
-        ).stdout
-        tracked = {os.fsdecode(path) for path in listing.split(b"\0") if path}
-
-        def committed(path: str) -> str | None:
-            if path not in tracked:
-                return None
-            content = subprocess.run(["git", "show", f"{args.head}:{path}"], cwd=root,
-                                     capture_output=True, check=True, timeout=120).stdout
-            return content.decode("utf-8")
-
-        tops = {path.split("/", 1)[0] for path in paths if "/" in path}
-        documents = sorted(path for path in tracked if path.endswith(".md") and path.split("/", 1)[0] in tops)
-        references = test_input_references(
-            paths, root, packages, committed,
-            frozenset(name for name, record in policy.items() if record.get("l1_include_slow")),
-            declared_source_inputs(policy), documents=documents,
-        )
-        if references:
-            return {**result, "outcome": "rejected", "reason": "changelog-input", "path": references[0].path}
-        return {**result, "outcome": "conforming", "reason": "verified"}
-    except (ValueError, RuntimeError, OSError, release_path.ReleasePathError, subprocess.SubprocessError) as error:
+        path = changelog_input(root, args.head, [entry["changelog"] for entry in verdict["packages"]],
+                               packages, policy)
+    except failures as error:
         print(f"release comparison: {error}", file=sys.stderr)
         result.pop("verdict", None)
         return result
+    if path is not None:
+        return {**result, "outcome": "rejected", "reason": "changelog-input", "path": path}
+    return {**result, "outcome": "conforming", "reason": "verified"}
 
 
 def release_diff(
-    args: argparse.Namespace, root: Path, verdict: dict[str, Any] | None,
+    args: argparse.Namespace, root: Path, comparison: dict[str, Any] | None,
     groups: list[dict[str, Any]] | None,
 ) -> list[str] | None:
-    """Select the debt through H while keeping the admitted commit and anchors."""
-    if verdict is None or verdict["outcome"] != "conforming" or args.all:
+    """Narrow a conforming release's selection to the work before its tested base H.
+
+    A pull request at exactly H..head owes nothing; a push's direct range, or
+    an incremental anchor group, whose start is H or an ancestor of H owes
+    the diff from that start to H. Recomputing that diff keeps an earlier edit
+    to a manifest or lockfile the release also touched, which subtracting the
+    release's paths would lose. Full groups, incomparable anchors, an explicit
+    full run, and every other event keep their ordinary selection. The diff is
+    replaced in `args` (one range) or in each narrowed group, which keeps its
+    untrimmed `inventory`.
+
+    ## Returns
+
+    The environments whose selection was narrowed, or `None` for every
+    planned environment when the plan's one range was.
+    """
+    if comparison is None or comparison["outcome"] != "conforming" or args.all:
         return []
-    release_base = verdict["base"]
-    if args.event == "pull_request" and groups is None:
-        args.files, args.deleted, args.renamed_from = [], [], []
-        return None
-    if args.event != "push" and not (args.event == "workflow_dispatch" and groups is not None):
-        return []
+    tested = comparison["base"]
     if groups is None:
-        if args.base != NULL_OID and git_is_ancestor(args.base, release_base, root):
-            args.files, args.deleted, args.renamed_from = git_changes(args.base, release_base, root)
-            return None
+        if args.event == "pull_request":
+            debt: tuple[list[str], list[str], list[str]] = ([], [], [])
+        elif args.event == "push" and args.base != NULL_OID and git_is_ancestor(args.base, tested, root):
+            debt = git_changes(args.base, tested, root)
+        else:
+            return []
+        args.files, args.deleted, args.renamed_from = debt
+        return None
+    if args.event not in ("push", "workflow_dispatch"):
         return []
     applied = []
     for group in groups:
         if group["full"]:
             continue
         anchor = next(iter(group["anchors"].values()))["anchor"]
-        if git_is_ancestor(anchor, release_base, root):
-            files, deleted, renamed = git_changes(anchor, release_base, root)
-            group.update(files=files, deleted=deleted, renamed_from=renamed)
-            applied.extend(group["environments"])
+        if not git_is_ancestor(anchor, tested, root):
+            continue
+        group["inventory"] = (group["files"], group["deleted"])
+        files, deleted, renamed = git_changes(anchor, tested, root)
+        group.update(files=files, deleted=deleted, renamed_from=renamed)
+        applied.extend(group["environments"])
     return sorted(applied)
 
 
@@ -7356,6 +7493,7 @@ def main() -> None:
         if args.release_comparison and groups is None and args.base != NULL_OID:
             args.files, args.deleted, args.renamed_from = git_changes(args.base, args.head, root)
         comparison = release_comparison(args, root, workspace_packages(metadata), policy)
+        untrimmed = (list(args.files), list(args.deleted))
         applied = release_diff(args, root, comparison, groups)
         plan = calculate_scope(
             args.files,
@@ -7389,11 +7527,15 @@ def main() -> None:
                 if args.plan_generation is None
                 else args.plan_generation
             ),
+            inventory_changes=untrimmed if comparison is not None else None,
         )
         if comparison is not None:
             planned = {environment["name"] for environment in plan["environments"]}
             comparison["applied_environments"] = sorted(planned if applied is None else planned.intersection(applied))
             plan["release_comparison"] = comparison
+            problems = schema.validate_resolved_plan(plan)
+            if problems:
+                raise RuntimeError("invalid release comparison projection: " + "; ".join(problems))
     if args.plan_out:
         Path(args.plan_out).write_text(schema.canonical(plan), encoding="utf-8")
     # The legacy projection drops `release_scope`, which is the point of the mode.

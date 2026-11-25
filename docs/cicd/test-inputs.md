@@ -73,9 +73,12 @@ schedules nothing, even where a test names the file
 
 Their tests are opt-in. Each package that has them declares a `prompt-tests`
 feature, which no CI configuration and no `just test` recipe enables, and
-`just test-prompts` runs them and reports failures without failing. A test
-whose subject is a package's own behavior, and that only needs a realistic
-prompt as input, reads a frozen copy instead: `tests/fixtures/frozen_prompts/`
+`just test-prompts` runs them and reports failures without failing. The
+release notes action's check of `prompts/release.md` is a separate Node file,
+`.github/actions/draft-release-notes/prompt.test.ts`, that only that recipe
+runs; the action's normal suite commits its prompts to temporary Git
+fixtures. A test whose subject is a package's own behavior, and that only
+needs a realistic prompt as input, reads a frozen copy instead: `tests/fixtures/frozen_prompts/`
 holds it byte-for-byte at its repository-relative path, and the copy is
 deliberately not kept in step with the live prompt.
 
@@ -123,6 +126,33 @@ any segment), never from the binary's name: `biscuit-tui-cli::level2` holds
 L1 tests. A helper gets no unit only when its binary holds no L1 test at all.
 A target whose `required-features` the package's CI `features` do not
 enable gets no unit either, because the L1 cell never compiles it.
+
+### How changed paths reach the planner
+
+Every caller gives the planner the same three lists, derived from one
+`git diff --name-status -z base head`:
+
+| List | Holds | Read for |
+|---|---|---|
+| changed | every path the diff names, a rename's destination included | source ownership and test inputs |
+| deleted | the removed paths, a subset of changed | the change inventory and the archive-path guard |
+| renamed from | a rename's old path, never in changed | tests that still name the file that moved away |
+
+For example, a commit that deletes `gone.rs` and renames `old.md` to
+`new.md` produces this NUL-delimited argument tail (`␀` marks each NUL):
+
+```text
+--deleted␀gone.rs␀--renamed-from␀old.md␀--␀gone.rs␀new.md␀
+```
+
+The tail always ends with `--` and the changed paths, so an empty diff is
+still a well-formed `--␀`. Because each path is its own NUL-terminated record,
+a path with a space or a newline, or one that starts with `-`, arrives
+intact. `ci.yml` and `just ci-local` read the tail into the planner's argv;
+the pre-push hook passes it as a file with `--arguments-file`, because a
+large diff outgrows what one command line can carry. `just ci-local` diffs
+the working tree against the merge base and adds untracked files to the
+changed list; they are never deletions.
 
 ## What gets scheduled
 
@@ -268,4 +298,9 @@ skill.
 | Completion check | `without_narrowing` in `scripts/ci/completion.py` |
 | Receipts and verification | `record_cells`, `_resolve_narrowed` in `scripts/ci/local_evidence.py` |
 | Field contracts | `.github/ci/schemas/README.md` (`test_filter`) |
-| Design record | `fixes/2026-09-22-test-input-blind-spot/spec.md` |
+| Frozen planner cases | `ci-planner/tests/fixtures/reference/` (see [What the planner decides](../topics/ci-cd.md#what-the-planner-decides)) |
+
+**Planned:** the index and selection move into the Rust `ci-planner`
+library with the same rules, and `scripts/ci/test_inputs.py` is removed.
+`scripts/ci/diff_scope.py` stays only for the NUL argument file of
+`just ci-local`'s worktree previews.

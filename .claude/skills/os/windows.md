@@ -17,6 +17,14 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   prompts off argv with Goose's `--instructions -` stdin mode. Test with the
   full shipped prompt because a small provider probe stays below the limit.
 
+- **Point Git's global config at `NUL`, not at Node's `os.devNull`.** Node's
+  `os.devNull` is `\\.\nul` on Windows, and Git for Windows refuses it as
+  `GIT_CONFIG_GLOBAL` (`fatal: unable to access '\\.\nul': Invalid
+  argument`, exit 128), so every Git call fails. `NUL` works, as Rust tests
+  here already pass it. `.github/actions/draft-release-notes/notes.ts` picks
+  `NUL` on `win32` and `/dev/null` elsewhere. Python's `os.devnull` is `nul`
+  and works.
+
 - **Environment variable names are case-insensitive.** Matching an exact
   spelling while iterating `env::vars()` misses `Path`/`PATH`; compare
   ASCII-case-insensitively. `env::var_os("PATH")` is fine.
@@ -266,11 +274,21 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   and `just.exe` per test; hard-linked, the canonical L1 recipe test went
   4.75 → 3.7 s alone and the relocation tests 1.9 → 1.3 s on `build-win`.
   Writing the copy is cheap (8–20 ms for a 19 MB exe); the scan is on launch.
+  For a large binary a new hard-link name is not enough: a fresh link to the
+  35 MB debug `ci-build.exe`, already run from another link, took about
+  0.45 s at its first launch every time, and later launches from the same
+  path did not. The `build-ci-build` setup script (`_ci_build_for_tests`)
+  therefore launches the shipped path once, and the feature-attribution
+  tests run that path itself rather than a private link (the wrapped-build
+  test went 5.06 → about 4.0 s alone with the changes around it).
 - **Each `just <recipe>` call costs about 0.25 s on `build-win`, against
   0.04 s for `just --summary` or `bash -c true`.** The run evaluates the
-  load-time backticks (`_recipe_bash_bin` in `just/shell.just`,
-  `KACHE_MIN_VERSION` in the root justfile), each a recipe shell, before the
-  recipe's own script starts. A nested `just` inherits `_recipe_bash_bin`
+  load-time backticks (`_recipe_bash_bin` in `just/shell.just`), each a
+  recipe shell, before the recipe's own script starts. Read a file with
+  `read()` rather than a `cat` backtick: the root justfile's
+  `KACHE_MIN_VERSION` and `just/spec.just`'s unused `date +%F` were two more
+  backticks per start, and removing them took the canonical L1 recipe test
+  (`ci-build-archive`) from 3.75 to 1.7 s alone. A nested `just` inherits `_recipe_bash_bin`
   through the exported `BISCUIT_RECIPE_BASH_BIN` and skips its backtick, which
   brought a nested start to about 0.15 s. A tier recipe nests about ten such
   calls (`_storage_preflight` alone is 0.6 s), so one `just _test` in archive
@@ -306,7 +324,11 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   every `rustc`. Bash itself still sees the empty value (`${RUSTC_WRAPPER-unset}`
   prints nothing); `env` in the same shell does not list it. Write the
   override into the fixture workspace's `.cargo/config.toml`
-  (`rustc-wrapper = ""`), which outranks the host config.
+  (`rustc-wrapper = ""`), which outranks the host config. An empty
+  `rustc-wrapper` also turns off Cargo's rustc information cache
+  (`failed to calculate rustc fingerprint`), so every Cargo command there
+  probes the compiler again; it suits a fixture that is built, not one
+  resolved by many `cargo tree` calls.
 - **A Python helper process costs far more than its interpreter start.**
   Measured on `build-win` (Python 3.13): `python -c pass` about 21 ms, about
   45 ms when a Git Bash recipe starts it. With `PYTHONDONTWRITEBYTECODE=1` and
@@ -338,6 +360,15 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   cannot fit 5 s there; ask each question at its own boundary (recipe run
   directly, hook with a modeled gate, verifier over seeded evidence) and pin
   the boundaries to each other.
+- **Ten process-heavy tests at once saturate `build-win`.** In the
+  `repo-deps` package run, ten `ci-push`/`ci-build` tests that each start
+  dozens of processes held its 12 logical CPUs at 100% (run queue 10-35) and
+  pushed 2.7-4.2 s tests to 5-7 s. Capping them at four, started after the
+  cheap tests, brought the slowest to 4.4 s (`repo-deps-processes-windows`
+  in `.config/nextest.toml`; `rust-testing`'s test-speed.md section 11).
+  Sample load during the run (`Get-Counter '\System\Processor Queue
+  Length'`) before blaming contention: idle CPU with stalled tests is a
+  wait, such as an un-faked network call.
 - **Batch `git` reads in a Python helper.** One
   `git cat-file --batch-check=%(objectname)` answers every
   `rev-parse --verify` a helper makes and whether a ref exists (an absent

@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import argparse
 import contextlib
+import hashlib
 import io
 import itertools
 import json
@@ -12386,32 +12388,52 @@ class ReleaseEligibilityTests(unittest.TestCase):
 
 
 class ReleaseComparisonTests(unittest.TestCase):
+    """`--release-comparison` projects the trusted guard verdict and trims by range.
+
+    One history: an older `anchor`; then H (`base`), which edits
+    `alpha-core`'s source, its manifest, and the lockfile a `beta-app` test
+    reads; then A (`head`), the release edit that bumps that manifest and
+    lockfile entry and adds a changelog section. A manifest selects nothing
+    by itself, so the lockfile test's narrowed Ubuntu L1 cell is what shows
+    whether a range kept a path the release also touched. The guard is faked
+    at its process boundary (`release_path.Runner`), so `_guard`'s own
+    validation reads every verdict; Git, the planner, and the plan validator
+    are real.
+    """
+
+    PR = 8
+    CHANGELOG = "alpha/lib/CHANGELOG.md"
+    MANIFEST = "alpha/lib/Cargo.toml"
+    LOCK = "Cargo.lock"
+    LOCK_READER = ("beta-app", "ubuntu-latest", "L1")
+
     def setUp(self) -> None:
-        from argparse import Namespace
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name).resolve()
-        self.metadata, self.environments, self.policy = release_fixture_workspace(self.root)
+        self.scratch = Path(self.temp.name).resolve()
+        self.root = self.scratch / "repo"
+        self.root.mkdir()
+        self.metadata, _, self.policy = release_fixture_workspace(self.root)
+        shutil.copyfile(ROOT / ".github" / "ci" / "environments.json",
+                        self.root / ".github" / "ci" / "environments.json")
+        reader = next(p for p in self.metadata["packages"] if p["name"] == "beta-app")  # type: ignore[index]
+        reader["targets"] = [{"kind": ["test"], "name": "lock", "crate_types": ["bin"],
+                              "src_path": str(self.root / "beta/app/tests/lock.rs")}]
         self.git("init", "-q")
-        self.notes = self.root / "alpha/lib/CHANGELOG.md"
-        self.notes.parent.mkdir(parents=True, exist_ok=True)
-        self.notes.write_text("## [0.1.0]\n\nHistorical notes.\n", encoding="utf-8")
-        self.debt = self.root / "alpha/lib/Cargo.toml"
-        self.debt.write_text("[package]\nname = 'alpha-core'\nversion = '0.1.0'\n", encoding="utf-8")
+        self.write("beta/app/tests/lock.rs",
+                   "#[test]\nfn lock() {\n    let _ = std::fs::read_to_string(\n"
+                   '        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock"));\n}\n')
+        self.write(self.CHANGELOG, "## [0.1.0]\n\nHistorical notes.\n")
+        self.write(self.MANIFEST, "[package]\nname = 'alpha-core'\nversion = '0.1.0'\n")
+        self.write(self.LOCK, "version = 4\n\n[[package]]\nname = 'alpha-core'\nversion = '0.1.0'\n")
         self.anchor = self.commit()
-        self.debt.write_text(self.debt.read_text() + "# policy effect in the earlier range\n", encoding="utf-8")
+        self.write(self.MANIFEST, (self.root / self.MANIFEST).read_text() + "# an earlier edit\n")
+        self.write(self.LOCK, (self.root / self.LOCK).read_text()
+                   + "\n[[package]]\nname = 'third-party'\nversion = '1.0.1'\n")
+        self.write("alpha/lib/src/lib.rs", "pub fn earlier() {}\n")
         self.base = self.commit()
-        self.debt.write_text(self.debt.read_text().replace("0.1.0", "0.1.1"), encoding="utf-8")
-        self.notes.write_text("## [0.1.1]\n\nReviewed notes.\n\n" + self.notes.read_text(), encoding="utf-8")
-        self.head = self.commit()
-        self.comparison_file = self.root / "comparison.json"
-        self.args = Namespace(release_comparison=str(self.comparison_file), release_guard="guard", head=self.head,
-                              base=self.base, event="push", all=False, files=["alpha/lib/Cargo.toml"],
-                              deleted=[], renamed_from=[])
-        self.verdict = {"outcome": "conforming", "base": self.base, "head": self.head,
-                        "base_tree": self.git("rev-parse", f"{self.base}^{{tree}}"),
-                        "head_tree": self.git("rev-parse", f"{self.head}^{{tree}}"),
-                        "packages": [{"name": "alpha-core", "changelog": "alpha/lib/CHANGELOG.md"}]}
+        self.head = self.release_edit()
+        self.guard_calls: list[list[str]] = []
 
     def git(self, *args: str) -> str:
         return subprocess.run(
@@ -12422,55 +12444,522 @@ class ReleaseComparisonTests(unittest.TestCase):
             env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
         ).stdout.strip()
 
+    def write(self, path: str, text: str) -> None:
+        (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / path).write_text(text, encoding="utf-8")
+
     def commit(self) -> str:
         self.git("add", "--all")
         self.git("commit", "-qm", "fixture")
         return self.git("rev-parse", "HEAD")
 
-    def compare(self, package_names: list[str]) -> dict:
+    def release_edit(self) -> str:
+        """Commit the release edit on the checkout's head: version and changelog."""
+        for path in (self.MANIFEST, self.LOCK):
+            self.write(path, (self.root / path).read_text().replace("0.1.0", "0.1.1"))
+        self.write(self.CHANGELOG, "## [0.1.1]\n\nReviewed notes.\n\n" + (self.root / self.CHANGELOG).read_text())
+        return self.commit()
+
+    def tree(self, commit: str) -> str:
+        return self.git("rev-parse", f"{commit}^{{tree}}")
+
+    def comparison(self, **changes: object) -> dict[str, object]:
+        """The forge's verified comparison of H and A; a `None` change drops the field."""
+        document: dict[str, object] = {
+            "schema_version": 1, "head": self.head, "outcome": "verified", "reason": "verified",
+            "pr": self.PR, "base": self.base, "base_tree": self.tree(self.base),
+            "head_tree": self.tree(self.head), "packages": ["alpha-core"],
+        }
+        document.update(changes)
+        return {key: value for key, value in document.items() if value is not None}
+
+    def verdict(self, outcome: str = "conforming", **changes: object) -> dict[str, object]:
+        """`release-guard check`'s verdict over H and A."""
+        conforming = outcome == "conforming"
+        document: dict[str, object] = {
+            "schema_version": 1, "base": self.base, "head": self.head,
+            "base_tree": self.tree(self.base), "head_tree": self.tree(self.head), "outcome": outcome,
+            "packages": [{"name": "alpha-core", "manifest": self.MANIFEST, "changelog": self.CHANGELOG,
+                          "from": "0.1.0", "to": "0.1.1"}] if conforming else [],
+            "paths": [self.LOCK, self.CHANGELOG, self.MANIFEST],
+            "violations": [] if conforming else [
+                {"path": self.MANIFEST, "code": "manifest-change", "detail": "edit is outside the release"}
+            ],
+        }
+        document.update(changes)
+        return document
+
+    def guard(self, verdict: dict[str, object] | None = None, code: int | None = None, stdout: str | None = None):
+        """Serve one guard process result; every other command runs for real."""
         import release_path
-        self.comparison_file.write_text(json.dumps({
-            "schema_version": 1, "reason": "verified", "outcome": "verified", "pr": 8,
-            **{key: self.verdict[key] for key in ("head", "head_tree", "base", "base_tree")},
-            "packages": package_names,
+
+        served = self.verdict() if verdict is None and stdout is None else verdict
+        status = code if code is not None else (0 if served and served.get("outcome") == "conforming" else 1)
+        text = stdout if stdout is not None else json.dumps(served)
+        real, calls = release_path.Runner.run, self.guard_calls
+
+        class Guard(release_path.Runner):
+            def run(self, argv, *, cwd, env=None):  # type: ignore[no-untyped-def]
+                if argv[0] == "guard":
+                    calls.append(list(argv))
+                    return subprocess.CompletedProcess(argv, status, text, "")
+                return real(self, argv, cwd=cwd, env=env)
+
+        return unittest.mock.patch.object(release_path, "Runner", Guard)
+
+    def args(self, event: str = "push", base: str | None = None) -> argparse.Namespace:
+        return argparse.Namespace(
+            release_comparison=str(self.scratch / "comparison.json"), release_guard="guard",
+            head=self.head, base=self.base if base is None else base, event=event, all=False,
+            files=[], deleted=[], renamed_from=[],
+        )
+
+    def project(self, comparison: dict[str, object] | str, event: str = "push", **guard: object) -> dict | None:
+        """`release_comparison` alone, for the verdict cases that select nothing."""
+        (self.scratch / "comparison.json").write_text(
+            comparison if isinstance(comparison, str) else json.dumps(comparison), encoding="utf-8"
+        )
+        with self.guard(**guard), contextlib.redirect_stderr(io.StringIO()):  # type: ignore[arg-type]
+            return affected_scope.release_comparison(
+                self.args(event), self.root, workspace_packages_from(self.metadata), self.policy
+            )
+
+    def plan(
+        self, *extra: str, comparison: dict[str, object] | None = None,
+        blockers: set[tuple[str, str, str]] = frozenset(), **guard: object,
+    ) -> dict:
+        """`affected_scope.py --resolved-plan` over the fixture, validated."""
+        out = self.scratch / "plan.json"
+        argv = ["affected_scope.py", "--repo", str(self.root), "--head", self.head,
+                "--resolved-plan", "--plan-out", str(out), *extra]
+        if comparison is not None:
+            (self.scratch / "comparison.json").write_text(json.dumps(comparison), encoding="utf-8")
+            argv += ["--release-comparison", str(self.scratch / "comparison.json"), "--release-guard", "guard"]
+
+        def reader(cells, records, environments, root, head, report_probe, plan=None):  # type: ignore[no-untyped-def]
+            return {key: "a later failure" for key in blockers
+                    if key in {(c["package"], c["environment"], c["gate"]) for c in cells}}
+
+        with unittest.mock.patch.object(sys, "argv", argv), \
+                unittest.mock.patch.object(affected_scope, "load_metadata", return_value=self.metadata), \
+                unittest.mock.patch.object(affected_scope, "package_ci_policy", return_value=self.policy), \
+                unittest.mock.patch.object(affected_scope, "inherited_blockers", side_effect=reader), \
+                self.guard(**guard), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.redirect_stderr(io.StringIO()):  # type: ignore[arg-type]
+            affected_scope.main()
+        plan = schema.loads_strict(out.read_text(encoding="utf-8"))
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        return plan
+
+    def diff(self, base: str, head: str) -> list[str]:
+        return self.git("diff", "--name-only", base, head).splitlines()
+
+    @staticmethod
+    def cells(plan: dict, environment: str | None = None) -> list[tuple[str, str, str]]:
+        return sorted(
+            (cell["package"], cell["environment"], cell["gate"]) for cell in plan["cells"]
+            if environment in (None, cell["environment"]) and cell["execution"] == "execute"
+        )
+
+    @staticmethod
+    def inventory(plan: dict) -> list[str]:
+        return sorted(path for paths in plan["change_inventory"]["paths"].values() for path in paths)
+
+    def without_comparison(self, plan: dict) -> dict:
+        return {key: value for key, value in plan.items() if key != "release_comparison"}
+
+    # -- Rule 14: trim by range --------------------------------------------
+
+    def test_a_conforming_pull_request_at_its_base_plans_nothing_for_the_release_edit(self) -> None:
+        plan = self.plan("--event", "pull_request", "--base", self.base, comparison=self.comparison())
+        self.assertEqual([], plan["cells"], "a fully proven release owes no cell for its edit")
+        self.assertEqual({
+            "head": self.head, "outcome": "conforming", "reason": "verified", "pr": self.PR,
+            "base": self.base, "verdict": self.verdict(),
+            "applied_environments": sorted(entry["name"] for entry in plan["environments"]),
+        }, plan["release_comparison"])
+        self.assertEqual([self.LOCK, self.CHANGELOG, self.MANIFEST], self.inventory(plan),
+                         "the actual diff is reported")
+        ordinary = self.plan("--event", "pull_request", "--base", self.base, *self.diff(self.base, self.head))
+        self.assertEqual([self.LOCK_READER], self.cells(ordinary), "control")
+        self.assertEqual(ordinary["change_inventory"], plan["change_inventory"])
+
+    def test_an_older_push_range_keeps_its_earlier_edit_to_the_released_manifest(self) -> None:
+        plan = self.plan("--event", "push", "--base", self.anchor, comparison=self.comparison())
+        debt = self.plan("--event", "push", "--base", self.anchor, *self.diff(self.anchor, self.base))
+        self.assertEqual(self.cells(debt), self.cells(plan))
+        self.assertIn(self.LOCK_READER, self.cells(plan),
+                      "subtracting the release's paths would have lost the earlier lockfile edit")
+        self.assertIn(("alpha-core", "macos-latest", "L1"), self.cells(plan))
+        self.assertEqual([self.LOCK, self.CHANGELOG, self.MANIFEST, "alpha/lib/src/lib.rs"],
+                         self.inventory(plan))
+        self.assertEqual(self.head, plan["head"])
+        self.assertEqual(self.anchor, plan["base"], "the range keeps its original base")
+        exact = self.plan("--event", "push", "--base", self.base, comparison=self.comparison())
+        self.assertEqual([], exact["cells"], "a push of exactly H..A owes nothing")
+
+    def anchor_row(self, environment: str, anchor: str | None, covered: list | None) -> dict[str, object]:
+        if anchor is None:
+            return FullRecoveryAnchorTests.row(environment, "api-failure")
+        return {
+            "environment": environment, "mode": "incremental", "anchor": anchor,
+            "reason": "certified-ancestor",
+            "source": {"kind": "nightly-certified", "run_id": 7, "head": anchor,
+                       "certification_sha256": "c" * 64, "plan_sha256": "d" * 64},
+            "covered_cells": covered,
+        }
+
+    def anchored(self, anchors: dict[str, str | None], *, drop: int | None = None, **plan: object) -> dict:
+        """A push planned from `anchors` (environment -> anchor, `None` for full).
+
+        Each incremental anchor covers every cell current policy requires,
+        except the `drop`-th of Ubuntu's, which policy then owes again.
+        """
+        names = sorted(anchors)
+        bootstrap = self.write_anchors({name: self.anchor_row(name, None, None) for name in names})
+        required = {
+            row["environment"]: row["required_cells"]
+            for row in self.plan("--event", "push", "--base", self.anchor, "--anchors", bootstrap)["coverage_anchors"]
+        }
+        rows = {}
+        for name in names:
+            covered = list(required[name])
+            if name == "ubuntu-latest" and drop is not None:
+                covered.pop(drop)
+            rows[name] = self.anchor_row(name, anchors[name], covered)
+        return self.plan("--event", "push", "--base", self.anchor, "--anchors", self.write_anchors(rows), **plan)
+
+    def write_anchors(self, rows: dict[str, dict[str, object]]) -> str:
+        path = self.scratch / "anchors.json"
+        path.write_text(json.dumps({"schema_version": 1, "anchors": list(rows.values())}), encoding="utf-8")
+        return str(path)
+
+    def test_each_anchor_owes_only_its_range_through_the_tested_base_and_a_full_anchor_is_untrimmed(self) -> None:
+        anchors = {"macos-latest": self.anchor, "ubuntu-latest": self.base,
+                   "windows-latest": None, "wsl2-ubuntu": self.head}
+        plan = self.anchored(anchors, comparison=self.comparison())
+        ordinary = self.anchored(anchors)
+        self.assertEqual(["macos-latest", "ubuntu-latest"], plan["release_comparison"]["applied_environments"])
+        self.assertEqual([], self.cells(plan, "ubuntu-latest"), "an anchor at H owes nothing")
+        self.assertEqual([self.LOCK_READER], self.cells(ordinary, "ubuntu-latest"), "control")
+        self.assertIn(("alpha-core", "macos-latest", "L1"), self.cells(plan, "macos-latest"),
+                      "an older anchor owes its range to H")
+        for name in ("windows-latest", "wsl2-ubuntu"):
+            self.assertEqual(self.cells(ordinary, name), self.cells(plan, name), name)
+        self.assertTrue(self.cells(plan, "windows-latest"), "the full fallback selects everything")
+        self.assertEqual(
+            {name: anchor for name, anchor in anchors.items()},
+            {row["environment"]: row["anchor"] for row in plan["coverage_anchors"]},
+            "anchor data is preserved",
+        )
+
+    def test_a_policy_correction_and_a_reopened_cell_survive_an_exact_anchor(self) -> None:
+        anchors = {"macos-latest": None, "ubuntu-latest": self.base, "windows-latest": None, "wsl2-ubuntu": None}
+        probe = self.anchored(anchors, comparison=self.comparison())
+        self.assertEqual([], self.cells(probe, "ubuntu-latest"), "control: H owes nothing")
+        required = next(row for row in probe["coverage_anchors"] if row["environment"] == "ubuntu-latest")
+        dropped, reopened = required["required_cells"][0], required["required_cells"][1]
+        blocked = (reopened["package"], "ubuntu-latest", reopened["gate"])
+        plan = self.anchored(anchors, drop=0, blockers={blocked}, comparison=self.comparison())
+        self.assertEqual(["ubuntu-latest"], plan["release_comparison"]["applied_environments"])
+        self.assertEqual(
+            sorted([(dropped["package"], "ubuntu-latest", dropped["gate"]), blocked]),
+            self.cells(plan, "ubuntu-latest"),
+        )
+        row = next(row for row in plan["coverage_anchors"] if row["environment"] == "ubuntu-latest")
+        self.assertIn({"package": dropped["package"], "gate": dropped["gate"]},
+                      [{"package": c["package"], "gate": c["gate"]} for c in row["policy_delta"]])
+        self.assertIn({"package": reopened["package"], "gate": reopened["gate"]},
+                      [{"package": c["package"], "gate": c["gate"]} for c in row["reopened_cells"]])
+
+    def test_a_full_recovery_and_an_explicit_full_dispatch_are_untrimmed(self) -> None:
+        for extra in (["--event", "push", "--base", self.anchor, "--full-recovery-anchors", "api-failure"],
+                      ["--event", "workflow_dispatch", "--base", self.base, "--all"]):
+            with self.subTest(extra=extra):
+                plan = self.plan(*extra, comparison=self.comparison())
+                self.assertEqual("conforming", plan["release_comparison"]["outcome"])
+                self.assertEqual([], plan["release_comparison"]["applied_environments"])
+                ordinary = self.plan(*extra)
+                self.assertEqual(self.cells(ordinary), self.cells(plan))
+                self.assertTrue(self.cells(plan))
+
+    def test_the_overlay_keeps_the_comparison(self) -> None:
+        plan = self.plan("--event", "push", "--base", self.anchor, comparison=self.comparison())
+        applied = affected_scope.apply_accepted_cells(plan, [], [])
+        self.assertEqual(plan["release_comparison"], applied["release_comparison"])
+        self.assertEqual([], schema.validate_resolved_plan(applied))
+
+    # -- Rule 13: one guard call, exact bindings ----------------------------
+
+    def test_an_ordinary_comparison_adds_no_field_and_changes_no_byte(self) -> None:
+        ordinary = {"schema_version": 1, "head": self.head, "outcome": "ordinary", "reason": "ordinary-change"}
+        plan = self.plan("--event", "pull_request", "--base", self.base, comparison=ordinary)
+        control = self.plan("--event", "pull_request", "--base", self.base, *self.diff(self.base, self.head))
+        self.assertEqual(schema.canonical(control), schema.canonical(plan))
+        self.assertEqual([], self.guard_calls, "an ordinary change runs no guard")
+
+    def test_the_guard_runs_once_over_the_tested_base_and_the_planned_head(self) -> None:
+        self.plan("--event", "push", "--base", self.anchor, comparison=self.comparison())
+        self.assertEqual(
+            [["guard", "check", "--repo", str(self.root), "--base", self.base, "--head", self.head]],
+            self.guard_calls,
+        )
+
+    def test_a_guard_rejection_keeps_its_located_violation_and_the_ordinary_selection(self) -> None:
+        rejected = self.verdict("rejected")
+        plan = self.plan("--event", "pull_request", "--base", self.base,
+                         comparison=self.comparison(), verdict=rejected)
+        self.assertEqual({
+            "head": self.head, "outcome": "rejected", "reason": "guard-rejected", "pr": self.PR,
+            "base": self.base, "verdict": rejected, "applied_environments": [],
+        }, plan["release_comparison"])
+        ordinary = self.plan("--event", "pull_request", "--base", self.base, *self.diff(self.base, self.head))
+        self.assertEqual(schema.canonical(ordinary), schema.canonical(self.without_comparison(plan)))
+
+    def test_a_package_set_other_than_the_comparisons_is_rejected(self) -> None:
+        for packages in (["alpha-core", "gamma-pending"], ["gamma-pending"]):
+            with self.subTest(packages=packages):
+                result = self.project(self.comparison(packages=packages))
+                self.assertEqual(("rejected", "package-selection"), (result["outcome"], result["reason"]))
+                self.assertEqual(self.verdict(), result["verdict"])
+
+    def test_a_malformed_guard_result_is_unavailable_with_ordinary_selection(self) -> None:
+        other = self.anchor
+        cases = {
+            "error document": dict(stdout=json.dumps({"schema_version": 1, "outcome": "error", "base": self.base,
+                                                      "head": self.head, "violations": []}), code=2),
+            "not JSON": dict(stdout="conforming", code=0),
+            "trailing garbage": dict(stdout=json.dumps(self.verdict()) + "{}", code=0),
+            "exit disagrees": dict(verdict=self.verdict(), code=1),
+            "rejected with exit 0": dict(verdict=self.verdict("rejected"), code=0),
+            "other head": dict(verdict=self.verdict(head=other)),
+            "other tree": dict(verdict=self.verdict(head_tree=self.tree(other))),
+            "extra field": dict(verdict={**self.verdict(), "notes": "x"}),
+            "unsorted paths": dict(verdict=self.verdict(paths=[self.MANIFEST, self.CHANGELOG])),
+            "conforming without paths": dict(verdict=self.verdict(paths=[])),
+            "conforming with a violation": dict(verdict=self.verdict(
+                violations=[{"path": self.MANIFEST, "code": "manifest-change", "detail": "x"}])),
+            "rejected without a violation": dict(verdict=self.verdict("rejected", violations=[])),
+            "package missing a field": dict(verdict=self.verdict(packages=[{"name": "alpha-core"}])),
+        }
+        for name, guard in cases.items():
+            with self.subTest(name):
+                self.assertEqual({
+                    "head": self.head, "outcome": "unavailable", "reason": "comparison-unavailable",
+                    "pr": self.PR, "base": self.base, "applied_environments": [],
+                }, self.project(self.comparison(), **guard))
+        forged = self.project(self.comparison(head_tree=self.tree(self.base)))
+        self.assertEqual("unavailable", forged["outcome"], "the forge and the guard must cite the same trees")
+        self.assertNotIn("verdict", forged)
+        plan = self.plan("--event", "pull_request", "--base", self.base, comparison=self.comparison(), code=2,
+                         stdout="{}")
+        self.assertEqual("unavailable", plan["release_comparison"]["outcome"])
+        ordinary = self.plan("--event", "pull_request", "--base", self.base, *self.diff(self.base, self.head))
+        self.assertEqual(schema.canonical(ordinary), schema.canonical(self.without_comparison(plan)))
+
+    def test_a_malformed_comparison_runs_no_guard_and_is_unavailable(self) -> None:
+        text = json.dumps(self.comparison())
+        cases: dict[str, dict[str, object] | str] = {
+            "duplicate key": text[:-1] + ', "pr": 8}',
+            "trailing garbage": text + "[]",
+            "not an object": "[]",
+            "schema version": self.comparison(schema_version=2),
+            "other head": self.comparison(head=self.base),
+            "unknown outcome": self.comparison(outcome="conforming"),
+            "reason of another outcome": self.comparison(reason="ordinary-change"),
+            "null pr": {**self.comparison(), "pr": None},
+            "zero pr": self.comparison(pr=0),
+            "string pr": self.comparison(pr="8"),
+            "no packages": self.comparison(packages=None),
+            "empty packages": self.comparison(packages=[]),
+            "unsorted packages": self.comparison(packages=["gamma-pending", "alpha-core"]),
+            "empty package name": self.comparison(packages=[""]),
+            "short base": self.comparison(base="abc"),
+            "no head tree": self.comparison(head_tree=None),
+            "unknown field": self.comparison(notes="x"),
+            "ordinary with a pull request": {"schema_version": 1, "head": self.head, "outcome": "ordinary",
+                                             "reason": "ordinary-change", "pr": self.PR},
+            "unavailable with a base": {"schema_version": 1, "head": self.head, "outcome": "unavailable",
+                                        "reason": "stale-base", "pr": self.PR, "base": self.base},
+        }
+        for name, document in cases.items():
+            with self.subTest(name):
+                self.assertEqual({
+                    "head": self.head, "outcome": "unavailable", "reason": "comparison-unavailable",
+                    "applied_environments": [],
+                }, self.project(document))
+                self.assertEqual([], self.guard_calls)
+        with contextlib.redirect_stderr(io.StringIO()):
+            missing = affected_scope.release_comparison(
+                self.args(), self.root, workspace_packages_from(self.metadata), self.policy)
+        self.assertEqual("comparison-unavailable", missing["reason"], "an unreadable file")
+
+    def test_an_unavailable_comparison_keeps_its_reason_and_any_pull_request(self) -> None:
+        for reason in schema.RELEASE_COMPARISON_REASONS["unavailable"]:
+            with self.subTest(reason=reason):
+                document = {"schema_version": 1, "head": self.head, "outcome": "unavailable", "reason": reason}
+                self.assertEqual(
+                    {"head": self.head, "outcome": "unavailable", "reason": reason, "applied_environments": []},
+                    self.project(document), "a push can fail before it identifies a pull request",
+                )
+                self.assertEqual(self.PR, self.project({**document, "pr": self.PR})["pr"])
+        self.assertEqual([], self.guard_calls)
+
+    def test_a_pull_request_comparison_binds_the_plans_base_and_a_supported_event(self) -> None:
+        for event, base in (("pull_request", self.anchor), ("schedule", self.base), (None, self.base)):
+            with self.subTest(event=event, base=base):
+                (self.scratch / "comparison.json").write_text(json.dumps(self.comparison()), encoding="utf-8")
+                with self.guard(), contextlib.redirect_stderr(io.StringIO()):
+                    result = affected_scope.release_comparison(
+                        self.args(event, base), self.root, workspace_packages_from(self.metadata), self.policy)
+                self.assertEqual("unavailable", result["outcome"])
+        self.assertEqual([], self.guard_calls)
+
+    def reroot(self, files: dict[str, str]) -> None:
+        """Rebuild H and A with `files` committed at H, so A stays a pure release edit."""
+        self.git("checkout", "-q", self.base)
+        for path, text in files.items():
+            self.write(path, text)
+        self.base = self.commit()
+        self.head = self.release_edit()
+
+    def test_an_embedded_or_test_read_changelog_rejects_and_keeps_the_selection(self) -> None:
+        member = next(p for p in self.metadata["packages"] if p["name"] == "alpha-core")  # type: ignore[index]
+        cases = {
+            "embedded": ("lib", "alpha/lib/src/lib.rs",
+                         'pub const NOTES: &str = include_str!("../CHANGELOG.md");\n'),
+            "test-read": ("test", "alpha/lib/tests/notes.rs",
+                          "#[test]\nfn notes() {\n    let _ = std::fs::read_to_string(\n"
+                          '        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("CHANGELOG.md"));\n}\n'),
+        }
+        for name, (kind, path, text) in cases.items():
+            with self.subTest(name):
+                member["targets"] = [{"kind": [kind], "name": "notes", "src_path": str(self.root / path),
+                                      "crate_types": [kind]}]
+                self.reroot({path: text})
+                plan = self.plan("--event", "pull_request", "--base", self.base, comparison=self.comparison())
+                self.assertEqual({
+                    "head": self.head, "outcome": "rejected", "reason": "changelog-input", "path": self.CHANGELOG,
+                    "pr": self.PR, "base": self.base, "verdict": self.verdict(), "applied_environments": [],
+                }, plan["release_comparison"])
+                ordinary = self.plan("--event", "pull_request", "--base", self.base,
+                                     *self.diff(self.base, self.head))
+                self.assertEqual(schema.canonical(ordinary), schema.canonical(self.without_comparison(plan)))
+                (self.root / path).write_text("// the worktree is never read\n", encoding="utf-8")
+                self.assertEqual("changelog-input", self.project(self.comparison(), "pull_request")["reason"],
+                                 "the committed candidate is searched, not the checkout")
+
+    def test_the_command_keeps_the_comparison_on_a_fresh_event_plan(self) -> None:
+        parse = SeedEnvironmentSelectionTests.parse
+        for extra, fragment in (
+            (["--release-comparison", "c.json"], "require one another"),
+            (["--release-guard", "guard"], "require one another"),
+            (["--release-comparison", "c.json", "--release-guard", "g", "--apply-to", "p.json"],
+             "only to a fresh event plan"),
+            (["--release-comparison", "c.json", "--release-guard", "g", "--release-packages-file", "r.json"],
+             "only to a fresh event plan"),
+            (["--release-comparison", "c.json", "--all", "--resolved-plan", "--environment", "ubuntu-latest"],
+             "cannot be combined with --release-comparison"),
+        ):
+            with self.subTest(extra=extra):
+                args, stderr = parse(*extra)
+                self.assertIsNone(args)
+                self.assertIn(fragment, stderr)
+
+
+class ReleaseGuardProjectionTests(unittest.TestCase):
+    """The full admissible handoff through the real `release-guard` binary.
+
+    A tiny Cargo workspace commits H, then a conforming release edit A; the
+    planner runs as a subprocess with the trusted guard and a verified
+    comparison, as the CI scope job runs it.
+    """
+
+    guard: Path
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        require_tools("cargo", enforced_by=CARGO_ENFORCED_BY)
+        built = subprocess.run(
+            ["cargo", "build", "--locked", "--quiet", "-p", "release-guard"],
+            cwd=ROOT, capture_output=True, text=True, timeout=600,
+        )
+        cls.guard = ROOT / "target" / "debug" / ("release-guard.exe" if os.name == "nt" else "release-guard")
+        if built.returncode != 0 or not cls.guard.is_file():
+            raise unittest.SkipTest(f"cannot build release-guard: {built.stderr.strip()[-400:]}")
+
+    def git(self, *args: str) -> str:
+        return subprocess.run(
+            ["git", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid",
+             "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false",
+             "-c", "core.hooksPath=.git/no-hooks", *args],
+            cwd=self.root, check=True, capture_output=True, text=True,
+            env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+        ).stdout.strip()
+
+    def write(self, files: dict[str, str]) -> str:
+        for path, text in files.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_bytes(text.encode("utf-8"))
+        self.git("add", "--all")
+        self.git("commit", "-qm", "fixture")
+        return self.git("rev-parse", "HEAD")
+
+    def test_a_conforming_release_edit_projects_the_real_verdict(self) -> None:
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        scratch = Path(temporary.name).resolve()
+        self.root = scratch / "repo"
+        self.root.mkdir()
+        self.git("init", "-q")
+        manifest = "[package]\nname = 'app'\nversion = '0.1.0'\nedition = '2021'\n"
+        lock = "version = 4\n\n[[package]]\nname = 'app'\nversion = '0.1.0'\n"
+        notes = "# Changelog\n\n## [0.1.0]\n\nFirst.\n"
+        base = self.write({
+            "Cargo.toml": "[workspace]\nresolver = '2'\nmembers = ['crates/*']\n",
+            "release-plz.toml": "[workspace]\nrelease = false\n[[package]]\nname = 'app'\nrelease = true\n",
+            "Cargo.lock": lock,
+            "rust-toolchain.toml": (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"),
+            ".github/ci/environments.json": (ROOT / ".github/ci/environments.json").read_text(encoding="utf-8"),
+            ".github/ci/sidecars.json": (ROOT / SIDECAR_TABLE).read_text(encoding="utf-8"),
+            "crates/app/Cargo.toml": manifest,
+            "crates/app/src/lib.rs": "pub fn stable() {}\n",
+            "crates/app/CHANGELOG.md": notes,
+        })
+        head = self.write({
+            "crates/app/Cargo.toml": manifest.replace("0.1.0", "0.1.1"),
+            "Cargo.lock": lock.replace("0.1.0", "0.1.1"),
+            "crates/app/CHANGELOG.md": notes.replace("## [0.1.0]", "## [0.1.1]\n\nReviewed.\n\n## [0.1.0]"),
+        })
+        trees = {commit: self.git("rev-parse", f"{commit}^{{tree}}") for commit in (base, head)}
+        (scratch / "comparison.json").write_text(json.dumps({
+            "schema_version": 1, "head": head, "outcome": "verified", "reason": "verified", "pr": 3,
+            "base": base, "base_tree": trees[base], "head_tree": trees[head], "packages": ["app"],
         }), encoding="utf-8")
-        with unittest.mock.patch.object(release_path, "_guard", return_value=self.verdict):
-            return affected_scope.release_comparison(self.args, self.root, workspace_packages_from(self.metadata), self.policy)
-
-    def test_anchor_debt_keeps_earlier_changes_to_the_same_manifest_and_preserves_full(self) -> None:
-        comparison = self.compare(["alpha-core"])
-        self.assertEqual("conforming", comparison["outcome"])
-        groups = [
-            {"full": False, "environments": ["ubuntu-latest"],
-             "anchors": {"ubuntu-latest": {"anchor": self.anchor}}, "files": ["original"]},
-            {"full": True, "environments": ["windows-latest"], "anchors": {}, "files": []},
-        ]
-        self.assertEqual(["ubuntu-latest"], affected_scope.release_diff(self.args, self.root, comparison, groups))
-        self.assertEqual(["alpha/lib/Cargo.toml"], groups[0]["files"])
-        self.assertEqual([], groups[1]["files"])
-        self.args.all = True
-        self.assertEqual([], affected_scope.release_diff(self.args, self.root, comparison, groups))
-
-    def test_selection_mismatch_preserves_the_original_range(self) -> None:
-        comparison = self.compare(["beta-app"])
-        self.assertEqual("package-selection", comparison["reason"])
-        self.assertEqual([], affected_scope.release_diff(self.args, self.root, comparison, None))
-        self.assertEqual(["alpha/lib/Cargo.toml"], self.args.files)
-
-    def test_committed_consumer_of_changelog_forces_normal_scope(self) -> None:
-        member = next(p for p in self.metadata["packages"] if p["name"] == "alpha-core")
-        source = self.root / "alpha/lib/src/lib.rs"
-        source.parent.mkdir()
-        source.write_text('const NOTES: &str = include_str!("../CHANGELOG.md");\n', encoding="utf-8")
-        member["targets"][0].update(src_path=str(source), name="alpha_core")
-        self.args.head = self.commit()
-        self.verdict["head"] = self.args.head
-        self.verdict["head_tree"] = self.git("rev-parse", "HEAD^{tree}")
-        source.write_text("const WORKTREE_ONLY: &str = \"\";\n", encoding="utf-8")
-        comparison = self.compare(["alpha-core"])
-        self.assertEqual("rejected", comparison["outcome"])
-        self.assertEqual("changelog-input", comparison["reason"])
-        self.assertEqual("alpha/lib/CHANGELOG.md", comparison["path"])
+        planned = subprocess.run(
+            [sys.executable, str(ROOT / "scripts" / "ci" / "affected_scope.py"), "--repo", str(self.root),
+             "--event", "pull_request", "--base", base, "--head", head, "--resolved-plan",
+             "--release-comparison", str(scratch / "comparison.json"), "--release-guard", str(self.guard),
+             "--plan-out", str(scratch / "plan.json")],
+            cwd=scratch, capture_output=True, text=True, timeout=120,
+            env={**os.environ, "BISCUIT_CI_EVIDENCE_AUTHORITY": "notes"},
+        )
+        self.assertEqual(0, planned.returncode, planned.stderr)
+        plan = schema.loads_strict((scratch / "plan.json").read_text(encoding="utf-8"))
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        comparison = plan["release_comparison"]
+        self.assertEqual(("conforming", "verified", 3, base), (
+            comparison["outcome"], comparison["reason"], comparison["pr"], comparison["base"]))
+        self.assertEqual({
+            "schema_version": 1, "base": base, "head": head, "base_tree": trees[base], "head_tree": trees[head],
+            "outcome": "conforming",
+            "packages": [{"name": "app", "manifest": "crates/app/Cargo.toml",
+                          "changelog": "crates/app/CHANGELOG.md", "from": "0.1.0", "to": "0.1.1"}],
+            "paths": ["Cargo.lock", "crates/app/CHANGELOG.md", "crates/app/Cargo.toml"], "violations": [],
+        }, comparison["verdict"])
+        self.assertEqual(sorted(entry["name"] for entry in plan["environments"]), comparison["applied_environments"])
+        self.assertEqual([], plan["cells"])
+        self.assertEqual(json.loads(planned.stdout), plan)
 
 
 
@@ -13780,6 +14269,62 @@ class ReopenedDependentReconciliationTests(unittest.TestCase):
         self.assert_beta_moves_to_its_own_lint(plan)
         linux = next(e for e in plan["coverage_anchors"] if e["environment"] == self.LINUX)
         self.assertEqual([{"package": "beta-core", "gate": "L1"}], linux["policy_delta"])
+
+
+#: The frozen planner corpus the Rust port replays (`ci-planner/tests/fixtures/reference`).
+REFERENCE_CORPUS = ROOT / "ci-planner" / "tests" / "fixtures" / "reference"
+
+
+def _reference_corpus() -> object:
+    """The corpus's `capture.py`, loaded as a module for its `replay`."""
+    import importlib.util  # noqa: PLC0415
+
+    spec = importlib.util.spec_from_file_location("planner_reference_capture", REFERENCE_CORPUS / "capture.py")
+    module = importlib.util.module_from_spec(spec)  # type: ignore[arg-type]
+    spec.loader.exec_module(module)  # type: ignore[union-attr]
+    return module
+
+
+class PlannerReferenceCorpusTests(unittest.TestCase):
+    """Today's planner reproduces every frozen reference case from its records alone.
+
+    Each case is replayed with every subprocess answered from its tapes and
+    no Git, Cargo, or network reachable, and its exit status, error, stdout
+    projection, and canonical plan must be byte-identical to the frozen ones.
+    A planner change that moves a case recaptures the corpus in the same
+    change. One test per case, generated from the manifest, so a recaptured
+    case set cannot leave a case unchecked.
+    """
+
+    corpus = None
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.corpus = _reference_corpus()
+
+    def replay(self, name: str) -> None:
+        manifest = json.loads((REFERENCE_CORPUS / "manifest.json").read_text(encoding="utf-8"))
+        entry = next(entry for entry in manifest["cases"] if entry["name"] == name)
+        case_bytes = (REFERENCE_CORPUS / "cases" / name / "case.json").read_bytes()
+        self.assertEqual(
+            entry["case_sha256"], hashlib.sha256(case_bytes).hexdigest(),
+            f"cases/{name}/case.json differs from the manifest's digest",
+        )
+        with tempfile.TemporaryDirectory(prefix=f"planner-reference-{name}-") as scratch:
+            problems = self.corpus.replay(json.loads(case_bytes), Path(scratch))  # type: ignore[union-attr]
+        self.assertEqual([], problems, f"{name} no longer replays; recapture with capture.py")
+
+
+def _add_reference_case(name: str) -> None:
+    def test(self: PlannerReferenceCorpusTests) -> None:
+        self.replay(name)
+
+    test.__name__ = f"test_{name.replace('-', '_')}_replays"
+    setattr(PlannerReferenceCorpusTests, test.__name__, test)
+
+
+for _entry in json.loads((REFERENCE_CORPUS / "manifest.json").read_text(encoding="utf-8"))["cases"]:
+    _add_reference_case(_entry["name"])
 
 
 if __name__ == "__main__":
