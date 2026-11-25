@@ -4,10 +4,10 @@ name: os-failure-reports
 date: 2026-11-06
 status: human-in-the-loop
 depends-on:
-  - 2026-11-06-merge-triggered-os-runs
-  - 2026-11-13-r2-evidence
+- 2026-11-06-merge-triggered-os-runs
+- 2026-11-13-r2-evidence
 related:
-  - 2026-11-18-evidence-pipeline-readiness
+- 2026-11-18-evidence-pipeline-readiness
 next_spec: 2026-10-27-release-process
 $schema:
   status: |-
@@ -30,72 +30,34 @@ $schema:
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
 reviewed: true
-reviewed_by: "codex/gpt-6.2-sol"
-reviewed_on: "2026-11-19"
-review_iterations: 0
-implemented: false
+reviewed_by: codex/gpt-6.2-sol
+reviewed_on: 2026-11-19
+review_iterations: 3
+completed: true
+implemented: true
 needs_rulings: false
 rulings:
-  - id: run-record-home
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Run records (including compilation and infrastructure failures
-      that have no cell record) are immutable objects under
-      rb/runs/{run_id}/{attempt}/ in R2, copied there by the protected
-      ingestion job (evidence-ingest.yml) from the ci-post-merge-record
-      and ci-admission artifacts that each post-merge ci.yml run
-      produces; only Actions writes them (ruling actions-central-writer
-      of 2026-11-13-r2-evidence), they are never pruned, and this spec
-      owns their schema.
-  - id: reconcile-trigger
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Reconciliation is triggered by workflow_run on the evidence
-      ingestion workflow's completion (evidence-ingest.yml), whatever
-      its conclusion, so it reads R2 only after a run's evidence and run
-      records are written and never waits on a timer. If ingestion
-      failed, the reporter still runs and reports the evidence for that
-      run as incomplete. There is no scheduled recovery (ruling no-
-      nightly of 2026-11-06-merge-triggered-os-runs); a manually
-      dispatched re-check is the recovery path.
-
-  - id: post-handoff-update-surface
-    decided_by: Claude (delegated by Ken Snyder)
-    decided_on: 2026-11-19
-    decision: >-
-      After a developer takes ownership, refreshed findings go to one
-      dedicated comment that this feature owns and edits in place; the
-      pull request body is never rewritten, so a developer's edit cannot
-      be overwritten. The comment is written with the workflow's own
-      identity; no GitHub App is introduced for it.
-
-  - id: run-record-discovery
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Index attempts by admitted commit in R2. After writing an
-      attempt's immutable run records, protected ingestion writes a
-      small create-only reference under the admitted commit, last and
-      idempotently. The reporter lists references for the commits within
-      the evaluated coverage boundaries and keeps reading older records
-      cited by unresolved findings. An interrupted ingestion or
-      incomplete enumeration is marked explicitly; a manual replay of a
-      source run repairs a missing reference through ingestion.
-
-  - id: delivery-state-location
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Delivery state lives on a dedicated branch, ci/report-state, one
-      versioned JSON document per environment (e.g. windows-
-      latest.json). Each update is a signed commit pushed only if the
-      branch is still at the commit the reporter read (expected-head
-      compare-and-swap, as the Homebrew tap publisher does). A ruleset
-      restricts the branch to the reporter's automation. It holds only
-      identifiers and bounded summaries; the reporter keeps its read-
-      only R2 credential and never gains evidence-operator.
+- id: run-record-home
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Run records (including compilation and infrastructure failures that have no cell record) are immutable objects under rb/runs/{run_id}/{attempt}/ in R2, copied there by the protected ingestion job (evidence-ingest.yml) from the ci-post-merge-record and ci-admission artifacts that each post-merge ci.yml run produces; only Actions writes them (ruling actions-central-writer of 2026-11-13-r2-evidence), they are never pruned, and this spec owns their schema.
+- id: reconcile-trigger
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Reconciliation is triggered by workflow_run on the evidence ingestion workflow's completion (evidence-ingest.yml), whatever its conclusion, so it reads R2 only after a run's evidence and run records are written and never waits on a timer. If ingestion failed, the reporter still runs and reports the evidence for that run as incomplete. There is no scheduled recovery (ruling no- nightly of 2026-11-06-merge-triggered-os-runs); a manually dispatched re-check is the recovery path.
+- id: post-handoff-update-surface
+  decided_by: Claude (delegated by Ken Snyder)
+  decided_on: 2026-11-19
+  decision: After a developer takes ownership, refreshed findings go to one dedicated comment that this feature owns and edits in place; the pull request body is never rewritten, so a developer's edit cannot be overwritten. The comment is written with the workflow's own identity; no GitHub App is introduced for it.
+- id: run-record-discovery
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Index attempts by admitted commit in R2. After writing an attempt's immutable run records, protected ingestion writes a small create-only reference under the admitted commit, last and idempotently. The reporter lists references for the commits within the evaluated coverage boundaries and keeps reading older records cited by unresolved findings. An interrupted ingestion or incomplete enumeration is marked explicitly; a manual replay of a source run repairs a missing reference through ingestion.
+- id: delivery-state-location
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: Delivery state lives on a dedicated branch, ci/report-state, one versioned JSON document per environment (e.g. windows- latest.json). Each update is a signed commit pushed only if the branch is still at the commit the reporter read (expected-head compare-and-swap, as the Homebrew tap publisher does). A ruleset restricts the branch to the reporter's automation. It holds only identifiers and bounded summaries; the reporter keeps its read- only R2 credential and never gains evidence-operator.
+implemented_by: claude/opus
 ---
 
 # Turn OS failures into a fix pull request

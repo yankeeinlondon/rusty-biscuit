@@ -3,9 +3,266 @@ kind: plan
 total_phases: 4
 created: 2026-11-19
 status: planned
-phase: 1
+phase: 5
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/lib/src/anchors/history.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/operator/inventory.rs
+- evidence-client/lib/src/run_records/contracts.rs
+- evidence-client/lib/src/run_records/fixtures.rs
+- evidence-client/lib/src/run_records/mod.rs
+- evidence-client/lib/src/run_records/source.rs
+- evidence-client/lib/src/run_records/storage.rs
+- evidence-client/lib/tests/l1/anchor_history.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/operator.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/run_record_contracts.rs
+- evidence-client/lib/tests/l1/run_record_storage.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- scripts/ci-build-archive.rs
+- scripts/ci-build-archive-tests.rs
+- scripts/ci/artifacts/publish.cjs
+- scripts/ci/artifacts/publish.test.cjs
+- scripts/ci/artifacts/produce.test.cjs
+- scripts/ci/post_merge_report.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/fixtures/run-records/post-merge-record-v2.json
+- scripts/ci/fixtures/run-records/replay/ (regenerated example records, bindings, and build-classification.json members)
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- .github/workflows/evidence-ingest.yml
+docs_updated_during_phase_1:
+- docs/cicd/schema-versions.md
+- docs/cicd/evidence-ingestion.md
+- .github/ci/schemas/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+- .claude/skills/rust-devops/ci-cd.md
+packages:
+- evidence-client
+- evidence-client-cli
+- repo-deps
+- test-toolkit
+source_files_during_phase_2:
+- evidence-client/lib/Cargo.toml
+- Cargo.lock
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/failure_reports/mod.rs
+- evidence-client/lib/src/failure_reports/model.rs
+- evidence-client/lib/src/failure_reports/junit.rs
+- evidence-client/lib/src/failure_reports/threshold.rs
+- evidence-client/lib/src/failure_reports/render.rs
+- evidence-client/lib/src/failure_reports/discovery.rs
+- evidence-client/lib/src/failure_reports/reconcile.rs
+- evidence-client/lib/src/git_inputs/mod.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/lineage.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/qualified_observations.rs
+- evidence-client/lib/tests/l1/failure_report_inputs.rs
+- evidence-client/lib/tests/l1/failure_report_render.rs
+- evidence-client/lib/tests/l1/failure_reports.rs
+- evidence-client/lib/tests/fixtures/failure_reports/preview/windows-latest/spec.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/windows-latest/comment.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/windows-latest/summary.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/wsl2-ubuntu/spec.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/wsl2-ubuntu/comment.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/wsl2-ubuntu/summary.md
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/failure_reports.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/failure_reports.rs
+- scripts/slow-tests.rs
+- scripts/slow-tests-tests.rs
+docs_updated_during_phase_2:
+- evidence-client/docs/qualification.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/dependencies.md
+- docs/dependencies.md
+docs_created_during_phase_2:
+- evidence-client/docs/failure-reports.md
+skills_files_updated_during_phase_2: []
+source_files_during_phase_3:
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/github/report_forge.rs
+- evidence-client/lib/src/failure_reports/mod.rs
+- evidence-client/lib/src/failure_reports/state.rs
+- evidence-client/lib/src/failure_reports/proposal.rs
+- evidence-client/lib/src/failure_reports/forge.rs
+- evidence-client/lib/src/failure_reports/delivery.rs
+- evidence-client/lib/src/failure_reports/fake_forge.rs
+- evidence-client/lib/src/failure_reports/render.rs
+- evidence-client/lib/src/failure_reports/reconcile.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/common/s3_fake.rs
+- evidence-client/lib/tests/l1/failure_reports.rs
+- evidence-client/lib/tests/l1/failure_report_state.rs
+- evidence-client/lib/tests/l1/failure_report_delivery.rs
+- evidence-client/lib/tests/l1/failure_report_rehearsal.rs
+- evidence-client/lib/tests/l1/report_forge_transport.rs
+- evidence-client/cli/src/forge.rs
+- evidence-client/cli/src/failure_reports.rs
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/tests/l1/failure_reports.rs
+- .github/workflows/os-failure-reports.yml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_3:
+- docs/cicd/schema-versions.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/failure-reports.md
+- evidence-client/docs/overview.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+- evidence-client/lib/src/storage.rs
+- evidence-client/lib/src/storage/meter.rs
+- evidence-client/lib/tests/l1/transport.rs
+- evidence-client/cli/src/failure_reports.rs
+docs_updated_during_phase_4:
+- docs/topics/ci-cd.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/schema-versions.md
+- evidence-client/README.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/storage.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/failure-reports.md
+docs_created_during_phase_4:
+- docs/cicd/os-failure-reports.md
+skills_files_updated_during_phase_4:
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/rust-devops/ci-cd.md
+source_code:
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/maintenance.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/lib/src/anchors/history.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/operator/inventory.rs
+- evidence-client/lib/src/run_records/contracts.rs
+- evidence-client/lib/src/run_records/fixtures.rs
+- evidence-client/lib/src/run_records/mod.rs
+- evidence-client/lib/src/run_records/source.rs
+- evidence-client/lib/src/run_records/storage.rs
+- evidence-client/lib/tests/l1/anchor_history.rs
+- evidence-client/lib/tests/l1/anchors.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/operator.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/run_record_contracts.rs
+- evidence-client/lib/tests/l1/run_record_storage.rs
+- evidence-client/cli/tests/l1/hosted.rs
+- scripts/ci-build-archive.rs
+- scripts/ci-build-archive-tests.rs
+- scripts/ci/artifacts/publish.cjs
+- scripts/ci/artifacts/publish.test.cjs
+- scripts/ci/artifacts/produce.test.cjs
+- scripts/ci/post_merge_report.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/fixtures/run-records/post-merge-record-v2.json
+- scripts/ci/fixtures/run-records/replay/ (regenerated example records, bindings, and build-classification.json members)
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- .github/workflows/evidence-ingest.yml
+- evidence-client/lib/Cargo.toml
+- Cargo.lock
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/client.rs
+- evidence-client/lib/src/failure_reports/mod.rs
+- evidence-client/lib/src/failure_reports/model.rs
+- evidence-client/lib/src/failure_reports/junit.rs
+- evidence-client/lib/src/failure_reports/threshold.rs
+- evidence-client/lib/src/failure_reports/render.rs
+- evidence-client/lib/src/failure_reports/discovery.rs
+- evidence-client/lib/src/failure_reports/reconcile.rs
+- evidence-client/lib/src/git_inputs/mod.rs
+- evidence-client/lib/src/git_inputs/gix_backend.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/qualification/resolve.rs
+- evidence-client/lib/src/qualification/lookup.rs
+- evidence-client/lib/src/qualification/lineage.rs
+- evidence-client/lib/tests/l1/qualified_observations.rs
+- evidence-client/lib/tests/l1/failure_report_inputs.rs
+- evidence-client/lib/tests/l1/failure_report_render.rs
+- evidence-client/lib/tests/l1/failure_reports.rs
+- evidence-client/lib/tests/fixtures/failure_reports/preview/windows-latest/spec.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/windows-latest/comment.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/windows-latest/summary.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/wsl2-ubuntu/spec.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/wsl2-ubuntu/comment.md
+- evidence-client/lib/tests/fixtures/failure_reports/preview/wsl2-ubuntu/summary.md
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/failure_reports.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/failure_reports.rs
+- scripts/slow-tests.rs
+- scripts/slow-tests-tests.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/github/report_forge.rs
+- evidence-client/lib/src/failure_reports/state.rs
+- evidence-client/lib/src/failure_reports/proposal.rs
+- evidence-client/lib/src/failure_reports/forge.rs
+- evidence-client/lib/src/failure_reports/delivery.rs
+- evidence-client/lib/src/failure_reports/fake_forge.rs
+- evidence-client/lib/tests/l1/common/s3_fake.rs
+- evidence-client/lib/tests/l1/failure_report_state.rs
+- evidence-client/lib/tests/l1/failure_report_delivery.rs
+- evidence-client/lib/tests/l1/failure_report_rehearsal.rs
+- evidence-client/lib/tests/l1/report_forge_transport.rs
+- evidence-client/cli/src/forge.rs
+- .github/workflows/os-failure-reports.yml
+- evidence-client/lib/src/storage.rs
+- evidence-client/lib/src/storage/meter.rs
+- evidence-client/lib/tests/l1/transport.rs
+documentation:
+- docs/cicd/schema-versions.md
+- docs/cicd/evidence-ingestion.md
+- .github/ci/schemas/README.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+- evidence-client/docs/qualification.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/dependencies.md
+- docs/dependencies.md
+- evidence-client/docs/failure-reports.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- docs/cicd/os-failure-reports.md
+implemented: true
+completed_phase: 4
 ---
 
 # Implement Windows and WSL2 failure reports
@@ -44,10 +301,10 @@ At each phase start, name any unavailable prerequisite in the implementation log
 
 ### Wave 2
 
-- [ ] Classify build stages
+- [x] Classify build stages
   - Own `scripts/ci-build-archive.rs`, its focused archive tests, the producer/upload glue in `ci.yml` and `scripts/ci/artifacts/{produce,publish}.cjs`, and the prerequisite's `scripts/ci/post_merge_report.py`. Emit v2 stages and archive links from the real producer artifacts. Maintain one row for each planned build including skipped, canceled, unavailable or failed jobs, and preserve actual producer for Linux archives consumed by WSL2.
   - Prove compile, archive creation, preflight, upload, cancellation, successful build and compatible archive reuse with typed fixtures. Check source attempt/job selection for retained outputs, an admitted head newer than the trigger, and a malformed or mismatched build fragment. Ensure failed producer conclusions still reach existing gates.
-- [ ] Store admitted attempts
+- [x] Store admitted attempts
   - Own `run_records/storage.rs`, exact-attempt ingestion changes in `lib/src/hosted.rs` and `cli/src/hosted.rs`, plus protected `evidence-ingest.yml` replay/receipt wiring. Extend the existing exact-attempt ingestion command with `--source-receipt-out FILE` and run-record status in its structured result. The flag opts the protected workflow into run-record writes and is mutually exclusive with `--recent`; other hosted ingestion callers retain their existing write scope. Keep receipt upload independent of successful R2 writes and preserve existing collection/certification handling. Use a protected job for all R2 writes; the receipt job uses run/artifact reads only.
   - Test identical duplicate and conflicting immutable puts, replay after each interrupted step, a failed run with a plan but no cell evidence, no-plan and no-admission attempts, wrong repository or artifact attempt, and unknown versions. Verify `retention.rs` only scans its existing delete candidates and a representative sweep preserves new keys. Add the new prefixes, exact-size accounting and read/list operation counts to evidence storage operations documentation and the existing storage budget/inventory path.
 - [x] Preserve anchor history
@@ -59,17 +316,17 @@ At each phase start, name any unavailable prerequisite in the implementation log
 
 ### Wave 3
 
-- [ ] Project qualified observations
+- [x] Project qualified observations
   - Own `qualification/{mod,resolve,lookup}.rs` and share verified attachment/retained-index reads with the reporting reader. Implement Rule 8 without widening pass qualification or changing the public verify output. Reuse `qualification/lineage.rs` and `supersedes` for applicability and ordering. Test v8 inherited proof, exact-tree versus narrowed proof, conflicting retries, metadata with expired attachments, index swaps and unavailable Git ancestry.
-- [ ] Validate report inputs
+- [x] Validate report inputs
   - Own `failure_reports/{junit,threshold}.rs` and the `slow-tests.rs` threshold call site. Add the `quick-xml` 0.38 and `toml` 1.0 dependencies already used by repo-deps to evidence-client's library and record the changes in the dependency docs. Keep the existing slow log format and commands. Add cases for the exact threshold boundary, finite timing, completed failed test timing, skip and setup handling, changed config and strict XML errors. Exercise their public result in Wave 4.
-- [ ] Render report text
+- [x] Render report text
   - Own `failure_reports/render.rs`. Produce a `kind: fix` Markdown spec with an explicit human implementation notes section outside generated content, the dedicated comment body, a job summary and per-environment preview artifacts. Separate active, resolved, no-longer-applicable and unverified sections. Render a whole-environment green statement only for proven required coverage with zero active findings. Report complete scoped emptiness using the spec's scoped wording.
   - Strip ANSI/OSC and control characters, normalize line endings, cap each diagnostic at 20 lines and 4 KiB after sanitization without splitting UTF-8, and visibly mark truncation. Render evidence strings as inert text by escaping Markdown, HTML, tables, workflow expression and Darkmatter composition syntax and preventing mentions. Construct links from verified repository/run/job IDs and validated keys/digests. Allow only validated GitHub links and evidence key/digest citations. Redact supplied secret values, URL queries, authentication headers, and recognized credential formats before persisting any excerpt. Summarize a diagnostic with the structured failure class and source link when its free text cannot be safely published. Keep raw diagnostics in the existing evidence locations. Emit plain files and pass paths/typed metadata through workflow interfaces. Set preview artifact retention to 30 days. Keep the complete bounded report in the artifact and cap the GitHub comment at 60 KiB, keeping counts, coverage status and the artifact link when the complete view overflows.
 
 ### Wave 4
 
-- [ ] Reconcile pinned evidence
+- [x] Reconcile pinned evidence
   - Own `failure_reports/{mod,discovery,reconcile}.rs` and CLI `failure-report preview`. Implement the Rules 6–10 discovery, read set, state transitions and output. Preserve data from every independently validated plan and attempt and report failed producers separately from infrastructure or coverage gaps. Ingest failures before planning are attributed run events with no plan proof.
   - Fold attempts into first-observed minimal sets, current evidence, and retained resolution/recurrence records. Per-kind state distinguishes unresolved test/build failures, conflicts and slow cases from unverified, resolved and removed. Include durable evidence locations, verifier decisions and thresholds. Verify that an older notification discovers a later admitted attempt, overlapping plans cannot hide an omitted failing cell, a scoped pass cannot close unrelated work, and an accepted gap never makes the environment green.
   - Implement public fixture tests under `evidence-client/lib/tests/l1` and CLI wiring tests under `evidence-client/cli/tests/l1`, registered in their consolidated entry points. Read fixtures through the repo's recognized test-input forms.
@@ -89,21 +346,21 @@ For each loader below, an invalid shape yields a located error or unverified ite
 
 ### Wave 5
 
-- [ ] Implement episode delivery
+- [x] Implement episode delivery
   - Own `failure_reports/delivery.rs` and its fake forge tests. Read actual PR state by repository, reserved head, base and signed genesis. Read every exact candidate and page before interpreting absence. Use `reserved → spec-verified → draft-verified → comment-verified → complete` for pending intent. Persist each verified boundary with state CAS. Store the intended finding history and digests with pending intent so a restarted reconciler can locate prior results and can replace stale pending content with a freshly verified decision. Recheck main, authority, enablement, all consulted versions and discovery and the live PR before publication. State CAS races restart from the latest state and observe the same acceptance guard. A CAS conflict or uncertain write counts toward that cap. A new actionable episode requires a verified absent/suppressed-and-resumed predecessor or a confirmed merge. Apply the two-round cap to moving inputs and write-safe conflict recovery.
   - After a lost create response, search the exact reserved ref, PR head/base and comment marker under the expected identities before retrying. A verified ref at the exact expected base with no spec and no associated PR permits the pending first commit. An unexpected commit or ambiguous PR/comment identity produces a summary and keeps pending state. Read signed state-branch history and verify corresponding report genesis and PR association to reconstruct a missing document. Use referenced R2 evidence and retained history to recover findings; ambiguous or incomplete branch/PR discovery cannot authorize a new episode. An unsigned or wrong-author result never authorizes the next mutation.
   - Observe ready state, edits or human commits as sticky handoff and keep all subsequent updates in the comment. A refresh for an already-open episode publishes status, including resolution or incomplete coverage, even with zero active findings. Incomplete coverage alone produces a summary and never opens a new PR. Publish the first comment through the same path. Never close, reopen, merge, mark ready, push a fix, or move its spec. A closed-unmerged PR suppresses replacements until an explicit matching resume, which releases suppression for one new actionable episode. Persist the consumed resume against the previous episode before creating a replacement. With no actionable work, save the resume and wait for evidence to establish actionable work. A merge ends the episode. Continue showing suppressed findings in summaries. A repeat completed delivery with the same head, evidence and report produces zero state, branch or comment writes. Ignore transient artifact URLs when testing semantic equality; keep the currently posted artifact link and show its labeled 30-day expiration plus the preview command. Derive the exact expiration from the upload time and the configured retention. Create a fresh preview artifact for every evaluation even when no comment needs a write.
-- [ ] Bind forge mutations
+- [x] Bind forge mutations
   - Own `evidence-client/cli/src/{forge,failure_reports,main}.rs` mutation transport changes. Extend existing GitHub REST/GraphQL transport in Rust and authorized workflow-only command `failure-report publish --proposal FILE`. Validate URL/path segments and payloads in-process. Create refs only at the reserved main base, perform signed CAS with App identity for state and generated spec, verify draft creation using the App token, and read/create/edit only the matching issue comment with the workflow token. Use the REST issue-comment endpoint with the dedicated workflow token, consistent with the existing forge reader. Authenticated queries and readback prove write results. GitHub does not provide a transactional PR/branch/comment write. Revalidate before each outward mutation and converge using pending intent and live ref/PR/comment identities. [GitHub comments API](https://docs.github.com/en/rest/issues/comments) · [GitHub PR API](https://docs.github.com/en/rest/pulls/pulls)
 
 ### Wave 6
 
-- [ ] Wire trusted workflow
+- [x] Wire trusted workflow
   - Add `.github/workflows/os-failure-reports.yml` and localized assertions in `tools/test-toolkit/tests/ci_workflow_contracts.rs`. Use a trusted default-branch checkout with no persisted credentials, a pinned evidence client and full Git object history. Refuse foreign refs/forks and keep the dispatch input/data in validated CLI arguments and files. Use one evaluation job with `actions: read`, `contents: read`, and `pull-requests: read`. It produces reviewable proposal/preview artifacts and a run summary. Keep failed sources visible even when no publication job runs.
   - Use a distinct publication job after trusted evaluation, with the read-only R2 variables and narrowly scoped GitHub workflow permissions (`actions: read`, `contents: read`, `pull-requests: write`). First run `failure-report check-publication --proposal FILE` with read credentials to validate proposal/read-set bindings, reload live state and current main, and enforce the trusted job's enable variable and authorized event/mode. The mutation command repeats those checks using trusted runtime inputs before each write. Mint the repository-scoped App token with `actions/create-github-app-token` only after that check, grant it Contents/PR write, and pass it only to the mutation step. Recheck before the first write and use the bounded refresh protocol when inputs move. Report disabled publication as read-only evaluation, and reject a disabled resume. A preview never reaches this job. Restrict invocation to this workflow's exact proposal artifact and schema/digest, never an artifact from the source CI run. Use separate per-environment outcomes in the summary even after a failure for one. Keep producer statuses, `ci-gate` dependencies, environment selection and release workflows outside the feature's authority.
 ### Wave 7
 
-- [ ] Rehearse recovery races
+- [x] Rehearse recovery races
   - Extend the in-process fake forge and temporary Git fixture for duplicate wakeups, two competing publishers, stale proposals, missing/deleted state, unexpected ref content, rejected signatures/permissions, human edits and draft transition, and lost responses at every outward mutation. Assert one draft per environment, one comment, expected-head CAS and verified App signature and workflow comment authorship, unchanged PR body and human notes/code. Cover manual recovery of an unfinished ingestion reference and explicit resume after closure, then merge and regression. Render adversarial diagnostic data through the full workflow proposal path and verify that output stays inert.
   - Verify notification on ingestion success, failure and cancellation; missing or spoofed receipt; replay of older CI attempt admitted at current main; ignored full dispatch; disabled publication; stale refresh; and pinned preview with zero writes. Exercise the unchanged semantic report with an expired old preview link and verify that local regeneration remains available.
 
@@ -113,12 +370,12 @@ For each loader below, an invalid shape yields a located error or unverified ite
 
 ### Wave 8
 
-- [ ] Document report operation
+- [x] Document report operation
   - Update `docs/topics/ci-cd.md`, `docs/cicd/evidence-ingestion.md`, `docs/cicd/schema-versions.md`, and add `docs/cicd/os-failure-reports.md`. Update the evidence-client overview, CLI, storage, qualification and operations docs, `docs/dependencies.md` and `evidence-client/docs/dependencies.md`, `evidence-client/README.md`, and the ingestion/CI guidance in `.claude/skills/rust-devops/SKILL.md`. Keep canonical behavior in the docs and use an ingestion-to-delivery Mermaid diagram. Document inherited boundaries, partial proof, retention/cost, supported versions, and the branch/comment ownership model. Document `gh workflow run os-failure-reports.yml --ref main -f mode=preview -f head=SHA`, `gh workflow run os-failure-reports.yml --ref main -f mode=reconcile`, `gh workflow run evidence-ingest.yml --ref main -f source_run_id=ID -f source_attempt=N`, and `gh workflow run os-failure-reports.yml --ref main -f mode=resume -f environment=ENV -f closed_pr=NUMBER`. Include local preview and how to apply generated content while preserving human notes. Evidence-client has no caller skill directory, so document the CLI in its docs.
   - Document the after-review rollout in order: verify scoped CI producers and R2 authority, install the feature App and state-branch ruleset, ship the trusted binary/pin and workflow on main, dispatch one pinned preview against live R2, then enable publication with `OS_FAILURE_REPORTS_ENABLED=true`. The preview verifies actual receipt/plan/record reads, byte and operation counts, and readable output without Git/PR writes. An unavailable live prerequisite produces a named deployment diagnostic. The implementation team finishes the credential-free checkpoint and moves on to final review without any of these operations.
 ### Wave 9
 
-- [ ] Check scoped contracts
+- [x] Check scoped contracts
   - Run `just test evidence-client evidence-client-cli repo-deps test-toolkit`, `just -d evidence-client lint`, `just -d tools/test-toolkit lint`, `cargo clippy --locked -p repo-deps --all-targets -- -D warnings`, `python3 scripts/ci/suite_runner.py test_post_merge_report.py`, and `git diff --check`. Run the new and existing scoped CI workflow/schema tests through test-toolkit's L1 suite, run `node --test scripts/ci/artifacts/produce.test.cjs scripts/ci/artifacts/publish.test.cjs`, and use `python3 scripts/ci/suite_runner.py test_build_status.py` for status compatibility. Prove a report-only diff through the planner fixture yields no cells except a declared test input, and run a code-fix control showing ordinary policy applies. Preserve existing release verifier outputs, CI authority branches and blocking job outcomes. Use qualifying evidence for required OS coverage and run only missing affected cells through the repo's authorized paths. Do not dispatch a full matrix for this rehearsal or run a live writer.
   - Check version constants, documented payloads, pinned-binary command compatibility, default-branch fencing and the absence of reporter-side R2 writes, secrets or gate edges. Record exact checks and environments in the implementation log, along with producer corrections, preview paths, and deployment receipts still outstanding.
 
