@@ -8,14 +8,24 @@ description: >-
 # defaults to and rewrites the runner's Git identity. Keeping the build here
 # means the dry run tests exactly the tool the two publishing jobs run.
 #
-# The tool is built from the upstream source archive with one in-repo patch,
-# `release-plz-0.4.3-historical-manifest-path.patch` (its header explains the
-# defect: renamed packages' release tags point at commits that still carry
-# their old names, and published tags are never moved). There is no prebuilt
-# or unpatched fallback: an unpatched 0.4.3 cannot calculate this
-# repository's releases. To drop the patch once an upstream release resolves
-# renamed packages itself, delete the patch file and replace the build steps
-# with a pinned install of that release.
+# The tool is built from the upstream source archive with two in-repo
+# patches, applied in this order:
+#
+# - `release-plz-0.4.3-historical-manifest-path.patch` (its header explains
+#   the defect: renamed packages' release tags point at commits that still
+#   carry their old names, and published tags are never moved);
+# - `release-plz-0.4.3-draft-report.patch`, which adds the opt-in
+#   `update --release-draft-report PATH` export of each selected package's
+#   versions, release boundaries, and retained commits for the draft Release
+#   PR (a first release is bumped past its unreleased manifest version only
+#   in that mode), and `release --release-notes-file` for publishing reviewed
+#   notes. `release/guard/tests/draft_content.rs` holds a report this build
+#   produced and documents how to recapture it.
+#
+# There is no prebuilt or unpatched fallback: an unpatched 0.4.3 cannot
+# calculate this repository's releases. To drop a patch once an upstream
+# release covers it, delete the patch file and replace the build steps with a
+# pinned install of that release.
 
 runs:
   using: composite
@@ -108,7 +118,7 @@ runs:
           exit 1
         fi
         echo "${RELEASE_PLZ_BIN}" >> "$GITHUB_PATH"
-        echo "${installed} (patched: historical manifest path)"
+        echo "${installed} (patched: historical manifest path, release draft report)"
 
     - name: Save the patched release-plz
       if: steps.cache.outputs.cache-hit != 'true'

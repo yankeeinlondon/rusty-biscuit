@@ -368,6 +368,12 @@ impl HookRepository {
         self.isolate(&mut command, path)
             .current_dir(cwd)
             .envs(env.iter().copied());
+        // A push that reaches the real `ci-push` reads the evidence authority
+        // from GitHub. Left live, each push waited on the network (6 s idle on
+        // `build-win`, 2026-11-23) and its reading depended on GitHub's
+        // anonymous rate limit; the parity fixtures' cached reading answers it.
+        crate::evidence_fixture::seed_notes_authority(&self.home());
+        crate::evidence_fixture::offline_authority(&mut command);
         command
             .stdin(Stdio::null())
             .output()

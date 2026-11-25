@@ -172,12 +172,17 @@
                          patch_increment(&p.version)
                      } else {
                          p.version.clone()
-@@ -738,6 +769,13 @@
+@@ -738,6 +769,18 @@
              .collect();
          // Enumerate from the branch tip before checking out any historical snapshot.
          // The parents let RetainedChanges follow the lineages of this same walk.
 +        if self.req.draft_report {
-+            diff.draft_boundaries = release_boundaries.iter().map(|oid| (*oid).to_owned()).collect();
++            // The tag and the registry's published commit are often the same commit.
++            for oid in &release_boundaries {
++                if !diff.draft_boundaries.iter().any(|known| known == oid) {
++                    diff.draft_boundaries.push((*oid).to_owned());
++                }
++            }
 +            diff.draft_paths = paths.all().into_iter().map(|path| {
 +                let relative = path.strip_prefix(repository.directory())?.as_str().replace('\\', "/");
 +                Ok::<_, anyhow::Error>(if relative.is_empty() { ".".to_owned() } else { relative })
@@ -186,7 +191,7 @@
          let graph = repository.parents_at_paths(
              head,
              &release_boundaries,
-@@ -805,10 +843,9 @@
+@@ -805,10 +848,9 @@
                  current_commit_hash,
                  local_package_files,
              ) {
@@ -274,3 +279,32 @@
          let is_pre_release = release_config.is_pre_release(&release_info.package.version);
          let git_release_info = GitReleaseInfo {
              git_tag: release_info.git_tag.to_string(),
+--- a/crates/release_plz_core/src/version.rs
++++ b/crates/release_plz_core/src/version.rs
+@@ -68,6 +68,8 @@
+                 "my change".to_string(),
+             )],
+             included_commits: vec![],
++            draft_boundaries: vec![],
++            draft_paths: vec![],
+             is_version_published: true,
+             semver_check: SemverCheck::Skipped,
+             registry_version: None,
+@@ -88,6 +90,8 @@
+                 "feat: my change".to_string(),
+             )],
+             included_commits: vec![],
++            draft_boundaries: vec![],
++            draft_paths: vec![],
+             is_version_published: true,
+             semver_check: SemverCheck::Skipped,
+             registry_version: None,
+@@ -108,6 +112,8 @@
+                 "feat: my change".to_string(),
+             )],
+             included_commits: vec![],
++            draft_boundaries: vec![],
++            draft_paths: vec![],
+             is_version_published: true,
+             semver_check: SemverCheck::Skipped,
+             registry_version: None,

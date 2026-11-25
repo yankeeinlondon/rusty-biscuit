@@ -106,6 +106,35 @@ jobs:
           python3 scripts/ci/release_path.py diagnose \
             --output "${RUNNER_TEMP}/release-diagnostics/after.json" --summary "${GITHUB_STEP_SUMMARY}"
 
+      # The draft the protected job would propose, without its notes step: the
+      # calculation committed in this disposable checkout (nothing is pushed),
+      # proved by the guard, and described with release-plz's notes. An empty
+      # selection describes no draft; an ineligible package, a changelog-only
+      # edit, or a root-manifest change fails here as a calculation error.
+      # The private draft report stays outside the uploaded diagnostics.
+      - name: Guard and describe the calculated draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked -p release-guard
+          base="$(git rev-parse HEAD)"
+          git add --all
+          if ! git diff --cached --quiet; then
+            git -c user.name="Release calculation" -c user.email=release@users.noreply.github.com \
+              -c commit.gpgsign=false -c core.hooksPath=.git/no-hooks \
+              commit --quiet -m "chore(release): propose versions"
+          fi
+          python3 scripts/ci/release_path.py draft-content --repo . --head "$base" \
+            --report "${RUNNER_TEMP}/release-calculation-private.json" \
+            --release-guard "${PWD}/target/debug/release-guard" \
+            --output "${RUNNER_TEMP}/release-diagnostics/draft-content.json"
+          {
+            echo "### Draft Release PR description"
+            echo
+            jq -r 'if .packages == [] then "No package is selected; no draft would open." else .body end' \
+              "${RUNNER_TEMP}/release-diagnostics/draft-content.json"
+          } >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Keep the diagnostics
         if: always()
         uses: actions/upload-artifact@v6

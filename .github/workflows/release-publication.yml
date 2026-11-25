@@ -152,20 +152,50 @@ jobs:
       - name: Set up release-plz
         uses: ./.github/actions/setup-release-plz
 
+      # release-plz's deterministic edit at H, committed in a disposable clone
+      # and guarded; `draft-content` records its exact changelog spans.
       - name: Calculate the draft
         if: steps.request.outputs.mode == 'draft'
         shell: bash
         env:
           HEAD_SHA: ${{ steps.request.outputs.head }}
           GITHUB_TOKEN: ${{ github.token }}
-          ZAI_API_KEY: ${{ secrets.ZAI_API_KEY }}
         run: |
           set -euo pipefail
           work="${RUNNER_TEMP}/release-path"
           python3 scripts/ci/release_path.py draft-calculate --head "$HEAD_SHA" \
             --release-guard "$(command -v release-guard)" --workdir "$work"
+          python3 scripts/ci/release_path.py draft-content --repo "$work/checkout" --head "$HEAD_SHA" \
+            --report "$work/calculation.json" --release-guard "$(command -v release-guard)" \
+            --output "$work/deterministic.json"
           python3 scripts/ci/affected_scope.py --release-packages-file "$work/packages.json" \
             --head "$HEAD_SHA" --plan-out "$work/release-plan.json" >/dev/null
+
+      # The only step holding the provider key. It never blocks the draft:
+      # `draft-content --notes` keeps release-plz's notes for anything missing.
+      - name: Draft release notes
+        if: steps.request.outputs.mode == 'draft'
+        continue-on-error: true
+        uses: ./.github/actions/draft-release-notes
+        with:
+          checkout: ${{ runner.temp }}/release-path/checkout
+          base: ${{ steps.request.outputs.head }}
+          report: ${{ runner.temp }}/release-path/calculation.json
+          content: ${{ runner.temp }}/release-path/deterministic.json
+          notes: ${{ runner.temp }}/release-path/notes.json
+          zai-api-key: ${{ secrets.ZAI_API_KEY }}
+
+      - name: Apply the drafted notes
+        if: steps.request.outputs.mode == 'draft'
+        shell: bash
+        env:
+          HEAD_SHA: ${{ steps.request.outputs.head }}
+        run: |
+          set -euo pipefail
+          work="${RUNNER_TEMP}/release-path"
+          python3 scripts/ci/release_path.py draft-content --repo "$work/checkout" --head "$HEAD_SHA" \
+            --report "$work/calculation.json" --notes "$work/notes.json" \
+            --release-guard "$(command -v release-guard)" --output "$work/content.json"
 
       - name: Reconcile prepared releases
         if: steps.request.outputs.mode == 'publish' || steps.request.outputs.mode == 'recover'

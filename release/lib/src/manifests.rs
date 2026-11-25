@@ -129,6 +129,9 @@ pub(crate) fn compare(
         if old != new {
             return Err(invalid(&path, "manifest fields outside the release substitution changed"));
         }
+        if !edited.contains(&path) && before.get(path.as_bytes()) != after.get(path.as_bytes()) {
+            return Err(invalid(&path, "a format-only manifest edit without a release substitution is an ordinary change"));
+        }
     }
     if let Some(shared_deps) = shared_deps {
         for (alias, value) in shared_deps {

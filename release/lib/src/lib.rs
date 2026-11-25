@@ -91,7 +91,13 @@ pub fn check(repo: &Path, base: &str, head: &str) -> Result<Verdict, GuardError>
             return Err(Violation::new("Cargo.toml", "no-version-bump", "no workspace package version increased"));
         }
         allowed.insert("Cargo.lock".into());
-        lockfile::verify(&git::text(&repo, &before, "Cargo.lock")?, &git::text(&repo, &after, "Cargo.lock")?, &packages)?;
+        let lock = |tree: &git::Tree| {
+            if !tree.contains_key(b"Cargo.lock".as_slice()) {
+                return Err(Violation::new("Cargo.lock", "lockfile-change", "the root lockfile is missing"));
+            }
+            git::text(&repo, tree, "Cargo.lock")
+        };
+        lockfile::verify(&lock(&before)?, &lock(&after)?, &packages)?;
         for pkg in &packages {
             let path = &pkg.changelog;
             let old = before.contains_key(path.as_bytes()).then(|| git::text(&repo, &before, path)).transpose()?;

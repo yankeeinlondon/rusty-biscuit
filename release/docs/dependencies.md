@@ -7,3 +7,5 @@
 - `serde` and `serde_json` emit the verdict for the planner and release job.
 - Tests use `tempfile` for isolated commits and `biscuit-test-harness` to
   resolve the CLI in a local or archived nextest run.
+- The version-bump rehearsal example reads `cargo metadata` with `serde_json`
+  (a development dependency of `release`) to find the Cargo target directory.

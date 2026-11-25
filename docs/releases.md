@@ -19,9 +19,11 @@ releases**, and the **Release-plz** workflow holds the read-only **Release Dry R
 Today, releasing creates a Git tag (a name marking a specific source revision) and a GitHub
 Release page containing release notes and access to the source. It does **not** publish to
 crates.io, npm, or PyPI. A separate workflow attaches prebuilt binaries, installers, and Homebrew
-formulas for approved command-line packages (see [Binary distribution](#binary-distribution)). Only
+formulas for approved command-line packages, and can publish them to npm and PyPI (see
+[Binary distribution](#binary-distribution)). Only
 `evidence-client-cli` is approved, for GitHub Release archives alone, and it has not been released
-yet, so binaries remain **planned** for users. The only binaries built today are
+yet; no package enables npm or PyPI, and the distribution rollout ledger records no verified
+release, so binaries and both registries remain **planned** for users. The only binaries built today are
 the archives for three home-automation integrations (see
 [Integration archives](#7-integration-archives)).
 
@@ -60,8 +62,8 @@ A few GitHub terms used throughout:
 
 - **`workflow_run` trigger.** One workflow can start when another finishes. The **Evidence
   ingestion** workflow (`evidence-ingest.yml`) starts each time the **Continuous integration**
-  workflow (`ci.yml`, called `ci` below) completes. For a post-merge or nightly run on `main` it
-  calls the release job once that run's results are recorded. GitHub runs a `workflow_run` job from
+  workflow (`ci.yml`, called `ci` below) completes. For a post-merge run on `main` (a push, or a
+  dispatched re-check) it calls the release job once that run's results are recorded. GitHub runs a `workflow_run` job from
   the copy of the workflow file on `main`, not from the commit being judged, so edits to that job
   take effect only once merged. [Evidence ingestion](cicd/evidence-ingestion.md) explains it.
 - **Concurrency group.** A name that makes GitHub run one job at a time. The release job uses the
@@ -159,18 +161,28 @@ to release:
 
 1. Merge the code changes into `main` through ordinary pull requests.
 2. Wait for the **Release publication** job to open a draft for the passing
-   main tip. The job summary shows the package and environment readiness.
+   main tip. It opens one only when every required cell at main's current
+   commit H qualifies on all four environments; until then it opens nothing
+   and tries again on the next run. The draft's branch is
+   `release-plz-<H>-<run id>-<run attempt>` (the prefix comes from
+   `release-plz.toml`, which the job checks). The job summary shows the
+   package and environment readiness.
 3. Review the draft's package versions, changelogs, internal dependency
-   requirements, and `Cargo.lock`. Make edits on its existing branch. A
-   package addition to the proposed set or a source edit needs an ordinary
-   pull request.
-4. Mark the draft ready and merge it after CI completes. The **Release
-   guard** check shows whether the review changes qualify to reuse evidence
-   from the tested base. The release job rechecks that decision and writes
-   the tags at the accepted commit.
+   requirements, and `Cargo.lock`. You may edit the new changelog section, or
+   change a version, either in GitHub's editor or by pushing to the draft's
+   branch. A version change edits the manifest, the changelog heading, the
+   internal requirements on that package, and `Cargo.lock` together (see
+   [Choose the version](#5-choose-the-version)). A package addition to the
+   proposed set or a source edit needs an ordinary pull request.
+4. Mark the draft ready and merge it after CI completes. Marking it ready
+   authorizes nothing; merging it is the acceptance, and its merge commit is
+   **A**. The **Release guard** check shows whether the review changes
+   qualify to reuse evidence from the tested base. The release job rechecks
+   that decision and writes the tags at A.
 5. Check the job inventory and the repository's **Releases** page for the
    tags and final notes. For recovery, open **Actions → Release publication
-   → Run workflow** on main.
+   → Run workflow** on main and enter main's current full commit SHA as
+   `expected-main`; the job refuses to start when it is not main's tip.
 
 If `git-wt-cli`'s approved version is `0.2.0`, its tag is `git-wt-cli-v0.2.0`. The command users run
 is still named `wt`.
@@ -180,23 +192,169 @@ is still named `wt`.
 The job admits one operation at a time. It resumes an authorized batch
 that already has a matching tag, evaluates the accepted Release PR at the
 current tip, or calculates a draft at an ordinary tip. Each draft has an
-immutable provenance record keyed by pull request number. A repeat
-readiness check preserves the existing draft and its edits. An advance of
-main closes a stale draft when its identity is verified.
+immutable provenance record keyed by pull request number.
 
-For a new publication, the job verifies the GitHub merge association and
-runs the guard over H and A. It resolves readiness from the canonical
-named-package plan at H. Passing results must cover all four environments
-and every required cell, including applicable consumer checks. The guard
-verdict, record digests, and full revision keys are durable before
-authorization. If the index changes before the first tag, the job
-requalifies the evidence and can select a new immutable attempt. After a
-matching tag exists, recovery keeps its authorization even if main advances.
+Admission first looks for a started batch to resume. Otherwise it asks
+`evidence-client release comparison` what main's tip is, and the trusted
+planner runs the guard over it:
+
+| Admission outcome | Example reason | What the job does |
+|---|---|---|
+| a started batch exists | | `recover`: resumes that batch (see below) |
+| `ordinary` | an ordinary merge | `draft`: maintains the draft Release PR only; publishes nothing |
+| `conforming` | `verified` | `publish`: authorizes and tags A |
+| `rejected` | `guard-rejected`, or `changelog-input` (a changelog that shipped code embeds or a test reads) | refused: the job fails with the reason, nothing is published |
+| `unavailable` | `record-missing`, `association-mismatch` | refused: the job fails with the reason, nothing is published |
+
+For a new publication, the job verifies the GitHub merge association with
+`evidence-client release comparison` (the merged pull request must be the
+App's recorded draft and its merge commit must be A) and runs the guard over
+H and A. The guard's package names and versions must be exactly the selected
+ones, and every tag must be new; a tag of that name that already points at
+another commit refuses the release. Readiness is requalified from the
+canonical named-package plan at H. Passing results must cover all four
+environments and every required cell, including applicable consumer checks.
+The guard verdict, record digests, and full revision keys are durable before
+authorization: the stored release manifest (version 2) records the pull
+request, H, and the guard verdict as its `approval`, and pins H's evidence.
+If the index changes before the first tag, the job requalifies the evidence
+and can select a new immutable attempt. Only then does it tag A.
 
 Publication checks the whole tag inventory before writing and rechecks the
-previous tag's ancestry immediately before each candidate. It reads the
-accepted changelog section from A and records the actual tag and Release
-after each package.
+previous tag's ancestry immediately before each candidate. Each Release's
+body is the changelog section under the new version's heading at A, read
+by the guard; older entries are not included, and the pull request's
+description is never read. The job records the actual tag and Release after
+each package.
+
+After the first authorized tag exists, a rerun resumes the stored batch
+even if main has advanced. It re-runs the guard from the stored approval's
+H to A, and it keeps A as the tag target and A's changelog sections as the
+notes. [Release readiness](../evidence-client/docs/release.md) describes the
+client's documents and its comparison in detail.
+
+### How the draft is kept current
+
+Every run at an ordinary tip maintains the draft Release PR. The rules keep
+at most one draft per H, never discard your edits to a current draft, and
+never leave a draft based on a commit that is no longer main's tip.
+
+```mermaid
+flowchart TD
+    S["Run at an ordinary tip H"] --> M{"Main still at H?"}
+    M -->|"no"| W["Write nothing; the next run calculates afresh"]
+    M -->|"yes"| C["Close App drafts that are stale or have no record"]
+    C --> K{"A draft for H already recorded?"}
+    K -->|"yes"| P["Keep it and the author's edits"]
+    K -->|"no"| R{"Every required cell at H qualifies?"}
+    R -->|"no"| N["Open nothing yet"]
+    R -->|"yes"| O["Open the draft, then write its proposal record"]
+    O --> A{"Main still at H?"}
+    A -->|"yes"| D["Draft is current"]
+    A -->|"no"| X["Close the draft just opened"]
+```
+
+- **Main moves before the draft is opened.** Main is checked before the
+  calculation, before draft maintenance, and immediately before the draft is
+  opened. If main moved while release notes were being drafted, the job
+  writes nothing.
+- **Main moves while the draft is opened.** Main is checked again after the
+  draft is open and its proposal record is written. If it moved, the job
+  closes the draft it just opened; this run opened and recorded it, so its
+  provenance is known. The next run at the new tip calculates afresh.
+- **A rerun at the same H** keeps the already recorded draft and preserves
+  the author's edits.
+- **A newer ordinary merge** makes the draft stale; the next run closes it
+  and, once the new tip qualifies, opens a replacement.
+- **The record write fails** (a store or credential error). The draft stays
+  open without a record. Its **Release guard** check reads `unavailable`
+  (`record-missing`), and it can never be published. A rerun of the same H
+  (a new run attempt, so a new branch name) closes that incomplete draft and
+  opens and records a replacement.
+
+### The Release guard check
+
+**Release guard** is a check that CI adds to a Release PR, and to the push
+that lands it on `main`. It is green only when the Release PR is the App's
+own draft and its review edits stay within what the guard allows: the edits
+may change package versions, changelogs, internal version requirements, and
+`Cargo.lock`, and nothing that would invalidate the evidence for H. An
+ordinary pull request or push never shows it (the job is skipped, which
+`ci-gate` counts as a pass).
+
+```mermaid
+flowchart TD
+    E["Pull request or push"] --> F{"Authored by the release App?"}
+    F -->|"no"| S["Release guard skipped"]
+    F -->|"yes, or the lookup failed"| B["Build the comparison tools from current main"]
+    B --> C["evidence-client release comparison"]
+    C -->|"ordinary"| S
+    C -->|"verified or unavailable"| P["Trusted planner runs the guard and writes the plan"]
+    P --> G{"Plan for this head conforms?"}
+    G -->|"yes"| OK["Release guard passes"]
+    G -->|"no, or no plan"| X["Release guard fails"]
+```
+
+How CI decides:
+
+1. **Prefilter.** The `scope` job checks whether the pull request's author is
+   the configured bot login (`RELEASE_APP_BOT_LOGIN`) from this repository.
+   For a push it asks GitHub which pull requests contain the commit. A match,
+   or a failed lookup, means the event might be a Release PR.
+2. **Trusted tools.** The job clones current `main` into a separate directory
+   and builds `release-guard` and `evidence-client` there. Nothing built from
+   the pull request's own code takes part in the decision.
+3. **Comparison.** `evidence-client release comparison --event pull_request|push
+   --head SHA [--pr NUMBER] --repo DIR --output json` checks the live pull
+   request, current `main`, and the draft's provenance record in the
+   evidence bucket (read-only). It prints one document whose `outcome` is
+   `ordinary` (not an App Release PR), `verified`, or `unavailable` with a
+   `reason` such as `record-missing`, `stale-base`, or `tree-mismatch`. If the
+   client itself fails, CI records `unavailable` with `comparison-unavailable`
+   and carries on planning.
+4. **Projection.** The planner from `main` runs the guard over H and the head
+   and writes the result into the plan as `release_comparison`, with outcome
+   `conforming`, `rejected`, or `unavailable`. A conforming result trims only
+   the work the release edit causes; earlier changes still owe their tests
+   ([Planning from H to A](cicd/release-planning.md#reviewed-releases-planning-from-h-to-a)).
+5. **Check.** The `release-guard` job downloads that run's plan artifact and
+   nothing else. It runs even when the `scope` job failed.
+
+The check fails when:
+
+- the plan artifact is absent, for example because the `scope` job failed;
+- the plan has no `release_comparison`;
+- the plan, or its comparison, names a head other than the one CI validated;
+- the outcome is `rejected` or `unavailable`;
+- a `conforming` outcome is incomplete (no pull request, base, guard verdict,
+  or package, or the guard verdict lists violations).
+
+The job summary shows what the planner decided. For a rejected edit it looks
+like this:
+
+```text
+| Field        | Value          |
+| ---          | ---            |
+| outcome      | rejected       |
+| reason       | guard-rejected |
+| pull request | #42            |
+| base         | 1f3c…          |
+| head         | 9ab0…          |
+
+| Path                    | Code | Detail                         |
+| ---                     | ---  | ---                            |
+| worktree/cli/src/lib.rs | …    | the guard's description of it  |
+```
+
+A conforming result lists each package as `name | from | to` instead. Text
+taken from the pull request is escaped before it is written to the summary.
+
+To fix a failing check, read the violations, push corrected edits to the
+draft branch, and wait for CI to run again. A `stale-base` reason means
+`main` moved after the draft was opened; the release job closes that draft
+and opens a new one once the new tip qualifies. A `record-missing` reason
+means the draft's proposal record was never written; see
+[How the draft is kept current](#how-the-draft-is-kept-current).
 
 ### The temporary three-package restriction
 
@@ -222,11 +380,14 @@ Open **Actions → Release publication** (or the **Evidence ingestion** run that
 - **A notice that the evidence authority is `notes` or `paused`.** Publication runs on the R2 path
   only; nothing is authorized or published until the authority is `r2`.
 - **The job did not run.** The `ci` run was for a pull request or another branch, or came from a
-  fork. Only post-merge and nightly runs on `main`, or a manual dispatch on `main`, reach it.
+  fork. Only post-merge runs on `main`, or a manual dispatch on `main`, reach it.
 - **`nothing to release` in the summary.** The release calculation selected no eligible packages.
+- **A `release admission` error** such as `changelog-input` or `record-missing`. Main's tip is a
+  Release PR that was rejected or could not be verified, so nothing is published from it (see
+  the [admission outcomes](#how-publication-is-authorized)).
 - **An authorization outcome other than `authorized`**, such as `not-ready` or `main-advanced`. CI
-  has not yet proved that head on every environment, or `main` moved on. The next post-merge or
-  nightly run tries again at the new tip.
+  has not yet proved that head on every environment, or `main` moved on. The next post-merge run
+  tries again at the new tip.
 - **A configuration error.** See [the table above](#configuration-errors-and-what-they-mean).
 - **A failed publication step.** See [Recover a failed publication](#9-recover-a-failed-publication).
 
@@ -240,8 +401,15 @@ checks that the Release was published through an evidence-client authorization; 
 `evidence-client-cli-v0.1.0` alone, it checks the bootstrap run's certificate instead. The Release therefore briefly has notes but no binaries. Approval
 must already be in the tested base, so merge distribution configuration through an ordinary pull request first.
 
-[Distributing prebuilt binaries](distribution.md) explains approval, the rollout ledger, what to do
-when a distribution run fails, and how users install the results.
+When the package's `npm` or `uv` channel is on, the same run then publishes the release to npm or
+PyPI, but only after the Release assets are complete and installable, and only for a stable
+version. Each registry is published and recovered on its own, so a registry failure never changes
+the Release. A registry is turned on in `docs/deployment.yaml` like any other channel, and the
+[initial registry rollout](distribution.md#the-initial-registry-rollout) fixes the order: `bh`,
+then `bf`, then any other package.
+
+[Distributing prebuilt binaries](distribution.md) explains approval, the rollout ledger, npm and
+PyPI publication, what to do when a distribution run fails, and how users install the results.
 
 ## 4. Edit the changelog
 
@@ -259,7 +427,9 @@ fix(biscuit-hash): handle empty JSON objects
 The configured template groups that message under **Bug Fixes**. Messages beginning with `feat`
 go under **Features**; `docs`, `perf`, and `refactor` have their own sections too. You should
 edit the generated text to explain the user-visible change. The Release's GitHub description
-comes from the changelog, so edit the file rather than only the pull request's description.
+comes from the new version's section of the changelog at the accepted commit, so edit the file.
+The draft pull request's description only mirrors those sections; editing the description
+changes nothing that is published.
 
 For example, a useful release entry would be:
 
@@ -270,6 +440,51 @@ For example, a useful release entry would be:
 
 - Hashing an empty JSON object now succeeds instead of returning an error.
 ```
+
+### Drafted release notes
+
+When the release job opens a draft, it first tries to replace release-plz's generated list in
+each new changelog section with prose an AI model drafts. The draft's description then says, for
+each package, which notes it carries:
+
+```text
+- `git-wt-cli` `0.1.0` → `0.2.0`: AI-drafted notes, suggested minor bump (changelog)
+- `sniff-detection-cli` `0.3.1` → `0.3.2`: release-plz notes (the provider timed out) (changelog)
+```
+
+The suggested bump is advice only. The versions are the ones in the manifests: release-plz's, or
+yours if you [change them](#5-choose-the-version). Treat drafted notes like generated ones: read
+them, and edit the changelog section before merging.
+
+```mermaid
+flowchart LR
+    C["release-plz edit at H, guarded"] --> N["Notes step: one request per package"]
+    N -->|"usable notes"| S["Notes spliced into the new section"]
+    N -->|"any failure"| K["release-plz's section kept"]
+    S --> G{"Every byte expected and guard passes?"}
+    G -->|"yes"| O["Draft opens with drafted notes"]
+    G -->|"no"| K
+    K --> O2["Draft opens with release-plz notes and says why"]
+```
+
+What the notes step sends and accepts:
+
+- **Input.** Only the trusted prompt `prompts/release.md` as committed at H, and, for each
+  package, the committed changes and full messages of the commits release-plz counted for it,
+  limited to that package's files. Nothing from a working tree, no environment value, and no
+  binary content is sent. A package whose changes look like they contain a credential, or exceed
+  256 KiB, keeps release-plz's notes without a request.
+- **Provider.** Z.ai's `glm-5.3-flash`, one request per package with a 45-second limit and no
+  retry. The key, the repository secret `ZAI_API_KEY`, is available only to that one step, which
+  holds no other credential.
+- **Output.** Markdown prose with optional level-three headings. A reply with a level-one or
+  level-two heading, a link definition, raw HTML, or control characters is discarded for that
+  package.
+
+A missing key, an error, or an unusable reply never stops the draft: the affected package keeps
+release-plz's deterministic notes and the description gives the reason. The other packages keep
+theirs. If the spliced notes fail the byte check or the second guard run, every drafted package
+falls back to release-plz's notes (`the drafted notes failed validation`).
 
 ### Where does each changelog belong?
 
@@ -358,6 +573,27 @@ These are examples, not required next versions.
 The versions, changelog files, and lockfile changes should all be visible in its **Files changed** tab.
 
 If other changes reach main, review the replacement draft after it qualifies.
+
+### What a version change changes on purpose
+
+A version edit is the one change the guard lets you make without new test
+evidence, yet some packages compile their version into what they produce.
+These effects are intentional, and their tests compare against the package's
+current version rather than a fixed number, so the evidence at H still holds
+at A:
+
+- **Version display.** `--version` output and help banners show the new
+  number.
+- **HTTP user agent.** Requests that identify the client include the package
+  version, for example `biscuit-location`'s `geo/<version>` user agent.
+- **Protocol identification.** Servers and drivers report their version to
+  peers, for example the Darkmatter language server's server info, the
+  Claudine rendezvous daemon's protocol responses, and the home-automation
+  integrations' driver version.
+- **Generated-file headers.** Files a generator writes, such as
+  `unchained-ai`'s generated model lists, name the generator version.
+- **tree-hugger's symbol cache.** The cache fingerprint includes the
+  package version, so a version bump makes the cache miss once and rebuild.
 
 ## 6. Handle packages that depend on the changed package
 
@@ -450,7 +686,12 @@ tests edits to the dry-run job itself.
 2. Open **Actions → Release-plz → Run workflow**, choose the branch, and click **Run workflow**.
 3. Open the run's **Release Dry Run** job. Its summary shows the diagnostics before and after the
    calculation and a **Release calculation result** listing each version change
-   (`` `git-wt-cli`: 0.1.0 → 0.1.1 ``) and the files it edited or created.
+   (`` `git-wt-cli`: 0.1.0 → 0.1.1 ``) and the files it edited or created. It then commits the
+   calculation in the job's own checkout (nothing is pushed), runs the release guard over it, and
+   shows the **Draft Release PR description** the release job would open with release-plz's
+   notes. The dry run never drafts AI notes. The step fails when the calculation would be refused:
+   an ineligible package, a changelog edit without a version bump, or a root-manifest change. When
+   no package is selected, it reports that no draft would open.
 4. Download the artifact `release-dry-run-{run id}-{attempt}` from the run's page for the details.
 
 | File in the artifact | Contents |
@@ -461,6 +702,7 @@ tests edits to the dry-run job itself.
 | `update.diff` | the edits the calculation made to tracked files |
 | `untracked.txt` | new files it created, such as a first changelog |
 | `calculation.json` | version changes by package, unexpected packages, and edited files; written only when the calculation itself succeeded |
+| `draft-content.json` | the guarded draft: each package's versions, changelog path, notes source, and exact section offsets, plus the description; written only when the guard accepts the calculation |
 
 ### Why the calculation adds a Git attributes file
 
@@ -517,8 +759,11 @@ reproducible:
 1. It downloads the source archive of the upstream tag `release-plz-v0.4.3` and refuses it unless
    its SHA-256 matches the one pinned in the action.
 2. It applies the historical manifest patch and the draft-report patch with
-   `git apply`. Draft calculation exports the selected packages and retained
-   Git history. Publication supplies the accepted notes through a local file.
+   `git apply`. With `update --release-draft-report PATH`, the calculation also writes each
+   selected package's versions, manifest and changelog paths, previous-release commits, and the
+   commits it counted, limited to the package's files. A package being released for the first
+   time is bumped past its current, never-released version only in this mode. Publication
+   supplies the accepted notes through a local file.
 3. It runs the patch's own unit tests, builds with `cargo build --locked` (the exact dependency
    versions upstream committed) on the toolchain in `rust-toolchain.toml`, and checks that the
    binary reports `release-plz 0.4.3`.
@@ -611,7 +856,9 @@ a release pull request:
 - [`release-publication.yml`](../.github/workflows/release-publication.yml) is the one release job;
   [`evidence-ingest.yml`](../.github/workflows/evidence-ingest.yml) calls it after a `main` run;
   [`release-plz.yml`](../.github/workflows/release-plz.yml) holds the dry run;
-  [`release_path.py`](../scripts/ci/release_path.py) makes every decision those jobs act on.
+  [`release_path.py`](../scripts/ci/release_path.py) makes the decisions those jobs act on, and
+  `evidence-client release comparison` verifies a Release PR's provenance for them and for CI's
+  [Release guard check](#the-release-guard-check).
 - [`build-integrations.yml`](../.github/workflows/build-integrations.yml) builds the integration
   archives.
 - [Distributing prebuilt binaries](distribution.md) covers the **Distribute binaries** workflow that

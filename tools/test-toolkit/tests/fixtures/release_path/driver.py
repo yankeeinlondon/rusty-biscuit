@@ -83,6 +83,16 @@ def expect_error(path_fragment: str, function, *args, **kwargs) -> None:
     raise AssertionError(f"expected an error at {path_fragment!r}")
 
 
+def expect_refusal(fragment: str, function, *args, **kwargs) -> rp.ReleasePathError:
+    """Like `expect_error`, matching the whole message rather than its path."""
+    try:
+        function(*args, **kwargs)
+    except rp.ReleasePathError as error:
+        assert fragment in str(error), f"expected {fragment!r} in {error}"
+        return error
+    raise AssertionError(f"expected a refusal naming {fragment!r}")
+
+
 # --- events -----------------------------------------------------------------
 
 def pull_request_event() -> dict:
@@ -1831,183 +1841,460 @@ def the_bootstrap_commands_check_then_publish_the_client_once():
         code, text, _ = run_main(rp.main, publish, {}, "workflow_dispatch", app, runner=runner)
         assert code == 1 and "refused before any mutation" in text and runner.calls == [], (code, text)
 
-@case
-def protected_draft_is_idempotent_and_checks_main_after_readiness():
+def protected_draft_world(name: str):
+    """`_command_propose` over in-memory GitHub and evidence-store fakes. Every
+    write (`push`, `open`, `put`, `close`) and readiness call is appended to
+    `calls`; `tips` queues the answers to later `main_tip` reads (H once it is
+    empty), and `put_error` makes the next record write fail."""
     from collections import deque
+    from contextlib import contextmanager
     from types import SimpleNamespace
     from unittest.mock import patch
 
-    repo = SCRATCH / "reviewed-drafts"
+    repo = SCRATCH / name
     work = repo / "state"
     work.mkdir(parents=True)
-    (work / "body.md").write_text("Deterministic notes", encoding="utf-8")
     head, draft, tree = "a" * 40, "b" * 40, "c" * 40
+    content = {"schema_version": 1, "base": head, "head": draft, "packages": [], "body": "Deterministic notes"}
     candidate = rp.Candidate("git-wt-cli", "0.1.1", "git-wt-cli-v0.1.1", "worktree/cli/Cargo.toml")
     rp._write_report(work / "request.json", rp.release_request(head, [candidate]))
-    calls = []
-    pulls = {}
-    records = {}
-    tips = deque()
-    branch = f"{rp.PR_BRANCH_PREFIX}{head}-5-1"
+    rp._write_report(work / "content.json", content)
+    world = SimpleNamespace(head=head, draft=draft, tree=tree, work=work, content=content, candidate=candidate,
+                            calls=[], pulls={}, records={}, tips=deque(), put_error=[], numbers=iter(range(9, 99)),
+                            branch=f"{rp.PR_BRANCH_PREFIX}{head}-5-1")
 
     def pull(number, ref, sha):
         return {"number": number, "state": "open", "draft": True, "user": {"login": BOT, "id": BOT_ID, "type": "Bot"},
                 "base": {"ref": "main", "sha": head, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}},
                 "head": {"ref": ref, "sha": sha, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}}}
 
+    world.pull = pull
+
     class Forge:
         git_env = {}
 
         def main_tip(self):
-            return tips.popleft() if tips else head
+            return world.tips.popleft() if world.tips else head
 
         def user_id(self, login):
             assert login == BOT
             return BOT_ID
 
         def pulls(self, route, query):
-            return list(pulls.values())
+            return list(world.pulls.values())
 
         def pull(self, number):
-            return pulls[number]
+            return world.pulls[number]
 
         def close_draft(self, number):
-            calls.append(("close", number))
-            pulls.pop(number)
+            world.calls.append(("close", number))
+            world.pulls.pop(number)
 
         def open_draft(self, ref, title, body):
             assert body == "Deterministic notes"
-            calls.append(("open", ref))
-            pulls[9] = pull(9, ref, draft)
-            return pulls[9]
+            number = next(world.numbers)
+            world.calls.append(("open", number))
+            world.pulls[number] = pull(number, ref, draft)
+            return world.pulls[number]
 
     class Client:
         def require_live_r2(self, at):
             assert at == head
 
         def ready(self, request, plan):
-            calls.append(("ready", request))
+            world.calls.append(("ready", request))
             return True
 
         def proposal(self, number):
-            return records.get(number)
+            return world.records.get(number)
 
         def put_proposal(self, doc):
-            calls.append(("put", doc["pr"]))
-            records[doc["pr"]] = rp.parse_proposal(doc, doc["pr"])
+            if world.put_error:
+                raise world.put_error.pop()
+            world.calls.append(("put", doc["pr"]))
+            world.records[doc["pr"]] = rp.parse_proposal(doc, doc["pr"])
 
     def git_call(runner, checkout, *args, **kwargs):
         if args[0] == "rev-parse":
             return draft
         if args[0] == "push":
-            calls.append(("push", args[-1]))
+            world.calls.append(("push", args[-1]))
             return ""
         if args[0] == "ls-remote":
             return ""
         raise AssertionError(args)
 
-    args = SimpleNamespace(repo=repo, workdir=work, head=head, plan=work / "plan.json",
-                           evidence_client="fake-client", release_guard="fake-guard")
-    env = {"GIT_TOKEN": "app-token", "GITHUB_REPOSITORY": rp.CANONICAL_REPOSITORY,
-           "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_RUN_ID": "5", "GITHUB_RUN_ATTEMPT": "1"}
-    with patch.object(rp, "_forge", return_value=Forge()), patch.object(rp, "EvidenceClientRunner", return_value=Client()), \
-            patch.object(rp, "_git", side_effect=git_call), patch.object(rp, "_parents", return_value=[head]), \
-            patch.object(rp, "_guard", return_value={"outcome": "conforming", "base_tree": tree,
-                                                   "packages": [{"name": candidate.package, "to": candidate.version}]}):
+    world.args = SimpleNamespace(repo=repo, workdir=work, head=head, plan=work / "plan.json",
+                                 evidence_client="fake-client", release_guard="fake-guard")
+    world.env = {"GIT_TOKEN": "app-token", "GITHUB_REPOSITORY": rp.CANONICAL_REPOSITORY,
+                 "RELEASE_APP_BOT_LOGIN": BOT, "GITHUB_RUN_ID": "5", "GITHUB_RUN_ATTEMPT": "1"}
+
+    @contextmanager
+    def patched():
+        with patch.object(rp, "_forge", return_value=Forge()), \
+                patch.object(rp, "EvidenceClientRunner", return_value=Client()), \
+                patch.object(rp, "_git", side_effect=git_call), patch.object(rp, "_parents", return_value=[head]), \
+                patch.object(rp, "_guard", return_value={"outcome": "conforming", "base_tree": tree,
+                                                       "packages": [{"name": candidate.package,
+                                                                     "to": candidate.version}]}), \
+                redirect_stdout(io.StringIO()):
+            yield
+
+    world.patched = patched
+    world.propose = lambda **env: rp._command_propose(world.args, {**world.env, **env}, rp.Runner())
+    return world
+
+
+def actions(world) -> list[str]:
+    return [action for action, _ in world.calls]
+
+
+@case
+def protected_draft_is_idempotent_and_checks_main_after_readiness():
+    world = protected_draft_world("reviewed-drafts")
+    head, draft, branch = world.head, world.draft, world.branch
+    with world.patched():
+        # A description written for another commit is refused before any write.
+        rp._write_report(world.work / "content.json", {**world.content, "head": "e" * 40})
+        expect_refusal("does not describe the checked-out draft", world.propose)
+        assert world.calls == [], world.calls
+        rp._write_report(world.work / "content.json", world.content)
         stale = "d" * 40
         stale_branch = f"{rp.PR_BRANCH_PREFIX}{stale}-4-1"
-        pulls[8] = pull(8, stale_branch, draft)
-        records[8] = {"base": stale, "branch": stale_branch, "bot_id": BOT_ID}
-        assert rp._command_propose(args, env, rp.Runner()) == 0
-        assert [action for action, _ in calls] == ["close", "ready", "push", "open", "put"], calls
-        assert records[9]["base"] == head and records[9]["branch"] == branch
-        pulls[9]["head"]["sha"] = "e" * 40  # Author's edit.
-        calls.clear()
-        assert rp._command_propose(args, {**env, "GITHUB_RUN_ATTEMPT": "2"}, rp.Runner()) == 0
-        assert pulls[9]["head"]["sha"] == "e" * 40 and not any(action != "ready" for action, _ in calls)
-        pulls.clear()
-        calls.clear()
-        tips.extend((head, stale))
-        try:
-            rp._command_propose(args, env, rp.Runner())
-        except rp.ReleasePathError as error:
-            assert "main moved after readiness" in str(error)
-        else:
-            raise AssertionError("late main movement must prevent opening the draft")
-        assert [action for action, _ in calls] == ["ready"]
+        world.pulls[8] = world.pull(8, stale_branch, draft)
+        world.records[8] = {"base": stale, "branch": stale_branch, "bot_id": BOT_ID}
+        assert world.propose() == 0
+        assert actions(world) == ["close", "ready", "push", "open", "put"], world.calls
+        assert world.records[9]["base"] == head and world.records[9]["branch"] == branch
+        world.pulls[9]["head"]["sha"] = "e" * 40  # Author's edit.
+        world.calls.clear()
+        assert world.propose(GITHUB_RUN_ATTEMPT="2") == 0
+        assert world.pulls[9]["head"]["sha"] == "e" * 40 and actions(world) == ["ready"], world.calls
+        world.pulls.clear()
+        world.calls.clear()
+        world.tips.extend((head, "d" * 40))
+        expect_refusal("main moved after readiness", world.propose)
+        assert actions(world) == ["ready"]
 
 
 @case
-def declined_release_notes_preserve_the_deterministic_section():
-    from unittest.mock import patch
-    checkout = SCRATCH / "declined-notes"
-    checkout.mkdir()
-    notes = checkout / "CHANGELOG.md"
-    notes.write_bytes(b"## [0.1.1]\n\nDeterministic notes.\n")
-    entry = {"name": "git-wt-cli", "commits": [{"oid": "a" * 40}], "changelog": "CHANGELOG.md", "to": "0.1.1"}
-    with patch.object(rp, "_read_revision", return_value="Write notes"), patch.object(rp, "_notes_input", return_value="{}"):
-        def declined(*args):
-            raise PermissionError("declined")
-        sources, changed = rp._apply_draft_notes(rp.Runner(), checkout, checkout, "a" * 40, "b" * 40,
-                                                   "guard", [entry], "private", declined)
-    assert sources == {"git-wt-cli": ("deterministic", None)} and not changed
-    assert notes.read_bytes() == b"## [0.1.1]\n\nDeterministic notes.\n"
-    entry.update({"from": "0.1.0", "commits": [{"oid": "a" * 40, "paths": ["config.json"]}]})
-    with (patch.object(rp, "_read_revision", return_value="Write notes"),
-          patch.object(rp, "_git_is_ancestor", return_value=True),
-          patch.object(rp.Runner, "run_bytes") as git_bytes,
-          patch.object(rp, "_release_notes", return_value=(notes.read_bytes(), 11, len(notes.read_bytes())))):
-        requests = []
-
-        def capture(*args):
-            requests.append(args)
-            return "Draft notes.", "major"
-
-        committed_patch = b'+{"api_key": "synthetic-test-value"}\n'
-        git_bytes.return_value = subprocess.CompletedProcess([], 0, committed_patch, b"")
-        sources, changed = rp._apply_draft_notes(rp.Runner(), checkout, checkout, "a" * 40, "b" * 40,
-                                                  "guard", [entry], "private", capture)
-        assert requests == []
-        assert sources == {"git-wt-cli": ("deterministic", None)} and not changed
-        assert notes.read_bytes() == b"## [0.1.1]\n\nDeterministic notes.\n"
-
-        committed_patch = b'+{"api_mode": "read-only"}\n'
-        git_bytes.return_value = subprocess.CompletedProcess([], 0, committed_patch, b"")
-        sources, changed = rp._apply_draft_notes(rp.Runner(), checkout, checkout, "a" * 40, "b" * 40,
-                                                  "guard", [entry], "private", capture)
-        assert len(requests) == 1 and "read-only" in requests[0][2]
-        assert sources == {"git-wt-cli": ("AI", "major")} and changed
-        assert notes.read_bytes() == b"## [0.1.1]\n\nDraft notes.\n\n"
+def protected_draft_is_closed_when_main_moves_during_or_after_its_write():
+    world = protected_draft_world("stale-drafts")
+    later = "f" * 40
+    with world.patched():
+        # Main moved while the notes provider ran: nothing is read or written.
+        world.tips.append(later)
+        expect_refusal("main moved before proposal maintenance", world.propose)
+        assert world.calls == [] and not world.pulls, world.calls
+        # Main moved between opening and recording: the draft this run opened
+        # and recorded is closed, and its record stays as written.
+        world.tips.extend((world.head, world.head, world.head, later))
+        assert world.propose() == 0
+        assert actions(world) == ["ready", "push", "open", "put", "close"], world.calls
+        assert not world.pulls and world.records[9]["base"] == world.head
+        # The next merge's run finds no open draft and opens nothing at H.
+        assert not world.tips
 
 
 @case
-def release_comparison_requires_the_live_app_and_record():
+def protected_draft_without_its_record_is_replaced_on_rerun():
+    world = protected_draft_world("unrecorded-drafts")
+    with world.patched():
+        world.put_error.append(rp.EvidenceClientError("evidence-client proposal-put", "store unavailable", 3))
+        expect_refusal("store unavailable", world.propose)
+        assert actions(world) == ["ready", "push", "open"] and world.records == {}, world.calls
+        assert list(world.pulls) == [9], "the unrecorded draft stays open until a rerun"
+        # A same-H rerun closes the incomplete draft and records its replacement.
+        world.calls.clear()
+        assert world.propose(GITHUB_RUN_ATTEMPT="2") == 0
+        replacement = f"{rp.PR_BRANCH_PREFIX}{world.head}-5-2"
+        assert actions(world) == ["close", "ready", "push", "open", "put"], world.calls
+        assert world.calls[0] == ("close", 9) and world.calls[2] == ("push", f"{world.draft}:refs/heads/{replacement}")
+        assert world.records[10]["branch"] == replacement and list(world.pulls) == [10]
+
+
+# --- the accepted Release PR at publication ---------------------------------
+
+ACCEPTED_NOTES = {
+    "git-wt-cli": ("worktree/cli/CHANGELOG.md", "0.1.1", "The author rewrote this note on the Release PR."),
+    "sniff-detection-cli": ("sniff/cli/CHANGELOG.md", "0.2.0", "Detection notes, edited by the author."),
+}
+
+
+class AcceptedForge(FakeForge):
+    """`FakeForge` with a live main tip. A pull request (and so its
+    description) is never read during publication."""
+
+    def __init__(self, tip: str):
+        super().__init__()
+        self.tip = tip
+
+    def main_tip(self):
+        return self.tip
+
+    def pull(self, number):
+        raise AssertionError("publication must not read the pull request or its description")
+
+    pulls = pull
+
+
+class AcceptedRunner(FakeReleasePlz):
+    """`FakeReleasePlz` that also answers the guard's `changelog-section`
+    from the committed bytes and the client's `prepared` from `prepared`."""
+
+    prepared: dict | None = None
+
+    def run(self, argv, *, cwd, env=None):
+        if argv[:2] == ["fake-guard", "changelog-section"]:
+            commit, path = argv[argv.index("--commit") + 1], argv[argv.index("--path") + 1]
+            version = argv[argv.index("--version") + 1]
+            data = subprocess.run(["git", "show", f"{commit}:{path}"], cwd=cwd, capture_output=True, check=True).stdout
+            heading = data.index(f"## [{version}]".encode())
+            body = data.index(b"\n", heading) + 1
+            end = data.find(b"\n## ", body)
+            offsets = {"heading_start": heading, "heading_end": body - 1, "body_start": body,
+                       "body_end": len(data) if end < 0 else end + 1}
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"schema_version": 1, **offsets}), "")
+        if argv[:3] == ["evidence-client", "release", "prepared"]:
+            self.client_calls.append({"argv": list(argv), "env": dict(env or {})})
+            return subprocess.CompletedProcess(argv, 0, json.dumps(self.prepared), "")
+        return super().run(argv, cwd=cwd, env=env)
+
+
+def accepted_release(name: str, selected: tuple[str, ...] = tuple(ACCEPTED_NOTES)) -> dict:
+    """`release_repository` plus the accepted commit: H's version edit with
+    each changelog's new section rewritten by the author over an older
+    entry. Publication's base is the fixture's A, every 0.1.0 tag targets it,
+    and the verdict selects the `selected` packages. Each selected package
+    costs a publication clone, which is slow on native Windows, so cases
+    that only need one select one."""
+    graph = release_repository(name)
+    repo = graph["repo"]
+    for package, (path, version, note) in ACCEPTED_NOTES.items():
+        write(repo, path, f"# Changelog\n\n## [{version}] - 2026-11-23\n\n{note}\n\n## [0.1.0]\n\nOlder entry.\n")
+    git(repo, "add", "--all")
+    git(repo, "-c", "user.name=Author", "-c", "user.email=author@invalid", "-c", "commit.gpgsign=false",
+        "commit", "--quiet", "-m", "Release PR, accepted")
+    accepted = git(repo, "rev-parse", "HEAD")
+    forge = AcceptedForge(accepted)
+    released_before(forge, graph)
+    verdict = {"outcome": "conforming", "packages": [
+        {"name": package, "manifest": f"{PACKAGE_DIRS[package]}/Cargo.toml", "changelog": path,
+         "from": "0.1.0", "to": version} for package, (path, version, _) in sorted(ACCEPTED_NOTES.items())
+        if package in selected]}
+    work = SCRATCH / f"{name}-work"
+    work.mkdir()
+    request, plan, accepted_plan = work / "request.json", work / "plan.json", work / "accepted-plan.json"
+    rp._write_report(request, rp.release_request(accepted, rp._accepted_request(forge, accepted, verdict)))
+    plan.write_text("{}", encoding="utf-8")
+    accepted_plan.write_text("{}", encoding="utf-8")
+    notes = {package: ACCEPTED_NOTES[package][2] for package in selected}
+    return {**graph, "accepted": accepted, "forge": forge, "verdict": verdict, "request": request, "plan": plan,
+            "accepted_plan": accepted_plan, "work": work, "notes": notes}
+
+
+def publish_accepted(world: dict, *, reviewed: bool = True, comparison: dict | None = None,
+                     runner: AcceptedRunner | None = None) -> tuple[int, AcceptedRunner]:
+    """`_command_publish` for the accepted commit. The trusted comparison
+    and planner (`_compare_plan`) answer `comparison`, by default the
+    conforming verdict at the fixture's base."""
     from types import SimpleNamespace
     from unittest.mock import patch
-    head, base, tree = "b" * 40, "a" * 40, "c" * 40
-    branch = f"{rp.PR_BRANCH_PREFIX}{base}-5-1"
-    pull = {"number": 9, "state": "open", "user": {"login": BOT, "id": BOT_ID, "type": "Bot"},
-            "base": {"ref": "main", "sha": base, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}},
-            "head": {"ref": branch, "sha": head, "repo": {"id": rp.CANONICAL_REPOSITORY_ID}}}
-    record = {"base": base, "base_tree": tree, "branch": branch, "bot_id": BOT_ID, "packages": ["git-wt-cli"]}
-    attempts = []
-    forge = SimpleNamespace(user_id=lambda login: BOT_ID, pull=lambda number: pull, main_tip=lambda: base,
-                            fetch_pull_head=lambda number, sha: None)
-    client = SimpleNamespace(proposal=lambda number: record)
-    with patch.object(rp, "_tree", return_value=tree), patch.object(rp, "_git", return_value=base):
-        verify = lambda: rp.compare_release(rp.Runner(), SCRATCH, forge, client, "pull_request", head, 9, BOT, attempts.append)
-        result = verify()
-        assert result["outcome"] == "verified" and result["base"] == base and result["packages"] == ["git-wt-cli"]
-        pull["user"]["id"] = BOT_ID + 1
-        assert verify()["reason"] == "ordinary-change"
-        pull["user"]["id"] = BOT_ID
-        record["branch"] = "release-plz-a-different-draft"
-        assert verify()["reason"] == "association-mismatch"
-        record["branch"] = branch
-        forge.main_tip = lambda: "d" * 40
-        assert verify()["reason"] == "stale-base"
-        client.proposal = lambda number: None
-        assert verify()["reason"] == "record-missing" and attempts == [2, 4, 8]
+
+    runner = runner or AcceptedRunner(world["forge"], world["accepted"])
+    compared = comparison or {"outcome": "conforming", "base": world["A"], "verdict": world["verdict"]}
+    args = SimpleNamespace(repo=world["repo"], request=world["request"], plan=world["plan"],
+                           evidence_client="evidence-client", workdir=world["work"] / "packages", output=None,
+                           release_guard="fake-guard", reviewed=reviewed)
+    env = {"PATH": os.environ["PATH"], "GIT_TOKEN": "app-token", "RELEASE_APP_BOT_LOGIN": BOT}
+    with patch.object(rp, "_forge", return_value=world["forge"]), \
+            patch.object(rp, "_compare_plan", return_value=(compared, world["accepted_plan"])), \
+            patch.object(rp.EvidenceClientRunner, "plan_generation", return_value=7), \
+            patch.object(rp, "_guard", return_value=world["verdict"]), redirect_stdout(io.StringIO()):
+        return rp._command_publish(args, env, runner), runner
+
+
+def published_notes(world: dict, runner: AcceptedRunner) -> dict[str, str]:
+    notes = {}
+    for call in runner.calls:
+        argv = call["argv"]
+        assert call["head"] == world["accepted"], "release-plz runs from the accepted commit"
+        notes[call["package"]] = Path(argv[argv.index("--release-notes-file") + 1]).read_text(encoding="utf-8")
+    return notes
+
+
+@case
+def accepted_release_tags_its_commit_with_the_authors_changelog_section():
+    world = accepted_release("accepted-publication", ("git-wt-cli",))
+    code, runner = publish_accepted(world)
+    assert code == 0, runner.events
+    [authorize] = [call["argv"] for call in runner.client_calls if call["argv"][2] == "authorize"]
+    assert authorize[authorize.index("--accepted-plan") + 1] == str(world["accepted_plan"]), authorize
+    notes = published_notes(world, runner)
+    assert notes == world["notes"], notes
+    # Only the new section is published; `AcceptedForge` refuses any read of
+    # the pull request, so its description cannot reach a Release body.
+    assert not any("Older entry" in text for text in notes.values()), notes
+    assert world["forge"].tags["git-wt-cli-v0.1.1"] == world["accepted"], world["forge"].tags
+
+
+@case
+def accepted_release_refuses_a_changed_selection_tag_or_comparison_before_any_write():
+    world = accepted_release("accepted-refusals")
+    forge, accepted = world["forge"], world["accepted"]
+    # The request names one package; the accepted comparison selects two.
+    whole = world["request"].read_text(encoding="utf-8")
+    one = json.loads(whole)
+    one["candidates"] = one["candidates"][:1]
+    world["request"].write_text(json.dumps(one), encoding="utf-8")
+    runner = AcceptedRunner(forge, accepted)
+    expect_refusal("accepted packages, version or previous tags changed", publish_accepted, world, runner=runner)
+    world["request"].write_text(whole, encoding="utf-8")
+    # A rejected comparison: here a changelog the planner knows is embedded or read by a test.
+    rejected = {"outcome": "rejected", "reason": "changelog-input", "base": world["A"]}
+    expect_refusal("accepted comparison is no longer conforming", publish_accepted, world, comparison=rejected,
+                   runner=runner)
+    # Main moved past the accepted commit.
+    forge.tip = world["C"]
+    expect_refusal("main moved before the accepted comparison", publish_accepted, world, runner=runner)
+    forge.tip = accepted
+    # The new version's tag already names another commit.
+    forge.tags["git-wt-cli-v0.1.1"] = world["C"]
+    expect_refusal("existing tag targets a different commit", publish_accepted, world, runner=runner)
+    assert runner.calls == [] and runner.client_calls == [], (runner.calls, runner.client_calls)
+
+
+@case
+def accepted_release_is_refused_when_the_evidence_at_its_base_no_longer_qualifies():
+    world = accepted_release("accepted-evidence", ("git-wt-cli",))
+    forge, accepted = world["forge"], world["accepted"]
+    runner = AcceptedRunner(forge, accepted)
+    # Evidence at H that conflicts or no longer qualifies: the client refuses.
+    request = json.loads(world["request"].read_text(encoding="utf-8"))
+    runner.authorization = {**client_authorization(forge, request), "outcome": "not-ready", "reasons": [
+        "not-ready: sniff-detection-cli / wsl2-ubuntu has conflicting results at the proven commit"]}
+    del runner.authorization["basis"]
+    code, runner = publish_accepted(world, runner=runner)
+    assert code == 1 and runner.calls == [] and "git-wt-cli-v0.1.1" not in forge.tags, (code, runner.calls, forge.tags)
+
+
+@case
+def accepted_release_resumes_after_its_first_tag_with_the_accepted_notes():
+    world = accepted_release("accepted-recovery", ("git-wt-cli",))
+    forge, accepted = world["forge"], world["accepted"]
+    # The first package was tagged at A before the run stopped; its Release is missing.
+    forge.tags["git-wt-cli-v0.1.1"] = accepted
+    git(world["repo"], "tag", "git-wt-cli-v0.1.1", accepted)
+    runner = AcceptedRunner(forge, accepted)
+    runner.prepared = {"kind": "release_manifest", "schema_version": 2, "approval": {"base": world["A"]}}
+    code, runner = publish_accepted(world, reviewed=False, runner=runner)
+    assert code == 0, runner.events
+    [authorize] = [call["argv"] for call in runner.client_calls if call["argv"][2] == "authorize"]
+    assert "--accepted-plan" not in authorize, "recovery is authorized by the stored batch, not a new comparison"
+    assert published_notes(world, runner) == world["notes"]
+    assert [call["package"] for call in runner.calls] == ["git-wt-cli"]
+    assert "git-wt-cli-v0.1.1" not in runner.calls[0]["local_tags"], "the recovered tag is never re-created"
+    assert forge.tags["git-wt-cli-v0.1.1"] == accepted and forge.releases["git-wt-cli-v0.1.1"].exists
+
+
+@case
+def admission_publishes_only_a_merged_conforming_release():
+    from types import SimpleNamespace
+    from unittest.mock import patch
+
+    world = accepted_release("accepted-admission")
+    args = SimpleNamespace(repo=world["repo"], workdir=world["work"] / "admission", head=world["accepted"],
+                           release_guard="fake-guard", evidence_client="evidence-client")
+    env = {"RELEASE_APP_BOT_LOGIN": BOT}
+
+    def admit(comparison):
+        planned = []
+        with patch.object(rp, "_forge", return_value=world["forge"]), \
+                patch.object(rp, "_recovery_request", return_value=None), \
+                patch.object(rp, "_compare_plan", return_value=(comparison, None)), \
+                patch.object(rp, "_ready_plan", side_effect=lambda *a: planned.append(a[3])), \
+                patch.object(rp.EvidenceClientRunner, "plan_generation", return_value=7), \
+                redirect_stdout(io.StringIO()):
+            code = rp._command_admit(args, env, rp.Runner())
+        return code, json.loads((args.workdir / "admission.json").read_text(encoding="utf-8")), planned
+
+    # A Release PR marked ready but not merged leaves main ordinary: draft maintenance only.
+    assert admit({"outcome": "ordinary"}) == (0, {"mode": "draft", "head": world["accepted"]}, [])
+    for reason in ("changelog-input", "record-missing", "association-mismatch"):
+        outcome = "rejected" if reason == "changelog-input" else "unavailable"
+        code, admission, planned = admit({"outcome": outcome, "reason": reason})
+        assert (code, admission["mode"], admission["reason"], planned) == (1, "refused", reason, []), admission
+    code, admission, planned = admit({"outcome": "conforming", "base": world["A"], "verdict": world["verdict"]})
+    assert (code, admission["mode"], planned) == (0, "publish", [world["A"]]), (admission, planned)
+    request = json.loads((args.workdir / "request.json").read_text(encoding="utf-8"))
+    assert request["head"] == world["accepted"] and [c["tag"] for c in request["candidates"]] == [
+        "git-wt-cli-v0.1.1", "sniff-detection-cli-v0.2.0"], request
+
+
+@case
+def draft_notes_documents_fall_back_on_every_malformed_shape():
+    packages = [{"name": "a"}, {"name": "b"}]
+    path = SCRATCH / "notes-documents" / "notes.json"
+    path.parent.mkdir()
+    ai = {"name": "a", "source": "ai", "notes": "Drafted.", "bump": "minor"}
+    fallback = {"name": "b", "source": "deterministic", "reason": "timeout"}
+
+    def read(document):
+        path.write_text(document if isinstance(document, str) else json.dumps(document), encoding="utf-8")
+        with redirect_stdout(io.StringIO()):
+            return rp._draft_notes_document(path, packages)
+
+    assert read({"schema_version": 1, "packages": [ai, fallback]}) == {"a": ai, "b": fallback}
+    for document in (
+        '{"schema_version":1,"packages":[],"packages":[]}',
+        '{"schema_version":1,"packages":[]} trailing',
+        "[]",
+        {"schema_version": 2, "packages": [ai, fallback]},
+        {"schema_version": 1},
+        {"schema_version": 1, "packages": None},
+        {"schema_version": 1, "packages": [ai]},
+        {"schema_version": 1, "packages": [fallback, ai]},
+        {"schema_version": 1, "packages": [ai, ai]},
+        {"schema_version": 1, "packages": [ai, {**fallback, "reason": "free text"}]},
+        {"schema_version": 1, "packages": [ai, {**fallback, "reason": None}]},
+        {"schema_version": 1, "packages": [{**ai, "bump": "huge"}, fallback]},
+        {"schema_version": 1, "packages": [{**ai, "notes": None}, fallback]},
+        {"schema_version": 1, "packages": [{**ai, "extra": 1}, fallback]},
+        {"schema_version": 1, "packages": [{k: v for k, v in ai.items() if k != "bump"}, fallback]},
+        {"schema_version": 1, "packages": [{**ai, "source": "manual"}, fallback]},
+        {"schema_version": 1, "packages": [7, fallback]},
+    ):
+        assert read(document) is None, document
+    path.unlink()
+    with redirect_stdout(io.StringIO()):
+        assert rp._draft_notes_document(path, packages) is None
+    path.write_bytes(b"\xff")
+    with redirect_stdout(io.StringIO()):
+        assert rp._draft_notes_document(path, packages) is None
+
+
+@case
+def draft_body_names_sources_and_caps_copies():
+    def package(name, **source):
+        return {"name": name, "from": "0.1.0", "to": "0.2.0", "changelog": f"{name}/CHANGELOG.md", **source}
+
+    packages = [package("a", source="ai", bump="minor"), package("b", source="deterministic", reason="timeout")]
+    body = rp._draft_body("f" * 40, packages, {"a": "Drafted.", "b": "- release-plz"})
+    assert "- `a` `0.1.0` → `0.2.0`: AI-drafted notes, suggested minor bump" in body, body
+    assert "- `b` `0.1.0` → `0.2.0`: release-plz notes (the provider timed out)" in body, body
+    assert f"https://github.com/{rp.CANONICAL_REPOSITORY}/blob/{'f' * 40}/a/CHANGELOG.md" in body
+    assert "### a\n\nDrafted." in body and "### b\n\n- release-plz" in body
+    assert "omitted" not in body
+    names = [f"p{index:02}" for index in range(12)]
+    many = [package(name, source="deterministic", reason="no-key") for name in names]
+    body = rp._draft_body("f" * 40, many, {name: "x" * 8000 for name in names})
+    assert len(body.encode()) <= rp.DRAFT_BODY_LIMIT, len(body.encode())
+    kept = [name for name in names if f"### {name}\n" in body]
+    assert kept == names[:len(kept)] and 0 < len(kept) < len(names), kept
+    assert body.rstrip().endswith("Read them in the linked changelogs."), body[-200:]
+    assert all(f"`{name}`" in body.rsplit("Notes omitted", 1)[1] for name in names[len(kept):])
+    for reason in (*rp.NOTES_FALLBACK_REASONS, *rp.DRAFT_FALLBACK_REASONS):
+        assert reason in rp._FALLBACK_TEXT, reason
 
 
 if sys.argv[2:] == ["--list"]:

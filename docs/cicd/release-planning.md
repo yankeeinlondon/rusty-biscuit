@@ -31,8 +31,12 @@ release path writes this file for you: `python3 scripts/ci/release_path.py
 request --head-sha H --request-out request.json --packages-out packages.json`
 lists the untagged release-enabled versions at `H` (see
 [Releasing a version](../releases.md#how-publication-is-authorized)). In CI the
-one release job, `release-publication.yml`, runs both commands at `main`'s
-tip and hands the plan to `release_path.py publish`
+one release job, `release-publication.yml`, writes the file itself: for a
+draft, `release_path.py draft-calculate` writes it from release-plz's
+calculation at `main`'s tip H; for an accepted or resumed release,
+`release_path.py admit` writes it from the guard's verdict (planned at H) or
+from the stored batch (planned at the batch's authorized head). The plan is
+then handed to `release_path.py propose` or `release_path.py publish`
 ([Evidence ingestion](evidence-ingestion.md#the-one-release-job)). By hand:
 
 ```sh
@@ -153,3 +157,51 @@ cell.
 
 A complete example, generated from a small made-up workspace, is committed at
 [`evidence-client/tests/fixtures/release-plan/`](../../evidence-client/tests/fixtures/release-plan/README.md).
+
+## Reviewed releases: planning from H to A
+
+A Release PR starts at a tested commit **H** and, once merged, lands as
+commit **A**. The only difference between them should be the release edit:
+versions, changelogs, internal requirements, and `Cargo.lock`. Re-testing
+everything that edit touches would throw away the evidence H already has,
+so the ordinary planner (not release mode) accepts a release comparison and
+trims exactly that work:
+
+```sh
+python3 scripts/ci/affected_scope.py --repo CHECKOUT --resolved-plan \
+  --event push --base H --head A \
+  --release-comparison comparison.json --release-guard "$(command -v release-guard)" \
+  --plan-out accepted-plan.json
+```
+
+`comparison.json` is the output of `evidence-client release comparison`
+([Release comparison](../../evidence-client/docs/release.md#release-comparison)).
+When it is `verified`, the planner runs the guard over H and the head and
+records the result as the plan's `release_comparison`, whose `outcome` is
+`conforming`, `rejected`, or `unavailable`. A changelog that compiled code
+embeds, or that a test reads, is `rejected` with reason `changelog-input`
+and its `path`, because changing it would change what the evidence at H
+proved. CI's **Release guard** check reads this projection
+([The Release guard check](../releases.md#the-release-guard-check)), and
+publication requires it to be `conforming` at A.
+
+Only a `conforming` comparison trims anything, and it trims only the work the
+release edit itself causes, between H and the head:
+
+- **A pull request at exactly H** owes nothing for the edit.
+- **A push, or an incremental coverage anchor, that starts at or below H**
+  still owes the changes from its start up to H. An older anchor therefore
+  keeps the work for every earlier change, even one that touched the same
+  manifest or lockfile as the release edit.
+- **Everything else keeps its ordinary selection.** A full anchor group, an
+  anchor that is not an ancestor of H, and an explicit full run (`--all`)
+  are not trimmed at all. Cells reopened by published evidence and cells
+  added by a policy correction do not come from the diff, so trimming never
+  removes them.
+
+`release_comparison.applied_environments` names the environments whose
+selection was trimmed this way, and `change_inventory` still reports the
+event's actual diff. Only the trusted planner may produce this field: a
+scope receipt whose plan carries a `release_comparison` is never reused and
+is refused as `scope-malformed`. The field contract is in
+[Schema versions](schema-versions.md#resolved-plan).
