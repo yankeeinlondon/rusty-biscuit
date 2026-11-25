@@ -4,28 +4,27 @@ name: publish-more-channels
 date: 2026-11-06
 status: finalized-spec
 depends-on:
-  - 2026-10-28-publish
+- 2026-10-28-publish
 next_spec: 2026-11-06-rust-ci-planner
 related:
-  - 2026-10-03-binary-releases
-  - 2026-10-27-release-process
+- 2026-10-03-binary-releases
+- 2026-10-27-release-process
 reviewed: true
 reviewed_by: codex/gpt-6.1-sol
 reviewed_on: 2026-11-12
-review_iterations: 0
-implemented: false
+review_iterations: 2
+completed: true
+implemented: true
 needs_rulings: false
 rulings:
-  - id: pypi-wheel-source
-    decided_by: Ken Snyder
-    decided_on: 2026-11-12
-    decision: >-
-      Wrap the verified, checksummed release binaries in standard wheels; no separate maturin build. This supersedes the draft's maturin `bindings = "bin"` choice.
-  - id: crates-io-deferred
-    decided_by: Ken Snyder
-    decided_on: 2026-11-12
-    decision: >-
-      Deferred. crates.io publication is out of this implementation and `install` stays disabled; `cargo binstall --git` serves Rust users meanwhile.
+- id: pypi-wheel-source
+  decided_by: Ken Snyder
+  decided_on: 2026-11-12
+  decision: Wrap the verified, checksummed release binaries in standard wheels; no separate maturin build. This supersedes the draft's maturin `bindings = "bin"` choice.
+- id: crates-io-deferred
+  decided_by: Ken Snyder
+  decided_on: 2026-11-12
+  decision: Deferred. crates.io publication is out of this implementation and `install` stays disabled; `cargo binstall --git` serves Rust users meanwhile.
 $schema:
   status: |-
     enum(
@@ -46,6 +45,7 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- in part -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
+implemented_by: claude/opus
 ---
 
 # Publish CLIs through npm, PyPI, and optionally crates.io

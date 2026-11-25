@@ -3,9 +3,130 @@ kind: plan
 total_phases: 3
 created: 2026-11-19
 status: planned
-phase: 1
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- scripts/ci/distribution.py
+- scripts/ci/test_distribution.py
+- scripts/ci/fixtures/distribution/dist-plan-biscuit-hash-cli-npm.json
+- scripts/ci/requirements-distribution.txt
+- scripts/distribution/npm_package.py
+- scripts/distribution/test_npm_package.py
+- scripts/distribution/npm/dist-0.34.0/binary.js.patch
+- scripts/distribution/npm/dist-0.34.0/binary-install.js.patch
+- scripts/distribution/fixtures/npm/
+- scripts/distribution/pypi_wheel.py
+- scripts/distribution/test_pypi_wheel.py
+- scripts/distribution/fixtures/wheel/
+- scripts/distribution/inspect_archive.py
+- scripts/distribution/requirements-wheel.txt
+- scripts/distribution/requirements-wheel-linux.txt
+- scripts/distribution/run_suites.py
+- scripts/distribution/build.sh
+- .github/distribution/build-images.json
+- .github/workflows/distribute-binaries.yml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_1:
+- docs/distribution.md
+docs_created_during_phase_1:
+- scripts/distribution/fixtures/wheel/README.md
+skills_files_updated_during_phase_1:
+- .claude/skills/os/build-hosts.md
+- .claude/skills/os/macos.md
+packages:
+- repo-deps
+- test-toolkit
+source_files_during_phase_2:
+- scripts/ci/distribution.py
+- scripts/ci/test_distribution.py
+- scripts/distribution/registry_publish.py
+- scripts/distribution/test_registry_publish.py
+- scripts/distribution/verify_registry_install.py
+- scripts/distribution/test_verify_registry_install.py
+- scripts/distribution/npm/fixture-route.js
+- scripts/distribution/fixtures/registry-install/detect-libc-2.1.2.tgz
+- scripts/distribution/fixtures/registry-install/.gitignore
+- scripts/distribution/tap.py
+- scripts/distribution/test_tap.py
+- scripts/distribution/publish-tap.sh
+- scripts/distribution/run_suites.py
+- .github/workflows/distribute-binaries.yml
+- .github/actions/setup-dist/action.yml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_2:
+- docs/distribution.md
+- docs/releases.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+- .claude/skills/os/macos.md
+source_files_during_phase_3:
+- scripts/ci/distribution.py
+- scripts/ci/test_distribution.py
+- scripts/distribution/registry_publish.py
+- scripts/distribution/test_registry_publish.py
+- scripts/distribution/verify_registry_install.py
+- scripts/distribution/test_verify_registry_install.py
+- scripts/distribution/fixtures/pypi/uv.json
+- scripts/distribution/fixtures/pypi/uv-0.9.5.json
+- scripts/distribution/requirements-uv.txt
+- scripts/distribution/pinned-python.sh
+- .github/workflows/distribute-binaries.yml
+- .github/actions/setup-dist/action.yml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_3:
+- docs/distribution.md
+- docs/releases.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/rust-devops/ci-cd.md
+source_code:
+- scripts/ci/distribution.py
+- scripts/ci/test_distribution.py
+- scripts/ci/fixtures/distribution/dist-plan-biscuit-hash-cli-npm.json
+- scripts/ci/requirements-distribution.txt
+- scripts/distribution/npm_package.py
+- scripts/distribution/test_npm_package.py
+- scripts/distribution/npm/dist-0.34.0/binary.js.patch
+- scripts/distribution/npm/dist-0.34.0/binary-install.js.patch
+- scripts/distribution/npm/fixture-route.js
+- scripts/distribution/fixtures/npm/
+- scripts/distribution/pypi_wheel.py
+- scripts/distribution/test_pypi_wheel.py
+- scripts/distribution/fixtures/wheel/
+- scripts/distribution/inspect_archive.py
+- scripts/distribution/requirements-wheel.txt
+- scripts/distribution/requirements-wheel-linux.txt
+- scripts/distribution/requirements-uv.txt
+- scripts/distribution/registry_publish.py
+- scripts/distribution/test_registry_publish.py
+- scripts/distribution/verify_registry_install.py
+- scripts/distribution/test_verify_registry_install.py
+- scripts/distribution/fixtures/registry-install/detect-libc-2.1.2.tgz
+- scripts/distribution/fixtures/registry-install/.gitignore
+- scripts/distribution/fixtures/pypi/uv.json
+- scripts/distribution/fixtures/pypi/uv-0.9.5.json
+- scripts/distribution/tap.py
+- scripts/distribution/test_tap.py
+- scripts/distribution/publish-tap.sh
+- scripts/distribution/pinned-python.sh
+- scripts/distribution/run_suites.py
+- scripts/distribution/build.sh
+- .github/distribution/build-images.json
+- .github/workflows/distribute-binaries.yml
+- .github/actions/setup-dist/action.yml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+documentation:
+- docs/distribution.md
+- docs/releases.md
+- scripts/distribution/fixtures/wheel/README.md
+- .claude/skills/os/build-hosts.md
+- .claude/skills/os/macos.md
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/rust-devops/ci-cd.md
+implemented: true
+completed_phase: 3
 ---
 
 # Publish CLIs through npm and PyPI
@@ -64,36 +185,36 @@ Every invalid shape produces a located error through the public result and start
 
 Run these three tasks concurrently. Each subagent owns only its named files and tests and works non-interactively.
 
-- [ ] **Channel policy**
+- [x] **Channel policy**
   - Edit only the policy, selection, and verify CLI sections of `scripts/ci/distribution.py` and their tests in `scripts/ci/test_distribution.py`. Implement rules 1–3 and 14. Add `license` to the loaded Cargo package metadata and `Selection` for uv. Carry an omitted license for legacy selections and require a nonempty value for uv; the wheel builder checks the SPDX expression.
   - Cover scoped and unscoped name resolution, equivalent PyPI spellings across policies, collisions, unapproved tags, current revocation, changes in ownership or destination, unsupported channels, prerelease flags, build metadata, and version/manifest mismatches.
 
-- [ ] **npm artifact**
+- [x] **npm artifact**
   - Own `scripts/distribution/npm_package.py`, the version-specific template patches, `test_npm_package.py`, and its fixtures. Implement rule 7. Take a validated selection and verified archive checksum map from the caller. Return the path to the repacked tarball.
   - Record the pinned dist plan and real wrapper for a scoped `bh` fixture. Assert exact generated entrypoints, manifest/shrinkwrap identity, archive download via Node's HTTPS client, and deterministic outputs. Test supported target routing, glibc 2.34 and 2.35, Darwin 23 and 24, Windows, musl, checksum mismatch before extraction, cleanup and retry, exact argv forwarding, numeric status, and signal status. Test target and network seams without enabling endpoint overrides in production.
 
-- [ ] **Wheel artifact**
+- [x] **Wheel artifact**
   - Own `scripts/distribution/pypi_wheel.py`, the narrow reusable archive-member access in `inspect_archive.py`, `test_pypi_wheel.py`, and its fixtures. Implement rules 9–10 for wheel preparation. Return each per-target wheel and audit record to the build caller.
   - Use a real tagged-layout archive control and a pinned auditwheel JSON fixture. Assert repeatable bytes, filename and tags, complete `RECORD`, intact license, notices and source, exact executable bytes and mode, and rejection for a too-high floor or forbidden native dependency.
 
 ### Checkpoint 1 — Join the build paths
 
-- [ ] **Build integration**
+- [x] **Build integration**
   - Own the remaining `distribution.py` plan and bundle sections, the workflow through `package`/`reuse-bundle`, and the matching fixture tests. Implement rules 6 and 14 and wire both builders. Set npm/uv outputs and preserve the existing build matrix. Feed the real raw dist npm artifact from the global build to the hardener after archive checksum checks. Pass the selection and verified archive to wheel generation through `scripts/distribution/build.sh` immediately after archive inspection. Invoke it inside the existing build container on Linux and on the native runner on macOS. Extend `stage_tools` to copy the wheel helper and the selected wheel inputs into the container mount. Keep the helper compatible with Ubuntu 22.04's Python 3.10 and independent of `distribution.py`'s TOML loader. Install pins in a temporary wheel-tool venv using `python3-venv` in the Linux container, with `auditwheel==6.8.2` only on Linux and `packaging==25.0` on both OSes. Collect the four wheel and audit pairs in `package`; require the identical archive and wheel provenance to survive bundle validation.
   - Keep stable digests and file sizes in schema 2. Validate filename, payload content metadata and digest at assembly and readback. Verify original and reused schema-1 bundles, registry-only revocation against schema 2, changed destination rejection, wrong commit and version, missing wheel and tampered tarball. Update the bundle-related workflow contracts in `tools/test-toolkit/tests/ci_workflow_contracts.rs` and register both new Python suites in `scripts/distribution/run_suites.py`.
   - Run `just distribution-test` and exercise `verify-select` for both commands with both channel inputs, following rule 14. Retain each plan, archive checksum verification, wheel audit, package manifest, and checked bundle. Keep each raw audit report with the target artifacts and in the bundle as specified in rule 9. The workflow contract must reach the build artifact with every live writer skipped.
 
 ## Phase 2 — Publish and verify npm
 
-- [ ] **Registry foundation**
+- [x] **Registry foundation**
   - Add `scripts/distribution/registry_publish.py` with `plan_npm_publish` and shared byte reconciliation. Use injectable in-process registry reads, an argv-based writer, and an independent clock for bounded visibility retries. Use five reads with waits of 1, 2, 4, and 8 seconds for eventual consistency after a write. Implement the receipt, comparison and authorization rules using `test_registry_publish.py`, registered by `run_suites.py`.
   - Add the registry-aware rollout gates to `distribution.py` as specified in rules 4–5. Wire the fresh-policy checks for existing Release and tap writes, including `homebrew-tap`, `publish-tap.sh`, and `tap.py::main`. Use no additional write permission in those jobs. Extend `check_policy_rollout`'s existing test caller, and verify `gate_rollout` with `FixtureForge` reports the missing chain or missing channel result, refuses an unsuccessful supporting run, and accepts legacy base evidence. Accept an empty legacy ledger without changing its entries or blessing any live release.
 
-- [ ] **npm publisher**
+- [x] **npm publisher**
   - Add `npm-publish` to `distribute-binaries.yml` after successful `upload` and `install`; guard on its active channel, production mode and `publishable`. Wire original-bundle validation, fresh authorization, and the OIDC and first-publish paths from rule 12. Upload `distribution-npm-publication` even on a failed attempt, and gate verification on a complete publication receipt.
   - Exercise the fake-registry cases for a fresh publish, an equal-byte retry without writes, byte conflict, 404 vs auth and network errors, stale registry metadata, revocation between prepare and upload, concurrent identical/conflicting publish, and retrying an older missing version under newer `latest`. Assert only the first public publish can consume the scoped token, and verify publisher commands cannot run package scripts.
 
-- [ ] **npm install proof**
+- [x] **npm install proof**
   - Add `npm-install` using the existing native target matrix and a credential-free helper in `scripts/distribution/verify_registry_install.py`. Use a fresh temporary HOME, npm cache and global prefix. In production run `npm install --global --prefix DIR --registry https://registry.npmjs.org/ NAME@VERSION`. Check that the installed wrapper points to that version and exposes only the intended command. Compare the installed executable's SHA-256 to the archive member, run `--version`, and compare the exit status of a direct and a wrapped invocation with `--no-such-distribution-option`. Record per-target named artifacts with route, package, version, tag, commit, run ID, target and result.
   - Add the dry-run local-tarball path on the same matrix and install the real package with npm. Expose both production and dry-run invocations through `verify_registry_install.py npm --bundle DIR --selection PATH --target TARGET --mode MODE --out PATH`, with the modes `public` and `fixture`. Route the canonical archive request to the exact bundle bytes using a test-only Node preload in the dry-run harness. Test wrong digest and a clear unsupported-platform refusal without invoking a compiler, pulling a wrong archive, or relying on an emulated pass. Keep WSL2 on the corresponding Linux artifact and record a WSL2 install separately from the native four-target ledger.
   - Run `just distribution-check` and retain npm fixture results and native install receipts from the dry run. Production evidence will be generated by the same install job after the live npm rollout.
@@ -104,24 +225,24 @@ Run these three tasks concurrently. Each subagent owns only its named files and 
 
 Run these two tasks concurrently after Phase 2. Each subagent edits the named helper and tests only, leaving shared workflow and suite registration to the checkpoint.
 
-- [ ] **PyPI publisher**
+- [x] **PyPI publisher**
   - Add `plan_pypi_publish` to `registry_publish.py`. Read project and version metadata, compare all existing exact-version wheels, account for project quota, stage and verify only missing wheels, and reconcile again after publishing. Exercise all-missing, partially present, all-identical, wrong-byte, unexpected wheel or sdist, quota pending, raced upload, and failed-after-one-wheel responses. Keep the verified bundle usable after a later quota increase.
   - Verify the planner rejects revocation, scope or stable-version mismatch, and schema-2 artifact substitution before exposing any files to the action.
 
-- [ ] **PyPI install proof**
+- [x] **PyPI install proof**
   - Add the `uv` subcommand with the same verifier arguments, using a fresh temporary HOME, `UV_CACHE_DIR`, `UV_TOOL_DIR`, and `UV_TOOL_BIN_DIR`. Use uv 0.9.5 and an explicitly provisioned Python interpreter, with managed Python downloads disabled during the check. In production run `uv --no-config tool install --only-binary :all: --index-url https://pypi.org/simple NAME==VERSION`; in verify mode use a local simple index containing the exact bundle wheels. Execute the installed single command from the temporary bin directory, verify its version, and compare the installed executable's SHA-256 to the archive member. Check that an incompatible tag gives a clear no-compatible-wheel refusal without a source fallback or registry write.
   - Retain the same per-target receipt format as npm. Exercise native installs on the implementation hosts from rule 14. In the hosted verify matrix, verify both macOS CPU tags and both Linux GNU tags, and record WSL2 separately against the same Linux wheel.
 
 ### Checkpoint 3 — Validate the complete release path
 
-- [ ] **PyPI workflow**
+- [x] **PyPI workflow**
   - Add `pypi-publish`, `pypi-install`, and the credential-free verify install routes in the same workflow. Follow rules 8, 10, 11, and 13. The publish action runs only for a nonempty missing-wheel set after fresh authorization. Always reconcile after an attempted upload and upload `distribution-pypi-publication`. The read-only install job requires a complete receipt and successful publisher verdict. Reuse the existing target matrix and place all tool setup before the final policy and identity check.
   - Extend `rollout-candidate` and `_command_rollout_candidate` to collect registry receipts by identity and exact target coverage. Assert failure and cancellation do not mint `pass`, a partial registry write preserves evidence, one registry's failure leaves other successful results visible, dry runs never reach any publisher, and no untrusted contents can reach a privileged job as commands. Keep aggregate workflow success required for candidate verification.
 
-- [ ] **Update release guides**
+- [x] **Update release guides**
   - Update `docs/distribution.md`, `docs/releases.md`, and `.claude/skills/rust-devops/SKILL.md` with the registry names, platform floors, OIDC setup and first npm publish, project limits, pending statuses, receipts, and immutable-bundle recovery. Include a Mermaid diagram from preflight to both install matrices and their candidate ledger entry. Replace stale statements that only two channels are implemented. Distinguish examples from live installations using ledger-backed status.
   - Document the production sequence outside the implementation phases. Run hosted `verify` on the merged workflow for both packages and retain all four native install receipts for both channels. During each live rollout, run the verifier's `public` mode on the configured WSL2 rig for the matching Linux artifact and record it alongside hosted results. Use the existing reviewed release path to ship a new stable `bh` version with brew and binstall and record its successful base-chain candidate. Then ship a new stable version with `npm: "@yankeeinlondon/biscuit-hash-cli"`, verify its four exact-version npm installs, and record its candidate. Repeat for `bf` with `npm: "@yankeeinlondon/biscuit-file-cli"`. Next ship a new stable `bh` version with `uv: true`, verify its four exact-version PyPI installs and record its candidate. Repeat for `bf` with `uv: true`. Configure the scoped first-publish token before each new npm project, switch that project to the trusted publisher after the first upload, and create each PyPI pending publisher before its release. Use the actual release-plz versions, never retag the empty v0.1.0 Releases. Each rollout addition uses the existing reviewed ledger update and a successful run. Keep other package entries out of the initial rollout.
 
-- [ ] **Final acceptance**
+- [x] **Final acceptance**
   - Extend the existing `distribution_*` workflow contracts for job dependencies, allowed credentials, exact-tool pins, verified bundle reuse, and declared CLI entry points. Run `just distribution-check` and `git diff --check`. Verify a complete `bh` and `bf` credential-free flow for both routes, including native install receipts from the implementation hosts, four-target receipt fixtures, scripted mid-run revocation, and partial retries. Compare old fixtures against the original GitHub assets and rollout shapes. Retain test counts, run IDs, bundle and registry digests, installed-command transcripts, and refused-case output in the implementation log.
   - Report dry-run and live evidence separately at final review. The live acceptance criteria are successful public exact-version installs on all four native targets per registry for `bh` followed by `bf`, an unsupported-host rejection, and signed or checksum-backed publication receipts. The current repository state leaves that production rollout pending.
