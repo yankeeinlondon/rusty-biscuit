@@ -51,8 +51,12 @@ SUITES: tuple[tuple[Path, str], ...] = (
     (HERE, "test_inspect"),
     (HERE, "test_installers"),
     (HERE, "test_licenses"),
+    (HERE, "test_npm_package"),
+    (HERE, "test_pypi_wheel"),
+    (HERE, "test_registry_publish"),
     (HERE, "test_tap"),
     (HERE, "test_verify_binstall"),
+    (HERE, "test_verify_registry_install"),
     (HERE, "test_verify_runtime"),
 )
 

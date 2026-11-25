@@ -5,18 +5,21 @@
 # `2026-10-28-publish`); the build-env record it writes is consumed by
 # `distribution.py provenance`.
 #
-#   build.sh build <staging-root> <tag> <target> <command> <out-dir>
+#   build.sh build <staging-root> <tag> <target> <command> <out-dir> [<selection.json>]
 #       Runs where the target's ABI is defined: on the macOS or Windows runner
 #       itself (Windows under Git Bash; only the evidence client has a Windows
 #       target, a .zip), or INSIDE the pinned Ubuntu 22.04 container for Linux
 #       (the caller starts the container and sets DIST_CONTAINER_IMAGE to the
 #       pinned reference). macOS and Windows targets are smoke-tested here too;
 #       Linux targets are smoke-tested by `smoke` in a clean runtime container.
+#       When the selection names the `uv` channel, the inspected archive is
+#       wrapped in this target's wheel (`pypi_wheel.py`) under <out-dir>/wheel,
+#       with its audit (auditwheel on Linux, the linkage inspection on macOS).
 #   build.sh smoke <archive-or-extracted-dir> <package> <target> <command> <out-dir>
 #       Runs `<command> --version` and `--help` from the archive (and `ldd` on
 #       Linux). A .tar.xz needs only bash and coreutils, so it runs in the
 #       runtime image; a Windows .zip is unpacked by $PYTHON, top-level files only.
-#   build.sh container <staging-root> <tag> <target> <command> <out-dir>
+#   build.sh container <staging-root> <tag> <target> <command> <out-dir> [<selection.json>]
 #   build.sh smoke-container <archive> <package> <target> <command> <out-dir>
 #       Local-evidence wrappers (host with Docker): start the pinned image for
 #       a Linux target, install the configured packages, and run `build` or
@@ -138,9 +141,46 @@ isolate_cargo() {
     done
 }
 
+# The PyPI project the selection names, or nothing when `uv` is off.
+selected_uv() {
+    "$PYTHON" - "$1" <<'PY'
+import json, sys
+channels = json.load(open(sys.argv[1], encoding="utf-8")).get("channels")
+if not isinstance(channels, dict):
+    sys.exit("build.sh: error: the selection has no channels mapping")
+print(channels.get("uv") or "")
+PY
+}
+
+# Wrap the inspected archive in this target's wheel with the hash-pinned wheel
+# tools (`requirements-wheel*.txt`) in a temporary venv. A refused audit fails
+# the build and leaves its report under <out>/wheel/audits.
+build_wheel() {
+    local archive=$1 selection=$2 target=$3 os=$4 out=$5 package=$6 venv requirements status=0
+    local -a audit
+    requirements="$SCRIPT_DIR/requirements-wheel.txt"
+    [ "$os" != linux ] || requirements="$SCRIPT_DIR/requirements-wheel-linux.txt"
+    [ -f "$requirements" ] || die "$requirements is missing"
+    venv=$(mktemp -d "${TMPDIR:-/tmp}/wheel-tools.XXXXXX")
+    python3 -m venv "$venv" || die "python3 -m venv failed (Linux needs python3-venv)"
+    bounded "$STEP_TIMEOUT" "$venv/bin/python" -m pip install --quiet --disable-pip-version-check --no-input \
+        --require-hashes --only-binary :all: --no-deps -r "$requirements" </dev/null >&2 ||
+        die "cannot install the pinned wheel tools from $requirements"
+    if [ "$os" = linux ]; then
+        audit=(--auditwheel "$venv/bin/auditwheel")
+    else
+        audit=(--inspection-report "$out/inspect-$package-$target.json")
+    fi
+    "$venv/bin/python" "$SCRIPT_DIR/pypi_wheel.py" build --archive "$archive" --selection "$selection" \
+        --target "$target" --out-dir "$out/wheel" "${audit[@]}" </dev/null >/dev/null || status=$?
+    rm -rf "$venv"
+    [ "$status" -eq 0 ] || die "wheel for $target refused or failed (exit $status); see $out/wheel/wheel-$target.json and $out/wheel/audits"
+    note "built the $target wheel ($out/wheel)"
+}
+
 cmd_build() {
-    [ $# -eq 5 ] || usage
-    local staging tag=$2 target=$3 command=$4 out package os arch runner
+    [ $# -eq 5 ] || [ $# -eq 6 ] || usage
+    local staging tag=$2 target=$3 command=$4 out package os arch runner selection=${6:-}
     staging=$(absolute_dir "$1") || die "staging root $1 does not exist"
     mkdir -p "$5"
     out=$(absolute_dir "$5")
@@ -317,6 +357,12 @@ PY
         --evidence-dir "$out" --report "$out/inspect-$package-$target.json" >/dev/null; then
         die "archive inspection failed; see $out/inspect-$package-$target.json"
     fi
+    if [ -n "$selection" ]; then
+        [ -f "$selection" ] || die "selection $selection does not exist"
+        if [ -n "$(selected_uv "$selection")" ]; then
+            build_wheel "$out/$archive" "$selection" "$target" "$os" "$out" "$package"
+        fi
+    fi
     if { [ "$os" = macos ] || [ "$os" = windows ]; } && [ "$cross" = false ]; then
         cmd_smoke "$out/$archive" "$package" "$target" "$command" "$out"
     else
@@ -393,8 +439,10 @@ stage_tools() {
     local tools="$1/.container-tools"
     rm -rf "$tools"
     mkdir -p "$tools"
-    cp "$SCRIPT_DIR/build.sh" "$SCRIPT_DIR/inspect_archive.py" "$tools/"
+    cp "$SCRIPT_DIR/build.sh" "$SCRIPT_DIR/inspect_archive.py" "$SCRIPT_DIR/pypi_wheel.py" \
+        "$SCRIPT_DIR/requirements-wheel-linux.txt" "$tools/"
     cp "$CONFIG" "$tools/build-images.json"
+    [ -z "${2:-}" ] || cp "$2" "$tools/selection.json"
     echo "$tools"
 }
 
@@ -407,8 +455,9 @@ linux_settings() {
 }
 
 cmd_container() {
-    [ $# -eq 5 ] || usage
-    local staging tag=$2 target=$3 command=$4 out package packages dist_url dist_sha cache_args=()
+    [ $# -eq 5 ] || [ $# -eq 6 ] || usage
+    local staging tag=$2 target=$3 command=$4 out package packages dist_url dist_sha cache_args=() selection=${6:-}
+    [ -z "$selection" ] || [ -f "$selection" ] || die "selection $selection does not exist"
     staging=$(absolute_dir "$1") || die "staging root $1 does not exist"
     mkdir -p "$5"
     out=$(absolute_dir "$5")
@@ -424,7 +473,7 @@ cmd_container() {
             -e DIST_CARGO_HOME=/opt/dist-cargo-home)
     fi
     local tools status=0
-    tools=$(stage_tools "$out")
+    tools=$(stage_tools "$out" "$selection")
     # shellcheck disable=SC2016 # expanded inside the container
     bounded "$((BUILD_TIMEOUT + STEP_TIMEOUT))" docker run --rm --platform "$PLATFORM" \
         -v "$staging:/work" -v "$out:/out" -v "$tools:/dist-scripts:ro" \
@@ -433,7 +482,7 @@ cmd_container() {
         -e DIST_BUILD_IMAGES=/dist-scripts/build-images.json -e RUSTUP_HOME=/opt/rustup \
         -e DIST_BUILD_TIMEOUT="$BUILD_TIMEOUT" -e DIST_STEP_TIMEOUT="$STEP_TIMEOUT" \
         -e PACKAGES="$packages" -e DIST_URL="$dist_url" -e DIST_SHA="$dist_sha" \
-        -e TAG="$tag" -e TARGET="$target" -e COMMAND="$command" \
+        -e TAG="$tag" -e TARGET="$target" -e COMMAND="$command" -e SELECTION="${selection:+/dist-scripts/selection.json}" \
         "$IMAGE" bash -euo pipefail -c '
             # shellcheck disable=SC2086
             apt-get update -qq && apt-get install -y -qq --no-install-recommends $PACKAGES >/dev/null
@@ -450,7 +499,8 @@ cmd_container() {
             /tmp/rustup-init -y --no-modify-path --profile minimal --default-toolchain none >&2
             export PATH=/opt/rustup-bin/bin:$PATH
             unset CARGO_HOME
-            bash /dist-scripts/build.sh build /work "$TAG" "$TARGET" "$COMMAND" /out
+            # shellcheck disable=SC2086 # SELECTION is empty or one path
+            bash /dist-scripts/build.sh build /work "$TAG" "$TARGET" "$COMMAND" /out $SELECTION
         ' || status=$?
     rm -rf "$tools"
     [ "$status" -eq 0 ] || die "container build failed for $target (exit $status)"

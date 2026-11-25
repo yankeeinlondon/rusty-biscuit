@@ -1,3 +1,5 @@
 # Pinned dependencies of scripts/ci/distribution.py and its tests.
 PyYAML==6.0.2
 semver==3.0.4
+# scripts/distribution/pypi_wheel.py (license canonicalization) and its tests.
+packaging==25.0

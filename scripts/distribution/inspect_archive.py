@@ -240,12 +240,17 @@ def is_windows(target: str) -> bool:
 
 
 def check_archive(archive: Path, package: str, command: str, target: str, tag: str,
-                  report: Report) -> Optional[bytes]:
+                  report: Report, *, members: Optional[Dict[str, bytes]] = None) -> Optional[bytes]:
     """Validate every archive member without extracting through `tarfile`
     (which would honor links and absolute names). Returns the command's
-    bytes when it is present as a regular executable file."""
+    bytes when it is present as a regular executable file.
+
+    A caller that repackages the archive passes `members`; it receives the
+    bytes of every allowlisted regular member read, keyed by its name below
+    the root (`bh`, `LICENSE`, ...). They are trustworthy only when `report`
+    has no failures."""
     if is_windows(target):
-        return check_zip_archive(archive, command, tag, report)
+        return check_zip_archive(archive, command, tag, report, members=members)
     root = f"{package}-{target}"
     expected = {f"{root}/{name}" for name in (command, *NOTICE_FILES, *OPTIONAL_FILES)}
     contents: Dict[str, bytes] = {}
@@ -304,11 +309,11 @@ def check_archive(archive: Path, package: str, command: str, target: str, tag: s
     report.data["entries"] = entries
     report.data["executables"] = sorted(e["name"] for e in entries
                                         if e["type"] == "file" and int(e["mode"], 8) & 0o111)
-    return _check_contents(contents, f"{root}/", command, tag, report)
+    return _check_contents(contents, f"{root}/", command, tag, report, members)
 
 
 def _check_contents(contents: Dict[str, bytes], prefix: str, executable: str, tag: str,
-                    report: Report) -> Optional[bytes]:
+                    report: Report, members: Optional[Dict[str, bytes]] = None) -> Optional[bytes]:
     """The notices are present and non-empty, `SOURCE.txt` names the tag and
     commit, and the command's bytes, if present."""
     for notice in NOTICE_FILES:
@@ -327,10 +332,15 @@ def _check_contents(contents: Dict[str, bytes], prefix: str, executable: str, ta
     binary = contents.get(f"{prefix}{executable}")
     if binary is None:
         report.fail(f"archive member '{prefix}{executable}'", "is missing")
+    if members is not None:
+        for name in (executable, *NOTICE_FILES, *OPTIONAL_FILES):
+            if f"{prefix}{name}" in contents:
+                members[name] = contents[f"{prefix}{name}"]
     return binary
 
 
-def check_zip_archive(archive: Path, command: str, tag: str, report: Report) -> Optional[bytes]:
+def check_zip_archive(archive: Path, command: str, tag: str, report: Report, *,
+                      members: Optional[Dict[str, bytes]] = None) -> Optional[bytes]:
     """A Windows ZIP: every member a top-level regular file from the
     allowlist, read through `zipfile` only after its name, type, size, and
     compression are accepted, so nothing is extracted to disk. Returns the
@@ -390,7 +400,7 @@ def check_zip_archive(archive: Path, command: str, tag: str, report: Report) -> 
                 report.fail(where, f"is executable; {executable} is the only executable an archive ships")
     report.data["entries"] = entries
     report.data["executables"] = sorted(name for name, data in contents.items() if _executable_magic(data))
-    return _check_contents(contents, "", executable, tag, report)
+    return _check_contents(contents, "", executable, tag, report, members)
 
 
 # ---------------------------------------------------------------------------

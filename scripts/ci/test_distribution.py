@@ -13,10 +13,12 @@ rather than skipping.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -456,7 +458,7 @@ class SelectReleaseTests(unittest.TestCase):
         self.assertEqual((record["version"], record["prerelease"], record["formula_update"]), ("0.2.0-rc.1", True, False))
 
     def test_unsupported_channels_are_refused_not_reported(self) -> None:
-        for channel in ("install", "apt", "npm"):
+        for channel in ("install", "apt"):
             with self.subTest(channel=channel):
                 self.assertRefused(f"{channel}: is enabled, but this workflow publishes only", tagged=approve(POLICY_TEXT, "biscuit-hash-cli", **{channel: "true"}))
 
@@ -833,6 +835,103 @@ class ValidatePlanTests(unittest.TestCase):
         for plan in ([], None, "plan"):
             with self.subTest(plan=plan), self.assertRaises(d.DistributionError):
                 d.validate_plan(self.bh_selection, plan)
+
+
+# Real `dist plan` output from pinned dist 0.34.0 for bh with the npm opt-in
+# (`npm-scope = "@yankeeinlondon"`, `npm-package = "biscuit-hash-cli"`).
+PLAN_BH_NPM = REPO / "scripts/ci/fixtures/distribution/dist-plan-biscuit-hash-cli-npm.json"
+BH_NPM = "@yankeeinlondon/biscuit-hash-cli"
+
+
+class RegistryPlanTests(unittest.TestCase):
+    """The npm opt-in, the plan's raw npm wrapper, and the `sha256.sum` line
+    dist writes for it. The unedited real plan is the control."""
+
+    def setUp(self) -> None:
+        self.plan = d.load_json(PLAN_BH_NPM.read_bytes(), source=PLAN_BH_NPM.name)
+        self.npm = selection_for("biscuit-hash-cli", npm=f'"{BH_NPM}"')
+        self.plain = selection_for("biscuit-hash-cli")
+
+    def overlay(self, selection: d.Selection) -> dict:
+        return d.load_toml(d.render_dist_config(selection).overlay, source="overlay")["package"]["metadata"]["dist"]
+
+    def test_config_adds_the_npm_installer_with_scope_and_leaf(self) -> None:
+        dist = self.overlay(self.npm)
+        self.assertEqual(dist["installers"], ["shell", "npm"])
+        self.assertEqual((dist["npm-scope"], dist["npm-package"]), ("@yankeeinlondon", "biscuit-hash-cli"))
+        unscoped = self.overlay(selection_for("biscuit-hash-cli", npm="true"))
+        self.assertEqual(unscoped["npm-package"], "biscuit-hash-cli")
+        self.assertNotIn("npm-scope", unscoped)
+        # uv wraps the release archives; dist has no PyPI installer to opt into.
+        uv = self.overlay(selection_for("biscuit-hash-cli", uv="true"))
+        self.assertEqual(uv["installers"], ["shell"])
+        self.assertFalse({key for key in uv if key.startswith("npm")})
+
+    def test_the_real_npm_plan_is_valid_only_with_npm_selected(self) -> None:
+        d.validate_plan(self.npm, self.plan)
+        self.assertEqual(d.expected_dist_artifacts(self.npm) - d.expected_release_assets(self.npm),
+                         {"biscuit-hash-cli-npm-package.tar.gz"})
+        self.assertEqual(d.expected_release_assets(self.npm), d.expected_release_assets(self.plain))
+        with self.assertRaisesRegex(d.DistributionError, r"unexpected \['biscuit-hash-cli-npm-package.tar.gz'\]"):
+            d.validate_plan(self.plain, self.plan)
+        plain_plan = d.load_json(PLAN_BH.read_bytes(), source=PLAN_BH.name)
+        with self.assertRaisesRegex(d.DistributionError, r"missing \['biscuit-hash-cli-npm-package.tar.gz'\]"):
+            d.validate_plan(self.npm, plain_plan)
+
+    def test_the_npm_wrapper_entry_is_an_installer_for_the_four_targets(self) -> None:
+        name = "biscuit-hash-cli-npm-package.tar.gz"
+        cases = (
+            (lambda plan: plan["artifacts"][name].update(kind="executable-zip"), rf"artifacts\.{re.escape(name)}\.kind: must be 'installer'"),
+            (lambda plan: plan["artifacts"][name]["target_triples"].pop(), rf"{re.escape(name)}\.target_triples: must cover exactly"),
+            (lambda plan: plan["artifacts"][name].pop("target_triples"), rf"{re.escape(name)}\.target_triples: is required"),
+            (lambda plan: plan["artifacts"].pop(name), "which artifacts does not define"),
+        )
+        for edit, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, message):
+                d.validate_plan(self.npm, edited(self.plan, edit))
+
+    def write_sums(self, directory: Path, raw: bytes, *lines: str) -> Path:
+        (directory / "biscuit-hash-cli-npm-package.tar.gz").write_bytes(raw)
+        archive = directory / "biscuit-hash-cli-aarch64-apple-darwin.tar.xz"
+        archive.write_bytes(b"archive")
+        archive_sum = f"{hashlib.sha256(b'archive').hexdigest()}  {archive.name}"
+        (directory / f"{archive.name}.sha256").write_text(archive_sum + "\n", encoding="utf-8")
+        (directory / "sha256.sum").write_text("\n".join([archive_sum, *lines, ""]) + "\n", encoding="utf-8")
+        return directory / "biscuit-hash-cli-npm-package.tar.gz"
+
+    def test_detaching_the_npm_line_checks_its_digest_and_keeps_the_rest(self) -> None:
+        raw = b"raw npm wrapper"
+        line = f"{hashlib.sha256(raw).hexdigest()} *biscuit-hash-cli-npm-package.tar.gz"
+        with tempfile.TemporaryDirectory() as tmp:
+            assets = Path(tmp)
+            path = self.write_sums(assets, raw, line)
+            before = (assets / "sha256.sum").read_text(encoding="utf-8")
+            self.assertEqual(d.detach_npm_checksum(self.npm, assets, path), hashlib.sha256(raw).hexdigest())
+            after = (assets / "sha256.sum").read_text(encoding="utf-8")
+            self.assertEqual(after, before.replace(line + "\n", ""))
+            self.assertEqual(sorted(d.read_checksums(assets)), ["biscuit-hash-cli-aarch64-apple-darwin.tar.xz"])
+            with self.assertRaisesRegex(d.DistributionError, "exactly once, found 0"):
+                d.detach_npm_checksum(self.npm, assets, path)
+
+    def test_detaching_refuses_a_wrong_missing_or_repeated_line(self) -> None:
+        raw = b"raw npm wrapper"
+        good = f"{hashlib.sha256(raw).hexdigest()} *biscuit-hash-cli-npm-package.tar.gz"
+        wrong = f"{'0' * 64} *biscuit-hash-cli-npm-package.tar.gz"
+        for lines, message in (([wrong], r"sha256\.sum:2: names biscuit-hash-cli-npm-package\.tar\.gz 0{64}"),
+                               ([], "exactly once, found 0"), ([good, good], "exactly once, found 2")):
+            with self.subTest(lines=lines), tempfile.TemporaryDirectory() as tmp:
+                path = self.write_sums(Path(tmp), raw, *lines)
+                before = (Path(tmp) / "sha256.sum").read_bytes()
+                with self.assertRaisesRegex(d.DistributionError, message):
+                    d.detach_npm_checksum(self.npm, Path(tmp), path)
+                self.assertEqual((Path(tmp) / "sha256.sum").read_bytes(), before, "a refusal leaves sha256.sum unchanged")
+        with tempfile.TemporaryDirectory() as tmp:
+            path = self.write_sums(Path(tmp), raw, good)
+            with self.assertRaisesRegex(d.DistributionError, "selects no npm channel"):
+                d.detach_npm_checksum(self.plain, Path(tmp), path)
+            path.unlink()
+            with self.assertRaisesRegex(d.DistributionError, "but .* is None"):
+                d.detach_npm_checksum(self.npm, Path(tmp), path)
 
 
 def fixture_git(root: Path, *args: str) -> str:
@@ -1376,6 +1475,211 @@ class VerificationSelectionTests(unittest.TestCase):
                 d.Selection.from_json(record, source="s")
 
 
+SCOPED_NPM = "@yankeeinlondon/biscuit-hash-cli"
+
+
+class RegistryChannelTests(unittest.TestCase):
+    """`npm` and `uv` destinations: one name resolver for the policy,
+    `verify-select`, and stored selections, and the stable-only rule wherever
+    a registry channel is selected."""
+
+    APPROVED = approve(POLICY_TEXT, "biscuit-hash-cli")
+
+    def bh_channels(self, text: str, workspace: d.Workspace = WORKSPACE) -> dict[str, str]:
+        return policy(text, workspace=workspace).entries["biscuit-hash-cli"].channels
+
+    def assertPolicyInvalid(self, text: str, message: str, workspace: d.Workspace = WORKSPACE) -> str:
+        with self.assertRaises(d.DistributionError) as caught:
+            policy(text, workspace=workspace)
+        self.assertIn(message, str(caught.exception))
+        self.assertRegex(str(caught.exception), r"^deployment\.yaml:\d+:\d+: packages\.")
+        return str(caught.exception)
+
+    def select(self, tagged: str, current: str | None = None, *, version: str = "0.1.0",
+               prerelease_release: bool = False) -> d.Preflight:
+        workspace = WORKSPACE if version == "0.1.0" else with_package("biscuit-hash-cli", version=version)
+        tag = f"biscuit-hash-cli-v{version}"
+        event = facts(tag, release=release(tag, prerelease=prerelease_release))
+        return d.select_release(event, d.Policies(policy(current if current is not None else tagged, "current", workspace),
+                                                  policy(tagged, "tagged", workspace)), workspace)
+
+    def test_npm_names_in_the_policy(self) -> None:
+        valid = ("biscuit-hash-cli", SCOPED_NPM, "a.b_c-d", "1bh", "@x/http", "@x/node_modules", "a" * 214)
+        for name in valid:
+            with self.subTest(name=name):
+                self.assertEqual(self.bh_channels(edit_entry(self.APPROVED, "biscuit-hash-cli", "npm", json.dumps(name, ensure_ascii=False))), {"npm": name})
+        invalid = (
+            ("Biscuit", "must be [@scope/]name"), (".hidden", "must be [@scope/]name"), ("_x", "must be [@scope/]name"),
+            ("@Scope/x", "must be [@scope/]name"), ("@a/b/c", "must be [@scope/]name"), ("@/x", "must be [@scope/]name"),
+            ("@x/", "must be [@scope/]name"), ("a/b", "must be [@scope/]name"), ("bísc", "must be [@scope/]name"),
+            ("@scope", "must be @scope/name"), ("a" * 215, "longer than 214"), ("node_modules", "reserved by npm"),
+            ("favicon.ico", "reserved by npm"), ("http", "reserved by npm"), ("child_process", "reserved by npm"),
+        )
+        for name, message in invalid:
+            with self.subTest(name=name):
+                error = self.assertPolicyInvalid(edit_entry(self.APPROVED, "biscuit-hash-cli", "npm", json.dumps(name, ensure_ascii=False)), message)
+                self.assertIn(f"packages.biscuit-hash-cli.npm: name {name!r} ", error)
+
+    def test_the_builtin_names_are_the_grammar_accepted_pinned_list(self) -> None:
+        self.assertEqual(len(d.NPM_BUILTIN_NAMES), 42)
+        for name in d.NPM_BUILTIN_NAMES | d.NPM_RESERVED_NAMES:
+            with self.subTest(name=name):
+                self.assertTrue(d._NPM_COMPONENT.fullmatch(name))
+                self.assertEqual(d.resolve_channel_name("npm", f"@x/{name}"), f"@x/{name}")
+
+    def test_pypi_names_are_stored_canonically(self) -> None:
+        for name, canonical in (("Biscuit_Hash.CLI", "biscuit-hash-cli"), ("a__b..c-_d", "a-b-c-d"), ("bh", "bh"), ("X1", "x1")):
+            with self.subTest(name=name):
+                self.assertEqual(self.bh_channels(edit_entry(self.APPROVED, "biscuit-hash-cli", "uv", json.dumps(name, ensure_ascii=False))), {"uv": canonical})
+        for name in ("-bh", "bh-", ".bh", "bh.", "_bh", "b h", "bísc", "@x/bh"):
+            with self.subTest(name=name):
+                self.assertPolicyInvalid(edit_entry(self.APPROVED, "biscuit-hash-cli", "uv", json.dumps(name, ensure_ascii=False)),
+                                         f"packages.biscuit-hash-cli.uv: name {name!r} must be ASCII letters")
+
+    def test_true_expands_to_the_crate_name_under_the_same_rule(self) -> None:
+        self.assertEqual(self.bh_channels(edit_entry(edit_entry(self.APPROVED, "biscuit-hash-cli", "npm", "true"), "biscuit-hash-cli", "uv", "true")),
+                         {"npm": "biscuit-hash-cli", "uv": "biscuit-hash-cli"})
+        # Excluded packages are known to the policy, so they stand in for crate
+        # names no workspace member has.
+        workspace = d.Workspace(WORKSPACE.packages, WORKSPACE.excluded | {"http", "Odd_Name.CLI"})
+        reserved = "packages:\n    http: { crate: http, approved: true, npm: true }\n"
+        self.assertPolicyInvalid(reserved, "packages.http.npm: name 'http' is reserved by npm", workspace)
+        odd = "packages:\n    Odd_Name.CLI: { crate: Odd_Name.CLI, approved: true, uv: true, npm: false }\n"
+        self.assertEqual(policy(odd, workspace=workspace).entries["Odd_Name.CLI"].channels, {"uv": "odd-name-cli"})
+        self.assertPolicyInvalid(odd.replace("npm: false", "npm: true"), "packages.Odd_Name.CLI.npm: name 'Odd_Name.CLI' must be", workspace)
+
+    def test_registry_channel_yaml_shapes(self) -> None:
+        # Duplicate keys, a second document, and trailing content are the
+        # shared loader's (`YamlLoaderTests`).
+        for channel in d.REGISTRY_CHANNELS:
+            self.assertEqual(self.bh_channels(edit_entry(self.APPROVED, "biscuit-hash-cli", channel, None)), {})
+            self.assertEqual(self.bh_channels(edit_entry(self.APPROVED, "biscuit-hash-cli", channel, "false")), {})
+            for value, message in (("null", "must be true, false, or a name; found null"),
+                                   ("", "must be true, false, or a name; found null"),
+                                   ("3", "must be true, false, or a name; found integer"),
+                                   ("[bh]", "must be true, false, or a name; found list"),
+                                   ("{name: bh}", "must be true, false, or a name; found mapping"),
+                                   ('""', "name '' must be")):
+                with self.subTest(channel=channel, value=value):
+                    self.assertPolicyInvalid(edit_entry(self.APPROVED, "biscuit-hash-cli", channel, value),
+                                             f"packages.biscuit-hash-cli.{channel}: {message}")
+
+    def test_install_is_only_true(self) -> None:
+        self.assertPolicyInvalid(approve(POLICY_TEXT, "biscuit-hash-cli", install="foo"),
+                                 "packages.biscuit-hash-cli.install: must be true or false; crates.io publishes under the crate name, not 'foo'")
+        self.assertPolicyInvalid(approve(POLICY_TEXT, "biscuit-hash-cli", install="biscuit-hash-cli"), "install: must be true or false")
+        tagged = approve(POLICY_TEXT, "biscuit-hash-cli", install="true")
+        with self.assertRaisesRegex(d.DistributionError, r"install: is enabled, but this workflow publishes only binstall, brew, npm, uv"):
+            self.select(tagged)
+
+    def test_duplicate_destinations_compare_canonically(self) -> None:
+        text = approve(approve(POLICY_TEXT, "biscuit-file-cli", uv='"Biscuit_Hash.CLI"'), "biscuit-hash-cli", uv="true")
+        error = self.assertPolicyInvalid(text, "resolves to 'biscuit-hash-cli', already used by 'biscuit-file-cli'")
+        self.assertIn("packages.biscuit-hash-cli.uv:", error)
+        text = approve(approve(POLICY_TEXT, "biscuit-file-cli", npm=f'"{SCOPED_NPM}"'), "biscuit-hash-cli", npm=f'"{SCOPED_NPM}"')
+        self.assertIn("packages.biscuit-hash-cli.npm:", self.assertPolicyInvalid(text, "already used by 'biscuit-file-cli'"))
+        # One name in both registries is two destinations.
+        policy(approve(approve(POLICY_TEXT, "biscuit-file-cli", npm="bh"), "biscuit-hash-cli", uv="bh"))
+
+    def test_preflight_selects_registry_channels_in_canonical_form(self) -> None:
+        tagged = approve(POLICY_TEXT, "biscuit-hash-cli", npm=f'"{SCOPED_NPM}"', uv='"Biscuit_Hash.CLI"')
+        current = approve(POLICY_TEXT, "biscuit-hash-cli", npm=f'"{SCOPED_NPM}"', uv="true")
+        record = self.select(tagged, current).record
+        self.assertEqual((record["channels"], record["revoked_channels"], record["prerelease"], record["license"]),
+                         ({"npm": SCOPED_NPM, "uv": "biscuit-hash-cli"}, [], False, "AGPL-3.0-only"))
+        self.assertEqual(d.Selection.from_json(self.select(tagged, current).as_json(), source="s").channels, record["channels"])
+
+    def test_a_changed_destination_between_policies_is_refused(self) -> None:
+        for channel, tagged_name, current_name in (("uv", '"bh-one"', '"bh-two"'), ("npm", f'"{SCOPED_NPM}"', "true")):
+            with self.subTest(channel=channel), self.assertRaisesRegex(d.DistributionError, rf"^current: packages\.biscuit-hash-cli\.{channel}: resolves to .*, but the tagged policy names"):
+                self.select(approve(POLICY_TEXT, "biscuit-hash-cli", **{channel: tagged_name}),
+                            approve(POLICY_TEXT, "biscuit-hash-cli", **{channel: current_name}))
+
+    def test_an_unapproved_tag_is_ignored_whatever_the_current_registry_channels(self) -> None:
+        self.assertEqual(self.select(POLICY_TEXT, approve(POLICY_TEXT, "biscuit-hash-cli", npm="true")).status, d.IGNORED)
+
+    def test_current_revocation_drops_a_registry_channel_before_the_stable_rule(self) -> None:
+        tagged = approve(POLICY_TEXT, "biscuit-hash-cli", npm="true", brew="bh")
+        current = approve(POLICY_TEXT, "biscuit-hash-cli", brew="bh")
+        record = self.select(tagged, current).record
+        self.assertEqual((record["channels"], record["revoked_channels"]), ({"brew": "bh"}, ["npm"]))
+        record = self.select(tagged, current, version="1.2.3-rc.1", prerelease_release=True).record
+        self.assertEqual((record["channels"], record["revoked_channels"], record["prerelease"]), ({"brew": "bh"}, ["npm"], True))
+
+    def test_registry_channels_require_a_stable_version_and_release(self) -> None:
+        cases = (
+            (dict(version="1.2.3-rc.1"), r"^tag biscuit-hash-cli-v1\.2\.3-rc\.1: is '1\.2\.3-rc\.1', but registry channels \({}\) receive only stable versions"),
+            (dict(version="1.2.3+build.5"), r"^tag biscuit-hash-cli-v1\.2\.3\+build\.5: is '1\.2\.3\+build\.5', but registry channels \({}\) receive only stable"),
+            (dict(prerelease_release=True), r"^release biscuit-hash-cli-v0\.1\.0: is flagged prerelease, but registry channels \({}\) receive only stable releases"),
+        )
+        for channels in ({"npm": "true"}, {"uv": "true"}, {"npm": "true", "uv": "true", "brew": "bh"}):
+            active = ", ".join(sorted(set(channels) & {"npm", "uv"}))
+            for change, pattern in cases:
+                with self.subTest(channels=channels, change=change), self.assertRaisesRegex(d.DistributionError, pattern.format(active)):
+                    self.select(approve(POLICY_TEXT, "biscuit-hash-cli", **channels), **change)
+        # The existing routes keep their prerelease handling.
+        brew = approve(POLICY_TEXT, "biscuit-hash-cli", brew="bh")
+        for change in (dict(version="1.2.3-rc.1"), dict(version="1.2.3+build.5"), dict(prerelease_release=True)):
+            with self.subTest(brew=change):
+                self.assertEqual(self.select(brew, **change).status, d.SELECTED)
+
+    def test_a_manifest_mismatch_is_still_refused_with_a_registry_channel(self) -> None:
+        tagged = approve(POLICY_TEXT, "biscuit-hash-cli", npm="true")
+        with self.assertRaisesRegex(d.DistributionError, r"package\.version: is '0\.1\.1' at the tagged commit"):
+            d.select_release(facts(), policies(tagged), with_package("biscuit-hash-cli", version="0.1.1"))
+
+    def test_stored_registry_selections(self) -> None:
+        record = self.select(approve(POLICY_TEXT, "biscuit-hash-cli", npm=f'"{SCOPED_NPM}"', uv="true")).as_json()
+        self.assertEqual(d.Selection.from_json(record, source="s").license, "AGPL-3.0-only")
+        without = {k: v for k, v in record.items() if k != "license"}
+        cases = (
+            (record | {"channels": {"uv": "Biscuit_Hash.CLI"}}, "s: channels.uv: must be the canonical name 'biscuit-hash-cli', found 'Biscuit_Hash.CLI'"),
+            (record | {"channels": {"npm": "Bad"}}, "s: channels.npm: name 'Bad' must be [@scope/]name"),
+            (record | {"channels": {"brew": "Bad Name"}}, "s: channels.brew: name 'Bad Name' must match"),
+            (without, "s: license: is absent, but the uv channel needs the package's license"),
+            (record | {"license": None}, "s: license: is null, but the uv channel needs"),
+            (record | {"license": ""}, "s: license: must not be empty"),
+            (record | {"license": 7}, "s: license: must be a string, found integer"),
+            (record | {"version": "0.1.0-rc.1"}, "s: version: is '0.1.0-rc.1', but registry channels (npm, uv) receive only stable versions"),
+            (record | {"version": "0.1.0+build.5"}, "s: version: is '0.1.0+build.5'"),
+            (record | {"prerelease": True}, "s: prerelease: is flagged prerelease, but registry channels (npm, uv)"),
+            ({k: v for k, v in record.items() if k != "prerelease"}, "s: prerelease: is required"),
+        )
+        for edited_record, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, "^" + re.escape(message)):
+                d.Selection.from_json(edited_record, source="s")
+        # Legacy records predate `license`; without uv it may be absent or null.
+        plain = self.select(self.APPROVED).as_json()
+        for legacy in ({k: v for k, v in plain.items() if k != "license"}, plain | {"license": None},
+                       plain | {"license": None, "channels": {"npm": "biscuit-hash-cli"}}):
+            with self.subTest(legacy=legacy.get("license", "absent"), channels=legacy["channels"]):
+                d.Selection.from_json(legacy, source="s")
+        with self.assertRaisesRegex(d.DistributionError, r"^s: license: must be a string"):
+            d.Selection.from_json(plain | {"license": []}, source="s")
+
+    def test_verification_names_resolve_like_the_policy(self) -> None:
+        record = verification(channels={"npm": SCOPED_NPM, "uv": "Biscuit_Hash.CLI"}).record
+        self.assertEqual((record["channels"], record["license"]), ({"npm": SCOPED_NPM, "uv": "biscuit-hash-cli"}, "AGPL-3.0-only"))
+        for channels, message in (({"npm": "http"}, "--npm: name 'http' is reserved by npm"),
+                                  ({"npm": "@scope"}, "--npm: name '@scope' must be @scope/name"),
+                                  ({"uv": "bh-"}, "--uv: name 'bh-' must be ASCII letters"),
+                                  ({"uv": 7}, "--uv: must be a name, found integer"),
+                                  ({"install": "true"}, "--install: is not a channel this workflow publishes")):
+            with self.subTest(channels=channels), self.assertRaisesRegex(d.DistributionError, "^" + re.escape(message)):
+                d.select_verification("biscuit-hash-cli", WORKSPACE, TAG_SHA, channels)
+        prerelease = with_package("biscuit-hash-cli", version="0.2.0-rc.1")
+        with self.assertRaisesRegex(d.DistributionError, r"^biscuit-hash/cli/Cargo\.toml: package\.version: is '0\.2\.0-rc\.1', but registry channels \(uv\) receive only stable"):
+            d.select_verification("biscuit-hash-cli", prerelease, TAG_SHA, {"uv": "bh"})
+        self.assertTrue(verification(channels={"brew": "bh"}, workspace=prerelease).record["prerelease"])
+
+    def test_every_new_record_carries_the_manifest_license(self) -> None:
+        self.assertEqual(WORKSPACE.packages["biscuit-hash-cli"].license, "AGPL-3.0-only")
+        bootstrap = d.select_bootstrap(policy(POLICY_TEXT), WORKSPACE, TAG_SHA).record
+        self.assertEqual(bootstrap["license"], WORKSPACE.packages["evidence-client-cli"].license)
+        self.assertEqual(verification().record["license"], "AGPL-3.0-only")
+        self.assertIsNone(d.select_verification("biscuit-hash-cli", with_package("biscuit-hash-cli", license=None), TAG_SHA, {}).record["license"])
+
+
 class BuildMatrixTests(unittest.TestCase):
     def setUp(self) -> None:
         self.images = d.load_json(BUILD_IMAGES.read_bytes(), source="images")
@@ -1529,6 +1833,239 @@ class BundleTests(unittest.TestCase):
         d.check_bundle_run(run_document(), jobs_document(), RUN_ID)
 
 
+DISTRIBUTION_SCRIPTS = REPO / "scripts/distribution"
+NPM_RAW_FIXTURE = REPO / "scripts/distribution/fixtures/npm/biscuit-hash-cli-npm-package.tar.gz"
+
+
+def _distribution_module(name: str):
+    """A `scripts/distribution` helper, imported for its production writer:
+    the bundle tests check real npm and wheel payloads, never hand-made ones."""
+    if str(DISTRIBUTION_SCRIPTS) not in sys.path:
+        sys.path.insert(0, str(DISTRIBUTION_SCRIPTS))
+    return __import__(name)
+
+
+def _xz_archive(path: Path, root: str, files: dict[str, bytes]) -> None:
+    import tarfile
+
+    with tarfile.open(path, "w:xz") as tar:
+        for name, data in sorted(files.items()):
+            info = tarfile.TarInfo(f"{root}/{name}")
+            info.size, info.mode = len(data), 0o755 if "." not in name else 0o644
+            tar.addfile(info, io.BytesIO(data))
+
+
+class RegistryBundleTests(unittest.TestCase):
+    """Schema-2 bundles: the hardened npm package and four wheels beside the
+    Release assets. The payloads come from `npm_package.py` and
+    `pypi_wheel.py` over real `.tar.xz` archives; the unedited bundle is the
+    control, and each case makes one edit."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.tagged = approve(POLICY_TEXT, "biscuit-hash-cli", npm=f'"{BH_NPM}"', uv="true")
+        self.selection = self.select(self.tagged)
+        self.plan = d.load_json(PLAN_BH_NPM.read_bytes(), source=PLAN_BH_NPM.name)
+        self.assets = self.root / "assets"
+        self.registries = self.root / "registries"
+        self.commands = self.build_assets(self.selection)
+        self.environments = [build_env(target) for target in d.TARGETS]
+        self.build_registries(self.selection, self.registries)
+        self.bundle = self.root / "bundle"
+        self.record = d.write_bundle(self.selection, self.plan, self.assets, self.environments, RUN_ID, self.bundle,
+                                     registries=self.registries)
+
+    def select(self, tagged: str, current: str | None = None) -> d.Selection:
+        result = d.select_release(facts("biscuit-hash-cli-v0.1.0"), policies(tagged, current), WORKSPACE)
+        return d.Selection.from_json(result.as_json(), source="s")
+
+    def build_assets(self, selection: d.Selection) -> dict[str, bytes]:
+        self.assets.mkdir()
+        source = d.source_text(selection).encode()
+        commands, lines = {}, []
+        for target in selection.targets:
+            name = d.archive_name(selection.package, target)
+            commands[target] = f"#!/bin/sh\necho bh {target}\n".encode()
+            _xz_archive(self.assets / name, f"{selection.package}-{target}",
+                        {"bh": commands[target], "LICENSE": b"license\n", "README.md": b"readme\n",
+                         "SOURCE.txt": source, "THIRD-PARTY-NOTICES.md": b"notices\n"})
+            line = f"{hashlib.sha256((self.assets / name).read_bytes()).hexdigest()}  {name}\n"
+            (self.assets / f"{name}.sha256").write_text(line)
+            lines.append(line)
+        (self.assets / f"{selection.package}-installer.sh").write_bytes(b"#!/bin/sh\n")
+        (self.assets / "sha256.sum").write_text("".join(lines))
+        record = d.build_provenance(selection, self.plan, self.assets, [build_env(t) for t in d.TARGETS])
+        (self.assets / d.PROVENANCE_NAME).write_bytes(d.render_json(record))
+        return commands
+
+    def build_registries(self, selection: d.Selection, registries: Path, commands: dict[str, bytes] | None = None) -> None:
+        npm_package = _distribution_module("npm_package")
+        pypi_wheel = _distribution_module("pypi_wheel")
+        if "npm" in selection.channels:
+            npm_package.harden(NPM_RAW_FIXTURE, selection.record, d.read_checksums(self.assets), registries / "npm")
+        if "uv" in selection.channels:
+            chosen = pypi_wheel.parse_selection(selection.record)
+            (registries / "uv").mkdir(parents=True)
+            (registries / "audits").mkdir()
+            for target in selection.targets:
+                members = {"bh": (commands or self.commands)[target], "LICENSE": b"license\n",
+                           "THIRD-PARTY-NOTICES.md": b"notices\n", "SOURCE.txt": d.source_text(selection).encode()}
+                tag = f"py3-none-{d.WHEEL_PLATFORMS[target]}"
+                (registries / "uv" / pypi_wheel.wheel_filename(chosen, tag)).write_bytes(pypi_wheel.wheel_bytes(chosen, members, tag))
+                (registries / "audits" / f"{target}.json").write_text(json.dumps({"target": target}))
+
+    def check(self, fresh: d.Selection | None = None) -> d.Bundle:
+        return d.check_bundle(self.bundle, fresh or self.selection, current_run_id=RUN_ID)
+
+    def rewrite(self, edit) -> None:
+        path = self.bundle / "bundle.json"
+        value = d.load_json(path.read_bytes(), source=path.name)
+        edit(value)
+        path.write_bytes(d.render_json(value))
+
+    def test_round_trip_records_every_payload_digest(self) -> None:
+        self.assertEqual(self.record["schema_version"], 2)
+        self.assertEqual(sorted(p.name for p in self.bundle.iterdir()), sorted(d.BUNDLE_ENTRIES | {"registries"}))
+        wheels = sorted(d.wheel_name(self.selection, target) for target in d.TARGETS)
+        self.assertEqual(wheels, sorted([
+            "biscuit_hash_cli-0.1.0-py3-none-macosx_15_0_arm64.whl", "biscuit_hash_cli-0.1.0-py3-none-macosx_15_0_x86_64.whl",
+            "biscuit_hash_cli-0.1.0-py3-none-manylinux_2_35_aarch64.whl", "biscuit_hash_cli-0.1.0-py3-none-manylinux_2_35_x86_64.whl"]))
+        registries = self.record["registries"]
+        self.assertEqual(set(registries), {"npm", "uv"})
+        self.assertEqual(registries["npm"]["name"], BH_NPM)
+        tgz = self.bundle / "registries/npm/biscuit-hash-cli-npm-package.tgz"
+        self.assertEqual(registries["npm"]["files"], {tgz.name: {"size": tgz.stat().st_size, "sha256": hashlib.sha256(tgz.read_bytes()).hexdigest()}})
+        self.assertEqual((registries["uv"]["name"], sorted(registries["uv"]["files"])), ("biscuit-hash-cli", wheels))
+        for target in d.TARGETS:
+            entry = registries["uv"]["files"][d.wheel_name(self.selection, target)]
+            audit = self.bundle / "registries/audits" / f"{target}.json"
+            self.assertEqual(set(entry), {"size", "sha256", "audit_sha256"})
+            self.assertEqual(entry["audit_sha256"], hashlib.sha256(audit.read_bytes()).hexdigest())
+        found = self.check()
+        self.assertEqual({channel: sorted(files) for channel, files in found.registries.items()},
+                         {"npm": [tgz.name], "uv": wheels})
+        # The Release assets and provenance are the GitHub files only.
+        self.assertEqual(set(found.assets), d.bundle_assets(selection_for("biscuit-hash-cli")))
+
+    def test_a_build_without_registries_stays_schema_1(self) -> None:
+        plain = selection_for("biscuit-hash-cli")
+        with self.assertRaisesRegex(d.DistributionError, r"--registries-dir: is required exactly when .* names \[\]"):
+            d.write_bundle(plain, d.load_json(PLAN_BH.read_bytes(), source="p"), self.assets, self.environments, RUN_ID,
+                           self.root / "other", registries=self.registries)
+        with self.assertRaisesRegex(d.DistributionError, r"names \['npm', 'uv'\]"):
+            d.write_bundle(self.selection, self.plan, self.assets, self.environments, RUN_ID, self.root / "other")
+        self.assertFalse((self.root / "other").exists())
+
+    def test_a_revoked_registry_keeps_its_payload_and_nothing_else_differs(self) -> None:
+        revoked = self.select(self.tagged, approve(POLICY_TEXT, "biscuit-hash-cli", uv="true"))
+        self.assertEqual((revoked.channels, revoked.revoked_channels), ({"uv": "biscuit-hash-cli"}, ["npm"]))
+        found = self.check(revoked)
+        self.assertEqual(found.selection.channels, self.selection.channels, "the stored identity is kept for readback")
+        self.assertEqual(sorted(found.registries), ["npm", "uv"], "the revoked payload stays in the bundle, unpublished")
+        # A revoked list naming a channel the fresh selection still holds
+        # changes nothing.
+        forged = d.Selection.from_json(revoked.record | {"revoked_channels": ["npm", "uv"]}, source="s")
+        self.check(forged)
+
+    def test_a_changed_or_newly_enabled_destination_never_borrows_old_bytes(self) -> None:
+        cases = (
+            (self.select(approve(POLICY_TEXT, "biscuit-hash-cli", npm='"@yankeeinlondon/other-cli"', uv="true")), "channels"),
+            (self.select(approve(POLICY_TEXT, "biscuit-hash-cli", npm=f'"{BH_NPM}"', uv="true", brew="bh")), "channels"),
+            (self.select(approve(POLICY_TEXT, "biscuit-hash-cli", npm=f'"{BH_NPM}"')), "channels"),
+            (d.Selection.from_json(self.selection.record | {"revoked_channels": ["brew"], "channels": {"npm": BH_NPM}}, source="s"), "channels"),
+            (d.Selection.from_json(self.selection.record | {"commit": "3" * 40}, source="s"), "commit"),
+            (d.Selection.from_json(self.selection.record | {"version": "0.1.1", "tag": "biscuit-hash-cli-v0.1.1"}, source="s"), "version"),
+        )
+        for fresh, key in cases:
+            with self.subTest(fresh=fresh.channels, key=key), self.assertRaisesRegex(d.DistributionError, rf"selection\.json: {key}: is"):
+                self.check(fresh)
+        # A plain (schema-1) bundle never gains a registry by a fresh selection.
+        plain_root = self.root / "plain"
+        plain = selection_for("biscuit-hash-cli")
+        d.write_bundle(plain, d.load_json(PLAN_BH.read_bytes(), source="p"), self.assets, self.environments, RUN_ID, plain_root)
+        with self.assertRaisesRegex(d.DistributionError, r"selection\.json: channels: is \{\}"):
+            d.check_bundle(plain_root, self.selection, current_run_id=RUN_ID)
+
+    def test_one_edit_each_is_refused(self) -> None:
+        tgz = lambda: self.bundle / "registries/npm/biscuit-hash-cli-npm-package.tgz"  # noqa: E731
+        arm = d.wheel_name(self.selection, "aarch64-apple-darwin")
+        wheel = lambda: self.bundle / "registries/uv" / arm  # noqa: E731
+
+        def flip(path: Path) -> None:
+            data = bytearray(path.read_bytes())
+            data[len(data) // 2] ^= 1
+            path.write_bytes(bytes(data))
+
+        def substitute_command() -> None:
+            # A wheel rebuilt around other bytes, with the record updated to match.
+            other = self.root / "substitute"
+            self.build_registries(self.selection, other, {**self.commands, "aarch64-apple-darwin": b"#!/bin/sh\necho other\n"})
+            wheel().write_bytes((other / "uv" / arm).read_bytes())
+            self.rewrite(lambda b: b["registries"]["uv"]["files"][arm].update(
+                size=wheel().stat().st_size, sha256=hashlib.sha256(wheel().read_bytes()).hexdigest()))
+
+        def wrong_embedded_sums() -> None:
+            other = self.root / "resum"
+            sums = d.read_checksums(self.bundle / "assets")
+            name = d.archive_name("biscuit-hash-cli", "x86_64-apple-darwin")
+            _distribution_module("npm_package").harden(NPM_RAW_FIXTURE, self.selection.record, {**sums, name: "0" * 64}, other)
+            tgz().write_bytes((other / tgz().name).read_bytes())
+            self.rewrite(lambda b: b["registries"]["npm"]["files"][tgz().name].update(
+                size=tgz().stat().st_size, sha256=hashlib.sha256(tgz().read_bytes()).hexdigest()))
+
+        cases = (
+            (lambda: flip(tgz()), "is not a readable npm package"),
+            (lambda: tgz().write_bytes(tgz().read_bytes() + b"\0" * 512), "registries.npm.files.biscuit-hash-cli-npm-package.tgz.size: records a size other"),
+            (wrong_embedded_sums, "supportedPlatforms.x86_64-apple-darwin.sha256: must be the bundled"),
+            (lambda: wheel().unlink(), f"missing ['{arm}']"),
+            (lambda: (self.bundle / "registries/uv/extra.whl").write_bytes(b"x"), "unexpected ['extra.whl']"),
+            (lambda: (self.bundle / "registries/audits/aarch64-apple-darwin.json").unlink(), "missing ['aarch64-apple-darwin.json']"),
+            (lambda: (self.bundle / "registries/audits/aarch64-apple-darwin.json").write_text('{"changed": true}'), f"files.{arm}.audit_sha256: is"),
+            (lambda: (self.bundle / "registries/audits/aarch64-apple-darwin.json").write_text('{"a": 1, "a": 2}'), "invalid JSON: duplicate object key"),
+            (lambda: (self.bundle / "registries/notes").mkdir(), "unexpected ['notes']"),
+            (lambda: flip(wheel()), "is not a readable wheel"),
+            (substitute_command, "differs from the command in the bundled archive"),
+            (lambda: self.rewrite(lambda b: b.update(schema_version=1)), "schema_version: must be 2"),
+            (lambda: self.rewrite(lambda b: b.pop("registries")), "registries: is required"),
+            (lambda: self.rewrite(lambda b: b.update(registries=None)), "registries: must not be null"),
+            (lambda: self.rewrite(lambda b: b.update(registries={})), "registries: must not be empty"),
+            (lambda: self.rewrite(lambda b: b.update(registries=[])), "registries: must be a mapping, found list"),
+            (lambda: self.rewrite(lambda b: b["registries"].pop("uv")), "registries: must record exactly ['npm', 'uv']"),
+            (lambda: self.rewrite(lambda b: b["registries"]["npm"].update(name="@yankeeinlondon/other")), "registries.npm.name: must be"),
+            (lambda: self.rewrite(lambda b: b["registries"]["npm"].update(extra=1)), "registries.npm.extra: unknown field"),
+            (lambda: self.rewrite(lambda b: b["registries"]["npm"].update(files={})), "registries.npm.files: must not be empty"),
+            (lambda: self.rewrite(lambda b: b["registries"]["uv"]["files"][arm].pop("audit_sha256")), f"files.{arm}.audit_sha256: is required"),
+            (lambda: self.rewrite(lambda b: b["registries"]["uv"]["files"][arm].update(sha256="A" * 64)), f"files.{arm}.sha256: must be a lowercase SHA-256"),
+            (lambda: self.rewrite(lambda b: b["registries"]["uv"]["files"][arm].update(size="12")), f"files.{arm}.size: must be an integer"),
+            (lambda: self.rewrite(lambda b: b["registries"]["uv"]["files"].pop(arm)), "registries.uv.files: must list exactly"),
+            (lambda: self.rewrite(lambda b: b.update(commit="3" * 40)), "bundle.json: commit: is '333"),
+            (lambda: self.rewrite(lambda b: b.update(version="0.1.1")), "bundle.json: version: is '0.1.1'"),
+        )
+        for damage, message in cases:
+            with self.subTest(message=message):
+                shutil.rmtree(self.bundle)
+                d.write_bundle(self.selection, self.plan, self.assets, self.environments, RUN_ID, self.bundle, registries=self.registries)
+                damage()
+                with self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                    self.check()
+
+    def test_a_schema_1_bundle_refuses_a_registry_record(self) -> None:
+        plain_root = self.root / "plain"
+        plain = selection_for("biscuit-hash-cli")
+        d.write_bundle(plain, d.load_json(PLAN_BH.read_bytes(), source="p"), self.assets, self.environments, RUN_ID, plain_root)
+        self.assertEqual(d.check_bundle(plain_root, plain, current_run_id=RUN_ID).registries, {})
+        path = plain_root / "bundle.json"
+        value = d.load_json(path.read_bytes(), source="b")
+        path.write_bytes(d.render_json(value | {"registries": {}}))
+        with self.assertRaisesRegex(d.DistributionError, "registries: unknown field"):
+            d.check_bundle(plain_root, plain, current_run_id=RUN_ID)
+        (plain_root / "registries").mkdir()
+        with self.assertRaisesRegex(d.DistributionError, r"unexpected \['registries'\]"):
+            d.check_bundle(plain_root, plain, current_run_id=RUN_ID)
+
+
 class FakePublishForge(d.PublishForge):
     """Release state for the selected bh release, with assets held as bytes.
     Every call is recorded; `upload_asset` is the only write."""
@@ -1596,8 +2133,9 @@ class PublishTests(unittest.TestCase):
         self.forge = FakePublishForge(self.selection)
 
     def publish(self, *, selection: d.Selection | None = None, assets=None, current: str | None = None, fresh_rebuild: bool = False) -> d.PublishResult:
+        current_policy = policy(self.APPROVED if current is None else current, "current")
         return d.publish_release_assets(selection or self.selection, self.assets if assets is None else assets, self.forge,
-                                        policy(self.APPROVED if current is None else current, "current"), fresh_rebuild=fresh_rebuild)
+                                        lambda: current_policy, fresh_rebuild=fresh_rebuild)
 
     def assertNoEffect(self, message: str, error=d.DistributionError, **kwargs) -> None:
         before = dict(self.forge.assets)
@@ -1805,7 +2343,7 @@ class GitHubPublishForgeTests(unittest.TestCase):
         prov = built_assets(self)
         assets = {path.name: path for path in prov.assets.iterdir()}
         forge = StubbedPublishGitHub({})
-        result = d.publish_release_assets(prov.selection, assets, forge, policy(approve(POLICY_TEXT, "biscuit-hash-cli")), fresh_rebuild=False)
+        result = d.publish_release_assets(prov.selection, assets, forge, lambda: policy(approve(POLICY_TEXT, "biscuit-hash-cli")), fresh_rebuild=False)
         self.assertEqual(result.uploaded, d.upload_order(prov.selection))
         self.assertEqual({method for method, _ in forge.requests}, {"GET", "POST", "git ls-remote"})
         posts = [url for method, url in forge.requests if method == "POST"]
@@ -1813,7 +2351,7 @@ class GitHubPublishForgeTests(unittest.TestCase):
         self.assertEqual(posts, [prefix + urllib.parse.quote(name, safe="") for name in result.uploaded])
         # A second run races nothing and writes nothing.
         forge.requests.clear()
-        self.assertEqual(d.publish_release_assets(prov.selection, assets, forge, policy(approve(POLICY_TEXT, "biscuit-hash-cli")), fresh_rebuild=False).uploaded, [])
+        self.assertEqual(d.publish_release_assets(prov.selection, assets, forge, lambda: policy(approve(POLICY_TEXT, "biscuit-hash-cli")), fresh_rebuild=False).uploaded, [])
         self.assertNotIn("POST", {method for method, _ in forge.requests})
 
     def test_already_exists_is_the_only_tolerated_upload_failure(self) -> None:
@@ -2253,15 +2791,15 @@ class BootstrapUploadTests(unittest.TestCase):
                 path.write_bytes(name.encode())
         self.zip.write_bytes(b"rebuilt, different bytes")
         with self.assertRaisesRegex(d.DistributionError, f"asset {re.escape(ZIP_NAME)}: is not the bootstrap certificate's artifact"):
-            d.publish_release_assets(selection, assets, forge, policy(approve(POLICY_TEXT, CLIENT), "current"),
+            d.publish_release_assets(selection, assets, forge, lambda: policy(approve(POLICY_TEXT, CLIENT), "current"),
                                      fresh_rebuild=True, certificate=self.certificate)
         # Without the certificate nothing proves the bootstrap Release.
         with self.assertRaisesRegex(d.DistributionError, "no evidence-client authorization records a published Release"):
-            d.publish_release_assets(selection, assets, forge, policy(approve(POLICY_TEXT, CLIENT), "current"),
+            d.publish_release_assets(selection, assets, forge, lambda: policy(approve(POLICY_TEXT, CLIENT), "current"),
                                      fresh_rebuild=True, certificate=None)
         self.assertEqual(forge.uploads, [])
         self.zip.write_bytes(b"client zip bytes")
-        d.publish_release_assets(selection, assets, forge, policy(approve(POLICY_TEXT, CLIENT), "current"),
+        d.publish_release_assets(selection, assets, forge, lambda: policy(approve(POLICY_TEXT, CLIENT), "current"),
                                  fresh_rebuild=True, certificate=self.certificate)
         self.assertEqual(sorted(forge.uploads), sorted(assets))
 
@@ -2440,7 +2978,7 @@ class BootstrapSelectionTests(unittest.TestCase):
     def test_a_bootstrap_selection_is_never_published_or_rolled_out(self) -> None:
         selection = boot_selection()
         with self.assertRaisesRegex(d.DistributionError, "is 'bootstrap'; only a publishable release or recovery selection"):
-            d.publish_release_assets(selection, {}, BootstrapPublishForge(), policy(POLICY_TEXT), fresh_rebuild=False)
+            d.publish_release_assets(selection, {}, BootstrapPublishForge(), lambda: policy(POLICY_TEXT), fresh_rebuild=False)
 
 
 def plan_document(head: str = BOOT_SHA, cells: list | None = None) -> bytes:
@@ -2515,7 +3053,7 @@ class BootstrapCertificateTests(unittest.TestCase):
         result = d.select_release(gathered, policies(POLICY_TEXT), WORKSPACE)
         fresh = d.Selection.from_json(result.as_json(), source="s")
         bundle = d.check_bundle(self.bundle, fresh, current_run_id=BOOT_RUN, run=run_document(), jobs=jobs_document())
-        d.publish_release_assets(fresh, bundle.assets, forge, policy(POLICY_TEXT), fresh_rebuild=False, certificate=body)
+        d.publish_release_assets(fresh, bundle.assets, forge, lambda: policy(POLICY_TEXT), fresh_rebuild=False, certificate=body)
         self.assertEqual(sorted(forge.uploads), sorted(d.bundle_assets(fresh)))
         self.assertEqual(forge.uploads[-1], d.PROVENANCE_NAME)
 
@@ -2659,6 +3197,14 @@ class BootstrapCommandTests(unittest.TestCase):
         self.assertIn("RELEASE_APP_BOT_LOGIN", err)
 
 
+def offline_main(root: Path, *, metadata: Path | None = None, **_) -> d.MainPolicy:
+    """`read_main_policy` without Git: `root` as main already checked out,
+    with the real ledger. `ReadMainPolicyTests` covers the fetch."""
+    workspace = d._workspace(root, metadata)
+    return d.MainPolicy("0" * 40, d.load_policy(root / "docs/deployment.yaml", workspace),
+                        d.load_rollout(REPO / d.ROLLOUT_LEDGER))
+
+
 class NewCommandTests(unittest.TestCase):
     """CLI wiring for verify-select, build-matrix, bundle, check-bundle, and
     publish's refusals; the matrices run in-process above."""
@@ -2668,6 +3214,7 @@ class NewCommandTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
         (self.dir / "metadata.json").write_text(METADATA, encoding="utf-8")
+        self.enterContext(mock.patch.object(d, "read_main_policy", offline_main))
 
     def run_main(self, *argv: str, env: dict | None = None) -> tuple[int, dict, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -3125,7 +3672,7 @@ class ExceptionContractTests(unittest.TestCase):
             d.build_provenance(prov.selection, prov.plan, empty_dir, prov.environments)
         forge = FakePublishForge(prov.selection)
         with self.assertRaisesRegex(d.DistributionError, "^assets: must be exactly the bundle's"):
-            d.publish_release_assets(prov.selection, {}, forge, policy(approve(POLICY_TEXT, "biscuit-hash-cli"), "current"), fresh_rebuild=False)
+            d.publish_release_assets(prov.selection, {}, forge, lambda: policy(approve(POLICY_TEXT, "biscuit-hash-cli"), "current"), fresh_rebuild=False)
         self.assertEqual(forge.calls, [])
 
     def test_a_404_is_an_error_for_the_proof_and_the_release_assets(self) -> None:
@@ -3216,6 +3763,7 @@ class LoaderWiringTests(PreflightFixture, unittest.TestCase):
     def setUp(self) -> None:
         super().setUp()
         self.fixture_forge = self.enterContext(mock.patch.object(d, "FixtureForge", wraps=d.FixtureForge))
+        self.enterContext(mock.patch.object(d, "read_main_policy", offline_main))
         for target, name in ((d, "GitHubForge"), (d, "GitHubPublishForge"), (d.urllib.request, "urlopen"), (d.subprocess, "run")):
             self.enterContext(mock.patch.object(target, name, side_effect=AssertionError(f"{name} launched")))
 
@@ -3271,6 +3819,18 @@ class LoaderWiringTests(PreflightFixture, unittest.TestCase):
         selection.write_text('{"status": "selected"', encoding="utf-8")
         self.assertRefusedBeforeAdapters(self.run_main("validate-plan", "--selection", str(selection), "--plan", str(PLAN_BH)),
                                          r"selection\.json: invalid JSON")
+
+    def test_verify_select_registry_names(self) -> None:
+        def verify_select(*extra: str) -> tuple[int, str, str]:
+            return self.run_main("verify-select", "--package", "biscuit-hash-cli", "--root", str(REPO),
+                                 "--metadata", str(self.dir / "metadata.json"), "--checkout-commit", TAG_SHA, *extra)
+
+        code, out, _ = verify_select("--npm", SCOPED_NPM, "--uv", "Biscuit_Hash.CLI")
+        self.assertEqual((code, json.loads(out)["channels"]), (0, {"npm": SCOPED_NPM, "uv": "biscuit-hash-cli"}))
+        code, out, _ = verify_select("--npm", "", "--uv", "")
+        self.assertEqual((code, json.loads(out)["channels"]), (0, {}))
+        self.assertRefusedBeforeAdapters(verify_select("--npm", SCOPED_NPM, "--uv=-bh"), r"^distribution: --uv: name '-bh' must be ASCII letters")
+        self.assertRefusedBeforeAdapters(verify_select("--npm", "node_modules"), r"^distribution: --npm: name 'node_modules' is reserved by npm")
 
     def test_publish_inputs_launch_no_forge(self) -> None:
         prov = built_assets(self)
@@ -3673,6 +4233,764 @@ class RolloutPreflightTests(PreflightFixture, unittest.TestCase):
             d.main(["rollout-candidate", "--selection", str(self.dir / "selection.json"), "--run-id", str(LEDGER_RUN_ID), *none])
         self.assertEqual(caught.exception.code, 2)
         self.assertIn("the following arguments are required: --formula-current", err.getvalue())
+
+
+# ---------------------------------------------------------------------------
+# Registry rollout: ledger `registries`, the per-channel gates, receipts, the
+# candidate, and fresh authorization before each write
+# ---------------------------------------------------------------------------
+
+BF_NPM = "@yankeeinlondon/biscuit-file-cli"
+MD_NPM = "@yankeeinlondon/darkmatter-cli"
+BF_RUN, MD_RUN = 9002, 9003
+
+
+def registry_record(name: str, package: str = "biscuit-hash-cli") -> dict:
+    return {"name": name, "publication": "complete", "targets": {target: "pass" for target in d.package_targets(package)}}
+
+
+def bf_entry(run_id: int = BF_RUN, **registries: dict) -> dict:
+    """A verified bf entry (no optional channel), with `registries` when given."""
+    entry = other_version(d.rollout_candidate(selected("biscuit-file-cli"), run_id=run_id, **NO_CHANNELS),
+                          WORKSPACE.packages["biscuit-file-cli"].version, run_id)
+    if registries:
+        entry["registries"] = registries
+    return entry
+
+
+def runs(*ids: int, **overrides: dict) -> dict:
+    found = {str(run_id): successful_run(id=run_id) for run_id in ids}
+    for run_id, changes in overrides.items():
+        found[run_id.lstrip("r")].update(changes)
+    return found
+
+
+def npm_chain() -> list[dict]:
+    """bh's complete chain with its npm pass, then bf's npm pass."""
+    return [bh_entry(registries={"npm": registry_record(BH_NPM)}), bf_entry(npm=registry_record(BF_NPM, "biscuit-file-cli"))]
+
+
+class RegistryLedgerTests(unittest.TestCase):
+    """The optional `registries` field of a verified entry."""
+
+    def test_an_entry_records_registries_beside_its_unchanged_channels(self) -> None:
+        entry = bh_entry(registries={"npm": registry_record(BH_NPM), "uv": registry_record("biscuit-hash-cli")})
+        parsed = ledger(ledger_text([entry])).verified[0]
+        self.assertEqual(parsed.registries, (("npm", BH_NPM), ("uv", "biscuit-hash-cli")))
+        self.assertEqual((parsed.registry("npm"), parsed.incomplete), (BH_NPM, []))
+        legacy = ledger(ledger_text([bh_entry()])).verified[0]
+        self.assertEqual((legacy.registries, legacy.registry("npm")), ((), None))
+        # A registry pass never stands in for an original channel.
+        partial = ledger(ledger_text([bh_partial_entry(registries={"npm": registry_record(BH_NPM)})])).verified[0]
+        self.assertEqual(partial.incomplete, ["brew 'disabled'", "binstall 'disabled'"])
+
+    def test_every_invalid_registries_shape_is_located(self) -> None:
+        good = registry_record(BH_NPM)
+        targets = good["targets"]
+        cases = [
+            (None, r"verified\[0\]\.registries: must not be null"),
+            ([], r"verified\[0\]\.registries: must be a mapping, found list"),
+            ("npm", r"verified\[0\]\.registries: must be a mapping, found string"),
+            ({}, r"verified\[0\]\.registries: must not be empty; omit the field"),
+            ({"pypi": good}, r"registries\.pypi: is not a registry channel"),
+            ({"npm": good, "brew": good}, r"registries\.brew: is not a registry channel"),
+            ({"npm": None}, r"registries\.npm: must not be null"),
+            ({"npm": "complete"}, r"registries\.npm: must be a mapping, found string"),
+            ({"npm": {**good, "run": 1}}, r"registries\.npm\.run: unknown field"),
+            ({"npm": {k: v for k, v in good.items() if k != "name"}}, r"registries\.npm\.name: is required"),
+            ({"npm": {k: v for k, v in good.items() if k != "publication"}}, r"registries\.npm\.publication: is required"),
+            ({"npm": {k: v for k, v in good.items() if k != "targets"}}, r"registries\.npm\.targets: is required"),
+            ({"npm": {**good, "name": None}}, r"registries\.npm\.name: must not be null"),
+            ({"npm": {**good, "name": 7}}, r"registries\.npm\.name: must be a string, found integer"),
+            ({"npm": {**good, "name": ""}}, r"registries\.npm\.name: must not be empty"),
+            ({"npm": {**good, "name": "Bad Name"}}, r"registries\.npm\.name: name 'Bad Name' must be"),
+            ({"uv": registry_record("Biscuit_Hash.CLI")}, r"registries\.uv\.name: must be the canonical name 'biscuit-hash-cli'"),
+            ({"npm": {**good, "publication": "partial"}}, r"registries\.npm\.publication: must be 'complete'"),
+            ({"npm": {**good, "publication": True}}, r"registries\.npm\.publication: must be a string, found boolean"),
+            ({"npm": {**good, "targets": None}}, r"registries\.npm\.targets: must not be null"),
+            ({"npm": {**good, "targets": ["aarch64-apple-darwin"]}}, r"registries\.npm\.targets: must be a mapping, found list"),
+            ({"npm": {**good, "targets": {}}}, r"registries\.npm\.targets\.aarch64-apple-darwin: is required"),
+            ({"npm": {**good, "targets": {k: v for k, v in targets.items() if k != "x86_64-unknown-linux-gnu"}}},
+             r"targets\.x86_64-unknown-linux-gnu: is required"),
+            ({"npm": {**good, "targets": {**targets, d.MSVC_TARGET: "pass"}}}, rf"targets\.{d.MSVC_TARGET}: unknown field"),
+            ({"npm": {**good, "targets": {**targets, "aarch64-apple-darwin": "fail"}}}, r"targets\.aarch64-apple-darwin: must be 'pass'"),
+            ({"npm": {**good, "targets": {**targets, "aarch64-apple-darwin": 1}}}, r"targets\.aarch64-apple-darwin: must be a string, found integer"),
+        ]
+        ledger(ledger_text([bh_entry(registries={"npm": good})]))  # the unedited control
+        for registries, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, rf"^rollout\.json: .*{message}"):
+                ledger(ledger_text([bh_entry(registries=registries)]))
+
+    def test_the_real_ledger_is_unchanged_and_still_valid(self) -> None:
+        real = d.load_rollout(REPO / d.ROLLOUT_LEDGER)
+        self.assertEqual(real.verified, ())
+        d.check_policy_rollout(policy(POLICY_PATH.read_text(encoding="utf-8")), real)
+
+
+class RegistryGateTests(unittest.TestCase):
+    """Rule 4: within each requested registry channel bh proves first, then
+    bf, then the rest; the first complete chain is required in every case."""
+
+    def test_who_needs_what_in_one_channel(self) -> None:
+        base_only = [bh_entry()]
+        bh_npm = [bh_entry(registries={"npm": registry_record(BH_NPM)})]
+        for package, entries, permitted, message in (
+            ("biscuit-hash-cli", base_only, True, None),
+            ("biscuit-hash-cli", [bh_partial_entry()], False,
+             "biscuit-hash-cli cannot publish to npm before the first biscuit-hash-cli release proves the complete chain"),
+            ("biscuit-hash-cli", [], False, "biscuit-hash-cli cannot publish to npm before the first biscuit-hash-cli release is verified"),
+            ("biscuit-file-cli", base_only, False,
+             "biscuit-file-cli cannot publish to npm before a verified biscuit-hash-cli entry records a npm pass: "
+             "no verified biscuit-hash-cli entry has registries.npm"),
+            ("biscuit-file-cli", bh_npm, True, None),
+            ("darkmatter-cli", bh_npm, False,
+             "darkmatter-cli cannot publish to npm before a verified biscuit-file-cli entry records a npm pass"),
+            ("darkmatter-cli", [bh_entry(), bf_entry(npm=registry_record(BF_NPM, "biscuit-file-cli"))], False,
+             "darkmatter-cli cannot publish to npm before a verified biscuit-hash-cli entry records a npm pass"),
+            ("darkmatter-cli", npm_chain(), True, None),
+        ):
+            with self.subTest(package=package, entries=len(entries), permitted=permitted):
+                records = ledger(ledger_text(entries))
+                if permitted:
+                    d.rollout_supporters(package, records, ("npm",))
+                else:
+                    with self.assertRaisesRegex(d.DistributionError, rf"^rollout\.json: {re.escape(message)}"):
+                        d.rollout_supporters(package, records, ("npm",))
+
+    def test_supporters_are_the_distinct_newest_entries(self) -> None:
+        # bh's complete chain and its npm pass are one entry here.
+        records = ledger(ledger_text(npm_chain()))
+        self.assertEqual([entry.run_id for entry in d.rollout_supporters("darkmatter-cli", records, ("npm",))], [LEDGER_RUN_ID, BF_RUN])
+        self.assertEqual([entry.run_id for entry in d.rollout_supporters("darkmatter-cli", records)], [LEDGER_RUN_ID])
+        self.assertEqual(d.rollout_supporters("biscuit-hash-cli", records), ())
+        self.assertEqual([entry.run_id for entry in d.rollout_supporters("biscuit-hash-cli", records, ("npm", "brew"))], [LEDGER_RUN_ID])
+        # A newer bf pass under another destination still counts.
+        renamed = other_version(bf_entry(npm=registry_record("bf-renamed", "biscuit-file-cli")), "9.0.0", 9100)
+        records = ledger(ledger_text([*npm_chain(), renamed]))
+        self.assertEqual([entry.run_id for entry in d.rollout_supporters("git-wt-cli", records, ("npm",))], [LEDGER_RUN_ID, 9100])
+
+    def test_each_channel_is_gated_alone(self) -> None:
+        """A uv blocker stops only uv: npm, GitHub assets, and brew proceed."""
+        records = ledger(ledger_text(npm_chain()))
+        d.rollout_supporters("darkmatter-cli", records, ("npm",))
+        d.rollout_supporters("darkmatter-cli", records, ("brew", "binstall"))
+        with self.assertRaisesRegex(d.DistributionError, "darkmatter-cli cannot publish to uv before a verified biscuit-hash-cli entry records a uv pass"):
+            d.rollout_supporters("darkmatter-cli", records, ("npm", "uv"))
+
+    def gate(self, entries: list[dict], forge_runs: dict, channels=("npm",), package: str = "darkmatter-cli") -> None:
+        forge = d.FixtureForge({"releases": {}, "tags": {}, "proposals": {}, "runs": forge_runs}, source="forge.json")
+        d.gate_rollout(d.Preflight(d.SELECTED, "selected", "t", {"package": package}), ledger(ledger_text(entries)), forge, channels)
+
+    def test_the_gate_confirms_every_supporting_run(self) -> None:
+        self.gate(npm_chain(), runs(LEDGER_RUN_ID, BF_RUN))
+        with self.assertRaisesRegex(d.DistributionError, rf"verified biscuit-file-cli-v.* names run {BF_RUN}, which does not exist"):
+            self.gate(npm_chain(), runs(LEDGER_RUN_ID))
+        with self.assertRaisesRegex(d.DistributionError, rf"^run {BF_RUN}: conclusion: is 'failure'"):
+            self.gate(npm_chain(), runs(LEDGER_RUN_ID, BF_RUN, **{f"r{BF_RUN}": {"conclusion": "failure"}}))
+        with self.assertRaisesRegex(d.DistributionError, rf"^run {LEDGER_RUN_ID}: conclusion: is 'cancelled'"):
+            self.gate(npm_chain(), runs(LEDGER_RUN_ID, BF_RUN, **{f"r{LEDGER_RUN_ID}": {"conclusion": "cancelled"}}))
+        with self.assertRaisesRegex(d.DistributionError, "before a verified biscuit-file-cli entry records a npm pass"):
+            self.gate(npm_chain()[:1], runs(LEDGER_RUN_ID))
+
+    def test_legacy_base_evidence_still_permits_preflight(self) -> None:
+        """Without channels the gate is unchanged: the bh chain alone, one run."""
+        self.gate([bh_entry()], runs(LEDGER_RUN_ID), channels=())
+        self.gate([bh_entry()], runs(LEDGER_RUN_ID), channels=("brew", "binstall"))
+        self.gate([], {}, channels=(), package="biscuit-hash-cli")
+        with self.assertRaisesRegex(d.DistributionError, "biscuit-hash-cli cannot publish to npm before the first biscuit-hash-cli release is verified"):
+            self.gate([], {}, package="biscuit-hash-cli")
+
+    def test_policy_check_locates_a_registry_blocker_at_its_channel(self) -> None:
+        npm_md = approve(POLICY_TEXT, "darkmatter-cli", npm=f'"{MD_NPM}"')
+        d.check_policy_rollout(policy(npm_md, "current"), ledger(ledger_text(npm_chain())))
+        with self.assertRaisesRegex(d.DistributionError, r"^current:\d+:\d+: packages\.darkmatter-cli\.npm: darkmatter-cli cannot publish to npm "
+                                                         r"before a verified biscuit-file-cli entry"):
+            d.check_policy_rollout(policy(npm_md, "current"), ledger(ledger_text(npm_chain()[:1])))
+        bh_npm = approve(POLICY_TEXT, "biscuit-hash-cli", npm=f'"{BH_NPM}"')
+        with self.assertRaisesRegex(d.DistributionError, r"packages\.biscuit-hash-cli\.npm: biscuit-hash-cli cannot publish to npm before the first"):
+            d.check_policy_rollout(policy(bh_npm, "current"), ledger(ledger_text()))
+        # The base approval still reports first, at `approved`.
+        with self.assertRaisesRegex(d.DistributionError, r"packages\.darkmatter-cli\.approved: "):
+            d.check_policy_rollout(policy(npm_md, "current"), ledger(ledger_text()))
+
+
+SHA_A, SHA_B = "a" * 64, "b" * 64
+NPM_FILE = d.npm_package_name("biscuit-hash-cli")
+
+
+def publication_receipt(**changes) -> dict:
+    receipt = {"kind": "registry_publication", "schema_version": 1, "channel": "npm", "status": "complete",
+               "package": "biscuit-hash-cli", "version": "0.1.0", "tag": "biscuit-hash-cli-v0.1.0", "commit": TAG_SHA,
+               "name": BH_NPM, "run_id": LEDGER_RUN_ID, "route": "trusted", "dist_tag": "latest",
+               "files": {NPM_FILE: {"size": 10, "sha256": SHA_A, "outcome": "uploaded", "remote_sha256": SHA_A}}, "reason": None}
+    receipt.update(changes)
+    return receipt
+
+
+def install_receipt(target: str = "aarch64-apple-darwin", **changes) -> dict:
+    receipt = {"kind": "registry_install", "schema_version": 1, "channel": "npm", "mode": "public", "environment": "native",
+               "package": "biscuit-hash-cli", "version": "0.1.0", "tag": "biscuit-hash-cli-v0.1.0", "commit": TAG_SHA,
+               "name": BH_NPM, "target": target, "run_id": LEDGER_RUN_ID, "result": "pass", "command_sha256": SHA_B,
+               "reason": None, "transcript": [{"argv": ["bh", "--version"], "exit": 0, "stdout": "bh 0.1.0\n", "stderr": ""}]}
+    receipt.update(changes)
+    return receipt
+
+
+def file_record(**changes) -> dict:
+    return {**publication_receipt()["files"][NPM_FILE], **changes}
+
+
+class ReceiptTests(unittest.TestCase):
+    """The two receipt validators: an unedited control, then every shape."""
+
+    def assertInvalid(self, parse, payload, message: str) -> None:
+        with self.subTest(message=message), self.assertRaisesRegex(d.DistributionError, rf"^r\.json: (files\.[^:]*)?{message}"):
+            parse(payload, source="r.json")
+
+    def test_publication_controls(self) -> None:
+        parsed = d.parse_publication_receipt(publication_receipt(), source="r.json")
+        self.assertEqual((parsed.identity.channel, parsed.status, parsed.files[NPM_FILE].outcome, parsed.dist_tag), ("npm", "complete", "uploaded", "latest"))
+        for changes in (
+            {"dist_tag": None, "route": None, "files": {NPM_FILE: file_record(outcome="reused")}},
+            {"dist_tag": "release-0.1.0"},
+            {"route": "first-publish"},
+            {"status": "partial", "reason": "one missing", "files": {NPM_FILE: file_record(), "b.tgz": file_record(outcome="missing", remote_sha256=None)}},
+            {"status": "pending", "reason": "quota", "files": {NPM_FILE: file_record(outcome="missing", remote_sha256=None)}},
+            {"status": "failed", "reason": "network", "files": {NPM_FILE: file_record(outcome="missing", remote_sha256=None)}},
+            {"status": "conflict", "reason": "bytes differ", "files": {NPM_FILE: file_record(outcome="conflict", remote_sha256=SHA_B)}},
+            {"status": "conflict", "reason": "metadata digest differs", "files": {NPM_FILE: file_record(outcome="conflict", remote_sha256=None)}},
+            {"channel": "uv", "name": "biscuit-hash-cli", "dist_tag": None, "files": {"w.whl": file_record(size=0)}},
+        ):
+            with self.subTest(changes=sorted(changes)):
+                d.parse_publication_receipt(publication_receipt(**changes), source="r.json")
+
+    def test_every_invalid_publication_shape_is_located(self) -> None:
+        parse = d.parse_publication_receipt
+        for payload, message in (
+            (None, r"must not be null"),
+            ([], r"must be a mapping, found list"),
+            ({}, r"channel: is required"),
+            (publication_receipt(extra=1), r"extra: unknown field"),
+            *[({k: v for k, v in publication_receipt().items() if k != key}, rf"{key}: is required") for key in sorted(d.PUBLICATION_FIELDS)],
+            (publication_receipt(kind="registry_install"), r"kind: must be 'registry_publication'"),
+            (publication_receipt(schema_version=2), r"schema_version: must be 1"),
+            (publication_receipt(schema_version="1"), r"schema_version: must be an integer, found string"),
+            (publication_receipt(channel="brew"), r"channel: must be one of \['npm', 'uv'\]"),
+            (publication_receipt(channel=None), r"channel: must not be null"),
+            (publication_receipt(status="done"), r"status: must be one of"),
+            (publication_receipt(package="biscuit-hash"), r"package: 'biscuit-hash' does not ship a binary"),
+            (publication_receipt(version="0.1"), r"version: must be a complete SemVer"),
+            (publication_receipt(version=1), r"version: must be a string, found integer"),
+            (publication_receipt(tag="biscuit-hash-cli-v9.9.9"), r"tag: must be biscuit-hash-cli-v0\.1\.0"),
+            (publication_receipt(commit="abc"), r"commit: must be a full 40-digit commit SHA"),
+            (publication_receipt(name="Bad Name"), r"name: name 'Bad Name' must be"),
+            (publication_receipt(name=None), r"name: must not be null"),
+            (publication_receipt(channel="uv", name="Biscuit_Hash", dist_tag=None), r"name: must be the canonical name 'biscuit-hash'"),
+            (publication_receipt(run_id=0), r"run_id: must be a positive workflow run id"),
+            (publication_receipt(run_id=None), r"run_id: must not be null"),
+            (publication_receipt(run_id=True), r"run_id: must be an integer, found boolean"),
+            (publication_receipt(route="token"), r"route: must be one of \['trusted', 'first-publish'\]"),
+            (publication_receipt(route=1), r"route: must be a string, found integer"),
+            (publication_receipt(dist_tag="next"), r"dist_tag: must be null or one of \['latest', 'release-0\.1\.0'\], found 'next'"),
+            (publication_receipt(dist_tag="release-0.2.0"), r"dist_tag: must be null or one of"),
+            (publication_receipt(dist_tag=""), r"dist_tag: must not be empty"),
+            (publication_receipt(channel="uv", name="biscuit-hash-cli", dist_tag="latest"), r"dist_tag: must be null for uv"),
+            (publication_receipt(files=None), r"files: must not be null"),
+            (publication_receipt(files=[]), r"files: must be a mapping, found list"),
+            (publication_receipt(files={}), r"files: must not be empty"),
+            (publication_receipt(files={"../x": file_record()}), r"files\.\.\./x: must be a single file name"),
+            (publication_receipt(files={NPM_FILE: None}), rf"files\.{re.escape(NPM_FILE)}: must not be null"),
+            (publication_receipt(files={NPM_FILE: "uploaded"}), r": must be a mapping, found string"),
+            (publication_receipt(files={NPM_FILE: file_record(extra=1)}), r"\.extra: unknown field"),
+            (publication_receipt(files={NPM_FILE: {k: v for k, v in file_record().items() if k != "remote_sha256"}}), r"\.remote_sha256: is required"),
+            (publication_receipt(files={NPM_FILE: file_record(size=-1)}), r"\.size: must not be negative"),
+            (publication_receipt(files={NPM_FILE: file_record(size=1.5)}), r"\.size: must be an integer, found number"),
+            (publication_receipt(files={NPM_FILE: file_record(sha256="A" * 64)}), r"\.sha256: must be 64 lowercase hex digits"),
+            (publication_receipt(files={NPM_FILE: file_record(sha256=None)}), r"\.sha256: must not be null"),
+            (publication_receipt(files={NPM_FILE: file_record(outcome="skipped")}), r"\.outcome: must be one of"),
+            (publication_receipt(files={NPM_FILE: file_record(remote_sha256="x")}), r"\.remote_sha256: must be 64 lowercase hex digits"),
+            (publication_receipt(files={NPM_FILE: file_record(remote_sha256=SHA_B)}), r"\.remote_sha256: must be the file's sha256 a+ for an 'uploaded' file"),
+            (publication_receipt(files={NPM_FILE: file_record(outcome="reused", remote_sha256=None)}), r"\.remote_sha256: must be the file's sha256"),
+            (publication_receipt(status="pending", reason="r", files={NPM_FILE: file_record(outcome="missing")}), r"\.remote_sha256: must be null for a 'missing' file"),
+            (publication_receipt(status="conflict", reason="r", files={NPM_FILE: file_record(outcome="conflict")}), r"\.remote_sha256: equals the file's sha256"),
+            # The status follows the file outcomes.
+            (publication_receipt(status="partial", reason="r"), r"status: is 'partial', but file outcomes \['uploaded'\] make it one of \['complete'\]"),
+            (publication_receipt(files={NPM_FILE: file_record(outcome="missing", remote_sha256=None)}), r"status: is 'complete', but .* one of \['pending', 'failed'\]"),
+            (publication_receipt(status="partial", reason="r", files={NPM_FILE: file_record(outcome="missing", remote_sha256=None)}), r"status: is 'partial'"),
+            (publication_receipt(status="partial", reason="r", files={NPM_FILE: file_record(), "b": file_record(outcome="conflict", remote_sha256=SHA_B)}),
+             r"status: is 'partial', but .* one of \['conflict'\]"),
+            (publication_receipt(status="conflict", reason="r"), r"status: is 'conflict'"),
+            (publication_receipt(reason="all good"), r"reason: must be null for a 'complete' receipt"),
+            (publication_receipt(status="pending", files={NPM_FILE: file_record(outcome="missing", remote_sha256=None)}), r"reason: must explain a 'pending' receipt"),
+            (publication_receipt(status="pending", reason="", files={NPM_FILE: file_record(outcome="missing", remote_sha256=None)}), r"reason: must not be empty"),
+        ):
+            self.assertInvalid(parse, payload, message)
+
+    def test_install_controls(self) -> None:
+        parsed = d.parse_install_receipt(install_receipt(), source="r.json")
+        self.assertEqual((parsed.target, parsed.mode, parsed.environment, parsed.result), ("aarch64-apple-darwin", "public", "native", "pass"))
+        for changes in ({"mode": "fixture", "run_id": None}, {"environment": "wsl2", "target": "x86_64-unknown-linux-gnu"},
+                        {"result": "fail", "command_sha256": None, "reason": "refused", "transcript": []},
+                        {"transcript": [{"argv": ["npm", ""], "exit": -9, "stdout": "", "stderr": ""}]},
+                        {"channel": "uv", "name": "biscuit-hash-cli"}):
+            with self.subTest(changes=sorted(changes)):
+                d.parse_install_receipt(install_receipt(**changes), source="r.json")
+
+    def test_every_invalid_install_shape_is_located(self) -> None:
+        step = install_receipt()["transcript"][0]
+        for payload, message in (
+            (None, r"must not be null"),
+            ("x", r"must be a mapping, found string"),
+            (install_receipt(extra=1), r"extra: unknown field"),
+            *[({k: v for k, v in install_receipt().items() if k != key}, rf"{key}: is required") for key in sorted(d.INSTALL_FIELDS)],
+            (install_receipt(kind="registry_publication"), r"kind: must be 'registry_install'"),
+            (install_receipt(mode="dry-run"), r"mode: must be one of \['public', 'fixture'\]"),
+            (install_receipt(mode=None), r"mode: must not be null"),
+            (install_receipt(environment="wsl"), r"environment: must be one of \['native', 'wsl2'\]"),
+            (install_receipt(target=d.MSVC_TARGET), r"target: must be one of"),
+            (install_receipt(target=None), r"target: must not be null"),
+            (install_receipt(run_id=0), r"run_id: must be a positive workflow run id or null"),
+            (install_receipt(run_id="1"), r"run_id: must be an integer, found string"),
+            (install_receipt(result="ok"), r"result: must be one of \['pass', 'fail'\]"),
+            (install_receipt(command_sha256="z" * 64), r"command_sha256: must be 64 lowercase hex digits"),
+            (install_receipt(command_sha256=None), r"command_sha256: must name the installed command's digest for a 'pass'"),
+            (install_receipt(reason="fine"), r"reason: must be null for a 'pass' receipt"),
+            (install_receipt(result="fail", reason=None), r"reason: must explain a 'fail' receipt"),
+            (install_receipt(transcript=None), r"transcript: must not be null"),
+            (install_receipt(transcript={}), r"transcript: must be a list, found mapping"),
+            (install_receipt(transcript=[]), r"transcript: must not be empty"),
+            (install_receipt(transcript=[step, "npm install"]), r"transcript\[1\]: must be a mapping, found string"),
+            (install_receipt(transcript=[{**step, "cwd": "/"}]), r"transcript\[0\]\.cwd: unknown field"),
+            (install_receipt(transcript=[{k: v for k, v in step.items() if k != "exit"}]), r"transcript\[0\]\.exit: is required"),
+            (install_receipt(transcript=[{**step, "argv": []}]), r"transcript\[0\]\.argv: must not be empty"),
+            (install_receipt(transcript=[{**step, "argv": "bh --version"}]), r"transcript\[0\]\.argv: must be a list, found string"),
+            (install_receipt(transcript=[{**step, "argv": ["bh", 1]}]), r"transcript\[0\]\.argv\[1\]: must be a string, found integer"),
+            (install_receipt(transcript=[{**step, "argv": ["", "x"]}]), r"transcript\[0\]\.argv\[0\]: must not be empty"),
+            (install_receipt(transcript=[{**step, "argv": [None]}]), r"transcript\[0\]\.argv\[0\]: must not be null"),
+            (install_receipt(transcript=[{**step, "exit": None}]), r"transcript\[0\]\.exit: must not be null"),
+            (install_receipt(transcript=[{**step, "exit": "0"}]), r"transcript\[0\]\.exit: must be an integer"),
+            (install_receipt(transcript=[{**step, "stdout": None}]), r"transcript\[0\]\.stdout: must not be null"),
+            (install_receipt(transcript=[{**step, "stderr": 0}]), r"transcript\[0\]\.stderr: must be a string, found integer"),
+            (install_receipt(version="0.1.0-rc.1", tag="biscuit-hash-cli-v0.1.0"), r"tag: must be biscuit-hash-cli-v0\.1\.0-rc\.1"),
+        ):
+            self.assertInvalid(d.parse_install_receipt, payload, message)
+
+    def test_receipts_load_by_kind_from_any_depth(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "distribution-npm-publication").mkdir()
+            (root / "distribution-npm-publication" / "receipt.json").write_bytes(d.render_json(publication_receipt()))
+            (root / "npm-install-aarch64").mkdir()
+            (root / "npm-install-aarch64" / "install.json").write_bytes(d.render_json(install_receipt()))
+            (root / "notes.txt").write_text("ignored: not JSON by name")
+            loaded = d.load_receipts(root)
+            self.assertEqual([type(receipt).__name__ for receipt in loaded], ["PublicationReceipt", "InstallReceipt"])
+            (root / "other.json").write_bytes(d.render_json({"kind": "tap_report"}))
+            with self.assertRaisesRegex(d.DistributionError, r"other\.json: kind: must be one of \['registry_install', 'registry_publication'\], found 'tap_report'"):
+                d.load_receipts(root)
+            (root / "other.json").write_text('{"kind": "registry_install", "kind": "x"}')
+            with self.assertRaisesRegex(d.DistributionError, r"other\.json: invalid JSON: duplicate object key 'kind'"):
+                d.load_receipts(root)
+            (root / "other.json").write_bytes(d.render_json([]))
+            with self.assertRaisesRegex(d.DistributionError, r"other\.json: must be a mapping, found list"):
+                d.load_receipts(root)
+            (root / "other.json").unlink()
+            with self.assertRaisesRegex(d.DistributionError, r"absent: is not a directory"):
+                d.load_receipts(root / "absent")
+
+
+class RegistryCandidateTests(unittest.TestCase):
+    """Rule 5: a registry channel enters the candidate only from successful
+    jobs and this run's complete, identity-matching receipts."""
+
+    FILES = {"npm": {NPM_FILE: (10, SHA_A)}}
+
+    def setUp(self) -> None:
+        self.selection = selected(npm=f'"{BH_NPM}"')
+        self.receipts = [publication_receipt()] + [install_receipt(target) for target in d.TARGETS]
+
+    def candidate(self, receipts=None, files=FILES, selection=None, **results) -> dict:
+        parsed = [(d.parse_publication_receipt if r["kind"] == "registry_publication" else d.parse_install_receipt)(r, source=f"r{i}.json")
+                  for i, r in enumerate(self.receipts if receipts is None else receipts)]
+        jobs = {"npm_publish": "success", "npm_install": "success", **results}
+        return d.rollout_candidate(selection or self.selection, run_id=LEDGER_RUN_ID, **NO_CHANNELS, **jobs,
+                                   receipts=parsed, registry_files=files)
+
+    def test_a_complete_npm_run_records_its_registry(self) -> None:
+        entry = self.candidate()
+        self.assertEqual(entry["registries"], {"npm": registry_record(BH_NPM)})
+        parsed = ledger(ledger_text([entry])).verified[0]
+        self.assertEqual(parsed.registries, (("npm", BH_NPM),))
+        # Fixture, WSL2, and unselected-channel receipts are not counted.
+        noise = [install_receipt(mode="fixture", run_id=None), install_receipt(environment="wsl2", target="x86_64-unknown-linux-gnu"),
+                 install_receipt(channel="uv", name="biscuit-hash-cli", run_id=1),
+                 publication_receipt(channel="uv", name="biscuit-hash-cli", dist_tag=None, run_id=1)]
+        self.assertEqual(self.candidate(self.receipts + noise), entry)
+
+    def test_no_registry_keeps_the_legacy_candidate_byte_identical(self) -> None:
+        entry = d.rollout_candidate(selected(), run_id=LEDGER_RUN_ID, **NO_CHANNELS)
+        self.assertNotIn("registries", entry)
+        self.assertEqual(d.rollout_candidate(selected(), run_id=LEDGER_RUN_ID, **NO_CHANNELS,
+                                             receipts=[d.parse_install_receipt(install_receipt(), source="r")]), entry)
+
+    def test_failed_or_mismatched_evidence_proposes_nothing(self) -> None:
+        publication, installs = self.receipts[0], self.receipts[1:]
+        missing_file = {"status": "partial", "reason": "r", "files": {NPM_FILE: file_record(), "x.tgz": file_record(outcome="missing", remote_sha256=None)}}
+        for name, kwargs, message in (
+            ("publish failed", {"npm_publish": "failure"}, "npm-publish: is 'failure'; an enabled registry channel's job must be 'success'"),
+            ("install cancelled", {"npm_install": "cancelled"}, "npm-install: is 'cancelled'"),
+            ("install skipped", {"npm_install": "skipped"}, "npm-install: is 'skipped'"),
+            ("unselected channel ran", {"uv_publish": "success"}, "pypi-publish: is 'success'; a disabled channel's job must be 'skipped'"),
+            ("unknown result", {"uv_install": "ok"}, "--uv-install: must be one of"),
+            ("no bundle", {"files": None}, "--bundle: is required"),
+            ("no publication", {"receipts": installs}, "npm publication: needs exactly one receipt from this run, found []"),
+            ("two publications", {"receipts": [publication, publication, *installs]}, "needs exactly one receipt"),
+            ("partial", {"receipts": [publication_receipt(**missing_file), *installs]}, "status: is 'partial'; only a complete publication"),
+            ("another run", {"receipts": [publication_receipt(run_id=1), *installs]}, "run_id: is 1, not this run's 9001"),
+            ("another name", {"receipts": [publication_receipt(name="@other/bh"), *installs]}, "but this run's npm release is"),
+            ("another commit", {"receipts": [publication_receipt(commit="3" * 40), *installs]}, "but this run's npm release is"),
+            ("other files", {"files": {"npm": {"other.tgz": (10, SHA_A)}}}, "files: must be exactly the bundle's ['other.tgz']"),
+            ("other bytes", {"files": {"npm": {NPM_FILE: (10, SHA_B)}}}, f"files.{NPM_FILE}: records 10 bytes {SHA_A}, but the bundle's file is 10 bytes {SHA_B}"),
+            ("other size", {"files": {"npm": {NPM_FILE: (11, SHA_A)}}}, "but the bundle's file is 11 bytes"),
+            ("a target missing", {"receipts": [publication, *installs[:3]]}, "npm install: has no public native passing receipt from this run for ['x86_64-unknown-linux-gnu']"),
+            ("only fixtures", {"receipts": [publication, *[install_receipt(t, mode="fixture") for t in d.TARGETS]]}, "has no public native passing receipt"),
+            ("a failed target", {"receipts": [publication, *installs[:3], install_receipt("x86_64-unknown-linux-gnu", result="fail", reason="r")]},
+             "result: is 'fail'; every target's install must pass"),
+            ("a duplicate target", {"receipts": [publication, *installs, install_receipt()]}, "target: aarch64-apple-darwin is already proved by"),
+            ("an install of another run", {"receipts": [publication, *installs[:3], install_receipt("x86_64-unknown-linux-gnu", run_id=None)]},
+             "run_id: is None, not this run's 9001"),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.candidate(**kwargs)
+
+    def test_both_registries_are_recorded_only_when_both_succeed(self) -> None:
+        selection = selected(npm=f'"{BH_NPM}"', uv='"biscuit-hash-cli"')
+        wheels = sorted(d.expected_registry_files(selection, "uv"))
+        files = {"npm": {NPM_FILE: (10, SHA_A)}, "uv": {wheel: (20, SHA_A) for wheel in wheels}}
+
+        def wheel_record(outcome: str = "uploaded") -> dict:
+            return file_record(size=20, outcome=outcome, remote_sha256=None if outcome == "missing" else SHA_A)
+
+        def uv_publication(**changes) -> dict:
+            return publication_receipt(**{"channel": "uv", "name": "biscuit-hash-cli", "dist_tag": None,
+                                          "files": {wheel: wheel_record() for wheel in wheels}, **changes})
+
+        uv_installs = [install_receipt(target, channel="uv", name="biscuit-hash-cli") for target in d.TARGETS]
+        receipts = [*self.receipts, uv_publication(), *uv_installs]
+        jobs = {"uv_publish": "success", "uv_install": "success"}
+        entry = self.candidate(receipts, files, selection, **jobs)
+        self.assertEqual(entry["registries"], {"npm": registry_record(BH_NPM), "uv": registry_record("biscuit-hash-cli")})
+        self.assertEqual(ledger(ledger_text([entry])).verified[0].registries, (("npm", BH_NPM), ("uv", "biscuit-hash-cli")))
+
+        # A PyPI failure mints nothing, however npm went; npm's own receipts
+        # stay in its artifacts. A partial or pending PyPI write is never a pass.
+        partial = {wheel: wheel_record("uploaded" if index == 0 else "missing") for index, wheel in enumerate(wheels)}
+        pending = {wheel: wheel_record("missing") for wheel in wheels}
+        for name, kwargs, message in (
+            ("publisher failed", {**jobs, "uv_publish": "failure"}, "pypi-publish: is 'failure'; an enabled registry channel's job must be 'success'"),
+            ("publisher cancelled", {**jobs, "uv_publish": "cancelled"}, "pypi-publish: is 'cancelled'"),
+            ("install failed", {**jobs, "uv_install": "failure"}, "pypi-install: is 'failure'"),
+            ("install skipped", {**jobs, "uv_install": "skipped"}, "pypi-install: is 'skipped'"),
+            ("partial write", {**jobs, "receipts": [*self.receipts, uv_publication(status="partial", reason="r", files=partial), *uv_installs]},
+             "status: is 'partial'; only a complete publication"),
+            ("pending quota", {**jobs, "receipts": [*self.receipts, uv_publication(status="pending", reason="r", route=None, files=pending), *uv_installs]},
+             "status: is 'pending'; only a complete publication"),
+            ("a uv target missing", {**jobs, "receipts": [*self.receipts, uv_publication(), *uv_installs[:3]]},
+             "uv install: has no public native passing receipt from this run for ['x86_64-unknown-linux-gnu']"),
+            ("npm's receipt for uv", {**jobs, "receipts": [*self.receipts, *uv_installs]}, "uv publication: needs exactly one receipt"),
+        ):
+            with self.subTest(name), self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                self.candidate(kwargs.pop("receipts", receipts), files, selection, **kwargs)
+
+    def test_the_command_reads_receipts_and_the_bundle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            payload = root / "bundle" / d.REGISTRIES_DIR / "npm"
+            payload.mkdir(parents=True)
+            (payload / NPM_FILE).write_bytes(b"0123456789")
+            digest = hashlib.sha256(b"0123456789").hexdigest()
+            receipts = root / "receipts"
+            for index, receipt in enumerate([publication_receipt(files={NPM_FILE: file_record(sha256=digest, remote_sha256=digest)}),
+                                             *self.receipts[1:]]):
+                (receipts / f"artifact-{index}").mkdir(parents=True)
+                (receipts / f"artifact-{index}" / "receipt.json").write_bytes(d.render_json(receipt))
+            (root / "selection.json").write_bytes(d.render_json(self.selection.record))
+            base = ["rollout-candidate", "--selection", str(root / "selection.json"), "--run-id", str(LEDGER_RUN_ID),
+                    "--install", "success", "--binstall", "skipped", "--tap", "skipped", "--brew-install", "skipped", "--formula-current", ""]
+
+            def run(*extra: str) -> tuple[int, dict, str]:
+                out, err = io.StringIO(), io.StringIO()
+                with redirect_stdout(out), redirect_stderr(err):
+                    code = d.main([*base, *extra], env={})
+                return code, json.loads(out.getvalue()), err.getvalue()
+
+            jobs = ("--npm-publish", "success", "--npm-install", "success")
+            code, out, _ = run(*jobs, "--receipts", str(receipts), "--bundle", str(root / "bundle"))
+            self.assertEqual((code, out["registries"]), (0, {"npm": registry_record(BH_NPM)}))
+            code, out, err = run(*jobs, "--receipts", str(receipts))
+            self.assertEqual((code, out["status"]), (2, "invalid"))
+            self.assertIn("--bundle: is required: the selection publishes to ['npm']", err)
+            code, _, err = run("--receipts", str(receipts), "--bundle", str(root / "bundle"))
+            self.assertIn("npm-publish: is 'skipped'", err)
+            (payload / "extra.tgz").write_bytes(b"x")
+            code, _, err = run(*jobs, "--receipts", str(receipts), "--bundle", str(root / "bundle"))
+            self.assertIn("npm: must hold exactly the npm payload; unexpected ['extra.tgz']", err)
+            (payload / "extra.tgz").unlink()
+            (receipts / "artifact-0" / "receipt.json").write_text('{"kind": "registry_publication",')
+            code, _, err = run(*jobs, "--receipts", str(receipts), "--bundle", str(root / "bundle"))
+            self.assertRegex(err, r"artifact-0/receipt\.json: invalid JSON")
+
+
+def git(root: Path, *args: str) -> str:
+    env = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t", "PATH": os.environ.get("PATH", "")}
+    return subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True, text=True, env=env).stdout.strip()
+
+
+class ReadMainPolicyTests(unittest.TestCase):
+    """`read_main_policy` against a local repository standing in for canonical main."""
+
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dir = Path(tmp.name)
+        (self.dir / "metadata.json").write_text(METADATA, encoding="utf-8")
+        self.remote = self.dir / "main"
+        for relative in ("Cargo.toml", "schematic/schema/Cargo.toml", "darkmatter/dmls/zed-dmls/Cargo.toml", d.ROLLOUT_LEDGER):
+            (self.remote / relative).parent.mkdir(parents=True, exist_ok=True)
+            (self.remote / relative).write_bytes((REPO / relative).read_bytes())
+        (self.remote / "docs").mkdir()
+        self.commit_policy(approve(POLICY_TEXT, "biscuit-hash-cli"), init=True)
+        self.checkout = self.dir / "checkout"
+        self.checkout.mkdir()
+        git(self.checkout, "init", "--quiet")
+
+    def commit_policy(self, text: str, init: bool = False) -> str:
+        (self.remote / "docs/deployment.yaml").write_text(text, encoding="utf-8")
+        if init:
+            git(self.remote, "init", "--quiet", "--initial-branch=main")
+        git(self.remote, "add", "-A")
+        git(self.remote, "commit", "--quiet", "--no-gpg-sign", "-m", "policy")
+        return git(self.remote, "rev-parse", "HEAD")
+
+    def read(self) -> d.MainPolicy:
+        return d.read_main_policy(self.checkout, remote=self.remote.as_uri(), metadata=self.dir / "metadata.json")
+
+    def test_each_read_fetches_mains_current_revision(self) -> None:
+        first = self.read()
+        self.assertEqual(first.commit, git(self.remote, "rev-parse", "HEAD"))
+        self.assertTrue(first.policy.entries["biscuit-hash-cli"].approved)
+        self.assertEqual(first.ledger.verified, ())
+        self.assertRegex(first.policy.source, rf"^main@{first.commit} .*docs/deployment\.yaml$")
+        revoked = self.commit_policy(POLICY_TEXT)
+        second = self.read()
+        self.assertEqual(second.commit, revoked)
+        self.assertFalse(second.policy.entries["biscuit-hash-cli"].approved)
+
+    def test_failures_are_located_errors(self) -> None:
+        with self.assertRaisesRegex(d.DistributionError, r"^git fetch \(.*checkout\): "):
+            d.read_main_policy(self.checkout, remote=(self.dir / "absent").as_uri(), metadata=self.dir / "metadata.json")
+        self.commit_policy("packages: [")
+        with self.assertRaisesRegex(d.DistributionError, r"^main@[0-9a-f]{40} .*deployment\.yaml"):
+            self.read()
+        self.commit_policy(approve(POLICY_TEXT, "biscuit-hash-cli"))
+        (self.remote / d.ROLLOUT_LEDGER).unlink()
+        git(self.remote, "commit", "--quiet", "--no-gpg-sign", "-am", "drop ledger")
+        with self.assertRaisesRegex(d.DistributionError, r"rollout\.json: cannot read"):
+            self.read()
+
+
+class AuthorizeForge(FakePublishForge):
+    def __init__(self, selection: d.Selection, workflow_runs: dict | None = None) -> None:
+        super().__init__(selection)
+        self.runs = workflow_runs or {}
+
+    def workflow_run(self, run_id):
+        self.calls.append(("run", run_id))
+        return self.runs.get(str(run_id))
+
+
+class AuthorizeWriteTests(unittest.TestCase):
+    """Rule 11: every external write is authorized by main read at that moment."""
+
+    def setUp(self) -> None:
+        self.selection = selected("darkmatter-cli", npm=f'"{MD_NPM}"')
+        self.forge = AuthorizeForge(self.selection, runs(LEDGER_RUN_ID, BF_RUN))
+        self.main = d.MainPolicy("0" * 40, policy(approve(POLICY_TEXT, "darkmatter-cli", npm=f'"{MD_NPM}"'), "main"),
+                                 ledger(ledger_text(npm_chain())))
+        self.reads = 0
+
+    def read_main(self) -> d.MainPolicy:
+        self.reads += 1
+        return self.main
+
+    def authorize(self, selection: d.Selection | None = None, channels=("npm",)) -> d.ReleaseState:
+        return d.authorize_write(selection or self.selection, self.forge, self.read_main, channels=channels)
+
+    def test_a_permitted_write_returns_the_release(self) -> None:
+        state = self.authorize()
+        self.assertEqual((state.release_id, state.tag, self.reads), (42, self.selection.tag, 1))
+        self.assertEqual([call for call in self.forge.calls if call[0] == "run"], [("run", LEDGER_RUN_ID), ("run", BF_RUN)])
+
+    def test_main_now_decides(self) -> None:
+        for name, text, message in (
+            ("revoked approval", POLICY_TEXT, "main: packages.darkmatter-cli.approved: approval was revoked after preflight"),
+            ("revoked channel", approve(POLICY_TEXT, "darkmatter-cli"), "packages.darkmatter-cli.npm: resolved to '@yankeeinlondon/darkmatter-cli' at preflight but is now None"),
+            ("renamed", approve(POLICY_TEXT, "darkmatter-cli", npm='"@other/md"'), "but is now '@other/md'"),
+        ):
+            with self.subTest(name):
+                self.main = d.MainPolicy("0" * 40, policy(text, "main"), self.main.ledger)
+                self.forge.calls.clear()
+                with self.assertRaisesRegex(d.DistributionError, re.escape(message)):
+                    self.authorize()
+                self.assertEqual(self.forge.calls, [])
+
+    def test_only_the_named_channel_is_rechecked(self) -> None:
+        both = selected("darkmatter-cli", npm=f'"{MD_NPM}"', brew="md")
+        self.main = d.MainPolicy("0" * 40, policy(approve(POLICY_TEXT, "darkmatter-cli", npm=f'"{MD_NPM}"'), "main"), self.main.ledger)
+        self.forge = AuthorizeForge(both, runs(LEDGER_RUN_ID, BF_RUN))
+        self.authorize(both)
+        with self.assertRaisesRegex(d.DistributionError, "packages.darkmatter-cli.brew: resolved to 'md'"):
+            self.authorize(both, channels=("brew",))
+
+    def test_refusals(self) -> None:
+        with self.assertRaisesRegex(d.DistributionError, r"selection: channels\.uv: is not selected"):
+            self.authorize(channels=("uv",))
+        with self.assertRaisesRegex(d.DistributionError, "channels: name at least one channel"):
+            self.authorize(channels=())
+        self.assertEqual(self.reads, 0)
+        self.main = d.MainPolicy("0" * 40, self.main.policy, ledger(ledger_text(npm_chain()[:1])))
+        with self.assertRaisesRegex(d.DistributionError, "darkmatter-cli cannot publish to npm before a verified biscuit-file-cli entry"):
+            self.authorize()
+        self.main = d.MainPolicy("0" * 40, self.main.policy, ledger(ledger_text(npm_chain())))
+        self.forge.runs = runs(LEDGER_RUN_ID, BF_RUN, **{f"r{BF_RUN}": {"conclusion": "failure"}})
+        with self.assertRaisesRegex(d.DistributionError, rf"run {BF_RUN}: conclusion: is 'failure'"):
+            self.authorize()
+        self.forge = AuthorizeForge(self.selection, runs(LEDGER_RUN_ID, BF_RUN))
+        self.forge.tags[self.selection.tag] = "3" * 40
+        with self.assertRaisesRegex(d.DistributionError, "a published tag is never moved"):
+            self.authorize()
+        self.forge = AuthorizeForge(self.selection, runs(LEDGER_RUN_ID, BF_RUN))
+        self.forge.releases[self.selection.tag] = release(self.selection.tag, draft=True)
+        with self.assertRaisesRegex(d.DistributionError, "is a draft"):
+            self.authorize()
+        prerelease = d.Selection(self.selection.record | {"prerelease": True})
+        with self.assertRaisesRegex(d.DistributionError, r"selection: prerelease: is flagged prerelease"):
+            self.authorize(prerelease)
+        with self.assertRaisesRegex(d.DistributionError, "only a publishable release or recovery selection"):
+            self.authorize(d.Selection(self.selection.record | {"mode": "verify", "publishable": False}))
+        with self.assertRaises(TypeError):
+            d.authorize_write(self.selection.record, self.forge, self.read_main, channels=("npm",))
+
+    def test_a_release_marked_prerelease_after_preflight_refuses_every_registry(self) -> None:
+        """The saved selection says stable; the Release as fetched now decides."""
+        for channel, name in (("npm", BH_NPM), ("uv", "biscuit-hash-cli")):
+            with self.subTest(channel):
+                selection = selected(**{channel: json.dumps(name)})
+                forge = AuthorizeForge(selection, runs(LEDGER_RUN_ID))
+                main = d.MainPolicy("0" * 40, policy(approve(POLICY_TEXT, "biscuit-hash-cli", **{channel: json.dumps(name)}), "main"),
+                                    ledger(ledger_text([bh_entry()])))
+                self.assertFalse(d.authorize_write(selection, forge, lambda: main, channels=(channel,)).prerelease)
+                forge.releases[selection.tag] = release(selection.tag, prerelease=True)
+                forge.calls.clear()
+                with self.assertRaisesRegex(d.DistributionError, rf"release {selection.tag}: prerelease: is flagged prerelease, "
+                                                                 rf"but registry channels \({channel}\) receive only stable releases"):
+                    d.authorize_write(selection, forge, lambda: main, channels=(channel,))
+                self.assertFalse(selection.record["prerelease"])
+                # Refused before the rollout gate reads any supporting run.
+                self.assertEqual([call for call in forge.calls if call[0] == "run"], [])
+
+    def test_a_late_prerelease_flag_still_permits_an_archive_write(self) -> None:
+        """Archive channels keep their prerelease handling."""
+        both = selected(npm=json.dumps(BH_NPM), brew="bh")
+        forge = AuthorizeForge(both, runs(LEDGER_RUN_ID))
+        main = d.MainPolicy("0" * 40, policy(approve(POLICY_TEXT, "biscuit-hash-cli", npm=json.dumps(BH_NPM), brew="bh"), "main"),
+                            ledger(ledger_text([bh_entry()])))
+        forge.releases[both.tag] = release(both.tag, prerelease=True)
+        self.assertTrue(d.authorize_write(both, forge, lambda: main, channels=("brew",)).prerelease)
+        with self.assertRaisesRegex(d.DistributionError, "is flagged prerelease"):
+            d.authorize_write(both, forge, lambda: main, channels=("brew", "npm"))
+
+    def test_a_revocation_between_two_writes_stops_the_second(self) -> None:
+        """A publisher authorizes before each write; main changes in between."""
+        writes = []
+        for _ in range(2):
+            try:
+                self.authorize()
+            except d.DistributionError as error:
+                self.assertIn("approval was revoked", str(error))
+                break
+            writes.append("write")
+            self.main = d.MainPolicy("1" * 40, policy(POLICY_TEXT, "main"), self.main.ledger)
+        self.assertEqual((writes, self.reads), (["write"], 2))
+
+    def test_the_production_authorizer_is_wired_to_main_and_github(self) -> None:
+        env = {"GITHUB_REPOSITORY": d.CANONICAL_REPOSITORY, "GITHUB_TOKEN": "t", "RELEASE_APP_BOT_LOGIN": "app[bot]"}
+        with mock.patch.object(d, "authorize_write") as authorize, mock.patch.object(d, "read_main_policy") as read:
+            check = d.registry_authorizer(self.selection, "npm", current_root=Path("main"), env=env, evidence_client=None)
+            authorize.assert_not_called()
+            check()
+            check()
+            self.assertEqual(authorize.call_count, 2)
+            args, kwargs = authorize.call_args
+            self.assertEqual((args[0], kwargs["channels"]), (self.selection, ("npm",)))
+            self.assertIsInstance(args[1], d.GitHubForge)
+            self.assertEqual((args[1].repository, args[1].token, args[1].bot_login, args[1].client), (d.CANONICAL_REPOSITORY, "t", "app[bot]", None))
+            args[2]()
+            read.assert_called_once_with(Path("main"))
+        with self.assertRaisesRegex(d.DistributionError, "GITHUB_REPOSITORY: is 'someone/fork'"):
+            d.registry_authorizer(self.selection, "npm", current_root=Path("main"), env={**env, "GITHUB_REPOSITORY": "someone/fork"}, evidence_client=None)
+        with self.assertRaisesRegex(d.DistributionError, "channel: must be one of"):
+            d.registry_authorizer(self.selection, "brew", current_root=Path("main"), env=env, evidence_client=None)
+
+
+class PublishRevocationTests(unittest.TestCase):
+    """Rule 11 for the Release asset upload: main is read before each upload."""
+
+    def setUp(self) -> None:
+        self.prov = built_assets(self)
+        self.selection = self.prov.selection
+        self.assets = {path.name: path for path in self.prov.assets.iterdir()}
+        self.order = d.upload_order(self.selection)
+        self.forge = FakePublishForge(self.selection)
+        self.reads = 0
+
+    def publish(self, revoke_at: int, text: str = POLICY_TEXT) -> None:
+        approved, revoked = policy(approve(POLICY_TEXT, "biscuit-hash-cli"), "main"), policy(text, "main")
+
+        def read() -> d.Policy:
+            self.reads += 1
+            return revoked if self.reads >= revoke_at else approved
+
+        d.publish_release_assets(self.selection, self.assets, self.forge, read, fresh_rebuild=False)
+
+    def test_each_upload_reads_main_first(self) -> None:
+        self.publish(revoke_at=10_000)
+        self.assertEqual(self.reads, 1 + len(self.order))
+        self.forge = FakePublishForge(self.selection, {name: path.read_bytes() for name, path in self.assets.items()})
+        self.reads = 0
+        self.publish(revoke_at=10_000)
+        self.assertEqual(self.reads, 1, "a retry with nothing missing writes nothing and reads once")
+
+    def test_a_revocation_mid_run_stops_the_next_upload(self) -> None:
+        with self.assertRaisesRegex(d.DistributionError, r"main: packages\.biscuit-hash-cli\.approved: approval was revoked after preflight; nothing more is written"):
+            self.publish(revoke_at=4)
+        self.assertEqual(self.forge.uploads(), self.order[:2])
+        self.assertNotIn(d.PROVENANCE_NAME, self.forge.assets)
+
+    def test_a_channel_revocation_mid_run_stops_the_next_upload(self) -> None:
+        brew = selection_for("biscuit-hash-cli", brew="bh")
+        formula = self.prov.assets / "bh.rb"
+        formula.write_bytes(b"class Bh < Formula\nend\n")
+        self.selection, self.assets = brew, {**self.assets, "bh.rb": formula}
+        self.order = d.upload_order(brew)
+        self.forge = FakePublishForge(brew)
+        approved = policy(approve(POLICY_TEXT, "biscuit-hash-cli", brew="bh"), "main")
+        revoked = policy(approve(POLICY_TEXT, "biscuit-hash-cli"), "main")
+        reads = iter([approved, approved] + [revoked] * 100)
+        with self.assertRaisesRegex(d.DistributionError, r"packages\.biscuit-hash-cli\.brew: resolved to 'bh' at preflight but is now None"):
+            d.publish_release_assets(brew, self.assets, self.forge, lambda: next(reads), fresh_rebuild=False)
+        self.assertEqual(self.forge.uploads(), self.order[:1])
 
 
 if __name__ == "__main__":

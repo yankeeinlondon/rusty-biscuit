@@ -13,11 +13,21 @@ name: Distribute binaries
 #                          -> brew-install (each target, when the tap now
 #                             holds this version)
 #                       -> binstall (each target, when that channel is on)
+#                       -> npm-publish (when npm is on, after install)
+#                          -> npm-install (each target, from the registry)
+#                       -> pypi-publish (when uv is on, after install)
+#                          -> pypi-install (each target, from the index)
 #             -> rollout-candidate (the ledger entry this run proves)
 #
 # Every package builds the four macOS and GNU Linux targets; the evidence
 # client alone adds the native Windows MSVC `.zip`, which the shell installer
 # does not cover and is install-checked from its archive instead.
+#
+# With `npm` or `uv` selected, `build` also wraps each inspected archive in a
+# wheel and `package` hardens dist's npm wrapper; both land in the bundle's
+# `registries/` (schema 2). `npm-publish` and `pypi-publish` are the only
+# registry writers; a verify run instead installs the bundle's npm package and
+# wheels on every target (`npm-fixture-install`, `pypi-fixture-install`).
 #
 # Every decision is made by `scripts/ci/distribution.py`, which reads the
 # event from `GITHUB_EVENT_PATH`; the `if:` guards below are a coarse filter,
@@ -35,8 +45,10 @@ name: Distribute binaries
 # - `workflow_dispatch` mode `verify`: build the dispatched revision for one
 #   package with fixture approval and keep the results as workflow artifacts.
 #   It cannot reach `upload`, `install`, `binstall`, `homebrew-tap`,
-#   `brew-install`, or `rollout-candidate`: their `if:` requires a production
-#   event (or a job that does), the selection says
+#   `brew-install`, `npm-publish`, `npm-install`, `pypi-publish`,
+#   `pypi-install`, or `rollout-candidate`:
+#   their `if:` requires a production event (or a job that does), the
+#   selection says
 #   `publishable: false`, and `distribution.py publish` refuses a verification
 #   selection and rechecks everything against GitHub before writing.
 # - `workflow_dispatch` mode `bootstrap`, on `main` only: build
@@ -51,8 +63,11 @@ name: Distribute binaries
 # tag only; every other tag skips it.
 #
 # Credentials: every job reads with the workflow token except `upload`, the
-# only job with `contents: write`, and `homebrew-tap`, the only job that sees
-# `HOMEBREW_TAP_TOKEN`. `actions: read` is held only by the jobs that read
+# only job with `contents: write`, `homebrew-tap`, the only job that sees
+# `HOMEBREW_TAP_TOKEN`, `npm-publish`, the only job in the `npm`
+# environment, with `id-token: write` and `NPM_FIRST_PUBLISH_TOKEN`, and
+# `pypi-publish`, the only job in the `pypi` environment, with `id-token:
+# write` and no token. `actions: read` is held only by the jobs that read
 # another run's record or artifacts. Build and installation jobs see no secret; the
 # Homebrew installation check uses the public tap anonymously. The
 # operational guide is `docs/distribution.md`.
@@ -90,6 +105,14 @@ on:
         description: "verify: exercise the binstall channel's manifest checks"
         type: boolean
         default: false
+      npm:
+        description: "verify: an npm package name to build and check the npm package for, e.g. @yankeeinlondon/biscuit-hash-cli (empty: off)"
+        type: string
+        default: ""
+      uv:
+        description: "verify: a PyPI project name to build and audit the four wheels for, e.g. biscuit-hash-cli (empty: off)"
+        type: string
+        default: ""
 
 env:
   # dist and Cargo compile here. The repository tracks no rustc wrapper; it is
@@ -222,6 +245,8 @@ jobs:
       commit: ${{ steps.select.outputs.commit }}
       brew: ${{ steps.select.outputs.brew }}
       binstall: ${{ steps.select.outputs.binstall }}
+      npm: ${{ steps.select.outputs.npm }}
+      uv: ${{ steps.select.outputs.uv }}
       formula_update: ${{ steps.select.outputs.formula_update }}
       build_matrix: ${{ steps.select.outputs.build_matrix }}
       bundle_run_id: ${{ steps.select.outputs.bundle_run_id }}
@@ -311,6 +336,8 @@ jobs:
           PACKAGE: ${{ inputs.package }}
           BREW: ${{ inputs.brew }}
           BINSTALL: ${{ inputs.binstall }}
+          NPM: ${{ inputs.npm }}
+          UV: ${{ inputs.uv }}
           BUNDLE_RUN_ID: ${{ inputs.bundle-run-id }}
           BOOTSTRAP_CERTIFICATE: ${{ needs.bootstrap-certificate.result == 'success' }}
           BOOTSTRAP_BUNDLE_RUN_ID: ${{ needs.bootstrap-certificate.outputs.bundle_run_id }}
@@ -322,6 +349,8 @@ jobs:
             args=(verify-select --package "${PACKAGE}" --root .)
             [ -z "${BREW}" ] || args+=(--brew "${BREW}")
             [ "${BINSTALL}" != true ] || args+=(--binstall)
+            [ -z "${NPM}" ] || args+=(--npm "${NPM}")
+            [ -z "${UV}" ] || args+=(--uv "${UV}")
             BUNDLE_RUN_ID=""
           elif [ "${GITHUB_EVENT_NAME}" = workflow_dispatch ] && [ "${MODE}" = bootstrap ]; then
             if [ "${GITHUB_REF}" != refs/heads/main ]; then
@@ -375,6 +404,8 @@ jobs:
             echo "commit=$(jq -r .commit "${out}/selection.json")"
             echo "brew=$(jq -r '.channels.brew // ""' "${out}/selection.json")"
             echo "binstall=$(jq -r 'if .channels.binstall then "true" else "false" end' "${out}/selection.json")"
+            echo "npm=$(jq -r '.channels.npm // ""' "${out}/selection.json")"
+            echo "uv=$(jq -r '.channels.uv // ""' "${out}/selection.json")"
             echo "formula_update=$(jq -r .formula_update "${out}/selection.json")"
             echo "build_matrix=$(jq -c .build_matrix "${out}/build-matrix.json")"
             echo "bundle_run_id=${BUNDLE_RUN_ID}"
@@ -537,9 +568,11 @@ jobs:
           out="${RUNNER_TEMP}/out"
           if [ "${TARGET_OS}" = linux ]; then
             DIST_CONTAINER_CACHE="${RUNNER_TEMP}/container-cache" \
-              bash scripts/distribution/build.sh container "${RUNNER_TEMP}/staging" "${TAG}" "${TARGET}" "${COMMAND}" "${out}"
+              bash scripts/distribution/build.sh container "${RUNNER_TEMP}/staging" "${TAG}" "${TARGET}" "${COMMAND}" "${out}" \
+              "${RUNNER_TEMP}/inputs/selection.json"
           else
-            bash scripts/distribution/build.sh build "${RUNNER_TEMP}/staging" "${TAG}" "${TARGET}" "${COMMAND}" "${out}"
+            bash scripts/distribution/build.sh build "${RUNNER_TEMP}/staging" "${TAG}" "${TARGET}" "${COMMAND}" "${out}" \
+              "${RUNNER_TEMP}/inputs/selection.json"
           fi
 
       - name: Keep the target's outputs
@@ -623,6 +656,13 @@ jobs:
             cp "${dir}/${archive}" "${dir}/${archive}.sha256" "${staging}/target/distrib/"
             cp "${dir}/${archive}" "${dir}/${archive}.sha256" "${assets}/"
             cp "${dir}/build-env-${target}.json" "${RUNNER_TEMP}/build-env/"
+            if [ -n "$(jq -r '.channels.uv // ""' "${inputs}/selection.json")" ]; then
+              # Each target's build wrapped its inspected archive; the bundle
+              # check proves every wheel carries that archive's command.
+              mkdir -p "${RUNNER_TEMP}/registries/uv" "${RUNNER_TEMP}/registries/audits"
+              cp "${dir}"/wheel/*.whl "${RUNNER_TEMP}/registries/uv/"
+              cp "${dir}/wheel/audits/${target}.json" "${RUNNER_TEMP}/registries/audits/"
+            fi
           done
           (cd "${staging}" && dist build --tag="${TAG}" --artifacts=global --output-format=json) > "${inputs}/global.json"
           cp "${staging}/target/distrib/sha256.sum" "${staging}/target/distrib/${PACKAGE}-installer.sh" "${assets}/"
@@ -632,7 +672,21 @@ jobs:
           fi
           "${PYTHON}" scripts/distribution/installers.py harden "${assets}/${PACKAGE}-installer.sh" \
             --output "${assets}/${PACKAGE}-installer.sh"
+          npm_name="$(jq -r '.channels.npm // ""' "${inputs}/selection.json")"
+          raw_npm="${staging}/target/distrib/${PACKAGE}-npm-package.tar.gz"
+          if [ -n "${npm_name}" ]; then
+            # dist lists its raw npm wrapper in sha256.sum; it is no Release
+            # asset, so its line is checked and dropped before check-sums.
+            "${PYTHON}" scripts/ci/distribution.py detach-npm-sum --selection "${inputs}/selection.json" \
+              --assets-dir "${assets}" --raw "${raw_npm}" > /dev/null
+          fi
           "${PYTHON}" scripts/distribution/installers.py check-sums "${assets}"
+          if [ -n "${npm_name}" ]; then
+            mkdir -p "${RUNNER_TEMP}/registries/npm"
+            "${PYTHON}" scripts/distribution/npm_package.py harden --raw "${raw_npm}" \
+              --selection "${inputs}/selection.json" --checksums "${assets}/sha256.sum" \
+              --output-dir "${RUNNER_TEMP}/registries/npm" > "${inputs}/npm-package.json"
+          fi
 
       - name: Record provenance and keep the verified bundle
         shell: bash
@@ -643,9 +697,11 @@ jobs:
           for file in "${RUNNER_TEMP}"/build-env/build-env-*.json; do envs+=(--build-env "${file}"); done
           "${PYTHON}" scripts/ci/distribution.py provenance --selection "${inputs}/selection.json" \
             --plan "${inputs}/plan.json" --assets-dir "${RUNNER_TEMP}/assets" "${envs[@]}" --write > /dev/null
+          registries=()
+          [ ! -d "${RUNNER_TEMP}/registries" ] || registries=(--registries-dir "${RUNNER_TEMP}/registries")
           "${PYTHON}" scripts/ci/distribution.py bundle --selection "${inputs}/selection.json" \
             --plan "${inputs}/plan.json" --assets-dir "${RUNNER_TEMP}/assets" "${envs[@]}" \
-            --run-id "${GITHUB_RUN_ID}" --output-dir "${RUNNER_TEMP}/bundle" > /dev/null
+            --run-id "${GITHUB_RUN_ID}" --output-dir "${RUNNER_TEMP}/bundle" "${registries[@]}" > /dev/null
           "${PYTHON}" scripts/ci/distribution.py check-bundle --bundle "${RUNNER_TEMP}/bundle" \
             --selection "${inputs}/selection.json" --current-run-id "${GITHUB_RUN_ID}" > /dev/null
 
@@ -775,6 +831,118 @@ jobs:
         with:
           name: distribution-smoke-${{ matrix.target }}
           path: ${{ runner.temp }}/smoke
+          if-no-files-found: warn
+
+  # Verify mode's npm dry run: the bundle's package installed with real npm
+  # on every target, its archive request answered from the bundle's own
+  # bytes by a test-only preload. No credential, no publisher, and its
+  # receipts (`mode: fixture`) never count toward a rollout.
+  npm-fixture-install:
+    name: npm fixture install ${{ matrix.target }}
+    needs: [preflight, package]
+    if: >-
+      always() && needs.package.result == 'success' &&
+      needs.preflight.outputs.npm != '' &&
+      needs.preflight.outputs.publishable == 'false' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'verify'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.preflight.outputs.build_matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+        with:
+          npm: "true"
+
+      - name: Install the bundle's npm package
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/npm-install"
+          "${PYTHON}" scripts/distribution/verify_registry_install.py npm --bundle "${RUNNER_TEMP}/bundle" \
+            --selection "${RUNNER_TEMP}/bundle/selection.json" --target "${TARGET}" --mode fixture \
+            --out "${RUNNER_TEMP}/npm-install/npm-fixture-install-${TARGET}.json"
+
+      - name: Keep the npm fixture install receipt
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-npm-fixture-install-${{ matrix.target }}
+          path: ${{ runner.temp }}/npm-install
+          if-no-files-found: warn
+
+  # Verify mode's PyPI dry run: the bundle's wheel for each target installed
+  # with the pinned uv from a local index that holds only that wheel. No
+  # credential, no publisher, and its receipts (`mode: fixture`) never count
+  # toward a rollout.
+  pypi-fixture-install:
+    name: PyPI fixture install ${{ matrix.target }}
+    needs: [preflight, package]
+    if: >-
+      always() && needs.package.result == 'success' &&
+      needs.preflight.outputs.uv != '' &&
+      needs.preflight.outputs.publishable == 'false' &&
+      github.event_name == 'workflow_dispatch' && inputs.mode == 'verify'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.preflight.outputs.build_matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+        with:
+          uv: "true"
+
+      - name: Install the bundle's wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "${RUNNER_TEMP}/pypi-install"
+          "${PYTHON}" scripts/distribution/verify_registry_install.py uv --bundle "${RUNNER_TEMP}/bundle" \
+            --selection "${RUNNER_TEMP}/bundle/selection.json" --target "${TARGET}" --mode fixture \
+            --out "${RUNNER_TEMP}/pypi-install/pypi-fixture-install-${TARGET}.json"
+
+      - name: Keep the PyPI fixture install receipt
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-pypi-fixture-install-${{ matrix.target }}
+          path: ${{ runner.temp }}/pypi-install
           if-no-files-found: warn
 
   # The only job that writes to the repository. It rechecks the Release, the
@@ -1063,6 +1231,15 @@ jobs:
         with:
           persist-credentials: false
 
+      # The publisher fetches canonical main into this checkout and rechecks
+      # its policy immediately before the tap commit.
+      - name: Checkout the default branch (current policy)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: current
+          persist-credentials: false
+
       - name: Download the selection
         uses: actions/download-artifact@v6
         with:
@@ -1096,7 +1273,7 @@ jobs:
           set -euo pipefail
           PYTHON="${PYTHON}" bash scripts/distribution/publish-tap.sh \
             --selection "${RUNNER_TEMP}/distribution/selection.json" \
-            --assets-dir "${RUNNER_TEMP}/bundle/assets" --report "${RUNNER_TEMP}/tap-report.json"
+            --assets-dir "${RUNNER_TEMP}/bundle/assets" --current-root current --report "${RUNNER_TEMP}/tap-report.json"
 
       - name: Read whether the tap now holds this version
         id: current
@@ -1211,13 +1388,499 @@ jobs:
           path: ${{ runner.temp }}/brew-install
           if-no-files-found: warn
 
+  # The npm channel's one writer. It runs only after the Release holds every
+  # asset and every target installed from it, publishes the bundle's verified
+  # package once, and records the outcome in a publication receipt that is
+  # kept even when the attempt fails. Main's policy, the rollout ledger, the
+  # Release, tag, and proof are read afresh immediately before every write
+  # (`registry_publish.py` through `distribution.registry_authorizer`). An
+  # existing project publishes with npm trusted publishing (OIDC, no token);
+  # only a project absent from the registry may use NPM_FIRST_PUBLISH_TOKEN,
+  # and only in the first-publish step, which requires a fresh 404.
+  npm-publish:
+    name: Publish to npm
+    needs: [preflight, upload, install]
+    if: >-
+      always() && needs.upload.result == 'success' && needs.install.result == 'success' &&
+      needs.preflight.outputs.npm != '' &&
+      needs.preflight.outputs.publishable == 'true' &&
+      (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'recover'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: npm
+    # `actions: read` lets the rollout gate confirm its supporting runs;
+    # `id-token: write` is npm trusted publishing's OIDC exchange.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    concurrency:
+      group: npm-publish-${{ needs.preflight.outputs.npm }}
+      cancel-in-progress: false
+    env:
+      REUSED_BUNDLE: ${{ needs.preflight.outputs.bundle_run_id != '' }}
+    steps:
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Checkout the default branch (current policy)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: current
+          persist-credentials: false
+
+      - name: Download the selection
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-preflight
+          path: ${{ runner.temp }}/distribution
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Download the original run's records
+        if: needs.preflight.outputs.bundle_run_id != ''
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle-run
+          path: ${{ runner.temp }}/bundle-run
+
+      # Every tool is in place before the first authorization; nothing is
+      # installed between the final recheck and the write.
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+        with:
+          npm: "true"
+
+      - name: Set up the pinned evidence reader
+        if: hashFiles('current/.github/ci/evidence-client-pin.json') != ''
+        uses: ./current/.github/actions/setup-evidence-client
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 current/scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+
+      - name: Require the pinned reader for R2 proof
+        if: steps.authority.outputs.authority == 'r2'
+        shell: bash
+        working-directory: current
+        run: |
+          set -euo pipefail
+          test -n "${BISCUIT_EVIDENCE_CLIENT:-}"
+
+      # Read-only: which route a write would take. A conflict still runs the
+      # publisher, which records it in the receipt without writing.
+      - name: Plan the npm publication
+        id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(npm-plan --selection "${RUNNER_TEMP}/distribution/selection.json" --bundle "${RUNNER_TEMP}/bundle"
+                --output "${RUNNER_TEMP}/npm-plan.json")
+          [ "${REUSED_BUNDLE}" != true ] || args+=(--bundle-run "${RUNNER_TEMP}/bundle-run/run.json" --bundle-jobs "${RUNNER_TEMP}/bundle-run/jobs.json")
+          status=0
+          "${PYTHON}" scripts/distribution/registry_publish.py "${args[@]}" > /dev/null || status=$?
+          case "${status}" in
+            0) route="$(jq -r .route "${RUNNER_TEMP}/npm-plan.json")" ;;
+            1) route=trusted ;;
+            *) exit "${status}" ;;
+          esac
+          [ "${route}" != none ] || route=trusted
+          echo "route=${route}" >> "$GITHUB_OUTPUT"
+
+      - name: First publish to npm
+        if: steps.plan.outputs.route == 'first-publish'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_AUTHORITY: ${{ steps.authority.outputs.authority }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+          NPM_FIRST_PUBLISH_TOKEN: ${{ secrets.NPM_FIRST_PUBLISH_TOKEN }}
+        run: |
+          set -euo pipefail
+          args=(npm --route first-publish --selection "${RUNNER_TEMP}/distribution/selection.json"
+                --bundle "${RUNNER_TEMP}/bundle" --current-root current --receipt "${RUNNER_TEMP}/npm-publication.json")
+          [ "${REUSED_BUNDLE}" != true ] || args+=(--bundle-run "${RUNNER_TEMP}/bundle-run/run.json" --bundle-jobs "${RUNNER_TEMP}/bundle-run/jobs.json")
+          [ "${EVIDENCE_AUTHORITY}" != r2 ] || args+=(--evidence-client "$(command -v evidence-client)")
+          "${PYTHON}" scripts/distribution/registry_publish.py "${args[@]}"
+
+      - name: Publish to npm with trusted publishing
+        if: steps.plan.outputs.route == 'trusted'
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_AUTHORITY: ${{ steps.authority.outputs.authority }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          args=(npm --route trusted --selection "${RUNNER_TEMP}/distribution/selection.json"
+                --bundle "${RUNNER_TEMP}/bundle" --current-root current --receipt "${RUNNER_TEMP}/npm-publication.json")
+          [ "${REUSED_BUNDLE}" != true ] || args+=(--bundle-run "${RUNNER_TEMP}/bundle-run/run.json" --bundle-jobs "${RUNNER_TEMP}/bundle-run/jobs.json")
+          [ "${EVIDENCE_AUTHORITY}" != r2 ] || args+=(--evidence-client "$(command -v evidence-client)")
+          "${PYTHON}" scripts/distribution/registry_publish.py "${args[@]}"
+
+      - name: Summarize the npm publication
+        if: always() && hashFiles(format('{0}/npm-publication.json', runner.temp)) != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### npm publication"
+            echo
+            echo '```json'
+            cat "${RUNNER_TEMP}/npm-publication.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the npm publication receipt
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-npm-publication
+          path: ${{ runner.temp }}/npm-publication.json
+          if-no-files-found: warn
+
+  # The published npm package installed as a user would, on every target:
+  # the exact version from the public registry into a fresh prefix, cache,
+  # and HOME, with no credential. It starts only from a successful publisher
+  # whose receipt says `complete`.
+  npm-install:
+    name: npm install ${{ matrix.target }}
+    needs: [preflight, npm-publish]
+    if: always() && needs.npm-publish.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.preflight.outputs.build_matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download the selection
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-preflight
+          path: ${{ runner.temp }}/distribution
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Download the npm publication receipt
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-npm-publication
+          path: ${{ runner.temp }}/publication
+
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+        with:
+          npm: "true"
+
+      - name: Install from the npm registry
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! jq -e '.kind == "registry_publication" and .channel == "npm" and .status == "complete"' \
+              "${RUNNER_TEMP}/publication/npm-publication.json" > /dev/null; then
+            echo "::error title=distribution::the npm publication receipt is not complete"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/npm-install"
+          "${PYTHON}" scripts/distribution/verify_registry_install.py npm --bundle "${RUNNER_TEMP}/bundle" \
+            --selection "${RUNNER_TEMP}/distribution/selection.json" --target "${TARGET}" --mode public \
+            --out "${RUNNER_TEMP}/npm-install/npm-install-${TARGET}.json"
+
+      - name: Keep the npm install receipt
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-npm-install-${{ matrix.target }}
+          path: ${{ runner.temp }}/npm-install
+          if-no-files-found: warn
+
+  # PyPI publication through trusted publishing (no API token). `pypi-plan`
+  # authorizes, compares every existing wheel of this version byte for byte,
+  # applies the storage limits, and stages only the missing verified wheels,
+  # authorizing again as its last act; the pinned upload action then runs
+  # once over that directory. Its own verdict is ignored: `pypi-reconcile`
+  # reads the registry back and decides the job from byte equality.
+  pypi-publish:
+    name: Publish to PyPI
+    needs: [preflight, upload, install]
+    if: >-
+      always() && needs.upload.result == 'success' && needs.install.result == 'success' &&
+      needs.preflight.outputs.uv != '' &&
+      needs.preflight.outputs.publishable == 'true' &&
+      (github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'recover'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: pypi
+    # `actions: read` lets the rollout gate confirm its supporting runs;
+    # `id-token: write` is PyPI trusted publishing's OIDC exchange.
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    concurrency:
+      group: pypi-publish-${{ needs.preflight.outputs.uv }}
+      cancel-in-progress: false
+    env:
+      REUSED_BUNDLE: ${{ needs.preflight.outputs.bundle_run_id != '' }}
+    steps:
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Checkout the default branch (current policy)
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          path: current
+          persist-credentials: false
+
+      - name: Download the selection
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-preflight
+          path: ${{ runner.temp }}/distribution
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Download the original run's records
+        if: needs.preflight.outputs.bundle_run_id != ''
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle-run
+          path: ${{ runner.temp }}/bundle-run
+
+      # Every tool is in place before the first authorization; nothing is
+      # installed between the final recheck and the upload.
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+
+      - name: Set up the pinned evidence reader
+        if: hashFiles('current/.github/ci/evidence-client-pin.json') != ''
+        uses: ./current/.github/actions/setup-evidence-client
+      - name: Read the evidence authority
+        id: authority
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -uo pipefail
+          authority="$(python3 current/scripts/ci/evidence_client.py authority)" || authority=paused
+          case "$authority" in
+            notes|paused|r2) ;;
+            *) authority=paused ;;
+          esac
+          echo "authority=$authority" >>"$GITHUB_OUTPUT"
+
+      - name: Require the pinned reader for R2 proof
+        if: steps.authority.outputs.authority == 'r2'
+        shell: bash
+        working-directory: current
+        run: |
+          set -euo pipefail
+          test -n "${BISCUIT_EVIDENCE_CLIENT:-}"
+
+      # Exit 0 is a plan to upload the staged wheels, or nothing left to
+      # upload; any other status (conflict, refused registry state, storage
+      # limit, invalid input) fails the job with its receipt already written.
+      - name: Plan and stage the PyPI upload
+        id: plan
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          RELEASE_APP_BOT_LOGIN: ${{ vars.RELEASE_APP_BOT_LOGIN }}
+          EVIDENCE_AUTHORITY: ${{ steps.authority.outputs.authority }}
+          EVIDENCE_R2_READ_ENDPOINT: ${{ secrets.EVIDENCE_R2_READ_ENDPOINT }}
+          EVIDENCE_R2_READ_BUCKET: ${{ secrets.EVIDENCE_R2_READ_BUCKET }}
+          EVIDENCE_R2_READ_ACCESS_KEY_ID: ${{ secrets.EVIDENCE_R2_READ_ACCESS_KEY_ID }}
+          EVIDENCE_R2_READ_SECRET_ACCESS_KEY: ${{ secrets.EVIDENCE_R2_READ_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          args=(pypi-plan --selection "${RUNNER_TEMP}/distribution/selection.json" --bundle "${RUNNER_TEMP}/bundle"
+                --current-root current --stage "${RUNNER_TEMP}/pypi-stage" --plan-out "${RUNNER_TEMP}/pypi-plan.json"
+                --receipt "${RUNNER_TEMP}/pypi-publication.json")
+          [ "${REUSED_BUNDLE}" != true ] || args+=(--bundle-run "${RUNNER_TEMP}/bundle-run/run.json" --bundle-jobs "${RUNNER_TEMP}/bundle-run/jobs.json")
+          [ "${EVIDENCE_AUTHORITY}" != r2 ] || args+=(--evidence-client "$(command -v evidence-client)")
+          "${PYTHON}" scripts/distribution/registry_publish.py "${args[@]}" > /dev/null
+          if [ "$(jq -r '.action' "${RUNNER_TEMP}/pypi-plan.json")" = publish ] &&
+             [ "$(jq -r '.staged | length' "${RUNNER_TEMP}/pypi-plan.json")" -gt 0 ]; then
+            echo "upload=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload the staged wheels to PyPI
+        id: upload
+        if: steps.plan.outputs.upload == 'true'
+        continue-on-error: true
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: ${{ runner.temp }}/pypi-stage
+          attestations: true
+          skip-existing: false
+          print-hash: true
+
+      - name: Reconcile PyPI after the upload
+        if: always() && steps.plan.outputs.upload == 'true'
+        shell: bash
+        env:
+          ACTION_OUTCOME: ${{ steps.upload.outcome }}
+        run: |
+          set -euo pipefail
+          args=(pypi-reconcile --selection "${RUNNER_TEMP}/distribution/selection.json" --bundle "${RUNNER_TEMP}/bundle"
+                --plan "${RUNNER_TEMP}/pypi-plan.json" --action-outcome "${ACTION_OUTCOME:-skipped}"
+                --receipt "${RUNNER_TEMP}/pypi-publication.json")
+          [ "${REUSED_BUNDLE}" != true ] || args+=(--bundle-run "${RUNNER_TEMP}/bundle-run/run.json" --bundle-jobs "${RUNNER_TEMP}/bundle-run/jobs.json")
+          "${PYTHON}" scripts/distribution/registry_publish.py "${args[@]}" > /dev/null
+
+      - name: Summarize the PyPI publication
+        if: always() && hashFiles(format('{0}/pypi-publication.json', runner.temp)) != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          {
+            echo "### PyPI publication"
+            echo
+            echo '```json'
+            cat "${RUNNER_TEMP}/pypi-publication.json"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep the PyPI publication receipt
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-pypi-publication
+          path: ${{ runner.temp }}/pypi-publication.json
+          if-no-files-found: warn
+
+  # The published wheels installed as a user would, on every target: the
+  # exact version from the public index with the pinned uv into a fresh
+  # HOME, cache, and tool directory, with no credential and no source build.
+  # It starts only from a successful publisher whose receipt says `complete`.
+  pypi-install:
+    name: PyPI install ${{ matrix.target }}
+    needs: [preflight, pypi-publish]
+    if: always() && needs.pypi-publish.result == 'success'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.preflight.outputs.build_matrix) }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - name: Checkout the workflow revision
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Download the selection
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-preflight
+          path: ${{ runner.temp }}/distribution
+
+      - name: Download the bundle
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Download the PyPI publication receipt
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-pypi-publication
+          path: ${{ runner.temp }}/publication
+
+      - name: Set up distribution tools
+        uses: ./.github/actions/setup-dist
+        with:
+          uv: "true"
+
+      - name: Install from PyPI
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! jq -e '.kind == "registry_publication" and .channel == "uv" and .status == "complete"' \
+              "${RUNNER_TEMP}/publication/pypi-publication.json" > /dev/null; then
+            echo "::error title=distribution::the PyPI publication receipt is not complete"
+            exit 1
+          fi
+          mkdir -p "${RUNNER_TEMP}/pypi-install"
+          "${PYTHON}" scripts/distribution/verify_registry_install.py uv --bundle "${RUNNER_TEMP}/bundle" \
+            --selection "${RUNNER_TEMP}/distribution/selection.json" --target "${TARGET}" --mode public \
+            --out "${RUNNER_TEMP}/pypi-install/pypi-install-${TARGET}.json"
+
+      - name: Keep the PyPI install receipt
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: distribution-pypi-install-${{ matrix.target }}
+          path: ${{ runner.temp }}/pypi-install
+          if-no-files-found: warn
+
   # The rollout ledger entry this run proves, kept as an artifact. A reviewed
   # change copies it into `.github/distribution/rollout.json`; until it holds a
   # biscuit-hash-cli entry with every channel `pass`, preflight refuses every
   # other package.
   rollout-candidate:
     name: Rollout candidate
-    needs: [preflight, upload, install, binstall, homebrew-tap, brew-install]
+    needs: [preflight, upload, install, binstall, homebrew-tap, brew-install, npm-publish, npm-install, pypi-publish,
+            pypi-install]
     if: >-
       always() && needs.install.result == 'success' &&
       needs.preflight.outputs.publishable == 'true' &&
@@ -1238,6 +1901,32 @@ jobs:
           name: distribution-preflight
           path: ${{ runner.temp }}/distribution
 
+      # A registry channel counts only with its receipts: one complete
+      # publication covering the bundle's payload and a public install
+      # receipt for every target, all from this run.
+      - name: Download the bundle
+        if: needs.preflight.outputs.npm != '' || needs.preflight.outputs.uv != ''
+        uses: actions/download-artifact@v6
+        with:
+          name: distribution-bundle
+          path: ${{ runner.temp }}/bundle
+
+      - name: Download the npm receipts
+        if: needs.preflight.outputs.npm != ''
+        uses: ./.github/actions/download-artifacts
+        with:
+          pattern: distribution-npm-*
+          path: ${{ runner.temp }}/receipts
+          key: rollout-candidate-npm
+
+      - name: Download the PyPI receipts
+        if: needs.preflight.outputs.uv != ''
+        uses: ./.github/actions/download-artifacts
+        with:
+          pattern: distribution-pypi-*
+          path: ${{ runner.temp }}/receipts
+          key: rollout-candidate-pypi
+
       - name: Set up distribution tools
         uses: ./.github/actions/setup-dist
 
@@ -1249,13 +1938,21 @@ jobs:
           TAP_RESULT: ${{ needs.homebrew-tap.result }}
           FORMULA_CURRENT: ${{ needs.homebrew-tap.outputs.formula_current }}
           BREW_INSTALL_RESULT: ${{ needs.brew-install.result }}
+          NPM_PUBLISH_RESULT: ${{ needs.npm-publish.result }}
+          NPM_INSTALL_RESULT: ${{ needs.npm-install.result }}
+          PYPI_PUBLISH_RESULT: ${{ needs.pypi-publish.result }}
+          PYPI_INSTALL_RESULT: ${{ needs.pypi-install.result }}
         run: |
           set -euo pipefail
-          "${PYTHON}" scripts/ci/distribution.py rollout-candidate \
-            --selection "${RUNNER_TEMP}/distribution/selection.json" --run-id "${GITHUB_RUN_ID}" \
-            --install "${INSTALL_RESULT}" --binstall "${BINSTALL_RESULT}" --tap "${TAP_RESULT}" \
-            --brew-install "${BREW_INSTALL_RESULT}" --formula-current "${FORMULA_CURRENT}" \
-            --output "${RUNNER_TEMP}/rollout-candidate.json" > /dev/null
+          mkdir -p "${RUNNER_TEMP}/receipts"
+          args=(rollout-candidate --selection "${RUNNER_TEMP}/distribution/selection.json" --run-id "${GITHUB_RUN_ID}"
+                --install "${INSTALL_RESULT}" --binstall "${BINSTALL_RESULT}" --tap "${TAP_RESULT}"
+                --brew-install "${BREW_INSTALL_RESULT}" --formula-current "${FORMULA_CURRENT}"
+                --npm-publish "${NPM_PUBLISH_RESULT}" --npm-install "${NPM_INSTALL_RESULT}"
+                --uv-publish "${PYPI_PUBLISH_RESULT}" --uv-install "${PYPI_INSTALL_RESULT}"
+                --receipts "${RUNNER_TEMP}/receipts" --output "${RUNNER_TEMP}/rollout-candidate.json")
+          [ ! -d "${RUNNER_TEMP}/bundle" ] || args+=(--bundle "${RUNNER_TEMP}/bundle")
+          "${PYTHON}" scripts/ci/distribution.py "${args[@]}" > /dev/null
           {
             echo "### Rollout ledger candidate"
             echo

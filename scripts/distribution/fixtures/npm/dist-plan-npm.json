@@ -1,0 +1,74 @@
+{
+  "dist_version": "0.34.0",
+  "artifacts": {
+    "biscuit-hash-cli-npm-package.tar.gz": {
+      "name": "biscuit-hash-cli-npm-package.tar.gz",
+      "kind": "installer",
+      "target_triples": [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-unknown-linux-gnu"
+      ],
+      "assets": [
+        {
+          "name": ".gitignore",
+          "path": ".gitignore",
+          "kind": "unknown"
+        },
+        {
+          "name": "LICENSE",
+          "path": "LICENSE",
+          "kind": "license"
+        },
+        {
+          "name": "README.md",
+          "path": "README.md",
+          "kind": "readme"
+        },
+        {
+          "name": "SOURCE.txt",
+          "path": "SOURCE.txt",
+          "kind": "unknown"
+        },
+        {
+          "name": "THIRD-PARTY-NOTICES.md",
+          "path": "THIRD-PARTY-NOTICES.md",
+          "kind": "unknown"
+        },
+        {
+          "name": "binary-install.js",
+          "path": "binary-install.js",
+          "kind": "unknown"
+        },
+        {
+          "name": "binary.js",
+          "path": "binary.js",
+          "kind": "unknown"
+        },
+        {
+          "name": "install.js",
+          "path": "install.js",
+          "kind": "unknown"
+        },
+        {
+          "name": "npm-shrinkwrap.json",
+          "path": "npm-shrinkwrap.json",
+          "kind": "unknown"
+        },
+        {
+          "name": "package.json",
+          "path": "package.json",
+          "kind": "unknown"
+        },
+        {
+          "name": "run.js",
+          "path": "run.js",
+          "kind": "unknown"
+        }
+      ],
+      "install_hint": "npm install @yankeeinlondon/biscuit-hash-cli@0.1.0",
+      "description": "Install prebuilt binaries into your npm project"
+    }
+  }
+}

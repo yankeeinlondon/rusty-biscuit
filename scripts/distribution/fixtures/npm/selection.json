@@ -1,0 +1,44 @@
+{
+  "build_matrix": [
+    {
+      "target": "aarch64-apple-darwin"
+    },
+    {
+      "target": "x86_64-apple-darwin"
+    },
+    {
+      "target": "aarch64-unknown-linux-gnu"
+    },
+    {
+      "target": "x86_64-unknown-linux-gnu"
+    }
+  ],
+  "channels": {
+    "npm": "@yankeeinlondon/biscuit-hash-cli"
+  },
+  "command": "bh",
+  "commit": "8c245898a84726505d2cbe2fda2f3f3f2fccd374",
+  "formula_update": false,
+  "manifest_path": "biscuit-hash/cli/Cargo.toml",
+  "mode": "verify",
+  "package": "biscuit-hash-cli",
+  "prerelease": false,
+  "publication_proof": null,
+  "publishable": false,
+  "reason": "verification build of biscuit-hash-cli-v0.1.0 at 8c245898a84726505d2cbe2fda2f3f3f2fccd374; never published",
+  "release": null,
+  "revoked_channels": [],
+  "status": "selected",
+  "tag": "biscuit-hash-cli-v0.1.0",
+  "targets": [
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-gnu"
+  ],
+  "tools": {
+    "binstall": "1.26.2",
+    "dist": "0.34.0"
+  },
+  "version": "0.1.0"
+}

@@ -1,0 +1,17 @@
+{
+  "channels": {
+    "uv": "biscuit-hash-cli"
+  },
+  "command": "bh",
+  "commit": "0123456789abcdef0123456789abcdef01234567",
+  "formula_update": false,
+  "license": "AGPL-3.0-only",
+  "manifest_path": "biscuit-hash/cli/Cargo.toml",
+  "mode": "release",
+  "package": "biscuit-hash-cli",
+  "prerelease": false,
+  "publishable": true,
+  "status": "selected",
+  "tag": "biscuit-hash-cli-v0.1.0",
+  "version": "0.1.0"
+}
