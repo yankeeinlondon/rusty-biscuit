@@ -1,0 +1,7 @@
+            $( #[test] fn $name() { super::check(stringify!($name), CollectionKind::Map); } )+
+            $( #[test] fn $name() { super::check(stringify!($name), CollectionKind::Filter); } )+
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

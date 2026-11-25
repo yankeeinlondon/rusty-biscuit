@@ -1,0 +1,6 @@
+#[path = "../../../../darkmatter/cli/tests/common/source_scan.rs"]
+mod source_scan;
+#[allow(dead_code)]
+#[path = "../../../lib/tests/common/lifecycle_ownership_scan.rs"]
+mod scan;
+#[test]

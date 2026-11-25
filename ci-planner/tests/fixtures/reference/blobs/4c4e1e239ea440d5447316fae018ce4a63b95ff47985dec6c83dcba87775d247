@@ -1,0 +1,6 @@
+#[path = "../../../../lib/tests/position_fixtures/mod.rs"]
+mod position_fixtures;
+#[test]
+#[test]
+#[test]
+#[test]

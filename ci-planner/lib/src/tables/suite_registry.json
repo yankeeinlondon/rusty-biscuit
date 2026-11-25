@@ -1,0 +1,297 @@
+{
+  "repo-deps-l1": {
+    "owner": "repo-deps",
+    "kind": "cargo",
+    "environment": "*",
+    "recipe": "just _test repo-deps"
+  },
+  "test-toolkit-l1": {
+    "owner": "test-toolkit",
+    "kind": "cargo",
+    "environment": "*",
+    "recipe": "just _test test-toolkit"
+  },
+  "homelab-frontend": {
+    "owner": "homelab-server",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "cd homelab && just test-frontend",
+    "lint_recipe": "cd homelab && just lint-frontend",
+    "just": [
+      [
+        "homelab",
+        "test-frontend"
+      ],
+      [
+        "homelab",
+        "lint-frontend"
+      ]
+    ],
+    "node": true,
+    "counts": "vitest",
+    "counts_args": "--reporter=json --outputFile={out}"
+  },
+  "test-audit-typecheck": {
+    "owner": "test-toolkit",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "pnpm --dir tools/test-audit typecheck",
+    "node": true,
+    "counts": null,
+    "counts_reason": "typecheck gate reports no test counts"
+  },
+  "test-audit-vitest": {
+    "owner": "test-toolkit",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "pnpm --dir tools/test-audit test",
+    "node": true,
+    "counts": "vitest",
+    "counts_args": "--reporter=json --outputFile={out}"
+  },
+  "test_affected_scope.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_affected_scope.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_artifact_binding.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_binding.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_artifact_dirs.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_build_key.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_build_key.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_build_status.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_build_status.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_ci_local.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_ci_local.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_completion.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_completion.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_constraints.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_constraints.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_cross_check.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_evidence_client.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_client.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_evidence_cutover.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_cutover.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_evidence_retirement.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_retirement.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_evidence_reuse.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_evidence_reuse.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_hosted_observations.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_hosted_observations.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_local_evidence.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_local_evidence.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_permission_scope.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_permission_scope.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_post_merge_report.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_post_merge_report.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_publish_gaps.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_publish_gaps.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_release_path.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_release_path.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_resolved_plan.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_resolved_plan.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_reuse_validation.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_reuse_validation.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_runner_loss.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_runner_loss.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_schema.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_schema.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_seed.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_seed.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_setup_evidence_client.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_setup_evidence_client.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_storage_sample.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_storage_sample.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "archive-path-guard": {
+    "owner": "test-toolkit",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "lint_recipe": "cd tools/test-toolkit && just archive-path-guard",
+    "just": [
+      [
+        "tools/test-toolkit",
+        "archive-path-guard"
+      ]
+    ],
+    "counts": null,
+    "counts_reason": "the guard answers a source-policy question over files, not a test cardinality; its two driver assertions are not the measurement"
+  },
+  "distribution": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "just distribution-test",
+    "just": [
+      [
+        ".",
+        "distribution-test"
+      ]
+    ],
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "artifact-publisher": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "node --test 'scripts/ci/artifacts/*.test.cjs'",
+    "node": true,
+    "counts": null,
+    "counts_reason": "node --test emits TAP, which no counts strategy reads"
+  }
+}

@@ -1,0 +1,4 @@
+                #[test] fn functions() { super::super::check_file_type_replacement($symlink, "functions"); }
+                #[test] fn types() { super::super::check_file_type_replacement($symlink, "types"); }
+                #[test] fn symbols() { super::super::check_file_type_replacement($symlink, "symbols"); }
+                #[test] fn classes() { super::super::check_file_type_replacement($symlink, "classes"); }

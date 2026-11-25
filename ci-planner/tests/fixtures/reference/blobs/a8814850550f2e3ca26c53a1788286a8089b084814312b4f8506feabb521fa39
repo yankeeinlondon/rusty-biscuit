@@ -1,0 +1,16 @@
+#[path = "../common/mod.rs"]
+mod common;
+mod boolean_switch_output;
+mod choose_cli;
+mod choose_many_output;
+mod choose_one_output;
+mod completions;
+mod completions_shell;
+mod exit_codes;
+mod help_contract;
+mod input_table_output;
+#[allow(clippy::module_inception)]
+mod keyboard_protocol;
+mod test_layout;
+mod text_area_input_output;
+mod text_input_output;

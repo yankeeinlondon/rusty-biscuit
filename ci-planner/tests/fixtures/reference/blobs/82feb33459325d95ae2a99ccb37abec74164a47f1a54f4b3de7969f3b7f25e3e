@@ -1,0 +1,21 @@
+mod audio;
+mod channels;
+pub mod detached;
+mod detection;
+mod error;
+mod metadata;
+#[cfg(feature = "sfx-native")]
+mod native_audio;
+mod playa;
+mod playback;
+mod player;
+mod report;
+mod types;
+mod windows_com;
+#[cfg(feature = "audio-ducking")]
+pub mod ducking;
+#[cfg(feature = "sfx-native")]
+pub mod sfx_player;
+#[cfg(feature = "native-playback")]
+pub mod native_player;
+mod effects;

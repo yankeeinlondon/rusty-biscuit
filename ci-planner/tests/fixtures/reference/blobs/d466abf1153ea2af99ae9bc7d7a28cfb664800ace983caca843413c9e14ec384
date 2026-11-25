@@ -1,0 +1,4 @@
+#[path = "../../../lib/tests/fixtures/scoped_import_lexical.rs"]
+mod corpus;
+        $(#[test] fn $test() { run($ext, $source, $report); })*
+#[test]

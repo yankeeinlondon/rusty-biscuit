@@ -1,0 +1,8 @@
+#[path = "ci-change-inventory.rs"]
+mod change_inventory;
+#[path = "ci-push/json.rs"]
+#[allow(dead_code)]
+mod strict_json;
+#[cfg(test)]
+#[path = "ci-rollup-tests.rs"]
+mod tests;

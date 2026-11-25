@@ -1,0 +1,13 @@
+/// One `#[test]` per case of a case table, listed by label, plus the table's
+            #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+mod timings;

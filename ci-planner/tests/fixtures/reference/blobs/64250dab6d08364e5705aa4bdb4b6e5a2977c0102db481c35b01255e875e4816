@@ -1,0 +1,5 @@
+    #[test]
+    #[test]
+    #[test]
+    #[test]
+            "every tests/fail fixture needs its own #[test] in src/lib.rs and an entry in COMPILE_FAIL_CASES"

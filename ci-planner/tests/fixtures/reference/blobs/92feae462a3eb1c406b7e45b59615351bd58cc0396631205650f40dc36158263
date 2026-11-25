@@ -1,0 +1,19 @@
+pub mod adapter;
+pub mod analysis;
+pub mod builtins;
+pub mod cache;
+pub mod corpus;
+pub mod dead_code;
+pub mod error;
+pub mod file;
+pub mod god_files;
+pub mod ignore_directives;
+pub mod package;
+pub mod queries;
+pub mod resolver;
+pub mod rule_registry;
+pub mod scanner;
+pub mod shared;
+#[cfg(test)]
+#[path = "../tests/support/language_cases.rs"]
+mod language_cases;

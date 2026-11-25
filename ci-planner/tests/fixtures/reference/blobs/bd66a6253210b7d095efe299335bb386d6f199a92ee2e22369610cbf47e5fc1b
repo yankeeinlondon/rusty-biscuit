@@ -1,0 +1,16 @@
+mod caching;
+mod file_interpolate;
+mod fixtures;
+mod frontmatter;
+mod icmp;
+mod identity;
+mod invalid_triggers;
+mod lazy_roots;
+mod lookup_parity;
+mod preflight;
+mod provider_network;
+mod rendering;
+mod schema;
+mod shell;
+#[path = "transclusion.rs"]
+mod transclusion_tests;

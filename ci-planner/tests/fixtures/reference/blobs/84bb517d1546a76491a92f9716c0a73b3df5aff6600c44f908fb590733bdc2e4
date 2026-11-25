@@ -1,0 +1,12 @@
+# Required-CI toolchain authority (D5 / OQ1 Option A). Pinning an exact version
+# — not floating `stable` — makes local and CI builds provably identical and
+# stabilizes rustfmt/clippy, curing the main<->branch fmt-drift hazard. This is
+# the ONLY place the version lives: `just toolchain` compares it with the latest
+# stable and `just toolchain-upgrade` advances it (never edit to `stable`). The
+# weekly `rust-latest-stable` advisory workflow previews clippy/rustfmt drift.
+# rustfmt is pinned here so read-only `cargo fmt --check` uses the same
+# formatter everywhere.
+[toolchain]
+channel = "1.98.1"
+profile = "minimal"
+components = ["clippy", "rustfmt"]

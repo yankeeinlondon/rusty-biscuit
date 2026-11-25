@@ -1,0 +1,12 @@
+/// One `#[test]` per named row of a shared table, each calling `$check` with
+        $(#[test] fn $test() { $check($row); })*
+#[test]
+#[test]
+#[test]
+#[test]
+// `#[test]`: a row spawns `hug` once per cell, so a whole table in one test
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

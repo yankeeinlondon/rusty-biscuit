@@ -44,6 +44,12 @@
   checkout from one that changes the build. Already in the lockfile, unified
   with the workspace's `toml` 1; see
   [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
+- `evidence-client` (library) adds `quick-xml` 0.38 (2026-11-23): the failure
+  reports' strict Nextest JUnit reader, which keeps per-test timings and
+  diagnostics and locates a refusal by byte offset. Already in the lockfile
+  through `repo-deps`; its `slow-tests` now reads the slow threshold through
+  the library's `failure_reports::threshold`. See
+  [`evidence-client/docs/dependencies.md`](../evidence-client/docs/dependencies.md).
 - `evidence-client/lib` and `evidence-client/cli` are new workspace crates
   (2026-11-15). The library depends on `async-trait` 0.1 (object-safe injected
   storage, Git, and forge traits), `bytes` 1 and `futures-core` 0.3 (streamed
@@ -698,7 +704,7 @@ This is a Rust workspace with the following modules:
 - `biscuit-file/lib/Cargo.toml` - File format utilities (PDF, TOML, YAML)
 - `biscuit-file/cli/Cargo.toml` - File utilities CLI (`bf`)
 - `biscuit-hash/lib/Cargo.toml` - Hashing library (xxHash, BLAKE3, Argon2id)
-- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, flate2, futures-core, gix, http, object_store, reqwest, roxmltree, rustls, thiserror, tokio, unicode-general-category, uuid, webpki-roots, zip)
+- `evidence-client/lib/Cargo.toml` - CI evidence in R2: qualification and recording (async-trait, biscuit-file, biscuit-hash, bytes, flate2, futures-core, gix, http, object_store, quick-xml, reqwest, roxmltree, rustls, thiserror, tokio, unicode-general-category, uuid, webpki-roots, zip)
 - `evidence-client/cli/Cargo.toml` - Evidence client CLI (`evidence-client`) (async-trait, biscuit-terminal, clap, renderable, reqwest, serde_json, tokio)
 - `biscuit-hash/cli/Cargo.toml` - Hashing CLI (`bh`)
 - `content-policy/lib/Cargo.toml` - Content policy evaluation and renewal for Markdown frontmatter (serde, serde_json, chrono, biscuit-hash, biscuit-file with only `yaml`)

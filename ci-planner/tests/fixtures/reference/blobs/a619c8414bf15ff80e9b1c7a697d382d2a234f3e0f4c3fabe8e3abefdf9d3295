@@ -1,0 +1,120 @@
+pub(crate) mod absence;
+pub mod binding;
+pub mod call_binding;
+pub mod call_check;
+pub mod catalog;
+pub mod ctx;
+pub mod data;
+mod deferred;
+pub mod diagnostics;
+pub(crate) mod equality;
+pub(crate) mod fm_namespace;
+pub mod error;
+pub mod file_suggestions;
+pub mod functions;
+pub mod host;
+pub mod iterable;
+pub mod iteration;
+pub mod lexer;
+pub mod lint;
+pub mod member_check;
+pub(crate) mod path_projection;
+pub mod prepared;
+pub mod read_gate;
+#[cfg(test)]
+mod read_gate_tests;
+pub mod resolve_ctx;
+pub mod scope;
+pub mod semantics;
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]

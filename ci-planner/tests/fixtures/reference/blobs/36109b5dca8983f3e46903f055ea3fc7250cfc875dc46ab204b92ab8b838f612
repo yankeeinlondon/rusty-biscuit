@@ -1,0 +1,4 @@
+/// One `#[test]` per registered canonical function, so the rows run in
+                #[test]
+#[test]
+#[test]

@@ -1,0 +1,58 @@
+mod artifact_tests;
+#[cfg(feature = "image")]
+mod bundled_font_tests;
+#[cfg(feature = "image")]
+mod cache_identity_tests;
+mod cache_tests;
+#[cfg(feature = "image")]
+mod contrast_corpus_tests;
+#[cfg(feature = "image")]
+mod corpus_measure_tests;
+#[cfg(feature = "image")]
+mod embed_comment_tests;
+#[cfg(feature = "image")]
+mod embed_embedding_tests;
+#[cfg(feature = "image")]
+mod embed_faces_tests;
+#[cfg(feature = "image")]
+mod embed_render_tests;
+#[cfg(feature = "image")]
+mod embed_glyphs_tests;
+#[cfg(feature = "image")]
+mod embed_permission_tests;
+#[cfg(feature = "image")]
+mod embed_subset_tests;
+#[cfg(feature = "image")]
+mod font_chain_tests;
+#[cfg(feature = "image")]
+mod gitgraph_layout_tests;
+#[cfg(feature = "image")]
+mod gitgraph_tests;
+#[cfg(feature = "image")]
+mod golden_tests;
+#[cfg(feature = "image")]
+mod graph_tests;
+#[cfg(feature = "image")]
+mod html_static_tests;
+#[cfg(feature = "image")]
+mod measure_tests;
+#[cfg(feature = "image")]
+mod mermaid_cache_key_tests;
+#[cfg(feature = "image")]
+mod mermaid_family_tests;
+#[cfg(feature = "image")]
+mod mermaid_tests;
+#[cfg(feature = "image")]
+mod newline_tests;
+#[cfg(feature = "image")]
+mod palette_tests;
+#[cfg(feature = "image")]
+mod postprocess_tests;
+#[cfg(feature = "image")]
+mod raster_tests;
+#[cfg(feature = "image")]
+mod theme_tests;
+#[cfg(feature = "terminal")]
+mod text_tests;
+#[cfg(feature = "terminal")]
+mod component_fallback_tests;

@@ -1,0 +1,10 @@
+#[path = "../../../../darkmatter/cli/tests/common/source_scan.rs"]
+mod source_scan;
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

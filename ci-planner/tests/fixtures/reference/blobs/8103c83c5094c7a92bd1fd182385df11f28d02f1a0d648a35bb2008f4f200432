@@ -1,0 +1,14 @@
+#[allow(clippy::duplicate_mod)]
+#[path = "../../../../darkmatter/cli/tests/common/source_scan.rs"]
+mod source_scan;
+#[path = "../common/lifecycle_ownership_scan.rs"]
+mod scan;
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

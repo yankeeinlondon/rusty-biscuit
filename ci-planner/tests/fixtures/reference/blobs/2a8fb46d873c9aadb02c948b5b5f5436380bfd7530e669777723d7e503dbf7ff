@@ -1,0 +1,6 @@
+#[allow(dead_code)]
+#[path = "support/terminal_report.rs"]
+mod terminal_report;
+#[test]
+#[test]
+#[test]

@@ -2190,6 +2190,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "ci-planner"
+version = "0.1.0"
+dependencies = [
+ "biscuit-hash",
+ "biscuit-test-harness",
+ "evidence-client",
+ "gix",
+ "regex",
+ "sniff",
+ "tempfile",
+ "test-toolkit",
+ "thiserror 2.0.21",
+ "toml 1.1.2+spec-1.1.0",
+]
+
+[[package]]
+name = "ci-planner-cli"
+version = "0.1.0"
+dependencies = [
+ "biscuit-file",
+ "biscuit-test-harness",
+ "ci-planner",
+ "clap 4.6.1",
+ "evidence-client",
+ "tempfile",
+ "test-toolkit",
+]
+
+[[package]]
 name = "ciborium"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4212,6 +4241,7 @@ dependencies = [
  "http 1.4.0",
  "libc",
  "object_store",
+ "quick-xml 0.38.4",
  "reqwest 0.13.2",
  "roxmltree 0.21.1",
  "rustls",
@@ -11664,6 +11694,7 @@ dependencies = [
  "pulldown-cmark",
  "semver",
  "serde",
+ "serde_json",
  "tempfile",
  "toml 1.1.2+spec-1.1.0",
 ]

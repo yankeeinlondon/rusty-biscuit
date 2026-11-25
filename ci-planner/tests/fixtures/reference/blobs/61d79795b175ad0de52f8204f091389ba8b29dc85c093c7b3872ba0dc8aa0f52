@@ -1,0 +1,23 @@
+#[test]
+#[test]
+#[test]
+/// keeps only the source-derived flags (`#[test]`, `cfg(test)`).
+#[test]
+    std::fs::write(&file, "pub fn helper() {}\n#[test]\nfn checks() {}\n").expect("write source");
+/// while a `#[test]` function stays a test. A result already filtered by a
+#[test]
+        std::fs::write(&file, "pub fn helper() {}\n#[test]\nfn marked() {}\n").expect("write source");
+#[test]
+    std::fs::write(&rust, "pub fn helper() {}\n#[test]\nfn marked() {}\n").expect("write rust");
+#[test]
+#[test]
+            "#[tokio::test]\nasync fn async_test() {}\n#[cfg(all(test, unix))]\nfn all_test() {}\n#[deprecated = \"x\"]\nstruct Old;\nstruct S {\n    #[deprecated]\n    old_field: u8,\n}\n",
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

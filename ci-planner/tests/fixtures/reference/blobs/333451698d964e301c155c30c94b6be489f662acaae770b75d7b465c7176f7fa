@@ -1,0 +1,9 @@
+#[allow(unused_imports)]
+#[path = "../fixtures/discriminated_union/models.rs"]
+mod generated;
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

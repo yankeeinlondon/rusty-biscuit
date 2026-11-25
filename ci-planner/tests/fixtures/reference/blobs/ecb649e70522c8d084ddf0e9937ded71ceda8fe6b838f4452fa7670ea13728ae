@@ -1,0 +1,4 @@
+            #[test] fn functions() { ($check)("functions"); }
+            #[test] fn types() { ($check)("types"); }
+            #[test] fn symbols() { ($check)("symbols"); }
+            #[test] fn classes() { ($check)("classes"); }

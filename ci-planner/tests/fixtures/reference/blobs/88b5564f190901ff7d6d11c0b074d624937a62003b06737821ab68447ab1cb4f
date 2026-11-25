@@ -1,0 +1,35 @@
+# test-toolkit justfile
+
+# Scan repository source for compile-time paths that no archived run resolves
+#
+# One plain line on purpose: a `#!/usr/bin/env bash` body needs bash on PATH,
+# which native Windows does not guarantee, and this recipe has to work on
+# macOS, Linux, native Windows, and WSL2. Every run scans the full eligible
+# tree of the checkout; nothing narrows it. `--no-capture` is load-bearing:
+# nextest hides a passing test's output, and the printed
+# `mode=full-tree files-checked=N` line is the run's only record of coverage.
+#
+# This is the ONE canonical spelling. `SUITE_REGISTRY`'s `archive-path-guard`
+# entry names it as that suite's `lint_recipe`, `_package-ci.yml`'s lint job
+# and `just ci-local` both reach it through `scripts/ci/companion_suites.py`,
+# and `ci_workflow_contracts` fails when the registry and this file disagree.
+# The scan skips `target`, `.git`, `node_modules`, `.gitnexus`, `examples`,
+# `fuzz`, `scripts`, `features`, and `fixes` — a documented limitation with a
+# reason per entry in
+# `src/archive_guard.rs`, not a claim that those trees are never executed.
+archive-path-guard:
+    cargo nextest run -p test-toolkit --test archive_path_guard --no-capture
+
+# Verify that nextest slow-timeout configuration is honored
+verify-nextest-config:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    echo "Running nextest slow-timeout verification..."
+    output=$(cargo nextest run --profile default -p test-toolkit --test nextest_config_verification 2>&1)
+    if echo "$output" | grep -qi "slow"; then
+        echo "✅ nextest correctly flagged the slow test"
+    else
+        echo "❌ nextest did NOT flag the slow test — configuration may not be honored"
+        echo "$output"
+        exit 1
+    fi

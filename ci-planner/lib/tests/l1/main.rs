@@ -1,0 +1,14 @@
+//! Level 1 integration tests for `ci-planner`: one test binary.
+//!
+//! `Cargo.toml` sets `autotests = false`, so a file in this directory that is
+//! not declared below never compiles; `test_layout.rs` rejects one.
+
+mod apply;
+mod diff;
+mod discovery;
+mod inputs;
+mod policy;
+mod projection;
+mod reference;
+mod selection;
+mod test_layout;

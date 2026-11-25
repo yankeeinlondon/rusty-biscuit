@@ -1,0 +1,4 @@
+    write_file(&root.join("tests/basic.rs"), "#[test] fn ok() {}\n");
+        write_file(&pkg.join("tests/smoke.rs"), "#[test] fn ok() {}\n");
+        write_file(&pkg.join("tests/smoke.rs"), "#[test] fn ok() {}\n");
+        write_file(&pkg.join("tests/smoke.rs"), "#[test] fn ok() {}\n");

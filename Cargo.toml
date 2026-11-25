@@ -9,6 +9,8 @@ members = [
     "release/guard",
     "evidence-client/lib",
     "evidence-client/cli",
+    "ci-planner/lib",
+    "ci-planner/cli",
     "reaper/lib",
     "reaper/cli",
     "biscuit-file/cli",

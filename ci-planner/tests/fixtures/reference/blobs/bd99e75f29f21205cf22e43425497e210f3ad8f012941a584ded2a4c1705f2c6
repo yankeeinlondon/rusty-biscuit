@@ -1,0 +1,13 @@
+            #[test] fn direct_root() { super::$check(Site::Root) }
+            #[test] fn root_reference() { super::$check(Site::RootReference) }
+            #[test] fn nested_reference() { super::$check(Site::NestedReference) }
+            #[test] fn inline_child() { super::$check(Site::InlineChild) }
+            #[test] fn group_leg() { super::$check(Site::GroupLeg) }
+            #[test] fn task_file() { super::$check(Site::TaskFile) }
+            #[test] fn direct_root() { super::$check(Site::Root) }
+            #[test] fn root_reference() { super::$check(Site::RootReference) }
+            #[test] fn nested_reference() { super::$check(Site::NestedReference) }
+            #[test] fn inline_child() { super::$check(Site::InlineChild) }
+            #[test] fn group_leg() { super::$check(Site::GroupLeg) }
+            #[test] fn task_file() { super::$check(Site::TaskFile) }
+            #[test] fn independent_sibling() { super::$check(Site::Sibling) }

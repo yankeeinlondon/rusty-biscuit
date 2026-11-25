@@ -1,0 +1,53 @@
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+        #[test]
+#[test]
+#[test]
+#[test]
+#[test]
+        #[test]
+#[test]
+        #[test]
+#[test]
+        #[test]
+        #[test]
+        #[test]
+            #[test]
+            #[test]
+            #[test]
+        #[test]
+        #[test]
+        #[test]
+#[test]
+#[test]
+            #[test]
+            #[test]
+            #[test]
+            #[test]
+        #[test]
+#[test]
+            #[test] fn first_short() { assert_byte_grammar($event, "shell", "first"); }
+            #[test] fn group_short() { assert_byte_grammar($event, "shell", "group"); }
+            #[test] fn first_long() { assert_byte_grammar($event, "long", "first"); }
+            #[test] fn group_long() { assert_byte_grammar($event, "long", "group"); }
+            #[test] fn standalone_short() { assert_byte_grammar($event, "shell", "standalone"); }
+            #[test] fn standalone_long() { assert_byte_grammar($event, "long", "standalone"); }
+            #[test] fn later_short_refused() { assert_byte_grammar($event, "shell", "later"); }
+            #[test] fn later_long_refused() { assert_byte_grammar($event, "long", "later"); }
+            #[test] fn first_set_refused() { assert_byte_grammar($event, "set", "first"); }
+            #[test] fn group_set_refused() { assert_byte_grammar($event, "set", "group"); }
+#[test]
+        #[test]
+        #[test]
+        #[test]
+        #[test]
+#[test]

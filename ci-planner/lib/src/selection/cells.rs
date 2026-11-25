@@ -1,0 +1,1118 @@
+//! Result cells: what one selected package owns, and how evidence and
+//! constraints resolve each cell's execution.
+//!
+//! Ports of `affected_scope.py`'s cell builders (`package_cells`,
+//! `test_input_only_cells`, `archive_guard_only_selection`,
+//! `non_gating_package_record`), the evidence rules (`cell_evidence`,
+//! `check_evidence`, `never_reusable`, `project_cell`, `mark_reused`,
+//! `mark_known_failure`), and the per-package closure facts a record carries
+//! (`native_closure`, `closure_directories`, `dependent_seam`, `seam_native`).
+//!
+//! Cells and records are [`Object`]s built in the reference's member order,
+//! because a `--resolved-plan` stdout prints them in insertion order.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use evidence_client::plan_contract::REPORTING_PLAN_SCHEMA_VERSION;
+use evidence_client::plan_contract::fields::{BUILD_GATES, CI_PROFILE, GATES as SCHEMA_GATES};
+
+use crate::discovery::{MemberGraph, Packages, build_closure, declared_target_kinds, manifest_directory};
+use crate::doc::{Json, Object, ObjectExt, strings};
+use crate::error::{PlanError, Result};
+use crate::inputs::Reference;
+use crate::policy::{
+    backend_hostable, capability, capability_gap, companion_records, native_environments, package_area, truthy,
+};
+use crate::projection::{field, str_field};
+use crate::tables::{
+    ARCHIVE_GUARD_SUITE, CHECK_ENVIRONMENT, CHECK_SELECTORS, DEPENDENT_SELECTORS, DEPENDENTS_ENVIRONMENT,
+    L1_TARGET_KINDS, LINT_ENVIRONMENT, POLICY_LINK, TARGET_KINDS, TEST_INPUT_ENVIRONMENT, suite_registry,
+};
+
+/// A cell's identity: `(package, environment, gate)`.
+pub type CellKey = (String, String, String);
+
+/// Verified passing results keyed by cell, as the reference's
+/// `{(package, environment, gate): entry}` comprehension builds them: a
+/// repeated key holds the last entry.
+pub type Accepted = BTreeMap<CellKey, Object>;
+
+/// The workspace facts the per-package builders read, indexed once.
+///
+/// `packages` is the metadata by ID (`workspace_packages`), `policy` the
+/// package CI policy by name (`package_ci_policy`), `graph` the member
+/// dependency graph, and `root` the checkout root Cargo reports.
+#[derive(Debug, Clone)]
+pub struct Members<'a> {
+    pub root: &'a Path,
+    pub packages: &'a Packages,
+    pub graph: &'a MemberGraph,
+    pub policy: &'a Object,
+    ids: BTreeMap<String, String>,
+}
+
+impl<'a> Members<'a> {
+    /// # Errors
+    ///
+    /// A runtime error when a metadata record has no `name`.
+    pub fn new(root: &'a Path, packages: &'a Packages, graph: &'a MemberGraph, policy: &'a Object) -> Result<Self> {
+        let mut ids = BTreeMap::new();
+        for (id, package) in packages.iter() {
+            ids.insert(package.require_str("name")?.to_owned(), id.to_owned());
+        }
+        Ok(Self { root, packages, graph, policy, ids })
+    }
+
+    /// The ID of the member named `name` (`packages_by_name[name]["id"]`).
+    ///
+    /// # Errors
+    ///
+    /// The reference's `KeyError` for a name that is not a member.
+    pub fn id_of(&self, name: &str) -> Result<&str> {
+        self.ids.get(name).map(String::as_str).ok_or_else(|| key_error(name))
+    }
+
+    /// The metadata record of the member with `id` (`packages[id]`).
+    ///
+    /// # Errors
+    ///
+    /// The reference's `KeyError`.
+    pub fn by_id(&self, id: &str) -> Result<&'a Object> {
+        self.packages.get(id).ok_or_else(|| key_error(id))
+    }
+
+    /// The metadata record of the member named `name` (`packages_by_name[name]`).
+    ///
+    /// # Errors
+    ///
+    /// The reference's `KeyError`.
+    pub fn by_name(&self, name: &str) -> Result<&'a Object> {
+        self.by_id(self.id_of(name)?)
+    }
+
+    /// The CI policy record of the member named `name` (`policy[name]`).
+    ///
+    /// # Errors
+    ///
+    /// The reference's `KeyError`.
+    pub fn policy_of(&self, name: &str) -> Result<&'a Object> {
+        self.policy.object_of(name).ok_or_else(|| key_error(name))
+    }
+
+    /// The name of the member with `id` (`packages[id]["name"]`).
+    ///
+    /// # Errors
+    ///
+    /// The reference's `KeyError`.
+    pub fn name_of(&self, id: &str) -> Result<&'a str> {
+        self.by_id(id)?.require_str("name")
+    }
+}
+
+/// The evidence and constraints [`project_cell`] resolves a cell against.
+/// The default resolves nothing, which is what every selection-time builder
+/// passes: selection decides that a cell exists, projection decides its
+/// execution afterwards.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Overlay<'a> {
+    /// Per-cell accepted passes ([`accepted_passes`]).
+    pub accepted: Option<&'a Accepted>,
+    /// [`whole_environment_evidence`] of `--accepted-environment`.
+    pub whole_environments: Option<&'a Object>,
+    /// `--constraints`: each forbidden environment's
+    /// `{owner, reason, expiry, source}`.
+    pub prohibitions: Option<&'a Object>,
+}
+
+fn key_error(key: &str) -> PlanError {
+    PlanError::runtime(format!("KeyError: '{key}'"))
+}
+
+pub(crate) fn string_list(object: &Object, key: &str) -> Result<Vec<String>> {
+    let items = field(object, key)?
+        .as_array()
+        .ok_or_else(|| PlanError::runtime(format!("'{key}' is not a list")))?;
+    items
+        .iter()
+        .map(|item| {
+            item.as_str()
+                .map(str::to_owned)
+                .ok_or_else(|| PlanError::runtime(format!("an entry of '{key}' is not a string")))
+        })
+        .collect()
+}
+
+pub(crate) fn sorted_strings(object: &Object, key: &str) -> Result<Vec<String>> {
+    let mut items = string_list(object, key)?;
+    items.sort();
+    Ok(items)
+}
+
+/// The cell's `(package, environment, gate)`.
+///
+/// # Errors
+///
+/// A `KeyError` when a member is missing or not a string.
+pub fn cell_key(cell: &Object) -> Result<CellKey> {
+    Ok((
+        str_field(cell, "package")?.to_owned(),
+        str_field(cell, "environment")?.to_owned(),
+        str_field(cell, "gate")?.to_owned(),
+    ))
+}
+
+/// The passing entries of an accepted-cells document, keyed by cell
+/// (`{… for entry in accepted_cells if entry.get("outcome") == "pass"}`).
+///
+/// An entry whose key members are not all strings can never name a cell, so
+/// it is left out rather than refused, as the reference's tuple key never
+/// matches one.
+///
+/// # Errors
+///
+/// The reference's `AttributeError` text for an entry that is not an object
+/// (`read_accepted_cells` admits a list naming the fields).
+pub fn accepted_passes(entries: &[Json]) -> Result<Accepted> {
+    let mut accepted = Accepted::new();
+    for entry in entries {
+        let Json::Object(entry) = entry else {
+            return Err(PlanError::runtime(format!(
+                "'{}' object has no attribute 'get'",
+                crate::selection::readers::type_name(entry)
+            )));
+        };
+        if entry.str_of("outcome") != Some("pass") {
+            continue;
+        }
+        if let Ok(key) = cell_key(entry) {
+            accepted.insert(key, entry.clone());
+        }
+    }
+    Ok(accepted)
+}
+
+/// The declared kinds no test gate compiles, in [`TARGET_KINDS`] order
+/// (`uncovered_target_kinds`).
+pub fn uncovered_target_kinds(target_kinds: &[String]) -> Vec<String> {
+    TARGET_KINDS
+        .iter()
+        .filter(|kind| target_kinds.iter().any(|declared| declared == *kind) && !L1_TARGET_KINDS.contains(kind))
+        .map(|kind| (*kind).to_owned())
+        .collect()
+}
+
+/// The `cargo check` arguments for a package's uncovered kinds
+/// (`check_arguments`): explicit selectors only, because the L1 build already
+/// compiled `lib`, `bin`, and `test`.
+pub fn check_arguments(package: &str, target_kinds: &[String], features: &str) -> String {
+    let mut parts = vec!["-p", package];
+    for kind in uncovered_target_kinds(target_kinds) {
+        if let Some((_, selector)) = CHECK_SELECTORS.iter().find(|(name, _)| *name == kind) {
+            parts.push(selector);
+        }
+    }
+    parts.push(features);
+    parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// The unchanged dependents a changed package compiles in its own check
+/// (`dependent_seam`): `{"dependents": sorted names, "check_args": "..."}`, or
+/// `None` when `dependents` is empty. The selectors are the union of
+/// [`DEPENDENT_SELECTORS`] the dependents' declared kinds need.
+///
+/// # Errors
+///
+/// A `KeyError` for a name that is not a member, or as
+/// [`declared_target_kinds`].
+pub fn dependent_seam(dependents: &[String], members: &Members<'_>) -> Result<Option<Object>> {
+    let mut names = dependents.to_vec();
+    names.sort();
+    if names.is_empty() {
+        return Ok(None);
+    }
+    let mut kinds = BTreeSet::new();
+    for name in &names {
+        kinds.extend(declared_target_kinds(members.by_name(name)?)?);
+    }
+    let mut parts: Vec<&str> = names.iter().flat_map(|name| ["-p", name.as_str()]).collect();
+    for kind in TARGET_KINDS {
+        if kinds.contains(*kind)
+            && let Some((_, selector)) = DEPENDENT_SELECTORS.iter().find(|(name, _)| name == kind)
+        {
+            parts.push(selector);
+        }
+    }
+    let check_args = parts.join(" ");
+    Ok(Some(crate::obj! { "dependents" => strings(&names), "check_args" => check_args }))
+}
+
+/// The Cargo feature flags a package's check, test, and archive invocations
+/// share (`feature_args`).
+///
+/// # Errors
+///
+/// A `KeyError` when the policy record lacks `all_features` or `features`.
+pub fn feature_args(record: &Object) -> Result<String> {
+    if truthy(field(record, "all_features")?) {
+        return Ok("--all-features".to_owned());
+    }
+    let features = field(record, "features")?;
+    if truthy(features) {
+        return Ok(format!("--features {}", string_list(record, "features")?.join(",")));
+    }
+    Ok(String::new())
+}
+
+/// Why an environment cannot host a tier (`gap_record`): the first governed
+/// unavailability among `capabilities` (`governed: true` with its owner,
+/// reason, expiry, and `closes`), otherwise an ungoverned record naming the
+/// first capability (or `""`). An ungoverned gap blocks its area.
+///
+/// # Errors
+///
+/// As [`capability_gap`] for an undeclared capability.
+pub fn gap_record(environment: &Object, capabilities: &[String]) -> Result<Object> {
+    for name in capabilities {
+        if let Some(governed) = capability_gap(environment, name)? {
+            let mut record = crate::obj! { "capability" => name.as_str(), "governed" => true, "policy" => POLICY_LINK };
+            crate::projection::update(&mut record, governed);
+            return Ok(record);
+        }
+    }
+    Ok(crate::obj! {
+        "capability" => capabilities.first().map_or("", String::as_str),
+        "governed" => false,
+        "policy" => POLICY_LINK,
+    })
+}
+
+/// One whole-environment receipt per `--accepted-environment` name
+/// (`whole_environment_evidence`): `{name: {origin: "local", evidence:
+/// "refs/notes/ci-local/<name>"}}`. No production caller passes the flag.
+pub fn whole_environment_evidence(environments: &[String]) -> Object {
+    let mut evidence = Object::new();
+    for name in environments {
+        evidence.insert(
+            name,
+            crate::obj! { "origin" => "local", "evidence" => format!("refs/notes/ci-local/{name}") },
+        );
+    }
+    evidence
+}
+
+/// Whether plans of `generation` take lint and check results from the
+/// verifier (`direct_command_evidence`): the reporting generation on.
+pub fn direct_command_evidence(generation: u32) -> bool {
+    generation >= REPORTING_PLAN_SCHEMA_VERSION
+}
+
+/// The clause a check cell's selection reason carries for its compiled seam
+/// (`dependent_seam_reason`). `reconcile_selected_dependents` finds and
+/// rewrites this exact clause, so both build it here.
+pub fn dependent_seam_reason(package: &str, dependents: &[String]) -> String {
+    format!(
+        "also compiles {} unchanged dependent(s) against {package}'s public API: {}",
+        dependents.len(),
+        dependents.join(", ")
+    )
+}
+
+/// The native prerequisites [`DEPENDENTS_ENVIRONMENT`] needs to compile
+/// `dependents`, sorted and unique (`seam_native`).
+///
+/// # Errors
+///
+/// As [`native_closure`], or a `KeyError` for a name that is not a member.
+pub fn seam_native(dependents: &[String], members: &Members<'_>) -> Result<Vec<String>> {
+    let mut prerequisites = BTreeSet::new();
+    for dependent in dependents {
+        let closure = native_closure(members.id_of(dependent)?, members)?;
+        if let Some(entries) = closure.get(DEPENDENTS_ENVIRONMENT).and_then(Json::as_array) {
+            prerequisites.extend(entries.iter().filter_map(Json::as_str).map(str::to_owned));
+        }
+    }
+    Ok(prerequisites.into_iter().collect())
+}
+
+/// Whether no attempt elsewhere can prove the cell's required work
+/// (`never_reusable`): a check that compiles unchanged dependents, or a cell
+/// carrying the archive-path guard.
+///
+/// # Errors
+///
+/// A `KeyError` when the cell lacks `gate` or a companion lacks `name`.
+pub fn never_reusable(cell: &Object) -> Result<bool> {
+    if str_field(cell, "gate")? == "check" && cell.get("dependents").is_some_and(truthy) {
+        return Ok(true);
+    }
+    for entry in cell.array_of("companions").unwrap_or_default() {
+        let entry = entry
+            .as_object()
+            .ok_or_else(|| PlanError::runtime("a cell's companion is not an object"))?;
+        if field(entry, "name")?.as_str() == Some(ARCHIVE_GUARD_SUITE) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The verified evidence that satisfies `cell`, or `None` (`cell_evidence`).
+///
+/// A per-cell acceptance wins over a whole-environment one. Before the
+/// reporting generation a `check` takes [`check_evidence`]; from it on, lint
+/// and check accept only their own per-cell result. A narrowed cell
+/// (`test_filter`) takes only `local` evidence carrying the same filter, and
+/// an unnarrowed cell refuses narrowed evidence.
+///
+/// # Errors
+///
+/// A `KeyError` when the cell lacks a member read here.
+pub fn cell_evidence(
+    cell: &Object,
+    accepted: &Accepted,
+    whole_environments: Option<&Object>,
+    generation: u32,
+) -> Result<Option<Object>> {
+    if never_reusable(cell)? {
+        return Ok(None);
+    }
+    let key = cell_key(cell)?;
+    let gate = key.2.as_str();
+    let evidence = if direct_command_evidence(generation) && matches!(gate, "lint" | "check") {
+        accepted.get(&key).cloned()
+    } else if gate == "check" {
+        return check_evidence(cell, accepted);
+    } else {
+        accepted.get(&key).cloned().or_else(|| {
+            whole_environments
+                .and_then(|whole| whole.object_of(&key.1))
+                .filter(|entry| !entry.is_empty())
+                .cloned()
+        })
+    };
+    let Some(evidence) = evidence else {
+        return Ok(None);
+    };
+    match cell.get("test_filter").filter(|narrow| truthy(narrow)) {
+        Some(narrow) => {
+            if evidence.get("test_filter") != Some(narrow) || evidence.str_of("origin") != Some("local") {
+                return Ok(None);
+            }
+        }
+        None => {
+            if evidence.get("test_filter").is_some_and(truthy) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(evidence))
+}
+
+/// The package's passing, unnarrowed L1 on the same environment standing in
+/// for its check (`check_evidence`): evidence that links the L1 receipt
+/// (`evidence`, when it has one) but carries none of its counts.
+///
+/// # Errors
+///
+/// A `KeyError` when the cell lacks a member read here.
+pub fn check_evidence(cell: &Object, accepted: &Accepted) -> Result<Option<Object>> {
+    let package = str_field(cell, "package")?;
+    let environment = str_field(cell, "environment")?;
+    let key = (package.to_owned(), environment.to_owned(), "L1".to_owned());
+    let Some(l1) = accepted.get(&key) else {
+        return Ok(None);
+    };
+    if l1.get("test_filter").is_some_and(truthy) {
+        return Ok(None);
+    }
+    let mut evidence = crate::obj! {
+        "package" => package,
+        "environment" => environment,
+        "gate" => "check",
+        "origin" => l1.get("origin").cloned().unwrap_or_else(|| Json::string("local")),
+        "outcome" => "pass",
+        "covered_by" => "L1",
+        "measurements" => format!("compile-only; covered by the passing L1 on {environment}"),
+    };
+    if let Some(receipt) = l1.get("evidence").filter(|receipt| !receipt.is_null()) {
+        evidence.insert("evidence", receipt.clone());
+    }
+    Ok(Some(evidence))
+}
+
+/// Resolves `cell` to reuse of `evidence`, in place (`mark_reused`), shedding
+/// the prohibition and every execution input (`profile`, `requires_node`,
+/// `backends`). The one place a reused cell's shape is decided.
+pub fn mark_reused(cell: &mut Object, evidence: &Object) {
+    cell.insert("execution", "reuse");
+    cell.insert("origin", evidence.get("origin").cloned().unwrap_or_else(|| Json::string("local")));
+    cell.insert("state", "reused");
+    cell.insert("evidence", evidence.clone());
+    for name in ["prohibition", "profile", "requires_node", "backends"] {
+        cell.remove(name);
+    }
+}
+
+/// Omits `cell` as a known failure the verifier's `blocking` disposition
+/// names, in place (`mark_known_failure`). `blocking` must carry `reason`.
+///
+/// # Errors
+///
+/// A `KeyError` when `blocking` has no `reason`.
+pub fn mark_known_failure(cell: &mut Object, blocking: &Object) -> Result<()> {
+    let reason = field(blocking, "reason")?.clone();
+    cell.insert("execution", "omit");
+    cell.insert("origin", "local");
+    cell.insert("state", "known-failure");
+    cell.insert("failure_reason", reason);
+    cell.insert("blocking_evidence", blocking.clone());
+    for name in ["evidence", "prohibition", "profile", "requires_node", "backends"] {
+        cell.remove(name);
+    }
+    Ok(())
+}
+
+/// Resolves one selected cell's execution against evidence, then
+/// constraints, in place (`project_cell`). Evidence comes first because a
+/// constraint stops an execution, never a satisfied cell; a prohibited cell
+/// stays a cell and sheds its execution inputs and `test_filter`.
+///
+/// # Errors
+///
+/// A `KeyError` when the cell lacks a member read here.
+pub fn project_cell(cell: &mut Object, overlay: &Overlay<'_>, generation: u32) -> Result<()> {
+    if str_field(cell, "execution")? == "execute" && truthy(field(cell, "reusable")?) {
+        let empty = Accepted::new();
+        let accepted = overlay.accepted.unwrap_or(&empty);
+        if let Some(evidence) = cell_evidence(cell, accepted, overlay.whole_environments, generation)? {
+            mark_reused(cell, &evidence);
+        }
+    }
+    let environment = str_field(cell, "environment")?;
+    let constraint = overlay.prohibitions.and_then(|prohibitions| prohibitions.get(environment)).cloned();
+    if let Some(constraint) = constraint
+        && str_field(cell, "execution")? == "execute"
+    {
+        cell.insert("execution", "omit");
+        cell.insert("origin", "none");
+        cell.insert("state", "prohibited");
+        cell.insert("prohibition", constraint);
+        for name in ["profile", "requires_node", "backends", "test_filter"] {
+            cell.remove(name);
+        }
+    }
+    Ok(())
+}
+
+/// What one `add` of `package_cells` describes.
+struct CellSpec<'s> {
+    environment: &'s str,
+    gate: &'s str,
+    kinds: Vec<String>,
+    coverage: String,
+    reason: String,
+    gap: Option<Object>,
+    reusable: bool,
+    compiled_dependents: &'s [String],
+    companions: Vec<Object>,
+    backends: Vec<String>,
+}
+
+impl<'s> CellSpec<'s> {
+    fn new(environment: &'s str, gate: &'s str, kinds: Vec<String>, coverage: &str, reason: String) -> Self {
+        Self {
+            environment,
+            gate,
+            kinds,
+            coverage: coverage.to_owned(),
+            reason,
+            gap: None,
+            reusable: true,
+            compiled_dependents: &[],
+            companions: Vec::new(),
+            backends: Vec::new(),
+        }
+    }
+}
+
+/// Every result cell one gating package owns, with its execution decided
+/// (`package_cells`).
+///
+/// `record` is the package's CI policy record (`package_ci_policy`), possibly
+/// reduced by the caller (`tiers`, `companion_suites`); `area` its area;
+/// `target_kinds` its declared kinds; `environments` the environments this
+/// selection plans for. A cell exists for each `{environment, gate}` the
+/// policy requires: lint on [`LINT_ENVIRONMENT`], a check on
+/// [`CHECK_ENVIRONMENT`] for uncovered kinds, a dependents-only check on
+/// [`DEPENDENTS_ENVIRONMENT`] when `dependents` (the unchanged direct
+/// reverse dependencies, sorted here) need one, and one cell per declared
+/// tier per environment. Each cell is projected through [`project_cell`]
+/// with `overlay`; every selection-time caller passes the default.
+///
+/// # Errors
+///
+/// A `KeyError` when the record or an environment lacks a member read here,
+/// or as [`capability`].
+pub fn package_cells(
+    record: &Object,
+    area: &str,
+    target_kinds: &[String],
+    environments: &[Object],
+    overlay: &Overlay<'_>,
+    dependents: &[String],
+    generation: u32,
+) -> Result<Vec<Object>> {
+    let package = str_field(record, "package")?;
+    let companion_suites = string_list(record, "companion_suites")?;
+    let runner_tools = string_list(record, "runner_tools")?;
+    let registry = suite_registry();
+    let wants_node = companion_suites.iter().any(|suite| {
+        registry
+            .object_of(suite)
+            .and_then(|entry| entry.get("node"))
+            .is_some_and(truthy)
+    }) || runner_tools.iter().any(|tool| tool == "node-22" || tool == "pnpm-10");
+    let table: BTreeMap<&str, &Object> = environments
+        .iter()
+        .map(|environment| Ok((str_field(environment, "name")?, environment)))
+        .collect::<Result<_>>()?;
+    let needs_node = |environment: &str| -> Result<bool> {
+        if !wants_node {
+            return Ok(false);
+        }
+        let entry = table.get(environment).ok_or_else(|| key_error(environment))?;
+        capability(entry, "node_pnpm")
+    };
+
+    let mut cells = Vec::new();
+    let mut add = |spec: CellSpec<'_>| -> Result<()> {
+        let mut cell = crate::obj! {
+            "package" => package,
+            "area" => area,
+            "environment" => spec.environment,
+            "gate" => spec.gate,
+            "execution" => "execute",
+            "origin" => "ci",
+            "state" => "pending",
+            "reusable" => spec.reusable && spec.gap.is_none(),
+            "target_kinds" => strings(&spec.kinds),
+            "compile_coverage_from" => spec.coverage,
+            "selection_reason" => spec.reason,
+        };
+        if !spec.compiled_dependents.is_empty() {
+            cell.insert("dependents", strings(spec.compiled_dependents));
+        }
+        if !spec.companions.is_empty() {
+            cell.insert("companions", Json::Array(spec.companions.into_iter().map(Json::Object).collect()));
+        }
+        if direct_command_evidence(generation) && spec.gap.is_none() {
+            let reusable = !never_reusable(&cell)?;
+            cell.insert("reusable", reusable);
+        }
+        if let Some(gap) = spec.gap {
+            let governed = gap.get("governed").is_some_and(truthy);
+            cell.insert("execution", "omit");
+            cell.insert("origin", "none");
+            cell.insert("gap", gap);
+            if governed {
+                cell.insert("state", "accepted-gap");
+            }
+        }
+        let executes = cell.str_of("execution") == Some("execute");
+        if executes && BUILD_GATES.contains(&spec.gate) {
+            cell.insert("profile", CI_PROFILE);
+            if needs_node(spec.environment)? {
+                cell.insert("requires_node", true);
+            }
+        }
+        if executes && !spec.backends.is_empty() {
+            let mut backends = spec.backends;
+            backends.sort();
+            cell.insert("backends", strings(&backends));
+        }
+        project_cell(&mut cell, overlay, generation)?;
+        cells.push(cell);
+        Ok(())
+    };
+
+    if environments.iter().any(|environment| environment.str_of("name") == Some(LINT_ENVIRONMENT)) {
+        let mut spec = CellSpec::new(
+            LINT_ENVIRONMENT,
+            "lint",
+            target_kinds.to_vec(),
+            "",
+            format!("lint gate for {package}, hosted on {LINT_ENVIRONMENT}"),
+        );
+        spec.reusable = false;
+        spec.companions = companion_records(&companion_suites, LINT_ENVIRONMENT, "lint");
+        add(spec)?;
+    }
+
+    let unchecked = uncovered_target_kinds(target_kinds);
+    let mut seam = dependents.to_vec();
+    seam.sort();
+    let seam_reason = dependent_seam_reason(package, &seam);
+    if !unchecked.is_empty() {
+        for environment in native_environments(environments)? {
+            let name = str_field(environment, "name")?;
+            if name != CHECK_ENVIRONMENT {
+                continue;
+            }
+            let mut stands_for = Vec::new();
+            for guest in environments {
+                if capability(guest, "archive_only")? && field(guest, "native_key")?.as_str() == Some(name) {
+                    stands_for.push(str_field(guest, "name")?.to_owned());
+                }
+            }
+            let hosts_seam = name == DEPENDENTS_ENVIRONMENT && !seam.is_empty();
+            let mut reason = format!(
+                "{} target(s) are compiled by no test gate; checked on {name} only",
+                unchecked.join(", ")
+            );
+            if !stands_for.is_empty() {
+                reason.push_str(&format!(
+                    ", which also stands for {} (archive built here, never compiles)",
+                    stands_for.join(", ")
+                ));
+            }
+            if hosts_seam {
+                reason.push_str(&format!("; {seam_reason}"));
+            }
+            let mut spec = CellSpec::new(name, "check", unchecked.clone(), "check", reason);
+            spec.reusable = !hosts_seam;
+            if hosts_seam {
+                spec.compiled_dependents = &seam;
+            }
+            add(spec)?;
+        }
+    } else if !seam.is_empty()
+        && environments
+            .iter()
+            .any(|environment| environment.str_of("name") == Some(DEPENDENTS_ENVIRONMENT))
+    {
+        let mut spec = CellSpec::new(
+            DEPENDENTS_ENVIRONMENT,
+            "check",
+            Vec::new(),
+            "check",
+            format!(
+                "no target kind of {package} needs a check; {seam_reason}; checked on {DEPENDENTS_ENVIRONMENT} only"
+            ),
+        );
+        spec.reusable = false;
+        spec.compiled_dependents = &seam;
+        add(spec)?;
+    }
+
+    let l1_kinds: Vec<String> = target_kinds
+        .iter()
+        .filter(|kind| L1_TARGET_KINDS.contains(&kind.as_str()))
+        .cloned()
+        .collect();
+    let tiers = string_list(record, "tiers")?;
+    for environment in environments {
+        let name = str_field(environment, "name")?;
+        let archive_only = capability(environment, "archive_only")?;
+        for tier in &tiers {
+            match tier.as_str() {
+                "L1" => {
+                    let companions = companion_records(&companion_suites, name, "L1");
+                    let toolchain_gap = if truthy(field(record, "requires_toolchain")?)
+                        && !capability(environment, "cargo_toolchain")?
+                    {
+                        Some(gap_record(environment, &["cargo_toolchain".to_owned()])?)
+                    } else {
+                        None
+                    };
+                    let coverage = if archive_only {
+                        format!("{} archive build", str_field(environment, "native_key")?)
+                    } else {
+                        "L1".to_owned()
+                    };
+                    let mut spec = CellSpec::new(
+                        name,
+                        "L1",
+                        l1_kinds.clone(),
+                        &coverage,
+                        format!("{package} declares the L1 tier; {name} is a required environment"),
+                    );
+                    spec.reusable = companions.is_empty();
+                    spec.companions = companions;
+                    spec.gap = toolchain_gap;
+                    add(spec)?;
+                }
+                "L2" => {
+                    let backends = string_list(record, "l2_backends")?;
+                    let mut hostable: Vec<String> = backends
+                        .iter()
+                        .filter(|backend| backend_hostable(environment, backend))
+                        .cloned()
+                        .collect();
+                    hostable.sort();
+                    let mut spec = CellSpec::new(
+                        name,
+                        "L2",
+                        Vec::new(),
+                        "",
+                        format!("{package} declares the L2 tier with backend(s) {}", backends.join(", ")),
+                    );
+                    if hostable.is_empty() {
+                        spec.gap = Some(gap_record(environment, &backends)?);
+                    }
+                    spec.backends = hostable;
+                    add(spec)?;
+                }
+                "browser" => {
+                    let mut spec =
+                        CellSpec::new(name, "browser", Vec::new(), "", format!("{package} declares the browser tier"));
+                    if !capability(environment, "headless_browser")? {
+                        spec.gap = Some(gap_record(environment, &["headless_browser".to_owned()])?);
+                    }
+                    add(spec)?;
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(cells)
+}
+
+/// A selected `gates = false` package, which launches nothing
+/// (`non_gating_package_record`): an empty gate list, no cells, and the
+/// policy's `exclusion` carried for the rollup.
+///
+/// # Errors
+///
+/// A `KeyError` when the policy record lacks `package`,
+/// `l1_include_slow`, or `exclusion`.
+pub fn non_gating_package_record(record: &Object, area: &str, reason: &str) -> Result<Object> {
+    let empty = || Json::Array(Vec::new());
+    Ok(crate::obj! {
+        "package" => field(record, "package")?.clone(),
+        "area" => area,
+        "selection_reason" => format!("{reason}; gates = false, so it launches nothing"),
+        "gates" => empty(),
+        "targets" => empty(),
+        "tiers" => empty(),
+        "test_args" => "",
+        "check_args" => "",
+        "l2_backends" => empty(),
+        "runner_tools" => empty(),
+        "companion_suites" => empty(),
+        "archive_includes" => empty(),
+        "sidecars" => empty(),
+        "l1_include_slow" => field(record, "l1_include_slow")?.clone(),
+        "native" => Object::new(),
+        "exclusion" => field(record, "exclusion")?.clone(),
+    })
+}
+
+/// The system packages a package's whole build closure needs, per runner
+/// label (`native_closure`): `{label: sorted unique entries}`.
+///
+/// Labels appear in the order the closure's members first declare them,
+/// members visited in sorted ID order. The reference visits a Python `set`
+/// in hash order instead; the canonical plan sorts keys, but a printed
+/// `--resolved-plan` keeps this order.
+///
+/// # Errors
+///
+/// A `KeyError` for a member without a policy record, or a runtime error for
+/// a `native` that is not a map of lists of strings.
+pub fn native_closure(package_id: &str, members: &Members<'_>) -> Result<Object> {
+    let mut native: Vec<(String, Vec<String>)> = Vec::new();
+    for member_id in build_closure(package_id, members.graph, members.packages) {
+        let policy = members.policy_of(members.name_of(&member_id)?)?;
+        let declared = field(policy, "native")?
+            .as_object()
+            .ok_or_else(|| PlanError::runtime("a package's 'native' is not a map"))?;
+        for (label, entries) in declared.iter() {
+            let label = label.to_string_lossy();
+            let index = match native.iter().position(|(name, _)| *name == label) {
+                Some(index) => index,
+                None => {
+                    native.push((label, Vec::new()));
+                    native.len() - 1
+                }
+            };
+            let bucket = &mut native[index].1;
+            for entry in entries.as_array().unwrap_or_default() {
+                let entry = entry
+                    .as_str()
+                    .ok_or_else(|| PlanError::runtime("a package's 'native' entry is not a string"))?;
+                if !bucket.iter().any(|existing| existing == entry) {
+                    bucket.push(entry.to_owned());
+                }
+            }
+        }
+    }
+    let mut closure = Object::new();
+    for (label, mut bucket) in native {
+        bucket.sort();
+        closure.insert(&label, strings(&bucket));
+    }
+    Ok(closure)
+}
+
+/// The manifest directories of a package's build closure, sorted
+/// (`closure_directories`): the path half of its gate-input identity.
+///
+/// # Errors
+///
+/// As [`manifest_directory`].
+pub fn closure_directories(package_id: &str, members: &Members<'_>) -> Result<Vec<String>> {
+    let mut directories = Vec::new();
+    for member_id in build_closure(package_id, members.graph, members.packages) {
+        directories.push(manifest_directory(members.root, members.by_id(&member_id)?)?);
+    }
+    directories.sort();
+    Ok(directories)
+}
+
+/// The archive-path guard owner's lint-only package record and its single
+/// cell (`archive_guard_only_selection`).
+///
+/// `record` is the owner's policy record; `reason` the whole selection reason
+/// ([`archive_guard_lint_reason`]); `native` and `input_paths` its
+/// [`native_closure`] and [`closure_directories`]. With no `target_kinds` the
+/// cell is guard-only (`companions_only`); with the owner's declared kinds it
+/// becomes Clippy over them ([`compile_guard_owner`]). Returns the record and
+/// the cells (one lint cell when `environments` holds the lint host).
+///
+/// # Errors
+///
+/// As [`package_cells`], or a `KeyError` for a policy member read here.
+#[allow(clippy::too_many_arguments)]
+pub fn archive_guard_only_selection(
+    record: &Object,
+    area: &str,
+    environments: &[Object],
+    reason: &str,
+    native: Object,
+    input_paths: &[String],
+    generation: u32,
+    target_kinds: &[String],
+) -> Result<(Object, Vec<Object>)> {
+    let mut lint_only = record.clone();
+    lint_only.insert("tiers", Json::Array(Vec::new()));
+    lint_only.insert("companion_suites", strings([ARCHIVE_GUARD_SUITE]));
+    let mut cells = package_cells(&lint_only, area, &[], environments, &Overlay::default(), &[], generation)?;
+    for cell in &mut cells {
+        cell.insert("selection_reason", reason);
+        cell.insert("companions_only", true);
+    }
+    let package = str_field(record, "package")?;
+    let gates: Vec<&str> = SCHEMA_GATES
+        .iter()
+        .copied()
+        .filter(|gate| cells.iter().any(|cell| cell.str_of("gate") == Some(gate)))
+        .collect();
+    let mut package_record = crate::obj! {
+        "package" => package,
+        "area" => area,
+        "selection_reason" => reason,
+        "gates" => strings(&gates),
+        "targets" => Json::Array(Vec::new()),
+        "tiers" => Json::Array(Vec::new()),
+        "test_args" => "",
+        "check_args" => check_arguments(package, &[], ""),
+        "l2_backends" => field(record, "l2_backends")?.clone(),
+        "runner_tools" => field(record, "runner_tools")?.clone(),
+        "companion_suites" => strings([ARCHIVE_GUARD_SUITE]),
+        "archive_includes" => field(record, "archive_includes")?.clone(),
+        "sidecars" => field(record, "sidecars")?.clone(),
+        "l1_include_slow" => field(record, "l1_include_slow")?.clone(),
+        "requires_toolchain" => field(record, "requires_toolchain")?.clone(),
+        "native" => native,
+        "input_paths" => strings(input_paths),
+    };
+    if !target_kinds.is_empty() {
+        for cell in &mut cells {
+            compile_guard_owner(&mut package_record, cell, target_kinds)?;
+        }
+    }
+    Ok((package_record, cells))
+}
+
+/// The selection reason of the guard owner's lint cell and record
+/// (`archive_guard_lint_reason`). `compiled_against` names the changed
+/// packages whose seam the owner would otherwise have been compiled in;
+/// empty, the cell is guard-only.
+pub fn archive_guard_lint_reason(guard_reason: &str, owner: &str, compiled_against: &[String]) -> String {
+    if compiled_against.is_empty() {
+        return format!(
+            "archive-path guard selected by {guard_reason}; this lint cell runs the guard alone and no other {owner} work"
+        );
+    }
+    format!(
+        "archive-path guard selected by {guard_reason}; this lint cell runs the guard and Clippy over {owner}'s \
+         targets, which compiles it against {} as an unchanged direct dependent, and no other {owner} work",
+        compiled_against.join(", ")
+    )
+}
+
+/// Turns the guard owner's guard-only lint `cell` into Clippy over
+/// `target_kinds`, in place (`compile_guard_owner`): the cell loses
+/// `companions_only`, and `record` names the kinds and their check
+/// arguments.
+///
+/// # Errors
+///
+/// A `KeyError` when `record` lacks `package`.
+pub fn compile_guard_owner(record: &mut Object, cell: &mut Object, target_kinds: &[String]) -> Result<()> {
+    cell.insert("target_kinds", strings(target_kinds));
+    cell.remove("companions_only");
+    record.insert("targets", strings(target_kinds));
+    let package = str_field(record, "package")?.to_owned();
+    record.insert("check_args", check_arguments(&package, target_kinds, ""));
+    Ok(())
+}
+
+/// Adds one narrowed L1 cell per package whose tests read a changed file
+/// (`select_test_inputs`), extending `package_records` and `cells` in place.
+///
+/// A package whose record already gates `L1` needs nothing. A package the
+/// plan carries for another reason gains `L1` on its existing record (gates,
+/// `tiers = ["L1"]`, `test_args`, and the reason appended). Returns the IDs of
+/// the packages this selection brought in. Every new cell is unprojected.
+///
+/// # Errors
+///
+/// A `KeyError` for a reference naming no member or policy, or as
+/// [`test_input_only_cells`], [`native_closure`], and
+/// [`closure_directories`].
+pub fn select_test_inputs(
+    references: &[Reference],
+    package_records: &mut Vec<Object>,
+    cells: &mut Vec<Object>,
+    members: &Members<'_>,
+    environments: &[Object],
+) -> Result<BTreeSet<String>> {
+    let covered: BTreeSet<String> = package_records
+        .iter()
+        .filter(|entry| entry.array_of("gates").unwrap_or_default().iter().any(|gate| gate.as_str() == Some("L1")))
+        .filter_map(|entry| entry.str_of("package").map(str::to_owned))
+        .collect();
+    let mut units: BTreeMap<&str, BTreeMap<&str, BTreeSet<&str>>> = BTreeMap::new();
+    for reference in references {
+        let Some(unit) = reference.unit.as_deref() else { continue };
+        if reference.product || covered.contains(&reference.package) {
+            continue;
+        }
+        units
+            .entry(reference.package.as_str())
+            .or_default()
+            .entry(unit)
+            .or_default()
+            .insert(reference.path.as_str());
+    }
+
+    let mut selected = BTreeSet::new();
+    for (name, read_by) in &units {
+        let record = members.policy_of(name)?;
+        let tiers = string_list(record, "tiers")?;
+        if !truthy(field(record, "gates")?) || !tiers.iter().any(|tier| tier == "L1") {
+            continue;
+        }
+        let package_id = members.id_of(name)?.to_owned();
+        let metadata = members.by_id(&package_id)?;
+        let area = package_area(&manifest_directory(members.root, metadata)?)?;
+        let read: BTreeSet<&str> = read_by.values().flatten().copied().collect();
+        let first = read.iter().next().copied().unwrap_or_default();
+        let more = if read.len() > 1 { format!(" (and {} more)", read.len() - 1) } else { String::new() };
+        let reason = format!(
+            "test input {first} changed{more}; runs only the {} test unit(s) of {name} that read it",
+            read_by.len()
+        );
+        let filter = read_by.keys().map(|unit| format!("({unit})")).collect::<Vec<_>>().join(" | ");
+        let target_kinds = declared_target_kinds(metadata)?;
+        let owned = test_input_only_cells(record, &area, &target_kinds, environments, &reason, &filter)?;
+        if owned.is_empty() {
+            continue;
+        }
+        cells.extend(owned);
+        selected.insert(package_id.clone());
+        let test_args = feature_args(record)?;
+        if let Some(existing) = package_records.iter_mut().find(|entry| entry.str_of("package") == Some(name)) {
+            let held = existing.strings_of("gates").unwrap_or_default();
+            let gates: Vec<&str> = SCHEMA_GATES
+                .iter()
+                .copied()
+                .filter(|gate| *gate == "L1" || held.iter().any(|existing| existing == gate))
+                .collect();
+            existing.insert("gates", strings(&gates));
+            existing.insert("tiers", strings(["L1"]));
+            existing.insert("test_args", test_args);
+            let previous = str_field(existing, "selection_reason")?.to_owned();
+            existing.insert("selection_reason", format!("{previous}; {reason}"));
+            continue;
+        }
+        package_records.push(crate::obj! {
+            "package" => *name,
+            "area" => area,
+            "selection_reason" => reason,
+            "gates" => strings(["L1"]),
+            "targets" => strings(&target_kinds),
+            "tiers" => strings(["L1"]),
+            "test_args" => test_args,
+            "check_args" => check_arguments(name, &[], ""),
+            "l2_backends" => field(record, "l2_backends")?.clone(),
+            "runner_tools" => field(record, "runner_tools")?.clone(),
+            "companion_suites" => Json::Array(Vec::new()),
+            "archive_includes" => field(record, "archive_includes")?.clone(),
+            "sidecars" => field(record, "sidecars")?.clone(),
+            "l1_include_slow" => field(record, "l1_include_slow")?.clone(),
+            "requires_toolchain" => field(record, "requires_toolchain")?.clone(),
+            "native" => native_closure(&package_id, members)?,
+            "input_paths" => strings(closure_directories(&package_id, members)?),
+        });
+    }
+    Ok(selected)
+}
+
+/// The one narrowed L1 cell a changed test input schedules, when
+/// [`TEST_INPUT_ENVIRONMENT`] is among `environments`
+/// (`test_input_only_cells`); empty otherwise.
+///
+/// Built through [`package_cells`] from the policy reduced to its L1 tier,
+/// so it is an ordinary L1 cell except for `reason` and, when it executes,
+/// `test_filter`. Returned unprojected: evidence is applied after the filter
+/// is set, because [`cell_evidence`] reads it. The cell is built under the
+/// compatible generation, as the reference's default argument builds it.
+///
+/// # Errors
+///
+/// As [`package_cells`].
+pub fn test_input_only_cells(
+    record: &Object,
+    area: &str,
+    target_kinds: &[String],
+    environments: &[Object],
+    reason: &str,
+    test_filter: &str,
+) -> Result<Vec<Object>> {
+    let hosts: Vec<Object> = environments
+        .iter()
+        .filter(|entry| entry.str_of("name") == Some(TEST_INPUT_ENVIRONMENT))
+        .cloned()
+        .collect();
+    if hosts.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut l1_only = record.clone();
+    l1_only.insert("tiers", strings(["L1"]));
+    l1_only.insert("companion_suites", Json::Array(Vec::new()));
+    let generation = evidence_client::plan_contract::RESOLVED_PLAN_SCHEMA_VERSION;
+    let mut owned: Vec<Object> = package_cells(&l1_only, area, target_kinds, &hosts, &Overlay::default(), &[], generation)?
+        .into_iter()
+        .filter(|cell| cell.str_of("gate") == Some("L1"))
+        .collect();
+    for cell in &mut owned {
+        cell.insert("selection_reason", reason);
+        if cell.str_of("execution") == Some("execute") {
+            cell.insert("test_filter", test_filter);
+        }
+    }
+    Ok(owned)
+}

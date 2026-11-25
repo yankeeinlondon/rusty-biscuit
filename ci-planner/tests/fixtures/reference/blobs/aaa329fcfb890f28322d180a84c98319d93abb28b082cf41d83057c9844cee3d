@@ -1,0 +1,11 @@
+#[path = "support/adjacent_code_matrix.rs"]
+mod matrix;
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

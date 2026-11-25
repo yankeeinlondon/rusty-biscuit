@@ -1,0 +1,45 @@
+[package]
+name = "ci-planner"
+description = "Selects the CI cells a change requires and projects them onto the workflow's dispatch rows."
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+readme = "../README.md"
+autotests = false
+
+[lib]
+name = "ci_planner"
+path = "src/lib.rs"
+bench = false
+
+[dependencies]
+# The shared plan contract: strict JSON, canonical bytes, SHA-256 identities,
+# and `plan_contract` (plan versions, validation, policy dates).
+evidence-client = { path = "../../evidence-client/lib" }
+# Planned build keys (`planned_build_key`, XXH64) shared with `ci-build key`.
+biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, features = ["xx_hash"] }
+# `package_area_from_manifest_dir`: the area grouping CI fans out by.
+sniff = { path = "../../sniff/lib" }
+# Committed diffs for anchors and release comparisons, read from the object
+# database; pinned with `sniff`, `evidence-client`, and `repo-deps`.
+gix = { version = "=0.90.0", default-features = false, features = ["sha1", "parallel", "blob-diff", "revision"] }
+# The strict TOML reader for the baseline, toolchain, release config, and
+# manifests read directly.
+toml = "1"
+thiserror = "2"
+# The reference's `re` patterns (test markers, toolchain channel, the
+# test-input scanner); already in the workspace lock.
+regex = "1"
+
+[dev-dependencies]
+biscuit-test-harness = { path = "../../biscuit-test-harness" }
+# `test_toolkit::test_layout`, for the layout gate in the `l1` binary.
+test-toolkit = { path = "../../tools/test-toolkit" }
+tempfile = "3"
+
+[[test]]
+name = "l1"
+path = "tests/l1/main.rs"
+
+[package.metadata.ci.tests]
+tiers = ["L1"]

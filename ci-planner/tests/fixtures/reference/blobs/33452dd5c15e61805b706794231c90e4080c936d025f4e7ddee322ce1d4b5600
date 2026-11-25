@@ -1,0 +1,7 @@
+#[path = "../../../lib/tests/union_fixtures/mod.rs"]
+mod union_fixtures;
+#[test]
+#[test]
+#[test]
+#[test]
+#[test]

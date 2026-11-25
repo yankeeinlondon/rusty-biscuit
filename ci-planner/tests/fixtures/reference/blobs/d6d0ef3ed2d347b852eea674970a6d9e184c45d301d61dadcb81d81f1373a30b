@@ -1,0 +1,19 @@
+#[cfg(feature = "test-fixtures")]
+pub(crate) mod completion_fixture;
+pub(crate) mod control;
+pub(crate) mod exit;
+pub(crate) mod codex_app_server;
+pub(crate) mod pi_rpc;
+pub(crate) mod reader_join;
+pub(crate) mod spawn;
+pub(crate) mod stream_capture;
+#[cfg(test)]
+pub(crate) mod task_frame_fixtures;
+pub(crate) mod subagent_watchdog;
+pub(crate) mod termination;
+pub(crate) mod timeouts;
+pub(crate) mod watchdog;
+pub(crate) mod wiring;
+    #[test]
+    #[test]
+    #[test]
