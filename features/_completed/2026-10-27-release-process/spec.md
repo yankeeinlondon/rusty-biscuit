@@ -4,9 +4,9 @@ name: release-process
 date: 2026-10-27
 status: human-in-the-loop
 depends-on:
-  - 2026-11-06-release-path-repair
-  - 2026-10-28-publish
-  - 2026-11-13-r2-evidence
+- 2026-11-06-release-path-repair
+- 2026-10-28-publish
+- 2026-11-13-r2-evidence
 next_spec: 2026-11-06-publish-more-channels
 $schema:
   status: |-
@@ -30,181 +30,85 @@ $schema:
   implemented_by: string -> the agent who implemented the plan
 reviewed: true
 reviewed_by: codex/gpt-6.2-sol
-reviewed_on: "2026-11-19"
-review_iterations: 0
-implemented: false
+reviewed_on: 2026-11-19
+review_iterations: 3
+completed: true
+implemented: true
 needs_rulings: false
 rulings:
-  - id: release-gaps
-    decided_by: Ken Snyder
-    decided_on: 2026-11-12
-    decision: >-
-      No. A release needs a real qualifying pass for every required unit; an approved capability gap satisfies merge readiness only.
-  - id: release-evidence-scope
-    decided_by: Ken Snyder
-    decided_on: 2026-11-12
-    decision: >-
-      The selected packages plus the consumers the planner reports as affected by them; not the whole workspace.
-  - id: release-edit-reuse
-    decided_by: Ken Snyder
-    decided_on: 2026-11-12
-    decision: >-
-      The narrow equivalence rule: a release edit that the parsed diff guard proves changes only release files reuses its parent's evidence and is not tested again. Fixing the four version-pinned test groups is a prerequisite of that rule.
-  - id: shrink-to-prepare-and-guard
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      This spec shrinks to three deliverables: (a) making the four
-      version-pinned test groups version-agnostic (the earlier plan's Wave 1
-      test fixes), (b) the `release-guard` parsed-diff guard, and (c) the
-      local `release prepare` flow (commit list, AI release notes, editor,
-      version agreement, version and changelog edits), retargeted to open an
-      ordinary release-prep pull request. Dropped from this spec: the
-      evidence-triggered draft release proposal, the change-feed trigger,
-      `propose`, proposal markers and ownership, `verify-proposal`, release
-      pins uploaded through `gh release upload`, `select publish`, and the
-      readiness gate that checks `retention certify --release-pins`. Release
-      readiness, pinning, authorization, and publication belong to
-      2026-11-13-r2-evidence (ruling publish-means-release, publish check,
-      pins at `releases/{tag}`). This supersedes the body decision of
-      2026-11-07 ("evidence opens a release pull request"). Rulings
-      release-gaps and release-evidence-scope stand unchanged; their
-      enforcement now lives in r2's publish check. Ruling release-edit-reuse
-      stands and remains owned here.
-  - id: restore-draft-release-pr
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Amends shrink-to-prepare-and-guard. The evidence-triggered draft Release
-      PR is back in scope (ruling release-pr-approval of
-      2026-11-13-r2-evidence): when every OS passes at main's current commit,
-      the post-merge workflow opens a draft Release PR; the author accepts it
-      to publish, with no retest; a newer merge closes it. This spec owns the
-      Release PR's content (versions, changelog, release notes) and the
-      release-guard check that it changes only that generated release content;
-      editing any other source code or configuration file requires the normal
-      test cycle. release prepare remains for releases the author starts by
-      hand. Resolves required ruling guard-reuse-at-publish.
-  - id: guard-planner-placement
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The planner hook lands now in scripts/ci/affected_scope.py: one
-      conservative call to the Rust release-guard binary, used by both
-      pull-request and post-merge planning, so a conforming Release PR
-      (and the commit created by accepting it) schedules no tests. Any
-      error or nonconforming verdict leaves scheduling untouched. The
-      guard's logic stays in Rust; Python only invokes it.
-      2026-11-06-rust-ci-planner inherits the same contract.
-  - id: prepare-readiness-stop
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Moot under one release mechanism (ruling single-release-
-      mechanism): release prepare only works on an open draft Release
-      PR, which exists only once every OS has passed, so there is no
-      not-ready base to stop on.
-  - id: single-release-mechanism
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The automatic draft Release PR is the only way package versions change
-      for a release. When every OS passes at main's current commit, CI opens
-      the draft Release PR with the deterministic changelog and recommended
-      versions. release prepare (just release) does not open its own pull
-      request: it works on the open draft Release PR, checking it out so the
-      author can redraft notes with a local agent, edit them, and agree or
-      change each version, then pushing those edits to the Release PR, where
-      release-guard confirms they are release-only so nothing is retested.
-      The author then accepts the Release PR to publish. Amends
-      restore-draft-release-pr and shrink-to-prepare-and-guard.
-  - id: release-package-placement
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      A new release/ package area: a lean library, a separate lean
-      release-guard binary that CI planning builds from source, and a
-      release CLI with the interactive prepare subcommand. Nothing is
-      added to evidence-client; evidence-client may depend on the lean
-      library to check the guard verdict when a Release PR is accepted.
-  - id: notes-editor
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Moot: release prepare is removed (ruling remove-release-prepare).
-  - id: notes-agent-selection
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Moot: release prepare is removed (ruling remove-release-prepare).
-      Whether CI drafts AI release notes when it opens the draft Release
-      PR is a separate, not yet decided question.
-  - id: remove-release-prepare
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      There is no release prepare command, no just release recipe, and no
-      release CLI. The author changes an open draft Release PR directly (on
-      GitHub, or by pushing to its branch); release-guard confirms the edits
-      are release-only so nothing is retested. The release/ package area
-      holds only the lean library and the release-guard binary. Amends
-      single-release-mechanism and release-package-placement.
-  - id: ci-ai-release-notes
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      When CI opens the draft Release PR, an AI step drafts the release notes
-      from the commits and diffs since each package's last tag, using
-      prompts/release.md (new functionality, changed public interfaces with
-      migration guidance, fixes, and a suggested patch/minor/major bump), and
-      writes them into the Release PR. If the step fails or its key is
-      absent, the Release PR opens with release-plz's deterministic notes and
-      says so; a release is never blocked by it. The AI output is review
-      material only; release-guard still governs the Release PR's edits.
-  - id: ci-notes-provider
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      The CI release-notes step uses the Z.ai API with the model
-      glm-5.3-flash. Its key is the repository secret ZAI_API_KEY,
-      available only to the job that opens the draft Release PR; a
-      missing key, a rejected model ID, or any provider error falls back
-      to release-plz's deterministic notes (ruling ci-ai-release-notes).
-
-  - id: notes-location
-    decided_by: Claude (delegated by Ken Snyder)
-    decided_on: 2026-11-19
-    decision: >-
-      Release notes live in each package's changelog section, which
-      becomes the GitHub Release body; the pull request description only
-      mirrors them, so an edit made only to the description is not
-      published. release-guard already permits changelog edits.
-  - id: release-branch-prefix
-    decided_by: Claude (delegated by Ken Snyder)
-    decided_on: 2026-11-19
-    decision: >-
-      The draft Release PR keeps the release-plz- branch prefix;
-      release-guard decides by parsed content, not by branch name.
-  - id: format-only-manifest-edit
-    decided_by: Claude (delegated by Ken Snyder)
-    decided_on: 2026-11-19
-    decision: >-
-      A manifest edit that changes only formatting and bumps no version
-      is an ordinary change, not a release edit, and is scheduled
-      normally.
-
-  - id: proven-commit-record
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      Store one immutable record per draft Release PR in the evidence
-      store: the release job (evidence-operator) writes the repository,
-      PR number, proven commit H, and release-plz package set with a
-      conditional create-only write, so a retry cannot change them. The
-      guard and publication read it with the read-only credential. A
-      missing record plans normally and refuses publication; recovery is
-      a rerun from the original trusted inputs, or closing the draft and
-      recalculating from current main.
+- id: release-gaps
+  decided_by: Ken Snyder
+  decided_on: 2026-11-12
+  decision: No. A release needs a real qualifying pass for every required unit; an approved capability gap satisfies merge readiness only.
+- id: release-evidence-scope
+  decided_by: Ken Snyder
+  decided_on: 2026-11-12
+  decision: The selected packages plus the consumers the planner reports as affected by them; not the whole workspace.
+- id: release-edit-reuse
+  decided_by: Ken Snyder
+  decided_on: 2026-11-12
+  decision: 'The narrow equivalence rule: a release edit that the parsed diff guard proves changes only release files reuses its parent''s evidence and is not tested again. Fixing the four version-pinned test groups is a prerequisite of that rule.'
+- id: shrink-to-prepare-and-guard
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'This spec shrinks to three deliverables: (a) making the four version-pinned test groups version-agnostic (the earlier plan''s Wave 1 test fixes), (b) the `release-guard` parsed-diff guard, and (c) the local `release prepare` flow (commit list, AI release notes, editor, version agreement, version and changelog edits), retargeted to open an ordinary release-prep pull request. Dropped from this spec: the evidence-triggered draft release proposal, the change-feed trigger, `propose`, proposal markers and ownership, `verify-proposal`, release pins uploaded through `gh release upload`, `select publish`, and the readiness gate that checks `retention certify --release-pins`. Release readiness, pinning, authorization, and publication belong to 2026-11-13-r2-evidence (ruling publish-means-release, publish check, pins at `releases/{tag}`). This supersedes the body decision of 2026-11-07 ("evidence opens a release pull request"). Rulings release-gaps and release-evidence-scope stand unchanged; their enforcement now lives in r2''s publish check. Ruling release-edit-reuse stands and remains owned here.'
+- id: restore-draft-release-pr
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'Amends shrink-to-prepare-and-guard. The evidence-triggered draft Release PR is back in scope (ruling release-pr-approval of 2026-11-13-r2-evidence): when every OS passes at main''s current commit, the post-merge workflow opens a draft Release PR; the author accepts it to publish, with no retest; a newer merge closes it. This spec owns the Release PR''s content (versions, changelog, release notes) and the release-guard check that it changes only that generated release content; editing any other source code or configuration file requires the normal test cycle. release prepare remains for releases the author starts by hand. Resolves required ruling guard-reuse-at-publish.'
+- id: guard-planner-placement
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'The planner hook lands now in scripts/ci/affected_scope.py: one conservative call to the Rust release-guard binary, used by both pull-request and post-merge planning, so a conforming Release PR (and the commit created by accepting it) schedules no tests. Any error or nonconforming verdict leaves scheduling untouched. The guard''s logic stays in Rust; Python only invokes it. 2026-11-06-rust-ci-planner inherits the same contract.'
+- id: prepare-readiness-stop
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'Moot under one release mechanism (ruling single-release- mechanism): release prepare only works on an open draft Release PR, which exists only once every OS has passed, so there is no not-ready base to stop on.'
+- id: single-release-mechanism
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'The automatic draft Release PR is the only way package versions change for a release. When every OS passes at main''s current commit, CI opens the draft Release PR with the deterministic changelog and recommended versions. release prepare (just release) does not open its own pull request: it works on the open draft Release PR, checking it out so the author can redraft notes with a local agent, edit them, and agree or change each version, then pushing those edits to the Release PR, where release-guard confirms they are release-only so nothing is retested. The author then accepts the Release PR to publish. Amends restore-draft-release-pr and shrink-to-prepare-and-guard.'
+- id: release-package-placement
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'A new release/ package area: a lean library, a separate lean release-guard binary that CI planning builds from source, and a release CLI with the interactive prepare subcommand. Nothing is added to evidence-client; evidence-client may depend on the lean library to check the guard verdict when a Release PR is accepted.'
+- id: notes-editor
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'Moot: release prepare is removed (ruling remove-release-prepare).'
+- id: notes-agent-selection
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'Moot: release prepare is removed (ruling remove-release-prepare). Whether CI drafts AI release notes when it opens the draft Release PR is a separate, not yet decided question.'
+- id: remove-release-prepare
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: There is no release prepare command, no just release recipe, and no release CLI. The author changes an open draft Release PR directly (on GitHub, or by pushing to its branch); release-guard confirms the edits are release-only so nothing is retested. The release/ package area holds only the lean library and the release-guard binary. Amends single-release-mechanism and release-package-placement.
+- id: ci-ai-release-notes
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: When CI opens the draft Release PR, an AI step drafts the release notes from the commits and diffs since each package's last tag, using prompts/release.md (new functionality, changed public interfaces with migration guidance, fixes, and a suggested patch/minor/major bump), and writes them into the Release PR. If the step fails or its key is absent, the Release PR opens with release-plz's deterministic notes and says so; a release is never blocked by it. The AI output is review material only; release-guard still governs the Release PR's edits.
+- id: ci-notes-provider
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: The CI release-notes step uses the Z.ai API with the model glm-5.3-flash. Its key is the repository secret ZAI_API_KEY, available only to the job that opens the draft Release PR; a missing key, a rejected model ID, or any provider error falls back to release-plz's deterministic notes (ruling ci-ai-release-notes).
+- id: notes-location
+  decided_by: Claude (delegated by Ken Snyder)
+  decided_on: 2026-11-19
+  decision: Release notes live in each package's changelog section, which becomes the GitHub Release body; the pull request description only mirrors them, so an edit made only to the description is not published. release-guard already permits changelog edits.
+- id: release-branch-prefix
+  decided_by: Claude (delegated by Ken Snyder)
+  decided_on: 2026-11-19
+  decision: The draft Release PR keeps the release-plz- branch prefix; release-guard decides by parsed content, not by branch name.
+- id: format-only-manifest-edit
+  decided_by: Claude (delegated by Ken Snyder)
+  decided_on: 2026-11-19
+  decision: A manifest edit that changes only formatting and bumps no version is an ordinary change, not a release edit, and is scheduled normally.
+- id: proven-commit-record
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: 'Store one immutable record per draft Release PR in the evidence store: the release job (evidence-operator) writes the repository, PR number, proven commit H, and release-plz package set with a conditional create-only write, so a retry cannot change them. The guard and publication read it with the read-only credential. A missing record plans normally and refuses publication; recovery is a rerun from the original trusted inputs, or closing the draft and recalculating from current main.'
+implemented_by: claude/opus
 ---
 
 # The Release Process

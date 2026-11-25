@@ -2,10 +2,177 @@
 kind: plan
 created: 2026-11-19
 status: planned
-phase: 1
+phase: 6
 total_phases: 5
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- sniff/lib/src/network/mod.rs
+docs_updated_during_phase_1:
+- schematic/fixes/2026-10-12-windows-aws-lc-entropy-abort/spec.md
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1:
+- .claude/skills/os/macos.md
+source_files_during_phase_2:
+- release/lib/src/lib.rs
+- release/lib/src/manifests.rs
+- release/lib/Cargo.toml
+- release/lib/tests/contracts.rs
+- release/lib/examples/version_bump_check.rs
+- release/guard/src/main.rs
+- release/guard/Cargo.toml
+- release/guard/tests/committed.rs
+- Cargo.lock
+docs_updated_during_phase_2:
+- release/docs/guard.md
+- release/docs/dependencies.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2: []
+packages:
+- sniff
+- release
+- release-guard
+- test-toolkit
+- repo-deps
+- evidence-store
+- evidence-client
+- evidence-client-cli
+source_files_during_phase_3:
+- .github/actions/draft-release-notes/action.yml
+- .github/actions/draft-release-notes/notes.ts
+- .github/actions/draft-release-notes/notes.test.ts
+- .github/actions/draft-release-notes/package.json
+- .github/lib/strict-json/json.ts
+- .github/lib/strict-json/loader.ts
+- .github/lib/strict-json/package.json
+- .github/actions/setup-release-plz/action.yml
+- .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
+- .github/workflows/release-plz.yml
+- .github/workflows/release-publication.yml
+- scripts/ci/release_path.py
+- prompts/release.md
+- release/guard/tests/draft_content.rs
+- release/guard/tests/fixtures/draft-report/report.json
+- release/guard/tests/fixtures/draft-report/edit.json
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- tools/evidence-store/src/contracts/json.ts
+- tools/evidence-store/src/contracts/loader.ts
+docs_updated_during_phase_3:
+- docs/releases.md
+- release/docs/guard.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+- .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/os/windows.md
+source_files_during_phase_4:
+- evidence-client/lib/src/release/comparison.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/proposal.rs
+- evidence-client/lib/src/release/reviewed.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/tests/l1/release_comparison.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/tests/l1/release.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/schema.py
+- scripts/ci/release_path.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_schema.py
+- scripts/ci/test_local_evidence.py
+- .github/ci/schemas/contract.json
+- .github/workflows/ci.yml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+docs_updated_during_phase_4:
+- evidence-client/docs/release.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/overview.md
+- docs/cicd/schema-versions.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+docs_created_during_phase_4: []
+skills_files_updated_during_phase_4:
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_5:
+- scripts/ci/release_path.py
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+docs_updated_during_phase_5:
+- docs/releases.md
+- docs/cicd/release-planning.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/schema-versions.md
+- evidence-client/docs/release.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+- .claude/skills/rust-devops/ci-cd.md
+source_code:
+- .github/actions/draft-release-notes/action.yml
+- .github/actions/draft-release-notes/notes.test.ts
+- .github/actions/draft-release-notes/notes.ts
+- .github/actions/draft-release-notes/package.json
+- .github/actions/setup-release-plz/action.yml
+- .github/actions/setup-release-plz/release-plz-0.4.3-draft-report.patch
+- .github/ci/schemas/contract.json
+- .github/lib/strict-json/json.ts
+- .github/lib/strict-json/loader.ts
+- .github/lib/strict-json/package.json
+- .github/workflows/ci.yml
+- .github/workflows/release-plz.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/tests/l1/release.rs
+- evidence-client/lib/src/github.rs
+- evidence-client/lib/src/release.rs
+- evidence-client/lib/src/release/comparison.rs
+- evidence-client/lib/src/release/proposal.rs
+- evidence-client/lib/src/release/reviewed.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/release.rs
+- evidence-client/lib/tests/l1/release_comparison.rs
+- prompts/release.md
+- release/guard/Cargo.toml
+- release/guard/src/main.rs
+- release/guard/tests/committed.rs
+- release/guard/tests/draft_content.rs
+- release/guard/tests/fixtures/draft-report/edit.json
+- release/guard/tests/fixtures/draft-report/report.json
+- release/lib/Cargo.toml
+- release/lib/examples/version_bump_check.rs
+- release/lib/src/lib.rs
+- release/lib/src/manifests.rs
+- release/lib/tests/contracts.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/release_path.py
+- scripts/ci/schema.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_local_evidence.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_schema.py
+- sniff/lib/src/network/mod.rs
+- tools/evidence-store/src/contracts/json.ts
+- tools/evidence-store/src/contracts/loader.ts
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+documentation:
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/release-planning.md
+- docs/cicd/schema-versions.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/release.md
+- release/docs/dependencies.md
+- release/docs/guard.md
+- schematic/fixes/2026-10-12-windows-aws-lc-entropy-abort/spec.md
+implemented: true
+completed_phase: 5
 ---
 
 # Release process implementation plan
@@ -53,101 +220,101 @@ Default for every invalid shape is a located error, no equivalence, no provider 
 
 ### Wave 1 — Independent version repairs
 
-- [ ] **Queue versions**
+- [x] **Queue versions**
   - Update `cli_shows_version` and `cli_short_version_works` in `queue/cli/tests/cli_integration.rs`. From `queue/` run `just test -E 'test(=cli_shows_version) | test(=cli_short_version_works)'`.
-- [ ] **Unchained version**
+- [x] **Unchained version**
   - Update `test_version` in `unchained-ai/cli/tests/cli.rs`. From `unchained-ai/` run `just test -E 'test(=test_version) & package(unchained-ai-cli)'`.
-- [ ] **Sniff banner**
+- [x] **Sniff banner**
   - Update `help_output_snapshot` and its snapshot in `sniff/cli/tests/l1/`. Run `just test -E 'test(=snapshots::help_output_snapshot) & package(sniff-detection-cli)'` from `sniff/`.
-- [ ] **Extractor goldens**
+- [x] **Extractor goldens**
   - Update `tree-hugger/lib/src/{lib.rs,shared/schema_v2/mod.rs}`, `tree-hugger/cli/tests/symbols/golden.rs` and the `symbols.json` and `symbols.jsonl` goldens. Run `just test -E 'test(=golden::json_symbols_over_multi_match_the_golden) | test(=golden::jsonl_symbols_over_multi_match_the_golden)'` from `tree-hugger/`.
 
 ### Checkpoint 1
 
-- [ ] **Verify current versions**
+- [x] **Verify current versions**
   - Collect passing results from all four groups and confirm the modified snapshots preserve all version-independent fields.
 
 ## Phase 2 — Build and verify the release guard
 
-- [ ] **Scaffold release area**
+- [x] **Scaffold release area**
   - Register the two crates in root `Cargo.toml` and update the root lockfile. Set `publish = false`, canonical area Just recipes, CI L1 metadata, the area README and dependency documentation. Keep `release` independent of evidence-client and HTTP, and use `gix`, `toml`, `semver`, `globset`, `serde`, `serde_json`, `thiserror` and the changelog parser. Put module wiring and shared verdict/path types in `release/lib/src/lib.rs` before dispatching the module work.
 
 ### Wave 2 — Independent guard modules
 
-- [ ] **Read Git trees**
+- [x] **Read Git trees**
   - Implement `git.rs` for isolated Git object access, exact commit and tree identities, and raw path/mode enumeration. Test dirty checkout, CRLF checkout, unreadable object, deletion, addition, executable change and symlink refusal with temporary Git repos. Use existing `git_metadata` tests as the Git-object parity model.
-- [ ] **Validate Cargo manifests**
+- [x] **Validate Cargo manifests**
   - Implement `manifests.rs` and its real-tool fixtures for eligibility, exact manifest/dependency equality, inherited/renamed target dependencies and located malformed input. Include a dev or build dependency incompatible after the bump and a build-metadata-only edit.
-- [ ] **Compare lock graphs**
+- [x] **Compare lock graphs**
   - Implement `lockfile.rs` and tests for matching substitution, version-qualified edges, same-name external entries, changed registry version/source/checksum/edge/format, duplicate edges and unresolved identities.
-- [ ] **Verify changelog sections**
+- [x] **Verify changelog sections**
   - Implement `changelog.rs` with read/replacement spans and preserve the historical body. Cover first creation, edited prose, version override, invalid heading, historical rewrite, unrelated reference changes, and heading-like text inside a fence.
 
 ### Wave 3 — Independent verification tools
 
-- [ ] **Assemble guard command**
+- [x] **Assemble guard command**
   - Assemble the modules behind `release::check` in `guard.rs` and the thin binary. Build Git-object fixtures covering a release-plz-shaped edit, valid author overrides including dependencies and lockfile, formatting within a valid bump, an independent format-only edit, ineligible bump, root change, extra paths, rename, branch spoofing, and every outcome in the input matrix. Assert only versioned data on stdout and 0/1/2 exit codes.
-- [ ] **Add bump rehearsal**
+- [x] **Add bump rehearsal**
   - Add `just -f release/justfile test-version-bumps`, wrapping a private Rust example `release/lib/examples/version_bump_check.rs`, with `test-toolkit`/temporary-directory support for host-independent paths and cleanup. Copy tracked files from the current checkout plus untracked nonignored files, including the just-edited fixtures and excluding build outputs and Git admin files. Initialize a scratch Git repository for tools requiring Git discovery. Use Git with NUL-delimited file lists only at the rehearsal's copy boundary, preserve executable bits and symlinks without following them, and reuse the invocation's existing Cargo target directory. Bump `queue-cli`, `unchained-ai-cli`, `sniff-detection-cli`, `tree-hugger`, and `tree-hugger-cli` by one patch, updating existing incompatible path requirements and replacing corresponding local lock entries and qualified edges. Check the semantic lock delta with the Phase 2 lock comparator and run the Phase 1 filters through their area recipes with `--locked --offline`. Require pre-cached dependencies and run with Git prompts disabled. Keep all writes under the temporary copy or ordinary build cache. The recipe is local and opt-in, with no CI suite registration.
 
 ### Checkpoint 2
 
-- [ ] **Prove guard prerequisites**
+- [x] **Prove guard prerequisites**
   - Run `just test` and `just lint` in `release/` and run the opt-in bump rehearsal. Confirm the lean guard dependency tree with `cargo tree --locked -p release-guard`. The prerequisite test groups and guard pass before CI can use equivalence.
 
 ## Phase 3 — Generate and validate draft content
 
 ### Wave 4 — Calculation and provider
 
-- [ ] **Export calculation report**
+- [x] **Export calculation report**
   - Add the second release-plz patch and modify the setup action cache/test steps. Enable the draft-report mode only in the protected calculation and its dry run. Extend `release_path.py::_command_update` to pass through `--draft-report`, covering history selection, paths, no selection, first-release bump, dependency-only bumps and renamed historical manifests. Add a fixture from the pinned patched tool with a first release, a tagged package, a reverted change and a dependency-induced selection. Keep release calculation and output validation in disposable copies.
-- [ ] **Draft scoped notes**
+- [x] **Draft scoped notes**
   - Add `prompts/release.md` and the provider adapter. The prompt asks for functionality, changed public interfaces and migration steps, fixes and one bump suggestion. Implement Rule 16 with a dependency-injected transport in tests. Exercise success, missing key/prompt/history, provider/model refusal, timeout, truncation, malformed or unusable output and attempted extra headings. Test per-package fallback with successful siblings. Run the provider fixtures with `node --experimental-strip-types --test .github/actions/draft-release-notes/notes.test.ts`. No fixture calls the provider. Ensure the action uses only the trusted prompt and bytes obtained from the verified calculation's committed inputs.
 
 ### Draft assembly
 
-- [ ] **Assemble draft content**
+- [x] **Assemble draft content**
   - Add the private `release_path.py draft-content --repo DIR --head H --report PATH [--notes PATH] --output PATH` operation. With the report alone it validates the guarded deterministic commit and writes a draft summary. After the notes step it joins the report and validated notes against that same deterministic commit and passes exact section spans to the TypeScript splicer. Return `{schema_version:1,base,head,packages,body}` with package names and provenance metadata sorted by name. Make that narrow command private to the hosted notes/content path, with TypeScript splice logic receiving byte offsets and revalidating the output through the guard. Preserve deterministic bytes on fallback. Stage the draft content in the disposable calculation checkout and guard the resulting candidate commit against H. Build the PR description from that result, with package names/versions and provider or deterministic notes source. Guard both deterministic calculation and final draft. Failure in validated notes application restores the deterministic section before the second guard.
 
 ### Checkpoint 3
 
-- [ ] **Rehearse draft calculation**
+- [x] **Rehearse draft calculation**
   - Extend `release-plz.yml::release-dry-run` locally through the existing dry-run fixtures so the report, guarded diff and fallback PR description can be inspected without a release credential. Exercise an AI-success fixture and verify that its returned bump does not alter versions. Assert no proposed draft for an empty selection and a calculation error for ineligible, changelog-only or root-manifest changes.
 
 ## Phase 4 — Connect trusted comparison and CI planning
 
 ### Wave 5 — Planner and provenance
 
-- [ ] **Verify release provenance**
+- [x] **Verify release provenance**
   - Implement the paired r2 record and comparison contract (Rules 11–12) in the existing evidence-client entry points. Use fake forge and memory store fixtures for conditional creation, retries, missing and foreign records, concurrency, App identity, current/stale base, force-pushed head, merge, squash and linear rebase; a retargeted base, a later tip and any accepted-tree mismatch fail provenance.
-- [ ] **Project guard verdict**
+- [x] **Project guard verdict**
   - Implement the narrow invocation and exact comparison in `affected_scope.py::{main,coverage_anchor_groups,calculate_scope}`, retaining the existing input detector and policy corrections. Add v7 metadata validation in `schema.py`, regenerate `.github/ci/schemas/contract.json`, and extend `test_affected_scope.py` and `test_resolved_plan.py`. Fixture tests inject the comparison adapter and fake only external process results. Include a real guard fixture for the full admissible handoff. Cover older range that touches the same lockfile, exact-H anchor, older anchor, full anchor fallback, reopened cell, known embedded/test input, explicit full dispatch, scope receipt refusal, malformed verdict, ordinary PR and zero execution cells on a fully proven release.
 
 ### Workflow projection
 
-- [ ] **Report guard check**
+- [x] **Report guard check**
   - Wire fresh scope, trusted build, read-only comparison and `Release guard` projection into `ci.yml`. Fetch immutable candidate objects without building guard code from the PR. Grant only pull-request read in scope alongside its existing permissions. Keep untrusted candidate strings out of inline shell and escape annotation bodies. Use the published plan for guard job output through each PR synchronization. Keep `ci-gate`'s fold and add the job to its dependencies. Extend `tools/test-toolkit/tests/ci_workflow_contracts.rs` and the existing companion suites with trust-source, exact-SHA, secret separation and no-unplanned-work assertions.
 
 ### Checkpoint 4
 
-- [ ] **Verify CI projection**
+- [x] **Verify CI projection**
   - Run `python3 scripts/ci/test_affected_scope.py`, `python3 scripts/ci/test_resolved_plan.py` and `python3 scripts/ci/test_schema.py` and the focused Rust workflow contracts via `cargo nextest run --locked -p test-toolkit --test ci_workflow_contracts -E 'test(release) | test(plan_schema)'`. The root `just test` accepts package selectors only, so the focused workflow run uses nextest directly. From `evidence-client/` run `just test`. Check both rejection and success with a written plan and the same projected job result. The production job becomes eligible when the trusted guard and record reader are present in the main checkout. Fixture activation exercises the same branch without a publication credential.
 
 ## Phase 5 — Integrate publication and validate the rollout
 
-- [ ] **Connect draft lifecycle**
+- [x] **Connect draft lifecycle**
   - Wire the r2 protected creation job to calculate at H, call the canonical release plan and readiness reader for the reported package set, draft notes, prove the final edit and recheck current main immediately before opening. Serialize with the existing `r2-release-publication` concurrency group. Mint the App token only at the write boundary, open a draft with the configured prefix, and create the immutable record with the protected writer. Recheck main after the write and close a stale draft from verified provenance. A newer ordinary merge closes the verified stale draft, and a same-H rerun preserves edits. A stale H or credential/record error cannot authorize release. Keep `evidence-ingest.yml`'s post-merge call and protected dispatch as the orchestration entry points. Exercise all write calls through the in-memory fixture path.
-- [ ] **Bind accepted publication**
+- [x] **Bind accepted publication**
   - Connect r2's `release/{readiness,authorize,reconcile,publication}.rs` and `contracts/release_manifest.rs` to the Rule 17 handoff. Run publication against authorized A with the existing per-package command and recovery logic. Assert in the release-path driver that a tag and body would use A, with the accepted author edit from the correct version heading and no use of PR-body prose. Cover selection mismatch, unusable tag, conflicting H evidence, no authorization on ready-for-review alone, stale calculation during the provider call, replay after the first authorized tag, and a fixture publication refusal on an embedded/read changelog. Keep existing distribution-proof validation, release authority, bootstrap path and crates.io disablement.
 
 ### Wave 6 — Independent closure work
 
-- [ ] **Document release behavior**
+- [x] **Document release behavior**
   - Update `docs/releases.md`, `docs/cicd/{release-planning,evidence-ingestion,schema-versions}.md`, the resolved-plan schema docs, `evidence-client/docs/release.md` and the rust-devops skill. Coordinate schema-doc ownership with Phase 4. Explain the author workflow, draft edit/version constraints, recovery and fallback, exact comparison/coverage preservation, publication proof at H and A, and intentional version-dependent output and tree-hugger cache misses. Keep current behavior in the docs and record the first-release generator detail and r2 contract adjustments in the implementation log.
-- [ ] **Rehearse release handoff**
+- [x] **Rehearse release handoff**
   - Run focused release workflow contracts, the release/evidence-client L1 suites, linters and the credential-free dry-run fixture. Verify configured changelogs, valid version edits, fallback text, unchanged older entries and final published content from A. Verify with Git fixtures that candidate scripts cannot return an accepted guard result or bypass the planner via a scope receipt. Use the Phase 2 local bump results for final evidence. The handoff rehearsal covers the changed workflow and authorization surfaces. Do not trigger a live release or full-scope hosted CI for this rehearsal.
 
 ### Checkpoint 5
 
-- [ ] **Record implementation proof**
+- [x] **Record implementation proof**
   - In the implementation log record commands and results, an example guard verdict, a valid and rejected canonical-plan projection, the dry-run release inventory and example draft descriptions for drafted and deterministic notes. Include evidence for every Summary item. Production rollout uses the existing protected main workflows after review. This implementation ends ready for review with `plan.md` checked off and the feature in its active directory.
