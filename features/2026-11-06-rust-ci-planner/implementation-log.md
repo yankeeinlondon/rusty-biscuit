@@ -1,0 +1,937 @@
+---
+spec: /Volumes/coding/rusty-biscuit/features/2026-11-06-rust-ci-planner/spec.md
+plan: /Volumes/coding/rusty-biscuit/features/2026-11-06-rust-ci-planner/plan.md
+implemented_by: claude/opus
+started_phase: '1'
+source_files_during_phase_1:
+- ci-planner/tests/fixtures/reference/capture.py
+- ci-planner/tests/fixtures/reference/harness.py
+- ci-planner/tests/fixtures/reference/manifest.json
+- ci-planner/tests/fixtures/reference/cases/
+- ci-planner/tests/fixtures/reference/blobs/
+- scripts/ci/test_affected_scope.py
+docs_updated_during_phase_1:
+- docs/topics/ci-cd.md
+- docs/cicd/test-inputs.md
+- .github/ci/README.md
+docs_created_during_phase_1:
+- ci-planner/tests/fixtures/reference/README.md
+skills_files_updated_during_phase_1:
+- .claude/skills/rust-devops/ci-cd.md
+packages:
+- repo-deps
+decisions_for_review:
+- |-
+  The reference baseline is branch commit 8c245898a (feat/fuzz-infra-release), not main (e94a4a2ea).
+  The plan says to freeze current behavior, but main's environment table still schedules Windows and
+  WSL2 on `schedule`, while this branch carries the landed post-merge push schedule the Rust planner
+  must reproduce. Alternative: freeze main and recapture after merge. If the branch's schedule changes
+  before merge, recapture the corpus with `capture.py` (one command) and review the plan differences.
+- |-
+  The corpus lives in a new directory, ci-planner/tests/fixtures/reference/, ahead of the ci-planner crate.
+  The alternatives were the evidence-client differential fixtures or the release-plan fixtures. Both are
+  owned by other packages, and the Rust port will read this corpus from its own tests. If the crate is
+  named or placed differently in Phase 2, the directory moves and four links (the README, the docs, the
+  skill, and test_affected_scope.py's REFERENCE_CORPUS) change with it.
+- |-
+  Corpus size: 2,426 content-addressed blobs, about 60 MB loose and about 10 MB in a Git pack.
+  `pr-claudine-all-os` alone adds about 10 MB because it reads most of the workspace.
+  The alternatives were a compressed bundle (opaque to diffs) or dropping the largest real cases (losing
+  deletion, rename, and all-os coverage). If the size is unacceptable, drop or narrow that case and run
+  `capture.py` again; nothing else depends on the blob count.
+- |-
+  Stored inputs are minimized, not full files. Markdown keeps only its `::file` lines; a Rust file the
+  search cannot match keeps its module lines, their attributes, and its test markers. Each case is kept
+  at the first minimization level that replays byte-identically (structure, then markdown, then none).
+  The alternative was storing full files, which made the corpus about 227 MB. The risk: a Rust planner
+  that reads more of a file than Python does could see a minimized file and decide differently. In that
+  case, recapture at `none` for the affected case.
+- |-
+  The corpus guard runs inside scripts/ci/test_affected_scope.py (PlannerReferenceCorpusTests, one test
+  per case). That adds about 28 s to the companion Python suite. The alternative was only the
+  standalone `capture.py --check`, which no CI path runs. Once the Python planner retires, the guard
+  moves to the Rust crate's tests.
+- |-
+  `evidence-client verify` and `release-guard check` are answered by fixed, canned outputs recorded in
+  each case, not by running the real tools. That keeps the corpus free of R2, the network, and binary
+  versions. The trade-off is that the corpus checks the planner's handling of those answers, not the
+  tools themselves (their own suites cover them).
+- |-
+  The `--proven-event` argument is exercised by `push-darkmatter-proven` and both `a816f1447` cases,
+  even though the inventory found no production caller that passes it. The spec's a816f1447 shape
+  needs a proven push. If Phase 2 retires the flag, those cases are rewritten to prove the push the
+  way the replacement interface does, and the frozen plans should not move.
+- |-
+  The real deletion/rename case uses claudine commit 34a581e8f with `ci:all-os`. It is a branch commit
+  carrying both deletions and renames; any such commit would serve.
+- |-
+  The two a816f1447 cases are synthetic: a two-package alpha-core/beta-app workspace with the landed
+  environment table, running the real cargo metadata and Git. Reproducing the 2026 commit a816f1447
+  itself against today's planner would mix in unrelated workspace drift. The log's historical-bug
+  section records the corrected behavior.
+message_to_agent: |-
+  Phase 2 starts from the frozen corpus in ci-planner/tests/fixtures/reference/. Read its README first.
+  manifest.json names the reference planner by Git blob and SHA-256, because the working tree holds
+  uncommitted affected_scope.py, schema.py, and release_path.py edits from other in-flight work. Do not
+  attribute those edits to this feature.
+  Each case's tapes include the `ci-build key` request and answer pairs; use them as build-key test vectors.
+  calculate_scope's differ, reader, base_lockfile, and base_ref parameters are dead (see the inventory),
+  so do not port diff_against or read_at_ref.
+  The baseline is branch commit 8c245898a, not main.
+  plan_contract.rs and a sniff package-area API do not exist yet.
+  Validate with `python3 -I ci-planner/tests/fixtures/reference/capture.py --check` (19 cases, about 28 s).
+completed_phase: 1
+---
+
+# Implementation Log for 2026-11-06-rust-ci-planner (6 phases)
+
+## Phase 1
+
+Phase 1 freezes the planning contract: the rule, caller and test inventory, a
+self-contained reference corpus replayed against the Python planner without a
+live service, and the current planning rules in `docs/`.
+
+### Reference scope and baseline
+
+- **Handoff tree.** Rule 1 asks for the landed R2 handoff. In this checkout
+  that is the branch `feat/fuzz-infra-release`, whose commit `b20d8408b`
+  (`ci(repo): roll out the R2 evidence pipeline`) and its successors carry
+  the landed post-merge schedule: `.github/ci/environments.json` schedules
+  `windows-latest` and `wsl2-ubuntu` on `push` and `workflow_dispatch`.
+  `main`'s tip at capture (`e94a4a2ea`) still schedules them on `schedule`, so
+  `main` is **not** the baseline. The reference head is `8c245898a`.
+- **Reference planner.** The working tree carries uncommitted edits to
+  `scripts/ci/affected_scope.py`, `schema.py`, and `test_affected_scope.py`
+  (release comparison and distribution work already on this branch, not
+  made by this phase). The corpus therefore names each planner file by Git
+  blob and SHA-256 of the bytes it read, in
+  `ci-planner/tests/fixtures/reference/manifest.json` (`reference.files`,
+  `reference.uncommitted_reference_files`). The digests in that manifest are
+  the frozen reference; `--check` reports any drift.
+- **Exact active versions.** Resolved plan: written version 10, readable 10
+  and 11 (11 is the reporting generation the activation selects); build key 1
+  (`build_key.KEY_SCHEMA_VERSION`); environment table 3; anchor input 1;
+  release packages 1; scope receipt 1 (the note transport this feature
+  retires). Evidence verifier: `evidence-client` 0.1.0 (lib and CLI).
+  Gate-input policy: `scripts/ci/gate-input-policy.json`, SHA-256
+  `22cbca4836d7d60adbccf7a7579a86fdba3eec45521b47dd52ad0246e5a020dc`, which is
+  exactly `git_inputs/policy.rs::policy_digest` (SHA-256 of the file bytes).
+  Policy date for every case: 2026-11-25.
+- **Live prerequisites observed.** `.github/ci/evidence-authority.json` says
+  `notes` ("Bootstrap and migration staging"), and `evidence_client.py
+  authority` on this host reports `paused` (the committed state at main's
+  tip is unreadable here). There is no `.github/ci/evidence-client-pin.json`.
+  Rule 1 requires R2 authority for *deployment*, not for implementation, so
+  this does not block Phase 1; it stays on the Phase 6 production checklist.
+  `.github/workflows/evidence-client-bootstrap.yml` still exists and still
+  calls the planner with `--release-packages-file` (line 131).
+
+### Predecessor interfaces this port consumes
+
+| Interface | Where | Used for |
+| --- | --- | --- |
+| `VerificationRequest`, `VerificationResult`, `CellState` | `evidence-client/lib/src/qualification/mod.rs:59,344,204` | Rule 9 bound decisions |
+| `put_plan`, `get_plan`, `PLAN_SIZE_LIMIT` (8 MiB) | `evidence-client/lib/src/storage/plans.rs`, `qualification` | Rule 10 selection bytes |
+| inbox manifest and transport | `evidence-client/lib/src/inbox/manifest.rs`, `inbox_transport.rs` | Rule 11 selection attachment |
+| anchors (`evidence-client anchors read --event push`) | `evidence-client/lib/src/anchors*`, `ci.yml` scope job | Rule 8 per-anchor groups |
+| retention rounds and supersession | `evidence-client/lib/src/retention*` | Rule 12 plan sweep |
+| authority and activation (`evidence_client.py authority`, `activation`) | `scripts/ci/evidence_client.py`, `evidence-client/lib/src/activation.rs` | Rule 10 authority gate |
+| gate-input policy digest | `evidence-client/lib/src/git_inputs/policy.rs:55` | Rule 6 digest match |
+| canonical JSON and identity | `evidence-client/lib/src/canonical*` | Rule 4 canonical bytes |
+
+`evidence-client/lib/src/plan_contract.rs` does not exist yet (Phase 2), and
+`sniff` has no public `package_area_from_manifest_dir`; the rule is the
+private `make_package_area` in `sniff/lib/src/filesystem/repo/detection.rs`.
+
+### Reference corpus
+
+Location: `ci-planner/tests/fixtures/reference/` (`README.md`, `capture.py`,
+`harness.py`, `manifest.json`, `cases/<name>/{case.json,plan.json,stdout.json}`,
+`blobs/`). 19 cases: 17 on real commits of the handoff branch, whose table carries
+the landed push schedule, and 2 on a synthetic two-package workspace. 17
+produce a plan; 2 are refusals. Every case replays
+byte-identically with `PATH=/nonexistent` (no Git, Cargo, or network):
+`python3 -I ci-planner/tests/fixtures/reference/capture.py --check` → 19 `ok`
+in 28 s. Mutating one input (WSL2's `events` in the stored table) or removing
+the `cargo metadata` tape makes the replay fail with named differences, so
+the check is load-bearing.
+
+| Case | Request (argv form) | Covers |
+| --- | --- | --- |
+| `pr-docs-hook` | hook PR form, `--arguments-file` | documents select only readers; legacy stdout |
+| `pr-darkmatter-ci` | `ci.yml` PR form, lists in argv | source ownership; Linux dependents check |
+| `pr-claudine-all-os` | `--all-environments`, argument file | six deletions and renames; four environments |
+| `push-tooling` | push, argument file | Just recipe and tooling are no blanket trigger |
+| `pr-feature-resolved` | PR, `--resolved-plan` | 82 paths with a rename (`R093`) |
+| `push-darkmatter-proven` | push, `--proven-event pull_request` | real a816f1447 shape |
+| `post-merge-full-recovery` | `--full-recovery-anchors api-failure`, authority `paused` | missing-anchor full coverage |
+| `post-merge-certified-anchor` | `--anchors`, generation 11, authority `r2`, fixed verifier | per-anchor diff; 72 inherited Windows cells |
+| `post-merge-reopened-cell` | same, verifier blocks `biscuit-file` L1 on Windows | inherited cell reopens and executes |
+| `dispatch-full` | `--all --resolved-plan` (promotion form) | full workspace |
+| `seed-windows-wsl2` | `--all --environment windows-latest --environment wsl2-ubuntu` | explicit seed subset; Linux joins cell-less |
+| `release-readiness` | `--release-packages-file` (`evidence-client-cli`, `sniff`) | readiness list and eligibility |
+| `release-guard-rejected` | `--release-comparison` + guard verdict `rejected` (exit 1) | guard refusal keeps ordinary scope, records verdict |
+| `release-guard-error` | same, guard exits 2 | `unavailable` comparison keeps ordinary scope |
+| `apply-hook-evidence` | `--apply-to` + accepted cells + rejections | carried-plan overlay reads no checkout |
+| `refuse-environment-without-all` | `--environment` without `--all` | usage error, exit 2, no plan |
+| `refuse-malformed-anchors` | anchor document repeating an environment | located error, exit 1, no plan |
+| `a816f1447-proven-push` | synthetic two-package workspace, proven push | corrected behavior of a816f1447 |
+| `a816f1447-unproven-push` | same, unproven push | exactly one Linux check with `dependents: ["beta-app"]` |
+
+**Expected corrected behavior of historical bugs** (the corpus freezes the
+repaired output, never the failing one):
+
+- *a816f1447* (pushes to `main` failing `cell-contract-mismatch: the plan knows
+  no environment 'ubuntu-latest'`): on a push its pull request proved, Linux
+  owns no cells, so no dependents check is planned. Frozen output of
+  `a816f1447-proven-push`: `proven_environments` = macOS; `producing_environments`
+  = Linux for WSL2; cells only on Windows and WSL2 L1; builds `alpha-core` on
+  Linux consumed by WSL2 only, and on Windows; rows `test: 1, wsl: 1`, no
+  `check`; `reverse_dependencies` still `["beta-app"]`. The real-tree
+  equivalent, `push-darkmatter-proven`, has the same shape. Linux appears as a
+  producer, not as proven, because WSL2 needs its archive.
+- *PR 92/93* (BSD `xargs` split a 5,439-argument diff and lost `--deleted`):
+  the argument-file form is used by the hook cases, with deletions and renames.
+- *PR #39* (a lockfile or manifest edit escalated to the whole workspace):
+  `push-tooling` and `pr-feature-resolved` change tooling and manifests and stay
+  source-driven.
+
+**Determinism and trust boundaries.** The harness pins `date.today()` (a
+`date` subclass that still accepts real TOML dates), clears the environment to
+the pinned set, points `CARGO_HOME` at an empty directory (the planner's
+replacement scan reads it), and sets `BISCUIT_EVIDENCE_CLIENT` to a name that
+only the fixed answers serve, so no real verifier can run. Absolute paths are
+folded to `{root}`, `{out}`, `{repo}`, and `{ci-build}`. `subprocess.Popen` is
+refused outside `subprocess.run`; the planner uses it only for a conforming
+comparison's changelog search (`committed_reader`), which no case reaches,
+so that branch stays covered by the synthetic `ReleaseComparisonTests`.
+
+**Inputs are minimized and proven equivalent.** The test-input search reads
+5,800–8,600 files on a documentation or refactor change (227 MB on the
+first attempt). Capture stores Markdown as its `::file` lines only and a
+non-matching Rust file as its module declarations, the attributes above them,
+and its test markers, then replays the minimized case and keeps it only when
+byte-identical (every case passed at the first, `structure`, level). The
+corpus is 2,426 blobs: 60 MB on disk, about 10 MB as compressed Git objects
+(measured with `gzip -9` over the tree: 10.2 MB). The `ci-build key` tapes
+(request material and keys) double as build-key golden vectors for Phase 2.
+
+**Retained assertions and redundancy.** 52 source methods (180 at run time)
+of `test_affected_scope.py` read the real workspace; the corpus is their
+replacement, while the 497 hermetic synthetic methods stay as focused Rust
+cases (test map below). `PlannerReferenceCorpusTests` (one test per manifest
+case) now guards the Python reference until Phase 5 removes it.
+
+### Input Robustness Matrix: loaders and planned cases
+
+The plan's default outcome: every invalid shape produces a located public
+error before any dispatch or publication from that input; a bad remote
+candidate produces a located miss and a fresh calculation. Versions are
+checked before fields. The table lists each loader or shared validator, its
+current Python owner (the reference the corpus freezes), the Rust owner, the
+exceptions to the default, and where the cases land. Cells are tested once per
+validator; each field wired to a validator gets one control and one invalid
+mutation; each CLI loader gets one good and at most two invalid wiring cases.
+
+| Loader or validator | Python reference | Rust owner (phase) | Exceptions to the default | Cases |
+| --- | --- | --- | --- | --- |
+| Shared strict JSON | `schema.loads_strict` | `evidence_client::canonical::load_strict` through `plan_contract` (2) | none: duplicate keys at any depth, BOM, bad UTF-8, trailing or concatenated values, NaN/Infinity, comments, trailing commas, and over-limit bytes or depth all fail | full shape suite once through a public plan parse; then one control and one mutation each for Cargo stdout, `environments.json`, `sidecars.json`, gate policy, anchors, proof, inbox, context, conflict marker, plan, release list, compatibility report, and pin |
+| TOML | `tomllib` in `load_skip_policy`, `rust_channel`, release config, manifests read directly | `toml` strict parser in `policy.rs` (2) | absent or zero-byte `ci-baseline.toml` is the empty skip policy; a supported-version document with no entries is valid; Cargo stays the authority for workspace manifests | duplicate key, table redefinition, trailing garbage, valid comment and date controls |
+| Identifiers, paths, digests, scalars | `schema._sha`, `_keys`, `validate_expiry`, `normalized_path` | `plan_contract` and `policy.rs` (2) | approval expiry is valid through the named day; zero is valid for counters and for an empty diff; stored immutable objects need a positive length | absent, `null`, wrong type, empty; digest length and case; enum values; date shape; repo-relative containment |
+| Optional and defaulted fields | `validate_package_ci`, `load_environments` | `policy.rs` (2) | absent package CI fields take `validate_package_ci` defaults; absent, empty, or historical `null` environment `events` means every event; lookup proof slots that do not apply and an absent next boundary are explicit `null`; a missing applicable proof stays unproved | absent versus `null` per field |
+| Collections and records | `schema.validate_resolved_plan`, `member_dependency_graph`, `read_release_packages` | `plan_contract`, `discovery.rs` (2) | zero release candidates is an empty release plan; zero cells, zero rows, and a verified zero-decision request are valid | wrong whole type, one bad member, all bad, missing, `null`, empty; duplicate cells, list keys, package ids; bad cross-references; companion records checked before launch |
+| NUL argument framing | `expand_arguments_file`, `diff_scope.parse_name_status` | gix diff module and CLI (2), retained `diff_scope.py` for worktree previews | one terminator after the last record is valid; an empty diff is `--` alone | spaces, newline, leading hyphen, deletions, rename sources; truncated record, missing operand, bad decoding, unsupported path |
+| Evidence and retention responses | `evidence_client.verify`, `client_blockers` | `evidence-client` inbox and retention (3) | a missing candidate is a miss; a valid empty inventory is a complete sweep that found nothing; unknown contents or references keep the objects | missing, corrupt, partial listing, absent provenance, unauthorized, stale ETag; reuse R2's inbox tree matrix with a selection-only control |
+| Configuration and execution constraints | `read_prohibitions`, `evidence_authority` | shared authority and credential loader; constraints in the planner request (2, 4) | wholly unset credentials leave storage unconfigured and keep eligible inbox reads; a missing constraints store means no bans | partial or conflicting credential families; known, expired, and malformed bans through the planner request, then once through the local check command |
+
+Smell audit for Phase 2: `#[serde(default)]` on a load-bearing field,
+`Option<T>` where absent and `null` differ, `filter_map(.. as_str())`,
+`unwrap_or_default()`, and `.ok()` on a load-bearing parse.
+
+### Live-policy, compatibility, and dead-code inventory
+
+Produced by a read-only inventory pass over the working tree and spot-checked (for example, `calculate_scope` never calls its `differ`, `reader`, `base_lockfile`, or `base_ref` parameters). Line numbers are those of the reference planner named in the corpus manifest.
+
+Snapshot of the working tree at `/Volumes/coding/rusty-biscuit` on 2026-11-25
+(branch `feat/fuzz-infra-release`, uncommitted edits included). Every line number
+was read from the files as they are now. "AS" = `scripts/ci/affected_scope.py`,
+"TAS" = `scripts/ci/test_affected_scope.py`, "TRP" = `scripts/ci/test_resolved_plan.py`.
+
+#### Section A: Rule inventory by function
+
+| Function(s) | Concern | Class | Rust owner | Evidence |
+| --- | --- | --- | --- | --- |
+| module tables: `GATES`, `GLOBAL_PATHS*`, `ORCHESTRATION_*`, `LOCKFILE_PATH`, `CI_RECIPES_*` (AS:72-144, loaded from `gate-input-policy.json` AS:79-80) | changed inputs | live policy | evidence-client `git_inputs/policy.rs` (already embeds the JSON); planner needs only `GATES` | read by `local_evidence.py:178-183,235-236`; planner scheduling reads none except `GATES` |
+| module tables: `SUITE_REGISTRY` (AS:195), `SUITE_OWNER_PREFIXES/PATHS` (AS:341-346), `ARCHIVE_GUARD_*` (AS:419-497), `KNOWN_*`, `CI_FIELDS`, target-kind tables, budgets | compile & test coverage | live policy | policy.rs / inputs.rs | `companion_suites.py:214,223,227`; `ci_workflow_contracts.rs:6593-6771` greps them in AS source |
+| `tomllib` import fallback (AS:41-50; guards AS:815, AS:2147) | loading | compatibility | retire | exists so `companion_suites.py:56` (3.9 hosts) and `local_evidence.py:45` importers load AS; Rust uses `toml` |
+| `load_metadata` | loading | live policy | discovery.rs | main:7474; `test_completion.py:1554` |
+| `validate_expiry` | gaps & skips | live policy | policy.rs | load_skip_policy:855, load_environments:995, validate_package_ci:1503 |
+| `load_skip_policy`, `applicable_skip_entries` | gaps & skips | live policy | policy.rs | calculate_scope:5613 (baseline snapshot, `content_hash` via build_key AS:877) |
+| `load_environments` | event scheduling | live policy | policy.rs | main:7472; TRP, `test_completion.py:1555` |
+| `validate_build_contracts`, `_validate_runtime_predicates`, `_validate_producer_contract`, `_validate_compatibility` | compile & test coverage | live policy | policy.rs | load_environments:1011 -> 1048/1055/1077 |
+| `build_contract` | compile & test coverage | live policy | policy.rs | derive_build_records:3838,3859 |
+| `archive_producers`, `producer_of`, `native_environments` | compile & test coverage | live policy | policy.rs | archive_builds:4046, build_owner_matrix:4069; archive_demand:3895, classify_preflight:6519; package_cells:3501 |
+| `capability`, `capability_gap`, `backend_hostable` | gaps & skips | live policy | policy.rs | many (load_environments:906+); gap_record:3091; package_cells:3595 |
+| `companion_counts_problems`, `validate_suite_registry` | compile & test coverage | live policy | policy.rs | validate_suite_registry:1377; validate_package_ci:1624, calculate_scope:5184 |
+| `validate_native_map` | dependencies | live policy | policy.rs | validate_package_ci:1505 |
+| `validate_package_ci` | loading | live policy | policy.rs | package_ci_policy:1844 |
+| `load_sidecars`, `validate_sidecars`, `validate_archive_includes`, `validate_source_inputs` | compile & test coverage | live policy | policy.rs | validate_sidecars:1778; validate_package_ci:1608-1610 |
+| `missing_tier_sidecars` | compile & test coverage | unreachable | retire (or policy.rs test helper) | only callers TAS:7428-7466; no production caller |
+| `package_ci_policy` | loading | live policy | policy.rs | main:7476; validate_source_inputs:1795 |
+| `workspace_packages` | loading | live policy | discovery.rs | main:7476,7495; calculate_scope:5050; validate_no_shadow_workspaces:2570 |
+| `package_area` | dispatch | live policy | sniff | calculate_scope:5219,5334, select_test_inputs:6392; replicates private `sniff` `make_package_area` (detection.rs:1432) |
+| `area_slug` | dispatch | live policy | projection.rs | legacy_scope_document:6682; `post_merge_report.py:802`; Rust twin `evidence-client/lib/src/anchors/evaluate.rs:71` |
+| `package_has_tests` | compile & test coverage | live policy | inputs.rs | calculate_scope:5250 |
+| `manifest_directory`, `declared_target_kinds` | dependencies | live policy | discovery.rs | calculate_scope:5219,5242,5341; select_test_inputs:6392,6402; reconcile_selected_dependents:4755 |
+| `uncovered_target_kinds`, `check_arguments` | compile & test coverage | live policy | selection.rs | package_cells:3494; calculate_scope:5280, archive_guard_only_selection:6190, compile_guard_owner:6241 |
+| `dependent_seam` | dependencies | live policy | selection.rs | merge_selections:4339, reconcile_selected_dependents:4673+ |
+| `package_directories` | changed inputs | live policy | inputs.rs | source_paths_by_package:2982 |
+| `_GraphEntry`, `_GraphNode`, `_graph_error`, `_expect`, `_expect_strings`, `_MemberGraphBuilder`, `_reject_member_replacements`, `_solve_member_graph`, `member_dependency_graph` | dependencies | live policy | discovery.rs | member_dependency_graph <- load_metadata:680, build_closure:2521, calculate_scope:5072 |
+| `reverse_dependency_map`, `direct_dependents` | dependencies | live policy | discovery.rs | calculate_scope:5148,5150 |
+| `is_package_source_path` | changed inputs | live policy | inputs.rs | source_paths_by_package:2988, test_input_references:6304,6331, validate_source_inputs:1814 |
+| `build_closure` | dependencies | live policy | discovery.rs | native_closure:5885, closure_directories:5913 |
+| `validate_no_shadow_workspaces` | loading | live policy | discovery.rs | main:7475 |
+| `normalized_path` | changed inputs | live policy | inputs.rs | source_paths_by_package:2986, suite_owner_paths:3019, change_inventory:6058, normalized_paths:6075 |
+| `is_global_path` | changed inputs | unreachable | retire | only caller gate_triggers:2834 (itself dead) |
+| `diff_against`, `read_at_ref` | changed inputs | unreachable | retire | passed as `differ`/`reader` at main:7505-7506 into calculate_scope, whose body never calls them; live only inside dead gate_triggers/global_trigger/just_change_gates |
+| `diff_changes_more_than_comments` | changed inputs | unreachable | retire | only gate_triggers:2838; tests TAS:582-586 |
+| `is_just_path` | changed inputs | unreachable | retire | only gate_triggers:2841 |
+| `parse_just_recipes`, `just_recipe_closure` | changed inputs | live policy (gate-input identity, not scheduling) | evidence-client `git_inputs/just.rs` (port exists); retained Python while `local_evidence.py` lives | `local_evidence.py:231,238`; in AS only just_change_gates:2791-2812 (dead) |
+| `just_sources` | compile & test coverage | live policy | policy.rs | validate_package_ci:1641 (registered `just` recipe check); just_change_gates:2788 (dead) |
+| `just_change_gates` | changed inputs | unreachable | retire (oracle lives in `git_inputs/just.rs`) | only gate_triggers:2844; tests TAS:8295, `test_evidence_reuse.py:461` |
+| `gate_triggers` | changed inputs | unreachable | retire | only global_trigger:2868; AS:116 is a comment; no test or external caller |
+| `global_trigger` | changed inputs | unreachable | retire | only TAS:44,590,744,746; AS:2586 is a comment |
+| `parse_lockfile`, `lockfile_impacted_names` | dependencies | unreachable | retire | lockfile_impacted_names has no caller in AS; only TAS:47-48,2104,2108 |
+| `source_paths_by_package` | changed inputs | live policy | inputs.rs | calculate_scope:5116, suite_owner_paths:3012 |
+| `suite_owner_paths` | changed inputs | live policy | inputs.rs | calculate_scope:5146 |
+| `changed_package_ids` | changed inputs | unreachable | retire | no caller anywhere (AS:330 is a comment); returns `(…, False)` vestige of lockfile flag |
+| `feature_args` | compile & test coverage | live policy | selection.rs | calculate_scope:5267, select_test_inputs:6417,6428; mirrored by `test_inputs.py:274` |
+| `gap_record` | gaps & skips | live policy | selection.rs | package_cells:3564,3604,3615 |
+| `whole_environment_evidence` | constraints | compatibility (no production input) | apply (or retire) | calculate_scope:5409, apply_accepted_cells:5802; fed only by `--accepted-environment`, passed only in TAS:12132,13381 |
+| `direct_command_evidence` | compile & test coverage | compatibility (generation switch 10 vs 11) | selection.rs | cell_evidence:3194, package_cells:3451 |
+| `dependent_seam_reason`, `seam_native` | dependencies | live policy | selection.rs | package_cells:3496, reconcile_selected_dependents:4724,4747; calculate_scope:5296 |
+| `never_reusable` | compile & test coverage | live policy | selection.rs | cell_evidence:3191, package_cells:3397,3452, reconcile_selected_dependents:4738 |
+| `cell_evidence`, `check_evidence`, `mark_reused` | compile & test coverage | live policy | selection.rs (shared with apply) | apply_accepted_cells:5751,5819,5822; project_cell:3307,3309; `local_evidence.py` docs only |
+| `mark_known_failure` | post-merge | live policy | apply | apply_accepted_cells:5810 (blocking `failure` kind from ci.yml:893/900) |
+| `project_cell` | constraints | live policy | selection.rs | package_cells:3394,3472; calculate_scope:5421,5473,5504 |
+| `companion_records` | compile & test coverage | live policy | policy.rs | package_cells:3489,3557, policy_record:3678; `companion_suites.py:223` |
+| `package_cells` | compile & test coverage | live policy | selection.rs | calculate_scope:5257, reconcile_selected_dependents:4772, test_input_only_cells:6454 |
+| `estimate_jobs` | dispatch | live policy | projection.rs | outcome_fields:5724 |
+| `policy_record` | dispatch | live policy | projection.rs | legacy_scope_document:6691 (scope.json policy read by ci-rollup) |
+| `rust_channel`, `lockfile_digest`, `build_identity`, `compatibility_reason`, `derive_build_records` | compile & test coverage | live policy | selection.rs (keys via biscuit-hash) | derive_build_records:3827-3867; calculate_scope:5564,5632; inherited_candidates:4443 |
+| `archive_demand`, `fresh_output_guards` | compile & test coverage | live policy | selection.rs | derive_build_records:3820; calculate_scope:5549, apply_accepted_cells:5761 |
+| `requirement_row`, `reporting_only_records` | compile & test coverage | live policy (generation 11 only) | selection.rs | calculate_scope:5544,5523 |
+| `prune_build_records` | compile & test coverage | live policy | apply | apply_accepted_cells:5825 |
+| `archive_builds`, `build_owner_matrix`, `guard_owner_accounting` | dispatch | live policy | projection.rs | build_owner_matrix:4090; legacy_scope_document:6671; calculate_scope:5663, apply_accepted_cells:5842 |
+| `fresh_output_guard_demand` | compile & test coverage | live policy + compatibility (historical generations 7-9, AS:4151-4161) | projection.rs | build_owner_matrix:4057,4073; TRP 6 uses |
+| `build_slices` | dispatch | live policy | projection.rs | legacy_scope_document:6672,6695 |
+| `environment_events`, `schedule_environments` | event scheduling | live policy (`proven_event` branch unreachable) | selection.rs | schedule_environments:4258; calculate_scope:5076, full_recovery_anchor_input:4921 |
+| `producing_environments` | event scheduling | live policy | selection.rs | calculate_scope:5082,5638 |
+| `merge_selections` | post-merge | live policy | selection.rs | calculate_scope:5439 (anchor groups) |
+| `coverage_contract`, `required_contracts`, `contract_cells` | post-merge | live policy | selection.rs | apply_policy_delta:4567,4596,4651; calculate_scope:5450 |
+| `inherited_candidates`, `inherited_probe`, `inherited_blockers` | post-merge | live policy | selection.rs | calculate_scope:5451-5486; apply_policy_delta:4580,4652 |
+| `evidence_authority` | post-merge | live policy | selection.rs (reads activation via evidence-client lib) | inherited_blockers:4504 (honors `BISCUIT_CI_EVIDENCE_AUTHORITY`, ci.yml:811); main:7489 only under `--artifact-repo` |
+| `client_blockers` | post-merge | live policy | selection.rs (in-process evidence-client verify) | inherited_blockers:4513 (r2) |
+| `apply_policy_delta` | post-merge | live policy | selection.rs | calculate_scope:5015,5465; reconcile_selected_dependents:4677 |
+| `reconcile_selected_dependents` | dependencies | live policy | selection.rs | calculate_scope:5382,5468; merge_selections:4329; apply_policy_delta:4585 |
+| `anchor_row`, `coverage_anchor_groups`, `full_recovery_anchor_input` | post-merge | live policy | selection.rs | calculate_scope:5446; main:7480,7483 (ci.yml `--anchors`/`--full-recovery-anchors`) |
+| `git_changes` | changed inputs | live policy | gix committed-diff module | coverage_anchor_groups:4853, release_diff:7420,7435, main:7494; uses `diff_scope.parse_name_status` AS:4841 |
+| `calculate_scope` | event scheduling | live policy | selection.rs | main:7498; `test_completion.py:1564`; TRP; params `differ`,`reader`,`base_lockfile`,`base_ref` are dead |
+| `attach_rows`, `outcome_fields` | dispatch | live policy | projection.rs | calculate_scope:5566,5664; apply_accepted_cells:5829,5834 |
+| `apply_accepted_cells` | dispatch | live policy | apply | main:7462 (`--apply-to`); `evidence-client/tests/fixtures/differential/capture.py:518` |
+| `non_gating_package_record` | dispatch | live policy | selection.rs | calculate_scope:5238 |
+| `native_closure`, `closure_directories` | dependencies | live policy | selection.rs | calculate_scope:5288,5337; select_test_inputs:6437; seam_native:3158 |
+| `area_records` | dispatch | live policy | projection.rs | calculate_scope:5595 |
+| `change_bucket`, `change_inventory`, `normalized_paths` | changed inputs | live policy | inputs.rs | calculate_scope:5312,5592; `test_*` 5 files; Rust reader `scripts/ci-change-inventory.rs` |
+| `archive_guard_eligible`, `archive_guard_triggered`, `archive_guard_selection_reason` | changed inputs | live policy | inputs.rs (archive guard inputs) | calculate_scope:5185, archive_guard_only_selection:6167 |
+| `archive_guard_only_selection`, `archive_guard_lint_reason`, `compile_guard_owner` | compile & test coverage | live policy | selection.rs | calculate_scope:5332,5336; reconcile_selected_dependents:4685,4766 |
+| `worktree_reader`, `committed_reader` | changed inputs | live policy | inputs.rs (committed reader over gix) | calculate_scope:5125; changelog_input:7319 |
+| `declared_source_inputs`, `test_input_references`, `markdown_documents` | changed inputs | live policy | inputs.rs | calculate_scope:5121,5127; changelog_input:7308,7320,7323 |
+| `select_test_inputs`, `test_input_only_cells` | compile & test coverage | live policy | selection.rs | calculate_scope:5163,5356; select_test_inputs:6399 |
+| `classify_preflight` | dispatch | live policy | projection.rs | outcome_fields:5699 |
+| `row_sets`, `enforce_output_budgets` | dispatch | live policy | projection.rs | attach_rows:5678-5682, legacy_scope_document:6681; `test_completion.py:1581` |
+| `legacy_scope_document` | dispatch | live policy (scope.json for ci.yml and ci-rollup) | projection.rs | main:7544; `local_evidence.py:2026` (scope-verify) |
+| `expand_arguments_file` | CLI | live policy | CLI adapter | parse_args:6918; `review.rs:582` passes `--arguments-file` |
+| `parse_args` | CLI | live policy | CLI adapter | main:7448 |
+| `read_release_packages`, `release_eligible_packages` | release readiness | live policy | selection.rs (+ CLI reader) | main:7451,7523; release-publication.yml:171, evidence-client-bootstrap.yml:131, `release_path.py:2578` |
+| `read_accepted_cells`, `read_evidence_rejections` | dispatch | live policy (apply path) | CLI adapter / apply | main:7455-7456; ci.yml:935-936, `review.rs:637-640`, ci-local.just:481-482 |
+| `read_known_failures` | post-merge | unreachable in production | retire | main:7467 via `--failure-decision`; only TRP:1764; ci_workflow_contracts.rs:11146 asserts ci.yml never passes it |
+| `read_blocking_evidence` | post-merge | live policy | CLI adapter / apply | main:7468, apply_accepted_cells:5753; ci.yml:893,900,935 |
+| `read_prohibitions` | constraints | live policy | CLI adapter / policy.rs | main:7509; ci-local.just:329 `--constraints` |
+| `read_release_comparison`, `changelog_input`, `release_comparison`, `release_diff`, `git_is_ancestor` | release readiness | live policy | selection.rs (+ gix module for ancestry) | main:7495,7497; ci.yml:755-756, `release_path.py:2565` |
+| `main` | CLI | live policy | CLI adapter | `__main__` AS:7550 |
+| `test_inputs.normalize` | changed inputs | live policy | inputs.rs | validate_source_inputs AS:1809 |
+| `test_inputs.transcluded`, `transcluding_documents` | changed inputs | live policy | inputs.rs | test_inputs.py:256; test_input_references AS:6308; TAS:9019 |
+| `test_inputs.targets_from_metadata`, `scan`, `Target`, `Reference`, `REPOSITORY_ROOTS` | changed inputs | live policy | inputs.rs | AS:6311,6313,5094,6279; TAS:885,8619-8620 |
+| `build_key.planned_keys`, `planned_key`, `helper_command`, `_candidates`, `reset_helper_cache`, `KEY_SCHEMA_VERSION`, `HELPER_ENV` | compile & test coverage | live policy | biscuit-hash (drop the `ci-build key` subprocess) | AS:877,3732,3847; TRP:1401; `test_build_key.py`; hashes via `scripts/ci-build.rs:599` `planned_key` |
+| `diff_scope.parse_name_status`, `arguments`, `main` | changed inputs | live policy | gix committed-diff module (`scripts/ci-push/git.rs:139` already emits the same bytes) | AS:4841; CLI ci.yml:737, ci-local.just:415; parity `scripts/ci-push/tests/git.rs:412` |
+| `schema.validate_resolved_plan` | loading | live policy | evidence-client plan_contract; retained Python (completion/schema) | AS 6 calls; also constraints, hosted_observations, local_evidence, observation_notes, post_merge_report, release_path, reuse_validation |
+| `schema.canonical`, `schema.loads_strict`, `schema.is_version`, `schema.identity` | loading | live policy | evidence-client plan_contract; retained Python | AS 6/8/4/2 calls; 7-12 other `scripts/ci/*.py` users each |
+| `schema.validate_anchor_input`, `known_failure_problems`, `blocking_evidence_problems`, `release_verdict_problems` | post-merge / release readiness | live policy (known_failure_problems: unreachable with `--failure-decision`) | evidence-client plan_contract | AS is the only production caller of each |
+| `schema.RESOLVED_PLAN_SCHEMA_VERSION` (10), `REPORTING_PLAN_SCHEMA_VERSION` (11), `READABLE_PLAN_SCHEMA_VERSIONS`, `HISTORICAL_PLAN_SCHEMA_VERSIONS` (7,8,9), `HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION` (9) | loading | live policy | evidence-client plan_contract (already in `contracts.rs:96-108`) | schema.py:137-148; see version checks list below |
+
+#### Section B: Caller inventory
+
+##### Planner CLI invocations (`affected_scope.py`)
+
+| Caller (file:line) | What it uses | Kind | Phase-4/5 disposition |
+| --- | --- | --- | --- |
+| `.github/workflows/ci.yml:403` (promote job) | `--all --resolved-plan [--plan-generation 11] --base 0… --head --plan-out` | production | switch to ci-planner CLI |
+| `.github/workflows/ci.yml:752-758,811-815` (scope job) | `--repo --plan-out --base --head --event [--all-environments] [--plan-generation]`; `--all`; `--anchors`; `--full-recovery-anchors`; diff tail from `diff_scope.py`; `BISCUIT_CI_EVIDENCE_AUTHORITY` env | production | switch to ci-planner CLI |
+| `.github/workflows/ci.yml:755-756` | trusted release planner path `$RUNNER_TEMP/release-trusted/...affected_scope.py` + `--release-comparison --release-guard` | production | switch to ci-planner CLI (trusted binary path) |
+| `.github/workflows/ci.yml:933-937` | `--apply-to --accepted-cells --evidence-rejections [--blocking-evidence] [--plan-generation] --plan-out` | production | switch to ci-planner CLI (`apply`) |
+| `.github/workflows/release-publication.yml:171` | `--release-packages-file --head --plan-out` | production | switch to ci-planner CLI |
+| `.github/workflows/evidence-client-bootstrap.yml:131-134` | `--release-packages-file --base 0… --head --plan-out` | production | switch to ci-planner CLI |
+| `scripts/ci-push/review.rs:559-584` (`--event … --plan-out --base --head [--all or --arguments-file]`, generation args) | planning seam of the pre-push hook | production | in-process library |
+| `scripts/ci-push/review.rs:633-644` | `--apply-to --accepted-cells --evidence-rejections --resolved-plan --plan-out` | production | in-process library (`apply`) |
+| `just/ci-local.just:391` | `--apply-to PLAN` (projection only, `--plan-in`) | tooling | switch to ci-planner CLI |
+| `just/ci-local.just:396,436` | `--plan-out --constraints [--resolved-plan] [--plan-generation] [--all]` + diff tail | tooling | switch to ci-planner CLI |
+| `just/ci-local.just:480-484` | `--apply-to --accepted-cells --evidence-rejections --resolved-plan --plan-out` | tooling | switch to ci-planner CLI |
+| `scripts/cross-check.sh:488-490` | `--all --resolved-plan [--plan-generation] --base --head` | tooling | switch to ci-planner CLI |
+| `scripts/ci/seed.py:192` (via `justfile:211` `just ci-seed`) | `--all --environment X... --resolved-plan [--plan-generation] --plan-out` | tooling | switch to ci-planner CLI |
+| `scripts/ci/release_path.py:2548` (`_run_planner`, called at 2565 and 2578) | `--repo --resolved-plan [--plan-generation]` + `--event push --base --head --release-comparison --release-guard --plan-out` or `--head --release-packages-file --plan-out` | production (release-publication.yml:148-166 and bootstrap) | switch to ci-planner CLI |
+| `scripts/ci/evidence_cutover.py:350` | `--all --base 0… --head --plan-out` | tooling | switch to ci-planner CLI |
+| `scripts/ci/test_post_merge_report.py:1692` | `--apply-to --accepted-cells --resolved-plan --plan-out` | test | switch to ci-planner CLI |
+| `scripts/ci-rollup-tests.rs:4927` | runs real planner end to end | test | switch to ci-planner CLI (or library) |
+| `scripts/ci-build-archive-tests.rs:2835,2973` | runs real planner for build keys | test | switch to ci-planner CLI (or library) |
+| `scripts/ci-push/integration/parity.rs:1174-1177` | real planner `--apply-to --accepted-cells` | test | in-process library |
+| `scripts/ci-push/integration/evidence_fixture.rs:44,200,992-1001,1290,1686` | stub planner + real `--apply-to` via runpy | test | rewrite against library |
+| `scripts/ci-push/integration/launcher.rs:652-660,743-832`, `push.rs:20-27,93,201-203` | stub `affected_scope.py` (`--event`, `--apply-to`) | test | rewrite (fake library seam) |
+| `scripts/ci-push/tests/orchestration.rs:476-527,844-1401`, `parity.rs:29,477`, `activation.rs:51-136`, `bucket.rs:231-410` | fake process recorder matching `affected_scope.py --event/--apply-to`, flags `--accepted-cells`, `--evidence-rejections`, `--plan-generation` | test | rewrite (fake library seam) |
+| `scripts/ci-push/tests/capture.rs:397` | `include_str!` of AS to read `SUITE_REGISTRY` node rows | test | rewrite against policy.rs |
+| `scripts/ci/fixtures/pre-push/affected_scope_stub.py` | stub planner (`--apply-to`, `--accepted-cells`, `--evidence-rejections`) | test | delete with Python hook fixtures |
+| `scripts/ci/test_ci_local.py:224,745,822,1370,1588,1674,1940,2310-2317,2513,2688-2696,2903,3452` | copies/stubs/runs planner in fixture repos | test | switch to ci-planner CLI |
+| `scripts/ci/test_cross_check.py:308-310,376-378` | loads planner module by path inside fixture repo | test | switch to ci-planner CLI |
+| `TAS` (whole file), `TRP` `run_planner` (e.g. :1764), `scripts/ci/test_seed.py:67` | full CLI and library surface incl. `--failure-decision`, `--proven-event`, `--accepted-environment` | test | delete / port to Rust tests |
+| `evidence-client/tests/fixtures/differential/capture.py:205,430,488,518` | runs `--head --plan-out`; imports `apply_accepted_cells` | test (fixture generator) | historical fixture |
+| `evidence-client/tests/fixtures/qualification/capture.py:76,834,1078` | imports AS to trace `check_evidence` | test (fixture generator) | historical fixture |
+| `evidence-client/tests/fixtures/release-plan/capture.py:22,29` | imports `test_affected_scope.release_plan_fixture` | test (fixture generator) | historical fixture |
+| manifests pinning AS bytes: `evidence-client/tests/fixtures/differential/manifest.json:419-424`, `qualification/manifest.json:8296-8311` | blob hashes of AS, build_key.py, test_inputs.py | test | historical fixture |
+| `tools/test-toolkit/tests/ci_workflow_contracts.rs:816,3659-3820,5015,5062,6593-6771,7074,7273,7872,7936,8369-8384,10338,11146-11165,13069,13200,14166` | greps AS source for tables and ci.yml for planner flags | test | rewrite against Rust sources/CLI |
+
+##### Python imports of planner modules
+
+| Caller (file:line) | What it uses | Kind | Phase-4/5 disposition |
+| --- | --- | --- | --- |
+| `scripts/ci/companion_suites.py:56,140,214-227` (run by `_package-ci.yml:1166,1743,1905`, `cross-check.sh:671`) | `SUITE_REGISTRY`, `companion_records`, `COUNTS_OUT_PLACEHOLDER` | production | retained Python fed by ci-planner output (registry export) or switch to ci-planner CLI |
+| `scripts/ci/local_evidence.py:45,178-183,231-238,1951,2026` | `GLOBAL_PATHS_*`, `ORCHESTRATION_*`, `LOCKFILE_PATH`, `CI_RECIPES_*`, `parse_just_recipes`, `just_recipe_closure`, `EVENT_NAMES`, `legacy_scope_document` (scope-verify, ci.yml:786) | production (notes authority) | retained Python reading `gate-input-policy.json` directly; scope-verify projection via ci-planner CLI |
+| transitive via `local_evidence`: `observation_notes.py:58`, `seed.py:82`, `hosted_observations.py`, `evidence_cutover.py` | AS module import side effects (gate policy load, `tomllib` fallback) | production/tooling | retained Python (drop AS import) |
+| `scripts/ci/post_merge_report.py:788,802` (ci.yml:200,216,2409) | `area_slug` | production | retained Python (inline slug) |
+| `affected_scope.py:4506` -> `local_evidence.blocking_evidence`; `:4522,4535` -> `evidence_client.authority/verify`; `:7066-7071` -> `release_path.load_release_config`; `:7491` -> `hosted_observations.gh_probe`; `:4830` -> `diff_scope` | planner's own lazy imports | production | in-process library (evidence-client lib) / retire probe |
+| `scripts/ci/test_completion.py:82,1554-1581,2181` | `load_metadata`, `load_environments`, `package_ci_policy`, `workspace_packages`, `calculate_scope`, `row_sets` | test | switch to ci-planner CLI |
+| `scripts/ci/test_ci_local.py:19,25,707,764,1519,3893,4281-4289` | `change_inventory`, `legacy_scope_document`, `companion_records`, `SUITE_REGISTRY`, `ARCHIVE_GUARD_SUITE`, `apply_accepted_cells`, `calculate_scope` | test | switch to ci-planner CLI |
+| `scripts/ci/test_cross_check.py:38,222,233` | `companion_records`, `change_inventory` | test | switch to ci-planner CLI |
+| `scripts/ci/test_evidence_reuse.py:36,42,461` | `GATES`, `just_change_gates` (oracle), `apply_accepted_cells`, `change_inventory` | test | rewrite (oracle -> `git_inputs/just.rs`) |
+| `scripts/ci/test_hosted_observations.py:38,226` | `change_inventory` | test | switch to ci-planner CLI |
+| `scripts/ci/test_local_evidence.py:13,18,553-554` | `change_inventory`, `legacy_scope_document`, `GLOBAL_PATHS_ALL_GATES`, `ORCHESTRATION_PATHS` | test | rewrite against gate-input-policy.json |
+| `TRP:26-45` | `calculate_scope`, `apply_accepted_cells`, `row_sets`, `build_owner_matrix`, `fresh_output_guard_demand`, `read_known_failures`, `package_area`, `estimate_jobs`, `validate_suite_registry`, `rust_channel`, `build_key` | test (also `area-drift.yml:71` and ci.yml area-drift job run `AreaGroupingTests`) | port to Rust tests; area-drift job switches to Rust contract |
+| `TAS:27-48` | everything incl. dead `global_trigger`, `lockfile_impacted_names`, `parse_lockfile`, `diff_changes_more_than_comments`; `companion_suites`, `diff_scope`, `test_inputs` | test | delete / port |
+| `scripts/ci/test_build_key.py:23` | `build_key` | test | delete with build_key.py |
+| `scripts/ci/test_inputs.py` users | only AS and TAS (`darkmatter/cli/src/render.rs:224` is an unrelated name) | — | port to inputs.rs |
+| `just/ci-local.just:846` | runs the Python suites incl. TAS/TRP/test_build_key | tooling | update suite list |
+| `scripts/Cargo.toml:192-224`, AS:240-274 | companion-suite registration of the Python tests to `repo-deps` | production policy | update registry |
+
+##### Rust and other planner-adjacent callers
+
+| Caller (file:line) | What it uses | Kind | Phase-4/5 disposition |
+| --- | --- | --- | --- |
+| `scripts/ci-push/git.rs:94-139,388` | `ChangedPaths`, `arguments_file` (byte parity with `diff_scope.py`) | production | move into ci-planner gix diff module |
+| `scripts/ci-push/documents.rs:105-168` | own `READABLE_PLAN_SCHEMA_VERSIONS` plan reader | production | in-process library (plan_contract) |
+| `scripts/ci-push/evidence.rs:45,118-130`, `host.rs:216-218`, `mod.rs:148,618` | `SCOPE_NOTES_REF`, `publish_scope` (pushes receipt note) | production | unchanged transport (receipt carries plan) |
+| `scripts/ci-push/review.rs:681,862-900` | `record_scope` -> `local_evidence.py scope-record` | production | retained Python or `evidence-client scope-record` |
+| `scripts/ci-push/review.rs:605-616`, `evidence.rs:220-279` | `local_evidence.py verify --cells`, `observation_notes.py` | production | retained Python (notes path) |
+| `scripts/ci-push/bucket.rs:58-83` | authority + activation read in-process via evidence-client lib | production | unchanged |
+| `scripts/ci-push/mod.rs:778-814` | feeds reviewed plan to `just ci-local` through `BISCUIT_CI_PLAN_IN` (then ci-local.just:391 `--apply-to`) | production | switch to ci-planner CLI (projection) |
+| `scripts/ci-plan.rs:22`, `scripts/ci-plan-render.rs:596` (ci-local.just:549) | reads a resolved plan file and renders it | tooling | in-process library (plan_contract types) |
+| `scripts/ci-rollup.rs:106-117,1985-2031,5534,5672` | plan version gate (10/11), reads plan + scope.json policy; `:4066` duplicates `validate_expiry` | production (`_area-ci.yml:379,458`, ci.yml:2257) | in-process library (plan_contract) |
+| `scripts/ci-build.rs:575-614` (`ci-build key`) | `planned_key` XXH64 via biscuit-hash; called by `build_key.py:168` | production | biscuit-hash in-process; `key` subcommand retires with build_key.py |
+| `scripts/ci-change-inventory.rs` | typed reader of plan `change_inventory` | production | unchanged (reader) |
+| `evidence-client/lib/src/scope.rs:20-31,168,220-228,248,377-383,450-463`, CLI `evidence-client/cli/src/readers.rs:34-37,156-157,401-457` | `SCOPE_NOTES_REF`, `record_scope`, `scope-verify`; reuses carried `scope` instead of `legacy_scope_document` | library (no production CLI caller found) | unchanged / becomes the scope-verify path |
+| `evidence-client/lib/src/migration/notes.rs:4` | excludes `refs/notes/ci-local/scope` from environment refs | production | unchanged |
+| `tools/evidence-store/cli/inventory.ts:179,198-199,601-602` | counts scope notes as `kind: scope` | tooling | unchanged |
+| `.github/workflows/ci.yml:514,760-798` | fetches `refs/notes/ci-local/scope`; `local_evidence.py scope-verify --plan-out --scope-out` | production | switch projection to ci-planner (or `evidence-client scope-verify`) |
+| `evidence-client/lib/src/git_inputs/policy.rs:15,49`, `git_inputs/mod.rs:7`, `lib/tests/l1/input_identity.rs:122`, `robustness.rs:1910` | `include_str!` of `scripts/ci/gate-input-policy.json` | production / test | unchanged (live gate-input policy) |
+| `scripts/ci/gate-input-policy.json:11,31` | lists `scripts/ci/affected_scope.py` as a global gate input | production policy | rename to ci-planner sources |
+| AS:79-80, `local_evidence.py:178-238` (through AS) | Python readers of `gate-input-policy.json` | production | retained Python reads JSON directly |
+| `scripts/ci/cell_contract.py:74`, `publish_gaps.py:51`, `tools/test-toolkit/src/backend.rs:9,55`, `evidence-client/lib/src/recording/observe.rs:54`, `evidence-client/lib/src/qualification/mod.rs:223,352,935,978`, `anchors/coverage.rs:2` | restate AS rules (capability, gap fields, `KNOWN_L2_BACKENDS`, `KNOWN_RUNNER_TOOLS`, check_evidence, apply_policy_delta) | doc (comments naming AS) | update references |
+| `scripts/ci/plan_fixtures.py:13` | fixture helper, imports only `schema` | test | unchanged |
+| `scripts/shipped_schemas.py` | unrelated (Darkmatter/Claudine schema artifacts) | — | none |
+| `scripts/distribution/run_suites.py:6`, `just/distribution.just:4`, `just/devops.just:436`, `tools/test-toolkit/Cargo.toml:92`, `claudine/catalog-types/Cargo.toml:22` | comments naming AS / `SUITE_REGISTRY` | doc | update references |
+
+##### `evidence_client.py authority` callers
+
+| Caller (file:line) | Kind |
+| --- | --- |
+| `.github/workflows/ci.yml:275` | production |
+| `.github/workflows/distribute-binaries.yml:306,1035,1475,1718` | production |
+| `.github/workflows/evidence-client-bootstrap.yml:106` | production |
+| `.github/workflows/evidence-ingest.yml:122` | production |
+| `.github/workflows/evidence-maintenance.yml:74` | production |
+| `.github/workflows/release-publication.yml:88` | production |
+| `just/ci-local.just:353` (then `activation` at :357) | tooling |
+| in-process: AS:4520-4527 `evidence_authority` (`evidence_client.authority`, env `BISCUIT_CI_EVIDENCE_AUTHORITY` set at ci.yml:811) | production |
+| `activation` (not `authority`): `scripts/cross-check.sh:470`, `scripts/ci/seed.py:509` | tooling |
+
+##### Resolved-plan version checks outside `schema.py`
+
+| Location | Check |
+| --- | --- |
+| `evidence-client/lib/src/contracts.rs:96,103,108` | constants 10 / 11 / historical 9 |
+| `evidence-client/lib/src/scope.rs:24-34,220-228,377-383,450-451` | dispatch needs 10 or 11; reporting needs 11; history 7,8,9 |
+| `evidence-client/lib/src/qualification/plan.rs:118-120` | V9/V10/V11 mapping |
+| `evidence-client/lib/src/activation.rs:36,194-195` | active -> 11, legacy/refused -> 10 |
+| `evidence-client/lib/src/anchors/evaluate.rs:603` | writes plan `schema_version` 10 |
+| `evidence-client/lib/tests/l1/generations.rs:35-63` | asserts Rust constants equal schema.py's |
+| `scripts/ci-push/documents.rs:105-155`, `review.rs:692-693`, `tests/documents.rs:449` | readable `[10, 11]`; generation flag decision |
+| `scripts/ci-rollup.rs:106-117,1985-2031,5534,5672` | own `PLAN_SCHEMA_VERSION = 10`, `REPORTING_PLAN_SCHEMA_VERSION = 11` (hand-copied, not imported) |
+| `scripts/ci-push/integration/parity.rs:1274` | Python snippet reads `schema.RESOLVED_PLAN_SCHEMA_VERSION` |
+| `.github/workflows/ci.yml:863,965` | `jq -e '.schema_version == 11'` gates `--advisory`; reports `plan-generation-N` |
+| `scripts/ci/evidence_client.py:196,246,269` | activation plan_generation 10/11 |
+| `scripts/ci/local_evidence.py:1209,1223,1289,1957-1961` | scope receipt `plan_schema_version`; `--plan-generation` choices |
+| `scripts/ci/completion.py:656` | message over `READABLE_PLAN_SCHEMA_VERSIONS` |
+| `scripts/ci/release_path.py:1428-1454,2541-2547` | activation -> generation; default passes no flag |
+| `scripts/ci/seed.py:181-189`, `scripts/cross-check.sh:487` | default 10 passes no flag |
+| AS:3132,4151-4161,5045,5416,6778-6782,7526 | planner's own generation switches |
+
+#### Section C: Notes
+
+1. **Rule 14 dead-code claims.**
+   - `global_trigger`: **confirmed dead for scheduling.** Only callers are TAS:590,744,746. AS:2586 mentions it only in a comment.
+   - `gate_triggers`: **confirmed dead.** Its only caller is `global_trigger` (AS:2868), and nothing outside AS references it. Its helpers are dead with it: `is_global_path` (2834), `is_just_path` (2841), `diff_changes_more_than_comments` (2838, plus TAS tests) and `just_change_gates` (2844, plus oracle tests TAS:8295 and `test_evidence_reuse.py:461`). `diff_against` and `read_at_ref` are dead as well. main:7505-7506 passes them as `differ`/`reader`, but `calculate_scope` never calls either parameter, and `base_lockfile`/`base_ref` are also unused in its body.
+   - `lockfile_impacted_names` (and `parse_lockfile`): **confirmed dead.** Nothing in AS calls it; only TAS:2104,2108 do. `changed_package_ids` (AS:3034) is a further dead vestige with no caller anywhere; it returns a constant `False` flag.
+   - Full-scope grant: **confirmed.** `select_group` sets `full_gates = set(GATES) if force_all` (AS:5113). `force_all` comes only from `--all` or from a group's `full` flag, which is set by `--full-recovery-anchors` or by anchor recovery inside `coverage_anchor_groups`. No path-based trigger reaches it.
+   - `tomllib` fallback: **partly refuted.** It does exist for importers, not for the planner run. But `companion_suites.py` (3.9 hosts) is not the only importer. `local_evidence.py:45` imports AS at module level, and `observation_notes.py`, `seed.py`, `hosted_observations.py` and `evidence_cutover.py` import it transitively. The hook's interpreter minimum is 3.10 (`scripts/ci-push/python.rs:25`), which also lacks `tomllib`. The fallback can still be dropped once no Python module imports AS.
+   - `parse_just_recipes` / `just_recipe_closure` are **live, but outside scheduling**. They feed the gate-input identity in `local_evidence.py:231,238`, and `evidence-client/lib/src/git_inputs/just.rs` ports them. `just_sources` is live planner policy because `validate_package_ci:1641` uses it to check registered `just` recipes.
+2. **Flags the plan wants removed at production seams, and who passes them.**
+   - `--apply-to`: ci.yml:934, `review.rs:635`, ci-local.just:391,480. Tests: parity.rs:1175, test_post_merge_report.py:1692, TAS, the ci-push fakes.
+   - `--accepted-cells`: ci.yml:935, `review.rs:637`, ci-local.just:481. All three come together with `--apply-to`. No production caller passes it to selection (asserted in `test_ci_local.py:3452`).
+   - `--evidence-rejections`: ci.yml:936, `review.rs:639`, ci-local.just:482, all with `--apply-to`.
+   - `--blocking-evidence`: ci.yml:893,900 (scoped post-merge runs only, via `blocking_overlay`). Tests: TAS:4627, test_ci_local.py:3469-3500. `local_evidence.py:1980` is the verifier's own flag of the same name.
+   - `--proven-event`: **no production passer.** Only TAS:12131,13374,13514. `ci_workflow_contracts.rs:5015` lists it.
+   - `--accepted-environment`: **no production passer.** Only TAS:12132,13381. `ci_workflow_contracts.rs:8373` asserts ci.yml does not pass it.
+   - `--failure-decision`: **no production passer.** Only TRP:1764 and TAS:4641. `ci_workflow_contracts.rs:11146` asserts it is absent from ci.yml.
+   - Also unused at production seams: `--artifact-repo` (planner) is passed by nobody; ci.yml:906 and bootstrap:152 pass it to `local_evidence.py verify`, not to the planner. That makes the `hosted_observations.gh_probe` branch (AS:7489-7492) and the `report_probe` input unreachable in production. Selection-time evidence (calculate_scope `accepted_cells` / `accepted_environments` / `evidence_rejections`) is test-only too.
+3. **`.github/workflows/evidence-client-bootstrap.yml` exists.** It reads the authority at :106, runs `release_path.py bootstrap-check` at :121, runs the planner at :131 (`--release-packages-file`), and passes `--artifact-repo` to the local-evidence verifier at :152.
+4. **Live branches and facts not covered above.**
+   - The planner reads three environment variables or files outside its CLI. `BISCUIT_CI_EVIDENCE_AUTHORITY` (AS:4524, set at ci.yml:811) overrides the authority. `release-plz.toml` is read through `release_path.load_release_config` (AS:7066-7071) in release mode. `rust-toolchain.toml` is read by `rust_channel`.
+   - Under `notes` authority, `inherited_blockers` imports `local_evidence` (AS:4506, a circular import). Under `r2` it runs `evidence_client.verify` as a subprocess (AS:4542). The Rust port needs both seams: the notes reader and an in-process client verify.
+   - `fresh_output_guard_demand` still decodes historical generations 7-9 (AS:4151-4161), and `direct_command_evidence` branches on generation 11. `projection.rs` has to keep both rules for as long as generation 10 is written.
+   - `sniff` has no public `package_area_from_manifest_dir` yet. The rule lives in the private `make_package_area` (`sniff/lib/src/filesystem/repo/detection.rs:1432`), so the port must add the public function. Enforcement today is `area-drift.yml:71` plus the ci.yml area-drift job running `test_resolved_plan.py AreaGroupingTests`.
+   - `scripts/ci-rollup.rs` hand-copies the plan versions (106-117) and `validate_expiry` (:4066) instead of importing them. It is a candidate consumer of `plan_contract`.
+   - `evidence-client scope-record` / `scope-verify` exist (readers.rs:156-157) but no workflow or hook calls them. Production uses `local_evidence.py scope-record` (`review.rs:882`) and `scope-verify` (ci.yml:786). `scope-verify` re-projects with `legacy_scope_document` (`local_evidence.py:2026`), while the Rust `scope.rs:168` returns the carried `scope` document.
+   - The `ci-build key` subprocess (`build_key.py:168` -> `scripts/ci-build.rs:599`) is the only hashing path for planned build keys and the skip-baseline `content_hash` (AS:877). A Rust planner calling biscuit-hash directly must produce byte-identical canonical JSON to `schema.canonical`.
+   - `companion_suites.py` imports the planner on every native environment, as a module and not through the CLI (`_package-ci.yml:1166,1743`, `cross-check.sh:671`). Moving `SUITE_REGISTRY` and `companion_records` into Rust needs an export or a CLI for it. Otherwise the registry stays duplicated in Python.
+
+### Test-group map
+
+Every `test_affected_scope.py` test group and affected runner contract, mapped to its retained owner or recorded redundancy.
+
+Reference: working tree on `feat/fuzz-infra-release` at `8c245898a` plus
+uncommitted edits (`scripts/ci/test_affected_scope.py` sha256 prefix
+`59b784bfb1c8b0b7`, 14,274 lines). Counts come from the AST. Runtime counts come
+from `unittest.TestLoader` and include methods added by `stamp_row_tests`.
+
+Markers in the first column:
+
+- **[RW]**: reads the shipped workspace's real `cargo metadata`, either
+  in-process with `load_metadata(ROOT)` or through a planner subprocess run
+  with `cwd=ROOT` and no `--repo`. These become frozen real-push corpus cases.
+  `WorkflowContractTests` is the exception: it becomes a workflow contract in
+  `tools/test-toolkit/tests/ci_workflow_contracts.rs`.
+- **[RC]**: synthetic metadata, but some methods read shipped repository
+  files: `.github/ci/environments.json`, `sidecars.json`, recipes, workflow
+  YAML, `git ls-files`, `release-plz.toml`, and `.config/nextest.toml`. In
+  Rust they stay focused cases that read the shipped file with `include_str!`
+  or a repo path.
+- No marker: hermetic synthetic fixture.
+
+Findings that affect the map:
+
+1. `calculate_scope` accepts `base_lockfile`, `base_ref`, `differ` and
+   `reader` but never reads them (lines 4934–5674). Every test that drives
+   those parameters only shows that a non-source path selects nothing.
+2. `gate_triggers` → `global_trigger` is a closed dead chain, together with
+   `just_change_gates`, `is_just_path` and `diff_changes_more_than_comments`
+   (called only from `gate_triggers`). The same holds for
+   `lockfile_impacted_names` → `parse_lockfile`. One caveat:
+   `test_evidence_reuse.JustRecipeIdentityTests` still calls
+   `affected_scope.just_change_gates` as a parity oracle. `parse_just_recipes`
+   and `just_recipe_closure` stay live in `local_evidence.py`, and in
+   `evidence-client/lib/src/git_inputs/just.rs`.
+3. The `tomllib` fallback reaches beyond `MissingTomllibTests`. It also
+   covers one `SkipPolicySnapshotTests` method and two `@skipIf(tomllib is
+   None)` class decorators (`CargoComparisonTests`,
+   `ReplacementAndLoaderGuardTests`). Those decorators are dropped. The
+   classes are kept.
+4. No `test_diff_scope*.py`, `test_companion_suites*.py` or test file for
+   `test_inputs.py` exists. Their tests are `DiffScopeParserTests`,
+   `CompanionRunnerTests`, `TestInputIndexTests` and `TranscludedPathTests`,
+   all inside `test_affected_scope.py`.
+5. Of the 599 `def test_` lines, 595 are class methods. The other 4 are
+   inside embedded fixture source (for example, lines 6719 and 6722 in
+   `CompanionRunnerTests`).
+
+#### Section 1: test groups in `test_affected_scope.py`
+
+| Test group (class, line) | Tests | Behavior covered | Retained owner | Disposition |
+| --- | --- | --- | --- | --- |
+| `ResolveForbiddenMetadata` L269 (helper, not a test group) | 0 | Metadata wrapper whose `resolve` access fails the test | ci-planner discovery.rs test support | port (fixture helper) |
+| `AffectedScopeTests` L307 | 34 | Source selects its own package; docs, manifests, configs and recipes select nothing; reuse merge; force-all; preflight breadth | ci-planner selection.rs L1 (in-process) | port: 20 methods. **consolidate** 13 just-recipe and comment-only methods (`a_change_inside_the_lint_recipe…` through `unobtainable_base_content…`, `comment_only_global_change_*`, `undecidable_global_diff…`) into one parameterized "non-source path selects nothing" case, because `differ` and `reader` are unused. Drop the `global_trigger` asserts in 2 of them. **retire** `comment_only_diff_is_not_a_content_change` (dead code: `diff_changes_more_than_comments` serves only `gate_triggers`). **move** `parse_just_recipes_shapes` to evidence-client `git_inputs/just.rs` L1 |
+| `NoResolveFixtureTests` L770 | 6 | Fixtures and planner use `--no-deps` shape; `resolve` never read; dev-dep edges feed native union | ci-planner discovery.rs L1 | port |
+| `ClosureTests` L889 | 1 | A seed selects direct dependents only | ci-planner discovery.rs/selection.rs L1 | port |
+| `NativeClosureTests` L955 | 1 | Native requirements are the union over the dependency closure | ci-planner discovery.rs L1 | port |
+| `PackagePolicyTests` L1014 [RC: 1] | 25 | `[package.metadata.ci]` validation: tiers, exclusions, expiry, backends, features, runner tools, serial, companions, native OS | ci-planner policy.rs L1 | port |
+| `PackageExecutionTests` L1343 | 5 | Per-cell producer args: features, browser/node/toolchain environments; companion host never locally satisfied | ci-planner projection.rs L1 | port |
+| `EnvironmentsTests` L1491 [RC: 1] | 3 | Shipped `environments.json` parses; capability governance and expiry | ci-planner policy.rs L1 | port |
+| `ArchiveIncludeAndSidecarPolicyTests` L1557 [RC: 13] | 15 | Archive include placeholder and escape rules; closed sidecar vocabulary, generation, duplicates | ci-planner policy.rs L1 (sidecar/archive validators) | port |
+| `BuildContractTests` L1702 [RC: 6] | 17 | Build contracts: producer/guest edges, ABI, native libraries, nextest skew, retired fields, sorted lists | ci-planner policy.rs L1 | port |
+| `BuildDerivationTests` L1877 | 8 | Consumer demand → build records; includes and sidecars split the key; prune is idempotent; owner matrix | ci-planner selection.rs L1 (build records) + biscuit-hash key L1 | port |
+| `ShadowWorkspaceTests` L2082 | 1 | A member that redeclares a workspace fails | ci-planner discovery.rs L1 | port |
+| `LockfileScopeTests` L2099 | 2 | `lockfile_impacted_names` reaches dependents / returns None | none | retire (dead code: `lockfile_impacted_names`/`parse_lockfile` have no scheduling caller) |
+| `GatesFalseScopeTests` L2121 | 1 | `gates = false` package selected, no fan-out | ci-planner selection.rs L1 | port |
+| `NonPropagationTests` L2189 | 1 | Tiers, tools and companions do not propagate to dependents | ci-planner selection.rs L1 | port |
+| `BuildClosureEdgeTests` L2260 | 1 | `build_closure` keeps seed dev-deps and drops transitive dev-deps | ci-planner discovery.rs L1 | port |
+| `LockfileScopeBranchTests` L2297 | 3 | A `Cargo.lock` change selects nothing, decidable or not | ci-planner selection.rs L1 | consolidate with `AffectedScopeTests.compile_inputs_select_no_packages` (`base_lockfile` is unused, so the three cases are one rule) |
+| `TopLevelDirectoryFallbackTests` L2372 | 2 | A directory-level justfile or root file selects nothing | ci-planner selection.rs L1 | consolidate with `AffectedScopeTests` non-source case (docstring drift: says "selects its top-level directory's packages", but the asserts say nothing) |
+| `AreaFanOutTests` L2420 | 6 | Per-area dispatch, sorting, own rows, nested slugs, `gates=false` excluded | ci-planner projection.rs L1 + sniff area derivation | port |
+| `AllReusedAreaFanOutTests` L2566 | 1 | An area with only reused cells still fans out for its audit | ci-planner projection.rs L1 | port |
+| `MatrixLimitTests` L2648 | 1 | More than 256 gating packages fails loudly | ci-planner projection.rs L1 | port |
+| `EstimateJobsTests` L2673 | 2 | WSL costs two jobs; a reused cell costs none | ci-planner projection.rs L1 (job estimate) | port |
+| `CheckCellTests` L2728 | 8 | Check cell covers uncovered kinds on the check environment; reuse and prohibition rules | ci-planner selection.rs L1 | port |
+| `EventSchedulingTests` L2890 [RC: 1] | 18 | Event-scheduled environments, deferral, guest/producer, proven events, label, schema refusal, CLI event | ci-planner selection.rs L1; schema case → evidence-client plan_contract L1; CLI case → CLI adapter L1 | port |
+| `PostMergeSchedulingTests` L3212 | 5 | Push/recheck plan Windows/WSL2; one WSL archive owner | ci-planner selection.rs L1 | port |
+| `DependentCheckSchedulingTests` L3332 [RC: 1] | 13 | Dependents-only check cell placement; validator refusals; coded problems; CLI publishes nothing invalid | ci-planner selection.rs L1 + evidence-client plan_contract L1 + CLI adapter L1 | port |
+| `CheckCellScopeTests` L3734 | 2 | Examples checked natively, never in guest; only executing check envs dispatch | ci-planner projection.rs L1 | port |
+| `DependentSeamTests` L3801 | 10 | Seam compiled in changed package's check; native closures; full scope attributes none; schema refusal | ci-planner selection.rs L1 + plan_contract L1 | port |
+| `DependentSeamFixtureTests` L4025 | 1 | Real `cargo check` of broken consumer fails inside changed package's check | ci-planner selection.rs integration test (requires cargo, tool-guarded) | port |
+| `ApplyFixture` L4123 (helper base for 6 classes) | 0 | Workspace with every evidence-eligibility case plus evidence | ci-planner apply test support | port (fixture helper) |
+| `ApplyAcceptedCellsTests` L4225 | 9 | Applying evidence equals resolving with it; identity; failed injection refused; L2 hostable; generation | ci-planner apply L1 | port |
+| `ApplyCliTests` L4398 | 3 | `--apply-to` writes plan and projection; refuses duplicate keys, trailing content, selection args | ci-planner CLI adapter L1 (`apply --selection --context`) + plan_contract strict reader | port |
+| `BlockingEvidenceOverlayTests` L4478 | 7 | Blocking evidence overlay: failure omits cell/demand, conflict, gap, idempotent, located bad file | ci-planner apply L1 (blocking/known-failure overlay) + CLI adapter | port |
+| `SuiteOwnershipRegistryTests` L4720 [RC: 1] | 13 | Suite registry: single owner, recipe, kind, environment; shipped registry self-consistent | ci-planner policy.rs L1 (suite registry) | port |
+| `ToolingPathOwnershipTests` L4959 | 17 | Tooling inputs select the owning suite package (repo-deps/test-toolkit); Windows spelling; witness | ci-planner inputs.rs L1 (suite owners); repo-deps hook L1 for shipped owners manifest | port (retarget `scripts/ci/affected_scope.py` trigger to ci-planner paths) |
+| `PreflightSkipTests` L5167 | 2 | Docs-only expands no preflight; package keeps breadth | ci-planner projection.rs L1 | consolidate with `AffectedScopeTests` preflight cases (`package_local_change_derives_three_runner_preflight`, `a_global_config_change_selecting_no_package…`) |
+| `ChangeInventoryTests` L5219 | 5 | Each changed path in exactly one bucket; sorted, counted; renames; full scope has no inventory | ci-planner inputs.rs L1 | port |
+| `ChangeBucketCorpusTests` L5334 [RC: `git ls-files`] | 3 | Every tracked path lands in a declared bucket; suffix tables disjoint | ci-planner inputs.rs L1 over a frozen tracked-path list | port + frozen corpus |
+| `AreaDriftFlagTests` L5389 | 4 | Manifests and area authorities set the area-drift flag; it stays separate from suite ownership | ci-planner selection.rs L1 + sniff | port |
+| `ArchiveGuardSelectionTests` L5485 [RC: 3] | 17 | Archive-path guard triggers: Rust source, own inputs, deletions, renames, events, normalization | ci-planner inputs.rs L1 (archive guard inputs) | port |
+| `ArchiveGuardOnlyCellTests` L5678 [RW: 18] | 18 | Guard-only selection = one Linux lint cell; seam owner shape; no reuse | frozen reference corpus case(s) + ci-planner selection.rs focused synthetic case for shape | port + frozen corpus |
+| `ArchiveGuardConfigurationInputTests` L6053 [RW: 2 (+2 stamped); RC: 2] | 7 (9 runtime) | Guard registry/config inputs trigger the guard, ride owner's lint, add no cell; inputs exist | ci-planner inputs.rs L1 + frozen corpus; existence → test-toolkit `ci_workflow_contracts.rs` (already mirrors) | port + frozen corpus |
+| `CompanionRecipeCheckTests` L6227 | 3 | Companion recipe check is a definition match, not a substring | ci-planner policy.rs L1 | port |
+| `CompanionCountsDeclarationTests` L6274 | 4 | Companion counts strategy or reason; never `0` | ci-planner policy.rs L1 (suite registry) | port |
+| `CompanionAttachmentTests` L6332 | 8 | Companion attaches to its declared environment cell; lint half; node provisioning | ci-planner selection.rs L1 | port |
+| `CompanionRunnerTests` L6481 [RC: 2] | 11 | `companion_suites.py` runs suites, records outcome, counts, reasons, slow threshold | retained Python companion runner (`run_one`) + `suite_runner` | port (move to retained Python test; rewrite the `SUITE_REGISTRY` lookups to validate carried `cell.companions` records) |
+| `L2BackendAxisTests` L6747 | 3 | L2 executes where any declared backend is hostable | ci-planner selection.rs L1 | port |
+| `RealWorkspaceNativeGuardTests` L6794 [RW: 2] | 2 | biscuit-speaks closure contains playa and inherits its system libraries | frozen reference corpus case | port + frozen corpus |
+| `RealWorkspaceAreaFanOutTests` L6844 [RW: 4] | 4 | Full scope within GitHub matrix/job ceilings; nested area slugs | frozen reference corpus case | port + frozen corpus |
+| `RealWorkspaceDocumentationOnlyTests` L6940 [RW: 0 (+3 stamped); RC: 1] | 2 (5 runtime) | Repository/area/package docs select nothing, named in inventory | frozen reference corpus case | port + frozen corpus |
+| `RealWorkspaceRetirementScopeTests` L7011 [RW: 4] | 4 | messenger promotion, zed-extension companion, sniff direct dependents | frozen reference corpus case | port + frozen corpus |
+| `WorkflowContractTests` L7187 [RC: workflow YAML] | 1 | `_area-ci.yml` rollup download unions current and run-wide artifacts | tools/test-toolkit `ci_workflow_contracts.rs` (workflow contract test) | port |
+| `ArchiveInventoryClosureTests` L7390 [RW: 2; RC: 1] | 4 | CI-hostable L2 packages declare needed sidecars; rule naming; GUI-only exemption | ci-planner policy.rs L1 (synthetic 2) + frozen corpus (real 2) | port + frozen corpus |
+| `DirectExecutionOracleTests` L7537 [RW: 1] | 5 | Row adapter reads only plan; selection unchanged; real PR shape; over-limit/oversized named errors | ci-planner projection.rs L1 + frozen corpus (Phase-1 PR shape) | port + frozen corpus |
+| `CapacityGuardTests` L7766 [RW: 2] | 3 | Output budgets refuse many small/over-budget areas pre-dispatch; real plans fit ceilings | ci-planner projection.rs L1 (output budgets) + frozen corpus | port + frozen corpus |
+| `SkipPolicySnapshotTests` L7899 [RC: 1] | 9 | Skip baseline snapshot: governance, hash, expiry, malformed refusal, narrowing | ci-planner policy.rs L1 (skip baseline) | port 8. **retire** `an_interpreter_without_tomllib_still_imports_and_says_why` (dead code: `tomllib` fallback) |
+| `ExecutionPathTests` L8063 [RW: 1; RC: 1] | 3 | Every area uses the row path; no environment lists beside rows | ci-planner projection.rs L1 + frozen corpus | port. `the_retired_allowlist_file_is_not_consulted` is redundant: it asserts Python `hasattr` absence and the file's absence, with no Rust equivalent |
+| `RowEmissionTests` L8136 | 6 | Rows in plan and projection; round-trip; evidence withdraws rows; per-cell inputs and node provisioning | ci-planner projection.rs L1 | port |
+| `SelectionEntryPairingTests` L8250 [RC: 4] | 6 | Scheduling paths and recipes paired in global-scope and orchestration-exclusion tables | evidence-client `git_inputs/{policy,just}.rs` L1 | port |
+| `DiffScopeParserTests` L8381 | 15 | `--name-status -z` → `--deleted`/`--renamed-from`/`--` tail; real git diff | retained Python `diff_scope.py` test (worktree NUL protocol); committed ranges → ci-planner gix diff module L1 | port (move to retained Python test) |
+| `TestInputIndexTests` L8580 | 22 | Static index: test/helper/embed classification, tiers, features, rooted reads | ci-planner inputs.rs L1 (test-input scanning) | port |
+| `TranscludedPathTests` L9005 | 2 | `::file` targets resolved; repo escape dropped | ci-planner inputs.rs L1 | port |
+| `TestInputSelectionTests` L9026 | 23 | Read docs schedule one narrowed Linux L1 cell; fragments, prompts, embeds; narrowed evidence rules | ci-planner selection.rs L1 + apply L1 (evidence) + plan_contract L1 (filter refusal) | port |
+| `HistoricalDocumentationBlindSpotReplayTests` L9428 (Historical; hermetic replay of 3 real commits) | 2 | Docs-only commits now schedule the reading test; README typo schedules nothing | frozen reference corpus case (real-push replay) | port + frozen corpus |
+| `UnimplementedPackageTests` L9560 | 6 | `unimplemented` marker: no test cell until first test; stale marker reported | ci-planner policy.rs + selection.rs L1 | port |
+| `SourceInputSelectionTests` L9675 | 5 | `source-inputs` schedule declarer's narrowed cell; malformed refused | ci-planner inputs.rs + selection.rs L1 | port |
+| `RealWorkspaceTestInputTests` L9912 [RW: 7 (+123 stamped)] | 8 (131 runtime) | Shipped tree: read docs select their tests, kache, schemas, source inputs, guard owner | frozen reference corpus cases (one per stamped row) | port + frozen corpus |
+| `ArgumentsFileTests` L10224 [RW: 1] | 3 | `--arguments-file` NUL tail appended; beyond xargs limits; planner reads a deletion | ci-planner CLI adapter L1 (argument files); real case → Rust adapter test | port |
+| `CargoComparisonTests` L10588 | 2 | Derived member graph equals Cargo's resolve edge-for-edge | ci-planner discovery.rs L1 (requires cargo) | port (drop `tomllib` skipIf) |
+| `DerivedGraphBase` L10639 (helper base for 2 classes) | 0 | Real `--no-deps` document to edit (needs cargo) | ci-planner discovery.rs test support (freeze the document) | port (fixture helper) |
+| `GraphErrorTests` L10686 | 11 | Feature/dep naming errors, ambiguity, cycles, non-members, symlinks | ci-planner discovery.rs L1 | port |
+| `PathIdentityTests` L10799 | 3 | Windows separator/case folding; Unix no folding; never by name | ci-planner discovery.rs L1 | port |
+| `ReplacementAndLoaderGuardTests` L10836 | 6 | `[patch]`/`[replace]`/config overrides onto members refused | ci-planner discovery.rs L1 | port (drop `tomllib` skipIf) |
+| `MissingTomllibTests` L10904 | 1 | Without `tomllib` outside-package loader refuses by name | none | retire (dead code: `tomllib`-missing fallback) |
+| `MemberGraphRobustnessMatrixTests` L10929 | 4 | Each load-bearing metadata field has a defined outcome; empty, duplicate entries | ci-planner discovery.rs L1 (input robustness matrix) | port |
+| `LoadMetadataBoundaryTests` L11095 [RW: 1] | 4 | `load_metadata` args, failure propagation, trailing content, offline empty CARGO_HOME | ci-planner discovery.rs L1 (stubbed cargo) + real-cargo case | port |
+| `InheritedCoverageEvidenceTests` L11147 | 6 | Anchor-lent coverage reopened by later failures; retry restores; docs-only descendant | ci-planner selection.rs L1 (inherited blockers) with stubbed blocked-cells reader | port. Its end-to-end notes-reader setup (git notes, `local_evidence.verify_cells`) retires with the notes authority |
+| `InheritedBlockersAuthorityTests` L11447 | 4 | Inherited-blocker reader follows authority: notes / r2 / paused-or-outage | ci-planner selection.rs L1 + evidence-client activation | port 3. `notes_asks_the_python_reader` and the notes half of the probe case retire with the notes authority |
+| `CoverageAnchorTests` L11558 | 18 | Per-environment anchors and diffs; policy deltas; determinism; malformed anchor matrix; CLI refusals | ci-planner selection.rs L1 (post-merge anchors) + plan_contract L1 (anchor shape) + CLI adapter | port |
+| `ReleasePackagesFileTests` L12046 | 4 | `--release-packages-file` validated whole before planning; exclusive with other inputs | ci-planner CLI adapter L1 | port |
+| `ReleasePlanTests` L12148 | 12 | Release-readiness plan: all envs, lint/check Linux, gaps, ineligible, committed fixture | ci-planner selection.rs L1 (release readiness) + frozen `tests/fixtures/release-plan` | port + frozen corpus |
+| `ReleaseEligibilityTests` L12347 [RW: 1; RC: 1] | 3 | Eligibility from `release-plz.toml` equals `APPROVED_RELEASE_SET`; invalid refused; real command | ci-planner selection.rs L1 + frozen corpus; parity with retained Python `release_path` | port + frozen corpus |
+| `ReleaseComparisonTests` L12389 | 16 | `--release-comparison` trims by range, guard verdicts, unavailable/malformed, PR binding, changelog | ci-planner selection.rs L1 (release comparison/guard) + CLI adapter | port |
+| `ReleaseGuardProjectionTests` L12869 [RC: 1] | 1 | Admissible handoff through real `release-guard` binary | ci-planner integration test with real `release-guard` (cargo-built) + frozen release-guard corpus | port + frozen corpus |
+| `ReportingDeferredOnlyPackageTests` L12991 | 4 | Fully deferred package carried for reporting only; generation; overlay | ci-planner selection.rs/projection.rs L1 | port |
+| `ReportingNarrowedInputTests` L13078 | 1 | Narrowed L1 requirement keeps its filter through evidence/constraints | ci-planner selection.rs L1 | port |
+| `ReportingAnchorTests` L13106 | 1 | Late failure reopens inherited cell as a reporting requirement | ci-planner selection.rs L1 | port |
+| `ReportingCliTests` L13151 | 2 | `--plan-generation` selection; apply-to refuses other generation | ci-planner CLI adapter L1 | port |
+| `SeedEnvironmentSelectionTests` L13202 [RC: 1] | 8 | `--environment` explicit set for `ci-seed`; refusals; matches retired schedule fixture | ci-planner selection.rs L1 + CLI adapter L1 (`select --environment`) | port |
+| `FullRecoveryAnchorTests` L13394 | 6 | `--full-recovery-anchors REASON` synthesizes full rows; refusals | ci-planner selection.rs L1 + CLI adapter L1 | port |
+| `InheritedProbeTests` L13587 | 4 | Anchor rows keep inherited-cell probe and digests | ci-planner selection.rs L1 (via CLI adapter `main`) | port |
+| `QueueCarryForwardTests` L13728 | 2 | Admitted tip plans every uncertified merge; previous-push diff alone would drop them | ci-planner selection.rs L1 (git fixture through gix) | port |
+| `SelectedDependentReconciliationTests` L13910 [RW: 6] | 6 | A dependent selected by any group is never seamed or reported (F1-10/11/13) | frozen reference corpus cases + focused selection.rs case | port + frozen corpus |
+| `ReopenedDependentReconciliationTests` L14137 | 4 | Reopened dependent cell moves the seam to its own lint (F1-12) | ci-planner selection.rs L1 | port |
+
+#### Section 2: other affected runner contracts
+
+Each row is a test class, in another Python test file, that imports or
+invokes the planner (`affected_scope` / `calculate_scope` /
+`legacy_scope_document` / `apply_accepted_cells` / `change_inventory` /
+`companion_records` / `SUITE_REGISTRY`), `test_inputs`, or `build_key`,
+whether directly or through a shared fixture base or helper. Tests are runtime
+counts.
+
+Files with no such class:
+
+- `test_schema.py`: defines its own `change_inventory` helper and never
+  imports the planner.
+- `test_artifact_dirs.py`: mentions the planner in a comment only.
+- No test file exists for `test_inputs.py`, `diff_scope.py` or
+  `companion_suites.py`. See Section 1.
+
+##### `test_ci_local.py`
+
+Imports `affected_scope`, `change_inventory` and `legacy_scope_document`.
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `CiLocalTests` L169 | 21 | Writes a stub `scripts/ci/affected_scope.py` that serves a fixed plan and scope; the self-test list names `test_affected_scope.py` and `test_build_key.py` | Stub `ci-planner` binary serving a frozen plan fixture; update the self-test list |
+| `ArchiveGuardLocalExecutionTests` L633 | 11 | `companion_records`, `ARCHIVE_GUARD_SUITE`; real `affected_scope.py --resolved-plan` on ROOT | Frozen plan fixture (carried `cell.companions`); real Rust adapter for the live-planner case |
+| `CiLocalDiffScopeTests` L778 | 1 | Logging planner stub, with the real `diff_scope.py` | Retained `diff_scope.py` plus a stub `ci-planner` (NUL argument-file protocol) |
+| `PlanSurfaceTests` L1123 | 14 | `change_inventory`, `companion_records`, stub planner | Frozen plan fixture |
+| `PlanPreviewEvidenceTests` L1592 | 7 | Stub planner (`PLANNER`) | Stub `ci-planner` plus a frozen plan fixture |
+| `PlanFedRunTests` L1780 | 5 | Trampoline to the real `PLANNER`; `change_inventory` | Frozen plan plus the real Rust adapter (`ci-planner project`) |
+| `SelectedInterpreterTests` L2177 | 5 | Planner trampoline/replanner, `change_inventory`, `SELF_TEST_SUITES` | Real Rust adapter; the interpreter contract applies only to retained Python |
+| `StepRun` L2517 (helper) | 0 | `PLANNER_CALL` | Rename to the `ci-planner` call |
+| `WorkflowScopeStepTests` L2570 | 37 | Real `affected_scope.py` in the `ci.yml` scope step; equality with `legacy_scope_document` | Real Rust adapter (`ci-planner select` / `project`) |
+| `HookCompanionPreparationTests` L3850 | 3 | `SUITE_REGISTRY[...]["node"]` | Frozen plan with carried companion records |
+| `EmptyMatrixGuardTests` L4226 | 5 | In-process `calculate_scope` on the real workspace, plus `apply_accepted_cells` | Frozen plan fixtures (three shapes) / Rust projection test |
+
+##### `test_completion.py`
+
+Imports `affected_scope`.
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `WorkflowBoundaryTests` L1536 | 4 | `load_metadata(ROOT)`, `calculate_scope`, `row_sets` (real workspace) | Frozen real-push plan and rows fixture |
+| `AuditEndToEndTests` L2071 | 5 | `row_sets` | Frozen rows, or the real Rust adapter `ci-planner project` |
+
+##### `test_cross_check.py`
+
+`planner_stub()` uses `companion_records` and `change_inventory`. Its
+delegate mode execs the real `affected_scope.py` module for the publisher.
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `CrossCheckHarness` L317 (helper base) | 0 | `planner_stub` | Stub `ci-planner` serving a frozen plan; the publisher drops the planner import (gate identity moves to evidence-client `git_inputs`) |
+| `CrossCheckShipTests` L698 | 39 | Via harness | Same |
+| `CrossCheckSourceIdentityTests` L1106 | 10 | Via harness | Same |
+| `CrossCheckLayoutTests` L1211 | 4 | Via harness | Same |
+| `CrossCheckStaleCloneTests` L1286 | 8 | Via harness | Same |
+| `RigPublicationRunTests` L1417 | 50 | Via harness | Same |
+
+##### `test_evidence_reuse.py`
+
+Imports `affected_scope` and `change_inventory`. `EvidenceFixture` builds its
+plan with `change_inventory`.
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `JustRecipeIdentityTests` L393 | 9 | `just_change_gates`, `GATES` (parity oracle) | evidence-client `git_inputs/just.rs` Rust test; `just_change_gates` dies with the `gate_triggers` chain |
+| `GateGlobalInputTests` L1652 | 6 | `"scripts/ci/affected_scope.py"` in the orchestration set | Retarget to `ci-planner` paths in evidence-client `git_inputs/policy.rs` |
+| `PartialRecoveryTests` L3403 | 5 | `apply_accepted_cells` | Real Rust adapter `ci-planner apply`, or a frozen applied plan |
+| 24 other subclasses of `EvidenceFixture`, `ObservationFixture` or `RigCellFixture`: `MultiEnvironment`, `GateInputIdentity`, `NoteAttachment`, `Outcome`, `DuplicateEvidence`, `Rejection`, `LegacyReceipt`, `SuccessiveReceipt`, `NarrowedEvidence`, `NoVerify`, `ReceiptRecording`, `BackendProof`, `CrossCheckPublication`, `ObservationCollection`, `ObservationReport`, `BootstrapDiscovery`, `StrictDocument`, `ObservationMatrix`, `Publication`, `RecorderPublication`, `BlockingEvidence`, `RigProducerToReuse`, `RigFailureAndIncomplete`, `RigQualification` (all `…Tests`) | 204 | `change_inventory`, through the fixture only | Frozen plan fixture in `EvidenceFixture` |
+
+##### `test_hosted_observations.py`
+
+`HostedFixture` uses `affected_scope.change_inventory`.
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `EmitTests` L463 | 10 | Via fixture | Frozen plan fixture in `HostedFixture` |
+| `PublishTests` L632 | 14 | Via fixture | Same |
+| `DiscoveryTests` L831 | 17 | Via fixture | Same |
+| `RecoveryTests` L991 | 8 | Via fixture | Same |
+| `ObservationFieldMatrixTests` L1169 | 3 | Via fixture | Same |
+
+##### `test_local_evidence.py`
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `ScopeReceiptTests` L151 | 17 | `change_inventory`, `legacy_scope_document` (note-era scope receipt) | Frozen plan plus frozen legacy projection; retire with the scope-note runtime glue |
+| `OrchestrationExclusionTests` L529 | 3 | `GLOBAL_PATHS_ALL_GATES`, `ORCHESTRATION_PATHS` | evidence-client `git_inputs/policy.rs` Rust test |
+
+##### `test_resolved_plan.py`
+
+`PlannerFixture` runs in-process `calculate_scope` on the real workspace,
+using `ROOT`, `load_metadata`, `ENVIRONMENTS_CONFIG` and others.
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `SelectionTests` | 6 | `PlannerFixture`; `affected_scope.py` | Frozen real-push corpus / ci-planner selection.rs |
+| `ReleaseInventoryTests` | 1 | `PlannerFixture` | Frozen corpus |
+| `SuiteOwnershipCorpusTests` | 16 | `SUITE_REGISTRY`, `validate_suite_registry` | ci-planner policy.rs L1 |
+| `DependentSeamTests` | 3 | `PlannerFixture` | Frozen corpus |
+| `AreaGroupingTests` | 8 | `package_area`, `manifest_directory` vs sniff | sniff area derivation L1 plus the area-drift comparison |
+| `TargetCoverageTests` | 7 | `CHECK_ENVIRONMENT`, real plan | Frozen corpus |
+| `EnvironmentCoverageTests` | 2 | `PlannerFixture` | Frozen corpus |
+| `PlanDocumentTests` | 5 | `PlannerFixture` | Frozen corpus plus plan_contract |
+| `StoredPlanDocumentTests` | 2 | `affected_scope` plus the pre-push `affected_scope_stub.py` | Frozen plan fixtures; replace the hook stub |
+| `FreshOutputGuardDemandTests` | 5 | `fresh_output_guard_demand` | ci-planner selection.rs L1 |
+| `ClosurePathTests` | 4 | `PlannerFixture` | Frozen corpus |
+| `ProhibitionTests` | 6 | `PlannerFixture` | Frozen corpus / apply L1 |
+| `ResultCompletenessTests` | 3 | `area_slug`, `legacy_scope_document` | Frozen corpus plus `ci-planner project` |
+| `BuildOwnershipTests` | 21 | `apply_accepted_cells`, `archive_producers`, `build_owner_matrix`, `build_key.planned_key` | Frozen corpus plus biscuit-hash key tests |
+| `ScopeReceiptMigrationTests` | 3 | `legacy_scope_document` | Frozen historical fixtures |
+| `ChangeInventoryEndToEndTests` | 5 | `affected_scope.py`, `read_known_failures`, `apply_accepted_cells` | Real Rust adapter |
+| `RowAdapterOracleTests` | 3 | `row_sets`, `legacy_scope_document` | Frozen corpus plus `ci-planner project` |
+| `RowSetBoundaryTests` | 3 | `row_sets` | Frozen corpus |
+| `CellContractTests` | 15 | `row_sets` (real plan) | Frozen plan plus the retained `cell_contract.py` |
+| `ArchiveGuardCorpusTests` | 2 | `ARCHIVE_GUARD_SUITE`, `SUITE_REGISTRY`, `validate_suite_registry` | Frozen corpus plus policy.rs |
+| `ReportingGenerationTests` | 10 | `affected_scope.py`, `rust_channel`, `apply_accepted_cells` | Frozen corpus plus the real Rust adapter |
+| `ReportingCommandEvidenceTests` | 3 | `apply_accepted_cells` | Rust apply L1 / frozen |
+| `ReportingFreshOutputGuardTests` | 3 | `fresh_output_guard_demand` | ci-planner selection.rs L1 |
+| `GuardOwnerTests` | 6 | `estimate_jobs`, `apply_accepted_cells`, `build_owner_matrix`, `legacy_scope_document` | Frozen corpus plus projection.rs |
+
+##### `test_build_key.py`
+
+Imports `build_key`.
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `HelperResolutionTests` L27 | 7 | `build_key.helper_command`, `planned_keys`, `HELPER_ENV` | Retire with `build_key.py` (Python-only boundary); the `ci-build key` contract test covers it |
+| `DigestTests` L141 | 7 | `planned_key`, `KEY_SCHEMA_VERSION` | biscuit-hash deterministic key Rust tests |
+| `CanonicalizationTests` L209 | 1 | `planned_key(s)` | biscuit-hash Rust test |
+
+##### `test_post_merge_report.py`
+
+| Class | Tests | Planner symbol used | Replacement |
+| --- | --- | --- | --- |
+| `ReplayFixtureTests` L1683 | 4 | Runs `affected_scope.py --apply-to` to regenerate and compare the replay plan | Real Rust adapter `ci-planner apply` (regenerate the frozen replay) |
+
+The production module `post_merge_report.py` also imports
+`affected_scope.area_slug` lazily (line 788). That import moves to the sniff
+area slug.
+
+Production planner callers outside tests, for the caller inventory:
+
+- `companion_suites.py`: `SUITE_REGISTRY`, `companion_records`,
+  `COUNTS_OUT_PLACEHOLDER`
+- `local_evidence.py`: `GLOBAL_PATHS*`, `ORCHESTRATION_*`,
+  `parse_just_recipes`, `just_recipe_closure`, `EVENT_NAMES`,
+  `legacy_scope_document`
+- `post_merge_report.py`: `area_slug`
+- `seed.py`, `evidence_cutover.py`, `release_path.py`: invoke
+  `affected_scope.py`
+- `schema.py`: mentions it in docs only
+
+**Section 2 totals:** 79 test classes (plus 7 helper bases: `StepRun`, `CrossCheckHarness`, `EvidenceFixture`, `ObservationFixture`, `RigCellFixture`, `HostedFixture`, `PlannerFixture`) across 9 files,
+686 runtime test methods.
+
+| File | Classes | Tests |
+| --- | --- | --- |
+| `test_ci_local.py` | 10 | 109 |
+| `test_completion.py` | 2 | 9 |
+| `test_cross_check.py` | 5 | 111 |
+| `test_evidence_reuse.py` | 27 | 224 |
+| `test_hosted_observations.py` | 5 | 52 |
+| `test_local_evidence.py` | 2 | 20 |
+| `test_resolved_plan.py` | 24 | 142 |
+| `test_build_key.py` | 3 | 15 |
+| `test_post_merge_report.py` | 1 | 4 |
+
+Most of these depend on the planner only through a fixture constructor:
+`EvidenceFixture`, `HostedFixture` and `CrossCheckHarness`. One frozen plan
+fixture per base replaces it.
+
+#### Counts
+
+There are 94 classes, not the 99 the brief estimated:
+
+- 91 test groups.
+- 3 helper or fixture classes (`ResolveForbiddenMetadata`, `ApplyFixture`,
+  `DerivedGraphBase`).
+
+There are 595 static test methods, 723 at runtime. The difference is 128
+stamped rows: 123 in `RealWorkspaceTestInputTests`, 3 in
+`RealWorkspaceDocumentationOnlyTests` and 2 in
+`ArchiveGuardConfigurationInputTests`. The "~599" figure counts `def test_`
+lines, including 4 inside embedded fixture source.
+
+Primary disposition per test group (91):
+
+| Disposition | Groups | Static methods |
+| --- | --- | --- |
+| port | 70 | 501 |
+| port + frozen corpus | 16 | 84 |
+| consolidate | 3 | 7 (`LockfileScopeBranchTests`, `TopLevelDirectoryFallbackTests`, `PreflightSkipTests`) |
+| retire (dead code) | 2 | 3 (`LockfileScopeTests` 2, `MissingTomllibTests` 1) |
+| redundant (whole class) | 0 | 0 |
+
+Method-level overrides inside classes otherwise ported:
+
+- 13 consolidated (AffectedScope just/comment cases).
+- 2 retired (`comment_only_diff_is_not_a_content_change`,
+  `an_interpreter_without_tomllib…`).
+- 1 moved to evidence-client (`parse_just_recipes_shapes`).
+- 1 redundant (`the_retired_allowlist_file_is_not_consulted`).
+- Notes-authority halves of `InheritedCoverageEvidenceTests` and
+  `InheritedBlockersAuthorityTests` retire with the notes path. This is an
+  assumption to confirm against the R2 retirement plan.
+
+Retained outside Rust:
+
+- `DiffScopeParserTests` (15): retained Python `diff_scope`.
+- `CompanionRunnerTests` (11): retained Python companion runner.
+- `WorkflowContractTests` (1): test-toolkit workflow contract.
+
+Real workspace versus synthetic:
+
+| Input | Static methods | Runtime methods | Covered by |
+| --- | --- | --- | --- |
+| Real `cargo metadata` [RW] | 52 | 180 | Frozen real-push corpus |
+| Shipped files only, synthetic metadata [RC] | 46 | 46 | Focused Rust cases that read the shipped file, or test-toolkit/repo contracts |
+| Synthetic fixtures only | 497 | 497 | Must stay as focused Rust cases (or retained Python for diff_scope/companion runner) |
+
+The 52 [RW] methods are:
+
+| Class | Methods |
+| --- | --- |
+| `ArchiveGuardOnlyCellTests` | 18 |
+| `RealWorkspaceTestInputTests` | 7 |
+| `SelectedDependentReconciliationTests` | 6 |
+| `RealWorkspaceAreaFanOutTests` | 4 |
+| `RealWorkspaceRetirementScopeTests` | 4 |
+| `RealWorkspaceNativeGuardTests` | 2 |
+| `ArchiveGuardConfigurationInputTests` | 2 |
+| `ArchiveInventoryClosureTests` | 2 |
+| `CapacityGuardTests` | 2 |
+| `DirectExecutionOracleTests` | 1 |
+| `ExecutionPathTests` | 1 |
+| `ArgumentsFileTests` | 1 |
+| `LoadMetadataBoundaryTests` | 1 |
+| `ReleaseEligibilityTests` | 1 |
+
+`HistoricalDocumentationBlindSpotReplayTests` (2) is hermetic, but it
+replays real pushes. It is counted as synthetic, and it is a natural
+frozen-corpus case.
+
+### Gates run
+
+Scope came from `python3 scripts/ci/affected_scope.py` over this phase's
+changed paths: packages `repo-deps`, `darkmatter`, `test-toolkit`, with
+`change_class` `package`, so the gates are required. The planner narrowed
+darkmatter to the two `shipped_schema_corpus` tests that read the changed
+documents, and test-toolkit to the `ci_workflow_contracts` binary.
+
+| Gate | Result |
+|---|---|
+| `python3 -I ci-planner/tests/fixtures/reference/capture.py --check` | 19/19 cases `ok`, about 28 s, no Git, Cargo, or network |
+| negative checks (mutated `environments.json`; removed `cargo metadata` tape) | both fail with named differences |
+| `python3 -m unittest test_affected_scope` (in `scripts/ci`) | 742 tests OK, 303 s (723 existing + 19 corpus) |
+| pyflakes on `harness.py`, `capture.py` | clean |
+| `just _lint repo-deps` | pass |
+| `just test repo-deps` | 1160 passed, 1 skipped; none at or above 5 s |
+| darkmatter, narrowed filter | 2 passed |
+| test-toolkit `binary_id(test-toolkit::ci_workflow_contracts)` | 317 passed |
+
+No Rust or path-handling code changed, so there was no Windows cross-check.
+There were no pre-existing failures.

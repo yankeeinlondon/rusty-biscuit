@@ -3,9 +3,26 @@ kind: plan
 total_phases: 6
 created: 2026-11-19
 status: planned
-phase: 1
+phase: 2
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1:
+- ci-planner/tests/fixtures/reference/capture.py
+- ci-planner/tests/fixtures/reference/harness.py
+- ci-planner/tests/fixtures/reference/manifest.json
+- ci-planner/tests/fixtures/reference/cases/
+- ci-planner/tests/fixtures/reference/blobs/
+- scripts/ci/test_affected_scope.py
+docs_updated_during_phase_1:
+- docs/topics/ci-cd.md
+- docs/cicd/test-inputs.md
+- .github/ci/README.md
+docs_created_during_phase_1:
+- ci-planner/tests/fixtures/reference/README.md
+skills_files_updated_during_phase_1:
+- .claude/skills/rust-devops/ci-cd.md
+packages:
+- repo-deps
 ---
 
 # Rust CI planner implementation plan
@@ -45,12 +62,12 @@ Port the canonical planner to a dedicated Rust library and CLI. Keep selection, 
 18. **Set audit scope.** Preserve the whole-run/validation and anchor interfaces owned by R2. Rename the old planner paths in the shared policy to the concrete replacement scope, validation, and projection inputs that the existing gates read. Keep input roles and gate ownership equal to the recorded predecessor contract. Do not add a global source trigger. Prove the tiny affected-package scope of pin-only changes and distinguish published compatibility coverage from parity coverage of the candidate source. The checked-in gate policy already lists `affected_scope.py` in both global-gate and orchestration roles, while `calculate_scope.select_group` is source-driven.
 
 
-- [ ] **Capture reference**
+- [x] **Capture reference**
   - Add the live-policy, compatibility and dead-code inventory to the implementation log, organized by the Python functions and caller files in the rules above. Map each `test_affected_scope.py` test group and affected runner contract to a retained assertion or a recorded redundancy. Finish this inventory before porting.
   - Extend the existing differential and release-plan corpus with self-contained real-push cases using the captured metadata, file/tree reads, policy date, argv, three path lists, anchors and fixed verifier outputs. Freeze canonical plan and projected output. Existing starting points are `evidence-client/tests/fixtures/differential/{manifest.json,objects.pack,tapes.json,python.json}` and `tests/fixtures/release-plan` in that area. Record the exact reference commit, per-input digests and the expected corrected behavior of historical bugs.
   - Freeze `a816f1447` as a synthetic changed library plus unchanged direct consumer without examples or benches. Assert the proven push has no Linux dependent check. Pair it with a WSL2 execution row and Linux archive-only owner. Preserve frozen comparison coverage for release-readiness and release guard refusal.
 
-- [ ] **Document contract**
+- [x] **Document contract**
   - Write the current planning rules in `docs/topics/ci-cd.md`, `docs/cicd/test-inputs.md` and the CI contract guide before moving them. Describe the new selection/publication path as planned until cutover. List the loaders and matrix cases below in the test map.
   - Record the reference scope, exact active versions, predecessor interfaces and case counts. Reading call sites and counting case overlap are capture work. The startup contract is a Phase 5 child-invocation test. The spec supplies no timing threshold and requires only a one-host observation, so schedule no benchmark or separate spike.
 
@@ -81,18 +98,18 @@ Audit load-bearing uses of `#[serde(default)]`, `Option<T>`, `filter_map` with `
 
 ### Wave 1 — Input and policy modules
 
-- [ ] **Load discovery**
+- [x] **Load discovery**
   - Own `discovery.rs` and the gix diff module. Wrap Cargo metadata behind an injectable discovery boundary. Preserve shadow-workspace rejection, declared target kinds, optional/default/all-feature resolution, graph and renamed dependency handling, target-independent build closure, and direct reverse dependency attribution. Port the `member_dependency_graph` and `_solve_member_graph` cases. Check repo discovery and path normalization with sniff and gix fixtures and compare committed diffs against `git diff --name-status -z` on the existing exact-ID/similarity cases.
   - Keep tool lookup and invocation observable in tests. Strictly validate metadata before selection. For committed reads, bind the checkout and metadata to the requested revision, use its exact tree for policy/input reads, and reject changes affecting publishable inputs. Disable network access for Cargo metadata.
 
-- [ ] **Port input ownership**
+- [x] **Port input ownership**
   - Own `inputs.rs` and its scanner modules. Port `source_paths_by_package`, `suite_owner_paths`, `test_input_references`, `select_test_inputs` and `test_inputs.py::scan` with the literal, module, tier and transclusion rules of the reference. Cover renamed and deleted inputs, shipped embeds, helper-binary blast radius, frozen prompt reads, declared cross-package source inputs, and paths no current consumer reads.
   - Preserve archive guard input ownership and the archive-only selection path. Validate the existing guard and companion contracts with their real fixture sets. Keep the gate-input file's qualification ownership in the evidence client.
 
-- [ ] **Port policy readers**
+- [x] **Port policy readers**
   - Own `policy.rs`. Port `load_environments`, `load_skip_policy`, `validate_suite_registry`, `validate_package_ci`, and the sidecar/archive validators. Keep declared native/runtime predicates and prerequisite runners, companion registry recipes/counts, custom feature/tier inputs, and unimplemented package discovery. Preserve expiry and existing error semantics. Exercise the matrix controls and mutations through the public selection API.
 
-- [ ] **Port projections**
+- [x] **Port projections**
   - Own `projection.rs`. Port `attach_rows`, `classify_preflight`, `row_sets`, `build_owner_matrix`, `build_slices`, `estimate_jobs` and `legacy_scope_document`. Recompute projections after overlays. Preserve the 256-row matrix limit, 16 KiB per-area row budget and 512 KiB total row budget. Reject bad rows before writing artifacts or runnable outputs. Compare preflight, runner assignments, build owners and legacy outputs against frozen plans.
 
 ### Selection integration
