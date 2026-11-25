@@ -185,6 +185,81 @@ pub struct Resolution {
     /// The typed form of each [`Self::failures`] and [`Self::conflicts`]
     /// entry of [`Self::blocked`], with the same reason.
     pub blocking_evidence: BTreeMap<CellKey, BlockingEvidence>,
+    /// Every cell with at least one qualifying candidate: those candidates
+    /// before order reduction, and the ones no other supersedes. Every
+    /// projection above is derived from these frontiers.
+    pub observations: BTreeMap<CellKey, CellObservations>,
+}
+
+/// The hosted workflow run attempt that produced an observation, as hosted
+/// ingestion verified it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedAttempt {
+    pub workflow: String,
+    pub run_id: String,
+    pub attempt: u64,
+}
+
+/// One candidate that qualified for a plan cell, pass or fail.
+///
+/// Qualification is the same as for pass credit (environment, revision,
+/// input equivalence, plan features and backends, and, for a pass, verified
+/// report and proof bytes); a refused candidate never appears here.
+#[derive(Debug, Clone, PartialEq)]
+pub struct QualifiedObservation {
+    /// The plan cell it qualified for. A narrowed result may qualify for a
+    /// cell of another environment than [`Self::environment`].
+    pub cell: CellKey,
+    /// The environment it ran on.
+    pub environment: String,
+    /// The observation ID, or the synthetic identifier of a receipt cell.
+    pub identifier: String,
+    /// `local` (exact tree, or narrowed), `prior-local` (an earlier commit
+    /// with equal gate inputs), or `retained` (see `ObservedCells::retained`).
+    pub origin: String,
+    /// The recorded cell outcome (`pass` or `fail`).
+    pub outcome: String,
+    /// The tested commit.
+    pub commit: ObjectId,
+    /// Whether the tested tree is the evaluated head's tree.
+    pub exact_tree: bool,
+    /// Any non-empty `test_filter` narrows, including one that is not valid
+    /// Unicode, which [`Self::test_filter`] cannot name.
+    pub narrowed: bool,
+    pub test_filter: Option<String>,
+    pub source: Source,
+    /// The locator an accepted entry's `evidence.ref` carries for it.
+    pub reference: String,
+    /// Every observation it retries through explicit `retry_of` links within
+    /// its own document (the transitive chain), sorted by ID.
+    pub retries: Vec<String>,
+    pub hosted: Option<HostedAttempt>,
+    /// How it executed, from its attempt proof; `None` without one.
+    pub execution: Option<ExecutionMode>,
+    /// A version-1 receipt's synthetic pass.
+    pub legacy: bool,
+    /// The recorded cell: counts, duration, failure fields, report name.
+    pub cell_entry: Object,
+    /// The validated observation; `None` for a receipt cell.
+    pub observation: Option<Observation>,
+}
+
+/// A cell's qualifying candidates and the frontier ordering leaves.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CellObservations {
+    /// In presentation order (newest first, then by identifier), which
+    /// orders nothing.
+    pub qualified: Vec<QualifiedObservation>,
+    /// Positions in [`Self::qualified`] of the candidates no other
+    /// supersedes. More than one survivor means nothing orders them.
+    pub frontier: Vec<usize>,
+}
+
+impl CellObservations {
+    /// The surviving candidates, in [`Self::qualified`] order.
+    pub fn survivors(&self) -> impl Iterator<Item = &QualifiedObservation> {
+        self.frontier.iter().map(|position| &self.qualified[*position])
+    }
 }
 
 /// Why qualifying evidence blocks a cell: the only two dispositions that do.
@@ -249,7 +324,8 @@ struct Entry {
     host: Option<Json>,
     legacy: bool,
     identifier: String,
-    retries: BTreeSet<String>,
+    /// The transitive `retry_of` chain within its document, sorted.
+    retries: Vec<String>,
     proof: Option<AttemptProof>,
 }
 
@@ -292,7 +368,9 @@ struct Reader<'a> {
 /// supersedes another only by a retry link inside the same document, by a
 /// later attempt of the same hosted workflow run at the same commit (between
 /// record groups), or by strict Git ancestry. All-passing survivors credit
-/// the cell; all-failing block it; a mix is `conflicting-evidence`.
+/// the cell; all-failing block it; a mix is `conflicting-evidence`. Every
+/// cell's qualifying candidates and survivors are kept in
+/// [`Resolution::observations`].
 ///
 /// # Errors
 ///
@@ -389,6 +467,7 @@ pub async fn resolve(
             continue;
         }
         let mut survivors = Vec::new();
+        let mut frontier = Vec::new();
         for (position, entry) in qualifying.iter().enumerate() {
             let mut superseded = false;
             for (other_position, other) in qualifying.iter().enumerate() {
@@ -401,8 +480,17 @@ pub async fn resolve(
             }
             if !superseded {
                 survivors.push(*entry);
+                frontier.push(position);
             }
         }
+        let qualified = qualifying
+            .iter()
+            .map(|(index, origin, _)| {
+                let entry = &entries[*index];
+                qualified_observation(entry, &candidates[entry.source], &key, origin, entry.exact_tree == head_tree.0)
+            })
+            .collect();
+        resolution.observations.insert(key.clone(), CellObservations { qualified, frontier });
         let outcomes: BTreeSet<&str> = survivors
             .iter()
             .map(|(index, ..)| entries[*index].text("outcome"))
@@ -611,7 +699,7 @@ impl Reader<'_> {
                     observation: None,
                     host: object.get("host").cloned(),
                     legacy: false,
-                    retries: BTreeSet::new(),
+                    retries: Vec::new(),
                     proof: None,
                 }
             })
@@ -666,7 +754,7 @@ impl Reader<'_> {
                     observation: None,
                     host: None,
                     legacy: true,
-                    retries: BTreeSet::new(),
+                    retries: Vec::new(),
                     proof: None,
                 }
             })
@@ -755,6 +843,7 @@ impl Reader<'_> {
                 }
                 cursor = links.get(id).copied().flatten();
             }
+            let retries = retries.into_iter().collect();
             entries.push(Entry {
                 environment: candidate.environment.clone(),
                 commit: candidate.commit.clone(),
@@ -1122,6 +1211,60 @@ pub fn observation_refusal(
     None
 }
 
+/// What ordering reads of one candidate, whichever form holds it.
+struct Comparable<'a> {
+    commit: &'a ObjectId,
+    environment: &'a str,
+    identifier: &'a str,
+    retries: &'a [String],
+    recorded: bool,
+    observation: Option<&'a Observation>,
+    cell: &'a Object,
+}
+
+impl<'a> Comparable<'a> {
+    fn of_entry(entry: &'a Entry, candidates: &[Candidate]) -> Self {
+        Self {
+            commit: &entry.commit,
+            environment: &entry.environment,
+            identifier: &entry.identifier,
+            retries: &entry.retries,
+            recorded: matches!(candidates[entry.source].source, Source::Record { .. }),
+            observation: entry.observation.as_ref(),
+            cell: &entry.cell,
+        }
+    }
+
+    fn of_observation(observation: &'a QualifiedObservation) -> Self {
+        Self {
+            commit: &observation.commit,
+            environment: &observation.environment,
+            identifier: &observation.identifier,
+            retries: &observation.retries,
+            recorded: matches!(observation.source, Source::Record { .. }),
+            observation: observation.observation.as_ref(),
+            cell: &observation.cell_entry,
+        }
+    }
+}
+
+/// Whether `newer` supersedes `older` under the rule [`resolve`] applies:
+/// an explicit retry link within one document, a later attempt of the same
+/// hosted run between record groups of one commit, or strict Git ancestry
+/// between different commits. Timestamps and presentation order never
+/// order; missing ancestry objects order nothing.
+///
+/// # Errors
+///
+/// Any error `git` raises.
+pub async fn observation_supersedes(
+    newer: &QualifiedObservation,
+    older: &QualifiedObservation,
+    git: &dyn GitObjects,
+) -> Result<bool, EvidenceError> {
+    ordered(&Comparable::of_observation(newer), &Comparable::of_observation(older), git, &mut HashMap::new()).await
+}
+
 /// `_supersedes`: a retry link inside the same document of the same
 /// environment, or strict Git ancestry between different commits. Missing
 /// ancestry objects order nothing.
@@ -1129,6 +1272,15 @@ async fn supersedes(
     newer: &Entry,
     older: &Entry,
     candidates: &[Candidate],
+    git: &dyn GitObjects,
+    ancestry: &mut HashMap<(ObjectId, ObjectId), bool>,
+) -> Result<bool, EvidenceError> {
+    ordered(&Comparable::of_entry(newer, candidates), &Comparable::of_entry(older, candidates), git, ancestry).await
+}
+
+async fn ordered(
+    newer: &Comparable<'_>,
+    older: &Comparable<'_>,
     git: &dyn GitObjects,
     ancestry: &mut HashMap<(ObjectId, ObjectId), bool>,
 ) -> Result<bool, EvidenceError> {
@@ -1140,30 +1292,102 @@ async fn supersedes(
         // `retry_of` when the notes were merged (and left one published first
         // unordered); notes keep exactly that order. A record stores each
         // attempt as its own collection, so the resolver orders them.
-        let recorded = |entry: &Entry| matches!(candidates[entry.source].source, Source::Record { .. });
-        return Ok(newer.retries.contains(&older.identifier)
-            || (recorded(newer) && recorded(older) && reruns(newer, older)));
+        return Ok(newer.retries.iter().any(|id| id == older.identifier)
+            || (newer.recorded && older.recorded && reruns(newer, older)));
     }
     let pair = (older.commit.clone(), newer.commit.clone());
     if let Some(known) = ancestry.get(&pair) {
         return Ok(*known);
     }
-    let ordered = git.is_ancestor(&older.commit, &newer.commit).await? == Some(true);
+    let ordered = git.is_ancestor(older.commit, newer.commit).await? == Some(true);
     ancestry.insert(pair, ordered);
     Ok(ordered)
 }
 
 /// Whether `newer` is a later attempt of the hosted run that produced
 /// `older`, with the same test filter ([`HostedRun::reruns`]).
-fn reruns(newer: &Entry, older: &Entry) -> bool {
-    let (Some(new), Some(old)) = (&newer.observation, &older.observation) else {
+fn reruns(newer: &Comparable<'_>, older: &Comparable<'_>) -> bool {
+    let (Some(new), Some(old)) = (newer.observation, older.observation) else {
         return false;
     };
-    let filter = |entry: &Entry| entry.cell.get("test_filter").cloned();
+    let filter = |ordering: &Comparable<'_>| ordering.cell.get("test_filter").cloned();
     match (HostedRun::of_observation(new), HostedRun::of_observation(old)) {
         (Some(new), Some(old)) => filter(newer) == filter(older) && new.reruns(&old),
         _ => false,
     }
+}
+
+fn qualified_observation(entry: &Entry, candidate: &Candidate, key: &CellKey, origin: &str, exact_tree: bool) -> QualifiedObservation {
+    QualifiedObservation {
+        cell: key.clone(),
+        environment: entry.environment.clone(),
+        identifier: entry.identifier.clone(),
+        origin: origin.to_owned(),
+        outcome: entry.text("outcome").to_owned(),
+        commit: entry.commit.clone(),
+        exact_tree,
+        narrowed: entry.is_narrowed(),
+        test_filter: entry.test_filter().map(str::to_owned),
+        source: candidate.source.clone(),
+        reference: evidence_ref(entry, candidate),
+        retries: entry.retries.clone(),
+        hosted: entry.observation.as_ref().and_then(HostedRun::of_observation).map(|run| HostedAttempt {
+            workflow: run.workflow.to_owned(),
+            run_id: run.run_id.to_owned(),
+            attempt: run.attempt,
+        }),
+        execution: entry.proof.as_ref().map(|proof| proof.execution.mode),
+        legacy: entry.legacy,
+        cell_entry: entry.cell.clone(),
+        observation: entry.observation.clone(),
+    }
+}
+
+/// Reads `candidate` at its own tested revision and returns every
+/// observation it holds that validates there, with the problems found.
+///
+/// The checks are the read phase of [`resolve`] (document shape, declared
+/// environment, head and tree against Git, completeness, and for a pass its
+/// report and proof bytes), but no plan is consulted: nothing returned here
+/// qualifies for, or credits, any plan cell. `head` only decides
+/// [`QualifiedObservation::exact_tree`]; [`QualifiedObservation::origin`]
+/// is `retained` and [`QualifiedObservation::cell`] is the cell it ran as.
+///
+/// # Errors
+///
+/// [`EvidenceError::InvalidInput`] when `head` is not a commit `git` holds,
+/// and any error `git` itself raises.
+pub async fn read_at_own_revision(
+    candidate: &Candidate,
+    head: &ObjectId,
+    git: &dyn GitObjects,
+    availability: &dyn Availability,
+) -> Result<(Vec<QualifiedObservation>, Vec<Rejection>), EvidenceError> {
+    let Some(head_tree) = git.commit_tree(head).await? else {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the head {} does not resolve here, so no evidence about its cells can be read",
+            prefix(&head.0, 9)
+        )));
+    };
+    // Only a version-1 receipt reads `wanted`; it names no observation, so
+    // none is claimed for it.
+    let wanted = BTreeSet::new();
+    let mut reader = Reader { head_tree: &head_tree, wanted: &wanted, git, availability, rejections: Vec::new() };
+    let entries = reader.read(0, candidate).await?;
+    let mut seen = BTreeSet::new();
+    let observations = entries
+        .iter()
+        .filter(|entry| entry.observation.is_some() && seen.insert(entry.identifier.clone()))
+        .map(|entry| {
+            let key = CellKey {
+                package: entry.text("package").to_owned(),
+                environment: entry.environment.clone(),
+                gate: entry.text("gate").to_owned(),
+            };
+            qualified_observation(entry, candidate, &key, "retained", entry.exact_tree == head_tree.0)
+        })
+        .collect();
+    Ok((observations, reader.rejections))
 }
 
 fn survivor_references(

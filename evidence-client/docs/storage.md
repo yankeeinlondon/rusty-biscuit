@@ -226,6 +226,110 @@ let result = append_record_within(&store, &keys, &scope, &inputs, &record, &bund
 
 A limited writer therefore never replaces a record it cannot read.
 
+## Run records
+
+A post-merge or re-check CI attempt can fail before any cell writes
+evidence, for example on a compile error. Its **run records** keep what CI
+observed about that attempt after GitHub deletes the artifacts: the
+admission (`admission.json`), the post-merge record
+(`post-merge-record.json`), and the resolved plan the record cites.
+Protected ingestion writes them (`hosted ingest --source-receipt-out`, see
+[hosted.md](hosted.md#storing-the-attempts-run-records)); the code is
+`run_records::storage`. Nothing else writes under `rb/runs/`, and retention
+never deletes there ([retention.md](retention.md)).
+
+### Layout
+
+| Key | Written | Holds |
+| --- | --- | --- |
+| `rb/runs/<run>/<attempt>/admission.json` | second | the exact admission bytes the attempt read (an earlier attempt's when its admission job was retained) |
+| `rb/runs/<run>/<attempt>/post-merge-record.json` | third | the attempt's own record, version 1 or 2 |
+| `rb/plans/sha256/<sha256>` | fourth | the plan the record cites, stored even for a failed run (`storage::plans`) |
+| `rb/runs/<run>/<attempt>/manifest.json` | fifth | `ci_run_record_manifest`: the run facts, each member's SHA-256, size, and version, and the plan digest or the record's `plan_unavailable_reason` |
+| `rb/runs/by-head/<admitted head>/<run>/<attempt>/started.json` | first | `ci_run_record_start`: repository ID, admitted head, run, attempt, and the admission's SHA-256 |
+| `rb/runs/by-head/<admitted head>/<run>/<attempt>/ref.json` | last | `ci_run_record_ref`: the same binding plus the manifest's SHA-256 |
+| `rb/runs/<run>/<attempt>/audit/<sha256>.json` | by `hosted ingest`'s audit | the per-attempt ingestion audit, unchanged |
+| `rb/runs/anchor-certifications/<environment>/<certification>/<plan>.json` | by certification | historical coverage certifications, kept after an anchor moves |
+
+Run and attempt are positive decimals and heads are full object IDs; the
+`by-head/` index lets a reader find every attempt of one admitted commit
+with one listing. Two attempts that admitted the same commit have separate
+entries, so they never overwrite each other.
+
+### Write order
+
+Every write is create-only (`If-None-Match: *`). On an existing key the
+stored bytes are read and compared: identical bytes count as written,
+different bytes are an `Integrity` failure and the member is reported
+`invalid`.
+
+```mermaid
+flowchart TD
+    A[Admission verified against GitHub and main] -->|no admission| N[not-admitted: nothing written]
+    A -->|refused| R[refused: nothing written]
+    A --> S[started.json]
+    S --> M1[admission.json]
+    M1 --> M2[post-merge-record.json]
+    M2 --> P[plan, when the record cites one]
+    P --> F{every member stored, or the plan absent by the record's reason?}
+    F -->|no| I[incomplete: the start marker shows the gap]
+    F -->|yes| MF[manifest.json]
+    MF --> REF[ref.json]
+```
+
+- The start marker is written after the admission verifies and before any
+  member, so an ingestion interrupted after that point is visible under its
+  admitted commit.
+- A member the source does not have, or that does not validate, leaves the
+  set unfinished: the valid members and the start marker stay, and no
+  manifest or reference is written. A record that names another run,
+  attempt, repository, mode, or head is `invalid`, never stored.
+- A record of a run that failed before planning has no plan; its
+  `plan_unavailable_reason` goes into the manifest and the set is complete.
+  A record that cites a plan whose bytes are not available stays
+  incomplete.
+- Replaying the same attempt rewrites nothing, fills each missing member
+  (from the bucket's own copy of the record or plan when GitHub's artifact
+  has expired), and writes the reference once the set is finished.
+
+### Reading a stored attempt
+
+`run_records::storage::list_head(store, keys, head)` lists one admitted
+commit's index completely (every page, failing closed on a listing that
+cannot be completed) and returns each `(run, attempt)` with whether its
+start marker and reference are present.
+`read_attempt(store, keys, head, run, attempt)` returns:
+
+| Result | When |
+| --- | --- |
+| `Finished` | the reference verifies end to end: its binding matches the key, the manifest's SHA-256 is the reference's, each member's size and SHA-256 are the manifest's, the record agrees with the admission and attempt, and a cited plan is stored with its digest |
+| `Unfinished` | only the start marker exists; the admission and record are returned when they verify against it, with a reason for each that does not |
+| `Invalid` | an entry exists but something does not verify; nothing of it may be used |
+| `Absent` | neither entry exists |
+
+### Size and request costs
+
+Each object is read with its document's own limit: the start marker and
+reference 4 KiB, the manifest 16 KiB, the admission and record 1 MiB, the
+plan 8 MiB. Typical sizes are well under 1 KiB for the index entries and
+manifest and a few KiB to tens of KiB for the record, so one attempt adds
+the record's size plus about 2 KiB, and the plan's size unless the same
+plan bytes are already stored (plans are stored by content, so one copy
+serves every citation).
+
+| Operation | Requests |
+| --- | --- |
+| First ingestion of a complete attempt | 6 create-only `PUT`s |
+| A replay over a stored set | 6 `PUT`s answered `412`, each followed by one `GET` to compare |
+| A replay whose record or plan artifact expired | one `GET` per such member instead of its `PUT` |
+| `read_attempt`, finished | 5 `GET`s (4 without a plan) |
+| `read_attempt`, start marker only | 4 `GET`s (reference, start marker, admission, record) |
+| `list_head` | one `LIST` per 1,000 entries |
+
+`operator inventory` counts these objects in the `run_records`,
+`run_index`, `run_audits`, and `anchor_certifications` classes, with their
+exact listed bytes ([operations.md](operations.md#inventory-the-bucket)).
+
 ## Reading with limits
 
 `ObjectStore::get(key, limit)` returns a streamed `ObjectBody`. Read it
@@ -309,6 +413,27 @@ partial listing ([retention.md](retention.md)). These counts are one run's
 diagnostics; `operator inventory` reports its own listing counts this way.
 Monthly usage against Cloudflare's free allowances is read from the
 account's metrics instead ([operations.md](operations.md#check-usage)).
+
+### Metering a read-only command
+
+`storage::meter::ReadMeter` wraps any store for a command that only reads
+and must say what that cost. It forwards `get`, `head`, and `list_page`,
+counts each, and adds the declared size of every body a `get` returns;
+`ReadMeter::counts()` returns them as `ReadCounts` (`gets`, `heads`,
+`list_pages`, `bytes`). Every `put_create`, `put_match`, and `delete` is
+refused with `InvalidInput` before the wrapped store sees it, so a command
+run through the meter cannot change the bucket.
+
+```rust
+let meter = Arc::new(ReadMeter::new(Arc::new(R2Store::new(&settings)?)));
+// pass `meter.clone()` as `Services::store`, evaluate, then:
+let ReadCounts { gets, heads, list_pages, bytes } = meter.counts();
+```
+
+`failure-report preview` and `evaluate` read through it and print the
+counts as `reads` ([cli.md](cli.md#failure-report-preview)). Unlike a
+point-lookup `evaluate`, a failure report lists: discovery lists the
+admitted-commit index of each commit it walks ([run records](#run-records)).
 
 ## Testing against storage
 

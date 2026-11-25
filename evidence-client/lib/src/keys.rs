@@ -607,7 +607,19 @@ impl Keys {
         self.key(["runs".to_owned(), run_id.to_string(), attempt.to_string(), member.to_owned()], "")
     }
 
-    /// The admitted-commit index: `rb/runs/by-head/`, or one commit's entries
+    /// The run, attempt, and member of a run-record member key, when `key`
+    /// is exactly the key [`Self::run_member`] builds for them.
+    pub fn parse_run_member(&self, key: &ObjectKey) -> Option<(u64, u64, String)> {
+        let path = self.relative(key)?.strip_prefix("runs/")?;
+        let [run_id, attempt, member] = path.split('/').collect::<Vec<_>>()[..] else {
+            return None;
+        };
+        let parsed = (run_id.parse().ok()?, attempt.parse().ok()?, member.to_owned());
+        let rebuilt = self.run_member(parsed.0, parsed.1, &parsed.2).ok()?;
+        (rebuilt == *key).then_some(parsed)
+    }
+
+    /// The admitted-commit index:`rb/runs/by-head/`, or one commit's entries
     /// `rb/runs/by-head/<head>/` when `head` is given.
     pub fn run_index_prefix(&self, head: Option<&ObjectId>) -> Result<ObjectKey, EvidenceError> {
         match head {

@@ -500,6 +500,105 @@ be imported has an `error` field instead of the counts.
 When several runs end differently, the highest-priority status wins:
 7, then 5, then 3, then 1.
 
+### Storing the attempt's run records
+
+A post-merge or re-check run can fail before any cell writes evidence: a
+compile error, a cancelled job, a scope job that never planned. Its
+`ci-admission-<attempt>` and `ci-post-merge-record-<attempt>` artifacts
+describe what happened, but GitHub deletes them after 90 days. With
+`--source-receipt-out FILE`, `hosted ingest` copies them, with the plan
+they cite, into the bucket as the attempt's **run records**, so the failure
+can still be reported later. Only the protected ingestion workflow passes
+the flag; every other caller writes exactly what it wrote before.
+
+```sh
+evidence-client hosted ingest --repository yankeeinlondon/rusty-biscuit \
+  --run-id 123456 --attempt 2 --source-receipt-out run-record-receipt/receipt.json --repo .
+```
+
+The flag needs `--run-id` and `--attempt` and cannot be combined with
+`--recent`: run records belong to one exact attempt. After the usual
+collection and publication, the client:
+
+1. reads the attempt's admission the way certification does (the attempt's
+   own `ci-admission-<attempt>`, or the earlier attempt's when the
+   admission job was retained) and verifies it against GitHub and `main`'s
+   history;
+2. reads `post-merge-record.json` from the `ci-post-merge-record-<k>`
+   upload the same exact-attempt rule selects (the record job's own
+   attempt); the record must name this run, this attempt, and the
+   admission's heads and mode;
+3. takes the plan collection validated, and stores it only when the record
+   cites its SHA-256 and it tests the admitted head;
+4. stores the set as [storage.md](storage.md#run-records) describes and
+   writes the receipt.
+
+The receipt (`ci_run_record_receipt`) is written atomically to `FILE`
+whatever happened, including when the run is refused, the authority is not
+`r2`, or the writer credential is missing. Its `state` says what the bucket
+holds for the attempt:
+
+| `state` | Meaning |
+| --- | --- |
+| `complete` | every member and the final reference are stored |
+| `incomplete` | the admission verified and the start marker is written, but a member is missing, invalid, or could not be written; each member says why |
+| `not-admitted` | the attempt admitted nothing (for example it was cancelled first); nothing was written, not even an index entry |
+| `refused` | the admission did not verify, belongs to another repository or run, or ingestion could not start; nothing was written |
+
+Each of the six members (`started`, `admission`, `record`, `plan`,
+`manifest`, `reference`) is `stored` with its SHA-256, or `missing`,
+`invalid`, `unavailable`, or (the plan of a run that failed before
+planning) `absent` with a reason. The summary document gains a
+`run_records` object for the run:
+
+```json
+{"admitted_head":"…","members":{"admission":"stored","manifest":"stored","plan":"stored","record":"stored","reference":"stored","started":"stored"},"reasons":[],"receipt_sha256":"…","state":"complete"}
+```
+
+A bucket write that fails, or conflicting bytes already stored at a run
+record's key, makes the command exit 7; a member the source attempt does
+not have (an expired artifact, a record job that never ran) leaves the set
+`incomplete` without changing the exit status. Running the same command
+again later is the repair: it rewrites nothing that is stored, fills what
+is missing (from the bucket's own copy when GitHub's artifact is gone),
+and writes the final reference once the set is finished.
+
+### The ingestion source receipt: `hosted source-receipt`
+
+The failure reporter runs after each ingestion run. It needs to know which
+CI attempt that ingestion run read, even when ingestion failed before it
+wrote anything. The ingestion workflow's `receipt` job publishes that as
+`source.json` (`ci_ingestion_source`) in the artifact
+`ci-ingestion-source-<ingestion attempt>`:
+
+```sh
+evidence-client hosted source-receipt --repository yankeeinlondon/rusty-biscuit \
+  --source-run-id 123456 --source-attempt 2 \
+  --ingestion-run-id 777 --ingestion-attempt 1 --ingestion-event workflow_run \
+  --ingest-outcome failure --certify-outcome success \
+  --receipt run-record-receipt/receipt.json --out ingestion-source/source.json
+```
+
+It reads GitHub only, never the bucket:
+
+- the source attempt's facts from `/actions/runs/{run}/attempts/{attempt}`
+  (workflow path, event, head, branch); a run of another repository or a
+  fork is refused (exit 1);
+- the attempt's admission, selected as above and checked against GitHub's
+  facts of the attempt that wrote it. A valid one proves the scoped mode
+  (`push` or `recheck`, `mode_proof: admission`); without one the mode is
+  `unknown` and `admission_state` says why (`absent`, `invalid`, or
+  `unavailable`);
+- the `--receipt` file, when given: it must be a valid receipt of the same
+  repository, run, and attempt (exit 2 otherwise), and must not contradict
+  the admission's admitted head (exit 1). `source.json` cites its SHA-256
+  and state.
+
+`--ingest-outcome` and `--certify-outcome` are the protected jobs' results
+(`success`, `failure`, `cancelled`, `skipped`, or `unknown`). An invalid
+argument or receipt is exit 2 before any request; GitHub unreachable is
+exit 5. On any failure nothing is written and a stale `--out` is removed.
+
 ## Field rules
 
 The GitHub response fields, archive members, envelopes, and status

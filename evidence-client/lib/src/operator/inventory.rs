@@ -46,8 +46,10 @@ impl Tally {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InventoryReport {
     /// Keyed by class: `indexes`, `pointers`, `revisions`, `release_pins`,
-    /// `grace_copies`, `sweeps`, `maintenance`, `blobs`, and one class per
-    /// other top-level area (`promotions`, `anchors`, ...).
+    /// `grace_copies`, `sweeps`, `maintenance`, `blobs`, the four classes
+    /// under `runs/` (`run_records`, `run_index`, `run_audits`,
+    /// `anchor_certifications`), and one class per other top-level area
+    /// (`promotions`, `anchors`, ...).
     pub classes: BTreeMap<String, Tally>,
     pub total: Tally,
     /// Tenths of a percent of the Free storage allowance `total` uses.
@@ -65,6 +67,14 @@ pub struct InventoryReport {
     /// Distinct report and proof blobs the passes cite: an upper bound on
     /// the blob reads one evaluation makes when it caches blobs by digest.
     pub proof_gets: u64,
+    /// Admitted commits with run-record index entries: one listing each
+    /// (a page per 1,000 entries) for a reader that enumerates them all.
+    pub run_index_heads: u64,
+    /// Reads that verifying every indexed attempt makes
+    /// (`run_records::storage::read_attempt`): five per finished attempt
+    /// (reference, manifest, admission, record, plan) and four per unfinished
+    /// one (the absent reference, start marker, admission, record).
+    pub run_record_gets: u64,
     /// Requests this inventory made, by kind.
     pub list_requests: u64,
     pub get_requests: u64,
@@ -77,7 +87,9 @@ impl InventoryReport {
         let mut estimate = Object::new();
         estimate
             .insert("record_gets", Json::uint(self.record_gets))
-            .insert("proof_gets_upper_bound", Json::uint(self.proof_gets));
+            .insert("proof_gets_upper_bound", Json::uint(self.proof_gets))
+            .insert("run_index_heads", Json::uint(self.run_index_heads))
+            .insert("run_record_gets_upper_bound", Json::uint(self.run_record_gets));
         let mut requests = Object::new();
         requests.insert("list", Json::uint(self.list_requests)).insert("get", Json::uint(self.get_requests));
         let mut object = Object::new();
@@ -142,6 +154,10 @@ fn class(keys: &Keys, key: &ObjectKey, relative: &str) -> String {
         "superseded" => "grace_copies".to_owned(),
         "blobs" => "blobs".to_owned(),
         "maintenance" if relative.starts_with("maintenance/sweeps/") => "sweeps".to_owned(),
+        "runs" if relative.starts_with("runs/by-head/") => "run_index".to_owned(),
+        "runs" if relative.starts_with("runs/anchor-certifications/") => "anchor_certifications".to_owned(),
+        "runs" if relative.split('/').nth(3) == Some("audit") => "run_audits".to_owned(),
+        "runs" => "run_records".to_owned(),
         "revisions" | "maintenance" | "promotions" | "anchors" | "control" | "plans" | "legacy" | "release-results" => {
             first.replace('-', "_")
         }
@@ -165,7 +181,13 @@ pub async fn inventory(store: &dyn ObjectStore, context: &RepositoryContext) -> 
     let mut classes: BTreeMap<String, Tally> = BTreeMap::new();
     let mut total = Tally::default();
     let mut indexes = Vec::new();
+    let mut run_heads = BTreeSet::new();
+    let mut run_attempts: BTreeMap<(String, u64, u64), bool> = BTreeMap::new();
     for meta in &objects {
+        if let Some((head, run, attempt, entry)) = keys.parse_run_index(&meta.key) {
+            run_heads.insert(head.0.clone());
+            *run_attempts.entry((head.0, run, attempt)).or_default() |= entry == "ref.json";
+        }
         let relative = meta.key.0.strip_prefix(&root).unwrap_or(&meta.key.0);
         let class = class(&keys, &meta.key, relative);
         if class == "indexes" {
@@ -235,6 +257,8 @@ pub async fn inventory(store: &dyn ObjectStore, context: &RepositoryContext) -> 
         unreadable,
         record_gets: 2 * indexes.len() as u64,
         proof_gets: blobs.len() as u64,
+        run_index_heads: run_heads.len() as u64,
+        run_record_gets: run_attempts.values().map(|finished| if *finished { 5 } else { 4 }).sum(),
         list_requests: store.lists.load(Ordering::Relaxed),
         get_requests: store.gets.load(Ordering::Relaxed),
     })

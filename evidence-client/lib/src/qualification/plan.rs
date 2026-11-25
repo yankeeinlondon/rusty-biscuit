@@ -34,7 +34,7 @@
 use std::collections::BTreeSet;
 
 use crate::canonical::{
-    Json, Object, Problem, canonical, child_pointer, identity, index_pointer, load_strict,
+    Json, Object, Problem, canonical, child_pointer, identity, index_pointer,
 };
 use crate::contracts::{ENVIRONMENTS, GATES};
 use crate::error::EvidenceError;
@@ -165,7 +165,7 @@ impl Plan {
     ///
     /// [`EvidenceError::InvalidInput`] listing every located problem.
     pub fn from_bytes(bytes: &[u8], source: &str) -> Result<Self, EvidenceError> {
-        let value = load_strict(bytes, PLAN_SIZE_LIMIT)
+        let value = crate::plan_contract::load_document(bytes)
             .map_err(|problem| invalid(source, &[problem]))?;
         Self::from_value(&value, source)
     }

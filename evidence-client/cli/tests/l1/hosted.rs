@@ -1,8 +1,9 @@
-//! Tests of `hosted emit`, `hosted command-proof`, and `hosted ingest`'s
-//! wiring: an interrupted gate leaves no artifact, a capture's proof is
-//! asked for explicitly, and ingestion is refused before any GitHub request
-//! for another repository, a misused flag, or an authority that is not
-//! `r2`. The envelope bytes, proofs, and run bindings are proven in the
+//! Tests of `hosted emit`, `hosted command-proof`, `hosted ingest`, and
+//! `hosted source-receipt`'s wiring: an interrupted gate leaves no
+//! artifact, a capture's proof is asked for explicitly, ingestion is refused
+//! before any GitHub request for another repository, a misused flag, or an
+//! authority that is not `r2` (and still writes a requested run-record
+//! receipt), and a source receipt validates its inputs before any request. The envelope bytes, proofs, and run bindings are proven in the
 //! library's `hosted` tests.
 
 use crate::producers::{Host, stderr};
@@ -123,4 +124,66 @@ fn a_command_proof_without_a_capture_writes_nothing() {
     assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
     assert!(stderr(&output).contains("needs --capture-staging and --capture-session"), "{}", stderr(&output));
     assert!(!out.exists(), "a refused proof removes a stale one");
+}
+
+#[test]
+fn a_source_receipt_out_is_exact_attempt_only_and_written_even_when_ingestion_cannot_start() {
+    let host = Host::new();
+    let receipt = host.path("receipt.json");
+    let out = receipt.display().to_string();
+    let base = ["hosted", "ingest", "--repository", "yankeeinlondon/rusty-biscuit", "--source-receipt-out", &out];
+    for misuse in [&["--recent", "3"][..], &["--run-id", "900"][..]] {
+        let output = host.run(&[&base[..], misuse].concat());
+        assert_eq!(output.status.code(), Some(2), "{misuse:?}: {}", stderr(&output));
+        assert!(!receipt.exists(), "{misuse:?}: a misused flag writes nothing");
+    }
+
+    // No writer credential: nothing is ingested, and the receipt says why.
+    let repo = host.repo().display().to_string();
+    let output = host.run(&[&base[..], &["--run-id", "900", "--attempt", "2", "--repo", &repo]].concat());
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&receipt).expect("the receipt")).expect("JSON");
+    assert_eq!(written["kind"], "ci_run_record_receipt");
+    assert_eq!((written["run_id"].as_u64(), written["attempt"].as_u64()), (Some(900), Some(2)));
+    assert_eq!(written["state"], "refused");
+    assert!(written["reasons"][0].as_str().is_some_and(|reason| reason.contains("a protected write requires")), "{written}");
+}
+
+fn source_receipt_args<'a>(out: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "hosted", "source-receipt", "--repository", "yankeeinlondon/rusty-biscuit", "--source-run-id", "900",
+        "--source-attempt", "2", "--ingestion-run-id", "5000", "--ingestion-attempt", "1", "--ingestion-event",
+        "workflow_run", "--ingest-outcome", "failure", "--certify-outcome", "skipped", "--out", out,
+    ];
+    args.extend_from_slice(extra);
+    args
+}
+
+#[test]
+fn source_receipt_validates_its_inputs_before_reading_github_and_writes_nothing_on_failure() {
+    let host = Host::new();
+    let out = host.path("source.json");
+    let out_text = out.display().to_string();
+
+    // Control: valid inputs reach GitHub, which is unreachable here.
+    let output = host.run(&source_receipt_args(&out_text, &[]));
+    assert_eq!(output.status.code(), Some(5), "{}", stderr(&output));
+    assert!(stderr(&output).contains("hosted source-receipt: cannot read run 900"), "{}", stderr(&output));
+    assert!(!out.exists());
+
+    // A malformed run-record receipt is refused, located, before any request.
+    let receipt = host.path("receipt.json");
+    std::fs::write(&receipt, r#"{"kind":"ci_run_record_receipt","schema_version":1,"repository_id":1131837348}"#).expect("receipt");
+    std::fs::write(&out, "stale").expect("stale");
+    let receipt_text = receipt.display().to_string();
+    let output = host.run(&source_receipt_args(&out_text, &["--receipt", &receipt_text]));
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(stderr(&output).contains(&format!("invalid input: {receipt_text}: the run-record receipt:")), "{}", stderr(&output));
+    assert!(stderr(&output).contains("/run_id"), "located: {}", stderr(&output));
+    assert!(!out.exists(), "nothing is written, and a stale file is removed");
+
+    let unknown: Vec<&str> = source_receipt_args(&out_text, &[]).into_iter().map(|arg| if arg == "failure" { "neutral" } else { arg }).collect();
+    let output = host.run(&unknown);
+    assert_eq!(output.status.code(), Some(2), "{}", stderr(&output));
+    assert!(!out.exists());
 }

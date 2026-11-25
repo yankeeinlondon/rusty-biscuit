@@ -60,6 +60,7 @@ Each is an async method on `&EvidenceClient`.
 | `certify_retention` | prove what may be deleted before deleting it, then compact, seal, and delete ([retention.md](retention.md)) | built |
 | `release_ready` | read-only release readiness over all four environments ([release.md](release.md)) | built |
 | `authorize_release` | pin the evidence a publication rests on ([release.md](release.md)) | built |
+| `evaluate_failure_report` | read-only Windows and WSL2 failure reports of one `main` commit: findings, statuses, and verdicts ([failure-reports.md](failure-reports.md); operating the reporter: [os-failure-reports.md](../../docs/cicd/os-failure-reports.md)) | built |
 
 ## How evaluation decides a cell
 
@@ -148,17 +149,18 @@ Which generations a caller writes is the
 | `git_inputs` | committed-input identity, the shared gate-input policy, the `GitObjects` trait and its gix backend ([input-identity.md](input-identity.md)) | built |
 | `keys` | repository binding, scopes, cell keys; segment encoding, filter and branch digests, input descriptors, and every object key ([input-identity.md](input-identity.md#object-keys)) | built |
 | `qualification` | requests and the plan fields they validate, the resolver, execution qualification of attempt proofs, the plan's reuse policy, `evaluate`'s point lookups over the bucket and the inbox, lint/check command readiness, and the `ci-evidence-advisory` document ([qualification.md](qualification.md)) | built |
-| `storage` | the `ObjectStore` trait, the R2 transport (`R2Store`), and the append protocol ([storage.md](storage.md)) | built |
+| `storage` | the `ObjectStore` trait, the R2 transport (`R2Store`), the append protocol, and `meter::ReadMeter`, a write-refusing store that counts reads ([storage.md](storage.md)) | built |
 | `recording`, `pending` | turning a finished run, a staged hook run, or lint/check command results into a bundle retained on local disk before upload, capture sessions and their attempt proofs (`capture begin`/`finish`), the execution facts a run observed (`recording::observe`, `capture observe`), and replay ([recording.md](recording.md)); producer JSONL is **planned** | built |
 | `hosted` | hosted-cell envelopes (`hosted emit`, versions 1 and 2), lint/check attempt proofs (`hosted command-proof`), and the protected import of a pull-request or `main` run's artifacts, validated against GitHub ([hosted.md](hosted.md)) | built |
 | `config` | the protected host configuration file and the `EVIDENCE_R2_*` variables ([recording.md](recording.md)) | built |
 | `promotion` | promotion and its completed boundaries; the `Forge` trait ([promotion.md](promotion.md)) | built |
 | `retention` | classification, compaction, grace copies, two-sweep collection of unreferenced revisions and blobs, and retention certificates ([retention.md](retention.md)) | built |
 | `anchors` | coverage-anchor certification ([anchors.md](anchors.md)) | built |
-| `release` | readiness, publication authorization, and publication results ([release.md](release.md)) | built |
+| `release` | readiness, publication authorization, publication results, the release App's immutable draft provenance, and the read-only release comparison ([release.md](release.md)) | built |
 | `scope` | scope receipts, which stay in Git notes ([scope.md](scope.md)) | built |
 | `reuse` | whole-run validation artifacts and the bounded reuse wait ([anchors.md](anchors.md)) | built |
 | `inspection` | read-only views for `just ci-evidence` ([inspection.md](inspection.md)) | built |
+| `failure_reports` | discovery of a `main` head's run attempts and plans, reconciliation of verified evidence into findings, the strict JUnit and slow-threshold readers, and inert rendering of the report files, the proposal and delivery state documents, and delivery to a draft pull request and comment per environment through `github::GitHubReportForge` ([failure-reports.md](failure-reports.md#delivery)) | built |
 | `migration` | the evidence authority every caller reads, the resumable import of Git-note evidence with its journal, and the rollback export ([cutover.md](cutover.md)) | built |
 | `activation` | the one decision, from canonical main's authority and pin and this build's own generations, that selects the plan generation, proof writes, and evidence credit every caller uses (`evidence-client activation`, [cutover.md](cutover.md#activate-the-attempt-proof-generations)) | built |
 | `operator` | reading the evidence authority (`evidence-client operator cutover`, [cli.md](cli.md)); bucket, lifecycle, and token provisioning, account usage, the capacity inventory, and the operations journal ([operations.md](operations.md)); [exact retirement](retirement.md) and protected cutover | partial |

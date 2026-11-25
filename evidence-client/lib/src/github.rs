@@ -18,6 +18,7 @@ use async_trait::async_trait;
 use crate::canonical::{Json, load_strict};
 use crate::git_inputs::ObjectId;
 use crate::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
+use crate::release::comparison::{AssociatedPull, PullAuthor, ReleaseForge, ReleasePull};
 use crate::provenance::{
     Activity, ActivityKind, ActivityPage, Actor, InboxForge, InboxRef, InboxRefPage,
     Permission, RuleFact, inbox_content_id,
@@ -27,6 +28,9 @@ use reqwest::Url;
 use serde_json::Value;
 
 mod inbox_objects;
+pub mod report_forge;
+
+pub use report_forge::{GitHubReportForge, ReportForgeOptions, ReportForgeSettings};
 
 const RESPONSE_LIMIT: usize = 8 * 1024 * 1024;
 
@@ -231,9 +235,14 @@ impl GitHubForge {
         })
     }
 
-    /// The JSON body of `GET <path>`, or `None` for a 404.
+    /// The JSON body of `GET <path>` under the repository, or `None` for a 404.
     async fn get(&self, path: &str) -> Result<Option<Value>, EvidenceError> {
-        let url = format!("{}/repos/{}{path}", self.api, self.repository);
+        self.get_api(&format!("/repos/{}{path}", self.repository), path).await
+    }
+
+    /// The JSON body of `GET <api><route>`; `path` names it in errors.
+    async fn get_api(&self, route: &str, path: &str) -> Result<Option<Value>, EvidenceError> {
+        let url = format!("{}{route}", self.api);
         let mut request = self
             .client
             .get(&url)
@@ -360,6 +369,48 @@ fn pull_request_facts(value: &Value, source: &str) -> Result<PullRequestFacts, E
         head_sha,
         merge_commit,
     })
+}
+
+/// [`pull_request_facts`] with the author, state, and base a release
+/// comparison checks. A base repository GitHub no longer has reads as ID 0.
+fn release_pull_facts(value: &Value, source: &str) -> Result<ReleasePull, EvidenceError> {
+    let invalid = |name: &str| EvidenceError::Unavailable(format!("GitHub {source}: {name} has the wrong type"));
+    let facts = pull_request_facts(value, source)?;
+    let user = member(value, "user", source)?;
+    let author = PullAuthor {
+        login: text(user, "login", source)?,
+        id: member(user, "id", source)?.as_u64().ok_or_else(|| invalid("user.id"))?,
+        kind: text(user, "type", source)?,
+    };
+    let base = member(value, "base", source)?;
+    let base_repository_id = match member(base, "repo", source)? {
+        Value::Null => 0,
+        repository => member(repository, "id", source)?.as_u64().ok_or_else(|| invalid("base.repo.id"))?,
+    };
+    Ok(ReleasePull {
+        facts,
+        author,
+        state: text(value, "state", source)?,
+        base_ref: text(base, "ref", source)?,
+        base_sha: commit(&text(base, "sha", source)?, "base.sha", source)?,
+        base_repository_id,
+    })
+}
+
+/// One page of `GET /commits/{sha}/pulls`: each entry's number and author.
+fn associated_page(listing: &Value, source: &str) -> Result<Vec<AssociatedPull>, EvidenceError> {
+    let pulls = listing.as_array().ok_or_else(|| EvidenceError::Unavailable(format!("GitHub {source}: not a list")))?;
+    pulls
+        .iter()
+        .map(|pull| {
+            Ok(AssociatedPull {
+                number: member(pull, "number", source)?.as_u64().ok_or_else(|| {
+                    EvidenceError::Unavailable(format!("GitHub {source}: number has the wrong type"))
+                })?,
+                author_login: text(member(pull, "user", source)?, "login", source)?,
+            })
+        })
+        .collect()
 }
 
 fn commit(sha: &str, name: &str, source: &str) -> Result<ObjectId, EvidenceError> {
@@ -603,6 +654,58 @@ impl InboxForge for GitHubForge {
             actor_type: actor.text("type")?.to_owned(),
             role: fields.text("permission")?.to_owned(),
         }))
+    }
+}
+
+#[async_trait]
+impl ReleaseForge for GitHubForge {
+    async fn user_id(&self, login: &str) -> Result<Option<u64>, EvidenceError> {
+        let path = format!("/users/{}", encode(login));
+        let Some(user) = self.get_api(&path, &path).await? else {
+            return Ok(None);
+        };
+        if !text(&user, "login", &path)?.eq_ignore_ascii_case(login) {
+            return Err(EvidenceError::Unavailable(format!("GitHub {path}: names another account")));
+        }
+        member(&user, "id", &path)?.as_u64().filter(|id| *id > 0).map(Some)
+            .ok_or_else(|| EvidenceError::Unavailable(format!("GitHub {path}: id has the wrong type")))
+    }
+
+    async fn release_pull(&self, number: u64) -> Result<Option<ReleasePull>, EvidenceError> {
+        let path = format!("/pulls/{number}");
+        let Some(pull) = self.get(&path).await? else {
+            return Ok(None);
+        };
+        let pull = release_pull_facts(&pull, &path)?;
+        if pull.facts.number != number {
+            return Err(EvidenceError::Unavailable(format!("GitHub {path}: names pull request {}", pull.facts.number)));
+        }
+        Ok(Some(pull))
+    }
+
+    async fn commit_pulls(&self, commit: &ObjectId) -> Result<Vec<AssociatedPull>, EvidenceError> {
+        let mut associated = Vec::new();
+        for page in 1..=MAX_PAGES {
+            let path = format!("/commits/{}/pulls?per_page={PAGE_SIZE}&page={page}", commit.0);
+            let listing = self.get(&path).await?.ok_or_else(|| {
+                EvidenceError::Unavailable(format!("GitHub GET {path}: the commit's pull requests are absent"))
+            })?;
+            let entries = associated_page(&listing, &path)?;
+            let full = entries.len() >= PAGE_SIZE;
+            associated.extend(entries);
+            if !full {
+                return Ok(associated);
+            }
+        }
+        Err(EvidenceError::Unavailable(format!(
+            "more than {} pull requests name {}; the association is incomplete",
+            PAGE_SIZE * MAX_PAGES,
+            commit.0
+        )))
+    }
+
+    async fn main_tip(&self) -> Result<Option<ObjectId>, EvidenceError> {
+        Forge::branch_head(self, "main").await
     }
 }
 
@@ -1034,6 +1137,40 @@ mod tests {
         let last = merged_page(&serde_json::json!([pull(1, serde_json::json!({"id": 42}), true)]), 4, "/pulls").expect("page");
         assert_eq!((last.pulls.len(), last.next), (1, None));
         assert!(matches!(merged_page(&serde_json::json!({}), 1, "/pulls"), Err(EvidenceError::Unavailable(_))));
+    }
+
+    #[test]
+    fn a_release_comparison_reads_the_author_state_and_base() {
+        let mut value = pull(7, serde_json::json!({"id": 42}), false);
+        value["user"] = serde_json::json!({"login": "app[bot]", "id": 99, "type": "Bot"});
+        value["state"] = Value::from("open");
+        value["base"] = serde_json::json!({"ref": "main", "sha": "c".repeat(40), "repo": {"id": 42}});
+        let pull = release_pull_facts(&value, "/pulls/7").expect("facts");
+        assert_eq!(pull.author, PullAuthor { login: "app[bot]".into(), id: 99, kind: "Bot".into() });
+        assert_eq!((pull.state.as_str(), pull.base_ref.as_str(), pull.base_repository_id), ("open", "main", 42));
+        assert_eq!(pull.base_sha, ObjectId("c".repeat(40)));
+        assert_eq!(pull.facts.head_ref, "refs/heads/feat/x");
+
+        let mut deleted = value.clone();
+        deleted["base"]["repo"] = Value::Null;
+        assert_eq!(release_pull_facts(&deleted, "/pulls/7").expect("facts").base_repository_id, 0);
+        let mut string_id = value.clone();
+        string_id["user"]["id"] = Value::from("99");
+        let mut no_user = value;
+        no_user.as_object_mut().expect("object").remove("user");
+        for value in [string_id, no_user] {
+            assert!(matches!(release_pull_facts(&value, "/pulls/7"), Err(EvidenceError::Unavailable(_))), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_commit_association_lists_numbers_and_author_logins() {
+        let listing = serde_json::json!([{"number": 7, "user": {"login": "app[bot]"}}, {"number": 8, "user": {"login": "ken"}}]);
+        let entries = associated_page(&listing, "/commits/x/pulls").expect("entries");
+        assert_eq!(entries[0], AssociatedPull { number: 7, author_login: "app[bot]".into() });
+        assert_eq!(entries[1].number, 8);
+        assert!(associated_page(&serde_json::json!([{"number": "7"}]), "/c").is_err());
+        assert!(associated_page(&serde_json::json!({}), "/c").is_err());
     }
 
     #[test]

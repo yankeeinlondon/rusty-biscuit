@@ -38,8 +38,8 @@ pub use inbox::{InboxReader, InboxRefVersion, InboxRound, InboxSnapshot, Verifie
 
 pub use lineage::{merge_observations, retry_predecessor};
 pub(crate) use lineage::HostedRun;
-pub use lookup::{FRESHNESS_ROUNDS, evaluate_sources, input_descriptors};
-pub(crate) use lookup::evaluate;
+pub use lookup::{FRESHNESS_ROUNDS, ObservedCells, RetainedRecord, VerifiedBytes, evaluate_sources, input_descriptors};
+pub(crate) use lookup::{evaluate, observe};
 pub(crate) use execution::feature_list;
 pub use plan::{PLAN_SIZE_LIMIT, Plan, PlanGeneration, PlannedBuild, PlannedCell, PlannedCompanion, ReportingFacts};
 pub use plan::environment::ExecutionContract;
@@ -47,9 +47,9 @@ pub use plan::reporting::{
     Coverage, CoverageGap, CoverageMode, FreshOutputGuard, Reporting, ReportingEnvironment, Requirement,
 };
 pub use resolve::{
-    AcceptedEvidence, Availability, BlockingEvidence, BlockingKind, Candidate, CandidateDocument,
-    EvidenceReference, ProofFile, Rejection, Resolution, Retained, Source, UNRECORDED_MEASUREMENT,
-    observation_refusal, resolve,
+    AcceptedEvidence, Availability, BlockingEvidence, BlockingKind, Candidate, CandidateDocument, CellObservations,
+    EvidenceReference, HostedAttempt, ProofFile, QualifiedObservation, Rejection, Resolution, Retained, Source,
+    UNRECORDED_MEASUREMENT, observation_refusal, observation_supersedes, read_at_own_revision, resolve,
 };
 
 /// What to evaluate: a validated plan, the cells of it to decide, and the
@@ -476,6 +476,18 @@ pub(crate) async fn decide_evaluation(
     git: &dyn GitObjects,
     availability: &dyn Availability,
 ) -> Result<VerificationResult, EvidenceError> {
+    Ok(decide_resolved(evaluation, candidates, commands, git, availability, false).await?.0)
+}
+
+/// [`decide_evaluation`], and with `keep` the resolution it projected.
+pub(crate) async fn decide_resolved(
+    evaluation: &VerificationRequest,
+    candidates: &[Candidate],
+    commands: &CommandCandidates,
+    git: &dyn GitObjects,
+    availability: &dyn Availability,
+    keep: bool,
+) -> Result<(VerificationResult, Option<Resolution>), EvidenceError> {
     let wanted = evaluation.resolved_cells();
     let resolution = resolve(evaluation.plan(), evaluation.head(), &wanted, candidates, git, availability).await?;
     let mut decided = BTreeMap::new();
@@ -496,7 +508,8 @@ pub(crate) async fn decide_evaluation(
         }
     }
     let tree = git.commit_tree(evaluation.head()).await?;
-    Ok(project_commands(evaluation, resolution, &Commands { decided, candidates: commands, tree }))
+    let kept = keep.then(|| resolution.clone());
+    Ok((project_commands(evaluation, resolution, &Commands { decided, candidates: commands, tree }), kept))
 }
 
 /// The per-cell decisions `resolution` implies for `request`.

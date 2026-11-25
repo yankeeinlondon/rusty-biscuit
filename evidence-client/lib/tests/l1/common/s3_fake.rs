@@ -6,7 +6,8 @@
 //! method, raw path, query, lowercased headers, and body. Replies are
 //! scripted in order; once the script is empty the fallback reply (500
 //! unless set) answers. A [`Reply::silent`] holds the connection open without
-//! answering, so a client timeout is exercised without the test sleeping.
+//! answering, so a client timeout is exercised without the test sleeping; a
+//! [`Reply::hang_up`] closes it unanswered.
 
 use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -39,13 +40,14 @@ pub struct Reply {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     silent: bool,
+    hang_up: bool,
 }
 
 const LAST_MODIFIED: &str = "Sun, 15 Nov 2026 00:00:00 GMT";
 
 impl Reply {
     pub fn status(status: u16) -> Self {
-        Self { status, headers: Vec::new(), body: Vec::new(), silent: false }
+        Self { status, headers: Vec::new(), body: Vec::new(), silent: false, hang_up: false }
     }
 
     /// An S3 error document.
@@ -75,6 +77,12 @@ impl Reply {
     /// Holds the connection open and never answers.
     pub fn silent() -> Self {
         Self { silent: true, ..Self::status(0) }
+    }
+
+    /// Reads the request, then closes the connection without answering: a
+    /// response lost after the request arrived.
+    pub fn hang_up() -> Self {
+        Self { hang_up: true, ..Self::status(0) }
     }
 
     pub fn header(mut self, name: &str, value: &str) -> Self {
@@ -229,6 +237,10 @@ fn serve(mut stream: TcpStream, state: &Mutex<State>) {
     };
     if reply.silent {
         state.lock().expect("lock").held.push(stream);
+        return;
+    }
+    if reply.hang_up {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
         return;
     }
     let mut head = format!("HTTP/1.1 {} Fake\r\nConnection: close\r\n", reply.status);

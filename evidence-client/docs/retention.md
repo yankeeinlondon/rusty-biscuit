@@ -81,6 +81,13 @@ because nobody will reuse that pull request's passes.
 producers and readers use. Retention shrinks what an index names, and
 deletes revisions and blobs.
 
+**Only revisions and blobs are ever deletion candidates.** Everything else
+is kept, including the run records and their admitted-commit index under
+`rb/runs/`, the historical anchor certifications under
+`rb/runs/anchor-certifications/`, and the content-addressed plans under
+`rb/plans/` they cite ([storage.md](storage.md#run-records)). A sweep never
+lists those prefixes.
+
 ### Example
 
 A record on `main` holds a failure on commit `c1`, a pass on `c2` that is a

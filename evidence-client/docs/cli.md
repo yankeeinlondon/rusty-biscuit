@@ -165,7 +165,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | 0 | Completed. An evaluation in which every cell missed is still 0. |
 | 1 | Command-specific refusal (named below), for example a release that may not proceed. |
 | 2 | Invalid input; nothing was read or written. |
-| 3 | `scope-verify`: no reusable scope receipt (unchanged from Python). `publish-receipt`: nothing was recorded. `hosted ingest`: an artifact was rejected. |
+| 3 | `scope-verify`: no reusable scope receipt (unchanged from Python). `publish-receipt`: nothing was recorded. `hosted ingest`: an artifact was rejected. `failure-report check-publication` and `publish`: publication is disabled. |
 | 4 | `publish-receipt`: recorded and retained locally, not uploaded. |
 | 5 | `hosted ingest`: the run's artifacts could not be listed. |
 | 6 | A document or protocol generation this client does not read. |
@@ -193,7 +193,8 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt. |
 | `hosted emit` | `hosted_observations.py emit` | no | Writes the artifact; exit 0 written, 1 refused. New: `--repo`, `--envelope-version 2` with a capture. |
 | `hosted command-proof` | — | no | Writes a lint or check cell's attempt proof; exit 0 written, 1 refused. |
-| `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). |
+| `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). New: `--source-receipt-out FILE` also stores the attempt's run records. |
+| `hosted source-receipt` | — | no (reads GitHub) | Writes the ingestion workflow's `source.json`; see [`hosted`](#hosted-emit-and-hosted-ingest). |
 | `promote` | — | writes | Protected post-merge only; see [`promote`](#promote). |
 | `anchors read` | `reuse_validation.py nightly-anchors` | reads | Stdout is the planner's `--anchors` input. New: `--plan`, `--event`, `--repo`. |
 | `anchors certify` | `reuse_validation.py certify` | writes | Protected only; also advances each anchor. New: `--run-id` and `--attempt` (the form workflows call), `--repo`; `--plan` with `--gate-result` remains for fixtures. |
@@ -206,6 +207,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `release record-result` | — | writes | See `release.md`. |
 | `release reconcile` | — | writes | Records every prepared batch's tags and classifies each batch; tags nothing. |
 | `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
+| `release comparison` | `release_path.py comparison` | reads | Whether a pull request or admitted commit is the release App's recorded draft; exit 0 for every outcome. See `release.md`. |
 | `plan put` | — | writes | Stores a resolved plan by SHA-256. |
 | `operator cutover` | — | reads | The evidence authority. |
 | `operator provision inspect` | — | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |
@@ -214,6 +216,10 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `operator inventory` | — | reads | Objects and bytes per class of the layout; read-only. |
 | `import-notes` | — | writes | The one-way, resumable note import; `--dry-run` is the inventory. See [migration](#import-notes-and-export-notes). |
 | `export-notes` | — | reads | Writes post-cutover main evidence back to a repository's notes (the rollback). |
+| `failure-report preview` | — | reads | Writes a `main` head's Windows and WSL2 failure-report files to `--out`; read-only. See [`failure-report preview`](#failure-report-preview). |
+| `failure-report evaluate` | — | reads | The reporter workflow's evaluation: validates the event, writes the report files and, for a publishing run, `proposal.json`. See [the workflow commands](#failure-report-evaluate-check-publication-and-publish). |
+| `failure-report check-publication` | — | reads | Read-only; exit 0 may publish, 1 refused, 3 disabled. |
+| `failure-report publish` | — | reads (writes GitHub) | Workflow only: the draft pull request, spec, and comment of each environment. |
 
 The `operator` commands that write the evidence authority (pause,
 activate) and retire the old evidence store belong to the migration and
@@ -616,6 +622,11 @@ evidence-client hosted command-proof --plan plan.json --cell <pkg>/<env>/<lint|c
 #   [--rustflags TEXT] [--cargo-config JSON] [--archive-build-key KEY
 #   --archive-sha256 HEX --archive-verdict verified|rejected]
 evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N] | --recent N) [--expected-main SHA] [--repo .]
+evidence-client hosted ingest [--repository owner/name] --run-id N --attempt N --source-receipt-out FILE [--expected-main SHA] [--repo .]
+evidence-client hosted source-receipt [--repository owner/name] --source-run-id N --source-attempt N \
+  --ingestion-run-id N --ingestion-attempt N --ingestion-event workflow_run|workflow_dispatch \
+  --ingest-outcome OUTCOME --certify-outcome OUTCOME [--receipt FILE] --out FILE
+# OUTCOME: success, failure, cancelled, skipped, or unknown
 ```
 
 - **`hosted emit`** writes the cell's envelope to `--out` (atomically) and
@@ -642,6 +653,18 @@ evidence-client hosted ingest [--repository owner/name] (--run-id N [--attempt N
   `--recent N` recovers both kinds. `--repository` (default
   `GITHUB_REPOSITORY`) must be this repository (exit 2 otherwise). Its
   summary document, checks, and exit codes 0/1/3/5/7 are in `hosted.md`.
+  `--source-receipt-out FILE` (exact attempt only: it needs `--run-id` and
+  `--attempt` and conflicts with `--recent`) also stores the attempt's run
+  records under `rb/runs/` and writes their receipt to `FILE`, even when
+  ingestion is refused or cannot start; a bucket write that fails is exit 7.
+  See [hosted.md](hosted.md#storing-the-attempts-run-records).
+- **`hosted source-receipt`** writes `source.json` for the ingestion
+  workflow from GitHub's facts of the exact source attempt and its
+  admission, citing `--receipt` when given. It reads no credential but
+  GitHub's token and never the bucket. Exit 2 for an invalid argument or
+  receipt, 5 when GitHub cannot be read, 1 for a run of another repository
+  or a fork; on any failure nothing is written and a stale `--out` is
+  removed. See [hosted.md](hosted.md#the-ingestion-source-receipt-hosted-source-receipt).
 
 ### `promote`
 
@@ -818,6 +841,95 @@ commands they follow the release path, not the evidence authority:
 when a batch or candidate needs publication or an operator;
 `distribution-proof --tag <tag>` is read-only and exits 0 only for a proven
 tag.
+
+### `failure-report preview`
+
+```sh
+evidence-client failure-report preview --out DIR [--head SHA] [--environment ENV] [--repo PATH]
+```
+
+Evaluates the failure report of one `main` commit and writes, under `DIR`,
+`spec.md`, `comment.md`, and `summary.md` for each environment (in a
+directory named after it) plus one `summary.md` for the whole run. It writes
+nothing to the bucket, Git, or GitHub. `--head` defaults to a fresh pin of
+`refs/remotes/origin/main` (else `refs/heads/main`), `--environment`
+(`windows-latest`, `wsl2-ubuntu`, `windows`, or `wsl2`) to both, and `--repo`
+to the repository containing the current directory. How findings, statuses,
+and verdicts are decided is in [failure-reports.md](failure-reports.md).
+
+`--output json` prints one document:
+
+```json
+{"complete":true,"environments":[{"accepted_gaps":0,"active":1,"environment":"wsl2-ubuntu",
+  "inactive":1,"plan_digests":["<sha256>"],"proven_cells":1,"required_cells":2,
+  "unverified_work":0,"verdict":"active"}],
+ "events":[],"files":["wsl2-ubuntu/spec.md","wsl2-ubuntu/comment.md","wsl2-ubuntu/summary.md","summary.md"],
+ "head":"<sha>","kind":"failure-report-preview","out":"DIR","pinned_from":null,
+ "reads":{"bytes":48213,"gets":31,"heads":6,"list_pages":9},"rounds":1}
+```
+
+`pinned_from` names the ref a pinned head was read from, or is `null` for
+`--head`. `complete` is `false` when the evidence could not be read
+completely; `events` then says why. `reads` counts what the evaluation asked
+of the evidence bucket: object reads (`gets`), version checks (`heads`),
+listing pages, and the bytes of the objects returned. Each is one logical
+request; transport retries are not counted again. The evaluation reads the
+bucket through a store that refuses every write, so a report cannot change
+the bucket. The prose output ends with the same counts in one sentence.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | the files were written, whatever the verdicts and even when incomplete |
+| 2 | an invalid `--head` or `--environment`, no store configured, a repository that cannot be found or opened, a head that is not in it, or no `main` ref to pin; nothing is written |
+| 7 | the authority is not `r2` (checked before anything else is read), storage or Git could not answer, or a file could not be written |
+
+### `failure-report evaluate`, `check-publication`, and `publish`
+
+```sh
+evidence-client failure-report evaluate --event-file FILE --repo PATH --out DIR
+evidence-client failure-report check-publication --proposal FILE
+evidence-client failure-report publish --proposal FILE
+```
+
+The three steps of the reporter workflow
+(`.github/workflows/os-failure-reports.yml`); they read the run's identity,
+event, and credentials from the environment GitHub Actions sets. What they
+check and write, and every variable they read, is in
+[failure-reports.md](failure-reports.md#delivery).
+
+`evaluate` validates the event in `FILE` (a completed `Evidence ingestion`
+run of this repository, or a dispatch on `main` with valid inputs), then
+writes `preview`'s files to `DIR`, and `proposal.json` with
+`proposal.sha256` when the run may publish. Its `--output json` document
+has `kind` `failure-report-evaluation` and `preview`'s fields plus `event`,
+`mode`, `proposal` (the file name or `null`), `proposal_sha256`, and
+`withheld` (why a publishing run wrote no proposal, or `null`). Its
+`summary.md` ends with the `reads` sentence, so the workflow run's summary
+shows what each evaluation read.
+
+`check-publication` and `publish` take the `proposal.json` that this run's
+`evaluate` wrote; `proposal.sha256` must be beside it. A refusal prints
+`{"kind":"failure-report-publication","may_publish":false,"disabled":…,"reasons":[…]}`.
+`publish` prints one outcome per environment:
+
+```json
+{"kind":"failure-report-publication","operation":"publish","evaluated_head":"<sha>",
+ "preview_artifact":{"run_id":900,"artifact_id":901,"expires":"2026-12-23 10:00 UTC"},
+ "preview_artifact_problem":null,
+ "outcomes":[{"environment":"windows-latest","result":"delivered","stage":"complete",
+   "branch":"ci/os-failures/windows/2026-11-23","pull_request":12,"comment":34,"handoff":null,
+   "suppressed_by":null,"failed_step":null,"reason":null,"writes":7,"rounds":1}]}
+```
+
+`result` is `delivered`, `unchanged`, `summary-only`, or `stopped`.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | `evaluate`: the files were written. `check-publication`: publication may proceed. `publish`: no environment stopped |
+| 1 | `check-publication` or `publish`: publication refused (the reasons are printed, nothing is written); `publish`: an environment stopped, its pending step kept |
+| 2 | an invalid or untrusted event, an unreadable or invalid proposal, or a missing variable (named); nothing is written |
+| 3 | `check-publication` or `publish`: `OS_FAILURE_REPORTS_ENABLED` is not `true` (never for a resume, which is refused with 1) |
+| 7 | the authority is not `r2`, or storage, Git, or GitHub could not answer |
 
 ### Operator
 

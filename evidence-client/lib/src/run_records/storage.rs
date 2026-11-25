@@ -610,7 +610,7 @@ pub struct UnfinishedAttempt {
 pub enum StoredAttempt {
     /// Neither index entry exists.
     Absent,
-    Unfinished(UnfinishedAttempt),
+    Unfinished(Box<UnfinishedAttempt>),
     Finished(Box<FinishedAttempt>),
     /// An entry exists but does not verify; nothing of it may be used.
     Invalid(Vec<String>),
@@ -789,5 +789,5 @@ async fn read_unfinished(store: &dyn ObjectStore, keys: &Keys, head: &ObjectId, 
         },
     };
     problems.push(format!("run {run_id} attempt {attempt}: ingestion did not finish the set; no reference is stored"));
-    Ok(StoredAttempt::Unfinished(UnfinishedAttempt { start, admission, record, problems }))
+    Ok(StoredAttempt::Unfinished(Box::new(UnfinishedAttempt { start, admission, record, problems })))
 }

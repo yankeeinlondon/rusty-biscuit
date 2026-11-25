@@ -612,6 +612,71 @@ reporting-only requirement never becomes a decision or an acceptance.
 `qualification::advisory_document` writes these outcomes as the
 [`ci-evidence-advisory`](contracts.md#ci-evidence-advisory) document.
 
+### The observations behind a decision
+
+A decision says *whether* a cell passed, failed, or conflicts. A
+[failure report](failure-reports.md) also needs *which* attempts say so: the observation IDs, the commits
+they tested, the reports they cite. `EvidenceClient::observe_cells` returns
+that, from the same reads and the same resolver as `evaluate`, so the two
+can never disagree.
+
+```rust,ignore
+let request = VerificationRequest::every_cell(context, Scope::Main, head, plan)?;
+let observed = client.observe_cells(&request, &[]).await?;
+for (cell, cell_observations) in &observed.resolution.observations {
+    for survivor in cell_observations.survivors() {
+        // survivor.outcome, survivor.commit, survivor.identifier, ...
+        let reports = observed.reports.get(&survivor.identifier);
+    }
+}
+```
+
+Rules for the call:
+
+- **`main` only, no inbox.** A request for any other scope is refused
+  (`InvalidInput`) before anything is read. `observed.result` is exactly what
+  `evaluate` returns for the same request, so reuse and reporting agree.
+- **Qualifying candidates only.** For every cell with at least one
+  qualifying candidate, `resolution.observations` lists them all, pass or
+  fail, before any is superseded (`qualified`), and the positions of those
+  nothing supersedes (`frontier`). A candidate the resolver refused (another
+  tree for a narrowed run, unequal inputs, a pass whose report is gone) is
+  not listed; its reason is in `rejections` as before.
+- **The same ordering.** The frontier comes from the supersede rule above
+  (retry chain, a later attempt of the same hosted run, Git ancestry). When
+  Git cannot answer an ancestry question, nothing is ordered, so both
+  attempts stay in the frontier. To order two observations you already
+  hold, call `qualification::observation_supersedes(newer, older, git)`.
+- **Verified bytes.** `reports` and `listings` hold, by observation ID, the
+  report and expected-listing bytes each observation cites, failures
+  included, and only when the bytes match the observation's own digest
+  (and length, for a report). Once retention has removed them, the
+  observation is still listed, with its recorded counts and failure fields
+  in `cell_entry`, but has no bytes.
+- **Read versions.** Every index the call read, with its version, is in
+  `result.consulted` and is rechecked before returning; a change reruns the
+  read, at most `FRESHNESS_ROUNDS` times, and then fails with
+  `Unavailable`.
+
+| Situation | `qualified` | `frontier` |
+| --- | --- | --- |
+| a failure, then a pass whose `retry_of` names it, in one collection | both | the pass |
+| a failure and a pass in two collections of one commit, no link | both | both (the cell is a conflict) |
+| a failure on an ancestor, a pass on the head, ancestry known | both | the pass |
+| the same, but Git cannot answer the ancestry question | both | both |
+
+**Retained keys.** A finding records the `main/` index key of the record it
+came from, but the cell's inputs, and so its key, may have changed since.
+Pass those keys as the second argument. Each must be a `main/` cell index key
+of this repository (`InvalidInput` otherwise). It is read with the same
+index, revision, header, and digest checks, bound to the cell and input key
+the key itself spells, and each observation is validated at its own tested
+commit (`qualification::read_at_own_revision`). The result is one
+`retained` entry per key, with origin `retained`: it shows that a finding
+existed, and **never** counts as coverage, because it is never a candidate of
+the resolution. A key whose index is gone yields an entry with no
+observations and a `retained-record-absent` problem.
+
 ### Reason codes
 
 Every reason starts with one code, then a colon. The codes from the
@@ -693,7 +758,12 @@ pull-request, or branch reader, narrowed or not.
 Execution qualification is tested one contract edit per case against the
 four `environments.json` version-3 records; the inbox transaction against a
 scripted inbox whose relisting adds, removes, or moves refs between rounds;
-and the advisory reader one document edit per refusal.
+and the advisory reader one document edit per refusal. `observe_cells` is
+tested through the public client against the in-memory store: its decisions
+equal `evaluate`'s for the same request, and each frontier row of the table
+in [The observations behind a decision](#the-observations-behind-a-decision)
+has its own case, as do expired attachments, an index rewritten between
+reads, and retained keys.
 
 
 ## Resolve public inbox and durable candidates together

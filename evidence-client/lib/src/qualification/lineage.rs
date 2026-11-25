@@ -63,9 +63,9 @@ fn producer(observation: &Object) -> Option<&Object> {
 /// local capture's), so these fields cannot be claimed by a submission.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct HostedRun<'a> {
-    workflow: &'a str,
-    run_id: &'a str,
-    attempt: u64,
+    pub(crate) workflow: &'a str,
+    pub(crate) run_id: &'a str,
+    pub(crate) attempt: u64,
 }
 
 impl<'a> HostedRun<'a> {

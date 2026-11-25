@@ -337,6 +337,17 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "ci_slice_proof",
         version: 1,
     },
+    // One environment's failure-report delivery state on `ci/report-state`,
+    // and the proposal the reporter's evaluation hands to its publisher
+    // (`failure_reports::{state, proposal}`).
+    Generation {
+        kind: "ci_failure_report_state",
+        version: 1,
+    },
+    Generation {
+        kind: "ci_failure_report_proposal",
+        version: 1,
+    },
     // `anchors certify --run-id … --attempt …`'s `outcome.json`, which this
     // client writes and the ingestion workflow reads.
     Generation {

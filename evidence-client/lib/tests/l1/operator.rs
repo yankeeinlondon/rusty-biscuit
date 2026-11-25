@@ -1080,6 +1080,15 @@ fn the_inventory_counts_each_class_and_reads_every_indexed_record() {
     store.insert("rb/maintenance/sweeps/latest.json", vec![0u8; 7]);
     store.insert("rb/maintenance/pages/p.json", vec![0u8; 5]);
     store.insert("other-repository/blob", vec![0u8; 999]);
+    let head = "4".repeat(40);
+    for member in ["admission.json", "post-merge-record.json", "manifest.json"] {
+        store.insert(&format!("rb/runs/900/1/{member}"), vec![0u8; 11]);
+    }
+    store.insert(&format!("rb/runs/by-head/{head}/900/1/started.json"), vec![0u8; 3]);
+    store.insert(&format!("rb/runs/by-head/{head}/900/1/ref.json"), vec![0u8; 3]);
+    store.insert(&format!("rb/runs/by-head/{head}/900/2/started.json"), vec![0u8; 3]);
+    store.insert(&format!("rb/runs/900/1/audit/{}.json", "e".repeat(64)), vec![0u8; 13]);
+    store.insert(&format!("rb/runs/anchor-certifications/wsl2-ubuntu/{}/{}.json", "a".repeat(64), "d".repeat(64)), vec![0u8; 17]);
 
     let before = store.calls().len();
     let report = ready(inventory(&store, &context())).expect("inventories");
@@ -1091,6 +1100,11 @@ fn the_inventory_counts_each_class_and_reads_every_indexed_record() {
     assert_eq!(classes["grace_copies"], (1, 30));
     assert_eq!(classes["sweeps"], (1, 7));
     assert_eq!(classes["maintenance"], (1, 5));
+    assert_eq!(classes["run_records"], (3, 33));
+    assert_eq!(classes["run_index"], (3, 9));
+    assert_eq!(classes["run_audits"], (1, 13));
+    assert_eq!(classes["anchor_certifications"], (1, 17));
+    assert_eq!((report.run_index_heads, report.run_record_gets), (1, 5 + 4), "one finished and one unfinished attempt");
     assert!(!classes.contains_key("other"), "another repository's keys are not listed: {classes:?}");
     assert_eq!(report.total.objects, report.classes.values().map(|tally| tally.objects).sum::<u64>());
     assert_eq!((report.records, report.mixed_outcome_records), (1, 1));

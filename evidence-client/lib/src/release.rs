@@ -16,13 +16,16 @@
 //!   prepared batches a request names and classifies each batch;
 //!   [`EvidenceClient::distribution_proof`] is the read-only proof binary
 //!   distribution consumes.
+//! - [`comparison::compare`] is the read-only proof that a pull request or
+//!   an admitted commit is the release App's recorded draft.
 //!
 //! See `evidence-client/docs/release.md`.
 
 mod authorize;
+pub mod comparison;
 mod publication;
 mod proposal;
-pub use proposal::ReleaseProposal;
+pub use proposal::{DRAFT_BRANCH_PREFIX, ReleaseProposal, is_draft_branch};
 mod readiness;
 mod reviewed;
 mod reconcile;

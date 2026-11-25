@@ -8,6 +8,7 @@ mod capture;
 mod common;
 mod compatibility;
 mod cutover;
+mod failure_reports;
 mod hosted;
 mod maintenance;
 mod migration;

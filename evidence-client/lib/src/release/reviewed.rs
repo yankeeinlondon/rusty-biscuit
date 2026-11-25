@@ -86,7 +86,7 @@ impl AcceptedRelease {
             .ok_or_else(|| EvidenceError::Integrity("accepted release pull request is absent".into()))?;
         if proposal.base != self.base.0 || proposal.base_tree != self.base_tree || proposal.packages != request.packages
             || pull.number != self.pr || pull.merge_commit.as_ref() != Some(&request.main_head)
-            || pull.head_ref != proposal.branch || pull.head_repository_id != context.repository_id
+            || pull.head_ref != format!("refs/heads/{}", proposal.branch) || pull.head_repository_id != context.repository_id
             || services.git.commit_tree(&self.base).await?.as_ref() != Some(&ObjectId(self.base_tree.clone()))
             || services.git.commit_tree(&request.main_head).await?.as_ref() != Some(&ObjectId(self.head_tree.clone()))
             || services.git.commit_tree(&pull.head_sha).await?.as_ref() != Some(&ObjectId(self.head_tree.clone()))

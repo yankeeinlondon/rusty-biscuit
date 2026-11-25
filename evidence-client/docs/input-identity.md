@@ -228,6 +228,10 @@ lowercase hex, which keeps the three forms from ever colliding.
 | `sweep_pointer` | `rb/maintenance/sweeps/latest.json` |
 | `inventory_page` | `rb/maintenance/pages/<sha256>.json` |
 | `retention_certificate` | `rb/maintenance/certificates/<sha256>.json` |
+| `plan` | `rb/plans/sha256/<sha256>` |
+| `run_member` | `rb/runs/<run>/<attempt>/{admission,post-merge-record,manifest}.json` |
+| `run_index` | `rb/runs/by-head/<admitted head>/<run>/<attempt>/{started,ref}.json` |
+| `anchor_certification` | `rb/runs/anchor-certifications/<environment>/<certification sha256>/<plan sha256>.json` |
 
 A new revision key ends with the lowercase UUIDv4 of its write attempt.
 Its index separately records the SHA-256 of the canonical bytes.

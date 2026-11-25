@@ -14,6 +14,7 @@ use futures_core::Stream;
 use crate::error::EvidenceError;
 
 pub mod append;
+pub mod meter;
 pub mod plans;
 pub mod pointer;
 pub mod r2;

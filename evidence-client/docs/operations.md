@@ -301,6 +301,14 @@ deletes evidence at any threshold: an alert is for you to decide on. The
 `allowance`, `per_mille`, `alert`), per-bucket totals, the
 `account_operations` totals, and a `reason`.
 
+**Where a reader's operations come from.** Usage is an account total; to
+see what one reader contributes, run it with its own counts. The OS failure
+reporter is the one reader that lists (Class A) on every run: each
+`failure-report preview` or `evaluate` ends with an `Evidence bucket:` line
+of its object reads, version checks, listing pages, and bytes, and the
+reporter workflow's run summary shows the same line
+([runbook](../../docs/cicd/os-failure-reports.md#retention-and-cost)).
+
 ### The monitoring workflow
 
 `.github/workflows/evidence-monitoring.yml` runs this command by manual dispatch
@@ -332,7 +340,15 @@ object under `rb/` to the last page and reports objects and bytes per class:
 | `sweeps` | sweep manifests and the sweep pointer under `rb/maintenance/sweeps/` |
 | `maintenance` | other retention pages and certificates |
 | `blobs` | reports, listings, and completion records |
+| `run_records` | an admitted attempt's `admission.json`, `post-merge-record.json`, and `manifest.json` under `rb/runs/<run>/<attempt>/` |
+| `run_index` | the admitted-commit index under `rb/runs/by-head/` (start markers and references) |
+| `run_audits` | hosted ingestion audits under `rb/runs/<run>/<attempt>/audit/` |
+| `anchor_certifications` | historical coverage certifications under `rb/runs/anchor-certifications/` |
 | `promotions`, `anchors`, `control`, `plans`, `legacy`, `release_results` | their areas |
+
+Run records and their index are never deleted, so these four classes only
+grow: about 2 KiB per admitted attempt plus its record (see
+[storage.md](storage.md#run-records)).
 
 It also reads every indexed record and reports `mixed_outcome_records`
 (records still holding both a pass and a failure: retained conflicts, and a
@@ -340,7 +356,10 @@ latest pass kept beside a later failure), an `evaluation_estimate`
 (`record_gets`: the index and revision reads one evaluation of every
 indexed cell makes; `proof_gets_upper_bound`: the distinct report and proof
 blobs the passes cite, which bounds the blob reads when an evaluation
-caches by digest), the share of the 10 GB allowance the bucket's bytes use,
+caches by digest; `run_index_heads`: the admitted commits with run-record
+index entries, one listing each for a reader that enumerates them;
+`run_record_gets_upper_bound`: the reads that verifying every indexed
+attempt makes, five per finished attempt and four per unfinished one), the share of the 10 GB allowance the bucket's bytes use,
 the requests it made, and the S3 transport's request counts by class
 (`transport`). An index or record that does not validate is listed in
 `unreadable` rather than counted. It is a report, not a decision; account

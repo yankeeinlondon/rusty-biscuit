@@ -18,6 +18,7 @@ use evidence_client::git_inputs::ObjectId;
 use evidence_client::promotion::{PullRequestFacts, PullRequestPage, ReleaseFacts};
 use evidence_client::qualification::Plan;
 use evidence_client::storage::r2::{R2Options, R2Settings, R2Store, RetryPolicy, tls_config};
+use evidence_client::storage::meter::{ReadCounts, ReadMeter};
 use evidence_client::storage::{ETag, ObjectKey, PutOutcome};
 use evidence_client::{
     CellState, Clock, EvidenceClient, EvidenceError, Forge, LocalBytes, ObjectStore, RepositoryContext,
@@ -542,6 +543,53 @@ fn retention_refuses_a_key_repeated_across_listing_pages() {
     let requests = rig.fake.requests();
     assert_eq!(requests.len(), 2);
     assert!(requests.iter().all(|request| request.method == "GET"));
+}
+
+// --- Read meter -------------------------------------------------------------
+
+#[test]
+fn a_read_meter_counts_each_read_class_and_the_bytes_of_returned_bodies() {
+    let Rig { fake, store, .. } = rig();
+    fake.reply([
+        Reply::object("\"a\"", vec![b'x'; 100]),
+        Reply::error(404, "NoSuchKey"),
+        Reply::head("\"b\"", 7),
+        list_page(&[("rb/runs/by-head/x/1/1/ref.json", "\"c\"", 9)], false, None),
+    ]);
+    let meter = ReadMeter::new(Arc::new(store));
+
+    let body = run(async { meter.get(&key(KEY), 1_000).await?.expect("present").bytes().await }).expect("read");
+    let absent = run(meter.get(&key("rb/blobs/sha256/absent"), 1_000)).expect("answered");
+    let head = run(meter.head(&key(KEY))).expect("answered");
+    let page = run(meter.list_page(&key("rb/runs/by-head/x/"), None)).expect("listed");
+
+    assert_eq!(body.len(), 100, "the body is forwarded unchanged");
+    assert!(absent.is_none());
+    assert_eq!(head.map(|meta| meta.size), Some(7));
+    assert_eq!(page.objects.len(), 1);
+    assert_eq!(
+        meter.counts(),
+        ReadCounts { gets: 2, heads: 1, list_pages: 1, bytes: 100 },
+        "a head's or listing's sizes are not bytes read, and an absent object adds nothing"
+    );
+    assert_eq!(fake.requests().len(), 4);
+}
+
+#[test]
+fn a_read_meter_refuses_writes_and_deletes_before_the_store_sees_them() {
+    let Rig { fake, store, .. } = rig();
+    let meter = ReadMeter::new(Arc::new(store));
+    let target = key(KEY);
+
+    let create = run(meter.put_create(&target, Bytes::from_static(b"x"))).expect_err("refused");
+    let replace = run(meter.put_match(&target, &ETag("\"e\"".to_owned()), Bytes::from_static(b"x"))).expect_err("refused");
+    let delete = run(meter.delete(&target)).expect_err("refused");
+
+    for error in [create, replace, delete] {
+        assert!(matches!(&error, EvidenceError::InvalidInput(reason) if reason.contains(KEY) && reason.contains("read-only")), "{error}");
+    }
+    assert!(fake.requests().is_empty(), "nothing reached the store");
+    assert_eq!(meter.counts(), ReadCounts::default());
 }
 
 // --- Construction -----------------------------------------------------------

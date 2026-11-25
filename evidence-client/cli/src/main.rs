@@ -5,6 +5,7 @@
 mod actions;
 mod activation;
 mod capture;
+mod failure_reports;
 mod forge;
 mod hosted;
 mod inbox;
@@ -73,6 +74,10 @@ enum Command {
     /// The evidence authority and operator commands.
     #[command(subcommand)]
     Operator(operator::Command),
+    /// OS failure reports of `main`: the read-only preview and the reporter
+    /// workflow's evaluation and publication.
+    #[command(subcommand)]
+    FailureReport(failure_reports::Command),
 }
 
 fn main() -> ExitCode {
@@ -96,6 +101,7 @@ fn main() -> ExitCode {
         Command::Release(command) => release::release(&command),
         Command::Plan(command) => release::plan(&command),
         Command::Operator(command) => operator::dispatch(&command),
+        Command::FailureReport(command) => failure_reports::dispatch(&command),
     }
 }
 

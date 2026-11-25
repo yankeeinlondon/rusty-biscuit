@@ -41,6 +41,8 @@ and rechecks the guard. Readiness still runs at H. The tag and Release use A.
 | Record what the forge shows of a tag | `EvidenceClient::record_publication` | `evidence-client release record-result` |
 | Recover: record every prepared batch's tags and classify each batch | `EvidenceClient::reconcile_publication` | `evidence-client release reconcile` |
 | Prove a published tag for binary distribution (read-only) | `EvidenceClient::distribution_proof` | `evidence-client release distribution-proof` |
+| Decide whether a pull request or `main` commit is the release App's recorded draft (read-only) | `release::comparison::compare` | `evidence-client release comparison` |
+| Record or read a draft's immutable provenance | `ReleaseProposal::put` / `ReleaseProposal::get` | `evidence-client release proposal-put` / `proposal-get` |
 | Authorize, publish, and record in order | `EvidenceClient::publish_release` with a `ReleaseExecutor` | (the Python executor) |
 | Store a resolved plan by digest | `storage::plans::put_plan` | `evidence-client plan put <file>` |
 | List what a manifest keeps alive | `release::manifest_citations` | |
@@ -241,6 +243,138 @@ certificate instead. Every later client release is authorized like any other
 package. The workflow is removed at cutover. The step-by-step procedure is in
 [Bootstrapping the evidence client](../../docs/distribution.md#bootstrapping-the-evidence-client).
 
+## Release comparison
+
+CI must tell a Release PR (the release App's draft, possibly edited by the
+author) from an ordinary change, and must prove that the draft it is
+looking at is the one the App opened at the proven base H. `release
+comparison` answers that from three sources only: the live pull request and
+`main` as GitHub reports them now, the draft's immutable `release-proposal`
+record in the bucket, and the commits in a local Git repository. A branch
+name, pull request body, label, or event payload proves nothing. The command
+only reads; it never writes to the bucket, Git refs, or GitHub.
+
+```sh
+# a pull request event: the event head and the pull request number
+evidence-client release comparison --event pull_request --head <sha> --pr 123 --repo . --output json
+# a push to main: the admitted commit; its pull request comes from GitHub
+evidence-client release comparison --event push --head <sha> --repo . --output json
+```
+
+It reads `RELEASE_APP_BOT_LOGIN` (the App's bot login, including its
+`[bot]` suffix), GitHub at `GITHUB_API_URL` with `GITHUB_TOKEN` or
+`GH_TOKEN`, and the store configuration (`EVIDENCE_R2_READ_*` is enough).
+
+### The answer
+
+Stdout holds exactly one JSON document, and the exit status is 0 for every
+outcome. Exit 2 (empty stdout) is reserved for arguments the command cannot
+run with: `--head` that is not 40 lowercase hex digits, `--event
+pull_request` without `--pr`, `--event push` with `--pr`, or a `--repo`
+that is not a Git repository.
+
+```json
+{"schema_version": 1, "head": "<sha>", "outcome": "verified", "reason": "verified", "pr": 123,
+ "base": "<H>", "base_tree": "<H's tree>", "head_tree": "<head's tree>", "packages": ["alpha", "beta"]}
+```
+
+The document has no other keys, and absent fields are omitted (never
+`null`). `head` is always the `--head` given. `verified` carries every field
+above; `packages` is the record's sorted package names. An `unavailable`
+answer about an identified pull request keeps `pr`, and `ordinary` has
+neither `pr` nor the comparison fields:
+
+```json
+{"schema_version": 1, "head": "<sha>", "outcome": "unavailable", "reason": "stale-base", "pr": 123}
+{"schema_version": 1, "head": "<sha>", "outcome": "ordinary", "reason": "ordinary-change"}
+```
+
+| `outcome` | `reason` | Meaning |
+|---|---|---|
+| `ordinary` | `ordinary-change` | no pull request involved is authored by the App |
+| `verified` | `verified` | the App's recorded draft, with current base and matching topology |
+| `unavailable` | `record-missing` | an App pull request with no proposal record |
+| `unavailable` | `record-invalid` | the record does not validate, or names another repository or pull request |
+| `unavailable` | `association-mismatch` | the App pull request, its record, and the event do not belong together |
+| `unavailable` | `stale-base` | the draft no longer sits on the recorded base, or the commit is not on `main` above it |
+| `unavailable` | `tree-mismatch` | what landed is not what the pull request proposed |
+| `unavailable` | `comparison-unavailable` | the answer is unknown: GitHub, the store, or Git could not answer, or `RELEASE_APP_BOT_LOGIN` is unset |
+
+Every `unavailable` answer also prints a one-line `warning:` on stderr
+saying why.
+
+### Who counts as the App
+
+A pull request is the App's only when its author has the configured login,
+the numeric account ID GitHub reports for that login (`GET /users/<login>`),
+and account type `Bot`. A matching login with another ID, or a user account
+with the bot's login, is an ordinary change.
+
+Once a pull request is the App's, it is a release attempt, and it never
+falls back to `ordinary`. An App pull request based on a branch other than
+`main`, or whose base or head repository is not this repository, is
+`association-mismatch`; a retargeted base cannot escape the checks.
+
+### Pull request events
+
+```mermaid
+flowchart TD
+    A["GET /pulls/n"] --> B{"App-authored?"}
+    B -->|no| O["ordinary"]
+    B -->|yes| C{"base main, canonical repos,<br/>open, live head = --head?"}
+    C -->|no| M["association-mismatch"]
+    C -->|yes| R["read rb/release-proposals/n.json<br/>(retry after 2, 4, 8 s while missing)"]
+    R -->|missing| RM["record-missing"]
+    R -->|malformed or foreign| RI["record-invalid"]
+    R --> D{"record's bot ID, branch,<br/>and H's tree match?"}
+    D -->|no| M
+    D -->|yes| E{"head descends from H,<br/>main's tip = H, PR base = H?"}
+    E -->|no| SB["stale-base"]
+    E -->|yes| V["verified"]
+```
+
+The App opens its draft before it writes the record, so the first read of a
+missing record is retried three times, after 2, 4, and 8 seconds. A draft
+whose record write failed stays `record-missing` after the retries. A storage
+error is never read as a missing record and is not retried.
+
+Example: the author force-pushes the draft and CI runs for the old head.
+The live head differs from `--head`, so the answer is
+`association-mismatch`. When `main` moves past H, every draft based on H
+answers `stale-base` and the App recalculates.
+
+### Push events
+
+For a push to `main`, the admitted commit A is `--head`. The command asks
+GitHub which pull requests contain A (`GET /commits/<A>/pulls`, every
+page), keeps the ones the App authored, and reads each one live. With none
+the push is `ordinary`. Otherwise exactly one of them must be merged with
+merge commit A (`association-mismatch` otherwise), and the record checks
+above apply, without retries. Then:
+
+- A must be on current `main`'s first-parent chain, with H strictly below
+  it on that chain (`stale-base` otherwise). A later commit never inherits
+  the answer: only the run for A itself can verify, because GitHub's merge
+  commit for the pull request is A.
+- The tree of the pull request's final head must equal A's tree
+  (`tree-mismatch` otherwise).
+- The whole landed range H..A must match the pull request
+  (`tree-mismatch` otherwise), in one of three shapes:
+
+| How it landed | A's parents | Requirement |
+|---|---|---|
+| merge commit | H, then the pull request head | none beyond the trees above |
+| squash, or a one-commit draft | H | none beyond the trees above |
+| linear rebase | the previous rebased commit | the first-parent commits after H up to A and the pull request's commits after H have the same count, each has exactly one parent, and their trees are equal pair by pair |
+
+Checking every commit of the range means an unrelated change cannot ride
+in between H and A as if it were part of the release edit.
+
+When the pull request's head is not in the repository's objects (a push
+checkout holds only `main`), the command runs `git fetch --no-tags origin
+refs/pull/<n>/head` in `--repo` with prompts disabled. If it is still
+absent, the answer is `comparison-unavailable`.
+
 ## Object layout
 
 | Key | Content | Written |
@@ -372,6 +506,21 @@ This is the document the executor acts on.
 - `required_cells` equals the sum of the pin pages' `entries`, and
   `authorization.main_head` equals `head`.
 
+A reviewed release (one authorized with `--accepted-plan`) writes version 2,
+which adds one field. Its `head` is the accepted commit A, and `approval`
+names what was compared with it:
+
+```json
+"approval": {"pr": 123, "base": "<H>", "base_tree": "<H's tree>",
+             "guard": {"sha256": "<hex>", "bytes": 1400}}
+```
+
+`base` is the tested commit H whose evidence the pins hold, and `guard`
+names the exact guard verdict stored at `rb/release-guards/<sha256>.json`.
+On recovery the executor runs the guard again from `approval.base` to the
+manifest's head and refuses when it no longer conforms. A manifest without
+`approval` is version 1, and readers accept both.
+
 ### `pin` (a pin page)
 
 ```json
@@ -486,6 +635,40 @@ published release's binaries. It is read-only.
 `proof` is `null` unless the state is `proven`. A stored manifest that does
 not validate is an error (exit 7), never `absent`.
 
+### `release-proposal` (stored at `rb/release-proposals/<pr>.json`)
+
+The release App writes this once, when it opens a draft, with the writer
+credential (`release proposal-put`). It records where the draft came from;
+proposed versions are left out so the author can still edit them. If the
+write fails, the draft has no record: every comparison of it answers
+`record-missing`, so it can never be published. A rerun of the release job
+at the same H closes it and opens a recorded replacement; a later main tip
+closes it as stale (see
+[How the draft is kept current](../../docs/releases.md#how-the-draft-is-kept-current)).
+
+```json
+{
+  "kind": "release-proposal", "schema_version": 1,
+  "repository_id": 1131837348, "repository": "yankeeinlondon/rusty-biscuit",
+  "pr": 123, "base": "<H>", "base_tree": "<H's tree>", "initial_head": "<first draft commit>",
+  "branch": "release-plz-<H>-<run_id>-<run_attempt>", "bot_id": 4242,
+  "packages": ["alpha", "beta"]
+}
+```
+
+- `branch` is the bare branch name (no `refs/heads/`). It is
+  `release-plz-` followed by the full 40-digit `base`, then the workflow run
+  ID and run attempt, each a positive integer without a leading zero:
+  `release-plz-<H>-1234-1` is valid; `release-plz-<H>-01-1`,
+  `release-plz-<H>-1`, or a branch naming another commit is not.
+- `packages` is non-empty, sorted, and distinct; `initial_head` differs from
+  `base`.
+- The record is create-only. Writing it again with identical bytes succeeds
+  (so a lost response can be retried); any other bytes are an integrity
+  conflict and the stored record is kept.
+- A record that does not validate, or that names another repository or pull
+  request than its key, is refused on read, never treated as absent.
+
 ### `plan put` output
 
 ```json
@@ -507,6 +690,7 @@ evidence-client release distribution-proof --tag alpha-v1.0.0 [--repo .]
 evidence-client release prepared --tag alpha-v1.0.0 [--repo .]
 evidence-client release proposal-get --pr 123
 evidence-client release proposal-put proposal.json
+evidence-client release comparison --event pull_request|push --head <sha> [--pr 123] [--repo .]
 evidence-client plan put plan.json
 ```
 
@@ -520,7 +704,9 @@ publication results, so it refuses the read-only credential with exit 2.
 
 The `authorize` and `proposal-put` routes require the writer credential
 and live canonical main authority. Readiness and the proposal, prepared
-manifest, and distribution readers are read-only.
+manifest, and distribution readers are read-only, and so is `comparison`,
+which exits 0 for every outcome and 2 only for invalid arguments (see
+[Release comparison](#release-comparison)).
 
 | Exit | `release ready` | `release authorize` | `release record-result` | `release reconcile` | `release distribution-proof` | `plan put` |
 |---|---|---|---|---|---|---|

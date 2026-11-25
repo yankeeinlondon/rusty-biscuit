@@ -1034,7 +1034,7 @@ fn store_reviewed_proposal(world: &World) {
     let conflicting = ReleaseProposal { bot_id: 43, ..proposal };
     assert!(ready(conflicting.put(world.store.as_ref(), context)).is_err());
     world.hub.0.lock().unwrap().pull = Some(PullRequestFacts {
-        number: 7, head_repository_id: context.repository_id, head_ref: format!("release-plz-{HEAD}-7-1"),
+        number: 7, head_repository_id: context.repository_id, head_ref: format!("refs/heads/release-plz-{HEAD}-7-1"),
         head_sha: ObjectId(LATER.into()), merge_commit: Some(ObjectId(LATER.into())),
     });
 }
@@ -1086,6 +1086,23 @@ fn reviewed_release_pins_the_proven_base_and_publishes_the_accepted_commit() {
     assert_eq!(proof.state, ProofState::Proven);
     assert_eq!(proof.head.unwrap().0, LATER);
     assert_eq!(proof.approval.as_ref().unwrap().pr, 7);
+}
+
+/// The forge reports `refs/heads/<branch>`; the record holds the bare branch.
+#[test]
+fn reviewed_release_verify_and_pin_compares_the_full_ref_of_the_recorded_branch() {
+    for head_ref in [format!("release-plz-{HEAD}-7-1"), format!("refs/heads/release-plz-{HEAD}-7-2")] {
+        let world = world_at(LATER);
+        publish_passes(&world, "alpha");
+        store_reviewed_proposal(&world);
+        world.hub.0.lock().unwrap().pull.as_mut().expect("pull").head_ref = head_ref.clone();
+        let writes_before = writes(&world);
+
+        let result = ready(world.client.authorize_release(&reviewed_request()));
+
+        assert!(matches!(result, Err(EvidenceError::Integrity(_))), "{head_ref}: {result:?}");
+        assert_eq!(writes(&world), writes_before, "{head_ref}: nothing is pinned");
+    }
 }
 
 #[test]

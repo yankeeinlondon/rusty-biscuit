@@ -7,6 +7,23 @@ use crate::contracts::{CONTROL_DOCUMENT_LIMIT, Document, Fields, array, git_obje
 use crate::storage::ObjectStore;
 use crate::{EvidenceError, RepositoryContext, keys::Keys};
 
+/// The prefix of every draft branch the release App pushes.
+pub const DRAFT_BRANCH_PREFIX: &str = "release-plz-";
+
+/// Whether `branch` is `release-plz-<base>-<run_id>-<run_attempt>`, with both
+/// run numbers positive and written without a leading zero.
+pub fn is_draft_branch(branch: &str, base: &str) -> bool {
+    let Some(suffix) = branch.strip_prefix(DRAFT_BRANCH_PREFIX).and_then(|rest| rest.strip_prefix(base))
+        .and_then(|rest| rest.strip_prefix('-'))
+    else {
+        return false;
+    };
+    let positive = |part: &str| {
+        part.bytes().all(|byte| byte.is_ascii_digit()) && part.as_bytes().first().is_some_and(|first| *first != b'0')
+    };
+    matches!(suffix.split_once('-'), Some((run, attempt)) if positive(run) && positive(attempt))
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReleaseProposal {
     pub repository_id: u64,
@@ -61,6 +78,13 @@ impl Document for ReleaseProposal {
         }
         if self.initial_head == self.base {
             violations.push(Problem::new("invalid-field", "/initial_head", "draft must be distinct from its base".into()));
+        }
+        if !is_draft_branch(&self.branch, &self.base) {
+            violations.push(Problem::new(
+                "invalid-field",
+                "/branch",
+                format!("expected {DRAFT_BRANCH_PREFIX}<base>-<run_id>-<run_attempt>"),
+            ));
         }
         violations
     }

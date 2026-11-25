@@ -1,1 +1,1 @@
-pub use evidence_client::github::GitHubForge;
+pub use evidence_client::github::{GitHubForge, GitHubReportForge, ReportForgeOptions, ReportForgeSettings};

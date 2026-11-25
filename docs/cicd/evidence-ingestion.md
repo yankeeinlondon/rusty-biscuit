@@ -131,6 +131,9 @@ inbox. The full rules are in
 Use **Evidence ingestion → Run workflow** on `main` with `expected-main`
 set to the full current main commit to recover inputs without scheduling
 test cells. This drains the inbox and retries recent hosted artifacts.
+Also set `source_run_id` and `source_attempt` to import exactly one
+attempt, run records included
+([replay one attempt](#keep-a-durable-run-record)).
 Moved or unproved inbox refs remain available for retry. The separate
 acknowledgment job rereads each immutable receipt and deletes only the
 verified ref at its exact commit. It uses the protected deletion credential
@@ -358,13 +361,88 @@ records are in
 
 **Who owns what.** CI owns the immutable, attempt-bound artifacts
 `ci-admission-<attempt>` and `ci-post-merge-record-<attempt>`, kept for 90
-days, and records only facts it observed. The durable copy is **planned**,
-not yet built: protected ingestion will copy the validated documents, and a
-minimal record of any missing artifact, into the bucket under
-`rb/runs/{run_id}/{attempt}/`, accept an identical replay, refuse different
-bytes, and record what certification and publication actually did. That
-durable format and its writer belong to the OS failure reporting work, not
-to CI.
+days, and records only facts it observed. Protected ingestion keeps the
+durable copy: it stores the validated documents, with the plan the record
+cites, under `rb/runs/{run_id}/{attempt}/`
+([keep a durable run record](#keep-a-durable-run-record)).
+
+## Keep a durable run record
+
+GitHub deletes a run's artifacts after 90 days, and a compile failure or a
+cancelled job may leave no cell evidence at all. So that such an attempt
+can still be reported later, `evidence-ingest.yml` copies each scoped
+`main` attempt's admission, run record, and plan into the evidence bucket,
+and publishes a small **source receipt** saying which CI attempt it read
+and how its own jobs ended.
+
+```mermaid
+flowchart LR
+    CI["ci.yml attempt N<br/>(push or re-check on main)"] -->|completed| Ingest
+    subgraph Ingestion["evidence-ingest.yml"]
+        Ingest["ingest (evidence-operator):<br/>hosted ingest --source-receipt-out"] --> Certify["certify"]
+        Ingest -->|"ci-run-record-receipt-K<br/>(kept even on failure)"| Receipt
+        Certify --> Receipt["receipt (read scopes only):<br/>hosted source-receipt"]
+    end
+    Ingest -->|"rb/runs/RUN/N/ and<br/>rb/runs/by-head/HEAD/"| Bucket[("evidence bucket")]
+    Receipt -->|"ci-ingestion-source-K<br/>source.json"| Reporter["OS failure reporter"]
+```
+
+(`K` is the ingestion run's own attempt.)
+
+**What `ingest` stores.** For a `push` or `workflow_dispatch` run of
+`ci.yml` on `main`, the ingestion step adds `--source-receipt-out` to the
+exact-attempt `hosted ingest` call. After the usual evidence import, the
+client verifies the attempt's admission, reads its
+`ci-post-merge-record-<k>` through the same exact-attempt rule as every
+other artifact, and writes, create-only and in this order: a start marker
+under the admitted commit, the admission, the record, the cited plan (even
+for a failed run), a manifest, and last a reference. An attempt that
+admitted nothing writes nothing. The layout and its checks are in
+[storage](../../evidence-client/docs/storage.md#run-records). Pull-request
+runs and `--recent` recovery never store run records.
+
+The flag is passed only when the pinned client's `evidence-client
+compatibility` lists `ci_run_record_receipt`. Under an older pin the
+step ingests the run as before and prints a `run records not stored`
+notice.
+
+**The run-record receipt.** The client writes
+`run-record-receipt/receipt.json` (`ci_run_record_receipt`) whatever
+happened, and the job keeps it as the artifact
+`ci-run-record-receipt-<ingestion attempt>` even when ingestion failed.
+Its state is `complete`, `incomplete` (each missing member says why),
+`not-admitted`, or `refused`. A bucket write that fails fails the job.
+
+**The source receipt.** The `receipt` job runs after `authority`,
+`ingest`, and `certify`, whatever they concluded, for the same
+same-repository `main` runs (and for a manual replay, below). It holds
+`actions: read` and `contents: read` only, no secret, and no
+`evidence-operator` environment. It downloads this run's run-record
+receipt if there is one and runs `evidence-client hosted source-receipt`,
+which reads GitHub's facts of the exact source attempt and its admission
+and publishes `source.json` as `ci-ingestion-source-<ingestion attempt>`:
+the ingestion and source run identities, the actual event, the scoped mode
+proved by the admission (or `unknown`), the admitted head, the `ingest`
+and `certify` results, and the receipt's digest and state. Every event
+value reaches the step through `env:` and is validated before it becomes
+an argument. See
+[hosted.md](../../evidence-client/docs/hosted.md#the-ingestion-source-receipt-hosted-source-receipt).
+
+**Replay one attempt.** To repair a missing or incomplete run record
+without running CI again, dispatch **Evidence ingestion** on `main` with
+`expected-main` (the full current main commit), `source_run_id`, and
+`source_attempt`. Ingestion imports exactly that attempt with
+`--source-receipt-out` instead of the recent-runs recovery; the stored
+members are left as they are, missing ones are filled, and the reference is
+written once the set is complete. The `receipt` job publishes a source
+receipt for the replay as well.
+
+**What reads them.** The OS failure reporter (`os-failure-reports.yml`)
+starts on every completed ingestion, reads the source receipt to decide
+whether the run may publish, and reads the run records to report compile
+and infrastructure failures that left no cell evidence. It holds only the
+read-only bucket credential. See
+[Windows and WSL2 failure reports](os-failure-reports.md).
 
 ## The one release job
 
@@ -378,8 +456,15 @@ invalid, cancelled, or full-dispatch attempt never does.
 Release is independent of the anchors. It does not wait for an environment
 to advance, and an advanced anchor does not authorize a release: the
 release job reads the evidence itself and applies its own all-environment
-authorization. It checks readiness, verifies an accepted Release PR, or
-resumes an already authorized publication as needed.
+authorization. At an ordinary tip it maintains the draft Release PR; at an
+accepted Release PR it verifies the merge and publishes; and it resumes an
+already authorized publication whatever the tip
+([how publication is authorized](../releases.md#how-publication-is-authorized)).
+
+A manual dispatch, of either workflow, passes its `expected-main` commit to
+the release job, which refuses to run unless that is still `main`'s tip. A
+call from a CI run passes none, and the job releases from the tip it checks
+out.
 
 ## Recover publication or retention
 

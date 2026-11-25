@@ -84,6 +84,32 @@ impl EvidenceClient {
         crate::qualification::evaluate(&self.context, &self.services, request).await
     }
 
+    /// The verified observations behind each decision `evaluate` would make
+    /// for a `main` request with no inbox: every qualifying candidate before
+    /// order reduction and its surviving frontier, the report and expected
+    /// listing bytes each cites (verified against its own digests), and the
+    /// rechecked read versions.
+    ///
+    /// Each of `retained` is a `main/` cell index key read on its own, under
+    /// the cell and input key it spells (a finding's original record, whose
+    /// inputs may since have changed). Its observations are validated at
+    /// their own tested revision and returned apart from the resolution:
+    /// they grant no coverage credit. See
+    /// `evidence-client/docs/qualification.md`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::evaluate`], plus `InvalidInput` for a request scope other
+    /// than `main` or a retained key that is not a `main/` cell index key of
+    /// this repository.
+    pub async fn observe_cells(
+        &self,
+        request: &VerificationRequest,
+        retained: &[crate::storage::ObjectKey],
+    ) -> Result<crate::qualification::ObservedCells, EvidenceError> {
+        crate::qualification::observe(&self.context, &self.services, request, retained).await
+    }
+
     /// Publish one staged bundle, target by target, through the append
     /// protocol (blobs, then the immutable revision, then the index), and
     /// acknowledge each target only once its append returned. The bundle is

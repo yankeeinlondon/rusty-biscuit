@@ -75,6 +75,44 @@ pub fn canonical(value: &Json) -> String {
     text
 }
 
+/// Python's `json.dumps(value, separators=(",", ":"))`: the compact form
+/// with members in document order rather than sorted, ASCII-escaped. This is
+/// how the planner prints its stdout projection, whose member order is part of
+/// the byte contract readers compare.
+pub fn compact(value: &Json) -> String {
+    let mut text = String::new();
+    write_ordered(&mut text, value);
+    text
+}
+
+fn write_ordered(text: &mut String, value: &Json) {
+    match value {
+        Json::Array(items) => {
+            text.push('[');
+            for (index, item) in items.iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                write_ordered(text, item);
+            }
+            text.push(']');
+        }
+        Json::Object(object) => {
+            text.push('{');
+            for (index, (key, member)) in object.iter().enumerate() {
+                if index > 0 {
+                    text.push(',');
+                }
+                quote(text, key);
+                text.push(':');
+                write_ordered(text, member);
+            }
+            text.push('}');
+        }
+        scalar => write(text, scalar),
+    }
+}
+
 /// Lowercase SHA-256 hex of `text`'s UTF-8 bytes (`schema.identity`).
 pub fn identity(text: &str) -> String {
     biscuit_hash::sha256_hash_bytes(text.as_bytes())

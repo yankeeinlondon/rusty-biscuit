@@ -146,6 +146,14 @@ pub trait GitObjects: Send + Sync {
         descendant: &ObjectId,
     ) -> Result<Option<bool>, EvidenceError>;
 
+    /// A commit's parents, in order. `None` when `commit` is absent, or when
+    /// this reader cannot walk history at all (the default): a caller
+    /// enumerating ancestry must then treat its enumeration as incomplete.
+    async fn commit_parents(&self, commit: &ObjectId) -> Result<Option<Vec<ObjectId>>, EvidenceError> {
+        let _ = commit;
+        Ok(None)
+    }
+
     /// The entry at repository-relative `path` (`/`-separated) in `commit`'s
     /// tree. `None` when the path is absent or an object on the way is.
     async fn tree_entry(

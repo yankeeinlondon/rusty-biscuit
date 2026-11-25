@@ -417,6 +417,43 @@ fn retention_compaction_writes_a_fresh_key_even_when_the_record_reproduces_earli
     assert_eq!(state(&result, "macos-latest"), CellState::Accepted);
 }
 
+/// Run records, their admitted-commit index, historical anchor
+/// certifications, and the plans they cite are never deletion candidates: a
+/// sweep that does delete a released revision leaves every one of them.
+#[test]
+fn a_sweep_that_deletes_keeps_every_run_record_index_entry_certification_and_plan() {
+    let world = world();
+    let head = ObjectId(commit(4));
+    let plan = world.keys.plan(&"d".repeat(64)).expect("plan key").0;
+    let mut kept = vec![plan];
+    for attempt in [1, 2] {
+        for member in evidence_client::keys::RUN_MEMBERS {
+            kept.push(world.keys.run_member(900, attempt, member).expect("member key").0);
+        }
+        for entry in evidence_client::keys::RUN_INDEX_ENTRIES {
+            kept.push(world.keys.run_index(&head, 900, attempt, entry).expect("index key").0);
+        }
+    }
+    kept.push(world.keys.anchor_certification("wsl2-ubuntu", &"a".repeat(64), &"d".repeat(64)).expect("certification key").0);
+    kept.push(format!("rb/runs/900/1/audit/{}.json", "e".repeat(64)));
+    for key in &kept {
+        world.store.insert(key, format!("{{\"key\":\"{key}\"}}"));
+    }
+    let (older, _) = single("macos-latest", &commit(1), T1, "pass", "older");
+    let (newer, _) = single("macos-latest", &commit(2), T1, "pass", "newer");
+    let early = append(&world.store, &Scope::Main, "macos-latest", T1, &[&newer]);
+    append(&world.store, &Scope::Main, "macos-latest", T1, &[&older]);
+
+    world.sweep_at(T0);
+    let second = world.sweep_at(T0 + DAY);
+
+    assert!(second.deleted.iter().any(|entry| entry.key == early.revision.0), "the sweep deletes: {second:?}");
+    assert!(second.deleted.iter().all(|entry| !entry.key.starts_with("rb/runs/") && !entry.key.starts_with("rb/plans/")));
+    for key in &kept {
+        assert_eq!(world.store.bytes(key), Some(Bytes::from(format!("{{\"key\":\"{key}\"}}"))), "{key} is kept unchanged");
+    }
+}
+
 #[test]
 fn a_sweep_compacts_superseded_observations_and_keeps_unresolved_failures() {
     let world = world();

@@ -238,6 +238,10 @@ impl GitObjects for GixObjects {
         }
         Ok((!incomplete).then_some(false))
     }
+
+    async fn commit_parents(&self, commit: &ObjectId) -> Result<Option<Vec<ObjectId>>, EvidenceError> {
+        Ok(self.commit(commit)?.map(|fields| fields.parents))
+    }
 }
 
 #[async_trait]

@@ -532,7 +532,7 @@ fn the_source_receipt_binds_the_exact_attempt_its_admitted_mode_and_the_run_reco
 fn a_source_attempt_without_an_admission_is_recorded_with_an_unknown_mode() {
     let forge = StubForge::new(run_value(1, "cancelled")).jobs(1, vec![job(7000, "Admit CI request", 1)]).tip(TIP);
     let source = ready(source_receipt(&forge, &context(), &request(None))).expect("a source receipt");
-    assert_eq!((source.mode.as_str(), source.mode_proof, source.admission_state.as_str()), ("unknown", None, "absent"));
+    assert_eq!((source.mode.as_str(), source.mode_proof.as_deref(), source.admission_state.as_str()), ("unknown", None, "absent"));
     assert_eq!(source.receipt, None);
     assert!(source.attribute(context().repository_id, 5000, 2).expect_err("unattributed").contains("not proved"));
 }

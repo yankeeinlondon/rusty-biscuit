@@ -25,7 +25,8 @@ The library is being built in stages. Evaluation, recording and replay,
 the R2 transport, promotion, coverage anchors, retention, release
 readiness and authorization, hosted ingestion, scope receipts, local
 inspection, the evidence authority, attempt-proof capture and
-qualification, and the activation decision are implemented. Read the
+qualification, the activation decision, and the Windows and WSL2 failure
+reports are implemented. Read the
 current authority before planning or publishing. The protected cutover
 guide covers the transition from Git notes to R2.
 
@@ -54,6 +55,16 @@ from the run's gate, so one environment's coverage anchor can advance
 while another's stays. See the
 [CI recovery guide](../docs/cicd/evidence-ingestion.md).
 
+After each ingestion, the OS failure reporter evaluates `main`'s Windows
+and WSL2 evidence and keeps one draft fix pull request per environment.
+Preview a report without writing anything:
+
+```sh
+evidence-client failure-report preview --out target/failure-report
+```
+
+See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
+
 ## Documentation
 
 - [Overview](docs/overview.md): modules, operations, and their status
@@ -75,6 +86,8 @@ while another's stays. See the
   environment's certified coverage boundary, how one CI attempt certifies
   it, and the whole-run reuse no workflow calls any more
 - [Retention](docs/retention.md): what is kept, compacted, and deleted
+- [Failure reports](docs/failure-reports.md): Windows and WSL2 findings,
+  verdicts, render safety, and delivery to a draft pull request and comment
 - [Release readiness and authorization](docs/release.md): clearing a
   reviewed release, pinning its proven base and accepted revision, recovery, and the `release` and `plan put`
   commands

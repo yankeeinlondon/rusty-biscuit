@@ -54,6 +54,9 @@ webpki-roots = "1"
 # default parser refuses DTDs and entity declarations, and duplicate
 # attributes; already in the workspace lock through `biscuit-visualized`.
 roxmltree = { version = "0.21.1", default-features = false, features = ["std"] }
+# `failure_reports::junit`: per-test outcomes, timings, and diagnostics with
+# byte offsets for refusals; the version `repo-deps`' JUnit readers use.
+quick-xml = "0.38"
 # Hosted ingestion reads GitHub Actions artifact archives (deflated zips);
 # pure-Rust inflate through flate2's miniz_oxide backend, no C zlib.
 zip = { version = "6", default-features = false, features = ["deflate-flate2"] }

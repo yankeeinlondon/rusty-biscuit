@@ -71,6 +71,79 @@ impl Json {
     }
 }
 
+impl Json {
+    pub fn as_object_mut(&mut self) -> Option<&mut Object> {
+        match self {
+            Self::Object(object) => Some(object),
+            _ => None,
+        }
+    }
+
+    pub fn as_array_mut(&mut self) -> Option<&mut Vec<Json>> {
+        match self {
+            Self::Array(items) => Some(items),
+            _ => None,
+        }
+    }
+
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
+    /// A signed integer, as Python's `int` renders it.
+    pub fn int(value: i64) -> Self {
+        Self::Number(Number::from_valid(&value.to_string()))
+    }
+}
+
+impl From<bool> for Json {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+impl From<String> for Json {
+    fn from(text: String) -> Self {
+        Self::string(&text)
+    }
+}
+
+impl From<&String> for Json {
+    fn from(text: &String) -> Self {
+        Self::string(text)
+    }
+}
+
+impl From<u64> for Json {
+    fn from(value: u64) -> Self {
+        Self::uint(value)
+    }
+}
+
+impl From<usize> for Json {
+    fn from(value: usize) -> Self {
+        Self::uint(value as u64)
+    }
+}
+
+impl From<i64> for Json {
+    fn from(value: i64) -> Self {
+        Self::int(value)
+    }
+}
+
+impl From<Vec<Json>> for Json {
+    fn from(items: Vec<Json>) -> Self {
+        Self::Array(items)
+    }
+}
+
+impl<T: Into<Json>> From<Option<T>> for Json {
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Null, Into::into)
+    }
+}
+
 impl From<Object> for Json {
     fn from(object: Object) -> Self {
         Self::Object(object)
@@ -335,6 +408,31 @@ impl Object {
 
     pub fn contains(&self, key: &str) -> bool {
         self.get(key).is_some()
+    }
+
+    /// The member named `key`, mutably; `None` when absent.
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut Json> {
+        self.0
+            .iter_mut()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value)
+    }
+
+    /// Removes `key`, returning its value, as Python's `dict.pop` does; the
+    /// other members keep their order.
+    pub fn remove(&mut self, key: &str) -> Option<Json> {
+        let index = self.0.iter().position(|(name, _)| name == key)?;
+        Some(self.0.remove(index).1)
+    }
+
+    /// Keys in document order, for a string key without lone surrogates.
+    pub fn keys(&self) -> impl Iterator<Item = &JsonString> {
+        self.0.iter().map(|(key, _)| key)
+    }
+
+    /// Members in document order, mutably.
+    pub fn iter_mut(&mut self) -> impl Iterator<Item = (&JsonString, &mut Json)> {
+        self.0.iter_mut().map(|(key, value)| (&*key, value))
     }
 
     /// Members in document order.

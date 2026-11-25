@@ -15,22 +15,23 @@ use std::future::poll_fn;
 use crate::canonical::{Json, Object};
 use crate::client::Services;
 use crate::contracts::{
-    CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, CommandGroup, Document, DocumentError, ENVIRONMENTS,
+    Attachment, CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, CommandGroup, Document, DocumentError, ENVIRONMENTS,
     MEMBER_LIMIT, Observation, RECORD_SIZE_LIMIT, ReferenceKind, ReportReference, SupplementalRef,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::{GitObjects, InputIdentity, ObjectId, gate_input_identity};
 use crate::promotion::Forge;
 use crate::provenance::DiscoveryBudget;
-use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
+use crate::keys::{CellCoordinates, CellKey, InputDescriptor, Keys, RepositoryContext, Scope, branch_digest};
 use crate::storage::{ETag, ObjectBody, ObjectKey, ObjectStore};
 
 use super::inbox::{InboxReader, InboxSnapshot, VerifiedInbox, parsed, references};
 use super::plan::{Plan, PlannedCell};
 use super::{
     Availability, Candidate, CandidateDocument, CellState, CommandArtifacts, CommandCandidates,
-    ConsultedInboxRef, ConsultedVersion, ProofFile, Retained, Source, SourceAvailability, SourceOutage,
-    SourceState, VerificationRequest, VerificationResult, decide_evaluation, finish,
+    ConsultedInboxRef, ConsultedVersion, ProofFile, QualifiedObservation, Resolution, Retained, Source,
+    SourceAvailability, SourceOutage, SourceState, VerificationRequest, VerificationResult, decide_evaluation,
+    decide_resolved, finish, read_at_own_revision,
 };
 
 /// Evaluation rounds before a result that keeps changing is unavailable.
@@ -116,7 +117,7 @@ pub async fn evaluate_sources(
     let lookups = lookups(git, &evaluation, &head_tree).await?;
     let commands = evaluation.plan().generation().reports();
     let mut reader = store.map(|store| Reader {
-        store, keys: Keys::new(context), context, blobs: HashMap::new(), commands,
+        store, keys: Keys::new(context), context, blobs: HashMap::new(), commands, keep_attachments: false,
     });
     let mut budget = DiscoveryBudget::default();
     for round in 1..=FRESHNESS_ROUNDS {
@@ -488,6 +489,9 @@ struct Found {
     integrity: Vec<(Vec<CellKey>, String)>,
     /// Command observations of a reporting plan's lint and check cells.
     commands: CommandCandidates,
+    /// Every attachment of every observation read, by observation ID; kept
+    /// only by a reader that returns verified bytes.
+    attachments: BTreeMap<String, Vec<Attachment>>,
 }
 
 impl Found {
@@ -638,11 +642,13 @@ struct Reader<'a> {
     store: &'a dyn ObjectStore,
     keys: Keys,
     context: &'a RepositoryContext,
-    /// Blobs read and verified in this evaluation, by SHA-256; `None` when
-    /// absent. Never kept beyond one evaluation.
-    blobs: HashMap<String, Option<Vec<u8>>>,
+    /// Blobs read and verified in this evaluation, with the version read,
+    /// by SHA-256; `None` when absent. Never kept beyond one evaluation.
+    blobs: HashMap<String, Option<(ETag, Vec<u8>)>>,
     /// Whether command groups are read (a reporting plan's lint and check).
     commands: bool,
+    /// Whether [`Found::attachments`] is filled.
+    keep_attachments: bool,
 }
 
 /// A body read to its end, refused once it passes its limit.
@@ -731,6 +737,16 @@ impl Reader<'_> {
         };
         let header = record.header();
         self.attach(&record, found).await?;
+        if self.keep_attachments {
+            for observation in record.groups().iter().flat_map(|group| group.observations()) {
+                let kept = found.attachments.entry(observation.id().to_owned()).or_default();
+                for attachment in record.attachments_of(observation.id()) {
+                    if !kept.contains(attachment) {
+                        kept.push(attachment.clone());
+                    }
+                }
+            }
+        }
         if self.commands {
             self.read_commands(&record, &key, &expected, lookup, found).await?;
         }
@@ -860,18 +876,23 @@ impl Reader<'_> {
     }
 
     async fn blob(&mut self, sha256: &str) -> Result<Option<Vec<u8>>, EvidenceError> {
+        Ok(self.blob_version(sha256).await?.map(|(_, bytes)| bytes))
+    }
+
+    /// [`Self::blob`], with the version it was read at.
+    async fn blob_version(&mut self, sha256: &str) -> Result<Option<(ETag, Vec<u8>)>, EvidenceError> {
         if let Some(known) = self.blobs.get(sha256) {
             return Ok(known.clone());
         }
         let key = self.keys.blob(sha256)?;
-        let bytes = match self.get(&key, MEMBER_LIMIT as u64).await? {
+        let read = match self.get(&key, MEMBER_LIMIT as u64).await? {
             None | Some((_, Err(_))) => None,
             // The resolver checks these bytes against the observation's own
             // digest; a blob whose bytes are not its name proves nothing.
-            Some((_, Ok(bytes))) => (biscuit_hash::sha256_hash_bytes(&bytes) == sha256).then_some(bytes),
+            Some((etag, Ok(bytes))) => (biscuit_hash::sha256_hash_bytes(&bytes) == sha256).then_some((etag, bytes)),
         };
-        self.blobs.insert(sha256.to_owned(), bytes.clone());
-        Ok(bytes)
+        self.blobs.insert(sha256.to_owned(), read.clone());
+        Ok(read)
     }
 
     /// Reads `legacy/<environment>/<tree>.json`; `true` when it exists.
@@ -1025,5 +1046,264 @@ fn apply_integrity(result: &mut VerificationResult, integrity: &[(Vec<CellKey>, 
                 }
             }
         }
+    }
+}
+
+/// What `EvidenceClient::observe_cells` read in one stable round: the
+/// verified observations behind every decision, and the bytes they cite.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservedCells {
+    /// The decisions `evaluate` would return for the same request read as
+    /// `main` with no inbox. [`VerificationResult::consulted`] holds every
+    /// index and legacy key read, the retained ones included, with the
+    /// version that was rechecked; [`VerificationResult::rounds`] counts the
+    /// rounds run. A cell in [`VerificationResult::unreadable`] has a record
+    /// that did not validate, so its observations below may be incomplete.
+    pub result: VerificationResult,
+    /// The resolution behind [`Self::result`], with
+    /// [`Resolution::observations`] for every cell that had a qualifying
+    /// candidate.
+    pub resolution: Resolution,
+    /// Report bytes by observation ID, each verified against the digest and
+    /// length its observation cites. A report that is no longer retained
+    /// (or whose bytes differ) is absent; its observation stays visible.
+    pub reports: BTreeMap<String, Vec<VerifiedBytes>>,
+    /// Expected-listing bytes by observation ID, each verified against the
+    /// observation's `proof.expected_listing_digest`.
+    pub listings: BTreeMap<String, VerifiedBytes>,
+    /// One entry per requested retained index key, in request order. Their
+    /// observations grant no coverage credit: they are never candidates of
+    /// [`Self::resolution`].
+    pub retained: Vec<RetainedRecord>,
+}
+
+/// Bytes read from a content-named blob and verified against what an
+/// observation cites.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedBytes {
+    /// The blob key.
+    pub key: ObjectKey,
+    /// The reference as the observation spells it (a report path; empty for
+    /// an expected listing).
+    pub reference: String,
+    pub bytes: Vec<u8>,
+    /// The version read. A blob is named by its content, so the version is
+    /// never rechecked: other bytes cannot appear under the same name.
+    pub version: ETag,
+}
+
+/// A retained `main/` index key, read under the canonical identity (cell
+/// and input key) its key spells, which may no longer be the identity the
+/// evaluated head's inputs produce.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RetainedRecord {
+    pub index: ObjectKey,
+    pub coordinates: CellCoordinates,
+    /// Every observation of its current revision that validates at its own
+    /// tested revision ([`read_at_own_revision`]), with origin `retained`.
+    pub observations: Vec<QualifiedObservation>,
+    /// Why the record, or some of its observations, could not be read:
+    /// absence, an integrity problem, or a refused observation.
+    pub problems: Vec<String>,
+}
+
+/// `EvidenceClient::observe_cells`: [`evaluate_sources`] for `main` with no
+/// inbox, keeping the resolution and returning the verified bytes its
+/// observations cite, plus each `retained` index key read on its own.
+pub(crate) async fn observe(
+    context: &RepositoryContext,
+    services: &Services,
+    request: &VerificationRequest,
+    retained: &[ObjectKey],
+) -> Result<ObservedCells, EvidenceError> {
+    if request.context() != context {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the request is for repository {} ({}), and this client reads {} ({})",
+            request.context().full_name,
+            request.context().repository_id,
+            context.full_name,
+            context.repository_id
+        )));
+    }
+    if request.scope() != &Scope::Main {
+        return Err(EvidenceError::InvalidInput(format!(
+            "observations are read for main only, not {}",
+            request.scope().label()
+        )));
+    }
+    let keys = Keys::new(context);
+    let mut retained_lookups = Vec::with_capacity(retained.len());
+    for key in retained {
+        let Some(coordinates) = keys.parse_index(key).filter(|coordinates| coordinates.scope == Scope::Main) else {
+            return Err(EvidenceError::InvalidInput(format!(
+                "{} is not a main/ cell index key of {}",
+                key.0, context.full_name
+            )));
+        };
+        retained_lookups.push((key.clone(), coordinates));
+    }
+    let git = services.git.as_ref();
+    let evaluation = request.evaluation();
+    let head = request.head();
+    let Some(head_tree) = git.commit_tree(head).await? else {
+        return Err(EvidenceError::InvalidInput(format!(
+            "the head {} is not a commit in this repository",
+            head.0
+        )));
+    };
+    let lookups = lookups(git, &evaluation, &head_tree).await?;
+    let mut reader = Reader {
+        store: services.store.as_ref(),
+        keys,
+        context,
+        blobs: HashMap::new(),
+        commands: evaluation.plan().generation().reports(),
+        keep_attachments: true,
+    };
+    for round in 1..=FRESHNESS_ROUNDS {
+        reader.blobs.clear();
+        let mut found = Found::default();
+        for lookup in &lookups {
+            reader.read_index(&Scope::Main, lookup, &mut found).await?;
+        }
+        rank(&mut found.candidates, git).await?;
+        merge_duplicates(&mut found.candidates);
+        let (mut result, mut resolution) =
+            decide_resolved(&evaluation, &found.candidates, &found.commands, git, &found.availability(), true).await?;
+        // Version-1 receipts, exactly as `evaluate_sources` reads them.
+        let environments: BTreeSet<String> = result
+            .decisions
+            .iter()
+            .filter(|decision| decision.state != CellState::Accepted)
+            .filter(|decision| {
+                evaluation.plan().cell(&decision.cell).is_some_and(|planned| planned.test_filter.is_none())
+            })
+            .map(|decision| decision.cell.environment.clone())
+            .collect();
+        let mut legacy_found = false;
+        for environment in &environments {
+            legacy_found |= reader.read_legacy(environment, &head_tree, &evaluation, &mut found).await?;
+        }
+        if legacy_found {
+            rank(&mut found.candidates, git).await?;
+            merge_duplicates(&mut found.candidates);
+            (result, resolution) =
+                decide_resolved(&evaluation, &found.candidates, &found.commands, git, &found.availability(), true)
+                    .await?;
+        }
+        apply_integrity(&mut result, &found.integrity);
+        let resolution = resolution.expect("a kept resolution");
+
+        let mut records = Vec::with_capacity(retained_lookups.len());
+        for (key, coordinates) in &retained_lookups {
+            let lookup = Lookup { cell: coordinates.cell.clone(), inputs: coordinates.inputs.clone(), found_for: Vec::new() };
+            let mut held = Found::default();
+            reader.read_index(&Scope::Main, &lookup, &mut held).await?;
+            let mut problems: Vec<String> = held.integrity.iter().map(|(_, reason)| reason.clone()).collect();
+            if held.consulted.get(key) == Some(&None) {
+                problems.push(format!("retained-record-absent: {} no longer exists", key.0));
+            }
+            let mut observations: Vec<QualifiedObservation> = Vec::new();
+            for candidate in &held.candidates {
+                let (read, rejections) = read_at_own_revision(candidate, head, git, &held.availability()).await?;
+                for observation in read {
+                    if !observations.iter().any(|known| known.identifier == observation.identifier) {
+                        observations.push(observation);
+                    }
+                }
+                problems.extend(rejections.into_iter().map(|rejection| rejection.message));
+            }
+            found.consulted.extend(held.consulted);
+            for (id, attachments) in held.attachments {
+                let kept = found.attachments.entry(id).or_default();
+                for attachment in attachments {
+                    if !kept.contains(&attachment) {
+                        kept.push(attachment);
+                    }
+                }
+            }
+            records.push(RetainedRecord { index: key.clone(), coordinates: coordinates.clone(), observations, problems });
+        }
+
+        let cited = resolution
+            .observations
+            .values()
+            .flat_map(|cell| &cell.qualified)
+            .chain(records.iter().flat_map(|record| &record.observations));
+        let (reports, listings) = reader.verified_bytes(cited, &found.attachments).await?;
+
+        if !reader.unchanged(&found.consulted).await? {
+            continue;
+        }
+        result.consulted = found.consulted.into_iter().map(|(key, etag)| ConsultedVersion { key, etag }).collect();
+        result.rounds = round;
+        let availability = SourceAvailability {
+            durable: SourceState::Available,
+            inbox: SourceState::Unavailable(SourceOutage::NotConfigured),
+        };
+        let result = conclude(request, &evaluation, result, availability, Vec::new());
+        return Ok(ObservedCells { result, resolution, reports, listings, retained: records });
+    }
+    Err(EvidenceError::Unavailable(format!(
+        "evidence changed while it was read in each of {FRESHNESS_ROUNDS} evaluation rounds"
+    )))
+}
+
+impl Reader<'_> {
+    /// The report and expected-listing bytes `observations` cite, each
+    /// verified against the observation's own digest (and length, for a
+    /// report). Only record-sourced observations have stored attachments.
+    async fn verified_bytes<'a>(
+        &mut self,
+        observations: impl Iterator<Item = &'a QualifiedObservation>,
+        attachments: &BTreeMap<String, Vec<Attachment>>,
+    ) -> Result<(BTreeMap<String, Vec<VerifiedBytes>>, BTreeMap<String, VerifiedBytes>), EvidenceError> {
+        let mut reports: BTreeMap<String, Vec<VerifiedBytes>> = BTreeMap::new();
+        let mut listings = BTreeMap::new();
+        let mut done = BTreeSet::new();
+        for qualified in observations {
+            let Some(observation) = &qualified.observation else { continue };
+            if !matches!(qualified.source, Source::Record { .. }) || !done.insert(observation.id().to_owned()) {
+                continue;
+            }
+            let cited = observation.reports();
+            let listing_digest = observation
+                .proof()
+                .and_then(|proof| proof.get(ProofFile::ExpectedListing.field()))
+                .and_then(Json::as_str);
+            for attachment in attachments.get(observation.id()).into_iter().flatten() {
+                let Some(blob) = attachment.proof() else { continue };
+                let wanted = match attachment.reference_kind {
+                    ReferenceKind::Report => cited
+                        .iter()
+                        .find(|report| report.path == attachment.original_reference)
+                        .map(|report| (report.sha256.as_str(), report.bytes)),
+                    ReferenceKind::ExpectedListing => listing_digest.map(|digest| (digest, None)),
+                    _ => None,
+                };
+                let Some((digest, length)) = wanted else { continue };
+                let Some((version, bytes)) = self.blob_version(&blob.sha256).await? else { continue };
+                if biscuit_hash::sha256_hash_bytes(&bytes) != digest
+                    || length.is_some_and(|length| length != bytes.len() as u64)
+                {
+                    continue;
+                }
+                let verified = VerifiedBytes {
+                    key: self.keys.blob(&blob.sha256)?,
+                    reference: attachment.original_reference.clone(),
+                    bytes,
+                    version,
+                };
+                if attachment.reference_kind == ReferenceKind::Report {
+                    let held = reports.entry(observation.id().to_owned()).or_default();
+                    if !held.iter().any(|known| known.reference == verified.reference) {
+                        held.push(verified);
+                    }
+                } else {
+                    listings.entry(observation.id().to_owned()).or_insert(verified);
+                }
+            }
+        }
+        Ok((reports, listings))
     }
 }

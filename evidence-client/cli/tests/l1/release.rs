@@ -130,3 +130,67 @@ fn distribution_proof_without_storage_is_invalid_input_not_absence() {
     assert!(output.stdout.is_empty());
     assert!(String::from_utf8_lossy(&output.stderr).contains("no evidence store is configured"));
 }
+
+const COMPARED: &str = "4444444444444444444444444444444444444444";
+
+#[test]
+fn comparison_argument_errors_exit_2_with_empty_stdout() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for args in [
+        &["--event", "pull_request", "--head", COMPARED][..],
+        &["--event", "push", "--head", COMPARED, "--pr", "7"][..],
+        &["--event", "pull_request", "--head", "abc", "--pr", "7"][..],
+        &["--event", "pull_request", "--head", COMPARED, "--pr", "0"][..],
+        &["--event", "merge_group", "--head", COMPARED][..],
+        &["--event", "push"][..],
+    ] {
+        let mut argv = vec!["release", "comparison"];
+        argv.extend(args);
+        argv.extend(["--output", "json"]);
+        let output = evidence_client(dir.path()).env("RELEASE_APP_BOT_LOGIN", "app[bot]").args(&argv).output().expect("run");
+        assert_eq!(output.status.code(), Some(2), "{args:?}: {}", String::from_utf8_lossy(&output.stderr));
+        assert!(output.stdout.is_empty(), "{args:?}");
+    }
+}
+
+fn comparison_document(output: &Output) -> serde_json::Value {
+    assert_eq!(output.status.code(), Some(0), "{}", String::from_utf8_lossy(&output.stderr));
+    serde_json::from_slice(&output.stdout).expect("one JSON document on stdout")
+}
+
+#[test]
+fn comparison_without_a_bot_login_is_one_unavailable_document() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = evidence_client(dir.path())
+        .env_remove("RELEASE_APP_BOT_LOGIN")
+        .env("HTTPS_PROXY", crate::common::offline_proxy())
+        .env("https_proxy", crate::common::offline_proxy())
+        .args(["release", "comparison", "--event", "pull_request", "--head", COMPARED, "--pr", "7", "--output", "json"])
+        .output()
+        .expect("run");
+    let document = comparison_document(&output);
+    assert_eq!(
+        document,
+        serde_json::json!({"schema_version": 1, "head": COMPARED, "outcome": "unavailable", "reason": "comparison-unavailable", "pr": 7})
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("RELEASE_APP_BOT_LOGIN"), "decided before any request: {stderr}");
+}
+
+#[test]
+fn comparison_with_an_unreachable_forge_is_unavailable_not_an_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let output = evidence_client(dir.path())
+        .env("RELEASE_APP_BOT_LOGIN", "app[bot]")
+        .env("GITHUB_API_URL", "https://api.github.invalid")
+        .env("HTTPS_PROXY", crate::common::offline_proxy())
+        .env("https_proxy", crate::common::offline_proxy())
+        .args(["release", "comparison", "--event", "push", "--head", COMPARED, "--output", "json"])
+        .output()
+        .expect("run");
+    let document = comparison_document(&output);
+    assert_eq!(
+        document,
+        serde_json::json!({"schema_version": 1, "head": COMPARED, "outcome": "unavailable", "reason": "comparison-unavailable"})
+    );
+}

@@ -1,5 +1,6 @@
 //! `release ready`, `release authorize`, `release record-result`,
-//! `release reconcile`, `release distribution-proof`, and `plan put`: thin
+//! `release reconcile`, `release distribution-proof`, `release comparison`,
+//! and `plan put`: thin
 //! wrappers over the library's release API. The document shapes and exit
 //! codes are in `evidence-client/docs/release.md`.
 
@@ -7,8 +8,12 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::Arc;
 
-use clap::{Args, Subcommand};
+use clap::{Args, Subcommand, ValueEnum};
 use evidence_client::contracts::Document;
+use evidence_client::git_inputs::{GixObjects, ObjectId};
+use evidence_client::release::comparison::{
+    Comparison, ComparisonEvent, ComparisonRequest, ComparisonServices, GitFetch, TokioPause, compare,
+};
 use evidence_client::keys::Keys;
 use evidence_client::release::{
     DistributionProof, PreparedPublication, ProofState, PublicationRecord, ReadinessReport, RecordedState,
@@ -45,8 +50,39 @@ pub struct DecisionArgs {
     output: OutputArgs,
 }
 
+/// The event a comparison classifies.
+#[derive(ValueEnum, Clone, Copy, Debug)]
+pub enum EventArg {
+    #[value(name = "pull_request")]
+    PullRequest,
+    Push,
+}
+
+/// The inputs of `release comparison`.
+#[derive(Args, Debug, Clone)]
+pub struct ComparisonArgs {
+    /// The CI event being classified.
+    #[arg(long, value_enum)]
+    event: EventArg,
+    /// The event head: the pull request head, or the admitted `main` commit.
+    #[arg(long, value_name = "SHA")]
+    head: String,
+    /// The pull request number; required for, and only accepted with,
+    /// `--event pull_request`.
+    #[arg(long, value_name = "NUMBER", value_parser = clap::value_parser!(u64).range(1..))]
+    pr: Option<u64>,
+    /// The candidate repository whose object database holds the commits.
+    #[arg(long, value_name = "PATH", default_value = ".")]
+    repo: PathBuf,
+    #[command(flatten)]
+    output: OutputArgs,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum ReleaseCommand {
+    /// Read-only: whether a pull request or an admitted main commit is the
+    /// release App's recorded draft. Exit 0 for every outcome document.
+    Comparison(ComparisonArgs),
     /// Decide whether every required cell of a release request has passing
     /// main evidence on all four environments (read-only; exit 0 whether or
     /// not it is ready).
@@ -127,6 +163,7 @@ pub fn ready(args: &DecisionArgs) -> ExitCode {
 pub fn release(command: &ReleaseCommand) -> ExitCode {
     match command {
         ReleaseCommand::Ready(args) => ready(args),
+        ReleaseCommand::Comparison(args) => comparison(args),
         ReleaseCommand::Authorize(args) => run(&args.output, async {
             let mut request = load_request(args)?;
             let accepted = args.accepted_plan.as_deref().map(read).transpose()?;
@@ -230,6 +267,52 @@ pub fn plan(command: &PlanCommand) -> ExitCode {
         let data = serde_json::json!({"sha256": sha256, "bytes": bytes.len(), "key": key.0});
         let prose = vec![paragraph(vec![strong("Stored plan "), RenderNode::text(format!("{} ({} bytes)", key.0, bytes.len()))])];
         Ok((Rendered { data, prose }, 0))
+    })
+}
+
+fn comparison(args: &ComparisonArgs) -> ExitCode {
+    run(&args.output, async {
+        let head = ObjectId(args.head.clone());
+        if head.to_raw().is_none() {
+            return Err(EvidenceError::InvalidInput(format!("--head {:?} is not a 40-digit lowercase commit ID", args.head)));
+        }
+        let event = match (args.event, args.pr) {
+            (EventArg::PullRequest, Some(_)) => ComparisonEvent::PullRequest,
+            (EventArg::Push, None) => ComparisonEvent::Push,
+            (EventArg::PullRequest, None) => {
+                return Err(EvidenceError::InvalidInput("--event pull_request requires --pr".to_owned()));
+            }
+            (EventArg::Push, Some(_)) => {
+                return Err(EvidenceError::InvalidInput("--event push takes no --pr; its pull request is the forge's".to_owned()));
+            }
+        };
+        let git = GixObjects::open(&args.repo)?;
+        let request = ComparisonRequest { event, head, pr: args.pr, bot_login: env("RELEASE_APP_BOT_LOGIN") };
+        let context = RepositoryContext::rusty_biscuit();
+        let result = match GitHubForge::from_env(&context.full_name, env) {
+            Ok(forge) => {
+                let store = store();
+                let services = ComparisonServices {
+                    context: &context,
+                    store: store.as_ref().map(|store| store as &dyn evidence_client::ObjectStore),
+                    git: &git,
+                    forge: &forge,
+                    fetch: &GitFetch { repo: args.repo.clone() },
+                    pause: &TokioPause,
+                };
+                compare(&services, &request).await
+            }
+            Err(error) => Comparison::unknown(request.head.clone(), args.pr, format!("the GitHub client: {error}")),
+        };
+        if let Some(warning) = &result.warning {
+            eprintln!("warning: release comparison: {warning}");
+        }
+        let mut prose = vec![heading(format!("Release comparison: {} ({})", result.outcome.as_str(), result.reason.as_str()))];
+        prose.push(paragraph(vec![strong("Head "), RenderNode::text(result.head.0.clone())]));
+        if let Some(pr) = result.pr {
+            prose.push(paragraph(vec![strong("Pull request "), RenderNode::text(format!("#{pr}"))]));
+        }
+        Ok((Rendered { data: result.to_document(), prose }, 0))
     })
 }
 
