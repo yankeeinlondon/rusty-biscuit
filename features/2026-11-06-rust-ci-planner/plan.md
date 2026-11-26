@@ -3,7 +3,7 @@ kind: plan
 total_phases: 6
 created: 2026-11-19
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -23,6 +23,173 @@ skills_files_updated_during_phase_1:
 - .claude/skills/rust-devops/ci-cd.md
 packages:
 - repo-deps
+- ci-planner
+- ci-planner-cli
+- evidence-client
+- biscuit-hash
+- sniff
+- evidence-client-cli
+source_files_during_phase_2:
+- Cargo.toml
+- biscuit-hash/lib/src/lib.rs
+- biscuit-hash/lib/src/xx.rs
+- scripts/ci-build.rs
+- sniff/lib/src/filesystem/repo/detection.rs
+- sniff/lib/src/filesystem/repo/mod.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/canonical.rs
+- evidence-client/lib/src/canonical/value.rs
+- evidence-client/lib/src/plan_contract.rs
+- evidence-client/lib/src/plan_contract/anchors.rs
+- evidence-client/lib/src/plan_contract/builds.rs
+- evidence-client/lib/src/plan_contract/cells.rs
+- evidence-client/lib/src/plan_contract/fields.rs
+- evidence-client/lib/src/plan_contract/inventory.rs
+- evidence-client/lib/src/plan_contract/release.rs
+- evidence-client/lib/src/plan_contract/reporting.rs
+- evidence-client/lib/src/plan_contract/support.rs
+- evidence-client/lib/src/plan_contract/validate.rs
+- evidence-client/lib/src/qualification/plan.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/plan_contract.rs
+- ci-planner/justfile
+- ci-planner/lib/Cargo.toml
+- ci-planner/lib/src/lib.rs
+- ci-planner/lib/src/apply.rs
+- ci-planner/lib/src/decisions.rs
+- ci-planner/lib/src/diff.rs
+- ci-planner/lib/src/discovery.rs
+- ci-planner/lib/src/discovery/graph.rs
+- ci-planner/lib/src/discovery/paths.rs
+- ci-planner/lib/src/discovery/python.rs
+- ci-planner/lib/src/doc.rs
+- ci-planner/lib/src/error.rs
+- ci-planner/lib/src/host.rs
+- ci-planner/lib/src/inputs.rs
+- ci-planner/lib/src/inputs/scan.rs
+- ci-planner/lib/src/policy.rs
+- ci-planner/lib/src/policy/baseline.rs
+- ci-planner/lib/src/policy/environments.rs
+- ci-planner/lib/src/policy/package.rs
+- ci-planner/lib/src/policy/pyfmt.rs
+- ci-planner/lib/src/policy/suites.rs
+- ci-planner/lib/src/policy/toolchain.rs
+- ci-planner/lib/src/projection.rs
+- ci-planner/lib/src/projection/outcome.rs
+- ci-planner/lib/src/projection/owners.rs
+- ci-planner/lib/src/projection/rows.rs
+- ci-planner/lib/src/request.rs
+- ci-planner/lib/src/selection.rs
+- ci-planner/lib/src/selection/anchors.rs
+- ci-planner/lib/src/selection/builds.rs
+- ci-planner/lib/src/selection/cells.rs
+- ci-planner/lib/src/selection/readers.rs
+- ci-planner/lib/src/selection/release.rs
+- ci-planner/lib/src/selection/schedule.rs
+- ci-planner/lib/src/selection/scope.rs
+- ci-planner/lib/src/tables.rs
+- ci-planner/lib/src/tables/suite_registry.json
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/apply.rs
+- ci-planner/lib/tests/l1/decisions.rs
+- ci-planner/lib/tests/l1/diff.rs
+- ci-planner/lib/tests/l1/discovery.rs
+- ci-planner/lib/tests/l1/golden.rs
+- ci-planner/lib/tests/l1/inputs.rs
+- ci-planner/lib/tests/l1/policy.rs
+- ci-planner/lib/tests/l1/projection.rs
+- ci-planner/lib/tests/l1/reference.rs
+- ci-planner/lib/tests/l1/selection.rs
+- ci-planner/lib/tests/l1/test_layout.rs
+- ci-planner/cli/Cargo.toml
+- ci-planner/cli/src/main.rs
+- ci-planner/cli/src/output.rs
+- ci-planner/cli/src/policy_date.rs
+- ci-planner/cli/tests/l1/main.rs
+- ci-planner/cli/tests/l1/test_layout.rs
+- ci-planner/cli/tests/l1/wiring.rs
+docs_updated_during_phase_2:
+- docs/dependencies.md
+docs_created_during_phase_2:
+- ci-planner/README.md
+- ci-planner/docs/overview.md
+skills_files_updated_during_phase_2:
+- .claude/skills/os/windows-paths.md
+- .claude/skills/os/SKILL.md
+source_files_during_phase_3:
+- ci-planner/lib/Cargo.toml
+- ci-planner/lib/build.rs
+- ci-planner/lib/src/lib.rs
+- ci-planner/lib/src/context.rs
+- ci-planner/lib/src/context/framing.rs
+- ci-planner/lib/src/admission.rs
+- ci-planner/lib/src/request.rs
+- ci-planner/lib/src/selection.rs
+- ci-planner/lib/src/apply.rs
+- ci-planner/lib/src/projection.rs
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/context.rs
+- ci-planner/lib/tests/l1/admission.rs
+- ci-planner/cli/src/main.rs
+- ci-planner/cli/src/output.rs
+- ci-planner/cli/tests/l1/wiring.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/contracts/maintenance.rs
+- evidence-client/lib/src/git_inputs/mod.rs
+- evidence-client/lib/src/git_inputs/policy.rs
+- evidence-client/lib/src/plan_contract.rs
+- evidence-client/lib/src/plan_contract/transport.rs
+- evidence-client/lib/src/plan_publication.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/storage/plans.rs
+- evidence-client/lib/src/inbox.rs
+- evidence-client/lib/src/inbox/manifest.rs
+- evidence-client/lib/src/inbox/payload.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/retention/plans.rs
+- evidence-client/lib/src/retention/scan.rs
+- evidence-client/lib/src/retention/classify.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/release/authorize.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/plan_transport.rs
+- evidence-client/lib/tests/l1/plan_publication.rs
+- evidence-client/lib/tests/l1/retention_plans.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/maintenance.rs
+- schemas/ci-evidence.yaml
+docs_updated_during_phase_3:
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inbox.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/release.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+- docs/cicd/schema-versions.md
+- docs/dependencies.md
+- ci-planner/README.md
+- ci-planner/docs/overview.md
+docs_created_during_phase_3:
+- evidence-client/docs/plan-transport.md
+- ci-planner/docs/plan-reuse.md
+skills_files_updated_during_phase_3: []
 ---
 
 # Rust CI planner implementation plan
@@ -92,7 +259,7 @@ Audit load-bearing uses of `#[serde(default)]`, `Option<T>`, `filter_map` with `
 
 ## Phase 2 — Build the selection core
 
-- [ ] **Establish interfaces**
+- [x] **Establish interfaces**
   - Add the workspace members and area Just recipes. Set up the typed request and result modules, strict shared plan reader, and reusable build-key and sniff area APIs from Rules 2–4. Put the common contract in `evidence-client/lib/src/plan_contract.rs`, with the exact-byte/version reader used by `qualification::Plan` and plan transport. Define all public interfaces before parallel work. Set golden canonical byte vectors for Unicode, numeric shape, key order, plan/context digests and build keys.
   - Port plan validation from `schema.py::validate_resolved_plan` for supported live generations. Check cross-references, package/area identities, cell-bearing environments, duplicate keys and rows, check target/feature constraints, archive build links, exclusions, approvals and release projections. Keep archived plan handling explicit in existing historical consumers.
 
@@ -114,7 +281,7 @@ Audit load-bearing uses of `#[serde(default)]`, `Option<T>`, `filter_map` with `
 
 ### Selection integration
 
-- [ ] **Assemble selection**
+- [x] **Assemble selection**
   - After Wave 1, wire `select` in `selection.rs` from `calculate_scope`, `package_cells`, `schedule_environments`, `producing_environments`, `derive_build_records` and `prune_build_records`. Select package/environment/gate cells and derive area groups. Preserve source-driven selection, unchanged direct dependent reporting and Linux check-only compilation, archive-only producer roles, governed gaps, exclusion records, narrowing, and archive contracts.
   - Implement fresh post-merge computation and release readiness using the verified inputs from Rule 8. Use the predecessor's in-process release guard, preserve its trusted comparison admission, changelog-input veto and projection, and validate the named readiness list separately. Keep the release authorization caller's own evidence check. Test missing/corrupt anchors, partial coverage, new inbox blockers, expiry, recheck/push equivalence, full dispatch, explicit seed environments, and invalid combinations.
   - Wire decision binding, outcomes, re-projection and constraints from Rule 9. Exercise transplanted or incomplete results, absent policy proof, rejected evidence after an earlier pass, nonreusable dependent checks, preserved gaps, and an accepted L1 satisfying only its eligible check. Verify a failure leaves the input selection artifact unchanged.
@@ -123,17 +290,17 @@ Audit load-bearing uses of `#[serde(default)]`, `Option<T>`, `filter_map` with `
 
 ## Phase 3 — Implement shared plan transport
 
-- [ ] **Implement context**
+- [x] **Implement context**
   - Add context, envelope, conflict marker and compatibility codecs in the shared contract. Use the spec's exact key paths and 8 MiB bound. Record earliest policy boundary, approved payload identity and producer provenance without introducing a field into the existing resolved-plan artifact. Add vectors that prove order independence, excluded producer/time metadata, valid same-state date reuse, and distinct diff/override/base/event/policy/proof states.
   - Implement lookup admission in the planner and the shared inbox validation in the evidence client. Validate all same-context eligible candidates before overlaying decisions. Check the transferred selection against canonical context, head and tree, policy/approval state, and dispatch invariants. A miss calculates through the same `select` entry point and reports its reason. Keep Cargo behind the miss path.
 
 ### Wave 2 — Protected publication and cleanup
 
-- [ ] **Publish selections**
+- [x] **Publish selections**
   - Own `evidence-client/lib/src/storage/plans.rs`, selection keys and the protected inbox/hosted ingestion adapters. Extend the existing manifest with the validated selection attachment, keep result-only submissions compatible, and stage a standalone pristine-selection artifact from trusted hosted scope. Use Rule 11 ordering, conditional writes and trusted provenance. Check current authority and the capacity decision at the existing writer boundary. Reverify bytes and marker status before acknowledgment.
   - Exercise fake-store failures before and after the lookup write, lost responses, repeats, same-digest concurrent producers and conflicting digests, invalid scope/revision, untrusted submitter, forged PR artifact, branch movement, permission refusal and conflict survival after exact-lease acknowledgment. Preserve a branch on a non-durable attempted write. Prove an open trusted selection is found before ingestion and the published selection is found after acknowledgment.
 
-- [ ] **Sweep selections**
+- [x] **Sweep selections**
   - Own `evidence-client/lib/src/retention*` and the existing protected maintenance command. Extend its sweep classification, inventory and certificate with plan coverage using Rule 12. Carry forward release and promotion references and read coverage-anchor pointers. Reuse the existing ancestry/cache and time-window machinery. Pin maintenance to a compatible evidence-client release and expose the certificate's plan coverage in its job/artifact.
   - Cover same-head plans, unrelated histories, two successors, exact-base boundaries, a cited digest-only plan, the 14-day boundary, orphan uploads, partial listing, late citations and retry after partial deletion. Interleave fake-store writer and sweeper actions deterministically. Check that a legitimately pruned lookup misses and schedules exactly the work fresh selection requires.
 
@@ -147,14 +314,14 @@ Audit load-bearing uses of `#[serde(default)]`, `Option<T>`, `filter_map` with `
 
 ### Wave 3 — Adapter migration
 
-- [ ] **Switch host hook**
+- [x] **Switch host hook**
   - Own `scripts/ci-push/{review,documents,evidence,git,mod}.rs`, related tests, `.githooks/pre-push` and the hook's worktree launcher boundary. Replace both Python invocations in `review_context` and the intermediate accepted/rejections JSON plumbing with in-process calls. Feed the same committed planning tuple and preserve push target, base fallback, per-ref decisions, archive guard, reporting, constraints and modes. Replace `record_scope`/`publish_scope` with the selection-only inbox submit at the existing publication point. Keep test/result submission on its existing R2 path. Delete scope-note fetch, save and push wiring. Keep `ci-plan` rendering and hook freshness behavior.
 
-- [ ] **Switch local tools**
+- [x] **Switch local tools**
   - Own `just/ci-local.just`, `scripts/ci/seed.py`, `scripts/cross-check.sh`, `scripts/ci/companion_suites.py` and their fixtures. Replace calculation and carried-plan calls with the `ci-planner` CLI. Keep `--plan`, `--plan-in`, `--plan-out`, offline review, dirty previews, filter/mode/exit contracts and named-package execution. For `--plan-in` and `BISCUIT_CI_PLAN_IN`, validate and project the already-reviewed execution plan and keep the existing local rerun rule for reused failures. Recheck local bans on work this command will execute. For `--plan` with a verifiable committed selection, obtain fresh bound decisions before displaying it. Worktree execution stays conservative. Evidence is the carried-plan branch and separate committed preview verifier in `just/ci-local.just`. Preserve the seed's state and archive-only producer selection using the explicit environment subset. Preserve cross-check's exact revision and archive test inputs. Feed local companion execution full carried records from the plan.
   - Preserve source-build freshness for local calculation. Resolve a compatible already-built binary before launching a carried-plan operation. Test the latter directly with a prebuilt binary and no Cargo; the host launcher is allowed to compile the current tooling when missing or stale.
 
-- [ ] **Switch hosted scope**
+- [x] **Switch hosted scope**
   - Own `ci.yml` scope, whole-run/proof and promotion projection paths, `release-publication.yml` readiness and comparison, `_package-ci.yml` and `cell_contract.py`. Replace the full-workspace and ordinary planner invocations, note lookup, and separate apply call with the pinned adapter and bound qualification. Pass existing trusted event, admission, ref, merge proof, anchor and release comparison inputs. Preserve output names, artifact layout and job result folding, including release-guard behavior. Add a separate trusted-run selection handoff to `evidence-ingest.yml`. Use protected authority and plan-aware evidence-client pins there and in maintenance. Keep prebuilt planner installation outside native Windows jobs. Feed package companion execution whole carried records. Update surviving authority callers to the existing shared command and remove planner-specific note paths from the Python evidence adapter.
   - The R2 handoff retires `evidence-client-bootstrap.yml` after its immutable provenance is captured. The cutover has no bootstrap workflow invocation. Keep the bootstrap fixture solely as historical proof of the first evidence-client asset. Do not add a special release path for the planner.
 
