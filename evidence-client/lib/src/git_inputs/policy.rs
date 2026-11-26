@@ -1,7 +1,7 @@
 //! The shared gate-input policy, `scripts/ci/gate-input-policy.json`.
 //!
-//! The Python planner loads the same file for selection
-//! (`affected_scope.py`), so the two cannot drift. It is embedded at compile
+//! `scripts/ci/local_evidence.py` loads the same file, so the two cannot
+//! drift, and `ci-planner` hashes it into the planning context. It is embedded at compile
 //! time rather than read from the checkout a caller happens to run in: a
 //! decision is only reproducible against the policy this build was made with,
 //! and [`policy_digest`] names exactly those bytes.
@@ -14,8 +14,8 @@ use crate::canonical::{Json, Problem, child_pointer, index_pointer, load_strict}
 /// The policy file's exact bytes.
 pub const POLICY_JSON: &str = include_str!("../../../../scripts/ci/gate-input-policy.json");
 
-/// The parsed policy. Field names follow the JSON keys; the Python constant
-/// each one loads into is named in parentheses.
+/// The parsed policy. Field names follow the JSON keys; the constant each
+/// one was loaded into by the retired Python planner is named in parentheses.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GateInputPolicy {
     /// (`GLOBAL_PATHS_ALL_GATES`)

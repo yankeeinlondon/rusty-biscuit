@@ -3,9 +3,7 @@
 
 Every fixture here runs the *real* planner, the `ci-planner` binary built from
 this checkout (`real_planner`), against the *real* workspace, so a fixture
-cannot drift from the shipped policy. The few classes that still test a
-Python planner function directly name it through `python_planner()`; they
-leave with `affected_scope.py`.
+cannot drift from the shipped policy.
 
 Baseline for these numbers: `fixes/2026-09-11-cicd-cleanup/baseline-2026-09-11.md`.
 """
@@ -25,7 +23,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import build_key  # noqa: E402
 import cell_contract  # noqa: E402
 import schema  # noqa: E402
 from real_planner import real_planner  # noqa: E402
@@ -41,13 +38,6 @@ CHECK_ENVIRONMENT = "ubuntu-latest"
 #: The planner's name for the area sniff spells as the empty string.
 ROOT_AREA = "root"
 PLANNER_ENFORCED_BY = "the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)"
-
-
-def python_planner():
-    """`affected_scope`, for the tests of its own functions alone."""
-    import affected_scope  # noqa: PLC0415
-
-    return affected_scope
 
 
 class PlannerError(RuntimeError):
@@ -405,8 +395,8 @@ class SelectionTests(PlannerFixture):
     def test_claudine_and_playa_source_selects_only_those_packages(self) -> None:
         # `test-toolkit` is the third name because a Rust file is source the
         # archive-path guard scans, and the guard is selected by what it
-        # checks. That selection is lint-only and is pinned in
-        # `test_affected_scope.py::ArchiveGuardOnlyCellTests`.
+        # checks. That selection is lint-only and is pinned in ci-planner's
+        # selection tests.
         plan = self.plan("claudine/lib/src/lib.rs", "playa/lib/src/lib.rs")
         self.assertEqual(
             ["claudine", "playa", "test-toolkit"], self.job_packages(plan)
@@ -453,10 +443,10 @@ class SelectionTests(PlannerFixture):
     def test_ci_tooling_change_schedules_its_owner_and_nothing_else(self) -> None:
         # Until `scripts/` joined the root workspace these suites ran in a job
         # no plan selected. `repo-deps` owns them now, so the change reaches CI
-        # as an ordinary package job. `affected_scope.py` is ALSO a declared
-        # input of the archive-path guard — it is where the guard's selection
-        # rule lives — so it selects that guard's lint-only owner beside it.
-        plan = self.plan("scripts/ci/affected_scope.py")
+        # as an ordinary package job. `cell_contract.py` is ALSO a declared
+        # input of the archive-path guard — it builds the rows the guard's
+        # cell runs from — so it selects that guard's lint-only owner beside it.
+        plan = self.plan("scripts/ci/cell_contract.py")
         self.assertEqual(["repo-deps", "test-toolkit"], self.job_packages(plan))
         record = self.package_record(plan, "repo-deps")
         self.assertEqual("root", record["area"])
@@ -466,7 +456,7 @@ class SelectionTests(PlannerFixture):
 class SuiteOwnershipCorpusTests(PlannerFixture):
     """AC4/AC5 against the shipped registry, manifests, and workspace graph.
 
-    `test_affected_scope.py` validates the registry as a table. These fixtures
+    ci-planner's policy tests validate the registry as a table. These fixtures
     are what stop the table from being internally consistent and wrong about
     the repository: an owner that is not a member, a manifest claiming a suite
     the registry gives to someone else, or a trigger that selects the wrong
@@ -671,15 +661,6 @@ class AreaGroupingTests(PlannerFixture):
         self.assertEqual(["darkmatter", "tools"], self.selected_areas(plan))
         zed = self.plan("darkmatter/dmls/zed-dmls-cli/src/main.rs")
         self.assertEqual(["darkmatter/dmls", "tools"], self.selected_areas(zed))
-
-    def test_a_directory_named_like_the_root_area_is_refused(self) -> None:
-        # `root` is the planner's own name for the area sniff leaves empty, so a
-        # real `root/` directory would merge two areas into one matrix entry.
-        # Python planner only: no fixture workspace holds a `root/` member.
-        affected_scope = python_planner()
-        self.assertEqual("root", affected_scope.package_area("renderable"))
-        with self.assertRaisesRegex(RuntimeError, "would share one area"):
-            affected_scope.package_area("root/lib")
 
     def test_the_planners_area_matches_sniff_for_every_layout_the_repo_uses(
         self,
@@ -1017,7 +998,7 @@ class StoredPlanDocumentTests(unittest.TestCase):
     `unknown-schema-version` in a suite the schema's author had no reason to
     run (`fixes/2026-09-19-less-brittle`). Reading them from the schema's own
     suite is what makes the next bump fail at its source. The hook now plans
-    in process, so its stub `affected_scope` emits no plan to check.
+    in process, so no stub planner remains to check.
     """
 
     HOOK_FIXTURES = ROOT / "scripts" / "ci" / "fixtures" / "pre-push"
@@ -1031,64 +1012,6 @@ class StoredPlanDocumentTests(unittest.TestCase):
             with self.subTest(fixture=path.name):
                 document = json.loads(path.read_text(encoding="utf-8"))
                 self.assertEqual([], schema.validate_resolved_plan(document))
-
-
-class FreshOutputGuardDemandTests(unittest.TestCase):
-    """Which owners run Schematic's fresh-output guard, per plan generation.
-
-    Unit tests of the Python planner's `fresh_output_guard_demand`, including
-    the plan generations (7, 8) the Rust planner no longer reads.
-    """
-
-    FIXTURE = ROOT / "scripts" / "ci" / "fixtures" / "resolved-plan" / "plan-v11-reporting.json"
-
-    def reporting(self) -> dict:
-        return json.loads(self.FIXTURE.read_text(encoding="utf-8"))
-
-    def older(self, version: int) -> dict:
-        """The fixture as a generation that states no reporting facts."""
-        plan = self.reporting()
-        for name in schema.REPORTING_PLAN_FIELDS:
-            del plan[name]
-        plan["packages"] = [entry for entry in plan["packages"] if not entry.get("reporting_only")]
-        plan["schema_version"] = version
-        return plan
-
-    def test_a_version_11_plan_is_read_as_stated(self):
-        plan = self.reporting()
-        self.assertEqual(plan["fresh_output_guards"], python_planner().fresh_output_guard_demand(plan))
-
-    def test_an_empty_version_11_selection_schedules_nothing(self):
-        plan = self.reporting()
-        plan["fresh_output_guards"] = []
-        self.assertEqual([], python_planner().fresh_output_guard_demand(plan))
-
-    def test_an_older_plan_selects_every_producer_its_schematic_cells_need(self):
-        # The macOS cell is reused and its build pruned; the guard still runs.
-        expected = [
-            {"producer": "macos-latest", "native": []},
-            {"producer": "ubuntu-latest", "native": ["libssl-dev"]},
-        ]
-        for version in (schema.RESOLVED_PLAN_SCHEMA_VERSION, 8, 7):
-            with self.subTest(version=version):
-                plan = self.older(version)
-                if version == schema.RESOLVED_PLAN_SCHEMA_VERSION:
-                    self.assertEqual([], schema.validate_resolved_plan(plan, "2026-11-21"))
-                self.assertFalse(
-                    any(b["package"] == "schematic-gen" and b["producer"] == "macos-latest" for b in plan["builds"])
-                )
-                self.assertEqual(expected, python_planner().fresh_output_guard_demand(plan))
-
-    def test_an_older_plan_without_schematic_cells_schedules_none(self):
-        plan = self.older(schema.RESOLVED_PLAN_SCHEMA_VERSION)
-        plan["cells"] = [cell for cell in plan["cells"] if cell["package"] != "schematic-gen"]
-        self.assertEqual([], python_planner().fresh_output_guard_demand(plan))
-
-    def test_an_unknown_generation_is_refused(self):
-        plan = self.reporting()
-        plan["schema_version"] = 12
-        with self.assertRaises(ValueError):
-            python_planner().fresh_output_guard_demand(plan)
 
 
 class ClosurePathTests(PlannerFixture):
@@ -1517,28 +1440,22 @@ class BuildOwnershipTests(PlannerFixture):
             2, len({record["key"] for record in linux}), "one key per package"
         )
 
-    def test_a_different_feature_graph_splits_the_key(self) -> None:
-        # The isolated feature graph is a keyed input, so the same package
-        # compiled with other features is a different build rather than a
-        # silent union.
+    def test_a_different_identity_splits_the_key(self) -> None:
+        # Each producer compiles for its own host and target, so one package's
+        # records carry distinct identities, and each must carry its own key
+        # rather than a silent union. The digest rule itself (XXH64 of the
+        # canonical identity) is pinned in Rust: `biscuit_hash::planned_build_key`,
+        # ci-planner's build-record tests, and the `ci-build key` contract.
         plan = self.plan(self.THREE_TIER_SOURCE)
-        record = self.builds_of(plan, self.THREE_TIER_PACKAGE)["ubuntu-latest"]
-        base = build_key.planned_key(record["identity"])
-        self.assertEqual(record["key"], base)
-        for field, value in (
-            ("features", "--no-default-features"),
-            ("target_kinds", ["lib"]),
-            ("rustflags", "-C debuginfo=0"),
-            ("sidecars", ["messenger-desktop-stubs"]),
-            ("archive_includes", ["fixtures/"]),
-            ("lockfile", "0000000000000000"),
-        ):
-            other = {**record["identity"], field: value}
-            self.assertNotEqual(
-                base,
-                build_key.planned_key(other),
-                f"changing {field} must split the build key",
-            )
+        records = list(self.builds_of(plan, self.THREE_TIER_PACKAGE).values())
+        self.assertGreater(len(records), 1, "the package compiles on more than one producer")
+        for record in records:
+            self.assertRegex(record["key"], r"^[0-9a-f]{16}$")
+        self.assertEqual(
+            len({schema.canonical(record["identity"]) for record in records}),
+            len({record["key"] for record in records}),
+            "one key per distinct identity",
+        )
 
     def test_no_unchanged_reverse_dependent_becomes_an_owner_or_a_consumer(self) -> None:
         plan = self.plan("darkmatter/lib/src/lib.rs")
@@ -1832,8 +1749,7 @@ class ScopeReceiptMigrationTests(PlannerFixture):
 class ChangeInventoryEndToEndTests(PlannerFixture):
     """AC10 through the shipped planner and its normal invocation path.
 
-    The unit fixtures in `test_affected_scope.py` build a synthetic workspace.
-    These run the `ci-planner` binary through the `select` and `apply`
+    ci-planner's own unit tests build a synthetic workspace. These run the `ci-planner` binary through the `select` and `apply`
     commands `ci.yml` and `just/ci-local.just` invoke, against the real checkout, so a change that only works in a temporary tree
     is still caught.
     """
@@ -2623,7 +2539,8 @@ class CellContractTests(PlannerFixture):
 class ArchiveGuardCorpusTests(PlannerFixture):
     """The guard's registration against the shipped workspace.
 
-    `test_affected_scope.py` pins the trigger table and the guard-only cell.
+    ci-planner's input and selection tests pin the trigger table and the
+    guard-only cell.
     These are the cases only the real checkout can answer: that the registered
     suite has the owner it claims and that the real recipe it names exists.
     """
@@ -2691,8 +2608,8 @@ class ReportingGenerationTests(PlannerFixture):
     #: Inputs spanning the selection paths: an ordinary change with a dependent
     #: seam and the archive-path guard, Schematic, no change, and the full
     #: workspace. Source paths only: a non-source path makes the planner search
-    #: every test for readers, which costs seconds per plan; the synthetic
-    #: suite in `test_affected_scope.py` covers a narrowed test input.
+    #: every test for readers, which costs seconds per plan; ci-planner's
+    #: synthetic selection tests cover a narrowed test input.
     CORPUS = (
         (("claudine/lib/src/lib.rs",), {}),
         ((SCHEMATIC,), {}),

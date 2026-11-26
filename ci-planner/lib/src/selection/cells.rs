@@ -1,7 +1,7 @@
 //! Result cells: what one selected package owns, and how evidence and
 //! constraints resolve each cell's execution.
 //!
-//! Ports of `affected_scope.py`'s cell builders (`package_cells`,
+//! Ported from the retired Python planner's cell builders (`package_cells`,
 //! `test_input_only_cells`, `archive_guard_only_selection`,
 //! `non_gating_package_record`), the evidence rules (`cell_evidence`,
 //! `check_evidence`, `never_reusable`, `project_cell`, `mark_reused`,

@@ -246,19 +246,19 @@ fn a_truncated_stream_from_git_is_an_error() {
 
 // --- committed_changes against the Git CLI
 
-fn git_available() -> bool {
+pub(crate) fn git_available() -> bool {
     Command::new("git").arg("--version").output().is_ok_and(|output| output.status.success())
 }
 
 /// A repository in a temporary directory, with the Git CLI isolated from
 /// the host's configuration. The CLI is setup and oracle only.
-struct Fixture {
+pub(crate) struct Fixture {
     dir: tempfile::TempDir,
-    root: PathBuf,
+    pub(crate) root: PathBuf,
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("gitconfig"), "").unwrap();
         let root = dir.path().join("work");
@@ -286,17 +286,17 @@ impl Fixture {
         output.stdout
     }
 
-    fn git(&self, args: &[&str]) -> Vec<u8> {
+    pub(crate) fn git(&self, args: &[&str]) -> Vec<u8> {
         self.git_at(&self.root, args)
     }
 
-    fn write(&self, path: &str, contents: &str) {
+    pub(crate) fn write(&self, path: &str, contents: &str) {
         let path = self.root.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, contents).unwrap();
     }
 
-    fn remove(&self, path: &str) {
+    pub(crate) fn remove(&self, path: &str) {
         std::fs::remove_file(self.root.join(path)).unwrap();
     }
 
@@ -304,7 +304,7 @@ impl Fixture {
         std::fs::rename(self.root.join(from), self.root.join(to)).unwrap();
     }
 
-    fn commit(&self, message: &str) -> String {
+    pub(crate) fn commit(&self, message: &str) -> String {
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", message]);
         String::from_utf8(self.git(&["rev-parse", "HEAD"])).unwrap().trim().to_owned()

@@ -785,7 +785,6 @@ def read_area_slice(
     then saying why (`not-executed` for an audit that never ran,
     `incomplete-publication` for one whose slice is missing or invalid).
     """
-    import affected_scope
     import artifact_binding
     import reuse_validation
 
@@ -799,7 +798,8 @@ def read_area_slice(
                 "detail": f"the attempt lists {len(audits)} audit jobs for area {area}, expected 1"}
     [audit] = audits
     source = audit["run_attempt"]
-    logical = f"ci-results-{affected_scope.area_slug(area)}"
+    # The planner's `projection::area_slug`: `/` is rejected in artifact names.
+    logical = f"ci-results-{area.replace('/', '--')}"
     directory = artifacts / f"{logical}-{source}"
     unavailable["source_attempt"] = source
     if not directory.is_dir():

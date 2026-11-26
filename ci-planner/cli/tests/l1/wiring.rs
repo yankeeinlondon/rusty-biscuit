@@ -14,7 +14,7 @@ fn ci_planner(args: &[&str]) -> Output {
         .expect("run ci-planner")
 }
 
-fn path(path: &Path) -> &str {
+pub(crate) fn path(path: &Path) -> &str {
     path.to_str().expect("a UTF-8 temporary path")
 }
 
@@ -53,7 +53,7 @@ fn carried_plan(fixture: &Path, into: &Path) -> PathBuf {
     target
 }
 
-fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
+pub(crate) fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
     let target = directory.join(name);
     std::fs::write(&target, text).expect("write an input");
     target
@@ -80,14 +80,24 @@ fn compatibility_prints_the_versioned_report() {
 
 /// The carried plan's planning context, with `event` as given.
 fn planning_context(directory: &Path, event: &str) -> PathBuf {
+    planning_context_at(
+        directory,
+        event,
+        "7eecfdf8c710a346b6b16c21bd8107c00b5d70af",
+        "67a05ebea9419b08405552e50c606437d963ec0c",
+    )
+}
+
+/// [`planning_context`] for another revision pair.
+fn planning_context_at(directory: &Path, event: &str, base: &str, head: &str) -> PathBuf {
     use evidence_client::contracts::Document;
     use evidence_client::git_inputs::ObjectId;
     use evidence_client::plan_contract::transport::{BUILD_KEY_VERSION, ChangeInventory, DiffKind, PlanningContext};
     let context = PlanningContext {
         repository_id: 1_131_837_348,
         integration_ref: "refs/heads/main".to_owned(),
-        base: Some(ObjectId("7eecfdf8c710a346b6b16c21bd8107c00b5d70af".to_owned())),
-        head: ObjectId("67a05ebea9419b08405552e50c606437d963ec0c".to_owned()),
+        base: Some(ObjectId(base.to_owned())),
+        head: ObjectId(head.to_owned()),
         tree: ObjectId("3c".repeat(20)),
         diff_kind: DiffKind::Computed,
         change_inventory_sha256: ChangeInventory::new(&["docs/cicd/schema-versions.md".to_owned()], &[], &[]).sha256(),
@@ -103,7 +113,7 @@ fn planning_context(directory: &Path, event: &str) -> PathBuf {
         resolved_plan_version: 10,
         build_key_version: BUILD_KEY_VERSION,
     };
-    write(directory, &format!("context-{event}.json"), &context.to_canonical().expect("a valid context"))
+    write(directory, &format!("context-{event}-{head}.json"), &context.to_canonical().expect("a valid context"))
 }
 
 #[test]
@@ -150,6 +160,72 @@ fn plan_out_replaces_the_target_with_the_canonical_plan() {
     assert_eq!(names, ["plan.json"], "the replacement left a temporary file behind");
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
     assert!(stdout.starts_with('{') && stdout.ends_with("}\n") && stdout.lines().count() == 1);
+}
+
+/// `evidence_rejections` is optional in the plan contract, so a plan that
+/// validates without it projects (as having none), as `ci-local --plan-in`
+/// feeds one through `project`.
+#[test]
+fn project_reads_an_absent_evidence_rejections_as_none() {
+    use ci_planner::doc::{Json, ObjectExt};
+    let fixture = biscuit_test_harness::manifest_dir!()
+        .join("../tests/fixtures/reference/blobs/3cd380d331914e3b1d8d5a6323b0468bb4fbd476291d8ea2888554c9697f87a9");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let carried = carried_plan(&fixture, scratch.path());
+    let mut plan = evidence_client::canonical::load_strict(&std::fs::read(&carried).unwrap(), usize::MAX).unwrap();
+    let root = plan.as_object_mut().expect("a plan object");
+    assert_eq!(root.array_of("evidence_rejections").map(<[Json]>::len), Some(0), "the fixture records none");
+    root.remove("evidence_rejections");
+    let without = write(scratch.path(), "without.json", &ci_planner::doc::canonical(&plan));
+    let output = ci_planner(&["project", "--plan", path(&without), "--resolved-plan"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let projected = evidence_client::canonical::load_strict(output.stdout.trim_ascii_end(), usize::MAX).unwrap();
+    assert_eq!(projected.as_object().unwrap().array_of("evidence_rejections").map(<[Json]>::len), Some(0));
+}
+
+/// `carried` rewritten as canonical text with its first cell appended again,
+/// so the only defect is one repeated `{package, environment, gate}`.
+fn repeating_first_cell(carried: &Path, into: &Path) -> PathBuf {
+    let mut plan = evidence_client::canonical::load_strict(&std::fs::read(carried).unwrap(), usize::MAX).unwrap();
+    let cells = plan.as_object_mut().and_then(|root| root.get_mut("cells")).and_then(|cells| cells.as_array_mut()).unwrap();
+    cells.push(cells[0].clone());
+    write(into, "repeated.json", &ci_planner::doc::canonical(&plan))
+}
+
+#[test]
+fn project_refuses_a_plan_that_repeats_a_cell() {
+    let fixture = biscuit_test_harness::manifest_dir!().join("../tests/fixtures/reference/cases/pr-darkmatter-ci/plan.json");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let carried = carried_plan(&fixture, scratch.path());
+    let plan = scratch.path().join("plan.json");
+    let output = ci_planner(&["project", "--plan", path(&carried), "--plan-out", path(&plan)]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    std::fs::remove_file(&plan).expect("the control wrote its plan");
+    let repeated = repeating_first_cell(&carried, scratch.path());
+    assert_refused(
+        &ci_planner(&["project", "--plan", path(&repeated), "--plan-out", path(&plan)]),
+        1,
+        "the plan to project is invalid: malformed-receipt: resolved plan cells name cell darkmatter/ubuntu-latest/lint twice",
+        &plan,
+    );
+}
+
+#[test]
+fn apply_refuses_a_selection_that_repeats_a_cell() {
+    let fixture = biscuit_test_harness::manifest_dir!().join("../tests/fixtures/reference/cases/pr-darkmatter-ci/plan.json");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let carried = carried_plan(&fixture, scratch.path());
+    let plan = scratch.path().join("plan.json");
+    let output = ci_planner(&["apply", "--selection", path(&carried), "--plan-out", path(&plan)]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    std::fs::remove_file(&plan).expect("the control wrote its plan");
+    let repeated = repeating_first_cell(&carried, scratch.path());
+    assert_refused(
+        &ci_planner(&["apply", "--selection", path(&repeated), "--plan-out", path(&plan)]),
+        1,
+        "the plan to apply evidence to is invalid: malformed-receipt: resolved plan cells name cell darkmatter/ubuntu-latest/lint twice",
+        &plan,
+    );
 }
 
 #[test]
@@ -273,7 +349,7 @@ fn blocking_evidence_loader() {
 }
 
 /// Runs `git` in `repository` with no system or global configuration.
-fn git(repository: &Path, args: &[&str]) -> String {
+pub(crate) fn git(repository: &Path, args: &[&str]) -> String {
     let output = Command::new("git")
         .args(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
         .args(args)
@@ -414,6 +490,68 @@ fn resolve_reads_its_context_and_candidates_before_planning() {
     );
 }
 
+#[test]
+fn context_of_a_checkout_that_is_not_its_head_is_a_worktree_preview() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let out = scratch.path().join("context.json");
+    let run = |head: &str| {
+        let mut args = vec!["context"];
+        args.extend(context_args(repository.path(), &base, head, "pull_request"));
+        args.extend(["--context-out", path(&out), "--", "a.txt"]);
+        ci_planner(&args)
+    };
+    let preview = "{\"publishable\":false,\"context_sha256\":null,\"unpublishable\":\"worktree-preview\"}\n";
+    let assert_preview = |output: &Output, why: &str| {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(0), "stderr: {stderr}");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), preview);
+        assert!(stderr.contains("is not the committed tree of") && stderr.contains(why), "stderr: {stderr}");
+        assert!(out.exists(), "a preview still writes its context file");
+    };
+
+    write(repository.path(), "a.txt", "edited\n");
+    assert_preview(&run(&head), "it has an uncommitted change to a.txt");
+    write(repository.path(), "a.txt", "two\n");
+    let clean = run(&head);
+    assert!(String::from_utf8_lossy(&clean.stdout).starts_with("{\"publishable\":true"), "the restored checkout");
+    assert_preview(&run(&base), &format!("its HEAD is {head}, not {base}"));
+}
+
+/// An edit made between `context` and `resolve` makes `resolve` a worktree
+/// preview, said before anything is planned. The fixture has no Cargo
+/// workspace (archive consumers have no Cargo either), so the calculation
+/// then fails; that a calculated preview writes no claim, and that a clean
+/// one does, is `ci-planner`'s `adapter::checkout` suite.
+#[test]
+fn resolve_of_a_checkout_edited_after_its_context_is_a_worktree_preview() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let context = scratch.path().join("context.json");
+    let (plan, claim) = (scratch.path().join("plan.json"), scratch.path().join("claim.json"));
+    let mut args = vec!["context", "--context-out", path(&context)];
+    args.extend(context_args(repository.path(), &base, &head, "pull_request"));
+    args.extend(["--", "a.txt"]);
+    let output = ci_planner(&args);
+    assert!(String::from_utf8_lossy(&output.stdout).starts_with("{\"publishable\":true"), "the committed checkout");
+
+    write(repository.path(), "a.txt", "edited after the context\n");
+    let mut args = vec!["resolve", "--context", path(&context), "--plan-out", path(&plan), "--claim-out", path(&claim)];
+    args.extend(context_args(repository.path(), &base, &head, "pull_request"));
+    args.extend(["--", "a.txt"]);
+    let output = ci_planner(&args);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("is not the committed tree of") && stderr.contains("it has an uncommitted change to a.txt"),
+        "stderr: {stderr}"
+    );
+    assert!(!stderr.contains("the planning context is not this request's"), "the context file still matches: {stderr}");
+    assert_eq!(output.status.code(), Some(1), "the calculation needs a Cargo workspace: {stderr}");
+    assert!(!plan.exists() && !claim.exists(), "a failed preview writes nothing");
+}
+
 /// The `decision` document `evidence-client verify` prints for `plan`
 /// read at `prs/7`, every cell rejected, claiming `plan_sha256`.
 fn decision_for(plan: &[u8], head: &str, tree: &str, plan_sha256: &str) -> String {
@@ -503,4 +641,142 @@ fn apply_binds_a_verification_to_its_selection_and_context() {
     assert_refused(&run(&garbage, &["--scope", "prs/7"]), 1, &format!("{}: (document)", path(&garbage)), &plan);
     let other = write(scratch.path(), "other.json", &decision_for(&bytes, head, &tree, &"9c".repeat(32)));
     assert_refused(&run(&other, &["--scope", "prs/7"]), 1, "evidence-binding: the verification is of plan 9c9c", &plan);
+}
+
+/// R1-F3.2 (`2026-11-06-rust-ci-planner` review 1): the darkmatter plan
+/// moved to head `2…2`, and a decision for head `1…1` accepting its
+/// `darkmatter/ubuntu-latest/L1` cell with passing evidence. The accepted-cell
+/// projection of that decision carries no head, so the compatibility overlay
+/// reuses the cell; the bound overlay `just ci-local --plan` and the scope job
+/// call refuses the decision and writes nothing.
+#[test]
+fn apply_refuses_a_passing_decision_for_another_head() {
+    use evidence_client::git_inputs::ObjectId;
+    use evidence_client::qualification::{DecisionBinding, Plan, decision_document};
+    use evidence_client::{CellDecision, CellKey, CellState, RepositoryContext, Scope, VerificationRequest, VerificationResult};
+    let original = std::fs::read_to_string(
+        biscuit_test_harness::manifest_dir!().join("../tests/fixtures/reference/cases/pr-darkmatter-ci/plan.json"),
+    )
+    .expect("read the darkmatter plan");
+    let (planned, decided) = ("2".repeat(40), "1".repeat(40));
+    let moved = original
+        .replace("\"head\":\"f999a4cdcc962d8c153730b636afddc56d422017\"", &format!("\"head\":\"{planned}\""))
+        .replace("\"expiry\":\"2027-01-31\"", "\"expiry\":\"9999-12-31\"");
+    assert_ne!(moved, original, "the fixture's head moved");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let selection = write(scratch.path(), "selection.json", &moved);
+    let context = planning_context_at(scratch.path(), "pull_request", "cd5defd9cee26d5ae56864c47b8adc229a76917f", &planned);
+    let tree = "3c".repeat(20);
+
+    let today = evidence_client::plan_contract::PolicyDate::parse("2026-11-25").expect("a date");
+    let parsed = ci_planner::validate_selection(moved.as_bytes(), today).expect("a canonical selection");
+    let repository = RepositoryContext::rusty_biscuit();
+    let request = VerificationRequest::new(
+        repository.clone(),
+        Scope::Main,
+        ObjectId(decided.clone()),
+        Plan::from_value(parsed.plan(), "selection").expect("a plan"),
+        parsed.cells().to_vec(),
+    )
+    .expect("a request");
+    let reused = CellKey { package: "darkmatter".into(), environment: "ubuntu-latest".into(), gate: "L1".into() };
+    let decisions = request
+        .cells()
+        .iter()
+        .map(|cell| {
+            let accepted = *cell == reused;
+            CellDecision {
+                cell: cell.clone(),
+                state: if accepted { CellState::Accepted } else { CellState::Rejected },
+                reasons: Vec::new(),
+                evidence: accepted.then(|| {
+                    ci_planner::obj! {
+                        "package" => "darkmatter",
+                        "environment" => "ubuntu-latest",
+                        "gate" => "L1",
+                        "origin" => "local",
+                        "outcome" => "pass",
+                        "commit" => decided.as_str(),
+                        "measurements" => "1 passed",
+                    }
+                }),
+                blocker: None,
+                candidates: Vec::new(),
+            }
+        })
+        .collect();
+    let result = VerificationResult {
+        decisions,
+        policy_digest: evidence_client::git_inputs::policy_digest().to_owned(),
+        rounds: 1,
+        head: Some(request.head().clone()),
+        scope: Some(request.scope().clone()),
+        ..VerificationResult::default()
+    };
+    let binding = DecisionBinding {
+        plan_sha256: parsed.sha256().to_owned(),
+        base: None,
+        tree: ObjectId(tree),
+    };
+    let decision = write(
+        scratch.path(),
+        "decision.json",
+        &evidence_client::canonical::canonical(&decision_document(&repository, &request, &result, &binding)),
+    );
+    let plan = scratch.path().join("plan.json");
+
+    let cells = write(
+        scratch.path(),
+        "cells.json",
+        &format!(
+            r#"[{{"commit":"{decided}","environment":"ubuntu-latest","gate":"L1","measurements":"1 passed","origin":"local","outcome":"pass","package":"darkmatter"}}]"#
+        ),
+    );
+    let output = ci_planner(&[
+        "apply",
+        "--selection",
+        path(&selection),
+        "--accepted-cells",
+        path(&cells),
+        "--resolved-plan",
+        "--plan-out",
+        path(&plan),
+    ]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let state = |bytes: &[u8]| {
+        use ci_planner::doc::ObjectExt;
+        let plan = evidence_client::canonical::load_strict(bytes.trim_ascii_end(), usize::MAX).expect("a plan");
+        let cells = plan.as_object().and_then(|plan| plan.array_of("cells")).expect("cells").to_vec();
+        cells.iter().filter_map(|cell| cell.as_object()).find_map(|cell| {
+            (cell.str_of("package") == Some("darkmatter")
+                && cell.str_of("environment") == Some("ubuntu-latest")
+                && cell.str_of("gate") == Some("L1"))
+            .then(|| cell.str_of("state").map(str::to_owned))
+            .flatten()
+        })
+    };
+    assert_eq!(state(&output.stdout).as_deref(), Some("reused"), "the head-blind projection is reused");
+    assert_eq!(state(&std::fs::read(&selection).expect("the selection")).as_deref(), Some("pending"));
+    std::fs::remove_file(&plan).expect("clear the carried plan");
+
+    let output = ci_planner(&[
+        "apply",
+        "--selection",
+        path(&selection),
+        "--context",
+        path(&context),
+        "--verification",
+        path(&decision),
+        "--scope",
+        "main",
+        "--resolved-plan",
+        "--plan-out",
+        path(&plan),
+    ]);
+    assert_refused(
+        &output,
+        1,
+        &format!("evidence-binding: the verification is of head {decided}, not the context's {planned}"),
+        &plan,
+    );
 }

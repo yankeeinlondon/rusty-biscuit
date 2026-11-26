@@ -459,6 +459,12 @@ ci-local *args="":
         # The revision pair is part of the plan: a receipt records the head it
         # tested, and a reviewer reconciles the plan against the outgoing work.
         scope_args+=(--base "${merge_base}" --head "$(git rev-parse HEAD)")
+        # The push's review plans a branch as a pull request (an open one, or
+        # the provisional one against main), and the bound overlay below
+        # refuses a plan whose event is not its context's.
+        if (( show_plan == 1 )); then
+            scope_args+=(--event pull_request)
+        fi
         planner calc select "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
         echo
         echo "Changed vs ${base} (${merge_base:0:9}): ${changed_count} file(s)"
@@ -466,22 +472,28 @@ ci-local *args="":
 
     # `--plan` resolves published evidence first, so a reviewer sees the cells
     # that are already satisfied rather than the cells that would run without
-    # them. The accepted set is overlaid on the plan just resolved — the same
-    # operation CI performs on a carried receipt — rather than re-selecting.
+    # them. The verified evidence is overlaid on the plan just resolved — the
+    # same operation CI performs on a carried receipt — rather than
+    # re-selecting: `apply` reads the stored selection and no checkout.
     # An ordinary working-tree run does not consume evidence: its tree is not
     # necessarily any committed head's, so nothing can be verified against it.
     # The run that does consume evidence is the one fed a plan (`--plan-in`),
     # whose caller — the hook — verified and overlaid the evidence already, so
-    # `merge_base` is empty and this block is skipped for it. `plan_file` is
-    # read and rewritten by the one planner process, and stdout goes to the
-    # separate `scope_file`. The verifier follows the evidence authority read
-    # above: `notes` is `local_evidence.py`, `r2` is `evidence-client verify`
-    # through its launcher (same flags, same output) when the activation
-    # grants credit, and `paused` or a withheld credit reuses nothing. A
-    # verifier that fails leaves the plan unreused and says why.
+    # `merge_base` is empty and this block is skipped for it. The verifier
+    # follows the evidence authority read above: `notes` is
+    # `local_evidence.py` and the historical accepted-cell overlay; `paused`
+    # or a withheld credit reuses nothing. On `r2` the overlay is BOUND, as
+    # the scope job's is: `evidence-client verify --output json`'s whole
+    # decision, read at `main`, goes to `apply --verification` with this
+    # preview's own planning context, and the planner reuses a cell only when
+    # that decision is for this selection's bytes, this context's head and
+    # tree, the `main` scope, and every cell in order. A verifier or binding
+    # that fails leaves the pristine plan in place, reuses nothing, and says
+    # why.
     if (( show_plan == 1 )) && [[ -n "${merge_base}" ]] && [[ -n "${preview_authority}" ]]; then
         head_sha="$(git rev-parse HEAD)"
         verifier=()
+        bound=0
         case "${preview_authority}" in
             notes)
                 if [[ -f scripts/ci/local_evidence.py ]]; then
@@ -490,14 +502,59 @@ ci-local *args="":
                 ;;
             r2)
                 if [[ "${preview_credit}" == "true" ]]; then
-                    verifier=("${python[@]}" scripts/ci/evidence_client.py verify)
+                    bound=1
                 else
                     echo "ci-local: evidence credit is withheld (${preview_refusal}); the preview reuses no evidence." >&2
                 fi
                 ;;
             *) echo "ci-local: evidence authority is ${preview_authority}; the preview reuses no evidence." >&2 ;;
         esac
-        if (( ${#verifier[@]} > 0 )); then
+        if (( bound == 1 )); then
+            verify_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-verify.XXXXXX")"
+            context_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-context.XXXXXX")"
+            decision_file="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-decision.XXXXXX")"
+            applied_plan="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-applied.XXXXXX")"
+            applied_view="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-view.XXXXXX")"
+            # The context is the receiver's own: the request this preview
+            # planned, the repository's GitHub ID (the planner refuses any
+            # other), and main as its integration branch, as the hook's
+            # provisional review keys it. Nothing in it comes from the
+            # decision it will be checked against.
+            failure=""
+            step_status=0
+            planner calc context --context-out "${context_file}" \
+                --repository-id 1131837348 --integration-ref refs/heads/main \
+                ${generation_args[@]+"${generation_args[@]}"} --event pull_request \
+                --base "${merge_base}" --head "${head_sha}" "${path_args[@]}" \
+                > /dev/null 2> "${verify_errors}" || step_status=$?
+            if (( step_status != 0 )); then
+                failure="the planning context could not be written (exit ${step_status})"
+            else
+                "${python[@]}" scripts/ci/evidence_client.py exec -- verify --plan "${plan_file}" \
+                    --base "${merge_base}" --head "${head_sha}" --repo "${ci_repo_root}" --output json \
+                    > "${decision_file}" 2> "${verify_errors}" || step_status=$?
+                if (( step_status != 0 )); then
+                    failure="evidence verification failed (exit ${step_status})"
+                else
+                    planner calc apply --selection "${plan_file}" --context "${context_file}" \
+                        --verification "${decision_file}" --scope main \
+                        ${generation_args[@]+"${generation_args[@]}"} \
+                        --resolved-plan --plan-out "${applied_plan}" > "${applied_view}" 2> "${verify_errors}" \
+                        || step_status=$?
+                    if (( step_status != 0 )); then
+                        failure="the planner refused the verification (exit ${step_status})"
+                    fi
+                fi
+            fi
+            if [[ -z "${failure}" ]]; then
+                mv "${applied_plan}" "${plan_file}"
+                mv "${applied_view}" "${scope_file}"
+            else
+                echo "ci-local: warning: ${failure}; the preview reuses no evidence." >&2
+                sed 's/^/  /' "${verify_errors}" >&2
+            fi
+            rm -f "${verify_errors}" "${context_file}" "${decision_file}" "${applied_plan}" "${applied_view}"
+        elif (( ${#verifier[@]} > 0 )); then
             verify_errors="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-verify.XXXXXX")"
             verify_status=0
             "${verifier[@]}" --plan "${plan_view}" --base "${merge_base}" --head "${head_sha}" \
@@ -893,17 +950,16 @@ ci-local *args="":
     # producer's composite job label from the shipped workflows, so a rename
     # that would silently kill runner-loss attribution fails here rather than
     # on a dead runner.
-    # `test_build_key.py` defends the single hashing boundary: a planner that
-    # fell back to a second digest would still emit a plan, and every
-    # downstream comparison against a producer's manifest would stop meaning
-    # anything. It is ~0.1s wherever `scripts/target` already holds `ci-build`.
+    # `test_diff_scope.py` and `test_companion_suites.py` cover the two Python
+    # pieces this recipe hands the planner's work to: the changed-path parser
+    # and the companion runner.
     # `test_consolidation.py` runs here and nowhere else: its toolkit is
-    # local-only by ruling, so it is deliberately absent from `SUITE_REGISTRY`
+    # local-only by ruling, so it is deliberately absent from the suite registry
     # (`2026-09-21-consolidated-test-binaries`, R1).
     # `test_evidence_index.py` covers `evidence_index.py`, the store reader
     # `just ci-evidence` used before `evidence-client inspect`; it is
     # local-only for the same reason and stays until that module is retired.
-    for suite in test_schema.py test_affected_scope.py test_resolved_plan.py test_ci_local.py test_completion.py test_constraints.py test_publish_gaps.py test_runner_loss.py test_build_key.py test_consolidation.py test_evidence_index.py; do
+    for suite in test_schema.py test_diff_scope.py test_companion_suites.py test_resolved_plan.py test_ci_local.py test_completion.py test_constraints.py test_publish_gaps.py test_runner_loss.py test_consolidation.py test_evidence_index.py; do
         if "${python[@]}" "scripts/ci/${suite}" > "${selftest_log}" 2>&1; then
             passed+=("ci-infra ${suite}")
         else

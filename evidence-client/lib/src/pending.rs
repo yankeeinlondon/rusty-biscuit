@@ -196,6 +196,8 @@ pub struct PendingStore {
     directory: PathBuf,
     segment: String,
     flush: bool,
+    /// Whether a publish records each target's acknowledgment on disk.
+    acknowledge: bool,
 }
 
 impl PendingStore {
@@ -208,7 +210,7 @@ impl PendingStore {
     /// `InvalidInput` for a relative `evidence_dir`; `Unavailable` when the
     /// directory cannot be created or read.
     pub fn open(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
-        Self::open_with(evidence_dir, context, true)
+        Self::open_with(evidence_dir, context, true, true)
     }
 
     /// [`PendingStore::open`] without flushes to stable storage. A test that
@@ -220,10 +222,30 @@ impl PendingStore {
     /// As [`PendingStore::open`].
     #[cfg(feature = "test-fixtures")]
     pub fn open_unflushed(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
-        Self::open_with(evidence_dir, context, false)
+        Self::open_with(evidence_dir, context, false, true)
     }
 
-    fn open_with(evidence_dir: &Path, context: &RepositoryContext, flush: bool) -> Result<Self, EvidenceError> {
+    /// [`PendingStore::open_unflushed`] that also records no acknowledgment
+    /// on disk: a publish reports each target's receipt only in its result,
+    /// so a bundle it retains republishes every target next time. For a test
+    /// whose subject is what an uninterrupted import or publish writes to the
+    /// bucket, not staging's crash recovery: each recorded acknowledgment is
+    /// a new file, which a Windows host with real-time scanning inspects.
+    ///
+    /// # Errors
+    ///
+    /// As [`PendingStore::open`].
+    #[cfg(feature = "test-fixtures")]
+    pub fn open_unrecoverable(evidence_dir: &Path, context: &RepositoryContext) -> Result<Self, EvidenceError> {
+        Self::open_with(evidence_dir, context, false, false)
+    }
+
+    fn open_with(
+        evidence_dir: &Path,
+        context: &RepositoryContext,
+        flush: bool,
+        acknowledge: bool,
+    ) -> Result<Self, EvidenceError> {
         if !evidence_dir.is_absolute() {
             return Err(EvidenceError::InvalidInput(format!(
                 "the evidence directory {} is not absolute",
@@ -232,7 +254,7 @@ impl PendingStore {
         }
         let directory = evidence_dir.join(PENDING_DIRECTORY).join(encode_segment(&context.segment)?);
         fs::create_dir_all(&directory).map_err(|error| disk(&directory, error))?;
-        let store = Self { directory, segment: context.segment.clone(), flush };
+        let store = Self { directory, segment: context.segment.clone(), flush, acknowledge };
         store.clean()?;
         Ok(store)
     }
@@ -338,6 +360,7 @@ impl PendingStore {
             lock: self.directory.join(format!("{id}.lock")),
             manifest: None,
             flush: self.flush,
+            acknowledge: self.acknowledge,
         }
     }
 
@@ -408,12 +431,12 @@ impl PendingStore {
         })();
         let renamed = written.and_then(|()| fs::rename(&staging, &handle.directory));
         let result = match renamed {
-            Ok(()) => sync_dir(self.flush, &self.directory).map_err(|error| disk(&self.directory, error)),
+            Ok(()) => sync_dir(self.flush, &self.directory).map(|()| true).map_err(|error| disk(&self.directory, error)),
             Err(error) => {
                 let _ = fs::remove_dir_all(&staging);
                 // Another writer may have staged the same bundle first.
                 if handle.directory.exists() {
-                    Ok(())
+                    Ok(false)
                 } else {
                     Err(disk(&staging, error))
                 }
@@ -421,7 +444,12 @@ impl PendingStore {
         };
         drop(held);
         let _ = fs::remove_file(&staging_lock);
-        result?;
+        // The bytes this call renamed into place are the ones verified above,
+        // and every publication rereads and reverifies them under the lock;
+        // only another writer's bundle is read back here.
+        if result? {
+            return Ok(PendingBundle { manifest: Some(manifest), ..handle });
+        }
         match self.existing(&handle, &text)? {
             Some(bundle) => Ok(bundle),
             None => Err(disk(&handle.directory, io::Error::other("the staged bundle vanished"))),
@@ -529,6 +557,7 @@ pub struct PendingBundle {
     lock: PathBuf,
     manifest: Option<PendingManifest>,
     flush: bool,
+    acknowledge: bool,
 }
 
 impl PendingBundle {
@@ -786,7 +815,9 @@ pub(crate) async fn publish(
                         revision: receipt.revision.0.clone(),
                         etag: receipt.etag.0.clone(),
                     });
-                    bundle.write_acknowledgments(&acknowledgments)?;
+                    if bundle.acknowledge {
+                        bundle.write_acknowledgments(&acknowledgments)?;
+                    }
                     TargetState::Appended(receipt)
                 }
                 Err(error) => TargetState::Failed(error),

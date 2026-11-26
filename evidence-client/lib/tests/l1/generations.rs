@@ -56,7 +56,8 @@ fn the_historical_plan_generations_match_the_frozen_contract() {
     let plan = &contract["resolved_plan"];
     let historical: Vec<u64> =
         plan["historical_schema_versions"].as_array().expect("a list").iter().filter_map(serde_json::Value::as_u64).collect();
-    assert_eq!(historical, evidence_client::scope::HISTORICAL_PLAN_SCHEMA_VERSIONS);
+    let pinned: Vec<u64> = evidence_client::plan_contract::HISTORICAL_PLAN_SCHEMA_VERSIONS.iter().copied().map(u64::from).collect();
+    assert_eq!(historical, pinned);
     assert_eq!(plan["historical_reporting_schema_version"], contracts::HISTORICAL_REPORTING_PLAN_SCHEMA_VERSION);
     assert_eq!(plan["historical_document"], serde_json::json!({"archive_guard": true}));
     assert_eq!(plan["readable_schema_versions"], serde_json::json!([

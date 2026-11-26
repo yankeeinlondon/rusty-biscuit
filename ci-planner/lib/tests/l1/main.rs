@@ -17,3 +17,4 @@ mod projection;
 mod reference;
 mod selection;
 mod test_layout;
+mod workspace_audit;

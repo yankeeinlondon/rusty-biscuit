@@ -21,11 +21,13 @@ evidence-client = { path = "../../evidence-client/lib" }
 # Planned build keys (`planned_build_key`, XXH64) shared with `ci-build key`,
 # and SHA-256 for the planning context's policy and approval digests.
 biscuit-hash = { path = "../../biscuit-hash/lib", default-features = false, features = ["xx_hash", "sha256"] }
-# `package_area_from_manifest_dir`: the area grouping CI fans out by.
+# `package_area_from_manifest_dir`: the area grouping CI fans out by; and
+# `GitRepo::changed_paths`, the checkout guard's status walk.
 sniff = { path = "../../sniff/lib" }
 # Committed diffs for anchors and release comparisons, read from the object
-# database; pinned with `sniff`, `evidence-client`, and `repo-deps`.
-gix = { version = "=0.90.0", default-features = false, features = ["sha1", "parallel", "blob-diff", "revision"] }
+# database, and the HEAD and index the checkout guard compares (its status
+# walk is `sniff`'s); pinned with `sniff`, `evidence-client`, and `repo-deps`.
+gix = { version = "=0.90.0", default-features = false, features = ["sha1", "parallel", "blob-diff", "revision", "index"] }
 # The strict TOML reader for the baseline, toolchain, release config, and
 # manifests read directly.
 toml = "1"

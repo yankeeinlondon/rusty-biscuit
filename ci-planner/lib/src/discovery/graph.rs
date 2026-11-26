@@ -1,6 +1,6 @@
 //! The member dependency graph derived from `--no-deps` records.
 //!
-//! Ports of `affected_scope.py`: `_GraphEntry`, `_GraphNode`, `_graph_error`,
+//! Ported from the retired Python planner: `_GraphEntry`, `_GraphNode`, `_graph_error`,
 //! `_expect`, `_expect_strings`, `_MemberGraphBuilder`,
 //! `_reject_member_replacements`, `member_dependency_graph`, and
 //! `_solve_member_graph`. Every error message is byte-compatible with the

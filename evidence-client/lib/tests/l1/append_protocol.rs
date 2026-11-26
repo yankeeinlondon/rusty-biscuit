@@ -4,6 +4,11 @@
 //! blob deleted after the index write) are scripted with `MemoryStore`
 //! hooks, so every race is deterministic. Records are built through the
 //! public contracts, as a producer would build them.
+//!
+//! The module is not named `append`: Windows Defender holds every process
+//! whose command line contains `append:` for about 0.2 s, one at a time, and
+//! nextest names the test on each test process's command line, so 33 such
+//! tests queued for up to 6 s on a native-Windows host.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

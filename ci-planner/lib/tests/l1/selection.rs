@@ -2847,7 +2847,7 @@ pub(crate) mod scope {
             ("alpha/lib/Cargo.toml", true),
             ("Cargo.toml", true),
             ("sniff/docs/topic.md", true),
-            ("scripts/ci/affected_scope.py", true),
+            ("scripts/ci/test_resolved_plan.py", true),
             ("ci-planner/lib/src/policy/toolchain.rs", true),
             ("./alpha\\lib\\Cargo.toml", true),
             ("README.md", false),

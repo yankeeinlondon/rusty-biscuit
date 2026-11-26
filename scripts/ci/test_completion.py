@@ -63,6 +63,9 @@ tighten until a shipped expression stops passing it.
 scratch crate carrying one plain, one `#[ignore]`d, and one tier-marked test,
 then validates the manifest it produced with the real CLI — the whole path,
 through the shipped recipe, with nothing hand-written in between.
+`ShippedListingProjectionTests` lists the same crate natively and from an
+archive with `nextest run`-only options forwarded, and requires the manifest
+the option-free listing produces.
 """
 
 from __future__ import annotations
@@ -2059,6 +2062,148 @@ class ShippedRecipeEndToEndTests(unittest.TestCase):
         )
         self.assertNotEqual(0, completed.returncode)
         self.assertIn("level2_marked", completed.stderr)
+
+
+@tool_guard.requires_tools(
+    "just",
+    "cargo",
+    enforced_by="the repo-deps L1 cell, which provisions the toolchain and `just`",
+    detail="The listing projection is proved through `just _expected_manifest` over a real crate.",
+)
+class ShippedListingProjectionTests(unittest.TestCase):
+    """Execution-only `nextest run` options never reach `nextest list`.
+
+    Cross-check and CI forward one argument list to both `_expected_manifest`
+    and `_test`; `nextest list` rejects `-j`, `--status-level` and the other
+    run-only options, so a serialized run once lost its manifest. The scratch
+    crate is built, and archived, once for the class.
+    """
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.root = Path(tempfile.mkdtemp(prefix="completion-projection-"))
+        cls.addClassCleanup(shutil.rmtree, cls.root, True)
+        (cls.root / "src").mkdir(parents=True)
+        (cls.root / "tests").mkdir(parents=True)
+        (cls.root / "Cargo.toml").write_text(
+            '[package]\nname = "completion-probe"\nversion = "0.0.0"\n'
+            'edition = "2021"\npublish = false\n\n[workspace]\n',
+            encoding="utf-8",
+        )
+        (cls.root / "src" / "lib.rs").write_text("", encoding="utf-8")
+        (cls.root / "tests" / "probe.rs").write_text(SCRATCH_TESTS, encoding="utf-8")
+        cls.archive = cls.root / "probe.tar.zst"
+        subprocess.run(
+            [
+                "cargo",
+                "nextest",
+                "archive",
+                "--manifest-path",
+                str(cls.root / "Cargo.toml"),
+                "--archive-file",
+                str(cls.archive),
+            ],
+            capture_output=True,
+            text=True,
+            timeout=900,
+            cwd=cls.root,
+            check=True,
+            env={**os.environ, "NEXTEST_PROFILE": "default"},
+        )
+        cls.runs = 0
+
+    def list_with(self, *args: str) -> tuple[subprocess.CompletedProcess, dict | None]:
+        type(self).runs += 1
+        stage = self.root / f"stage-{self.runs}"
+        completed = subprocess.run(
+            ["just", "_expected_manifest", "L1", "completion-probe", *args],
+            capture_output=True,
+            text=True,
+            timeout=300,
+            cwd=ROOT,
+            env={
+                **os.environ,
+                "BISCUIT_CI_ENVIRONMENT": "ubuntu-latest",
+                "BISCUIT_JUNIT_WORKSPACE_ROOT": str(self.root),
+                "BISCUIT_JUNIT_STAGE_DIR": str(stage),
+                "NEXTEST_PROFILE": "default",
+            },
+        )
+        out = stage / "expected-L1.json"
+        document = json.loads(out.read_text(encoding="utf-8")) if out.exists() else None
+        return completed, document
+
+    def assert_same_listing(self, base: list[str], extra: list[str]) -> None:
+        control, expected = self.list_with(*base)
+        self.assertEqual(0, control.returncode, control.stderr)
+        completed, document = self.list_with(*base, *extra)
+        self.assertEqual(0, completed.returncode, f"{extra}: {completed.stderr}")
+        self.assertEqual(expected["packages"], document["packages"])
+        self.assertEqual(expected["selection"]["filter"], document["selection"]["filter"])
+        self.assertEqual(expected["from_archive"], document["from_archive"])
+        self.assertIn("run-only option(s)", completed.stderr)
+        # Recorded as forwarded: the run, not the listing, applied them.
+        self.assertTrue(document["selection"]["test_args"].endswith(" ".join(extra)))
+
+    def native(self) -> list[str]:
+        # Forward slashes: the recipe re-reads its arguments through bash.
+        return ["--manifest-path", (self.root / "Cargo.toml").as_posix()]
+
+    def test_native_listing_ignores_separated_execution_options(self) -> None:
+        self.assert_same_listing(self.native(), ["-j", "1", "--status-level", "fail"])
+
+    def test_native_listing_ignores_joined_execution_options(self) -> None:
+        self.assert_same_listing(
+            self.native(), ["-j1", "--test-threads=1", "--no-fail-fast"]
+        )
+
+    def test_archive_listing_ignores_execution_options(self) -> None:
+        archive = [
+            "--archive-file",
+            self.archive.as_posix(),
+            "--workspace-remap",
+            self.root.as_posix(),
+        ]
+        self.assert_same_listing(archive, ["-j", "1", "--status-level", "fail"])
+
+    def test_a_listing_nextest_rejects_still_fails_without_a_manifest(self) -> None:
+        completed, document = self.list_with(*self.native(), "-j", "1", "--not-a-nextest-option")
+        self.assertEqual(1, completed.returncode)
+        self.assertIsNone(document)
+        self.assertIn("listing completion-probe failed", completed.stderr)
+
+    def test_the_projection_keeps_list_options_and_drops_run_options(self) -> None:
+        supplied = [
+            "-j", "1", "-j1", "--jobs=2", "--test-threads", "3",
+            "--status-level", "fail", "--final-status-level=none",
+            "--no-fail-fast", "--nff", "--retries", "0",
+            "--message-format", "libtest-json",
+            "--features", "x", "--run-ignored", "all", "-E", "selected",
+            "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+            "--", "--skip", "y", "-j", "4",
+        ]
+        completed = subprocess.run(
+            ["just", "_list_drop_run_flags", *supplied],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            cwd=ROOT,
+            check=True,
+        )
+        self.assertEqual(
+            [
+                "--features", "x", "--run-ignored", "all", "-E", "selected",
+                "--show-progress", "none", "--partition", "count:1/2", "-P", "ci",
+                "--", "--skip", "y", "-j", "4",
+            ],
+            completed.stdout.splitlines(),
+        )
+        self.assertIn(
+            "-j 1 -j1 --jobs=2 --test-threads 3 --status-level fail "
+            "--final-status-level=none --no-fail-fast --nff --retries 0 "
+            "--message-format libtest-json",
+            completed.stderr,
+        )
 
 
 class AuditEndToEndTests(unittest.TestCase):

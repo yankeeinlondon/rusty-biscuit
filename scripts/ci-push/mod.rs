@@ -125,6 +125,9 @@ pub trait PushSession {
     /// `None` is an unknown identity.
     fn remote_url(&self) -> Option<&str>;
     fn head(&mut self) -> Result<HeadIdentity, GitError>;
+    /// Whether the checkout departs from HEAD's committed tree: a change
+    /// status reports, or a file the index hides from status
+    /// (assume-unchanged, or skip-worktree and present).
     fn is_dirty(&mut self) -> Result<bool, GitError>;
     /// Proves one Python interpreter for every later [`PushSession::python`]
     /// call and for the gates.

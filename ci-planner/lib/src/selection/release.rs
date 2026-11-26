@@ -1,7 +1,7 @@
 //! Release comparisons: the trusted guard's verdict over a forge comparison,
 //! and the narrower diff a conforming release selects.
 //!
-//! Ports of `affected_scope.py`'s `changelog_input`, `release_comparison`,
+//! Ported from the retired Python planner's `changelog_input`, `release_comparison`,
 //! `release_diff`, and `git_is_ancestor`, and of the parts of
 //! `release_path.py` they call (`_guard` and its field checks, the
 //! `ReleasePathError` location format). Release readiness itself

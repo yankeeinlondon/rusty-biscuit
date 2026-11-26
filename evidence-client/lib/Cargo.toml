@@ -68,7 +68,8 @@ tokio = { version = "1", default-features = false, features = ["time"] }
 unicode-general-category = "1.1"
 
 [features]
-# `PendingStore::open_unflushed`, for this package's own tests only.
+# `PendingStore::open_unflushed` and `open_unrecoverable`, for this package's
+# own tests only.
 test-fixtures = []
 
 [dev-dependencies]

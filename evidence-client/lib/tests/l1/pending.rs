@@ -632,8 +632,12 @@ fn drvfs_is_recognized_from_the_mount_table() {
 
 #[cfg(windows)]
 fn icacls(path: &Path, arguments: &[&str]) {
-    let status = std::process::Command::new("icacls").arg(path).args(arguments).output().expect("icacls runs");
-    assert!(status.status.success(), "icacls {arguments:?}: {}", String::from_utf8_lossy(&status.stdout));
+    assert!(try_icacls(path, arguments), "icacls {arguments:?} failed");
+}
+
+#[cfg(windows)]
+fn try_icacls(path: &Path, arguments: &[&str]) -> bool {
+    std::process::Command::new("icacls").arg(path).args(arguments).output().expect("icacls runs").status.success()
 }
 
 #[cfg(windows)]
@@ -650,11 +654,21 @@ fn a_host_file_whose_acl_reaches_beyond_the_owner_is_refused() {
     let path = config::config_path(home.path());
     std::fs::create_dir_all(path.parent().expect("directory")).expect("directory");
     std::fs::write(&path, config_text("read-only")).expect("written");
-    let owner = format!("*{}:(F)", current_sid());
-    icacls(&path, &["/inheritance:r", "/grant:r", &owner, "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"]);
+    let user = format!("*{}", current_sid());
+    icacls(&path, &["/inheritance:r", "/grant:r", &format!("{user}:(F)"), "*S-1-5-18:(F)", "*S-1-5-32-544:(F)"]);
+    // An elevated process's new file is owned by Administrators.
+    icacls(&path, &["/setowner", &user]);
 
     let loaded = config::from_file(&path).expect("owner, SYSTEM, and Administrators only").expect("present");
     assert_eq!(loaded.access, Access::ReadOnly);
+
+    // Only an elevated process may give a file to Administrators; elsewhere
+    // the owner stays the user and this refusal goes unexercised.
+    if try_icacls(&path, &["/setowner", "*S-1-5-32-544"]) {
+        let error = config::from_file(&path).expect_err("owned by Administrators");
+        assert!(error.to_string().contains("is owned by S-1-5-32-544"), "{error}");
+        icacls(&path, &["/setowner", &user]);
+    }
 
     icacls(&path, &["/grant", "*S-1-1-0:(R)"]);
     let error = config::from_file(&path).expect_err("Everyone may read it");

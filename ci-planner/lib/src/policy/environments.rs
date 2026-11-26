@@ -1,7 +1,7 @@
 //! The environment capability table, `.github/ci/environments.json`, and the
 //! compile contracts it declares.
 //!
-//! Ports of `affected_scope.py`: `load_environments`,
+//! Ported from the retired Python planner: `load_environments`,
 //! `validate_build_contracts`, `_validate_runtime_predicates`,
 //! `_validate_producer_contract`, `_validate_compatibility`,
 //! `build_contract`, `native_environments`, `capability_gap`, and

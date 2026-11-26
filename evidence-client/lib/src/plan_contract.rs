@@ -110,7 +110,7 @@ pub fn plan_version(value: &Json, readable: &[u32]) -> Result<u32, Problem> {
 }
 
 /// A plan's stored bytes: its canonical text, without a trailing newline, as
-/// `affected_scope.py --plan-out` writes it.
+/// `ci-planner --plan-out` writes it.
 pub fn canonical_plan(value: &Json) -> String {
     canonical(value)
 }
@@ -124,7 +124,8 @@ pub fn plan_sha256(value: &Json) -> String {
 /// approval expiry is judged against (`datetime.date`).
 ///
 /// An approval is valid through its expiry day, so the first day it is
-/// expired is [`PolicyDate::next_day`] of the expiry.
+/// expired is [`PolicyDate::next_day`] of the expiry. Years have four digits,
+/// so an approval expiring on 9999-12-31 never expires.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct PolicyDate {
     year: u16,
@@ -172,25 +173,28 @@ impl PolicyDate {
         self.day
     }
 
-    /// The following day.
-    pub fn next_day(self) -> Self {
+    /// The following day, or `None` after 9999-12-31: a five-digit year is
+    /// not a date [`PolicyDate::parse`] reads back.
+    pub fn next_day(self) -> Option<Self> {
         if self.day < days_in(self.year, self.month) {
-            Self {
+            Some(Self {
                 day: self.day + 1,
                 ..self
-            }
+            })
         } else if self.month < 12 {
-            Self {
+            Some(Self {
                 month: self.month + 1,
                 day: 1,
                 ..self
-            }
-        } else {
-            Self {
+            })
+        } else if self.year < 9999 {
+            Some(Self {
                 year: self.year + 1,
                 month: 1,
                 day: 1,
-            }
+            })
+        } else {
+            None
         }
     }
 }
@@ -224,10 +228,13 @@ mod tests {
 
     #[test]
     fn the_day_after_crosses_month_and_year_boundaries() {
-        let next = |text| PolicyDate::parse(text).unwrap().next_day().to_string();
-        assert_eq!(next("2026-02-28"), "2026-03-01");
-        assert_eq!(next("2028-02-28"), "2028-02-29");
-        assert_eq!(next("2026-12-31"), "2027-01-01");
+        let next = |text| PolicyDate::parse(text).unwrap().next_day().map(|day| day.to_string());
+        assert_eq!(next("2026-02-28").as_deref(), Some("2026-03-01"));
+        assert_eq!(next("2028-02-28").as_deref(), Some("2028-02-29"));
+        assert_eq!(next("2026-12-31").as_deref(), Some("2027-01-01"));
+        assert_eq!(next("9999-12-30").as_deref(), Some("9999-12-31"));
+        // The day after the last four-digit date is not a date a reader accepts.
+        assert_eq!(next("9999-12-31"), None);
     }
 
     #[test]

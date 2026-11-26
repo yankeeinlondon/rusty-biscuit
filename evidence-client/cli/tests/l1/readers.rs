@@ -100,18 +100,6 @@ fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
 }
 
-fn projection() -> String {
-    let mut scope = serde_json::json!({"packages": ["alpha"]});
-    for name in [
-        "areas", "scheduled_areas", "area_rows", "area_slugs", "source_packages", "reverse_dependencies",
-        "full_scope", "full_scope_gates", "change_class", "preflight_os", "preflight_reason", "policy",
-        "build_owners", "build_slices", "build_artifacts", "build_runners", "job_estimate", "flags",
-    ] {
-        scope[name] = serde_json::Value::Null;
-    }
-    scope.to_string()
-}
-
 #[test]
 fn verify_refuses_invalid_input_with_exit_2_before_reading_the_authority() {
     let fixture = Fixture::new();
@@ -193,50 +181,6 @@ fn inputs_prints_each_cells_keys_without_storage() {
 }
 
 #[test]
-fn a_recorded_scope_receipt_misses_until_noted_then_writes_both_documents() {
-    let fixture = Fixture::new();
-    let plan_text = fixture.plan();
-    let plan = fixture.file("plan.json", &plan_text);
-    let scope = fixture.file("scope.json", &projection());
-    let (plan_out, scope_out, reason) = (fixture.path("plan-out.json"), fixture.path("scope-out.json"), fixture.path("reason.txt"));
-    let verify = || {
-        fixture.run(&[
-            "scope-verify", "--base", &fixture.base, "--head", &fixture.head, "--event", "push", "--plan-out",
-            &plan_out.display().to_string(), "--scope-out", &scope_out.display().to_string(), "--reason-out",
-            &reason.display().to_string(),
-        ])
-    };
-
-    let recorded = fixture.run(&["scope-record", "--plan", &plan, "--scope", &scope, "--base", &fixture.base, "--head", &fixture.head]);
-    assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
-    let receipt = String::from_utf8(recorded.stdout).expect("UTF-8");
-    assert!(receipt.ends_with("}\n") && receipt.matches('\n').count() == 1, "one canonical line: {receipt:?}");
-
-    let missed = verify();
-    assert_eq!(missed.status.code(), Some(3));
-    let why = std::fs::read_to_string(&reason).expect("reason");
-    assert!(why.starts_with("scope-missing: no scope receipt on ") && why.ends_with('\n'), "{why:?}");
-    assert_eq!(stderr(&missed), format!("scope-verify: {why}"));
-    assert!(!plan_out.exists() && !scope_out.exists());
-
-    fixture.git(&["notes", "--ref", "refs/notes/ci-local/scope", "add", "-m", receipt.trim_end(), &fixture.head]);
-    let missed = verify();
-    assert_eq!(missed.status.code(), Some(3), "the plan carries no event");
-    assert!(std::fs::read_to_string(&reason).expect("reason").starts_with("scope-event-mismatch:"));
-
-    let hit = fixture.run(&[
-        "scope-verify", "--base", &fixture.base, "--head", &fixture.head, "--plan-out", &plan_out.display().to_string(),
-        "--scope-out", &scope_out.display().to_string(),
-    ]);
-    assert_eq!(hit.status.code(), Some(0), "{}", stderr(&hit));
-    assert!(hit.stdout.is_empty());
-    let receipt: serde_json::Value = serde_json::from_str(&receipt).expect("JSON");
-    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan_out).expect("plan-out")).expect("JSON");
-    assert_eq!(written, receipt["plan"]);
-    assert!(std::fs::read(&scope_out).expect("scope-out").starts_with(b"{\"area_rows\":null,"));
-}
-
-#[test]
 fn a_version_11_plan_is_read_and_a_mislabeled_one_refused_at_its_location() {
     let fixture = Fixture::new();
     let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
@@ -255,78 +199,17 @@ fn a_version_11_plan_is_read_and_a_mislabeled_one_refused_at_its_location() {
     assert!(stderr(&output).contains(&format!("{plan}: /fresh_output_guards: invalid-plan: ")), "{}", stderr(&output));
 }
 
+/// The scope-note commands were retired with the note transport; their
+/// names are now usage errors that write nothing.
 #[test]
-fn scope_verify_replays_a_version_11_receipt() {
+fn the_retired_scope_commands_are_usage_errors() {
     let fixture = Fixture::new();
-    let mut reporting: serde_json::Value = serde_json::from_str(include_str!(
-        "../../../../scripts/ci/fixtures/resolved-plan/plan-v11-reporting.json"
-    ))
-    .expect("JSON");
-    reporting["base"] = fixture.base.clone().into();
-    reporting["head"] = fixture.head.clone().into();
-    let plan = fixture.file("plan.json", &reporting.to_string());
-    let mut projection: serde_json::Value = serde_json::from_str(&projection()).unwrap();
-    // The reporting-only package holds no dispatch work, so no projection names it.
-    projection["packages"] = serde_json::json!(["alpha", "gamma", "schematic-gen"]);
-    let scope = fixture.file("scope.json", &projection.to_string());
-    let recorded = fixture.run(&["scope-record", "--plan", &plan, "--scope", &scope, "--base", &fixture.base, "--head", &fixture.head]);
-    assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
-    let receipt = String::from_utf8(recorded.stdout).unwrap();
-    fixture.git(&["notes", "--ref", "refs/notes/ci-local/scope", "add", "-m", receipt.trim_end(), &fixture.head]);
-    let plan_out = fixture.path("plan-out.json");
-    let output = fixture.run(&[
-        "scope-verify", "--base", &fixture.base, "--head", &fixture.head, "--event", "pull_request",
-        "--plan-out", plan_out.to_str().unwrap(), "--scope-out", fixture.path("scope-out.json").to_str().unwrap(),
-    ]);
-    assert_eq!(output.status.code(), Some(0), "{}", stderr(&output));
-    let written: serde_json::Value = serde_json::from_slice(&std::fs::read(&plan_out).unwrap()).unwrap();
-    assert_eq!(written["schema_version"], 11);
-}
-
-#[test]
-fn scope_verify_leaves_an_old_plan_for_the_current_planner_to_recalculate() {
-    let fixture = Fixture::new();
-    let mut old_plan: serde_json::Value = serde_json::from_str(&fixture.plan()).unwrap();
-    old_plan["schema_version"] = serde_json::json!(8);
-    old_plan["archive_guard"] = serde_json::json!({"selected": false, "reason": "nothing eligible changed"});
-    let plan = fixture.file("plan.json", &old_plan.to_string());
-    let scope = fixture.file("scope.json", &projection());
-    let recorded = fixture.run(&[
-        "scope-record", "--plan", &plan, "--scope", &scope, "--base", &fixture.base, "--head", &fixture.head,
-    ]);
-    assert_eq!(recorded.status.code(), Some(0), "{}", stderr(&recorded));
-    let receipt = String::from_utf8(recorded.stdout).unwrap();
-    fixture.git(&["notes", "--ref", "refs/notes/ci-local/scope", "add", "-m", receipt.trim_end(), &fixture.head]);
-
-    let plan_out = fixture.path("plan-out.json");
-    let scope_out = fixture.path("scope-out.json");
-    let reason = fixture.path("reason.txt");
-    let output = fixture.run(&[
-        "scope-verify", "--base", &fixture.base, "--head", &fixture.head,
-        "--plan-out", plan_out.to_str().unwrap(), "--scope-out", scope_out.to_str().unwrap(),
-        "--reason-out", reason.to_str().unwrap(),
-    ]);
-    assert_eq!(output.status.code(), Some(3), "{}", stderr(&output));
-    assert!(!plan_out.exists() && !scope_out.exists());
-    assert!(
-        std::fs::read_to_string(reason).unwrap().starts_with("scope-schema: scope receipt carries a version 8 plan"),
-        "a stored generation is recalculated, never replayed"
-    );
-}
-
-#[test]
-fn scope_commands_refuse_unknown_events_and_unresolvable_revisions() {
-    let fixture = Fixture::new();
-    let plan = fixture.file("plan.json", &fixture.plan());
-    let scope = fixture.file("scope.json", &projection());
-    let recorded = fixture.run(&["scope-record", "--plan", &plan, "--scope", &scope, "--base", "no-such-ref", "--head", &fixture.head]);
-    assert_eq!(recorded.status.code(), Some(2), "{}", stderr(&recorded));
-    assert!(recorded.stdout.is_empty());
-    let verify = fixture.run(&[
-        "scope-verify", "--base", &fixture.base, "--head", &fixture.head, "--event", "merge_group", "--plan-out", "p", "--scope-out",
-        "s",
-    ]);
-    assert_eq!(verify.status.code(), Some(2), "{}", stderr(&verify));
+    for command in ["scope-record", "scope-verify"] {
+        let output = fixture.run(&[command, "--base", &fixture.base, "--head", &fixture.head]);
+        assert_eq!(output.status.code(), Some(2), "{command}: {}", stderr(&output));
+        assert!(output.stdout.is_empty(), "{command}");
+        assert!(stderr(&output).contains(&format!("unrecognized subcommand '{command}'")), "{}", stderr(&output));
+    }
 }
 
 fn manifest(root: &Path, sha: &str, line: &str) {

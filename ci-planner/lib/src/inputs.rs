@@ -1,12 +1,12 @@
 //! Which package owns a changed path, and which tests read it.
 //!
-//! Ports of `affected_scope.py`: `normalized_path`, `is_package_source_path`,
+//! Ported from the retired Python planner: `normalized_path`, `is_package_source_path`,
 //! `source_paths_by_package`, `suite_owner_paths`, `package_has_tests`
 //! (with `_TEST_MARKER`), `change_bucket`, `change_inventory`,
 //! `normalized_paths`, `archive_guard_eligible`, `archive_guard_triggered`,
 //! `archive_guard_selection_reason`, `worktree_reader`, `committed_reader`,
 //! `declared_source_inputs`, `test_input_references`, and
-//! `markdown_documents`. The `scripts/ci/test_inputs.py` scanner is
+//! `markdown_documents`. The retired Python test-input scanner is
 //! [`scan`].
 //!
 //! The reference passes a test-input "reader" around as a callable
@@ -50,7 +50,7 @@ static TEST_MARKER: LazyLock<Regex> = LazyLock::new(|| {
 /// Whether a package-owned path can change compiled or executed behavior
 /// (`is_package_source_path`): a `build.rs`, or a file whose lowercased
 /// suffix is in [`crate::tables::SOURCE_SUFFIXES`]. That is the table's
-/// second definition (`affected_scope.py` line 5977): the module rebinds the
+/// second definition (line 5977 of the retired Python planner): the module rebinds the
 /// name, so the first, shorter list is never read.
 ///
 /// The name is `PurePosixPath(path).name`: trailing slashes and `.`

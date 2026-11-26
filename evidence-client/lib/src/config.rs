@@ -314,11 +314,13 @@ pub(crate) fn check_private(path: &Path) -> Result<bool, EvidenceError> {
 /// anything is written to it. On Unix the creation mode (0600) already is;
 /// on Windows the file gets a protected DACL granting only the current
 /// user, `SYSTEM`, and `Administrators`, instead of whatever its directory
-/// passes down.
+/// passes down, and the current user as its owner, so it passes
+/// [`check_private`] even where Windows makes `Administrators` the default
+/// owner of new files (an elevated process).
 ///
 /// # Errors
 ///
-/// `Unavailable` when the access list cannot be set.
+/// `Unavailable` when the access list or the owner cannot be set.
 pub(crate) fn restrict_to_owner(path: &Path) -> Result<(), EvidenceError> {
     protected::restrict(path)
 }
@@ -627,10 +629,13 @@ mod protected {
 
         /// Replaces the DACL of `path` with a protected one (nothing
         /// inherited) granting full access to the current user, `SYSTEM`,
-        /// and `Administrators` only.
+        /// and `Administrators` only, and makes the current user its owner:
+        /// an elevated process's new files default to `Administrators`
+        /// ownership, which `verify` refuses.
         pub(super) fn restrict(path: &Path) -> io::Result<()> {
             let user = current_user_sid()?;
-            let sddl: Vec<u16> = format!("D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)").encode_utf16().chain(Some(0)).collect();
+            let sddl: Vec<u16> =
+                format!("O:{user}D:P(A;;FA;;;{user})(A;;FA;;;SY)(A;;FA;;;BA)").encode_utf16().chain(Some(0)).collect();
             let mut descriptor = PSECURITY_DESCRIPTOR::default();
             // SAFETY: `sddl` is NUL-terminated and outlives the call; on
             // success `descriptor` is a LocalAlloc'd descriptor freed below.
@@ -644,17 +649,16 @@ mod protected {
             }
             .map_err(error)?;
             let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
-            // SAFETY: `wide` is NUL-terminated and `descriptor` is valid
-            // until the LocalFree below.
-            let set = unsafe {
-                SetFileSecurityW(
-                    PCWSTR(wide.as_ptr()),
-                    DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                    descriptor,
-                )
-            }
-            .ok()
-            .map_err(error);
+            // The DACL goes first: it grants the user WRITE_OWNER whatever
+            // the inherited entries allowed. A process may always name its
+            // own token user as owner, so the second call needs no privilege.
+            let set = [DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION]
+                .into_iter()
+                .try_for_each(|information| {
+                    // SAFETY: `wide` is NUL-terminated and `descriptor` is
+                    // valid until the LocalFree below.
+                    unsafe { SetFileSecurityW(PCWSTR(wide.as_ptr()), information, descriptor) }.ok().map_err(error)
+                });
             let _ = unsafe { LocalFree(Some(HLOCAL(descriptor.0))) };
             set
         }

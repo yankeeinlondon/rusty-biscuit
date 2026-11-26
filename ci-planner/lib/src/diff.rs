@@ -1,7 +1,7 @@
 //! Committed diffs and the NUL argument tail.
 //!
 //! Ports of `diff_scope.parse_name_status` and `diff_scope.arguments`,
-//! `affected_scope.git_changes`, `affected_scope.expand_arguments_file`, and
+//! the retired Python planner's `git_changes` and `expand_arguments_file`, and
 //! argparse's reading of the `--deleted … --renamed-from … -- <path>…` tail;
 //! [`committed_changes`] is the gix diff of `scripts/ci-push/git.rs`.
 //!

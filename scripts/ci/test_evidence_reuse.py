@@ -1663,7 +1663,6 @@ class GateGlobalInputTests(EvidenceFixture):
             ".github/workflows/_package-ci.yml",
             ".github/workflows/_wsl-ci.yml",
             ".github/workflows/ci.yml",
-            "scripts/ci/affected_scope.py",
             ".github/actions",
         }
         for gate in schema.GATES:

@@ -253,7 +253,7 @@ class FetchTests(unittest.TestCase):
                                     lambda path, body=body: body)
 
 
-#: The shipped full plan (`affected_scope.py --resolved-plan --event
+#: The shipped full plan (`ci-planner select --resolved-plan --event
 #: workflow_dispatch --all`) executes 286 L1 cells, and each uploads these four
 #: artifacts: the run's smallest full-scope inventory.
 FULL_PLAN_L1_CELLS = 286

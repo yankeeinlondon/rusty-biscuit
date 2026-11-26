@@ -1,6 +1,6 @@
 //! L1 tests for `ci_planner::inputs`.
 //!
-//! Ports of `test_affected_scope.py`'s `ToolingPathOwnershipTests`,
+//! Ported from the retired Python planner suite's `ToolingPathOwnershipTests`,
 //! `ChangeInventoryTests`, `ChangeBucketCorpusTests`,
 //! `ArchiveGuardSelectionTests`, `ArchiveGuardConfigurationInputTests`
 //! (synthetic parts), `TestInputIndexTests`, `TranscludedPathTests`, and the
@@ -111,7 +111,7 @@ impl Workspace for Tree {
     }
 }
 
-/// `test_affected_scope.package`: a `--no-deps` metadata record.
+/// The retired Python suite's `package` helper: a `--no-deps` metadata record.
 fn package(name: &str, relative_manifest: &str, ci: Option<Json>) -> Object {
     let metadata = match ci {
         Some(ci) => Json::Object(obj! { "ci" => ci }),
@@ -127,7 +127,7 @@ fn package(name: &str, relative_manifest: &str, ci: Option<Json>) -> Object {
     }
 }
 
-/// `test_affected_scope.rust_package`: targets are `(kind, name, source)`
+/// The retired Python suite's `rust_package` helper: targets are `(kind, name, source)`
 /// with `source` under `manifest_dir`.
 fn rust_package(name: &str, manifest_dir: &str, targets: &[(&str, &str, &str)], ci: Option<Json>) -> Object {
     let mut record = package(name, &format!("{manifest_dir}/Cargo.toml"), ci);

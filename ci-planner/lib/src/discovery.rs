@@ -1,6 +1,6 @@
 //! Cargo metadata and the workspace member graph.
 //!
-//! Ports of `affected_scope.py`: `load_metadata`, `workspace_packages`,
+//! Ported from the retired Python planner: `load_metadata`, `workspace_packages`,
 //! `manifest_directory`, `declared_target_kinds`, `package_directories`,
 //! `reverse_dependency_map`, `direct_dependents`, `build_closure`,
 //! `validate_no_shadow_workspaces`, and `member_dependency_graph` with its

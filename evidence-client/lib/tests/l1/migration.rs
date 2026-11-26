@@ -326,6 +326,8 @@ fn import_keeps_collection_ids_and_bytes_and_leaves_every_note_ref_unchanged() {
     let note = collection(LINUX, &b, &fixture.tree(&b), std::slice::from_ref(&passed));
     fixture.note(&local(LINUX), &b, &note);
     fixture.note(&remote(LINUX), &b, &note);
+    // Frozen history: the retired scope-receipt ref. It names no
+    // environment, so the import neither reads it nor moves it.
     fixture.note("refs/notes/ci-local/scope", &b, b"{\"scope\":true}");
     let before = fixture.refs();
 
@@ -335,7 +337,7 @@ fn import_keeps_collection_ids_and_bytes_and_leaves_every_note_ref_unchanged() {
     assert_eq!(fixture.refs(), before, "the import never moves a note ref");
     assert_eq!(outcome.journal.state, "reconciled");
     let refs: Vec<&str> = outcome.journal.refs.iter().map(|found| found.name.as_str()).collect();
-    assert_eq!(refs, [local(LINUX), remote(LINUX)], "the scope ref is not environment evidence");
+    assert_eq!(refs, [local(LINUX), remote(LINUX)], "a note ref that names no environment is not read");
     assert_eq!(disposition(&outcome, &id(&passed), &local(LINUX)), "imported");
     let note_blob = fixture.git(&["hash-object", "--stdin"], Some(&note));
     assert_eq!(disposition(&outcome, &note_blob, &remote(LINUX)), "duplicate");

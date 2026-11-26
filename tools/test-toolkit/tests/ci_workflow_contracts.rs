@@ -676,7 +676,7 @@ fn the_package_matrix_is_scope_derived_not_static() {
     );
     let area = workflow("_area-ci.yml");
     // The four disjoint sets, forwarded verbatim. Nothing here re-derives or
-    // re-partitions them: `affected_scope.row_sets` is the only producer.
+    // re-partitions them: the planner's `row_sets` is the only producer.
     for set in ["test", "check", "lint", "wsl"] {
         assert!(
             area.contains(&format!("{set}-rows: ${{{{ toJSON(fromJSON(inputs.rows).{set}) }}}}")),
@@ -3656,8 +3656,7 @@ fn l2_runs_on_every_environment_with_a_provisioned_backend() {
     // never a green `0 run / N skipped` cell.
     let environments = read(".github/ci/environments.json");
     assert!(
-        environments.contains("\"tmux\": {") && environments.contains("POLICY GAP")
-            || read("scripts/ci/affected_scope.py").contains("POLICY GAP"),
+        environments.contains("\"tmux\": {") && environments.contains("POLICY GAP"),
         "an unhostable L2 tier must be governed as a policy gap"
     );
 }
@@ -6679,8 +6678,7 @@ fn the_guards_eligibility_policy_agrees_across_the_language_boundary() {
             skipped.iter().any(|entry| entry == directory),
             "the scanner skips `{directory}` and the planner does not, so a change \
              under it would select a scan that then refuses every file it was given; \
-             add it to ARCHIVE_GUARD_SKIPPED_DIRS in ci-planner/lib/src/tables.rs \
-             (and scripts/ci/affected_scope.py while it remains)"
+             add it to ARCHIVE_GUARD_SKIPPED_DIRS in ci-planner/lib/src/tables.rs"
         );
     }
     let declared = skipped.len();
@@ -6709,7 +6707,6 @@ fn the_guards_eligibility_policy_agrees_across_the_language_boundary() {
     // need no entry: the guard scans them, so they select it already.
     for extra in [
         "tools/test-toolkit/justfile",
-        "scripts/ci/affected_scope.py",
         "ci-planner/lib/src/tables/suite_registry.json",
         "tools/test-toolkit/Cargo.toml",
         ".github/workflows/_package-ci.yml",
@@ -6731,7 +6728,7 @@ fn the_guards_eligibility_policy_agrees_across_the_language_boundary() {
     let root = repo_root();
     let entries = owned;
     assert_eq!(
-        9,
+        8,
         entries.len(),
         "ARCHIVE_GUARD_OWN_INPUTS declares {} entr(ies); update this contract \
          and `.github/ci/README.md` alongside the policy: {entries:?}",
@@ -7015,7 +7012,7 @@ fn no_guard_consumer_derives_its_own_source_scope() {
 /// planner's `--deleted` argument existed with no caller able to reach it,
 /// `change_inventory.deleted` was empty on every hosted and local run, and the
 /// guard had to read an absent file as "probably a deletion". Source contracts
-/// here; `scripts/ci/test_ci_local.py`, `scripts/ci/test_affected_scope.py`,
+/// here; `scripts/ci/test_ci_local.py`, `scripts/ci/test_diff_scope.py`,
 /// and repo-deps' `ci_push::tests::git` run the three boundaries against real
 /// repositories that delete and rename.
 #[test]
@@ -7299,15 +7296,6 @@ fn no_ci_python_suite_gates_a_host_tool_outside_the_shared_guard() {
          mechanism; found {suites_using_the_guard}"
     );
 
-    // Prioritized action 3 of `reviews/2026-09-15-python-test-code`: a planner
-    // that cannot resolve a full-scope plan is the loudest failure this corpus
-    // test can see, and it used to report the whole class green.
-    let scope_suite = read("scripts/ci/test_affected_scope.py");
-    assert!(
-        scope_suite.contains("the planner could not resolve a full-scope plan"),
-        "ArchiveInventoryClosureTests must fail, not skip, when the planner cannot \
-         resolve a plan"
-    );
 }
 
 /// The artifact publisher writes the owner measurement AC8 is read from, and it
@@ -8716,9 +8704,9 @@ fn the_ci_documentation_states_the_implemented_behavior() {
         // fixes/2026-09-13-cicd-redundancies, Phase 10.
         (".github/ci/README.md", "ci-reporting"),
         (".github/ci/README.md", "change_inventory"),
-        (".github/ci/README.md", "SUITE_REGISTRY"),
+        (".github/ci/README.md", "suite_registry.json"),
         ("docs/topics/ci-cd.md", "ci-reporting"),
-        ("docs/topics/ci-cd.md", "SUITE_REGISTRY"),
+        ("docs/topics/ci-cd.md", "suite_registry.json"),
         ("docs/topics/ci-cd.md", "change inventory"),
         (".claude/skills/rust-devops/ci-cd.md", "ci-reporting"),
         (".claude/skills/rust-devops/ci-cd.md", "change_inventory"),
@@ -10503,8 +10491,8 @@ fn ci_reporting_aggregates_through_ci_rollup_rather_than_reparsing_artifacts() {
 /// This half is the workflow's: with every cell reused, `package-ci` runs no
 /// leg, so the slice exists only because the coverage audit neither waits for a
 /// successful producer nor conditions its upload on one. The planner's half —
-/// that such an area is still in the fan-out at all — is
-/// `test_affected_scope.py::AllReusedAreaFanOutTests`.
+/// that such an area is still in the fan-out at all — is ci-planner's
+/// `row_sets_list_an_all_reused_area_so_it_keeps_its_audit`.
 #[test]
 fn an_all_reused_area_still_produces_its_result_slice() {
     let audit = job_block("_area-ci.yml", "  coverage-audit:");
@@ -15553,6 +15541,55 @@ fn no_workflow_runs_the_python_planner_or_the_scope_note_transport() {
         fetch.contains(r#"git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*' '^refs/notes/ci-local/scope'"#),
         "the scope job's notes fetch must exclude the retired scope receipt:\n{fetch}"
     );
+}
+
+/// The Python planner and its helpers are gone, not merely unused: no
+/// workflow, hook, recipe, or retained Python module can reach them, because
+/// the files do not exist and nothing under `scripts/ci` imports them.
+#[test]
+fn the_python_planner_and_its_helpers_are_retired() {
+    let root = repo_root();
+    for retired in [
+        root.join("scripts/ci/affected_scope.py"),
+        root.join("scripts/ci/test_affected_scope.py"),
+        root.join("scripts/ci/test_inputs.py"),
+        root.join("scripts/ci/build_key.py"),
+        root.join("scripts/ci/test_build_key.py"),
+        root.join("scripts/ci/fixtures/pre-push/affected_scope_stub.py"),
+    ] {
+        assert!(!retired.exists(), "{} is retired and must stay deleted", retired.display());
+    }
+    for entry in fs::read_dir(root.join("scripts/ci")).expect("read scripts/ci") {
+        let path = entry.expect("scripts/ci entry").path();
+        if path.extension().is_none_or(|extension| extension != "py") {
+            continue;
+        }
+        let source = fs::read_to_string(&path).expect("read a scripts/ci module");
+        for line in source.lines().map(str::trim_start) {
+            for module in ["affected_scope", "build_key", "test_inputs"] {
+                assert!(
+                    !(line.starts_with(&format!("import {module}")) || line.starts_with(&format!("from {module} "))),
+                    "{} imports the retired `{module}`: `{line}`",
+                    path.display()
+                );
+            }
+        }
+    }
+    let mut recipes = vec![read("justfile")];
+    for entry in fs::read_dir(root.join("just")).expect("read just/") {
+        let path = entry.expect("just/ entry").path();
+        if path.extension().is_some_and(|extension| extension == "just") {
+            recipes.push(fs::read_to_string(&path).expect("read a just module"));
+        }
+    }
+    for entry in fs::read_dir(root.join(".githooks")).expect("read .githooks") {
+        recipes.push(fs::read_to_string(entry.expect("a hook").path()).unwrap_or_default());
+    }
+    for source in &recipes {
+        let executable = executable_lines(source);
+        assert!(!executable.contains("affected_scope.py"), "a recipe or hook still runs the Python planner");
+        assert!(!executable.contains("build_key.py"), "a recipe or hook still runs the retired key helper");
+    }
 }
 
 /// Every job that runs `ci-planner` gets it from one of three places, and a

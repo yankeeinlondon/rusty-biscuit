@@ -7,6 +7,10 @@
 The input workspace and the plan come from `release_plan_fixture` in
 `scripts/ci/test_affected_scope.py`, whose `ReleasePlanTests` asserts the
 committed bytes; this script only writes what that function returns.
+
+Historical tool: `test_affected_scope.py` and the Python planner are retired,
+so this script works only from a checkout that still has them (last present
+at revision `41df3cce5`).
 """
 
 from __future__ import annotations

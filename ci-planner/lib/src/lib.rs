@@ -1,10 +1,11 @@
 //! The CI planner: decides which `{package, environment, gate}` cells a change
 //! requires, and projects them onto the rows the workflows dispatch.
 //!
-//! This crate is the Rust port of `scripts/ci/affected_scope.py`. Its
-//! contract is byte parity with that reference under the same inputs: the
-//! frozen corpus in `ci-planner/tests/fixtures/reference/` replays every case
-//! through [`select`] and [`apply_carried_evidence`] and compares the canonical plan
+//! This crate replaced the Python planner, `scripts/ci/affected_scope.py`
+//! (retired; last present at revision `41df3cce5`). Its contract is byte
+//! parity with that reference under the same inputs: the frozen corpus in
+//! `ci-planner/tests/fixtures/reference/` replays every case through
+//! [`select`] and [`apply_carried_evidence`] and compares the canonical plan
 //! and stdout projection byte for byte.
 //!
 //! Every read of the checkout goes through [`host::Workspace`] and every

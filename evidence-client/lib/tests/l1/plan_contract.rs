@@ -2,7 +2,9 @@
 //!
 //! Every expected problem list below was produced by running
 //! `scripts/ci/schema.py` on the same document, so each case pins the Rust
-//! port to the Python's exact text and order.
+//! port to the Python's exact text and order. The exceptions are the
+//! duplicate-identity problems, a rule the Rust validator adds; their text is
+//! the Rust validator's own.
 
 use std::path::Path;
 
@@ -345,15 +347,96 @@ const FROZEN_PLANS: &[&str] = &[
 ];
 
 #[test]
+fn duplicate_plan_identities_are_refused() {
+    let frozen = read(&biscuit_test_harness::manifest_dir!().join("../../ci-planner/tests/fixtures/reference/cases/pr-darkmatter-ci/plan.json"));
+    assert_eq!(validate_resolved_plan(&frozen, today(), false), Vec::<String>::new(), "the unedited control");
+    type Ops = &'static [(&'static str, &'static str, &'static str)];
+    let cases: &[(&str, Ops, &str)] = &[
+        (
+            "cell",
+            &[("copy", "/cells", "/cells/0")],
+            "malformed-receipt: resolved plan cells name cell darkmatter/ubuntu-latest/lint twice; one {package, environment, gate} is exactly one cell",
+        ),
+        ("package", &[("copy", "/packages", "/packages/0")], "malformed-receipt: resolved plan packages names package 'darkmatter' twice"),
+        (
+            "environment",
+            &[("copy", "/environments", "/environments/0")],
+            "malformed-receipt: resolved plan environments names environment 'ubuntu-latest' twice",
+        ),
+        ("area", &[("copy", "/areas", "/areas/0")], "malformed-receipt: resolved plan areas names area 'darkmatter' twice"),
+        (
+            "deferred environment",
+            &[("copy", "/deferred_environments", "/deferred_environments/0")],
+            "malformed-receipt: resolved plan deferred_environments names 'windows-latest' twice",
+        ),
+        (
+            "source package",
+            &[("append", "/source_packages", r#""darkmatter""#)],
+            "malformed-receipt: resolved plan source_packages names 'darkmatter' twice",
+        ),
+        (
+            "reverse dependency",
+            &[("copy", "/reverse_dependencies", "/reverse_dependencies/0")],
+            "malformed-receipt: resolved plan reverse_dependencies names 'biscuit-icon-cli' twice",
+        ),
+        (
+            "area package",
+            &[("append", "/areas/0/packages", r#""darkmatter""#)],
+            "malformed-receipt: area darkmatter packages names 'darkmatter' twice",
+        ),
+        (
+            "build owner",
+            &[("copy", "/builds", "/builds/0")],
+            "malformed-receipt: build key ",
+        ),
+        (
+            "dispatch row",
+            &[("copy", "/rows/darkmatter/test", "/rows/darkmatter/test/0")],
+            "conflicting-evidence: resolved plan rows dispatch darkmatter/",
+        ),
+    ];
+    for (name, ops, expected) in cases {
+        let problems = validate_resolved_plan(&edit(&frozen, ops), today(), false);
+        assert!(problems.iter().any(|problem| problem.starts_with(expected)), "{name}: {problems:#?}");
+    }
+}
+
+#[test]
+fn producing_and_proven_environments_are_refused_when_repeated() {
+    let frozen = read(&biscuit_test_harness::manifest_dir!().join("../../ci-planner/tests/fixtures/reference/cases/pr-darkmatter-ci/plan.json"));
+    let proven = edit(
+        &frozen,
+        &[("set", "/proven_environments", r#"[{"name":"wsl2-ubuntu","event":"push"},{"name":"wsl2-ubuntu","event":"push"}]"#)],
+    );
+    let producing = edit(
+        &frozen,
+        &[(
+            "set",
+            "/producing_environments",
+            r#"[{"name":"ubuntu-latest","for":["macos-latest"]},{"name":"ubuntu-latest","for":["macos-latest"]}]"#,
+        )],
+    );
+    for (field, plan) in [("proven_environments", proven), ("producing_environments", producing)] {
+        let problems = validate_resolved_plan(&plan, today(), false);
+        let wanted = format!("malformed-receipt: resolved plan {field} names ");
+        assert!(
+            problems.iter().any(|problem| problem.starts_with(&wanted) && problem.ends_with(" twice")),
+            "{field}: {problems:#?}"
+        );
+    }
+}
+
+#[test]
 fn frozen_plan_mutations_name_their_rule() {
     let frozen = read(&biscuit_test_harness::manifest_dir!().join("../../ci-planner/tests/fixtures/reference/cases/pr-claudine-all-os/plan.json"));
     check(
-        "duplicate cell key is not refused",
+        "duplicate cell key",
         &frozen,
         &[(r#"copy"#, r#"/cells"#, r#"/cells/0"#)],
         "2026-11-25",
         false,
         &[
+            r#"malformed-receipt: resolved plan cells name cell claudine-cli/ubuntu-latest/lint twice; one {package, environment, gate} is exactly one cell"#,
         ],
     );
     check(

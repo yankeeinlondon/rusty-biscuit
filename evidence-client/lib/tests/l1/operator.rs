@@ -980,6 +980,39 @@ fn journal_lines_carry_ids_and_no_secret_in_an_owner_only_file() {
     assert_eq!(mode_of(&path), 0o600);
 }
 
+/// A journal this client creates where new files default to
+/// `Administrators` is owned by its user and accepts entries; an existing
+/// journal owned by `Administrators` is still refused.
+#[cfg(windows)]
+#[test]
+fn a_journal_created_where_new_files_default_to_administrators_is_owned_by_this_user() {
+    use crate::common::windows_owner::{ADMINISTRATORS, make_administrators_the_default_owner};
+
+    // Not elevated, the default cannot be moved, and only the ordinary
+    // creation below is proved.
+    let forced = make_administrators_the_default_owner();
+    let home = tempfile::tempdir().expect("home");
+    let path = journal_path(home.path());
+    let entry = Entry {
+        time: NOW,
+        command: "operator usage".to_owned(),
+        outcome: "read".to_owned(),
+        resources: vec![format!("bucket:{BUCKET}")],
+        result: Json::Object(Object::new()),
+    };
+    Journal::open(&path).expect("a new journal opens").append(&entry, &[TOKEN]).expect("appends");
+    Journal::open(&path).expect("the created journal reopens").append(&entry, &[TOKEN]).expect("appends again");
+    assert_eq!(std::fs::read_to_string(&path).expect("journal").lines().count(), 2);
+
+    if forced {
+        let foreign = path.with_file_name("foreign.jsonl");
+        std::fs::write(&foreign, "").expect("a file this client did not restrict");
+        let error = Journal::open(&foreign).expect_err("owned by Administrators");
+        assert!(matches!(error, EvidenceError::InvalidInput(_)), "{error}");
+        assert!(error.to_string().contains(ADMINISTRATORS), "{error}");
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn an_unprotected_journal_or_secrets_directory_is_refused() {

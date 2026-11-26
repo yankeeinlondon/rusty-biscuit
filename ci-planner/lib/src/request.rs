@@ -1,7 +1,7 @@
 //! Typed planner requests and results, and the argument parser that builds
 //! them.
 //!
-//! [`SelectRequest`] carries what `affected_scope.py`'s argument parser
+//! [`SelectRequest`] carries what the retired Python planner's argument parser
 //! produced, already expanded (an `--arguments-file` tail is split into
 //! `files`, `deleted`, and `renamed_from`) and already checked for the flag
 //! combinations it refuses ([`SelectRequest::validate`]). Files the request
@@ -11,7 +11,7 @@
 //!
 //! [`parse_legacy_argv`] is the one parser from an argument vector to a
 //! request. The `ci-planner` CLI and the corpus replay both use it: the
-//! corpus records `affected_scope.py`'s flag surface ([`Surface::Legacy`]),
+//! corpus records the retired Python planner's flag surface ([`Surface::Legacy`]),
 //! and the CLI's `select` and `apply` subcommands are restrictions of it
 //! ([`Surface::Select`], [`Surface::Apply`]).
 
@@ -126,7 +126,7 @@ pub struct Outcome {
 }
 
 impl SelectRequest {
-    /// Refuses the flag combinations `affected_scope.py`'s `parse_args`
+    /// Refuses the flag combinations the retired Python planner's `parse_args`
     /// refuses, with its messages, as usage errors.
     ///
     /// # Errors
@@ -167,7 +167,8 @@ impl ApplyRequest {
 /// Which flags an argument vector may use.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Surface {
-    /// `affected_scope.py`'s whole flag surface, which the corpus records.
+    /// The retired Python planner's whole flag surface, which the corpus
+    /// records.
     Legacy,
     /// `ci-planner select`: selection flags and changed paths; no evidence
     /// interchange (`--apply-to`, `--accepted-cells`, `--accepted-environment`,
@@ -345,7 +346,7 @@ impl Namespace {
 /// Parses an argument vector (without the program name) into a request,
 /// reading every file it names.
 ///
-/// Byte-compatible with `affected_scope.py`'s `expand_arguments_file`,
+/// Byte-compatible with the retired Python planner's `expand_arguments_file`,
 /// `parse_args`, and the reads at the top of `main`:
 ///
 /// 1. `--arguments-file FILE` (the exact token) is replaced by FILE's

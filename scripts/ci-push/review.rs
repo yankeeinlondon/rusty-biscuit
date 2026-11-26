@@ -943,6 +943,10 @@ fn check_constraints(
 /// selection (before evidence or local bans) under the context the request
 /// was planned in. Only the first context is drafted; CI calculates every
 /// other context itself.
+///
+/// A selection planned in place is drafted only when the checkout is still
+/// the clean committed tree: an edit made while it was planned may have
+/// reached the selection, which must then not be submitted as the commit's.
 fn draft_selection(
     flow: &mut Flow<'_, '_>,
     review: &mut PushReview,
@@ -951,6 +955,19 @@ fn draft_selection(
     outcome: &Outcome,
     tree: evidence_client::git_inputs::ObjectId,
 ) {
+    if review.first.is_none() {
+        return;
+    }
+    let departed = match target.tree {
+        TreeSource::Checkout => checkout_departure(flow, target.trigger),
+        TreeSource::Temporary => None,
+    };
+    if let Some(why) = departed {
+        review.selection = Some(SelectionDraft::Withheld(format!(
+            "the checkout changed while it was planned ({why})"
+        )));
+        return;
+    }
     let Some(first) = &review.first else {
         return;
     };

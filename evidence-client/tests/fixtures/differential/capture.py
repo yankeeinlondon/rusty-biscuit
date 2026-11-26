@@ -18,6 +18,10 @@ objects and refs and the report directories its notes name; it never writes
 a ref here, never fetches, and works under `/tmp/evidence-client-differential/`,
 which it holds with a lock. The Python under `scripts/ci` is imported and
 called, never edited.
+
+Historical tool: the Python planner is retired, so capture (and `--check`) works only from a
+checkout that still has `scripts/ci/affected_scope.py` (last present at
+revision `41df3cce5`).
 """
 
 from __future__ import annotations

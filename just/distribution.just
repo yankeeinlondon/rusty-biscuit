@@ -1,8 +1,9 @@
 # Binary distribution checks (`.github/workflows/distribute-binaries.yml`).
 #
 # `distribution-test` is also what CI runs: it is `repo-deps`'s `distribution`
-# companion suite in `scripts/ci/affected_scope.py`'s `SUITE_REGISTRY`, so the
-# command a developer runs is the command CI runs.
+# companion suite in ci-planner's suite registry
+# (`ci-planner/lib/src/tables/suite_registry.json`), so the command a developer
+# runs is the command CI runs.
 
 # Run the distribution Python suites in a temporary environment holding exactly the pinned requirements
 distribution-test *args:

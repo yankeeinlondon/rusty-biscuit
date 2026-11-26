@@ -7,7 +7,7 @@ mod activation;
 mod advisory;
 mod anchor_history;
 mod anchors;
-mod append;
+mod append_protocol;
 mod attempt_proofs;
 mod capture;
 mod certify_attempt;

@@ -2,15 +2,16 @@
 //! sidecars, package CI declarations, the suite registry, and the build
 //! key's repository inputs.
 //!
-//! Ports of `affected_scope.py`: `validate_expiry`, `load_skip_policy`,
+//! Ported from the retired Python planner: `validate_expiry`, `load_skip_policy`,
 //! `applicable_skip_entries`, `load_environments`, the build-contract
 //! validators, `build_contract`, `archive_producers`, `producer_of`,
 //! `native_environments`, `capability`, `capability_gap`, `backend_hostable`,
 //! `companion_counts_problems`, `validate_suite_registry`,
 //! `validate_native_map`, `validate_package_ci`, `load_sidecars`,
 //! `validate_archive_includes`, `validate_sidecars`, `validate_source_inputs`,
-//! `package_ci_policy`, `package_area`, `just_sources`, `companion_records`,
-//! `rust_channel`, `lockfile_digest`, and `release_eligible_packages`.
+//! `package_ci_policy`, `missing_tier_sidecars`, `package_area`,
+//! `just_sources`, `companion_records`, `rust_channel`, `lockfile_digest`,
+//! and `release_eligible_packages`.
 //!
 //! Error text is the reference's, including Python's `repr` quoting, so a
 //! refusal compares byte for byte with the frozen corpus.
@@ -28,7 +29,7 @@ pub use environments::{
     validate_build_contracts,
 };
 pub use package::{
-    just_sources, load_sidecars, package_ci_policy, validate_archive_includes, validate_native_map,
+    just_sources, load_sidecars, missing_tier_sidecars, package_ci_policy, validate_archive_includes, validate_native_map,
     validate_package_ci, validate_sidecars, validate_source_inputs,
 };
 pub use suites::{companion_counts_problems, validate_suite_registry};

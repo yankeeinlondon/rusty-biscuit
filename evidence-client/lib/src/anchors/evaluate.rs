@@ -68,7 +68,7 @@ const DISPOSITIONS: &[&str] =
 const BUILD_RESULTS: &[&str] = &["success", "failure", "cancelled"];
 
 /// The logical name of `area`'s result slice: `ci-results-<slug>`, the slug
-/// spelling a nested area's `/` as `--` (`affected_scope.area_slug`).
+/// spelling a nested area's `/` as `--` (`ci_planner::projection::area_slug`).
 pub fn slice_artifact(area: &str) -> String {
     format!("ci-results-{}", area.replace('/', "--"))
 }

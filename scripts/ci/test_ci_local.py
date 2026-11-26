@@ -334,14 +334,14 @@ class CiLocalTests(unittest.TestCase):
             # this fixture tests the recipe's scheduling, not those suites.
             for suite in (
                 "test_schema.py",
-                "test_affected_scope.py",
+                "test_diff_scope.py",
+                "test_companion_suites.py",
                 "test_resolved_plan.py",
                 "test_ci_local.py",
                 "test_completion.py",
                 "test_constraints.py",
                 "test_publish_gaps.py",
                 "test_runner_loss.py",
-                "test_build_key.py",
                 "test_consolidation.py",
                 "test_evidence_index.py",
             ):
@@ -1686,16 +1686,42 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         require_tools("just", "jq", "git", enforced_by=CI_TOOLING)
 
+    #: `context` records the request it was given; a bound `apply` refuses a
+    #: decision whose head is not that context's or whose plan digest is not
+    #: the selection's bytes (the binding the real planner's
+    #: `apply_binds_a_verification_to_its_selection_and_context` and
+    #: `apply_refuses_a_passing_decision_for_another_head` prove), and
+    #: otherwise marks the decision's accepted cells reused.
     PLANNER = (
-        "import os\n"
+        "import hashlib, os\n"
         "from pathlib import Path\n"
         "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
         "    log.write(json.dumps(['planner', command, *args]) + '\\n')\n"
-        "assert command in ('select', 'apply'), sys.argv\n"
-        "source = args[args.index('--selection') + 1] if command == 'apply' else os.environ['TEST_PLAN']\n"
+        "assert command in ('select', 'context', 'apply'), sys.argv\n"
+        "value = lambda name: args[args.index(name) + 1]\n"
+        "if command == 'context':\n"
+        "    Path(value('--context-out')).write_text(json.dumps({'head': value('--head'), 'event': value('--event')}), encoding='utf-8')\n"
+        "    print(json.dumps({'publishable': False}))\n"
+        "    raise SystemExit(0)\n"
+        "source = value('--selection') if command == 'apply' else os.environ['TEST_PLAN']\n"
         "text = Path(source).read_text(encoding='utf-8')\n"
+        "if '--verification' in args:\n"
+        "    context = json.loads(Path(value('--context')).read_text(encoding='utf-8'))\n"
+        "    decision = json.loads(Path(value('--verification')).read_text(encoding='utf-8'))\n"
+        "    if decision['head'] != context['head']:\n"
+        "        sys.stderr.write(f\"evidence-binding: the verification is of head {decision['head']}, not the context's {context['head']}\\n\")\n"
+        "        raise SystemExit(1)\n"
+        "    if decision['plan_sha256'] != hashlib.sha256(Path(source).read_bytes()).hexdigest():\n"
+        "        sys.stderr.write(f\"evidence-binding: the verification is of plan {decision['plan_sha256']}\\n\")\n"
+        "        raise SystemExit(1)\n"
+        "    plan = json.loads(text)\n"
+        "    keys = ('package', 'environment', 'gate')\n"
+        "    for cell in plan['cells']:\n"
+        "        if any(all(cell[key] == accepted[key] for key in keys) for accepted in decision['accepted']):\n"
+        "            cell.update(execution='reuse', origin='local', state='reused')\n"
+        "    text = json.dumps(plan, sort_keys=True, separators=(',', ':'))\n"
         "if '--plan-out' in args:\n"
-        "    Path(args[args.index('--plan-out') + 1]).write_text(text, encoding='utf-8')\n"
+        "    Path(value('--plan-out')).write_text(text, encoding='utf-8')\n"
         "print(text)\n"
     )
     VERIFIER = (
@@ -1721,7 +1747,18 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         "    if os.environ.get('TEST_VERIFY_EXIT'):\n"
         "        sys.stderr.write('storage unavailable\\n')\n"
         "        raise SystemExit(int(os.environ['TEST_VERIFY_EXIT']))\n"
-        "    print(json.dumps({'kind': 'decision', 'accepted': [], 'rejections': [], 'blocked': []}))\n"
+        "    import hashlib\n"
+        "    from pathlib import Path\n"
+        "    args = sys.argv[2:]\n"
+        "    head = args[args.index('--head') + 1]\n"
+        "    digest = hashlib.sha256(Path(args[args.index('--plan') + 1]).read_bytes()).hexdigest()\n"
+        "    transplant = os.environ.get('TEST_TRANSPLANT', '')\n"
+        "    print(json.dumps({'kind': 'decision', 'schema_version': 1, 'scope': 'main',\n"
+        "                      'repository': {'full_name': 'yankeeinlondon/rusty-biscuit', 'id': 1131837348, 'segment': 'rb'},\n"
+        "                      'head': '1' * 40 if transplant == 'head' else head,\n"
+        "                      'plan_sha256': '9c' * 32 if transplant == 'selection' else digest,\n"
+        "                      'accepted': [{'package': 'alpha', 'environment': 'ubuntu-latest', 'gate': 'L1'}],\n"
+        "                      'rejections': [], 'blocked': []}))\n"
     )
 
     #: What the fake client's `activation` answers: the decisions the real
@@ -1739,10 +1776,13 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
     }
 
     def preview(self, authority: str | None, verify_exit: str = "",
-                activation: str = "legacy") -> tuple[subprocess.CompletedProcess, list]:
+                activation: str = "legacy", transplant: str = "") -> tuple[subprocess.CompletedProcess, list]:
         """`ci-local --plan` with `authority` (`None`: no storage configured).
 
         `activation` names one of [`DECISIONS`], or is the client's raw answer.
+        `transplant` (`head` or `selection`) makes the client's decision claim
+        another head or another selection's digest. The plan the recipe ends
+        with is returned as `result.plan`.
         """
         with tempfile.TemporaryDirectory(prefix="ci-local-preview-") as temporary:
             root = Path(temporary).resolve()
@@ -1785,16 +1825,20 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
                 "TEST_PLAN": str(plan),
                 "TEST_AUTHORITY": authority or "notes",
                 "TEST_VERIFY_EXIT": verify_exit,
+                "TEST_TRANSPLANT": transplant,
                 "TEST_ACTIVATION": json.dumps(self.DECISIONS[activation]) if activation in self.DECISIONS else activation,
                 "BISCUIT_EVIDENCE_CLIENT": str(client),
             })
             if authority is not None:
                 environment["EVIDENCE_R2_READ_BUCKET"] = "fixture"
+            written = root / "written-plan.json"
             result = subprocess.run(
-                [JUST, "--justfile", str(root / "justfile"), "ci-local", "--plan"],
+                [JUST, "--justfile", str(root / "justfile"), "ci-local", "--plan", "--plan-out", str(written)],
                 cwd=root, env=environment, capture_output=True, text=True, timeout=60,
             )
             calls = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+            result.plan = json.loads(written.read_text(encoding="utf-8")) if written.is_file() else None
+            result.head = fixture_git(root, "rev-parse", "HEAD")
             return result, calls
 
     @staticmethod
@@ -1820,13 +1864,15 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         (verify,) = [c for c in calls if c[:2] == ["evidence-client", "verify"]]
         self.assertIn("--head", verify)
         self.assertTrue(self.overlaid(calls), calls)
-        self.assertEqual([False, False], self.planned_generations(calls), "a legacy decision plans generation 10")
+        self.assertEqual([False, False, False], self.planned_generations(calls),
+                         "a legacy decision plans, keys, and overlays generation 10")
 
     def test_an_active_decision_previews_generation_11_with_reuse(self) -> None:
         result, calls = self.preview("r2", activation="active")
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertTrue([c for c in calls if c[:2] == ["evidence-client", "verify"]], calls)
-        self.assertEqual([True, True], self.planned_generations(calls), "the plan and its overlay are generation 11")
+        self.assertEqual([True, True, True], self.planned_generations(calls),
+                         "the plan, its context, and its overlay are generation 11")
         for call in (c for c in calls if c[0] == "planner"):
             self.assertEqual("11", call[call.index("--plan-generation") + 1])
 
@@ -1862,6 +1908,57 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         self.assertIn("evidence verification failed (exit 7)", result.stderr)
         self.assertIn("storage unavailable", result.stderr)
         self.assertFalse(self.overlaid(calls), calls)
+
+    @staticmethod
+    def cell_state(plan: dict, environment: str) -> tuple[str, str]:
+        (cell,) = [cell for cell in plan["cells"]
+                   if (cell["package"], cell["environment"], cell["gate"]) == ("alpha", environment, "L1")]
+        return cell["execution"], cell["state"]
+
+    def test_r2_overlays_the_whole_decision_bound_to_its_own_context(self) -> None:
+        result, calls = self.preview("r2")
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertEqual(("reuse", "reused"), self.cell_state(result.plan, "ubuntu-latest"), "the bound cell is reused")
+        self.assertRegex(result.stdout, r"alpha/ubuntu-latest/L1\s+reuse\s+local\s+reused")
+        (context,) = [c for c in calls if c[:2] == ["planner", "context"]]
+        self.assertEqual(result.head, context[context.index("--head") + 1], "the context is the receiver's own head")
+        self.assertEqual("1131837348", context[context.index("--repository-id") + 1])
+        self.assertEqual("refs/heads/main", context[context.index("--integration-ref") + 1])
+        (select,) = [c for c in calls if c[:2] == ["planner", "select"]]
+        self.assertEqual("pull_request", select[select.index("--event") + 1], "the plan's event is its context's")
+        self.assertEqual("pull_request", context[context.index("--event") + 1])
+
+    def test_r2_overlay_reselects_nothing_and_takes_no_bare_projection(self) -> None:
+        _, calls = self.preview("r2")
+        order = [c[1] if c[0] == "planner" else c[0] + " " + c[1] for c in calls
+                 if c[0] == "planner" or c[1:2] == ["verify"]]
+        self.assertEqual(["select", "context", "evidence-client verify", "apply"], order,
+                         "one selection, before the evidence; the overlay is not a selection")
+        (verify,) = [c for c in calls if c[:2] == ["evidence-client", "verify"]]
+        (apply,) = [c for c in calls if c[:2] == ["planner", "apply"]]
+        self.assertEqual(["--output", "json"], verify[-2:], "the whole decision, not the launcher's projection")
+        self.assertEqual(verify[verify.index("--plan") + 1], apply[apply.index("--selection") + 1],
+                         "the overlay reads the stored selection the decision was made for")
+        self.assertEqual("main", apply[apply.index("--scope") + 1])
+        for flag in ("--verification", "--context"):
+            self.assertIn(flag, apply)
+        for flag in ("--accepted-cells", "--evidence-rejections", "--accepted-environment"):
+            self.assertNotIn(flag, apply)
+
+    def test_a_transplanted_decision_keeps_the_pristine_plan_and_reuses_nothing(self) -> None:
+        for transplant, refusal in (("head", "the verification is of head " + "1" * 40),
+                                    ("selection", "the verification is of plan " + "9c" * 32)):
+            with self.subTest(transplant=transplant):
+                result, calls = self.preview("r2", transplant=transplant)
+                self.assertEqual(0, result.returncode, "a preview without reuse is still a preview")
+                self.assertIn("the planner refused the verification (exit 1); the preview reuses no evidence",
+                              result.stderr)
+                self.assertIn(refusal, result.stderr)
+                self.assertEqual(("execute", "pending"), self.cell_state(result.plan, "ubuntu-latest"),
+                                 "the refused decision's cell still executes")
+                pristine = json.loads(schema.canonical(PlanSurfaceTests().resolved_plan(True)))
+                self.assertEqual(pristine, result.plan, "the selection is the one planned, untouched")
+                self.assertEqual(1, len([c for c in calls if c[:2] == ["planner", "select"]]), calls)
 
 
 class PlanFedRunTests(unittest.TestCase):
@@ -2016,14 +2113,14 @@ class PlanFedRunTests(unittest.TestCase):
             shutil.copyfile(CONSTRAINTS, scripts / "constraints.py")
             for suite in (
                 "test_schema.py",
-                "test_affected_scope.py",
+                "test_diff_scope.py",
+                "test_companion_suites.py",
                 "test_resolved_plan.py",
                 "test_ci_local.py",
                 "test_completion.py",
                 "test_constraints.py",
                 "test_publish_gaps.py",
                 "test_runner_loss.py",
-                "test_build_key.py",
                 "test_consolidation.py",
                 "test_evidence_index.py",
             ):
@@ -2235,14 +2332,14 @@ class PlanFedRunTests(unittest.TestCase):
 #: interpreter fixture, so running one proves only which interpreter ran it.
 SELF_TEST_SUITES = (
     "test_schema.py",
-    "test_affected_scope.py",
+    "test_diff_scope.py",
+    "test_companion_suites.py",
     "test_resolved_plan.py",
     "test_ci_local.py",
     "test_completion.py",
     "test_constraints.py",
     "test_publish_gaps.py",
     "test_runner_loss.py",
-    "test_build_key.py",
     "test_consolidation.py",
     "test_evidence_index.py",
 )
@@ -2584,20 +2681,23 @@ REPOSITORY_ID = "1131837348"
 INTEGRATION_REF = "refs/heads/main"
 
 
-def fixture_git(root: Path, *args: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-         "-c", "commit.gpgsign=false", *args],
-        cwd=root, check=True, capture_output=True, text=True,
-        env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
-    ).stdout.strip()
-
-
 #: Variables a Git hook exports that would point a fixture's Git elsewhere.
 GIT_LOCATION_VARIABLES = (
     "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
     "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
 )
+
+
+def fixture_git(root: Path, *args: str, stdin: str | None = None) -> str:
+    # Under a hook, an exported `GIT_DIR` or `GIT_INDEX_FILE` would aim an
+    # index write at the workspace instead of `root`.
+    environment = {key: value for key, value in os.environ.items() if key not in GIT_LOCATION_VARIABLES}
+    return subprocess.run(
+        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+         "-c", "commit.gpgsign=false", *args],
+        cwd=root, check=True, capture_output=True, text=True, input=stdin,
+        env={**environment, "GIT_TERMINAL_PROMPT": "0"},
+    ).stdout.strip()
 
 
 def workspace_git(*args: str, index: Path | None = None, stdin: str | None = None) -> str:
@@ -2615,9 +2715,34 @@ def workspace_git(*args: str, index: Path | None = None, stdin: str | None = Non
     ).stdout.strip()
 
 
+_WORKSPACE_SNAPSHOT: list[str] = []
+
+
+def workspace_snapshot() -> str:
+    """The tree of the workspace's working state: every tracked and
+    nonignored untracked file as it is on disk, written to the workspace's
+    object database once per process.
+
+    The fixture commits start from it rather than from `HEAD`'s tree so the
+    scope step plans the policy, manifests, and scripts the developer is
+    about to commit, which are also the scripts its trampolines run. It goes
+    through a copy of the workspace's index so only files whose stat changed
+    are hashed; the real index is untouched.
+    """
+    if not _WORKSPACE_SNAPSHOT:
+        with tempfile.TemporaryDirectory(prefix="ci-scope-snapshot-") as temporary:
+            index = Path(temporary) / "index"
+            real_index = Path(workspace_git("rev-parse", "--path-format=absolute", "--git-path", "index"))
+            if real_index.is_file():
+                shutil.copyfile(real_index, index)
+            workspace_git("add", "-A", index=index)
+            _WORKSPACE_SNAPSHOT.append(workspace_git("write-tree", index=index))
+    return _WORKSPACE_SNAPSHOT[0]
+
+
 def workspace_commit(parent: str | None, edits: Mapping[str, str | None], message: str) -> str:
     """A commit in the workspace's own object database: `parent`'s tree (the
-    workspace's `HEAD` tree when None) with `edits` applied, each a path's
+    `workspace_snapshot` tree when None) with `edits` applied, each a path's
     new text or None to remove it.
 
     The planner reads the head's tree and the committed diff from `--repo`'s
@@ -2627,7 +2752,7 @@ def workspace_commit(parent: str | None, edits: Mapping[str, str | None], messag
     """
     with tempfile.TemporaryDirectory(prefix="ci-scope-index-") as temporary:
         index = Path(temporary) / "index"
-        workspace_git("read-tree", f"{parent or 'HEAD'}^{{tree}}", index=index)
+        workspace_git("read-tree", f"{parent}^{{tree}}" if parent else workspace_snapshot(), index=index)
         for path, text in edits.items():
             if text is None:
                 workspace_git("update-index", "--force-remove", "--", path, index=index)
@@ -2645,6 +2770,61 @@ def fixture_repository(root: Path) -> None:
     fixture_git(root, "init", "-q", "-b", "main")
     objects = Path(workspace_git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "objects"
     (root / ".git" / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+
+
+#: Blobs at least this large stay out of `HostedCheckout`'s working tree.
+#: They are images, recordings, and captured galleries that planning never
+#: reads, and they are over half the tree's bytes.
+CHECKOUT_BLOB_LIMIT = 1_000_000
+
+
+class HostedCheckout:
+    """The checkout the hosted scope job plans in (`--repo
+    "$GITHUB_WORKSPACE"`): `actions/checkout` of the head, detached, with the
+    index of the head's tree and its files on disk.
+
+    The planner treats a checkout that is not the clean committed tree of
+    `--head` as a worktree preview and shares nothing
+    (`ci-planner/docs/plan-reuse.md`), so the step cannot plan in the
+    workspace itself, whose `HEAD` is never a fixture head. One checkout
+    serves a whole test class: materializing the tree costs seconds, and a
+    two-way `read-tree` to the next head rewrites only the paths the
+    commits edit. The blobs over `CHECKOUT_BLOB_LIMIT` stay unmaterialized
+    as skip-worktree entries, as in a sparse checkout, which Git status,
+    and so the planner, reads as unchanged.
+    """
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        fixture_repository(root)
+        snapshot = workspace_commit(None, {}, "hosted checkout")
+        fixture_git(root, "read-tree", snapshot)
+        large = "".join(
+            line.split("\t", 1)[1] + "\0"
+            for line in workspace_git("ls-tree", "-r", "-l", "-z", snapshot).split("\0")
+            if line and line.split()[3] != "-" and int(line.split()[3]) >= CHECKOUT_BLOB_LIMIT
+        )
+        fixture_git(root, "update-index", "-z", "--skip-worktree", "--stdin", stdin=large)
+        # Materialized here, once, so no single test pays for it.
+        fixture_git(root, "checkout-index", "--all", "--index")
+        # Rewritten after every file is on disk, so no entry is racily clean
+        # and no planner status walk rehashes the tree.
+        fixture_git(root, "update-index", "-q", "--really-refresh")
+        fixture_git(root, "update-ref", "--no-deref", "HEAD", snapshot)
+
+    def check_out(self, head: str) -> None:
+        # Refuses, rather than overwrites, a tracked file the steps changed.
+        fixture_git(self.root, "read-tree", "-m", "-u", "HEAD", head)
+        fixture_git(self.root, "update-ref", "--no-deref", "HEAD", head)
+
+    def assert_clean(self) -> None:
+        """Nothing the steps ran wrote into the checkout, which would make
+        the next test's request a worktree preview. Checked once, when the
+        class is done, since a status walk costs as much as a planner call;
+        a changed tracked file already fails the next `check_out`."""
+        status = fixture_git(self.root, "status", "--porcelain", "--untracked-files=all")
+        if status:
+            raise AssertionError(f"the steps wrote into the hosted checkout:\n{status}")
 
 
 PLANNER_CALL = "ci-planner "
@@ -2744,12 +2924,15 @@ class WorkflowScopeStepTests(unittest.TestCase):
     spells it as a cwd-relative path); `rustup` is a counting stub first on
     PATH, since the toolchain must not be materialized by a test.
 
-    The planner reads the head's tree from the workspace's object database,
-    so the fixture's three commits — `root`, `base`, `head` — are the
-    workspace's own `HEAD` tree with one edit each, written there with no ref
-    (`workspace_commit`); the fixture repository the step runs in reads those
-    objects. A pull request diffs `base..head`; a full dispatch and a scoped
-    request (push, re-check) diff nothing.
+    The fixture's three commits — `root`, `base`, `head` — are the
+    workspace's working state (`workspace_snapshot`) with one edit each,
+    written to its object database with no ref (`workspace_commit`); the
+    fixture repository the step runs in reads those objects. The planner's
+    `--repo` is `GITHUB_WORKSPACE`, a clean checkout of the head
+    (`HostedCheckout`), as `actions/checkout` leaves it, since a checkout
+    that departs from the head is a worktree preview that shares nothing. A
+    pull request diffs `base..head`; a full dispatch and a scoped request
+    (push, re-check) diff nothing.
 
     The step runs under the Bash that `resolve_step_bash` found, never a bare
     `bash` from PATH; `BISCUIT_TEST_BASH` names one explicitly and is then the
@@ -2773,6 +2956,10 @@ class WorkflowScopeStepTests(unittest.TestCase):
             locate=lambda tool: STEP_BASH if tool == "bash" else shutil.which(tool),
         )
         cls.planner = real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY)
+        workspace = Path(tempfile.mkdtemp(prefix="ci-scope-checkout-")).resolve()
+        cls.addClassCleanup(shutil.rmtree, workspace, ignore_errors=True)
+        cls.checkout = HostedCheckout(workspace)
+        cls.addClassCleanup(cls.checkout.assert_clean)
         steps = job_run_steps(WORKFLOW, "scope")
         names = [step.name for step in steps]
         if SCOPE_STEP not in names:
@@ -2836,6 +3023,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
             root = Path(temporary).resolve()
             fixture_repository(root)
             first, base, head = (seed or self.seed_commits)()
+            self.checkout.check_out(head)
             scripts = root / "scripts" / "ci"
             scripts.mkdir(parents=True)
             # The diff parser is a real file, not a trampoline: it is the
@@ -2918,8 +3106,10 @@ class WorkflowScopeStepTests(unittest.TestCase):
                     "BISCUIT_CI_PLANNER": str(pinned),
                     "EVENT_NAME": event,
                     # The planner reads workspace metadata, CI policy, and the
-                    # commits from `--repo`; the fixture holds only the refs.
-                    "GITHUB_WORKSPACE": str(ROOT),
+                    # commits from `--repo`, a clean checkout of the head; the
+                    # fixture, the steps' working directory, holds the refs,
+                    # notes, trampolines, and scratch output.
+                    "GITHUB_WORKSPACE": str(self.checkout.root),
                     "RUNNER_TEMP": str(root),
                     # A manual run defaults to the explicit full dispatch.
                     "MODE": mode or EVENT_MODES[event],
@@ -2944,6 +3134,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
             # `${{ steps.<id>.outputs.<key> }}` env entry reads them, and an
             # output a step never wrote renders empty, as Actions does.
             outputs: dict[str, dict[str, str]] = {}
+            staged = self.scratch_paths(root)
             for index, step in enumerate(self.steps):
                 step_environment = dict(environment)
                 for name, value in step.env.items():
@@ -2972,6 +3163,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
                             outputs.setdefault(step.id, {})[key] = value
                 if result.returncode != 0 and not step.continue_on_error:
                     break
+            self.assert_scratch_is_no_planning_input(head, self.scratch_paths(root) - staged)
             run = StepRun(root, result, output, summary, call_log, self.planner)
             if expect_failure:
                 self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
@@ -2980,6 +3172,39 @@ class WorkflowScopeStepTests(unittest.TestCase):
             self.assertEqual([], schema.validate_resolved_plan(run.plan))
             self.assertEqual(head, run.plan["head"])
             return run
+
+    #: What the harness itself writes beside the steps' output: the step
+    #: scripts, the tool logs, and the trampoline's copy of the selection.
+    HARNESS_SCRATCH = re.compile(r"step-\d+\.sh|tool-calls\.log|evidence-calls\.log|pristine-copy\.json")
+
+    @staticmethod
+    def scratch_paths(root: Path) -> set[str]:
+        return {
+            path.relative_to(root).as_posix()
+            for path in root.rglob("*")
+            if path.is_file() and path.relative_to(root).parts[0] != ".git"
+        }
+
+    def assert_scratch_is_no_planning_input(self, head: str, written: set[str]) -> None:
+        """On a hosted runner the steps' working directory IS the checkout,
+        so a file they write under a top-level name the head's tree has (or
+        under `.cargo/`) that Git does not ignore would make every hosted
+        request a worktree preview. Here the two directories are apart, so
+        the rule is checked on what the steps wrote."""
+        tops = set(fixture_git(self.checkout.root, "ls-tree", "--name-only", head).splitlines()) | {".cargo"}
+        guarded = sorted(
+            path for path in written
+            if path.split("/", 1)[0] in tops and not self.HARNESS_SCRATCH.fullmatch(path)
+        )
+        if not guarded:
+            return
+        # Exit 1 is "nothing ignored", which `fixture_git` would raise on.
+        ignored = subprocess.run(
+            ["git", "check-ignore", "--no-index", "--stdin"], cwd=self.checkout.root,
+            input="\n".join(guarded) + "\n", capture_output=True, text=True, check=False,
+            env={key: value for key, value in os.environ.items() if key not in GIT_LOCATION_VARIABLES},
+        ).stdout.splitlines()
+        self.assertEqual([], sorted(set(guarded) - set(ignored)), "scratch a hosted checkout would carry as a change")
 
     @staticmethod
     def seed_commits() -> tuple[str, str, str]:
@@ -3114,7 +3339,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
             arguments = call.split()
             self.assertEqual(REPOSITORY_ID, arguments[arguments.index("--repository-id") + 1], call)
             self.assertEqual(INTEGRATION_REF, arguments[arguments.index("--integration-ref") + 1], call)
-            self.assertEqual(str(ROOT), arguments[arguments.index("--repo") + 1], call)
+            self.assertEqual(str(self.checkout.root), arguments[arguments.index("--repo") + 1], call)
         self.assertEqual(
             context.split("--repository-id", 1)[1],
             resolve.split("--repository-id", 1)[1],

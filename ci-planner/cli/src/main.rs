@@ -1,10 +1,10 @@
 //! `ci-planner`: the command-line front end of the `ci-planner` library.
 //!
 //! Stdout carries exactly one JSON document per successful run, printed as
-//! `affected_scope.py` prints it; every diagnostic goes to stderr. A refused
+//! the retired Python planner printed it; every diagnostic goes to stderr. A refused
 //! request (a flag combination or argument the parser rejects) exits 2, and
 //! any other failure (an unreadable or invalid input, a tool failure) exits 1,
-//! as the reference's `SystemExit` and `RuntimeError` do.
+//! as the reference's `SystemExit` and `RuntimeError` did.
 
 mod output;
 mod policy_date;
@@ -169,7 +169,10 @@ usage: ci-planner context --repository-id N --integration-ref REF --context-out 
 
 Takes every `select` option except --plan-out. The head's tree and the
 committed diff are read from --repo's object database; a change list that is
-not the committed diff makes the request unpublishable (partial-paths).
+not the committed diff makes the request unpublishable (partial-paths), and so
+does a checkout that is not the clean committed tree of --head
+(worktree-preview: HEAD elsewhere, or an uncommitted change to a planning
+input, reported on stderr).
 Prints {\"publishable\", \"context_sha256\", \"unpublishable\"} as one line of JSON.
 
 Options:
@@ -194,7 +197,10 @@ Takes every `select` option and the context options of `ci-planner context`
 --partial-paths), which must give the context in --context exactly. Stdout is
 what `select` prints for the same request; --plan-out receives the pristine
 selection. One line on stderr says whether the selection was reused (and from
-where) or calculated (and the miss reason).
+where) or calculated (and the miss reason). A checkout that is not the clean
+committed tree of --head is a worktree preview: it reuses nothing and writes no
+claim, and a checkout that changes while a publishable selection is
+calculated fails the command before anything is written.
 
 Options:
   --context FILE                 the request's ci_planning_context document (required)
@@ -318,6 +324,7 @@ fn run_context(args: &[String]) -> Result<(), PlanError> {
         return Err(PlanError::usage("argument --plan-out: not allowed with context; resolve writes the plan"));
     }
     let facts = adapter::committed_facts(&root, &request)?;
+    report_departure(&request, &facts);
     let prepared = adapter::prepare(&request, &flags, &facts, &FsWorkspace::new(root))?;
     output::write_text(out, "the planning context", &adapter::context_text(&prepared)?)?;
     output::print_document(&adapter::context_report(&prepared))
@@ -337,10 +344,12 @@ fn run_resolve(args: &[String]) -> Result<(), PlanError> {
         None => None,
     };
     let facts = adapter::committed_facts(&root, &request)?;
-    let workspace = FsWorkspace::new(root);
+    report_departure(&request, &facts);
+    let workspace = FsWorkspace::new(root.clone());
     let prepared = adapter::prepare(&request, &flags, &facts, &workspace)?;
     adapter::check_context_file(&prepared, &file_context, context_path)?;
     let resolved = adapter::resolve(&request, &prepared, snapshot.as_ref(), &workspace, &ProcessTools)?;
+    adapter::recheck_checkout(&resolved, &root, &request)?;
     for line in &resolved.outcome.diagnostics {
         eprintln!("{line}");
     }
@@ -356,6 +365,18 @@ fn run_resolve(args: &[String]) -> Result<(), PlanError> {
         output::write_text(path, "the resolution status", &ci_planner::doc::canonical(&resolved.report.to_json()))?;
     }
     output::print_document(&resolved.outcome.stdout)
+}
+
+/// One stderr line when the checkout is not the committed tree of the head,
+/// which makes the request a worktree preview.
+fn report_departure(request: &ci_planner::SelectRequest, facts: &adapter::CommittedFacts) {
+    if let Some(why) = &facts.departure {
+        eprintln!(
+            "ci-planner: the checkout is not the committed tree of {} ({why}); planned as a worktree preview, which \
+             shares and publishes nothing",
+            request.head
+        );
+    }
 }
 
 /// The `select` request in `split`'s remaining arguments: the checkout, the

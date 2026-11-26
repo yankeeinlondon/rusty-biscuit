@@ -348,6 +348,47 @@ fn recipes_reached_through_a_just_module_enter_the_identity() {
     assert_eq!(identity(":11", "lint"), identity(":12", "lint"), "the lint closure does not reach it");
 }
 
+/// Which planner gates (`lint`, `check`, `test`) one Just edit moves. The
+/// fixture has one recipe per CI gate, a helper `_test` reaches only through
+/// a `just` call into a module, and two recipes CI never runs; each edit is
+/// a child of the same base commit. These are the cases the retired Python
+/// planner's `just_change_gates` was compared against.
+#[test]
+fn each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it() {
+    let justfile = "import 'just/devops.just'\nset shell := ['bash', '-cu']\n\n# CI's test gate\n_test pkg *args='':\n    cargo nextest run -p {{ pkg }} -E \"$(just _tier_filter sanity)\" {{ args }}\n\n_lint pkg:\n    cargo fmt --check -p {{ pkg }}\n    cargo clippy -p {{ pkg }} -- -D warnings\n\npre-push:\n    just ci-local --l2\n";
+    let devops = "_tier_filter tier:\n    echo 'test(/(^|::)level2_/)'\n\nnotify message:\n    echo {{ message }}\n";
+    let cases: &[(&str, &str, String, &[&str])] = &[
+        ("an unreached module recipe", "just/devops.just", devops.replace("echo {{ message }}", "say {{ message }}"), &[]),
+        ("an unreached root recipe", "justfile", justfile.replace("just ci-local --l2", "just ci-local"), &[]),
+        ("a helper the test gate calls", "just/devops.just", devops.replace("level2_", "browser_"), &["test"]),
+        ("the lint recipe", "justfile", justfile.replace("-D warnings", "-W warnings"), &["lint"]),
+        ("text outside every recipe", "justfile", justfile.replace("'bash', '-cu'", "'bash', '-eu'"), &["lint", "check", "test"]),
+        ("a comment only", "justfile", justfile.replace("# CI's test gate", "# the L1 gate"), &[]),
+    ];
+    let mut stream = [blob(1, justfile), blob(2, devops), commit(10, None, &["M 100644 :1 justfile", "M 100644 :2 just/devops.just"])].concat();
+    for (index, (_, path, text, _)) in cases.iter().enumerate() {
+        let mark = 20 + u32::try_from(index).expect("few cases");
+        stream.push_str(&blob(mark, text));
+        stream.push_str(&commit(mark + 100, Some(10), &[&format!("M 100644 :{mark} {path}")]));
+    }
+    let fixture = Fixture::new(stream.as_bytes());
+    let objects = fixture.objects();
+    let paths = vec!["Cargo.toml".to_owned()];
+    let identity = |mark: &str, gate: &str| {
+        ready(gate_input_identity(&objects, &fixture.commit(mark), &paths, Some(gate))).expect("gix reads")
+    };
+
+    for (index, (label, _, _, expected)) in cases.iter().enumerate() {
+        let after = format!(":{}", 120 + index);
+        let moved: std::collections::BTreeSet<&str> = ["lint", "check", "L1", "L2", "browser"]
+            .into_iter()
+            .filter(|gate| identity(":10", gate) != identity(&after, gate))
+            .map(evidence_client::git_inputs::planner_gate_of)
+            .collect();
+        assert_eq!(moved, expected.iter().copied().collect(), "{label}");
+    }
+}
+
 #[test]
 fn a_pass_is_reused_across_docs_only_commits_and_merges_and_refused_when_an_input_moves() {
     use evidence_client::qualification::{Candidate, CandidateDocument, CommandCandidates, Plan, Source, decide_with};

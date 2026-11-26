@@ -97,6 +97,55 @@ _ci_build_for_tests:
         { printf 'BISCUIT_CI_BUILD_SHIPPED=%s\n' "${binary}" >>"${NEXTEST_ENV}"; } 2>/dev/null || true
     fi
 
+# The `build-ci-planner` Nextest setup script (`.config/nextest.toml`): build
+# this checkout's `ci-planner` exactly as `scripts/ci/ci-planner.sh calc` does
+# (same command, profile, and target directory, so the launcher's own build
+# stays a no-op) and hand repo-deps' plan-consumer tests its path as
+# `BISCUIT_CI_PLANNER`. Those tests refuse to run without it rather than let
+# the launcher compile the planner inside their 5 s budget (26 s cold).
+# A `BISCUIT_CI_PLANNER` already in the environment is a prebuilt planner
+# supplied on purpose (a toolchain-free archive run) and is passed through
+# unbuilt. Without Cargo and without one, nothing is exported and the tests
+# fail naming this script.
+_ci_planner_for_tests:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    [[ -n "${NEXTEST_ENV:-}" ]] || exit 0
+    binary="${BISCUIT_CI_PLANNER:-}"
+    if [[ -z "${binary}" ]]; then
+        if ! command -v cargo >/dev/null 2>&1; then
+            echo "build-ci-planner: cargo is not on PATH and BISCUIT_CI_PLANNER is unset; the planner tests will fail" >&2
+            exit 0
+        fi
+        # The tests run the launcher with Cargo's per-crate variables removed
+        # (`without_crate_variables`); building with any of them set would
+        # rerun `ring`'s build script and make the two builds differ.
+        while IFS= read -r name; do
+            case "${name}" in
+                CARGO | OUT_DIR | CARGO_MANIFEST_* | CARGO_PKG_* | CARGO_BIN_* | CARGO_CRATE_* \
+                    | CARGO_PRIMARY_PACKAGE | CARGO_TARGET_TMPDIR | CARGO_RUSTC_CURRENT_DIR) unset "${name}" ;;
+            esac
+        done < <(compgen -e)
+        cargo build --quiet --locked -p ci-planner-cli --bin ci-planner >&2
+        # Read as the launcher's `cargo_target_dir` reads it, without a JSON tool.
+        directory="$(cargo metadata --format-version 1 --no-deps --locked \
+            | sed -n 's/.*"target_directory"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+        directory="${directory//\\\\/\\}"
+        [[ -n "${directory}" ]] || { echo "build-ci-planner: cargo metadata named no target directory" >&2; exit 1; }
+        exe=""
+        if [[ "${OS:-}" == "Windows_NT" ]]; then exe=".exe"; fi
+        binary="${directory}/debug/ci-planner${exe}"
+    fi
+    # The launcher execs this path from Bash, which runs a command word as a
+    # path only when it contains `/`, so Cargo's `C:\…` spelling is converted.
+    binary="${binary//\\//}"
+    [[ -x "${binary}" ]] || { echo "build-ci-planner: no executable at ${binary}" >&2; exit 1; }
+    # The first launch from a new binary pays macOS's signature check (about
+    # 0.6 s) and Windows Defender's scan (about 0.45 s); pay it here, not in
+    # the first test.
+    "${binary}" --version >/dev/null 2>&1 || true
+    printf 'BISCUIT_CI_PLANNER=%s\n' "${binary}" >>"${NEXTEST_ENV}"
+
 # The `ci-build-archive-fixture` Nextest setup script (`.config/nextest.toml`):
 # produce `scripts/ci/fixtures/archive-portability` through the shipped
 # `ci-build` as `produce_fixture` in `scripts/ci-build-archive-tests.rs` does,
@@ -433,7 +482,7 @@ _archive_file_check file:
 # Which build record one `{environment, gate}` cell consumes.
 #
 # `builds` is the package's own slice of the resolved plan's build records, as
-# `affected_scope.py` projected it. One recipe rather than four copies of the
+# `ci-planner` projected it. One recipe rather than four copies of the
 # same `jq`, because the L1, L2, browser, and WSL2 legs must agree exactly about
 # which record a cell belongs to.
 #
@@ -1627,6 +1676,62 @@ _archive_drop_build_flags *args="":
         printf '%s\n' "${arg}"
     done
 
+# Print the arguments that survive a `nextest list` invocation, one per line;
+# report the dropped ones on stderr.
+#
+# Callers forward one argument list to both `_expected_manifest` and `_test`,
+# but `nextest list` rejects the options only `nextest run` accepts, so a
+# serialized diagnostic run (`-j 1`) would lose its expected-test manifest.
+# The set below is `cargo nextest run --help` minus `cargo nextest list --help`
+# (nextest 0.9.146): runner, stress and reporter options, plus `--rerun`.
+# `--message-format` is dropped too: run's values (`libtest-json`) are not
+# list's, and the manifest supplies its own. Selection, feature and archive
+# inputs, and everything after `--`, are kept.
+_list_drop_run_flags *args="":
+    #!/usr/bin/env bash
+    set -euo pipefail
+    supplied=({{ args }})
+    kept=()
+    dropped=()
+    skip_next=0
+    passthrough=0
+    for arg in ${supplied[@]+"${supplied[@]}"}; do
+        if (( passthrough == 1 )); then
+            kept+=("${arg}")
+            continue
+        fi
+        if (( skip_next == 1 )); then
+            skip_next=0
+            dropped+=("${arg}")
+            continue
+        fi
+        case "${arg}" in
+            --)
+                passthrough=1
+                kept+=("${arg}")
+                ;;
+            -j|-R|--test-threads|--jobs|--rerun|--retries|--flaky-result|--max-fail|--debugger|--tracer|--no-tests|--stress-count|--stress-duration|--failure-output|--success-output|--status-level|--final-status-level|--max-progress-running|--message-format|--message-format-version)
+                skip_next=1
+                dropped+=("${arg}")
+                ;;
+            -j?*|-R?*|--test-threads=*|--jobs=*|--rerun=*|--retries=*|--flaky-result=*|--max-fail=*|--debugger=*|--tracer=*|--no-tests=*|--stress-count=*|--stress-duration=*|--failure-output=*|--success-output=*|--status-level=*|--final-status-level=*|--max-progress-running=*|--message-format=*|--message-format-version=*)
+                dropped+=("${arg}")
+                ;;
+            --no-run|--fail-fast|--ff|--no-fail-fast|--nff|--no-capture|--no-output-indent|--hide-progress-bar|--no-input-handler)
+                dropped+=("${arg}")
+                ;;
+            *)
+                kept+=("${arg}")
+                ;;
+        esac
+    done
+    if (( ${#dropped[@]} > 0 )); then
+        echo -e "  {{ dim }}listing: dropped run-only option(s) ${dropped[*]} — they apply to the test run, not the listing{{ reset }}" >&2
+    fi
+    for arg in ${kept[@]+"${kept[@]}"}; do
+        printf '%s\n' "${arg}"
+    done
+
 # Run tests with `cargo test` or `cargo nextest run`
 #
 # ## Archive mode
@@ -1859,6 +1964,12 @@ _test pkg *args="": _storage_preflight _stage_junit_reset
 # `_tier_filter`, the same source the tier recipe reads, so expected and observed
 # are selected by one expression rather than two that can drift apart.
 #
+# `args` are the ones the caller also gives `_test`. The listing receives them
+# through `_list_drop_run_flags` (and, in archive mode, first through
+# `_archive_drop_build_flags`), so execution-only options such as `-j 1` reach
+# the run but not `nextest list`, which rejects them. `selection.test_args`
+# records them as forwarded.
+#
 # Writes `$STAGE/expected-<tier>.json`, where `$STAGE` is the staging directory
 # `_stage_junit` uses. `environment` comes from `$BISCUIT_CI_ENVIRONMENT` — the
 # same value the manifest records carry, because expectations are keyed by
@@ -1996,15 +2107,21 @@ _expected_manifest tier specs *args="":
 
         filter="$(just _tier_filter '{{ tier }}' "${package}")"
         selection=(-p "${package}")
-        list_args=(${extra[@]+"${extra[@]}"} ${forwarded[@]+"${forwarded[@]}"})
+        candidate_args=(${extra[@]+"${extra[@]}"} ${forwarded[@]+"${forwarded[@]}"})
         if (( archive_mode == 1 )); then
             selection=()
             filter="package(${package}) & (${filter})"
-            list_args=()
+            candidate_args=()
             while IFS= read -r kept_arg; do
-                list_args+=("${kept_arg}")
+                candidate_args+=("${kept_arg}")
             done < <(just _archive_drop_build_flags ${extra[@]+"${extra[@]}"} ${forwarded[@]+"${forwarded[@]}"})
         fi
+        # The same list reaches `_test`, which keeps its execution options;
+        # only the listing loses them.
+        list_args=()
+        while IFS= read -r kept_arg; do
+            list_args+=("${kept_arg}")
+        done < <(just _list_drop_run_flags ${candidate_args[@]+"${candidate_args[@]}"})
         # One package: the expression actually applied. Several: the tier's own,
         # because there is no single applied expression to honestly name.
         if (( ${#entries[@]} == 1 )); then

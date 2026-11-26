@@ -1,6 +1,6 @@
 //! What current policy requires beyond an anchor's coverage: the port of
-//! `affected_scope.apply_policy_delta`'s per-environment decision and of
-//! `inherited_blockers`, which reopens an inherited cell that published
+//! `ci_planner::selection::anchors::apply_policy_delta`'s per-environment
+//! decision and of `inherited_blockers`, which reopens an inherited cell that published
 //! evidence requires to execute.
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -1,6 +1,6 @@
 //! Selection: which cells a change requires.
 //!
-//! Ports of `affected_scope.py`'s `calculate_scope` and everything it
+//! Ported from the retired Python planner's `calculate_scope` and everything it
 //! schedules with: `package_cells`, `schedule_environments`,
 //! `producing_environments`, `derive_build_records`, the post-merge anchor
 //! and policy-delta rules, release readiness and comparison, and `main`'s

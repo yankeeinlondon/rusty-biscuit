@@ -48,7 +48,7 @@ MARKER = "ACCEPTED GAP"
 POLICY_LINK = ".github/ci/environments.json"
 
 #: The fields a gap must carry to be published as accepted. The planner
-#: (`affected_scope.gap_record`) always emits them for a governed gap; their
+#: (`ci-planner`'s `selection::cells::gap_record`) always emits them for a governed gap; their
 #: absence means the record is not one the planner produced.
 REQUIRED_GOVERNANCE = ("owner", "reason", "expiry")
 

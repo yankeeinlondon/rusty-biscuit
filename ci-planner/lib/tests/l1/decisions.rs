@@ -135,6 +135,38 @@ mod selections {
         assert!(refusal(validate_selection(text.as_bytes(), today())).contains("schema-version"));
     }
 
+    /// `bytes` as canonical selection text after appending a copy of the
+    /// first record of the array at `collection` (a `/`-separated path).
+    fn repeating_first(bytes: &[u8], collection: &str) -> Vec<u8> {
+        let mut plan = evidence_client::canonical::load_strict(bytes, 1 << 24).unwrap();
+        let mut target = &mut plan;
+        for member in collection.split('/') {
+            target = target.as_object_mut().and_then(|object| object.get_mut(member)).unwrap();
+        }
+        let items = target.as_array_mut().unwrap();
+        items.push(items[0].clone());
+        canonical_plan(&plan).into_bytes()
+    }
+
+    #[test]
+    fn duplicate_identities_are_refused_before_a_selection_exists() {
+        let darkmatter: &[u8] = include_bytes!("../../../tests/fixtures/reference/cases/pr-darkmatter-ci/plan.json");
+        assert_eq!(selection(darkmatter).cells().len(), 9, "the unedited control");
+        for (collection, expected) in [
+            ("cells", "resolved plan cells name cell darkmatter/ubuntu-latest/lint twice"),
+            ("packages", "resolved plan packages names package 'darkmatter' twice"),
+            ("environments", "resolved plan environments names environment 'ubuntu-latest' twice"),
+            ("areas", "resolved plan areas names area 'darkmatter' twice"),
+            ("deferred_environments", "resolved plan deferred_environments names 'windows-latest' twice"),
+            ("reverse_dependencies", "resolved plan reverse_dependencies names 'biscuit-icon-cli' twice"),
+            ("builds", "build key 2187259d95106429 has two owners"),
+            ("rows/darkmatter/test", "resolved plan rows dispatch darkmatter/macos-latest/L1 from both"),
+        ] {
+            let text = refusal(validate_selection(&repeating_first(darkmatter, collection), today()));
+            assert!(text.contains(expected), "{collection}: {text}");
+        }
+    }
+
     #[test]
     fn malformed_bytes_are_refused() {
         for bytes in [&b""[..], b"null", b"[]", b"{\"schema_version\":10}", b"{"] {
@@ -440,4 +472,3 @@ mod overlay {
         assert!(refusal(apply_evidence(&selection, &context(), &decisions, today())).contains("another test filter"));
     }
 }
-

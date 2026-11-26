@@ -4893,9 +4893,11 @@ fn the_shipped_capability_table_names_what_closes_its_l2_gaps() {
 /// Removes the variables Cargo sets for the crate under test (`CARGO`,
 /// `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, …) from a child that runs Cargo.
 ///
+/// The planner runs `cargo metadata`, which should see what a shell would.
 /// `ring`'s build script reruns when `CARGO_MANIFEST_DIR` changes, so a
-/// launcher build that inherited them would recompile the planner's TLS stack
-/// on every test run, and again on the next build from a shell.
+/// planner build with them set would recompile its TLS stack, and again on
+/// the next build from a shell; the `build-ci-planner` setup script removes
+/// the same variables before it builds.
 fn without_crate_variables(command: &mut std::process::Command) -> &mut std::process::Command {
     for (name, _) in std::env::vars_os() {
         let Some(text) = name.to_str() else { continue };
@@ -4934,10 +4936,12 @@ fn launcher_bash() -> Option<PathBuf> {
 /// normal invocation path.
 ///
 /// The unit fixtures build plan JSON by hand, which cannot catch the planner
-/// emitting a shape the reader rejects. The launcher builds this checkout's
-/// planner with Cargo, or runs the one `BISCUIT_CI_PLANNER` names, so an
-/// archived run never depends on a path fixed at compile time. Skipped on a
-/// Windows host without Git for Windows rather than failing.
+/// emitting a shape the reader rejects. The launcher runs the planner
+/// `BISCUIT_CI_PLANNER` names, which the `build-ci-planner` Nextest setup
+/// script builds from this checkout before any test starts; without it the
+/// launcher would compile the planner inside this test's budget, so the test
+/// refuses instead. Skipped on a Windows host without Git for Windows rather
+/// than failing.
 #[test]
 fn the_real_planners_plan_rolls_up() {
     let Some(bash) = launcher_bash() else {
@@ -4948,6 +4952,12 @@ fn the_real_planners_plan_rolls_up() {
         eprintln!("the checkout is not present; skipping the end-to-end plan fixture");
         return;
     };
+    assert!(
+        env::var_os("BISCUIT_CI_PLANNER").is_some_and(|path| !path.is_empty()),
+        "BISCUIT_CI_PLANNER is unset: run this test through `cargo nextest`, whose \
+         `build-ci-planner` setup script (.config/nextest.toml) builds the planner and \
+         sets it, or set it to a built ci-planner yourself"
+    );
     let output = without_crate_variables(&mut std::process::Command::new(bash))
         .current_dir(&root)
         .args([

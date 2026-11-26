@@ -15,7 +15,7 @@ Python process. `test_schema.py` fails when that file drifts from this module.
 
 ## Notes
 
-`affected_scope.py` emits the resolved plan, `local_evidence.py` verifies
+`ci-planner` emits the resolved plan, `local_evidence.py` verifies
 receipts against it per cell, and the Rust rollup reads it through `--plan`.
 All three are on this contract; `verified_environment` survives only as the
 version-1 reader.
@@ -36,8 +36,8 @@ the version again stayed 1.
 
 Version 2 makes the plan self-sufficient for the two operations CI performs on
 a carried scope receipt without re-selecting anything: applying verified
-evidence (`affected_scope.apply_accepted_cells`) and projecting the legacy
-`scope.json` (`legacy_scope_document`). It adds the plan-level `environments`
+evidence (`apply_accepted_cells` in the retired Python planner) and projecting
+the legacy `scope.json` (`legacy_scope_document`). It adds the plan-level `environments`
 table the cells were resolved against, per-package `l1_include_slow` and the
 non-gating `exclusion`, and per-cell `reusable`. They are required, and the
 version moved, because a version-1 receipt lacks them: it now misses as
@@ -237,7 +237,7 @@ UNRECORDED_MEASUREMENT = "not recorded (v1 receipt)"
 ENVIRONMENTS = ("ubuntu-latest", "windows-latest", "macos-latest", "wsl2-ubuntu")
 
 #: The GitHub events a plan can be resolved for, as `github.event_name` spells
-#: them. `affected_scope.EVENT_NAMES` is this tuple.
+#: them. ci-planner's `tables::EVENT_NAMES` is this tuple.
 EVENTS = ("pull_request", "push", "schedule", "workflow_dispatch")
 
 #: A cell's gate. `check` and `lint` are compile-time gates; the rest are test
@@ -555,7 +555,7 @@ RESOLVED_PLAN_FIELDS: dict[str, bool] = {
     #: environment's comparison anchor is and why (`COVERAGE_ANCHOR_FIELDS`).
     #: Optional and absent on every other event, so no other plan changes.
     "coverage_anchors": False,
-    #: Present exactly on a release-readiness plan (`affected_scope.py
+    #: Present exactly on a release-readiness plan (`ci-planner select
     #: --release-packages-file`): the candidates it selected, the named
     #: packages it refused as release-ineligible, and the environments of its
     #: table that own no cell (`RELEASE_SCOPE_FIELDS`). Optional and absent on
@@ -3500,7 +3500,7 @@ def blocking_evidence_problems(label: str, value: Any, keys: tuple[str, ...] = (
     """Every reason `value` is not a blocking disposition, located under `label`.
 
     The one validator for the shape, whether it rides on a plan cell or on an
-    entry of `affected_scope.py --blocking-evidence`, which also carries the
+    entry of `ci-planner apply --blocking-evidence`, which also carries the
     cell `keys`. Members are closed. `references` is nonempty and unique:
     a disposition no observation stands behind cannot block or explain
     anything. Problems carry no rejection code; a plan reader prefixes one.
@@ -4111,8 +4111,8 @@ def validate_scope_receipt(document: Any) -> list[str]:
     """Every reason `document` is not a valid scope receipt, or an empty list.
 
     Structural validity only: the identity comparison against an event's
-    `{base, head, tree}` is the verifier's, because only it knows the event.
-    Each problem begins with a code from [`SCOPE_REJECTIONS`].
+    `{base, head, tree}` was the retired verifier's, because only it knew the
+    event. The receipt is read now only as history. Each problem begins with a code from [`SCOPE_REJECTIONS`].
     """
     problems = _keys("scope receipt", document, SCOPE_RECEIPT_FIELDS, "scope-malformed")
     if problems:

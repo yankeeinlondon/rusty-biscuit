@@ -11,7 +11,11 @@ plan written by `--plan-out`, its stdout projection, its exit status, and its
 error. `--check` rebuilds each case's sandbox from those records alone and
 replays today's Python over it, with every subprocess answered from the
 tapes, so the replay needs no network, no Cargo, and no history. The Rust
-planner replays the same records. See README.md.
+planner replays the same records (`just reference-replay`). See README.md.
+
+Historical tool: the Python planner is retired, so this script works only
+from a checkout that still has `scripts/ci/affected_scope.py` (last present
+at revision `41df3cce5`).
 
     python3 -I ci-planner/tests/fixtures/reference/capture.py                 # recapture every case
     python3 -I ci-planner/tests/fixtures/reference/capture.py --case NAME     # recapture one case

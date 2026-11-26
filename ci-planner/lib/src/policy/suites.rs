@@ -1,7 +1,7 @@
 //! The suite registry (`tables::suite_registry`) judged on its own and
 //! against the packages that claim its suites.
 //!
-//! Ports of `affected_scope.py`: `companion_counts_problems` and
+//! Ported from the retired Python planner: `companion_counts_problems` and
 //! `validate_suite_registry`.
 
 use std::collections::BTreeMap;

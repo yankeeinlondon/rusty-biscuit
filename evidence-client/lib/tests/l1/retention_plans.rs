@@ -410,6 +410,28 @@ fn plans_cited_only_by_digest_are_kept() {
     assert!(later.preserved.iter().any(|entry| entry.key == promoted));
 }
 
+/// The production rollout records this certificate before plan publication
+/// starts, so a clean store must certify complete coverage: nothing withheld.
+#[test]
+fn a_clean_store_is_certified_with_nothing_withheld_and_every_plan_counted() {
+    let world = world();
+    let (selection, selection_sha) = world.plan("selection");
+    let (promoted, promoted_sha) = world.plan("promoted");
+    let published = world.publish(&lookup(&shape(2, 1), &selection_sha, T0));
+    let (key, bytes) = boundary(3, &promoted_sha);
+    world.store.insert(&key, bytes);
+
+    let certificate = world.sweep_at(T0);
+
+    let coverage = plans(&certificate);
+    assert_eq!(coverage.withheld, Vec::<String>::new(), "{certificate:?}");
+    assert_eq!((coverage.lookups.retained, coverage.lookups.deleted, coverage.conflicts), (1, 0, 0), "{coverage:?}");
+    assert_eq!((coverage.bytes.cited, coverage.bytes.unreferenced, coverage.bytes.deleted), (2, 0, 0), "{coverage:?}");
+    assert!(certificate.complete && certificate.deleted.is_empty(), "{certificate:?}");
+    assert_eq!(certificate.preserved.len(), 3, "the lookup and both plans: {certificate:?}");
+    assert!(world.has(&selection) && world.has(&promoted) && world.has(&published));
+}
+
 #[test]
 fn orphan_uploads_are_marked_first_and_deleted_a_day_later() {
     let world = world();

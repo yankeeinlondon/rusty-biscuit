@@ -3,7 +3,7 @@
 //! evidence that reopens it, and the reconciliation of dependents across
 //! merged selections.
 //!
-//! Ports of `affected_scope.py`'s `merge_selections`, `coverage_contract`,
+//! Ported from the retired Python planner's `merge_selections`, `coverage_contract`,
 //! `required_contracts`, `contract_cells`, `inherited_candidates`,
 //! `inherited_probe`, `inherited_blockers`, `evidence_authority`,
 //! `client_blockers`, `apply_policy_delta`, `reconcile_selected_dependents`,

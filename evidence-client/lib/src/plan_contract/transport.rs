@@ -576,7 +576,9 @@ impl SelectionClaim {
         );
         if let Some(earliest) = self.exclusion_expiries.iter().map(|exclusion| exclusion.expiry).min() {
             require(
-                self.next_policy_boundary.is_some_and(|boundary| boundary <= earliest.next_day()),
+                // An exclusion expiring on 9999-12-31 never expires, so it
+                // bounds nothing.
+                earliest.next_day().is_none_or(|limit| self.next_policy_boundary.is_some_and(|boundary| boundary <= limit)),
                 "/next_policy_boundary",
                 "must be no later than the day after the earliest exclusion expiry",
             );

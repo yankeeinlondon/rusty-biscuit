@@ -215,8 +215,8 @@ mod misses {
         let boundary = context.next_policy_boundary().expect("the fixture's approvals expire");
         let fresh = published(&context, &bytes);
         let mut eve = today();
-        while eve.next_day() < boundary {
-            eve = eve.next_day();
+        while let Some(next) = eve.next_day().filter(|next| *next < boundary) {
+            eve = next;
         }
         assert!(matches!(admit(&context, &snapshot(vec![fresh.clone()]), eve), Admission::Hit { .. }), "{eve}");
         assert_eq!(

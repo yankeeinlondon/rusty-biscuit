@@ -22,4 +22,5 @@ mod originals;
 pub use authority::*;
 pub use export::{ExportAction, ExportedNote, GitNotes, NoteRepository, export_notes};
 pub use import::{ImportMode, ImportOutcome, ImportRequest, ImportSources, import_notes};
+pub use notes::Revisions;
 pub use originals::{ArtifactReader, HostedArtifacts, NoArtifacts};

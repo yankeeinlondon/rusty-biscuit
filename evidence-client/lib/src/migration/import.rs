@@ -25,10 +25,9 @@ use crate::pending::{BundleStatus, PendingManifest, PendingStore, SourceContext,
 use crate::qualification::Plan;
 use crate::recording::{CollectionRecords, bundle_manifest};
 use crate::retention::scan::put_content_named;
-use crate::scope::Revisions;
 use crate::storage::{ETag, ObjectKey, ObjectStore, PutOutcome};
 
-use super::notes::{NoteSource, environment_refs, notes_of};
+use super::notes::{NoteSource, Revisions, environment_refs, notes_of};
 use super::originals::{ArtifactReader, Originals, Retrieved};
 use super::Authority;
 

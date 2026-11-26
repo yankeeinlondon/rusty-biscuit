@@ -9,6 +9,7 @@ launcher accepts, refuses, and projects.
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -176,11 +177,23 @@ class RunTests(FakeBinary):
 
 
 class VerifyTests(FakeBinary):
+    PLAN = b'{"cells":[]}'
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.plan = self.directory / "plan.json"
+        self.plan.write_bytes(self.PLAN)
+
+    def bound(self, **members) -> dict:
+        """`DECISION` bound to this suite's plan, head, and `main`, then `members`."""
+        return {**DECISION, "repository": {"full_name": "yankeeinlondon/rusty-biscuit", "id": 1131837348, "segment": "rb"},
+                "plan_sha256": hashlib.sha256(self.PLAN).hexdigest(), "head": "b" * 40, "scope": "main", **members}
+
     def verify(self, **kwargs):
-        return evidence_client.verify("plan.json", "a" * 40, "b" * 40, ".", env=self.env, **kwargs)
+        return evidence_client.verify(self.plan, "a" * 40, "b" * 40, ".", env=self.env, **kwargs)
 
     def test_the_decision_is_projected_onto_the_python_verifiers_shapes(self) -> None:
-        self.answer(json.dumps(DECISION))
+        self.answer(json.dumps(self.bound()))
         rejections_file = self.directory / "rejected.json"
         accepted, rejections, blocked = self.verify(rejections_out=rejections_file)
         self.assertEqual(DECISION["accepted"], accepted)
@@ -193,26 +206,43 @@ class VerifyTests(FakeBinary):
         self.assertTrue(Path(call[call.index("--plan") + 1]).is_absolute(), call)
 
     def test_a_pull_request_or_branch_scope_is_passed_through(self) -> None:
-        self.answer(json.dumps(DECISION))
+        self.answer(json.dumps(self.bound(scope="prs/12")))
         self.verify(pull_request=12)
+        self.answer(json.dumps(self.bound(scope="branches/" + "c" * 64)))
         self.verify(branch="refs/heads/topic")
         first, second = self.calls()
         self.assertEqual("12", first[first.index("--pull-request") + 1])
         self.assertEqual("refs/heads/topic", second[second.index("--branch") + 1])
 
     def test_a_malformed_decision_raises(self) -> None:
+        bound = self.bound()
         cases = {
-            "wrong kind": {**DECISION, "kind": "cutover_reading"},
-            "no blocked": {key: value for key, value in DECISION.items() if key != "blocked"},
-            "blocked without a reason": {**DECISION, "blocked": [{"package": "a", "environment": "e", "gate": "L1"}]},
-            "accepted not a list": {**DECISION, "accepted": {}},
-            "rejection not a string": {**DECISION, "rejections": [1]},
+            "wrong kind": {**bound, "kind": "cutover_reading"},
+            "no blocked": {key: value for key, value in bound.items() if key != "blocked"},
+            "blocked without a reason": {**bound, "blocked": [{"package": "a", "environment": "e", "gate": "L1"}]},
+            "accepted not a list": {**bound, "accepted": {}},
+            "rejection not a string": {**bound, "rejections": [1]},
         }
         for name, document in cases.items():
             with self.subTest(name):
                 self.answer(json.dumps(document))
                 with self.assertRaises(EvidenceClientError):
                     self.verify()
+
+    def test_a_decision_bound_to_another_request_projects_nothing(self) -> None:
+        cases = {
+            "another plan": (self.bound(plan_sha256="9c" * 32), {}),
+            "another head": (self.bound(head="1" * 40), {}),
+            "another repository": (self.bound(repository={**self.bound()["repository"], "id": 7}), {}),
+            "no binding": (DECISION, {}),
+            "another scope": (self.bound(scope="prs/12"), {}),
+            "main for a pull request": (self.bound(), {"pull_request": 12}),
+        }
+        for name, (document, kwargs) in cases.items():
+            with self.subTest(name):
+                self.answer(json.dumps(document))
+                with self.assertRaises(EvidenceClientError):
+                    self.verify(**kwargs)
 
     def test_an_unavailable_store_raises_with_its_exit(self) -> None:
         self.answer("", exit_code=7, stderr="storage unavailable")
@@ -458,13 +488,19 @@ class CommandLineTests(FakeBinary):
         self.assertEqual(2, raised.exception.code)
 
     def test_verify_prints_the_accepted_cells_and_writes_the_rejections(self) -> None:
-        self.answer(json.dumps(DECISION))
+        plan = self.directory / "p.json"
+        plan.write_bytes(b"{}")
+        self.answer(json.dumps({**DECISION, "head": "b", "scope": "main", "plan_sha256": hashlib.sha256(b"{}").hexdigest(),
+                                "repository": {"id": evidence_client.REPOSITORY_ID}}))
         rejected = self.directory / "rejected.json"
-        code, stdout, _ = self.main("verify", "--plan", "p.json", "--base", "a", "--head", "b",
+        code, stdout, _ = self.main("verify", "--plan", str(plan), "--base", "a", "--head", "b",
                                     "--rejections", str(rejected))
         self.assertEqual(0, code)
         self.assertEqual(DECISION["accepted"], json.loads(stdout))
         self.assertTrue(rejected.is_file())
+        self.answer(json.dumps(DECISION))
+        code, stdout, _ = self.main("verify", "--plan", str(plan), "--base", "a", "--head", "b")
+        self.assertEqual((evidence_client.EXIT_UNAVAILABLE, ""), (code, stdout), "an unbound decision accepts nothing")
 
     def test_a_failed_verify_exits_nonzero_with_the_reason_and_prints_nothing(self) -> None:
         self.answer("", exit_code=7, stderr="storage unavailable")

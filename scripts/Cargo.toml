@@ -16,10 +16,8 @@ publish = false
 #
 # `build-tools` is the middle level, for `ci-plan` and `ci-build`. `ci-build`
 # answers build keys (`ci-build key`, the same XXH64 `ci-planner` computes in
-# process) and produces CI's build archives; the Python reference planner,
-# `affected_scope.py`, still computes its planned build keys through it.
-# Putting it behind `local-tools` would make answering a hash compile sniff's
-# duckdb and gix closure:
+# process) and produces CI's build archives. Putting it behind `local-tools`
+# would make answering a hash compile sniff's duckdb and gix closure:
 #     cargo run -p repo-deps \
 #       --no-default-features --features build-tools --bin ci-build
 #
@@ -207,16 +205,16 @@ tiers = ["L1"]
 companion-suites = [
     "artifact-publisher",
     "distribution",
-    "test_affected_scope.py",
     "test_artifact_binding.py",
     "test_artifact_dirs.py",
-    "test_build_key.py",
     "test_build_status.py",
     "test_ci_local.py",
     "test_ci_planner_launcher.py",
+    "test_companion_suites.py",
     "test_completion.py",
     "test_constraints.py",
     "test_cross_check.py",
+    "test_diff_scope.py",
     "test_evidence_client.py",
     "test_evidence_retirement.py",
     "test_evidence_reuse.py",
@@ -234,8 +232,8 @@ companion-suites = [
     "test_setup_evidence_client.py",
     "test_storage_sample.py",
 ]
-# `ci-rollup`'s and `ci-build`'s round-trip tests run the real planner through
-# `scripts/ci/ci-planner.sh`, which builds it with Cargo, and the planner opens
-# the workspace with `cargo metadata`. Environments without a toolchain render a
+# `ci-rollup`'s and `ci-build`'s round-trip tests run the real planner, which
+# the `build-ci-planner` Nextest setup script builds with Cargo before they
+# start, and the planner opens the workspace with `cargo metadata`. Environments without a toolchain render a
 # governed ACCEPTED GAP instead of a red cell.
 requires-toolchain = true

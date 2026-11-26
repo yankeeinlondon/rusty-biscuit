@@ -1,4 +1,5 @@
-//! A port of `affected_scope.py::{parse_just_recipes, just_recipe_closure}`.
+//! A port of the retired Python planner's
+//! `affected_scope.py::{parse_just_recipes, just_recipe_closure}`.
 //!
 //! The Python is regular-expression based; this is a hand-written matcher for
 //! the same three patterns (`JUST_HEADER`, the header-dependency pattern, and

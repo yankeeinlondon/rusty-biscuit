@@ -129,6 +129,25 @@ impl CheckoutInspector for GitCheckout {
         }
         let mut facts = CheckoutFacts { head, tree, expected_tree, linked, ..CheckoutFacts::default() };
         parse_status(&status.stdout, &mut facts);
+
+        // Status never compares a file whose index entry is flagged
+        // assume-unchanged, or skip-worktree with the file present, so a
+        // local edit hidden that way would pass every check. Such a file is
+        // one status cannot vouch for, so it counts as differing from the
+        // index. A sparse checkout's absent skip-worktree path is no edit.
+        let flagged = run(git(checkout).args(["ls-files", "-v", "-z"]), "the index flags")?;
+        if !flagged.status.success() {
+            return Err(EvidenceError::Unavailable(format!(
+                "git ls-files failed in {}: {}",
+                checkout.display(),
+                String::from_utf8_lossy(&flagged.stderr).trim()
+            )));
+        }
+        for path in hidden_from_status(&flagged.stdout, checkout) {
+            if !facts.modified.contains(&path) {
+                facts.modified.push(path);
+            }
+        }
         Ok(facts)
     }
 }
@@ -159,6 +178,22 @@ fn parse_status(bytes: &[u8], facts: &mut CheckoutFacts) {
             }
         }
     }
+}
+
+/// The paths `git ls-files -v -z` tags as hidden from status: a lowercase
+/// tag is assume-unchanged, `S` is skip-worktree (hidden only when its file
+/// exists under `checkout`).
+fn hidden_from_status(bytes: &[u8], checkout: &Path) -> Vec<String> {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|entry| entry.len() > 2 && entry[1] == b' ')
+        .filter_map(|entry| {
+            let path = String::from_utf8_lossy(&entry[2..]).into_owned();
+            let hidden = entry[0].is_ascii_lowercase()
+                || (entry[0] == b'S' && checkout.join(&path).symlink_metadata().is_ok());
+            hidden.then_some(path)
+        })
+        .collect()
 }
 
 /// Whether `path` lies inside one of the declared output directories.

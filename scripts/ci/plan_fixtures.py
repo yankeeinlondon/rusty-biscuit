@@ -10,7 +10,7 @@ hand-writing them in four places would guarantee they drift from the cells they
 claim to serve.
 
 [`finalize_plan`] derives all of them from the cells, the same way
-`affected_scope` does. It is deliberately a plain fixture helper: the real
+`ci-planner` does. It is deliberately a plain fixture helper: the real
 derivation reads the environment table's build contracts, the shipped baseline
 file, and digests through `ci-build`, none of which a document fixture has or
 needs.

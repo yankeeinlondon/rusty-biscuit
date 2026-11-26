@@ -76,55 +76,116 @@ fn run_git(path: &Path, args: &[&str]) {
     assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
 }
 
+/// The fixture repository: a shared, read-only build for most tests, or a
+/// private one for a test that writes to it.
 struct Repository {
-    _dir: tempfile::TempDir,
+    _dir: Option<tempfile::TempDir>,
     path: PathBuf,
     commits: BTreeMap<String, ObjectId>,
+    trees: BTreeMap<String, String>,
+}
+
+/// Writes `STREAM` into a new repository at `path` and its marks beside it.
+fn build(path: &Path) {
+    std::fs::create_dir(path).expect("repo dir");
+    run_git(path, &["init", "-q"]);
+    let marks: BTreeMap<&str, usize> = STREAM.iter().enumerate().map(|(index, entry)| (entry.0, index + 1)).collect();
+    let mut stream = String::new();
+    for (name, from, merge, changes) in STREAM {
+        stream.push_str(&format!(
+            "commit refs/heads/{name}\nmark :{}\ncommitter Fixture <fixture@example.com> 0 +0000\ndata {}\n{name}\n",
+            marks[name],
+            name.len()
+        ));
+        if let Some(from) = from {
+            stream.push_str(&format!("from :{}\n", marks[from]));
+        }
+        if let Some(merge) = merge {
+            stream.push_str(&format!("merge :{}\n", marks[merge]));
+        }
+        for change in *changes {
+            stream.push_str(change);
+            stream.push('\n');
+        }
+        stream.push('\n');
+    }
+    let mut child = git(path)
+        .args(["fast-import", "--quiet"])
+        .arg(format!("--export-marks={}", path.join("marks").display()))
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("git fast-import");
+    child.stdin.take().expect("stdin").write_all(stream.as_bytes()).expect("stream");
+    assert!(child.wait().expect("fast-import").success(), "fast-import");
 }
 
 impl Repository {
-    fn new() -> Self {
+    /// The build every test that only reads the repository shares. Each test
+    /// is its own process, and a `git` start costs tens of milliseconds on
+    /// Windows, so it is built once per build of this test binary (which
+    /// holds `STREAM`), beside the binary, by the first process to take the
+    /// key's lock, and renamed into place; earlier keys' builds are removed.
+    fn shared() -> Self {
+        use std::hash::{Hash as _, Hasher as _};
+        let exe = std::env::current_exe().expect("test binary");
+        let metadata = std::fs::metadata(&exe).expect("test binary metadata");
+        let mut hasher = std::collections::hash_map::DefaultHasher::new();
+        (&exe, metadata.len(), metadata.modified().expect("modification time")).hash(&mut hasher);
+        let key = format!("{:016x}", hasher.finish());
+        let parent = exe.parent().expect("binary directory").join("evidence-client-release-comparison-repositories");
+        let shared = parent.join(&key);
+        if !shared.is_dir() {
+            std::fs::create_dir_all(&parent).expect("shared repository directory");
+            let lock = std::fs::File::create(parent.join(format!("{key}.lock"))).expect("shared repository lock");
+            lock.lock().expect("lock the shared repository");
+            if !shared.is_dir() {
+                let building = tempfile::tempdir_in(&parent).expect("temp dir");
+                build(&building.path().join("repo"));
+                std::fs::rename(building.keep(), &shared).expect("put the shared repository in place");
+                for entry in std::fs::read_dir(&parent).expect("shared repositories").flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    let other = name.get(..16).is_some_and(|prefix| prefix != key);
+                    if other && name.len() == 16 {
+                        let _ = std::fs::remove_dir_all(entry.path());
+                    } else if other && name.len() == 21 && name.ends_with(".lock") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+        Self::load(None, shared.join("repo"))
+    }
+
+    /// A repository of this test's own, which it may write to.
+    fn private() -> Self {
         let dir = tempfile::tempdir().expect("temp dir");
         let path = dir.path().join("repo");
-        std::fs::create_dir(&path).expect("repo dir");
-        run_git(&path, &["init", "-q"]);
-        let marks: BTreeMap<&str, usize> = STREAM.iter().enumerate().map(|(index, entry)| (entry.0, index + 1)).collect();
-        let mut stream = String::new();
-        for (name, from, merge, changes) in STREAM {
-            stream.push_str(&format!(
-                "commit refs/heads/{name}\nmark :{}\ncommitter Fixture <fixture@example.com> 0 +0000\ndata {}\n{name}\n",
-                marks[name],
-                name.len()
-            ));
-            if let Some(from) = from {
-                stream.push_str(&format!("from :{}\n", marks[from]));
-            }
-            if let Some(merge) = merge {
-                stream.push_str(&format!("merge :{}\n", marks[merge]));
-            }
-            for change in *changes {
-                stream.push_str(change);
-                stream.push('\n');
-            }
-            stream.push('\n');
-        }
-        let marks_file = path.join("marks");
-        let mut child = git(&path)
-            .args(["fast-import", "--quiet"])
-            .arg(format!("--export-marks={}", marks_file.display()))
-            .stdin(Stdio::piped())
-            .spawn()
-            .expect("git fast-import");
-        child.stdin.take().expect("stdin").write_all(stream.as_bytes()).expect("stream");
-        assert!(child.wait().expect("fast-import").success(), "fast-import");
-        let ids: BTreeMap<String, String> = std::fs::read_to_string(&marks_file)
+        build(&path);
+        Self::load(Some(dir), path)
+    }
+
+    fn load(dir: Option<tempfile::TempDir>, path: PathBuf) -> Self {
+        let ids: BTreeMap<String, String> = std::fs::read_to_string(path.join("marks"))
             .expect("marks")
             .lines()
             .filter_map(|line| line.split_once(' '))
             .map(|(mark, id)| (mark.to_owned(), id.to_owned()))
             .collect();
-        let commits = marks.iter().map(|(name, mark)| ((*name).to_owned(), ObjectId(ids[&format!(":{mark}")].clone()))).collect();
-        Self { _dir: dir, path, commits }
+        let commits: BTreeMap<String, ObjectId> = STREAM
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.0.to_owned(), ObjectId(ids[&format!(":{}", index + 1)].clone())))
+            .collect();
+        // Read in-process rather than by a `git rev-parse` per tree.
+        let objects = GixObjects::open(&path).expect("open fixture");
+        let trees = commits
+            .iter()
+            .map(|(name, id)| {
+                let tree = ready(evidence_client::GitObjects::commit_tree(&objects, id)).expect("read").expect("a commit");
+                (name.clone(), tree.0)
+            })
+            .collect();
+        Self { _dir: dir, path, commits, trees }
     }
 
     fn id(&self, name: &str) -> ObjectId {
@@ -132,8 +193,7 @@ impl Repository {
     }
 
     fn tree(&self, name: &str) -> String {
-        let output = git(&self.path).args(["rev-parse", &format!("{}^{{tree}}", self.id(name).0)]).output().expect("rev-parse");
-        String::from_utf8(output.stdout).expect("hex").trim().to_owned()
+        self.trees[name].clone()
     }
 }
 
@@ -230,7 +290,10 @@ struct World {
 }
 
 fn world() -> World {
-    let repo = Repository::new();
+    world_over(Repository::shared())
+}
+
+fn world_over(repo: Repository) -> World {
     let git = GixObjects::open(&repo.path).expect("open fixture");
     let world = World {
         repo,
@@ -542,19 +605,32 @@ fn comparison_is_ordinary_unless_the_exact_app_account_authored_it() {
 
 #[test]
 fn comparison_refuses_a_retargeted_base_or_foreign_repository() {
-    for change in [
-        (|pull: &mut ReleasePull| pull.base_ref = "release".to_owned()) as fn(&mut ReleasePull),
-        |pull| pull.base_repository_id = 1,
-        |pull| pull.facts.head_repository_id = 1,
-        |pull| pull.facts.head_repository_id = 0,
-    ] {
-        let world = world();
-        world.record();
-        let mut pull = world.open_pull("P");
-        change(&mut pull);
-        world.serve(pull);
-        assert_eq!(outcome(&world.pull_request("P")), failed(ComparisonReason::AssociationMismatch));
-    }
+    refuses_an_association_change(|pull| pull.base_ref = "release".to_owned());
+}
+
+// Each association change builds its own world, so each is its own test.
+#[test]
+fn comparison_refuses_a_foreign_base_repository() {
+    refuses_an_association_change(|pull| pull.base_repository_id = 1);
+}
+
+#[test]
+fn comparison_refuses_a_foreign_head_repository() {
+    refuses_an_association_change(|pull| pull.facts.head_repository_id = 1);
+}
+
+#[test]
+fn comparison_refuses_an_unknown_head_repository() {
+    refuses_an_association_change(|pull| pull.facts.head_repository_id = 0);
+}
+
+fn refuses_an_association_change(change: fn(&mut ReleasePull)) {
+    let world = world();
+    world.record();
+    let mut pull = world.open_pull("P");
+    change(&mut pull);
+    world.serve(pull);
+    assert_eq!(outcome(&world.pull_request("P")), failed(ComparisonReason::AssociationMismatch));
 }
 
 #[test]
@@ -798,7 +874,7 @@ fn comparison_push_fetches_an_absent_pull_request_head() {
 #[test]
 fn comparison_git_fetch_makes_the_pull_request_head_readable() {
     // The candidate holds main only; its origin also holds refs/pull/7/head.
-    let world = world();
+    let world = world_over(Repository::private());
     run_git(&world.repo.path, &["update-ref", &format!("refs/pull/{PR}/head"), &world.repo.id("P").0]);
     let candidate = world.repo.path.parent().expect("temp dir").join("candidate");
     std::fs::create_dir(&candidate).expect("candidate dir");

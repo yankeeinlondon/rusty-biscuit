@@ -6,10 +6,10 @@
 //! planner `ci-push` runs in process plans for real, with only the host's
 //! CI environment scheduled unless a test names another. It also commits
 //! the real evidence helpers `ci-push` runs (`scripts/ci/local_evidence.py`,
-//! `observation_notes.py`, and the helper modules they import) and, as
-//! `scripts/ci/affected_scope.py`, the constants module those helpers import
-//! (`scripts/ci/fixtures/pre-push/affected_scope_stub.py`). `main` is on a
-//! bare `origin.git`; `feature` is checked out one commit ahead.
+//! `observation_notes.py`, and the helper modules they import) and the
+//! gate-input policy `local_evidence.py` reads beside itself
+//! (`scripts/ci/gate-input-policy.json`). `main` is on a bare `origin.git`;
+//! `feature` is checked out one commit ahead.
 //!
 //! `ci-push` runs with a cleared environment: `PATH` is the stub directory
 //! (`just`, `gh`, `sniff`, and `cargo` copies of `ci-push-test-tool`; the
@@ -45,7 +45,7 @@ pub const PROHIBITION_REASON: &str = "do not rerun WSL for this branch";
 /// more processes (20–50 ms each on Windows) that no assertion reads.
 const FIXTURE_GITCONFIG: &str = "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n";
 
-const AFFECTED_SCOPE_MODULE: &str = include_str!("../../ci/fixtures/pre-push/affected_scope_stub.py");
+const GATE_INPUT_POLICY: &str = include_str!("../../ci/gate-input-policy.json");
 
 /// The host's CI environment, as `ci-push` derives it.
 pub fn host_environment() -> &'static str {
@@ -203,7 +203,7 @@ pub fn real_python() -> PathBuf {
 fn repository_template(python: &Path, scheduled: &[&str]) -> PathBuf {
     use std::hash::Hasher as _;
     let mut files = ci_helpers();
-    files.push(("scripts/ci/affected_scope.py".to_owned(), AFFECTED_SCOPE_MODULE.to_owned()));
+    files.push(("scripts/ci/gate-input-policy.json".to_owned(), GATE_INPUT_POLICY.to_owned()));
     // The helpers' bytecode must never dirty the tree.
     files.push((".gitignore".to_owned(), "__pycache__/\n".to_owned()));
     files.push(("README.md".to_owned(), "base\n".to_owned()));
@@ -963,12 +963,11 @@ impl Evidence {
 
     /// The `ci-local` harness (`stage_ci_local_harness`): the real recipe
     /// imported by a harness justfile, the real `constraints.py`, no-op
-    /// self-test suites, and a planner that logs `ci-local …` (to
-    /// [`RECIPE_PLANNER_LOG`]) and answers only `--apply-to`, by running the
-    /// real Python planner the recipe still calls inside the stub's own
-    /// interpreter (so a projection costs one interpreter start, as the
-    /// recipe's real call does). `recipe` is the path of the repository's
-    /// `just/ci-local.just`, spelled by the calling test.
+    /// self-test suites, and a planner launcher that logs `ci-local …` (to
+    /// [`RECIPE_PLANNER_LOG`]) and answers only `carried project --plan FILE`,
+    /// through a `ci-push-test-tool` copy installed as `ci-planner`.
+    /// `recipe` is the path of the repository's `just/ci-local.just`,
+    /// spelled by the calling test.
     pub fn stage_ci_local_harness(&self, recipe: &Path) {
         // Bash's directory leads: on Windows it is Git's `usr\bin`, whose
         // `env`, `cygpath`, and coreutils must win over any a `just` or `jq`
@@ -1007,12 +1006,9 @@ impl Evidence {
         // The recipe runs the planner through `scripts/ci/ci-planner.sh`; a
         // test has no built `ci-planner`, so the stand-in logs the call,
         // refuses anything but the projection of a fed plan, and projects
-        // with the Python planner's `--apply-to` under this host's real
-        // Python (a test may stub `python3` itself). `run_module`, unlike
-        // running the file, reads and keeps compiled bytecode beside it (the
-        // repository ignores `__pycache__/`): compiling its 6,000 lines costs
-        // about 0.15 s per push on native Windows.
-        let quote = |path: &Path| format!("'{}'", path.to_str().unwrap().replace('\\', "/"));
+        // with a `ci-push-test-tool` copy that links the planner library.
+        self.add_stub("ci-planner", json!({ "project_plan": true }));
+        let planner = self.tools.tool("ci-planner");
         write(
             &harness,
             "scripts/ci/ci-planner.sh",
@@ -1023,13 +1019,8 @@ impl Evidence {
                  \x20   echo 'ci-local selected scope although the hook fed it a plan' >&2\n\
                  \x20   exit 1\n\
                  fi\n\
-                 exec {python} -c 'import runpy, sys\n\
-                 sys.path.insert(0, sys.argv[1])\n\
-                 sys.argv = [\"affected_scope.py\", \"--apply-to\", sys.argv[2]]\n\
-                 sys.dont_write_bytecode = False\n\
-                 runpy.run_module(\"affected_scope\", run_name=\"__main__\", alter_sys=True)' {helpers} \"$4\"\n",
-                python = quote(&real_python()),
-                helpers = quote(&helpers),
+                 exec '{planner}' project --plan \"$4\"\n",
+                planner = planner.to_str().unwrap().replace('\\', "/"),
             ),
         );
     }
@@ -1259,6 +1250,31 @@ impl Evidence {
     /// staging variables, and with `interpreter` and its argument `prefix`
     /// handed over as `BISCUIT_CI_PYTHON` and its NUL-terminated prefix file.
     pub fn run_recipe(&self, plan: &str, interpreter: &Path, prefix: &[&str]) -> RecipeRun {
+        let (run, reports, plan_out) = self.start_recipe(plan, interpreter, prefix);
+        let mut reports = read_tree(&reports);
+        // The capture's build facts, which a hook-fed run always writes;
+        // their values are this host's toolchain, so only presence is
+        // compared (`test_ci_local.py` checks the fields).
+        assert!(reports.remove("build-facts.json").is_some(), "{}", run);
+        RecipeRun {
+            outcome: GateOutcome {
+                code: run.code,
+                reports,
+            },
+            plan_out: std::fs::read_to_string(&plan_out).ok(),
+            run,
+        }
+    }
+
+    /// As [`Self::run_recipe`], for a run the recipe refuses before any gate:
+    /// the run and the reports it staged.
+    pub fn run_refused_recipe(&self, plan: &str, interpreter: &Path) -> (Run, BTreeMap<String, String>) {
+        let (run, reports, _) = self.start_recipe(plan, interpreter, &[]);
+        (run, read_tree(&reports))
+    }
+
+    /// The recipe run and its reports and plan-out paths.
+    fn start_recipe(&self, plan: &str, interpreter: &Path, prefix: &[&str]) -> (Run, PathBuf, PathBuf) {
         use repo_deps::ci_push::python;
         let staging = self.root().join("recipe-staging");
         let reports = staging.join(REPORTS_DIRECTORY);
@@ -1279,20 +1295,7 @@ impl Evidence {
             .env("BISCUIT_CI_PLAN_IN", &plan_in)
             .env(python::PYTHON_VARIABLE, interpreter)
             .env(python::PYTHON_ARGS_FILE_VARIABLE, &prefix_file);
-        let run = run(command, b"");
-        let mut reports = read_tree(&reports);
-        // The capture's build facts, which a hook-fed run always writes;
-        // their values are this host's toolchain, so only presence is
-        // compared (`test_ci_local.py` checks the fields).
-        assert!(reports.remove("build-facts.json").is_some(), "{}", run);
-        RecipeRun {
-            outcome: GateOutcome {
-                code: run.code,
-                reports,
-            },
-            plan_out: std::fs::read_to_string(&plan_out).ok(),
-            run,
-        }
+        (run(command, b""), reports, plan_out)
     }
 
     /// The plan the review resolves for `event` from `base` to `head` in the
@@ -1777,9 +1780,7 @@ fn ci_helpers() -> Vec<(String, String)> {
     let mut copied = std::collections::BTreeSet::new();
     let mut files = Vec::new();
     while let Some(module) = pending.pop() {
-        // The checkout's `affected_scope` is the constants stub, written
-        // separately.
-        if module == "affected_scope" || !copied.insert(module.clone()) {
+        if !copied.insert(module.clone()) {
             continue;
         }
         let file = format!("{module}.py");

@@ -546,6 +546,39 @@ fn dirtiness_counts_untracked_files_but_not_ignored_ones() {
     assert!(fixture.repository().is_dirty().unwrap());
 }
 
+/// Status skips an assume-unchanged entry, and a skip-worktree entry whose
+/// file is present, without comparing the file; either hides a local edit,
+/// so the checkout is not its committed tree. A sparse checkout's absent
+/// skip-worktree path is no edit, and the unflagged clean checkout is the
+/// control.
+#[test]
+fn dirtiness_counts_a_file_the_index_hides_from_status() {
+    let fixture = Fixture::new();
+    fixture.write("policy.json", "committed\n");
+    fixture.write("sparse.txt", "committed\n");
+    fixture.commit("first");
+    let clean = fixture.repository().is_dirty().unwrap();
+
+    fixture.git(&["update-index", "--assume-unchanged", "policy.json"]);
+    fixture.write("policy.json", "local edit\n");
+    let assume_unchanged = fixture.repository().is_dirty().unwrap();
+    fixture.git(&["update-index", "--no-assume-unchanged", "policy.json"]);
+    fixture.git(&["update-index", "--skip-worktree", "policy.json"]);
+    let skip_worktree = fixture.repository().is_dirty().unwrap();
+    fixture.git(&["update-index", "--no-skip-worktree", "policy.json"]);
+    fixture.write("policy.json", "committed\n");
+    let restored = fixture.repository().is_dirty().unwrap();
+
+    fixture.git(&["update-index", "--skip-worktree", "sparse.txt"]);
+    std::fs::remove_file(fixture.root.join("sparse.txt")).unwrap();
+    let sparse_absent = fixture.repository().is_dirty().unwrap();
+
+    assert_eq!(
+        (clean, assume_unchanged, skip_worktree, restored, sparse_absent),
+        (false, true, true, false, false)
+    );
+}
+
 /// Every transport command run, recorded before it is passed on.
 struct Recording<R> {
     inner: R,

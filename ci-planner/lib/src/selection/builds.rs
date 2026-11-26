@@ -1,7 +1,7 @@
 //! Build records: the archives the plan's executing test cells consume, and
 //! the reporting generation's pre-overlay requirement rows.
 //!
-//! Ports of `affected_scope.py`'s `build_identity`, `compatibility_reason`,
+//! Ported from the retired Python planner's `build_identity`, `compatibility_reason`,
 //! `derive_build_records`, `archive_demand`, `fresh_output_guards`,
 //! `requirement_row`, `reporting_only_records`, and `prune_build_records`.
 

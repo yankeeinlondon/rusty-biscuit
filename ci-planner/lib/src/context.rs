@@ -389,7 +389,7 @@ fn approval_state(environments: &[Object], skips: &Object) -> Result<(String, Op
         "gaps" => Json::Array(gap_list),
         "skips" => Json::Array(skip_entries.into_iter().map(|(_, entry)| entry).collect()),
     };
-    let boundary = expiries.into_iter().min().map(PolicyDate::next_day);
+    let boundary = expiries.into_iter().min().and_then(PolicyDate::next_day);
     Ok((identity(&canonical(&Json::Object(state))), boundary))
 }
 
@@ -435,7 +435,7 @@ pub fn selection_claim(context: &PreparedContext, outcome: &Outcome) -> Result<O
     };
     crate::admission::check_plan_against_context(&outcome.plan, shared)?;
     let text = canonical_plan(&outcome.plan);
-    let exclusion_boundary = outcome.exclusion_expiries.iter().map(|exclusion| exclusion.expiry).min().map(PolicyDate::next_day);
+    let exclusion_boundary = outcome.exclusion_expiries.iter().map(|exclusion| exclusion.expiry).min().and_then(PolicyDate::next_day);
     let next_policy_boundary = match (context.next_policy_boundary, exclusion_boundary) {
         (Some(left), Some(right)) => Some(left.min(right)),
         (left, right) => left.or(right),

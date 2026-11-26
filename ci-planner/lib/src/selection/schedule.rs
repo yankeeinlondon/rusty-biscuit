@@ -1,7 +1,7 @@
 //! Which environments a run plans: the event split and the producers a
 //! scheduled guest needs.
 //!
-//! Ports of `affected_scope.py`'s `environment_events`,
+//! Ported from the retired Python planner's `environment_events`,
 //! `schedule_environments`, and `producing_environments`.
 
 use std::collections::BTreeSet;

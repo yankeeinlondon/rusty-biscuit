@@ -1,6 +1,6 @@
 //! Dispatch projections of a resolved plan.
 //!
-//! Ports of `affected_scope.py`: `attach_rows`, `outcome_fields`,
+//! Ported from the retired Python planner: `attach_rows`, `outcome_fields`,
 //! `classify_preflight`, `row_sets`, `enforce_output_budgets`,
 //! `build_owner_matrix`, `archive_builds`, `guard_owner_accounting`,
 //! `fresh_output_guard_demand`, `build_slices`, `estimate_jobs`,
@@ -47,7 +47,8 @@ pub const FRESH_OUTPUT_PACKAGE: &str = "schematic-gen";
 /// The plan is validated, then its cell-derived fields are recomputed exactly
 /// as `apply_accepted_cells` recomputes them after an overlay with no
 /// evidence: `rows` (through [`attach_rows`], so the budgets are enforced),
-/// then [`outcome_fields`] with the plan's own `evidence_rejections`, then
+/// then [`outcome_fields`] with the plan's own `evidence_rejections` (none
+/// when that optional field is absent), then
 /// [`guard_owner_accounting`]. For a plan the planner wrote, the recomputed
 /// plan equals the input.
 ///
@@ -82,10 +83,11 @@ pub fn project_workflow(plan: &Json, today: PolicyDate) -> Result<Outcome> {
         }
     }
     let environments = objects(array(&projected, "environments")?, "environments")?;
-    let rejections = string_list(
-        array(&projected, "evidence_rejections")?,
-        "evidence_rejections",
-    )?;
+    // Optional in the plan contract: a valid plan without it has none.
+    let rejections = match projected.get("evidence_rejections") {
+        None => Vec::new(),
+        Some(_) => string_list(array(&projected, "evidence_rejections")?, "evidence_rejections")?,
+    };
     let full_scope = field(&projected, "full_scope")?
         .as_bool()
         .is_some_and(|value| value);

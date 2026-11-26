@@ -49,14 +49,6 @@
     "counts": "vitest",
     "counts_args": "--reporter=json --outputFile={out}"
   },
-  "test_affected_scope.py": {
-    "owner": "repo-deps",
-    "kind": "companion",
-    "environment": "ubuntu-latest",
-    "recipe": "python3 scripts/ci/suite_runner.py test_affected_scope.py",
-    "counts": "json",
-    "counts_args": "--counts-out {out}"
-  },
   "test_artifact_binding.py": {
     "owner": "repo-deps",
     "kind": "companion",
@@ -70,14 +62,6 @@
     "kind": "companion",
     "environment": "ubuntu-latest",
     "recipe": "python3 scripts/ci/suite_runner.py test_artifact_dirs.py",
-    "counts": "json",
-    "counts_args": "--counts-out {out}"
-  },
-  "test_build_key.py": {
-    "owner": "repo-deps",
-    "kind": "companion",
-    "environment": "ubuntu-latest",
-    "recipe": "python3 scripts/ci/suite_runner.py test_build_key.py",
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },
@@ -105,6 +89,14 @@
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },
+  "test_companion_suites.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_companion_suites.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
   "test_completion.py": {
     "owner": "repo-deps",
     "kind": "companion",
@@ -126,6 +118,14 @@
     "kind": "companion",
     "environment": "ubuntu-latest",
     "recipe": "python3 scripts/ci/suite_runner.py test_cross_check.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_diff_scope.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_diff_scope.py",
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },

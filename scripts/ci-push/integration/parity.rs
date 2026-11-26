@@ -310,6 +310,36 @@ fn the_real_recipe_skips_a_cell_its_plan_reuses() {
     fixture.assert_ci_local_never_selected();
 }
 
+/// A constraint recorded after the hook reviewed the plan still binds: the
+/// recipe rechecks the work it is about to run here against the store, after
+/// the fed plan's evidence was applied, and runs no gate.
+#[test]
+fn the_real_recipe_refuses_a_fed_plan_a_later_constraint_forbids() {
+    let fixture = Evidence::without_repository();
+    fixture.stage_ci_local_harness(
+        &biscuit_test_harness::manifest_dir!()
+            .parent()
+            .unwrap()
+            .join("just/ci-local.just"),
+    );
+    let plan = relabel(include_str!(
+        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
+    ));
+    fixture.recipe_just(TestGate::Pass, TestGate::Pass);
+    fixture.add_stub("python3", fixture.interpreter_stub(&[]));
+    fixture.prohibit(&fixture.constraints, fixture.environment);
+
+    let (run, reports) = fixture.run_refused_recipe(&plan, &fixture.tools.tool("python3"));
+
+    run.assert_exit(1);
+    run.assert_says("a recorded execution constraint forbids; nothing was run");
+    for gate in ["_lint", "_test"] {
+        assert!(!fixture.just_ran(gate), "{gate}: {:?}", fixture.just_calls());
+    }
+    assert!(reports.is_empty(), "a refused run staged {:?}", reports.keys());
+    fixture.assert_ci_local_never_selected();
+}
+
 // The hook's receipt and publication contract, gated by the modeled recipe.
 
 #[rstest]
@@ -1325,6 +1355,50 @@ fn an_unstaged_policy_edit_never_reaches_the_committed_plan() {
     );
     run.assert_says("temporary worktree");
     fixture.assert_no_leftover_worktree();
+}
+
+/// The same policy edit hidden from status by an index flag still never
+/// reaches the plan: status cannot vouch for a flagged file, so the hook
+/// plans the committed table in a temporary worktree, as for the visible
+/// edit above.
+fn a_hidden_policy_edit_never_reaches_the_committed_plan(flag: &str) {
+    let fixture = publishing(Evidence::new());
+    let other = crate::workspace::other_environment(fixture.environment);
+    let table = ".github/ci/environments.json";
+    let flagged = std::process::Command::new("git")
+        .current_dir(&fixture.repo)
+        .args(["update-index", flag, table])
+        .output()
+        .unwrap();
+    assert!(flagged.status.success(), "{}", String::from_utf8_lossy(&flagged.stderr));
+    std::fs::write(
+        fixture.repo.join(table),
+        crate::workspace::environments(&[fixture.environment, other]),
+    )
+    .unwrap();
+    fixture.prohibit(&fixture.constraints, other);
+
+    let run = fixture.push_feature(Some("scope-only"));
+
+    run.assert_exit(0);
+    run.assert_silent_on(PROHIBITION_REASON);
+    assert_reviewed_against(&run, &fixture, fixture.main);
+    assert!(
+        !same_path(&fixture.planner_root(), &fixture.repo),
+        "planned in the checkout whose index hides {table} ({flag})"
+    );
+    run.assert_says("temporary worktree");
+    fixture.assert_no_leftover_worktree();
+}
+
+#[test]
+fn an_assume_unchanged_policy_edit_never_reaches_the_committed_plan() {
+    a_hidden_policy_edit_never_reaches_the_committed_plan("--assume-unchanged");
+}
+
+#[test]
+fn a_skip_worktree_policy_edit_never_reaches_the_committed_plan() {
+    a_hidden_policy_edit_never_reaches_the_committed_plan("--skip-worktree");
 }
 
 #[test]

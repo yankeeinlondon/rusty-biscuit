@@ -14,6 +14,10 @@ that the absolute paths written into Git notes, and therefore every
 observation id, are identical on every run). It never touches the real
 repository's refs, the network, or anything outside the sandbox and this
 directory. The Python under `scripts/ci` is wrapped in-process, never edited.
+
+Historical tool: the Python planner is retired, so this script works only from a
+checkout that still has `scripts/ci/affected_scope.py` (last present at
+revision `41df3cce5`).
 """
 
 from __future__ import annotations

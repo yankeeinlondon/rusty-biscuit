@@ -606,7 +606,13 @@ fn a_saved_submission_rejected_before_creating_its_ref_retries_once_the_remote_a
     assert_eq!(accepted.state, evidence_client::inbox::SubmissionState::Submitted);
     assert_eq!(saved.remote_tip(), Some(accepted.commit.0.clone()));
     assert!(saved.state("inbox-created"));
-    // Replay against the identical ref is idempotent and pushes nothing.
+}
+
+#[test]
+fn an_accepted_saved_submission_replays_against_its_identical_ref_without_pushing() {
+    let saved = Saved::new();
+    let accepted = saved.submit(None).unwrap();
+    // A remote refusing every push proves the replay pushes nothing.
     saved.refuse_pushes(true);
     assert_eq!(saved.submit(None).unwrap(), accepted);
 }
@@ -635,14 +641,30 @@ fn a_saved_push_with_no_remote_status_stays_refused_until_its_lifetime_is_known(
     assert!(saved.remote_tip().is_none());
 }
 
-#[test]
-fn a_saved_ref_closed_after_creation_recovers_only_through_its_durable_disposition() {
-    use crate::common::memory::MemoryStore;
-    use evidence_client::inbox::SubmissionState;
-    use evidence_client::inbox_transport::InboxRecovery;
-    use evidence_client::keys::InputDescriptor;
-    use evidence_client::provenance::{record_ingestion, record_refusal};
+fn closed_forge(accepted: &evidence_client::inbox::SubmitReceipt) -> ClosedForge {
+    ClosedForge { reference: accepted.reference.clone(), commit: accepted.commit.clone(), lifetimes: true }
+}
 
+/// A saved submission in the state a real create push followed by the
+/// remote's deletion leaves (the bundle's `inbox-created` record, no ref on
+/// the remote), with that push's receipt. The real round trip is
+/// `a_saved_ref_closed_after_creation_is_refused_without_durable_recovery`;
+/// the disposition tests start from its outcome rather than repeating it,
+/// because each real push costs several Git processes, which made the single
+/// test that held every disposition exceed the L1 budget on Windows.
+fn closed_saved_ref() -> (Saved, evidence_client::inbox::SubmitReceipt) {
+    let saved = Saved::new();
+    std::fs::write(saved.bundle.path().join("inbox-created"), saved.staged.reference()).unwrap();
+    let accepted = evidence_client::inbox::SubmitReceipt {
+        reference: saved.staged.reference().to_owned(),
+        commit: saved.staged.commit().clone(),
+        state: evidence_client::inbox::SubmissionState::Submitted,
+    };
+    (saved, accepted)
+}
+
+#[test]
+fn a_saved_ref_closed_after_creation_is_refused_without_durable_recovery() {
     let saved = Saved::new();
     let accepted = saved.submit(None).unwrap();
     let deletion = std::process::Command::new("git").current_dir(saved.bare.path())
@@ -652,13 +674,38 @@ fn a_saved_ref_closed_after_creation_recovers_only_through_its_durable_dispositi
     assert!(closed.contains("was created by an earlier submission"), "{closed}");
     assert!(closed.contains("durable lifetime acknowledgment"), "{closed}");
 
+    // The state the disposition tests start from.
+    let (seam, receipt) = closed_saved_ref();
+    assert_eq!(receipt, accepted);
+    assert_eq!(std::fs::read(seam.bundle.path().join("inbox-created")).unwrap(), std::fs::read(saved.bundle.path().join("inbox-created")).unwrap());
+    assert_eq!(saved.remote_tip(), None);
+}
+
+#[test]
+fn a_saved_ref_closed_after_creation_stays_refused_without_a_durable_disposition() {
+    use crate::common::memory::MemoryStore;
+    use evidence_client::inbox_transport::InboxRecovery;
+
+    let (saved, accepted) = closed_saved_ref();
     let context = RepositoryContext::rusty_biscuit();
-    let lifetime = crate::provenance::verify_fixture_inbox(saved.staged.clone()).provenance;
-    let forge = ClosedForge { reference: accepted.reference.clone(), commit: accepted.commit.clone(), lifetimes: true };
+    let forge = closed_forge(&accepted);
     let empty = MemoryStore::new();
     let pending = saved.submit(Some(InboxRecovery { context: &context, forge: &forge, store: &empty })).unwrap_err();
     assert!(pending.to_string().contains("no unambiguous durable inbox disposition"), "{pending}");
+}
 
+#[test]
+fn a_saved_ref_closed_after_ingestion_is_stored_and_never_recreated() {
+    use crate::common::memory::MemoryStore;
+    use evidence_client::inbox::SubmissionState;
+    use evidence_client::inbox_transport::InboxRecovery;
+    use evidence_client::keys::InputDescriptor;
+    use evidence_client::provenance::record_ingestion;
+
+    let (saved, accepted) = closed_saved_ref();
+    let context = RepositoryContext::rusty_biscuit();
+    let lifetime = crate::provenance::verify_fixture_inbox(saved.staged.clone()).provenance;
+    let forge = closed_forge(&accepted);
     let ingested = MemoryStore::new();
     let cell = saved.fixture.manifest.cells[0].cell.clone();
     ready(record_ingestion(&ingested, &context, &lifetime, &[(cell, InputDescriptor::Tree(ObjectId("a".repeat(40))))])).unwrap();
@@ -666,7 +713,18 @@ fn a_saved_ref_closed_after_creation_recovers_only_through_its_durable_dispositi
     assert_eq!(stored.state, SubmissionState::Stored);
     assert_eq!(stored.commit, accepted.commit);
     assert!(saved.remote_tip().is_none(), "an ingested lifetime is never recreated");
+}
 
+#[test]
+fn a_saved_ref_closed_after_refusal_is_recreated() {
+    use crate::common::memory::MemoryStore;
+    use evidence_client::inbox_transport::InboxRecovery;
+    use evidence_client::provenance::record_refusal;
+
+    let (saved, accepted) = closed_saved_ref();
+    let context = RepositoryContext::rusty_biscuit();
+    let lifetime = crate::provenance::verify_fixture_inbox(saved.staged.clone()).provenance;
+    let forge = closed_forge(&accepted);
     let refused = MemoryStore::new();
     ready(record_refusal(&refused, &context, &lifetime, 1_796_328_000, "invalid payload")).unwrap();
     let retried = saved.submit(Some(InboxRecovery { context: &context, forge: &forge, store: &refused })).unwrap();

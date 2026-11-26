@@ -1,6 +1,6 @@
 //! Part of [`crate::selection`]: the request's own inputs.
 //!
-//! Ports of `affected_scope.py`'s `parse_args` combination checks,
+//! Ported from the retired Python planner's `parse_args` combination checks,
 //! `read_release_packages`, `read_accepted_cells`, `read_known_failures`,
 //! `read_blocking_evidence`, `read_prohibitions` (with the parts of
 //! `constraints.py::load` it needs), `read_evidence_rejections`, and

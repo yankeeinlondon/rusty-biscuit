@@ -382,8 +382,9 @@ fn decide(fixture: &Fixture, repository: &Repository, name: &str) -> RustDecisio
         main_tip: ObjectId(head.to_owned()),
     };
     let store = Arc::new(MemoryStore::new());
-    // Staging durability is the pending tests' subject; flushed, it took most of this test's time on macOS.
-    let staging = PendingStore::open_unflushed(&repository.scratch.join("staging"), &context).expect("staging");
+    // Staging durability and recovery are the pending tests' subject; flushed, staging took most of this
+    // test's time on macOS, and its 140 acknowledgment files about a quarter of it on Windows.
+    let staging = PendingStore::open_unrecoverable(&repository.scratch.join("staging"), &context).expect("staging");
     let sources =
         ImportSources { git: git.as_ref(), revisions: &git.inner, reports: &reports, artifacts: &NoArtifacts, pending: None };
     let outcome = ready(import_notes(&request, &sources, ImportMode::Import { store: store.as_ref(), staging: &staging, authority: evidence_client::migration::Authority::Paused, inventory: None }))
@@ -638,7 +639,7 @@ fn dimensions(fixture: &Fixture, repository: &Repository, name: &str, rust: &Rus
 }
 
 /// `plan` with each cell the Rust verifier accepts marked reused, as
-/// `affected_scope.mark_reused` marks it, in the two fields certification
+/// `ci_planner::selection::cells::mark_reused` marks it, in the two fields certification
 /// reads.
 fn applied_plan(plan: &Value, states: &BTreeMap<String, CellState>) -> Value {
     let mut applied = plan.clone();

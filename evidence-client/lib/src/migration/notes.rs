@@ -1,13 +1,28 @@
 //! The per-environment note refs and the notes they hold, read through
 //! [`GitObjects`] and [`Revisions`] only: nothing here writes a ref.
 //!
-//! `refs/notes/ci-local/scope` is not environment evidence, so it is never
-//! among the refs read.
+//! Only `{prefix}{environment}` names are resolved, so any other ref under
+//! a note prefix is never read.
+
+use async_trait::async_trait;
 
 use crate::contracts::{ENVIRONMENTS, NOTE_REF_PREFIXES, NoteRef};
 use crate::error::EvidenceError;
-use crate::git_inputs::{GitObjects, ObjectId};
-use crate::scope::Revisions;
+use crate::git_inputs::{GitObjects, GixObjects, ObjectId};
+
+/// Revision names to object IDs, as `git rev-parse --verify` answers them.
+#[async_trait]
+pub trait Revisions: Send + Sync {
+    /// `Ok(None)` when `name` names nothing.
+    async fn resolve(&self, name: &str) -> Result<Option<ObjectId>, EvidenceError>;
+}
+
+#[async_trait]
+impl Revisions for GixObjects {
+    async fn resolve(&self, name: &str) -> Result<Option<ObjectId>, EvidenceError> {
+        GixObjects::resolve(self, name)
+    }
+}
 
 /// One note: the commit it annotates and its blob, on one ref.
 #[derive(Debug, Clone, PartialEq, Eq)]

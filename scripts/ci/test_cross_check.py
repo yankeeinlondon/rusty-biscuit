@@ -47,7 +47,6 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "cross-check.sh"
 HOSTS_SCRIPT = ROOT / "scripts" / "cross-check-hosts.sh"
 LAUNCHER = ROOT / "scripts" / "ci" / "ci-planner.sh"
-GATE_INPUT_STUB = ROOT / "scripts" / "ci" / "fixtures" / "pre-push" / "affected_scope_stub.py"
 PACKAGE = "alpha"
 
 #: What the stub planner writes wherever the real planner would write the head
@@ -397,14 +396,15 @@ class CrossCheckHarness(unittest.TestCase):
             shutil.copyfile(HOSTS_SCRIPT, repo / "scripts" / "cross-check-hosts.sh")
             shutil.copyfile(LAUNCHER, repo / "scripts" / "ci" / "ci-planner.sh")
             if publisher:
-                # The real evidence tooling. `local_evidence.py` still imports
-                # `affected_scope` for its gate-input tables, so the module the
-                # `ci-push` fixture repositories commit stands in for it: those
-                # names, each empty. Nothing here runs a Python planner.
+                # The real evidence tooling, with the gate-input policy
+                # `local_evidence.py` reads beside itself.
                 for module in (ROOT / "scripts" / "ci").glob("*.py"):
-                    if module.name != "affected_scope.py" and not module.name.startswith("test_"):
+                    if not module.name.startswith("test_"):
                         shutil.copyfile(module, repo / "scripts" / "ci" / module.name)
-                shutil.copyfile(GATE_INPUT_STUB, repo / "scripts" / "ci" / "affected_scope.py")
+                shutil.copyfile(
+                    ROOT / "scripts" / "ci" / "gate-input-policy.json",
+                    repo / "scripts" / "ci" / "gate-input-policy.json",
+                )
             (repo / "README.md").write_text("fixture\n", encoding="utf-8")
             if real_planner is not None:
                 for relative, content in REAL_WORKSPACE.items():
@@ -1127,6 +1127,50 @@ class CrossCheckShipTests(CrossCheckHarness):
         windows = self.ship("windows", "--all-features")
         self.assertNotIn("BISCUIT_CI_BUILD_BIN", windows["remote"])
 
+    def test_the_build_flag_fallback_keeps_execution_options_and_lists_nothing(self) -> None:
+        for os_name, fallback in (
+            ("linux", f"cargo nextest run -p '{PACKAGE}' --no-fail-fast --features extra -j 1"),
+            ("windows", f"cargo nextest run -p '{PACKAGE}' --no-fail-fast '--features' 'extra' '-j' '1'"),
+        ):
+            with self.subTest(os=os_name):
+                run = self.ship(os_name, "--features", "extra", "-j", "1")
+                self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+                self.assertIn(fallback, run["remote"])
+                self.assertNotIn("_expected_manifest", run["remote"])
+
+    # -- execution options reach the run, and the listing drops them ----------
+
+    @staticmethod
+    def command_from(remote: str, start: str) -> str:
+        """The logical command beginning at `start`, continuations joined."""
+        text = remote[remote.index(start):]
+        command = []
+        for line in text.splitlines():
+            if line.endswith("\\"):
+                command.append(line[:-1].strip())
+                continue
+            command.append(line.strip())
+            break
+        return " ".join(command)
+
+    def check_leg_forwards_execution_options_to_both_recipes(self, leg: str) -> None:
+        """The listing and the run receive one argument list; the shared
+        `_expected_manifest` recipe projects the listing's copy
+        (`test_completion.ShippedListingProjectionTests`), so the leg itself
+        must keep forwarding `-j 1` to both. One test per captured leg."""
+        os_name, mode = leg.split("/")
+        run = self.ship(os_name, "--mode", mode, "-j", "1")
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        listing = self.command_from(run["remote"], f"just _expected_manifest L1 '{PACKAGE}'")
+        tier = self.command_from(run["remote"], f"just _test '{PACKAGE}' --no-fail-fast")
+        listed = listing.split(f"'{PACKAGE}'", 1)[1].strip()
+        ran = tier.split("--no-fail-fast", 1)[1].strip()
+        self.assertEqual(ran, listed)
+        self.assertRegex(ran, r"(^| )'?-j'? '?1'?$")
+
+    def test_every_captured_leg_has_its_own_execution_option_test(self) -> None:
+        assert_rows_have_tests(self, "test_execution_options_reach_both_recipes", CAPTURED_LEGS)
+
     def test_the_native_windows_path_reports_its_exit_code_the_same_way(self) -> None:
         # The escape hatch shares the wrapper, so it shares the hazard.
         self.assertPowerShellExitIsNotTheFunctionsOutput(
@@ -1456,6 +1500,12 @@ class CrossCheckStaleCloneTests(CrossCheckHarness):
         self.assertNotIn("Remove-Item", command)
 
 
+stamp_row_tests(
+    CrossCheckShipTests,
+    "test_execution_options_reach_both_recipes",
+    CAPTURED_LEGS,
+    CrossCheckShipTests.check_leg_forwards_execution_options_to_both_recipes,
+)
 stamp_row_tests(
     CrossCheckShipTests,
     "test_no_bytecode_before_the_first_command",

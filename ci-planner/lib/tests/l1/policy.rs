@@ -278,7 +278,7 @@ fn environments_a_governed_gap_is_valid_through_its_expiry_day() {
         .insert("expiry", "2026-07-27");
     let workspace = table_workspace(&environments, 3);
     assert!(load_environments(&workspace, ENVIRONMENTS_PATH, today()).is_ok());
-    assert!(load_environments(&workspace, ENVIRONMENTS_PATH, today().next_day()).is_err());
+    assert!(load_environments(&workspace, ENVIRONMENTS_PATH, today().next_day().expect("a later day")).is_err());
 }
 
 #[test]
@@ -908,7 +908,7 @@ fn package_an_expired_exclusion_fails() {
 fn package_an_exclusion_is_valid_through_its_expiry_day() {
     let ci = r#"{"gates": false, "reason": "x", "owner": "@o", "exclusion-class": "time-bounded", "expiry": "2026-07-27"}"#;
     validate(ci).expect("valid on the day it names");
-    let next = validate_package_ci("a", &object(ci), &runner_labels(), &Memory::new(), today().next_day());
+    let next = validate_package_ci("a", &object(ci), &runner_labels(), &Memory::new(), today().next_day().expect("a later day"));
     assert!(next.is_err());
 }
 
@@ -1485,16 +1485,16 @@ fn suites_every_registered_suite_has_exactly_one_owner() {
         ("artifact-publisher", "repo-deps"),
         ("distribution", "repo-deps"),
         ("homelab-frontend", "homelab-server"),
-        ("test_affected_scope.py", "repo-deps"),
         ("test_artifact_binding.py", "repo-deps"),
         ("test_artifact_dirs.py", "repo-deps"),
-        ("test_build_key.py", "repo-deps"),
         ("test_build_status.py", "repo-deps"),
         ("test_ci_local.py", "repo-deps"),
         ("test_ci_planner_launcher.py", "repo-deps"),
+        ("test_companion_suites.py", "repo-deps"),
         ("test_completion.py", "repo-deps"),
         ("test_constraints.py", "repo-deps"),
         ("test_cross_check.py", "repo-deps"),
+        ("test_diff_scope.py", "repo-deps"),
         ("test_evidence_client.py", "repo-deps"),
         ("test_evidence_cutover.py", "repo-deps"),
         ("test_evidence_retirement.py", "repo-deps"),
@@ -1777,6 +1777,10 @@ fn companion_records_an_uncounted_suite_carries_its_reason() {
 
 /// The live checkout's package policy, from the `cargo metadata` the frozen
 /// `dispatch-full` corpus case recorded, rebased onto the real root.
+///
+/// Each member's `companion-suites` is read from its live manifest instead:
+/// the registry under test is the live one, and the frozen metadata still
+/// declares the suites retired with the Python planner.
 fn corpus_policy(repo: &Path, case: &Path, blobs: &Path) -> Object {
     let case = json(&std::fs::read_to_string(case).expect("the corpus case"));
     let tape = case
@@ -1800,6 +1804,7 @@ fn corpus_policy(repo: &Path, case: &Path, blobs: &Path) -> Object {
         .filter_map(Json::as_object)
         .filter(|package| package.str_of("id").is_some_and(|id| members.contains(id)))
         .cloned()
+        .map(with_live_companions)
         .collect();
     let environments = load_environments(&FsWorkspace::new(repo), ".github/ci/environments.json", today())
         .expect("the shipped table loads");
@@ -1808,6 +1813,31 @@ fn corpus_policy(repo: &Path, case: &Path, blobs: &Path) -> Object {
         .filter_map(|environment| environment.str_of("runner").map(str::to_owned))
         .collect();
     package_ci_policy(packages.iter(), &labels, &FsWorkspace::new(repo), today()).expect("the workspace's policy")
+}
+
+/// `package` with its `metadata.ci.tests.companion-suites` replaced by the
+/// list its manifest (at the rebased `manifest_path`) declares now.
+fn with_live_companions(mut package: Object) -> Object {
+    let manifest = package.str_of("manifest_path").expect("a manifest path").to_owned();
+    let text = std::fs::read_to_string(&manifest).expect("the live manifest");
+    let table: toml::Table = toml::from_str(&text).expect("a TOML manifest");
+    let live: Vec<String> = ["package", "metadata", "ci", "tests", "companion-suites"]
+        .iter()
+        .try_fold(&toml::Value::Table(table.clone()), |value, key| value.get(key))
+        .and_then(toml::Value::as_array)
+        .map(|suites| suites.iter().filter_map(toml::Value::as_str).map(str::to_owned).collect())
+        .unwrap_or_default();
+    let tests = ["metadata", "ci", "tests"].iter().try_fold(&mut package, |object, key| {
+        object.get_mut(key).and_then(Json::as_object_mut)
+    });
+    if let Some(tests) = tests {
+        if live.is_empty() {
+            tests.remove("companion-suites");
+        } else {
+            tests.insert("companion-suites", ci_planner::doc::strings(live));
+        }
+    }
+    package
 }
 
 fn declared_companions(policy: &Object) -> BTreeMap<String, Vec<String>> {
@@ -1924,7 +1954,7 @@ fn skip_an_expired_approval_fails_planning_rather_than_a_producer() {
 fn skip_an_approval_is_valid_through_its_expiry_day() {
     let text = SKIP_ENTRY.replace("2027-10-31", "2026-07-27");
     load_skip_policy(&baseline(&text), today()).expect("valid on the day it names");
-    assert!(load_skip_policy(&baseline(&text), today().next_day()).is_err());
+    assert!(load_skip_policy(&baseline(&text), today().next_day().expect("a later day")).is_err());
 }
 
 #[test]

@@ -5,10 +5,13 @@
 //! 1. **Context** ([`prepare`]): the planning context of a `select` request,
 //!    derived from the request, a few trusted flags ([`ContextFlags`]), and
 //!    the committed facts of the checkout ([`committed_facts`]: the head's
-//!    tree and the committed diff). [`context_text`] is the file it writes.
+//!    tree, the committed diff, and whether the checkout is that tree).
+//!    [`context_text`] is the file it writes.
 //! 2. **Resolve** ([`resolve`]): reuse an admitted candidate from a lookup
 //!    snapshot file ([`read_lookup_snapshot`]) or calculate, reporting why
-//!    ([`ResolutionReport`]), with the claim a producer publishes.
+//!    ([`ResolutionReport`]), with the claim a producer publishes, which
+//!    [`recheck_checkout`] confirms against the checkout before it is
+//!    written.
 //! 3. **Apply** ([`apply_bound`]): bound evidence. The receiver reads the
 //!    evidence client's `decision` document ([`read_verification`]) and
 //!    binds it itself to the selection bytes, the context file, and the
@@ -21,9 +24,11 @@
 //! differs, and the apply step recomputes the selection and context digests.
 //! The commands are described in `ci-planner/docs/plan-reuse.md`.
 
+mod checkout;
 mod resolve;
 mod verification;
 
+pub use checkout::{checkout_departure, hidden_departure};
 pub use resolve::{
     LOOKUP_SNAPSHOT_KIND, LOOKUP_SNAPSHOT_VERSION, ResolutionReport, Resolved, lookup_snapshot_text,
     read_lookup_snapshot, resolve,
@@ -204,15 +209,20 @@ impl ContextFlags {
 }
 
 /// What the committed history says about a request: the head's tree and,
-/// for a request with a base and no `--all`, the committed diff.
+/// for a request with a base and no `--all`, the committed diff; and
+/// whether the checkout selection will read is that tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommittedFacts {
     pub tree: ObjectId,
     pub changes: Option<ChangedPaths>,
+    /// Why the checkout is not the clean committed tree of the head
+    /// ([`checkout_departure`]); `Some` makes the request a worktree
+    /// preview.
+    pub departure: Option<String>,
 }
 
 /// Reads [`CommittedFacts`] from the repository at `repository` in-process
-/// (gix); no `git` subprocess.
+/// (gix and `sniff`); no `git` subprocess.
 ///
 /// # Errors
 ///
@@ -240,7 +250,29 @@ pub fn committed_facts(repository: &Path, request: &SelectRequest) -> Result<Com
     let changes = (!request.all && request.base != crate::NULL_OID)
         .then(|| committed_changes(repository, &request.base, &request.head))
         .transpose()?;
-    Ok(CommittedFacts { tree: ObjectId(tree), changes })
+    let departure = checkout_departure(repository, &request.head)?;
+    Ok(CommittedFacts { tree: ObjectId(tree), changes, departure })
+}
+
+/// Refuses a claim of `resolved` when the checkout no longer is the
+/// committed tree of `request`'s head: an edit made after the context was
+/// prepared, or while the selection was calculated, must not publish. A
+/// result without a claim (a reuse, or an unpublishable request) passes.
+///
+/// # Errors
+///
+/// A runtime error naming the departure; otherwise as
+/// [`checkout_departure`].
+pub fn recheck_checkout(resolved: &Resolved, repository: &Path, request: &SelectRequest) -> Result<()> {
+    if resolved.claim.is_none() {
+        return Ok(());
+    }
+    match checkout_departure(repository, &request.head)? {
+        None => Ok(()),
+        Some(why) => Err(PlanError::runtime(format!(
+            "the checkout changed while the selection was calculated ({why}); no selection claim is written"
+        ))),
+    }
 }
 
 /// The [`ContextRequest`] of a `select` request.
@@ -256,7 +288,8 @@ pub fn committed_facts(repository: &Path, request: &SelectRequest) -> Result<Com
 /// committed diff is `partial-paths`, as is any request with
 /// `--partial-paths`. The post-merge proof is the SHA-256 of the anchors
 /// file's bytes, or of `full-recovery-anchors`, NUL, and the reason. The
-/// policy date is the request's.
+/// policy date is the request's. A checkout that departs from the head
+/// ([`CommittedFacts::departure`]) makes the request a worktree preview.
 ///
 /// # Errors
 ///
@@ -320,7 +353,7 @@ pub fn context_request(request: &SelectRequest, flags: &ContextFlags, facts: &Co
         post_merge_proof,
         resolved_plan_version: request.plan_generation.unwrap_or(RESOLVED_PLAN_SCHEMA_VERSION),
         policy_date: request.policy_date()?,
-        worktree_preview: false,
+        worktree_preview: facts.departure.is_some(),
         partial_paths,
         release: request.release_packages.is_some() || request.release_comparison.is_some(),
     })

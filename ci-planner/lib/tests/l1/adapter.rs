@@ -54,7 +54,7 @@ fn changed(paths: &[&str]) -> ChangedPaths {
 
 /// The `pr-darkmatter-ci` case's committed facts.
 fn facts() -> CommittedFacts {
-    CommittedFacts { tree: ObjectId(TREE.to_owned()), changes: Some(changed(&[CHANGED])) }
+    CommittedFacts { tree: ObjectId(TREE.to_owned()), changes: Some(changed(&[CHANGED])), departure: None }
 }
 
 /// The `pr-darkmatter-ci` case's pull request, as `select` flags.
@@ -246,7 +246,7 @@ mod derivation {
     #[test]
     fn the_diff_kind_follows_the_request_and_the_committed_diff() {
         let kind = |request: SelectRequest, changes: Option<ChangedPaths>| {
-            let facts = CommittedFacts { tree: ObjectId(TREE.to_owned()), changes };
+            let facts = CommittedFacts { tree: ObjectId(TREE.to_owned()), changes, departure: None };
             let derived = context_request(&request, &flags(), &facts).expect("a context request");
             (derived.diff_kind, derived.base.map(|base| base.0))
         };
@@ -416,7 +416,7 @@ mod resolution {
             files: vec![paths[0].to_owned()],
             ..SelectRequest::default()
         };
-        let facts = CommittedFacts { tree: ObjectId(TREE.to_owned()), changes: Some(changed(&paths)) };
+        let facts = CommittedFacts { tree: ObjectId(TREE.to_owned()), changes: Some(changed(&paths)), departure: None };
         let context = adapter::prepare(&wanted, &flags(), &facts, &fixture).expect("a context");
 
         let absent = resolve(&wanted, &context, None, &fixture, &fixture).expect("calculated");
@@ -756,5 +756,249 @@ mod bound_apply {
         for label in ["", "prs/0", "prs/012", "prs/x", "branches/abc", "Main"] {
             assert_eq!(adapter::parse_scope(label), None, "{label:?}");
         }
+    }
+}
+
+/// The committed-input boundary: a checkout that is not the clean committed
+/// tree of the requested head is a worktree preview, which has no key,
+/// reuses no candidate, and produces no claim.
+mod checkout {
+    use super::*;
+    use crate::diff::{Fixture as Repository, git_available};
+    use crate::selection::scope::{BASE as SCOPE_BASE, Fixture, HEAD as SCOPE_HEAD, pair};
+    use ci_planner::adapter::{checkout_departure, committed_facts, recheck_checkout};
+    use test_toolkit::{Level, expect_level};
+
+    /// A repository whose one commit holds a workspace manifest, a member
+    /// manifest with CI feature policy, the member's area recipe, and a test
+    /// source: `(repository, head)`.
+    fn committed() -> (Repository, String) {
+        let repository = Repository::new();
+        repository.write("Cargo.toml", "[workspace]\nmembers = [\"alpha/lib\"]\n");
+        repository.write("alpha/justfile", "test:\n\tcargo nextest run\n");
+        repository.write("alpha/lib/Cargo.toml", "[package]\nname = \"alpha\"\n\n[package.metadata.ci]\nall-features = true\n");
+        repository.write("alpha/lib/tests/l1.rs", "#[test]\nfn passes() {}\n");
+        let head = repository.commit("committed");
+        (repository, head)
+    }
+
+    fn departure(repository: &Repository, head: &str) -> Option<String> {
+        checkout_departure(&repository.root, head).expect("a readable checkout")
+    }
+
+    fn pull_request(head: &str) -> SelectRequest {
+        SelectRequest {
+            today: Some(today()),
+            base: ci_planner::NULL_OID.to_owned(),
+            head: head.to_owned(),
+            event: Some("pull_request".to_owned()),
+            ..SelectRequest::default()
+        }
+    }
+
+    #[test]
+    fn a_clean_checkout_of_its_head_is_its_committed_tree() {
+        expect_level!(Level::L1, git_available(), "git");
+        let (repository, head) = committed();
+        assert_eq!(departure(&repository, &head), None);
+        // Scratch output at the root and a nested checkout, as the hosted
+        // scope job leaves them, are no planning input.
+        repository.write("context.json", "{}\n");
+        repository.write("planner-trusted/Cargo.toml", "[workspace]\n");
+        assert_eq!(departure(&repository, &head), None);
+    }
+
+    #[test]
+    fn every_uncommitted_planning_input_makes_the_checkout_depart() {
+        expect_level!(Level::L1, git_available(), "git");
+        let (repository, head) = committed();
+        let manifest = "[package]\nname = \"alpha\"\n\n[package.metadata.ci]\nall-features = true\n";
+        let edits: [(&str, &str, Option<&str>); 6] = [
+            ("alpha/lib/Cargo.toml", "[package]\nname = \"alpha\"\n\n[package.metadata.ci]\nall-features = false\n", Some(manifest)),
+            ("alpha/lib/tests/l1.rs", "#[test]\nfn fails() { panic!() }\n", Some("#[test]\nfn passes() {}\n")),
+            ("alpha/justfile", "test:\n\tcargo test\n", Some("test:\n\tcargo nextest run\n")),
+            ("Cargo.toml", "[workspace]\nmembers = []\n", Some("[workspace]\nmembers = [\"alpha/lib\"]\n")),
+            // Untracked, nonignored, and read: a new test target, and
+            // Cargo's own configuration, which the committed tree lacks.
+            ("alpha/lib/tests/new.rs", "#[test]\nfn new() {}\n", None),
+            (".cargo/config.toml", "[build]\ntarget-dir = \"elsewhere\"\n", None),
+        ];
+        for (path, edited, original) in edits {
+            repository.write(path, edited);
+            let why = departure(&repository, &head).unwrap_or_else(|| panic!("{path}: the checkout departs"));
+            assert_eq!(why, format!("it has an uncommitted change to {path}"));
+            match original {
+                Some(original) => repository.write(path, original),
+                None => repository.remove(path),
+            }
+            assert_eq!(departure(&repository, &head), None, "{path}: restored");
+        }
+
+        repository.remove("alpha/justfile");
+        assert_eq!(departure(&repository, &head).as_deref(), Some("it has an uncommitted change to alpha/justfile"));
+        repository.write("alpha/justfile", "test:\n\tcargo nextest run\n");
+
+        // A staged addition is tracked, wherever it lies.
+        repository.write("staged.json", "{}\n");
+        repository.git(&["add", "staged.json"]);
+        assert_eq!(departure(&repository, &head).as_deref(), Some("it has an uncommitted change to staged.json"));
+        repository.write("alpha/justfile", "test:\n");
+        assert_eq!(
+            departure(&repository, &head).as_deref(),
+            Some("it has uncommitted changes to alpha/justfile and 1 other path(s)")
+        );
+    }
+
+    #[test]
+    fn a_head_other_than_the_checkouts_departs() {
+        expect_level!(Level::L1, git_available(), "git");
+        let (repository, first) = committed();
+        repository.write("alpha/justfile", "test:\n\tcargo test\n");
+        let second = repository.commit("second");
+        assert_eq!(departure(&repository, &second), None);
+        assert_eq!(departure(&repository, &first), Some(format!("its HEAD is {second}, not {first}")));
+        let error = checkout_departure(&repository.root, &"1".repeat(40)).expect_err("not a commit");
+        assert!(error.to_string().starts_with(&format!("could not read the commit {}", "1".repeat(40))), "{error}");
+    }
+
+    /// Status never looks at a skip-worktree or assume-unchanged entry's
+    /// file. A sparse checkout leaves a skip-worktree path absent, which is
+    /// not a deletion; a file present there, or behind assume-unchanged, is
+    /// one the planner reads unseen.
+    #[test]
+    fn a_path_the_index_hides_from_status_departs_unless_sparse_and_absent() {
+        expect_level!(Level::L1, git_available(), "git");
+        let (repository, head) = committed();
+        repository.git(&["update-index", "--skip-worktree", "alpha/lib/tests/l1.rs"]);
+        repository.remove("alpha/lib/tests/l1.rs");
+        assert_eq!(departure(&repository, &head), None, "a sparse checkout's absent path");
+
+        repository.write("alpha/lib/tests/l1.rs", "#[test]\nfn fails() { panic!() }\n");
+        let hidden = "its index hides alpha/lib/tests/l1.rs from status (assume-unchanged, or skip-worktree and present)";
+        assert_eq!(departure(&repository, &head).as_deref(), Some(hidden));
+        repository.git(&["update-index", "--no-skip-worktree", "alpha/lib/tests/l1.rs"]);
+        repository.git(&["update-index", "--assume-unchanged", "alpha/lib/tests/l1.rs"]);
+        assert_eq!(departure(&repository, &head).as_deref(), Some(hidden));
+    }
+
+    /// A file Git checked out with converted line endings (`core.autocrlf`,
+    /// as on a Windows host) holds the committed content; it is not a
+    /// change.
+    #[test]
+    fn line_endings_git_converted_on_checkout_are_not_a_change() {
+        expect_level!(Level::L1, git_available(), "git");
+        let (repository, head) = committed();
+        let config = repository.root.join(".git").join("config");
+        let mut text = std::fs::read_to_string(&config).expect("read .git/config");
+        text.push_str("[core]\n\tautocrlf = true\n");
+        std::fs::write(&config, text).expect("write .git/config");
+        repository.remove("alpha/justfile");
+        repository.git(&["-c", "core.autocrlf=true", "checkout", "-q", "--", "alpha/justfile"]);
+        let checked_out = std::fs::read(repository.root.join("alpha/justfile")).expect("read the checked-out recipe");
+        assert_eq!(checked_out, b"test:\r\n\tcargo nextest run\r\n", "Git converted the line endings");
+        assert_eq!(departure(&repository, &head), None);
+        repository.write("alpha/justfile", "test:\r\n\tcargo test\r\n");
+        assert_eq!(departure(&repository, &head).as_deref(), Some("it has an uncommitted change to alpha/justfile"));
+    }
+
+    /// R1-F2.1, R1-F2.3, R1-F2.4: the departed request shares no key, so
+    /// it neither claims its calculation nor borrows the committed one.
+    #[test]
+    fn a_departed_checkout_is_a_preview_that_claims_and_borrows_nothing() {
+        expect_level!(Level::L1, git_available(), "git");
+        let (repository, head) = committed();
+        let request = pull_request(&head);
+        let clean = committed_facts(&repository.root, &request).expect("facts");
+        assert_eq!(clean.departure, None);
+        let shared = adapter::prepare(&request, &flags(), &clean, &Memory::new()).expect("a context");
+        assert!(shared.sha256().is_some(), "the clean checkout is publishable");
+
+        repository.write("alpha/lib/Cargo.toml", "[package]\nname = \"alpha\"\n");
+        let dirty = committed_facts(&repository.root, &request).expect("facts");
+        assert_eq!(dirty.tree, clean.tree, "the committed tree is unchanged");
+        assert_eq!(dirty.departure.as_deref(), Some("it has an uncommitted change to alpha/lib/Cargo.toml"));
+        let preview = adapter::prepare(&request, &flags(), &dirty, &Memory::new()).expect("a context");
+        assert_eq!((preview.sha256(), preview.unpublishable()), (None, Some(Unpublishable::WorktreePreview)));
+        assert_eq!(
+            adapter::context_text(&preview).unwrap(),
+            adapter::context_text(&shared).unwrap(),
+            "the same context file, without its key"
+        );
+
+        // Through resolution, over the in-memory planning fixture.
+        let fixture = Fixture::new(TABLE, &pair());
+        let paths = ["alpha/lib/src/lib.rs"];
+        let wanted = SelectRequest {
+            today: Some(today()),
+            base: SCOPE_BASE.to_owned(),
+            head: SCOPE_HEAD.to_owned(),
+            event: Some("pull_request".to_owned()),
+            files: vec![paths[0].to_owned()],
+            ..SelectRequest::default()
+        };
+        let facts = |departure: Option<&str>| CommittedFacts {
+            tree: ObjectId(TREE.to_owned()),
+            changes: Some(changed(&paths)),
+            departure: departure.map(str::to_owned),
+        };
+        let committed_context = adapter::prepare(&wanted, &flags(), &facts(None), &fixture).expect("a context");
+        let calculated = resolve(&wanted, &committed_context, None, &fixture, &fixture).expect("calculated");
+        let claim = calculated.claim.clone().expect("the committed calculation is claimed");
+        let candidate = Candidate {
+            source: CandidateSource::Published { producer: producer() },
+            claim,
+            selection: Some(canonical_plan(&calculated.outcome.plan).into_bytes()),
+        };
+        let snapshot = keyed(&committed_context, vec![candidate]);
+
+        let departed = adapter::prepare(&wanted, &flags(), &facts(Some("it has an uncommitted change")), &fixture)
+            .expect("a context");
+        let absent = resolve(&wanted, &departed, None, &fixture, &fixture).expect("calculated");
+        assert_eq!((absent.claim.is_some(), absent.report.claim), (false, false), "no claim for a preview");
+        let offered = resolve(&wanted, &departed, Some(&snapshot), &fixture, &fixture).expect("calculated");
+        assert_eq!(offered.report.source, None, "the committed candidate is not borrowed");
+        assert_eq!(offered.report.miss.as_ref().map(|miss| miss.code()), Some("unpublishable"));
+        assert_eq!((offered.claim, offered.report.context_sha256), (None, None));
+    }
+
+    /// An edit made after the context was prepared, or while the selection
+    /// was calculated, must not publish.
+    #[test]
+    fn a_claim_is_refused_when_the_checkout_changes_before_it_is_written() {
+        expect_level!(Level::L1, git_available(), "git");
+        let (repository, head) = committed();
+        let request = pull_request(&head);
+        let fixture = Fixture::new(TABLE, &pair());
+        let wanted = SelectRequest {
+            today: Some(today()),
+            base: SCOPE_BASE.to_owned(),
+            head: SCOPE_HEAD.to_owned(),
+            event: Some("pull_request".to_owned()),
+            files: vec!["alpha/lib/src/lib.rs".to_owned()],
+            ..SelectRequest::default()
+        };
+        let facts = CommittedFacts {
+            tree: ObjectId(TREE.to_owned()),
+            changes: Some(changed(&["alpha/lib/src/lib.rs"])),
+            departure: None,
+        };
+        let context = adapter::prepare(&wanted, &flags(), &facts, &fixture).expect("a context");
+        let claimed = resolve(&wanted, &context, None, &fixture, &fixture).expect("calculated");
+        assert!(claimed.claim.is_some());
+        let partial = ContextFlags { partial_paths: true, ..flags() };
+        let unpublishable = adapter::prepare(&wanted, &partial, &facts, &fixture).expect("a context");
+        let unclaimed = resolve(&wanted, &unpublishable, None, &fixture, &fixture).expect("calculated");
+        assert!(unclaimed.claim.is_none());
+
+        recheck_checkout(&claimed, &repository.root, &request).expect("the clean checkout confirms its claim");
+        repository.write("alpha/lib/tests/l1.rs", "#[test]\nfn edited() {}\n");
+        let error = recheck_checkout(&claimed, &repository.root, &request).expect_err("refused");
+        assert_eq!(
+            error.to_string(),
+            "the checkout changed while the selection was calculated (it has an uncommitted change to \
+             alpha/lib/tests/l1.rs); no selection claim is written"
+        );
+        assert_eq!(error.exit_code(), 1);
+        recheck_checkout(&unclaimed, &repository.root, &request).expect("nothing to publish, nothing to refuse");
     }
 }

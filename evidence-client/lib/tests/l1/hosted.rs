@@ -607,8 +607,8 @@ fn a_run_without_a_digest_records_the_computed_one_and_a_listing_failure_is_unli
 
 // --- artifact listing capacity ------------------------------------------------
 
-/// The shipped full plan (`affected_scope.py --resolved-plan --event
-/// workflow_dispatch --all`) executes 286 L1 cells, and each uploads these
+/// The shipped full plan (planned by the retired Python planner for
+/// `--resolved-plan --event workflow_dispatch --all`) executes 286 L1 cells, and each uploads these
 /// four artifacts: the run's smallest full-scope inventory.
 const FULL_PLAN_L1_CELLS: usize = 286;
 const L1_UPLOADS: [&str; 4] = ["junit", "status", "completion", "observation"];

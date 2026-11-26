@@ -457,7 +457,8 @@ class SchemaReadmeVersionTests(unittest.TestCase):
 
     def version_in_table(self, document: str) -> int:
         match = re.search(
-            rf"^\|\s*{re.escape(document)}\s*\|\s*(\d+)\s*\|",
+            # A retired format keeps its last version, annotated: `1 (retired)`.
+            rf"^\|\s*{re.escape(document)}\s*\|\s*(\d+)(?:\s*\(retired\))?\s*\|",
             SCHEMA_README_PATH.read_text(encoding="utf-8"),
             re.MULTILINE,
         )

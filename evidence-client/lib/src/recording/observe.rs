@@ -51,7 +51,7 @@ pub enum ToolKind {
 }
 
 /// One entry of the planner's closed `runner-tools` vocabulary
-/// (`scripts/ci/affected_scope.py::KNOWN_RUNNER_TOOLS`).
+/// (`ci_planner::tables::KNOWN_RUNNER_TOOLS`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct RunnerTool {
     pub name: &'static str,

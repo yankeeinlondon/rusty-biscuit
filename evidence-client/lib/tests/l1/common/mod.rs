@@ -5,6 +5,8 @@
 pub mod memory;
 pub mod s3_fake;
 pub mod stub_forge;
+#[cfg(windows)]
+pub mod windows_owner;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;

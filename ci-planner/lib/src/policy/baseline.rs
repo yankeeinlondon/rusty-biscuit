@@ -1,7 +1,7 @@
 //! The approved exact-skip budget, `.github/ci/ci-baseline.toml`, as the plan
 //! snapshots it.
 //!
-//! Ports of `affected_scope.py`: `load_skip_policy` and
+//! Ported from the retired Python planner: `load_skip_policy` and
 //! `applicable_skip_entries`.
 
 use std::collections::BTreeSet;

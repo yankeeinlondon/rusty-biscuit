@@ -321,7 +321,8 @@ impl Replay {
         let collected = ready(collect_run(&forge, &context(), git, RUN, Some(number)))
             .unwrap_or_else(|failure| panic!("attempt {attempt} is not importable: {failure:?}"));
         let temp = tempfile::tempdir().expect("evidence dir");
-        let pending = PendingStore::open(&temp.path().join("evidence"), &context()).expect("pending");
+        // Staging durability is the pending tests' subject; flushed, it took most of an attempt's time on macOS.
+        let pending = PendingStore::open_unflushed(&temp.path().join("evidence"), &context()).expect("pending");
         let mut published = BTreeMap::new();
         let mut published_ids = BTreeMap::new();
         for outcome in ready(publish_collected(&collected, &self.client, git, &pending, &temp.path().join("scratch"))) {

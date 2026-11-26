@@ -1,11 +1,11 @@
 //! L1 tests: the frozen reference corpus replayed through the Rust planner.
 //!
 //! Each case in `ci-planner/tests/fixtures/reference/cases/` is replayed as
-//! `harness.py` replays it for the Python planner: the case's `argv` goes
+//! `harness.py` replayed it for the retired Python planner: the case's `argv` goes
 //! through [`parse_legacy_argv`] (the parser the CLI uses), every checkout read
 //! is answered from the case's `inputs`, and every tool call from its `tapes`
 //! and `canned` answers. A read, listing, or stat the case did not record, an
-//! untaped call, or an unused tape fails the case, as it fails the Python
+//! untaped call, or an unused tape fails the case, as it failed the Python
 //! replay. The exit class, the error text, the canonical plan, and the stdout
 //! bytes are then compared with the frozen ones.
 //!
@@ -146,6 +146,25 @@ fn the_replay_answers_from_its_case_and_reports_everything_else() {
 }
 
 #[test]
+fn the_retired_suite_amendment_removes_only_the_retired_suites() {
+    let frozen = br#"{"cells":[{"package":"repo-deps","contract":"a","companions":[{"name":"test_affected_scope.py"},{"name":"test_ci_local.py"}]},{"package":"sniff","contract":"b"}],"packages":[{"companion_suites":["test_build_key.py","test_seed.py"]}]}
+"#;
+    let actual = br#"{"cells":[{"package":"repo-deps","contract":"c","companions":[{"name":"test_ci_local.py"}]},{"package":"sniff","contract":"b"}],"packages":[{"companion_suites":["test_seed.py"]}]}
+"#;
+    let (frozen, actual) = comparable(frozen.to_vec(), actual.to_vec());
+    assert_eq!(frozen, actual);
+    assert_eq!(
+        String::from_utf8(frozen).expect("text"),
+        "{\"cells\":[{\"package\":\"repo-deps\",\"companions\":[{\"name\":\"test_ci_local.py\"}]},{\"package\":\"sniff\",\"contract\":\"b\"}],\"packages\":[{\"companion_suites\":[\"test_seed.py\"]}]}\n"
+    );
+    // A frozen document naming neither suite is compared byte for byte.
+    let untouched = br#"{"cells":[{"package":"repo-deps","contract":"a"}]}"#.to_vec();
+    assert_eq!(comparable(untouched.clone(), b"other".to_vec()), (untouched, b"other".to_vec()));
+    let manifest = b"companion-suites = [\n    \"distribution\",\n    \"test_affected_scope.py\",\n    \"test_build_key.py\",\n]\n".to_vec();
+    assert_eq!(manifest_without_retired_suites(manifest), b"companion-suites = [\n    \"distribution\",\n]\n".to_vec());
+}
+
+#[test]
 fn a_difference_names_the_first_differing_pointer() {
     let frozen = br#"{"a":[1,{"b":"x"}],"c":true}"#;
     assert_eq!(difference(frozen, frozen, true), None);
@@ -217,8 +236,8 @@ fn replay(corpus: &Path, name: &str) {
                 let frozen_plan = std::fs::read(case_dir.join("plan.json")).ok();
                 match (&invocation.plan_out, frozen_plan) {
                     (Some(_), Some(frozen)) => {
-                        let actual = canonical_plan(&outcome.plan);
-                        if let Some(difference) = difference(&frozen, actual.as_bytes(), true) {
+                        let (frozen, actual) = comparable(frozen, canonical_plan(&outcome.plan).into_bytes());
+                        if let Some(difference) = difference(&frozen, &actual, true) {
                             problems.push(format!("plan.json: {difference}"));
                         }
                     }
@@ -230,8 +249,8 @@ fn replay(corpus: &Path, name: &str) {
                     )),
                 }
                 let frozen = std::fs::read(case_dir.join("stdout.json")).expect("read stdout.json");
-                let printed = format!("{}\n", compact(&outcome.stdout));
-                if let Some(difference) = difference(&frozen, printed.as_bytes(), false) {
+                let (frozen, printed) = comparable(frozen, format!("{}\n", compact(&outcome.stdout)).into_bytes());
+                if let Some(difference) = difference(&frozen, &printed, false) {
                     problems.push(format!("stdout.json: {difference}"));
                 }
             }
@@ -415,6 +434,86 @@ impl Replay {
 /// candidate, so the frozen plans do not move.
 const RELEASE_ALLOWLIST_AMENDMENT: &str = "\n[[package]]\nname = \"ci-planner-cli\"\nrelease = true\n";
 
+/// Companion suites the frozen `scripts/Cargo.toml` still declares that were
+/// deleted with the Python planner. The compiled suite registry no longer has
+/// them, so the planner would refuse every frozen manifest. The replay strips
+/// both names from the frozen manifest and metadata, and from the frozen plan
+/// and stdout, where they appear only as `repo-deps`'s companion records; every
+/// other byte of a case is still compared.
+const RETIRED_COMPANION_SUITES: [&str; 2] = ["test_affected_scope.py", "test_build_key.py"];
+
+fn is_retired_suite(value: &Json) -> bool {
+    let name = match value {
+        Json::String(_) => value.as_str(),
+        Json::Object(object) => object.get("name").and_then(Json::as_str),
+        _ => None,
+    };
+    name.is_some_and(|name| RETIRED_COMPANION_SUITES.contains(&name))
+}
+
+/// `value` with every retired suite (a name, or a record carrying that name)
+/// removed from every array.
+fn without_retired_suites(value: &mut Json) {
+    match value {
+        Json::Array(items) => {
+            items.retain(|item| !is_retired_suite(item));
+            items.iter_mut().for_each(without_retired_suites);
+        }
+        Json::Object(object) => object.iter_mut().for_each(|(_, member)| without_retired_suites(member)),
+        _ => {}
+    }
+}
+
+/// The frozen manifest text with each retired suite's list line removed.
+fn manifest_without_retired_suites(bytes: Vec<u8>) -> Vec<u8> {
+    let text = String::from_utf8(bytes).expect("a frozen manifest is UTF-8");
+    text.split_inclusive('\n')
+        .filter(|line| !RETIRED_COMPANION_SUITES.iter().any(|suite| line.trim() == format!("\"{suite}\",")))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// `repo-deps` is the one package that declared the retired suites, so its
+/// cells' `contract` digests (which cover their companion records) cannot
+/// survive the amendment; they are left out of the comparison on both sides.
+fn without_retired_contracts(value: &mut Json) {
+    match value {
+        Json::Array(items) => items.iter_mut().for_each(without_retired_contracts),
+        Json::Object(object) => {
+            if object.get("package").and_then(Json::as_str) == Some("repo-deps") {
+                object.remove("contract");
+            }
+            object.iter_mut().for_each(|(_, member)| without_retired_contracts(member));
+        }
+        _ => {}
+    }
+}
+
+/// Whether a frozen document names a retired suite, so that it and the
+/// actual document are compared amended.
+fn names_retired_suite(frozen: &[u8]) -> bool {
+    RETIRED_COMPANION_SUITES.iter().any(|suite| frozen.windows(suite.len()).any(|window| window == suite.as_bytes()))
+}
+
+/// A document with the retired suites and `repo-deps` contracts amended away,
+/// keeping its trailing newline (or its absence).
+fn amended(bytes: &[u8]) -> Vec<u8> {
+    let (body, newline) = match bytes.strip_suffix(b"\n") {
+        Some(body) => (body, "\n"),
+        None => (bytes, ""),
+    };
+    let mut value = load(body);
+    without_retired_suites(&mut value);
+    without_retired_contracts(&mut value);
+    format!("{}{newline}", compact(&value)).into_bytes()
+}
+
+/// `frozen` and `actual`, both amended when the frozen one names a retired
+/// suite, and both unchanged otherwise.
+fn comparable(frozen: Vec<u8>, actual: Vec<u8>) -> (Vec<u8>, Vec<u8>) {
+    if names_retired_suite(&frozen) { (amended(&frozen), amended(&actual)) } else { (frozen, actual) }
+}
+
 impl Workspace for Replay {
     fn root(&self) -> &Path {
         &self.root
@@ -425,6 +524,9 @@ impl Workspace for Replay {
             let mut bytes = self.blob(digest);
             if path == "release-plz.toml" {
                 bytes.extend_from_slice(RELEASE_ALLOWLIST_AMENDMENT.as_bytes());
+            }
+            if path == "scripts/Cargo.toml" {
+                bytes = manifest_without_retired_suites(bytes);
             }
             return Ok(Some(bytes));
         }
@@ -478,7 +580,7 @@ impl Workspace for Replay {
     }
 
     fn read_external(&self, _path: &Path) -> ci_planner::error::Result<Option<Vec<u8>>> {
-        // The Python replay runs with an empty `CARGO_HOME` and a sandbox
+        // The Python replay ran with an empty `CARGO_HOME` and a sandbox
         // whose ancestors hold no Cargo configuration.
         Ok(None)
     }
@@ -487,7 +589,13 @@ impl Workspace for Replay {
 impl Tools for Replay {
     fn cargo_metadata(&self, root: &Path) -> ci_planner::error::Result<Output> {
         let argv = ["cargo", "metadata", "--no-deps", "--offline", "--format-version", "1"];
-        self.answer(argv.map(str::to_owned).to_vec(), root, b"")
+        let mut output = self.answer(argv.map(str::to_owned).to_vec(), root, b"")?;
+        if output.status == 0 {
+            let mut metadata = load(&output.stdout);
+            without_retired_suites(&mut metadata);
+            output.stdout = compact(&metadata).into_bytes();
+        }
+        Ok(output)
     }
 
     fn git_name_status(&self, root: &Path, base: &str, head: &str) -> ci_planner::error::Result<Output> {

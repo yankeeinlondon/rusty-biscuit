@@ -49,7 +49,7 @@ pub(super) fn cell_backends(label: &str, entry: &Object, package: Option<&Object
 
 /// Every reason `value` is not a blocking disposition, located under `label`
 /// (`schema.blocking_evidence_problems`). `keys` are the extra members an
-/// `affected_scope.py --blocking-evidence` entry carries. Problems carry no
+/// `ci-planner --blocking-evidence` entry carries. Problems carry no
 /// rejection code; a plan reader prefixes one.
 pub fn blocking_evidence_problems(label: &str, value: &Json, keys: &[&str]) -> Vec<String> {
     let Some(disposition) = value.as_object() else {

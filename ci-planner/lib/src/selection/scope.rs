@@ -1,7 +1,7 @@
 //! `calculate_scope`: the canonical resolved plan for one event.
 //!
-//! Byte-compatible with `affected_scope.py::calculate_scope` and its inner
-//! `select_group`. One document answers every downstream question: which
+//! Byte-compatible with the retired Python planner's `calculate_scope` and
+//! its inner `select_group`. One document answers every downstream question: which
 //! areas were selected and why, which packages contribute to each, and what
 //! happens to each `{package, environment, gate}` cell (execute, reuse
 //! verified evidence, or stand as a governed policy gap). The plan is checked

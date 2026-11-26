@@ -481,6 +481,18 @@ mod envelope_fields {
 mod claim_fields {
     use super::*;
 
+    /// An exclusion expiring on the last four-digit date never expires, so
+    /// its claim carries no boundary and still reads back.
+    #[test]
+    fn a_claim_for_an_exclusion_that_never_expires_has_no_boundary_and_round_trips() {
+        let mut forever = claim();
+        forever.exclusion_expiries[0].expiry = date("9999-12-31");
+        forever.next_policy_boundary = None;
+        let text = forever.to_canonical().expect("canonical");
+        assert!(text.contains("\"next_policy_boundary\":null"), "{text}");
+        assert_eq!(SelectionClaim::load(text.as_bytes()).expect("loads"), forever);
+    }
+
     /// The claim is the envelope without its producer: publishing it adds
     /// only `producer`, and the claim refuses a `producer` member.
     #[test]

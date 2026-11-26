@@ -220,7 +220,7 @@ pub struct CellDecision {
     /// code, in the order the resolver reported them.
     pub reasons: Vec<String>,
     /// For an accepted cell, the entry `verify_cells` returns (for a check
-    /// covered by its L1, `affected_scope.check_evidence`'s entry).
+    /// covered by its L1, `ci_planner::selection::cells::check_evidence`'s entry).
     pub evidence: Option<Object>,
     /// For a cell evidence requires to execute, why.
     pub blocker: Option<String>,
@@ -349,7 +349,7 @@ pub struct VerificationResult {
     /// `verify_cells`'s rejections, in order, including document problems
     /// that concern no requested cell.
     pub rejections: Vec<String>,
-    /// `blocking_evidence`, which `affected_scope.inherited_blockers` reads.
+    /// `blocking_evidence`, which `ci_planner::selection::anchors::inherited_blockers` reads.
     pub blocked: BTreeMap<CellKey, String>,
     pub known_failures: BTreeMap<CellKey, Object>,
     /// The typed failure or conflict behind a requested cell's blocker.
@@ -932,7 +932,7 @@ fn decision(request: &VerificationRequest, cell: &CellKey, resolution: &Resoluti
             candidates,
         };
     };
-    // `affected_scope.cell_evidence`: a narrowed cell and its evidence name
+    // `ci_planner::selection::cells::cell_evidence`: a narrowed cell and its evidence name
     // the same tests on the exact tree; whole-tier evidence never stands in
     // for a narrowed cell, nor narrowed evidence for a whole tier.
     match (&planned.test_filter, &accepted.test_filter) {
@@ -975,7 +975,7 @@ fn l1_candidates(resolution: &Resolution, l1: &CellKey) -> Vec<String> {
     resolution.considered.get(l1).cloned().unwrap_or_default()
 }
 
-/// `affected_scope.check_evidence`: the L1 acceptance, linked but carrying
+/// `ci_planner::selection::cells::check_evidence`: the L1 acceptance, linked but carrying
 /// none of its counts, so test counts never read as a check measurement.
 fn check_evidence(cell: &CellKey, l1: &AcceptedEvidence) -> Object {
     let mut evidence = Object::new();

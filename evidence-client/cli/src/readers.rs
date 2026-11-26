@@ -1,5 +1,4 @@
-//! `verify`, `inputs`, `scope-record`, `scope-verify`, and `inspect`: the
-//! read-side commands. Their protocol is in `evidence-client/docs/cli.md`.
+//! `verify`, `inputs`, and `inspect`: the read-side commands. Their protocol is in `evidence-client/docs/cli.md`.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -15,15 +14,11 @@ use evidence_client::qualification::{
     VerificationRequest, VerificationResult, advisory_document, decision_document, evaluate_sources,
     input_descriptors, rejections_file_text,
 };
-use evidence_client::scope::{self, EVENTS, ScopeVerification};
 use evidence_client::{CellKey, EvidenceError, Forge, RepositoryContext, Scope};
 use renderable::tree::{ColumnAlign, RenderNode};
 
 use crate::forge::GitHubForge;
 use crate::support::{OutputArgs, Rendered, authority, configured_store, env, heading, paragraph, parse, read, require_r2, row, run, store, strong};
-
-/// `scope-verify`'s exit when no receipt is reusable.
-const EXIT_SCOPE_MISS: u8 = 3;
 
 #[derive(Subcommand, Debug)]
 pub enum Command {
@@ -31,10 +26,6 @@ pub enum Command {
     Verify(VerifyArgs),
     /// Print each planned cell's input keys at a head.
     Inputs(InputsArgs),
-    /// Write a scope receipt for a reviewed plan (bytes as `local_evidence.py scope-record`).
-    ScopeRecord(ScopeRecordArgs),
-    /// Reuse a scope receipt or report the miss (exit 3).
-    ScopeVerify(ScopeVerifyArgs),
     /// List local retained, pending, and unpublished runs.
     Inspect(InspectArgs),
 }
@@ -97,44 +88,6 @@ pub struct InputsArgs {
 }
 
 #[derive(Args, Debug)]
-pub struct ScopeRecordArgs {
-    /// The resolved plan.
-    #[arg(long, value_name = "FILE")]
-    plan: PathBuf,
-    /// The legacy scope projection.
-    #[arg(long, value_name = "FILE")]
-    scope: PathBuf,
-    #[arg(long)]
-    base: String,
-    #[arg(long)]
-    head: String,
-    #[arg(long, value_name = "PATH", default_value = ".")]
-    repo: PathBuf,
-}
-
-#[derive(Args, Debug)]
-pub struct ScopeVerifyArgs {
-    #[arg(long)]
-    base: String,
-    #[arg(long)]
-    head: String,
-    /// Where a hit writes the carried plan.
-    #[arg(long, value_name = "FILE")]
-    plan_out: PathBuf,
-    /// Where a hit writes the carried scope projection.
-    #[arg(long, value_name = "FILE")]
-    scope_out: PathBuf,
-    /// Where a miss writes its coded reason.
-    #[arg(long, value_name = "FILE")]
-    reason_out: Option<PathBuf>,
-    /// The GitHub event this run is for; a receipt planned for another misses.
-    #[arg(long, value_parser = clap::builder::PossibleValuesParser::new(EVENTS))]
-    event: Option<String>,
-    #[arg(long, value_name = "PATH", default_value = ".")]
-    repo: PathBuf,
-}
-
-#[derive(Args, Debug)]
 pub struct InspectArgs {
     /// Show only the N most recent runs (0 or less: all).
     #[arg(long, default_value_t = 0, allow_negative_numbers = true)]
@@ -153,8 +106,6 @@ pub fn dispatch(command: &Command) -> ExitCode {
     match command {
         Command::Verify(args) => run(&args.output, verify(args)),
         Command::Inputs(args) => run(&args.output, inputs(args)),
-        Command::ScopeRecord(args) => scope_record(args),
-        Command::ScopeVerify(args) => scope_verify(args),
         Command::Inspect(args) => inspect(args),
     }
 }
@@ -382,82 +333,9 @@ async fn inputs(args: &InputsArgs) -> Result<(Rendered, u8), EvidenceError> {
     Ok((Rendered { data, prose }, 0))
 }
 
-fn block_on<T>(work: impl Future<Output = T>) -> Result<T, EvidenceError> {
-    tokio::runtime::Builder::new_current_thread()
-        .build()
-        .map(|runtime| runtime.block_on(work))
-        .map_err(|error| EvidenceError::Unavailable(format!("the async runtime: {error}")))
-}
-
 fn refuse(error: &EvidenceError) -> ExitCode {
     let _ = writeln!(std::io::stderr(), "error: {error}");
     ExitCode::from(error.exit_code() as u8)
-}
-
-fn write_file(path: &Path, text: &str) -> Result<(), EvidenceError> {
-    std::fs::write(path, text).map_err(|error| EvidenceError::InvalidInput(format!("{}: {error}", path.display())))
-}
-
-fn scope_record(args: &ScopeRecordArgs) -> ExitCode {
-    let work = async {
-        let plan = read(&args.plan)?;
-        let projection = read(&args.scope)?;
-        let git = GixObjects::open(&args.repo)?;
-        scope::record_scope(
-            &git,
-            &git,
-            &plan,
-            &args.plan.display().to_string(),
-            &projection,
-            &args.scope.display().to_string(),
-            &args.base,
-            &args.head,
-        )
-        .await
-    };
-    match block_on(work).and_then(|result| result) {
-        Ok(receipt) => {
-            let mut stdout = std::io::stdout().lock();
-            match writeln!(stdout, "{receipt}").and_then(|()| stdout.flush()) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => refuse(&EvidenceError::Unavailable(format!("writing the output: {error}"))),
-            }
-        }
-        Err(error) => refuse(&error),
-    }
-}
-
-fn scope_verify(args: &ScopeVerifyArgs) -> ExitCode {
-    let work = async {
-        match GixObjects::open(&args.repo) {
-            Ok(git) => scope::verify_scope(&git, &git, &args.base, &args.head, args.event.as_deref()).await,
-            // The Python's `git rev-parse` failed the same way outside a repository.
-            Err(_) => ScopeVerification::Miss("scope-missing: the base/head pair does not resolve in this repository".to_owned()),
-        }
-    };
-    let verification = match block_on(work) {
-        Ok(verification) => verification,
-        Err(error) => return refuse(&error),
-    };
-    // The workflow replays the dispatch view only; a historical generation
-    // misses and the planner resolves the plan afresh.
-    match scope::current_scope(verification, scope::PlanNeed::Dispatch) {
-        scope::CurrentScope::Replay(receipt) => {
-            match write_file(&args.plan_out, &receipt.plan_text()).and_then(|()| write_file(&args.scope_out, &receipt.scope_text())) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(error) => refuse(&error),
-            }
-        }
-        scope::CurrentScope::Recalculate { reason, .. } | scope::CurrentScope::Miss(reason) => {
-            if let Some(path) = &args.reason_out
-                && let Err(error) = write_file(path, &format!("{reason}\n"))
-            {
-                return refuse(&error);
-            }
-            let _ = writeln!(std::io::stderr(), "scope-verify: {reason}");
-            ExitCode::from(EXIT_SCOPE_MISS)
-        }
-    }
 }
 
 fn inspect(args: &InspectArgs) -> ExitCode {

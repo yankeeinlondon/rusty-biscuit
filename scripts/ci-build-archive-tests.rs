@@ -2885,10 +2885,12 @@ fn every_build_record_the_shipped_planner_writes_round_trips_through_this_reader
 /// run through `scripts/ci/ci-planner.sh`, the launcher every local caller
 /// uses.
 ///
-/// The launcher builds this checkout's planner with Cargo, or runs the one
-/// `BISCUIT_CI_PLANNER` names, so an archived run never depends on a path
-/// fixed at compile time.
+/// The launcher runs the planner `BISCUIT_CI_PLANNER` names, which the
+/// `build-ci-planner` Nextest setup script builds from this checkout before
+/// any test starts. Without it the launcher would compile the planner inside
+/// this test's budget, so the test refuses instead.
 fn shipped_planner_plan() -> std::process::Output {
+    require_prebuilt_planner();
     without_crate_variables(&mut Command::new(launcher_bash()))
         .arg("scripts/ci/ci-planner.sh")
         .args(["calc", "select", "--all", "--resolved-plan"])
@@ -2897,12 +2899,24 @@ fn shipped_planner_plan() -> std::process::Output {
         .expect("running the shipped planner through its launcher")
 }
 
+/// Panics unless `BISCUIT_CI_PLANNER` names the prebuilt planner.
+fn require_prebuilt_planner() {
+    assert!(
+        std::env::var_os("BISCUIT_CI_PLANNER").is_some_and(|path| !path.is_empty()),
+        "BISCUIT_CI_PLANNER is unset: run this test through `cargo nextest`, whose \
+         `build-ci-planner` setup script (.config/nextest.toml) builds the planner and \
+         sets it, or set it to a built ci-planner yourself"
+    );
+}
+
 /// Removes the variables Cargo sets for the crate under test (`CARGO`,
 /// `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, …) from a child that runs Cargo.
 ///
+/// The planner runs `cargo metadata`, which should see what a shell would.
 /// `ring`'s build script reruns when `CARGO_MANIFEST_DIR` changes, so a
-/// launcher build that inherited them would recompile the planner's TLS stack
-/// on every test run, and again on the next build from a shell.
+/// planner build with them set would recompile its TLS stack, and again on
+/// the next build from a shell; the `build-ci-planner` setup script removes
+/// the same variables before it builds.
 fn without_crate_variables(command: &mut std::process::Command) -> &mut std::process::Command {
     for (name, _) in std::env::vars_os() {
         let Some(text) = name.to_str() else { continue };

@@ -95,10 +95,6 @@ all:
 
 # ----------------------------------------------------------------------------
 
-# Replay the frozen reference corpus against today's Python planner (POSIX hosts)
-reference-check *args="":
-    @python3 -I tests/fixtures/reference/capture.py --check {{args}}
-
 # Replay the frozen reference corpus through the Rust planner
 reference-replay *args="":
     @cargo nextest run -p ci-planner -E 'test(/^reference::/)' {{args}}

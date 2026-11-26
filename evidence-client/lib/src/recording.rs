@@ -344,6 +344,7 @@ pub(crate) struct CollectionRecords<'a> {
     pub(crate) scope: &'a Scope,
     /// The original collection bytes.
     pub(crate) collection: &'a [u8],
+    /// The parse of `collection`; records are built from it.
     pub(crate) parsed: &'a ParsedCollection,
     /// Every attachment of each observation, by observation ID.
     pub(crate) attachments: &'a BTreeMap<&'a str, Vec<Attachment>>,
@@ -360,6 +361,7 @@ impl CollectionRecords<'_> {
     ) -> Result<(Vec<BundleTarget>, Vec<Vec<u8>>), EvidenceError> {
         let mut targets = Vec::new();
         let mut records = Vec::new();
+        let original_sha256 = biscuit_hash::sha256_hash_bytes(self.collection);
         for (cell, observations) in by_cell {
             for inputs in descriptors.get(cell).map_or(&[][..], Vec::as_slice) {
                 let keyed: Vec<&Observation> = match inputs {
@@ -383,7 +385,7 @@ impl CollectionRecords<'_> {
                 let inputs_text = inputs.segments()?.join("/");
                 let place = format!("the record of {}/{}/{} at {inputs_text}", cell.package, cell.environment, cell.gate);
                 let ids: Vec<&str> = retained.iter().map(String::as_str).collect();
-                let group = CollectionGroup::from_original(self.collection, &ids)
+                let group = CollectionGroup::from_parsed(self.parsed, original_sha256.clone(), self.collection.len() as u64, &ids)
                     .map_err(|error| error.into_input_error(&place))?;
                 let cited = ids.iter().flat_map(|id| self.attachments[id].iter().cloned()).collect();
                 let header = CellRecordHeader {
@@ -412,8 +414,9 @@ pub(crate) fn bundle_manifest(
     texts: Vec<Vec<u8>>,
     blobs: impl IntoIterator<Item = (String, Vec<u8>)>,
 ) -> (PendingManifest, Vec<Vec<u8>>) {
+    let collection = MemberRef::of(records.collection);
     let mut members: BTreeMap<String, Vec<u8>> = BTreeMap::new();
-    members.insert(biscuit_hash::sha256_hash_bytes(records.collection), records.collection.to_vec());
+    members.insert(collection.sha256.clone(), records.collection.to_vec());
     for (digest, bytes) in blobs {
         members.insert(digest, bytes);
     }
@@ -426,9 +429,11 @@ pub(crate) fn bundle_manifest(
         repository_id: records.context.repository_id,
         scope: scope_text(records.scope),
         source: source.clone(),
-        collection: MemberRef::of(records.collection),
+        collection,
         targets,
-        members: members.values().map(|bytes| MemberRef::of(bytes)).collect(),
+        // Each key is already its member's digest (every caller computed it
+        // from the bytes), and staging rehashes every member against it.
+        members: members.iter().map(|(sha256, bytes)| MemberRef { sha256: sha256.clone(), bytes: bytes.len() as u64 }).collect(),
     };
     (manifest, members.into_values().collect())
 }

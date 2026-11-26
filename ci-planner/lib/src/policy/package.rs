@@ -1,10 +1,11 @@
 //! Each package's `[package.metadata.ci]` declaration, as `cargo metadata`
 //! reports it, and the closed vocabularies it is checked against.
 //!
-//! Ports of `affected_scope.py`: `validate_native_map`,
+//! Ported from the retired Python planner: `validate_native_map`,
 //! `validate_package_ci`, `load_sidecars`, `validate_archive_includes`,
-//! `validate_sidecars`, `validate_source_inputs`, `package_ci_policy`, and
-//! `just_sources`; plus `scripts/ci/test_inputs.py::normalize`.
+//! `validate_sidecars`, `validate_source_inputs`, `package_ci_policy`,
+//! `missing_tier_sidecars`, and `just_sources`; plus the retired Python test-input scanner's
+//! `normalize`.
 
 use std::collections::BTreeSet;
 
@@ -18,8 +19,9 @@ use crate::doc::{Json, Object, ObjectExt, key_text, strings};
 use crate::error::{PlanError, Result};
 use crate::host::{EntryKind, Workspace};
 use crate::tables::{
-    CI_FIELDS, CI_TEST_FIELDS, EXCLUSION_CLASSES, EXCLUSION_FIELDS, INCLUDE_PLACEHOLDERS, KNOWN_L2_BACKENDS,
-    KNOWN_RUNNER_TOOLS, KNOWN_TIERS, SIDECAR_SCHEMA_VERSION, SIDECAR_TABLE, suite_registry,
+    CI_FIELDS, CI_HOSTABLE_L2_BACKEND, CI_TEST_FIELDS, EXCLUSION_CLASSES, EXCLUSION_FIELDS, HOSTABLE_L2_SIDECARS,
+    INCLUDE_PLACEHOLDERS, KNOWN_L2_BACKENDS, KNOWN_RUNNER_TOOLS, KNOWN_TIERS, SIDECAR_SCHEMA_VERSION, SIDECAR_TABLE,
+    suite_registry,
 };
 
 fn runtime(message: impl Into<String>) -> PlanError {
@@ -457,7 +459,40 @@ pub fn validate_sidecars(label: &str, names: &Json, workspace: &dyn Workspace) -
     Ok(())
 }
 
-/// `test_inputs.normalize`: a repository-relative path with `.` and `..`
+/// The [`HOSTABLE_L2_SIDECARS`] a package's CI-hostable L2 tier needs and
+/// does not declare, in table order (`missing_tier_sidecars`). `record` is
+/// one [`package_ci_policy`] record.
+///
+/// `just _test_l2` spawns the harness broker and runs the backend proof; an
+/// archive consumer has no Cargo to build either, so a package that
+/// executes L2 on a runner must have the producer build them.
+///
+/// Only an L2 tier declaring [`CI_HOSTABLE_L2_BACKEND`] owes them: one that
+/// declares GUI emulators alone renders a governed capability gap and never
+/// executes on a runner, and declaring sidecars there would compile two
+/// binaries for no reader and change its build key for nothing.
+///
+/// Answered rather than enforced by [`validate_package_ci`]: it is a property
+/// of the real workspace, and a synthetic L2 fixture that models scheduling
+/// must not be made to carry a declaration it has no use for.
+pub fn missing_tier_sidecars(record: &Object) -> Vec<&'static str> {
+    let listed = |key: &str, name: &str| {
+        record
+            .get(key)
+            .and_then(string_list)
+            .is_some_and(|names| names.contains(&name))
+    };
+    if !listed("tiers", "L2") || !listed("l2_backends", CI_HOSTABLE_L2_BACKEND) {
+        return Vec::new();
+    }
+    HOSTABLE_L2_SIDECARS
+        .iter()
+        .copied()
+        .filter(|name| !listed("sidecars", name))
+        .collect()
+}
+
+/// The retired Python scanner's `normalize`: a repository-relative path with `.` and `..`
 /// folded and `\` read as `/`, or `None` when it escapes or is empty.
 fn normalize(path: &str) -> Option<String> {
     let replaced = path.replace('\\', "/");

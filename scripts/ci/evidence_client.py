@@ -19,13 +19,15 @@ Command line, for shell scripts and workflows:
     evidence_client.py dispatch-acceptances --decision D --plan P
                                               print the decision's accepted dispatch cells
     evidence_client.py verify --plan P --base B --head H [--rejections F] [--repo R]
-                                              print the accepted cells as JSON
+                                              print the accepted cells as JSON, once the
+                                              decision is shown to be for P, H, and main
     evidence_client.py exec -- <command> ...  run the binary, passing its exit through
 """
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import subprocess
@@ -42,6 +44,8 @@ ROOT = Path(__file__).resolve().parents[2]
 
 #: The path of a prebuilt binary; unset means this worktree's build.
 BINARY_VARIABLE = "BISCUIT_EVIDENCE_CLIENT"
+#: This repository's GitHub ID: the only one a reading or decision may name.
+REPOSITORY_ID = 1131837348
 AUTHORITIES = ("notes", "paused", "r2")
 #: The exit codes `cli.md` defines; anything else is a protocol failure.
 KNOWN_EXITS = frozenset(range(8))
@@ -143,7 +147,7 @@ def read_authority(
         return "paused", "evidence-client operator cutover printed no cutover_reading document"
     if type(document.get("schema_version")) is not int or document["schema_version"] != 1:
         return "paused", "evidence-client operator cutover returned an incompatible reading"
-    if type(document.get("repository_id")) is not int or document["repository_id"] != 1131837348:
+    if type(document.get("repository_id")) is not int or document["repository_id"] != REPOSITORY_ID:
         return "paused", "evidence-client operator cutover returned a reading for another repository"
     authority = document.get("authority")
     if authority not in AUTHORITIES:
@@ -339,10 +343,17 @@ def verify(
     requires the cell to execute. `rejections_out` is written as the Python
     verifier's `--rejections` file was.
 
+    The projection keeps none of the decision's binding, so it is made only
+    after the decision is shown to answer this request: this repository,
+    the SHA-256 of `plan`'s bytes as read here, `head`, and the scope asked
+    for. A planner overlay binds the whole decision itself
+    (`ci-planner apply --verification`) and does not come through here.
+
     ## Errors
 
-    Raises [`EvidenceClientError`] for any launch, exit, or protocol failure;
-    a caller treats that as "nothing verified".
+    Raises [`EvidenceClientError`] for any launch, exit, or protocol failure,
+    or a decision bound to another request; a caller treats that as "nothing
+    verified".
     """
     args = ["verify", "--plan", str(Path(plan).resolve()), "--base", base, "--head", head,
             "--repo", str(Path(repo).resolve()), "--output", "json"]
@@ -353,6 +364,11 @@ def verify(
     document = run(args, env=env, root=root).document
     if not isinstance(document, dict) or document.get("kind") != "decision":
         raise EvidenceClientError("evidence-client verify printed no decision document")
+    try:
+        plan_sha256 = hashlib.sha256(Path(plan).read_bytes()).hexdigest()
+    except OSError as error:
+        raise EvidenceClientError(f"the plan {plan} cannot be read: {error}") from error
+    _check_binding(document, plan_sha256, head, pull_request, branch)
     accepted = _cells(document.get("accepted"), "accepted")
     rejections = document.get("rejections")
     if not isinstance(rejections, list) or not all(isinstance(item, str) for item in rejections):
@@ -364,6 +380,26 @@ def verify(
     if rejections_out is not None:
         Path(rejections_out).write_text(json.dumps(rejections, indent=0), encoding="utf-8")
     return accepted, rejections, blocked
+
+
+def _check_binding(document: dict[str, Any], plan_sha256: str, head: str,
+                   pull_request: int | None, branch: str | None) -> None:
+    repository = document.get("repository")
+    if not isinstance(repository, dict) or type(repository.get("id")) is not int \
+            or repository["id"] != REPOSITORY_ID:
+        raise EvidenceClientError("the decision is for another repository")
+    if document.get("plan_sha256") != plan_sha256:
+        raise EvidenceClientError(
+            f"the decision is of plan {document.get('plan_sha256')!r}, not the plan given ({plan_sha256})")
+    if document.get("head") != head:
+        raise EvidenceClientError(f"the decision is of head {document.get('head')!r}, not {head}")
+    scope = document.get("scope")
+    if branch is not None:
+        bound = isinstance(scope, str) and scope.startswith("branches/")
+    else:
+        bound = scope == ("main" if pull_request is None else f"prs/{pull_request}")
+    if not bound:
+        raise EvidenceClientError(f"the decision read scope {scope!r}, not the scope asked for")
 
 
 def main(argv: Sequence[str] | None = None) -> int:

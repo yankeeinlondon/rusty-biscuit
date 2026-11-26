@@ -21,7 +21,7 @@ name: Package checks
 # non-executing, or mismatched row with a coded reason before anything runs.
 # No job here reads `.github/ci/environments.json`, a Cargo manifest, or a
 # package policy block: the plan is the one document that decides what runs,
-# and a run that carried a scope receipt has no checkout to re-derive it from.
+# and no job here re-derives it from the checkout.
 #
 # `environment` is NOT `os`. Windows, macOS, and Linux are operating systems;
 # WSL2 is a distinct supported Linux environment that a Windows runner HOSTS.

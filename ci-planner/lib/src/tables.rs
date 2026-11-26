@@ -1,9 +1,10 @@
-//! The reference planner's module tables, generated from
-//! `scripts/ci/affected_scope.py` (and `schema.py` for the environment and
-//! event names) so both planners read identical constants until the Python
-//! retires. A Python `set` or `frozenset` is listed sorted; a tuple keeps its
-//! order. The suite registry is the JSON form of `SUITE_REGISTRY`, in its
-//! insertion order, read once by [`suite_registry`].
+//! The planner's module tables. They were generated from the retired Python
+//! reference planner (and `scripts/ci/schema.py` for the environment and
+//! event names), whose names the doc comments below keep; this file is now
+//! their only source. A table that came from a Python `set` or `frozenset` is
+//! listed sorted; one from a tuple keeps its order. The suite registry
+//! (`tables/suite_registry.json`, the former `SUITE_REGISTRY`) keeps its
+//! insertion order and is read once by [`suite_registry`].
 
 use std::sync::OnceLock;
 
@@ -25,11 +26,11 @@ pub const SUITE_OWNER_PREFIXES: &[(&str, &[&str])] = &[(".github/ci/", &["repo-d
 /// `SUITE_OWNER_PATHS`, in insertion order.
 pub const SUITE_OWNER_PATHS: &[(&str, &[&str])] = &[(".github/ci/schemas/contract.json", &["repo-deps", "test-toolkit"]), ("pnpm-lock.yaml", &["test-toolkit"]), ("pnpm-workspace.yaml", &["test-toolkit"]), ("scripts/Cargo.toml", &["repo-deps"]), ("scripts/ci/gate-input-policy.json", &["repo-deps"]), ("tools/test-toolkit/Cargo.toml", &["test-toolkit"]), ("docs/deployment.yaml", &["repo-deps"]), ("dist-workspace.toml", &["repo-deps"]), ("about.toml", &["repo-deps"]), (".github/distribution/build-images.json", &["repo-deps"]), (".github/distribution/rollout.json", &["repo-deps"]), ("just/distribution.just", &["repo-deps"]), ("evidence-client/tests/fixtures/release-plan/plan.json", &["repo-deps"]), ("evidence-client/tests/fixtures/release-plan/release-packages.json", &["repo-deps"])];
 pub const AREA_DRIFT_PREFIXES: &[&str] = &["sniff/"];
-pub const AREA_DRIFT_PATHS: &[&str] = &["ci-planner/lib/src/policy/toolchain.rs", "scripts/ci/affected_scope.py", "scripts/ci/test_resolved_plan.py"];
+pub const AREA_DRIFT_PATHS: &[&str] = &["ci-planner/lib/src/policy/toolchain.rs", "scripts/ci/test_resolved_plan.py"];
 pub const AREA_DRIFT_MANIFEST: &str = "Cargo.toml";
 pub const ARCHIVE_GUARD_SUITE: &str = "archive-path-guard";
 pub const ARCHIVE_GUARD_SKIPPED_DIRS: &[&str] = &[".git", ".gitnexus", "examples", "features", "fixes", "fuzz", "node_modules", "scripts", "target"];
-pub const ARCHIVE_GUARD_OWN_INPUTS: &[&str] = &[".github/workflows/_package-ci.yml", "ci-planner/lib/src/tables/suite_registry.json", "scripts/ci/affected_scope.py", "scripts/ci/cell_contract.py", "tools/test-toolkit/Cargo.toml", "tools/test-toolkit/justfile", "tools/test-toolkit/src/archive_guard.rs", "tools/test-toolkit/src/archive_guard/matcher_tests.rs", "tools/test-toolkit/tests/archive_path_guard.rs"];
+pub const ARCHIVE_GUARD_OWN_INPUTS: &[&str] = &[".github/workflows/_package-ci.yml", "ci-planner/lib/src/tables/suite_registry.json", "scripts/ci/cell_contract.py", "tools/test-toolkit/Cargo.toml", "tools/test-toolkit/justfile", "tools/test-toolkit/src/archive_guard.rs", "tools/test-toolkit/src/archive_guard/matcher_tests.rs", "tools/test-toolkit/tests/archive_path_guard.rs"];
 pub const TEST_INPUT_ENVIRONMENT: &str = "ubuntu-latest";
 pub const SCOPE_HOST_OS: &str = "ubuntu-latest";
 pub const KNOWN_L2_BACKENDS: &[&str] = &["apple-terminal", "kitty", "tmux", "wezterm"];

@@ -260,18 +260,29 @@ impl Repository {
     }
 
     /// Whether the checkout has staged, unstaged, or untracked (not ignored)
-    /// changes: the same question as a non-empty `git status --porcelain`.
+    /// changes (a non-empty `git status --porcelain`), or an uncommitted
+    /// change status cannot see: an index entry flagged assume-unchanged, or
+    /// skip-worktree with its file present, hides that file from status, so
+    /// a clean status alone does not prove the checkout is the committed
+    /// tree. The hidden-entry check is the planner's own
+    /// ([`ci_planner::adapter::hidden_departure`]).
     pub fn is_dirty(&self) -> Result<bool, GitError> {
         let info = self
             .sniff
             .detect_with_request(&GitRequest::minimal())
             .map_err(|error| GitError::read("cannot read the checkout's status", error))?;
-        info.status.map(|status| status.is_dirty).ok_or_else(|| {
+        let dirty = info.status.map(|status| status.is_dirty).ok_or_else(|| {
             GitError::read(
                 "cannot read the checkout's status",
                 "sniff returned no status",
             )
-        })
+        })?;
+        if dirty {
+            return Ok(true);
+        }
+        ci_planner::adapter::hidden_departure(self.root())
+            .map(|hidden| hidden.is_some())
+            .map_err(|error| GitError::read("cannot read the checkout's index", error))
     }
 
     /// The commit `id` names, peeling tags.

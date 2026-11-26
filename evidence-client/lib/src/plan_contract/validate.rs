@@ -3,6 +3,14 @@
 //! Where the Python raises on a value of the wrong type (iterating an
 //! integer, hashing a list), the port skips the rule instead; every input
 //! the Python answers with a problem list gets the same list here.
+//!
+//! One rule set goes beyond the Python: every identity-keyed collection
+//! (areas, packages, named environments, cells, and the environment names
+//! of `deferred_environments`, `proven_environments`, and
+//! `producing_environments`) and every package-name list (`source_packages`,
+//! `reverse_dependencies`, an area's `packages`) is refused when it repeats
+//! an identity. The records are keyed into maps and sets below, which would
+//! otherwise drop the repetition silently and let a projection emit it.
 
 use std::collections::HashSet;
 
@@ -112,7 +120,12 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
             ));
             continue;
         };
+        if areas.has(entry.get("area")) {
+            problems.push(repeated("areas", "area", area));
+            continue;
+        }
         areas.insert(area, entry);
+        problems.extend(repeated_names(&format!("area {} packages", area.to_string_lossy()), entry.get("packages")));
         if !truthy(entry.get("selection_reason")) {
             problems.push(format!("malformed-receipt: area {} has no selection reason", repr_string(area)));
         }
@@ -141,6 +154,10 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
             ));
             continue;
         };
+        if packages.has(entry.get("package")) {
+            problems.push(repeated("packages", "package", name));
+            continue;
+        }
         packages.insert(name, entry);
         problems.extend(package_record(name, entry, &areas, reporting_generation, no_environments));
     }
@@ -151,9 +168,21 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
     if !environments_named {
         problems.push("malformed-receipt: resolved plan environments must be a list of named records".to_owned());
     }
+    let mut named: HashSet<&JsonString> = HashSet::new();
+    for name in array(document.get("environments"))
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|environment| text(environment.as_object()?.get("name")))
+    {
+        if !named.insert(name) {
+            problems.push(repeated("environments", "environment", name));
+        }
+    }
 
     problems.extend(str_list("resolved plan source_packages", document.get("source_packages"), None));
     problems.extend(str_list("resolved plan reverse_dependencies", document.get("reverse_dependencies"), None));
+    problems.extend(repeated_names("resolved plan source_packages", document.get("source_packages")));
+    problems.extend(repeated_names("resolved plan reverse_dependencies", document.get("reverse_dependencies")));
     for name in array(document.get("reverse_dependencies")).unwrap_or_default() {
         if packages.has(Some(name)) {
             problems.push(format!(
@@ -177,11 +206,25 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
     }
 
     let cell_items = py_iter(document.get("cells"));
+    let mut cell_keys: HashSet<(&JsonString, &JsonString, &JsonString)> = HashSet::new();
     for entry in cell_items.iter() {
         problems.extend(shape("cell record", Some(entry), CELL_FIELDS));
         let Some(entry) = entry.as_object().filter(|entry| entry.contains("package")) else {
             continue;
         };
+        if let (Some(package), Some(environment), Some(gate)) =
+            (text(entry.get("package")), text(entry.get("environment")), text(entry.get("gate")))
+            && !cell_keys.insert((package, environment, gate))
+        {
+            problems.push(format!(
+                "malformed-receipt: resolved plan cells name cell {}/{}/{} twice; one {{package, environment, \
+                 gate}} is exactly one cell",
+                package.to_string_lossy(),
+                environment.to_string_lossy(),
+                gate.to_string_lossy()
+            ));
+            continue;
+        }
         problems.extend(cell_record(entry, &packages, version, stored));
     }
 
@@ -234,6 +277,25 @@ pub fn validate_resolved_plan(document: &Json, today: PolicyDate, historical: bo
         problems.extend(reporting(document, &packages));
     }
     problems
+}
+
+/// The problem for a record whose identity an earlier record of `collection`
+/// already holds.
+fn repeated(collection: &str, what: &str, name: &JsonString) -> String {
+    format!("malformed-receipt: resolved plan {collection} names {what} {} twice", repr_string(name))
+}
+
+/// A problem for each name `value`, a list of strings, repeats; nothing for
+/// any other shape (the list rule reports that).
+fn repeated_names(where_: &str, value: Option<&Json>) -> Vec<String> {
+    let mut seen: HashSet<&JsonString> = HashSet::new();
+    array(value)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Json::as_json_string)
+        .filter(|name| !seen.insert(*name))
+        .map(|name| format!("malformed-receipt: {where_} names {} twice", repr_string(name)))
+        .collect()
 }
 
 /// The per-package rules of the package loop, after the record is keyed.
@@ -413,6 +475,7 @@ fn environment_lists(document: &Object, scheduled: &HashSet<&JsonString>) -> Vec
             problems.push(format!("malformed-receipt: resolved plan {field} must be a non-empty list"));
             continue;
         };
+        let mut seen: HashSet<&JsonString> = HashSet::new();
         for entry in entries {
             let Some(entry) = entry.as_object().filter(|entry| key_set_is(entry, &["name", key])) else {
                 problems.push(format!(
@@ -421,6 +484,11 @@ fn environment_lists(document: &Object, scheduled: &HashSet<&JsonString>) -> Vec
                 continue;
             };
             problems.extend(member(&format!("resolved plan {field} name"), entry.get("name"), ENVIRONMENTS, "unknown-environment"));
+            if let Some(name) = text(entry.get("name"))
+                && !seen.insert(name)
+            {
+                problems.push(format!("malformed-receipt: resolved plan {field} names {} twice", repr_string(name)));
+            }
             if let Some(name) = text(entry.get("name"))
                 && scheduled.contains(name)
             {
@@ -442,6 +510,7 @@ fn environment_lists(document: &Object, scheduled: &HashSet<&JsonString>) -> Vec
                 "malformed-receipt: resolved plan producing_environments must be a non-empty list".to_owned(),
             ),
             Some(entries) => {
+                let mut seen: HashSet<&JsonString> = HashSet::new();
                 for entry in entries {
                     let Some(entry) = entry.as_object().filter(|entry| key_set_is(entry, &["name", "for"])) else {
                         problems.push(
@@ -458,6 +527,14 @@ fn environment_lists(document: &Object, scheduled: &HashSet<&JsonString>) -> Vec
                         "unknown-environment",
                     ));
                     let name = text(entry.get("name"));
+                    if let Some(name) = name
+                        && !seen.insert(name)
+                    {
+                        problems.push(format!(
+                            "malformed-receipt: resolved plan producing_environments names {} twice",
+                            repr_string(name)
+                        ));
+                    }
                     if let Some(name) = name
                         && !scheduled.contains(name)
                     {

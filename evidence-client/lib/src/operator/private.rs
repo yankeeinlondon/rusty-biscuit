@@ -1,7 +1,7 @@
 //! Owner-restricted files: created secret values and the operations
 //! journal. Each file is created owner-only (mode 0600 on Unix; a protected
-//! DACL for the user, `SYSTEM`, and `Administrators` on Windows) and then
-//! held to the host configuration's protection rules
+//! DACL for the user, `SYSTEM`, and `Administrators`, owned by the user, on
+//! Windows) and then held to the host configuration's protection rules
 //! (`crate::config::check_private`), so a file on a WSL drvfs volume, or an
 //! existing journal others can read, is refused; a secret file this client
 //! just created is removed when refused.

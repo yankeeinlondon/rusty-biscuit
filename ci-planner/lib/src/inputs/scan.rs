@@ -1,6 +1,6 @@
 //! Which workspace code reads a given repository file, derived from source.
 //!
-//! The port of `scripts/ci/test_inputs.py`, function for function: `normalize`,
+//! Ported from the retired Python test-input scanner, function for function: `normalize`,
 //! `transcluded`, `transcluding_documents`, `_l1_features`,
 //! `targets_from_metadata`, `Target`, `Reference`, `_module_dir`, `_is_l1`,
 //! `_unit`, `_depth`, `_rooted_base`, `_bindings`, `_Matcher`, `_scan_file`,
@@ -391,7 +391,7 @@ fn string_list(value: Option<&Json>, what: &str) -> Result<Vec<String>> {
 /// `_l1_features`: the features a package's L1 cell compiles with (the
 /// requested `[package.metadata.ci.tests]` `features` plus `default`, closed
 /// over the package's feature table), or `None` for all of them
-/// (`all-features`). Mirrors `affected_scope.feature_args`.
+/// (`all-features`). Mirrors the retired Python planner's `feature_args`.
 ///
 /// # Errors
 ///

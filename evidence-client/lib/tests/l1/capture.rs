@@ -409,6 +409,56 @@ fn an_edit_inside_the_snapshot_is_caught_after_the_run_and_retained_without_a_pa
     assert_eq!(finished.test, TestOutcome::Passed, "the tests passed; the proof is what refuses it");
 }
 
+/// A committed checkout of `source.txt` and `sparse.txt`, and its head.
+///
+/// Status skips an assume-unchanged entry, and a skip-worktree entry whose
+/// file is present, without comparing the file, so a local edit hidden that
+/// way must be reported as a tracked file differing from the index; a sparse
+/// checkout's absent skip-worktree path is no edit. Each case is its own
+/// test: on Windows every `git` start costs tens of milliseconds, and one
+/// inspection runs five.
+fn index_flag_checkout() -> (Dirs, PathBuf, ObjectId) {
+    let dirs = Dirs::new();
+    let developer = dirs.path("developer");
+    std::fs::create_dir_all(&developer).expect("repo dir");
+    std::fs::write(developer.join("sparse.txt"), "committed\n").expect("sparse");
+    let head = ObjectId(repository(&developer));
+    (dirs, developer, head)
+}
+
+/// Whether nothing is staged, and the paths reported as modified.
+fn index_flag_modified(developer: &Path, head: &ObjectId, label: &str) -> (bool, Vec<String>) {
+    let facts = GitCheckout.inspect(developer, head).unwrap_or_else(|error| panic!("{label}: {error}"));
+    (facts.staged.is_empty(), facts.modified)
+}
+
+/// The clean checkout is the control.
+#[test]
+fn an_assume_unchanged_edit_is_a_tracked_difference() {
+    let (_dirs, developer, head) = index_flag_checkout();
+    let clean = index_flag_modified(&developer, &head, "clean");
+    git(&developer, &["update-index", "--assume-unchanged", "source.txt"]);
+    std::fs::write(developer.join("source.txt"), "hidden edit\n").expect("edit");
+    let assume_unchanged = index_flag_modified(&developer, &head, "assume-unchanged");
+    assert_eq!((clean, assume_unchanged), ((true, Vec::new()), (true, vec!["source.txt".to_owned()])));
+}
+
+#[test]
+fn a_present_skip_worktree_edit_is_a_tracked_difference() {
+    let (_dirs, developer, head) = index_flag_checkout();
+    git(&developer, &["update-index", "--skip-worktree", "source.txt"]);
+    std::fs::write(developer.join("source.txt"), "hidden edit\n").expect("edit");
+    assert_eq!(index_flag_modified(&developer, &head, "skip-worktree"), (true, vec!["source.txt".to_owned()]));
+}
+
+#[test]
+fn an_absent_sparse_skip_worktree_path_is_no_edit() {
+    let (_dirs, developer, head) = index_flag_checkout();
+    git(&developer, &["update-index", "--skip-worktree", "sparse.txt"]);
+    std::fs::remove_file(developer.join("sparse.txt")).expect("sparse removal");
+    assert_eq!(index_flag_modified(&developer, &head, "sparse"), (true, Vec::new()));
+}
+
 /// What a staged record rests on, read back from the run root by name: each
 /// report and each proof member the run wrote.
 struct RunFiles(PathBuf);
@@ -991,7 +1041,7 @@ fn a_companion_bearing_test_cell_qualifies_with_its_companions_and_is_refused_wi
 }
 
 /// The two companion records the planner attaches to `test-toolkit`'s
-/// `ubuntu-latest` L1 cell, as `affected_scope.companion_records` writes
+/// `ubuntu-latest` L1 cell, as `ci_planner::policy::companion_records` writes
 /// them for the registry's `test-audit-*` suites (here on `alpha`).
 fn owing_test_audit(plan: &mut Value) {
     for row in plan["cells"].as_array_mut().expect("cells") {

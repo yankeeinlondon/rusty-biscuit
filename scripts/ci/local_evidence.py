@@ -13,11 +13,6 @@ on one environment combine across commits and across observations of one
 commit, which the environment-at-a-time predecessor could never express.
 `observation_notes.py` is the writer of the version-3 collections it reads.
 
-`record_scope` and `verify_scope` carry the *scope* receipt, a separate
-document on `refs/notes/ci-local/scope`: what the planner selected for one
-exact `{base, head, tree}`, which CI takes as its plan on an exact match and
-otherwise recomputes.
-
 `verified_environment` and `record` preserve the predecessor's CLI contract.
 Current per-cell verification reads version-1 notes through `_read_legacy`
 without calling that legacy CLI path. Spec section 3.6 makes those notes
@@ -42,8 +37,7 @@ from xml.etree import ElementTree
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402  (needs the path insert above)
-import schema  # noqa: E402
+import schema  # noqa: E402  (needs the path insert above)
 
 
 #: The version this module still *reads* through the legacy comparison below.
@@ -53,16 +47,10 @@ SCHEMA_VERSION = schema.LEGACY_RECEIPT_SCHEMA_VERSION
 ENVIRONMENTS = schema.ENVIRONMENTS
 NOTES_PREFIX = "refs/notes/ci-local"
 
-#: One ref for every host: scope is OS-independent. It sits inside the
-#: `refs/notes/ci-local/*` pattern CI already fetches, and `scope` is not an
-#: environment name, so `verify_cells`'s per-environment loop never reads it.
-SCOPE_NOTES_REF = f"{NOTES_PREFIX}/scope"
-assert "scope" not in ENVIRONMENTS
-
 #: Tiers the JUnit staging manifest records, and therefore the gates a local
 #: run can publish a measured outcome for. `lint` and `check` produce no report;
 #: a `check` cell is satisfied only through its package's L1 receipt
-#: (`affected_scope.check_evidence`).
+#: (the Rust planner's `selection::cells::check_evidence`).
 RECORDABLE_GATES = ("L1", "L2", "browser")
 
 
@@ -147,6 +135,16 @@ def revision(ref: str) -> str:
 # Gate-input identity (spec section 3.3, Design Decision 4)
 # ---------------------------------------------------------------------------
 
+#: The shared gate-input tables. The Rust planner and the evidence client's
+#: `git_inputs` load the same file, and the client binds its SHA-256 into every
+#: decision, so edit the JSON, never a copy here.
+GATE_INPUT_POLICY_PATH = Path(__file__).resolve().with_name("gate-input-policy.json")
+
+
+def gate_input_policy() -> dict[str, Any]:
+    """The parsed `gate-input-policy.json`."""
+    return json.loads(GATE_INPUT_POLICY_PATH.read_text(encoding="utf-8"))
+
 
 def gate_global_inputs(gate: str) -> list[str]:
     """The global inputs that belong to `gate`, as repository-relative paths.
@@ -175,12 +173,13 @@ def gate_global_inputs(gate: str) -> list[str]:
     scheduled nothing.
     """
     planner_gate = planner_gate_of(gate)
-    paths = set(affected_scope.GLOBAL_PATHS_ALL_GATES)
-    paths |= set(affected_scope.GLOBAL_PATHS_BY_GATE[planner_gate])
-    paths |= {prefix.rstrip("/") for prefix in affected_scope.GLOBAL_PREFIXES_ALL_GATES}
-    paths.add(affected_scope.LOCKFILE_PATH)
-    paths -= set(affected_scope.ORCHESTRATION_PATHS)
-    paths -= {prefix.rstrip("/") for prefix in affected_scope.ORCHESTRATION_PREFIXES}
+    policy = gate_input_policy()
+    paths = set(policy["global_paths_all_gates"])
+    paths |= set(policy["global_paths_by_gate"][planner_gate])
+    paths |= {prefix.rstrip("/") for prefix in policy["global_prefixes_all_gates"]}
+    paths.add(policy["lockfile_path"])
+    paths -= set(policy["orchestration_paths"])
+    paths -= {prefix.rstrip("/") for prefix in policy["orchestration_prefixes"]}
     return sorted(paths)
 
 
@@ -190,12 +189,99 @@ def planner_gate_of(gate: str) -> str:
     return gate if gate in ("lint", "check") else "test"
 
 
+# A recipe header: a name at column 0 followed by optional parameters and a
+# `:` that is not the `:=` of an assignment. Quiet recipes (`@name:`) are
+# matched after their `@` is stripped.
+JUST_HEADER = re.compile(r"^(?P<name>[A-Za-z_][\w-]*)(?:\s+[^:]*?)?\s*:(?!=)(?P<deps>.*)$")
+
+# `just <name>` at COMMAND position: the start of a command, or after a shell
+# operator or keyword. Not inside prose — "then re-run just init." in an echo
+# string is not a call, and treating it as one pulled `init` and every
+# `_ensure-*` helper into the lint closure.
+JUST_CALL = re.compile(
+    r"(?:^|&&|\|\||;|\||\(|`|\bif\b|\bthen\b|\belse\b|\bdo\b|!|--)"
+    r"\s*[@-]*just\s+(?P<name>[A-Za-z_][\w-]*)"
+)
+
+
+def parse_just_recipes(text: str) -> tuple[dict[str, dict[str, Any]], list[str]]:
+    """Split a justfile into recipes and the text outside them.
+
+    Must agree with evidence-client's `git_inputs::just::parse_just_recipes`,
+    which computes the same identity in Rust.
+
+    ## Returns
+
+    ``(recipes, other)``: ``recipes`` maps a name to ``{"lines", "deps",
+    "calls"}`` — its attribute, header, and body lines with comments and blank
+    lines dropped, the recipe names in its header dependencies, and the
+    recipe names it invokes at command position. ``other`` is every remaining
+    non-comment line (settings, imports, assignments), in order.
+    """
+    recipes: dict[str, dict[str, Any]] = {}
+    other: list[str] = []
+    pending_attributes: list[str] = []
+    current: dict[str, Any] | None = None
+
+    for raw in text.splitlines():
+        stripped = raw.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if raw[0] in " \t":
+            if current is None:
+                other.append(stripped)
+            else:
+                current["lines"].append(stripped)
+                current["calls"].extend(match.group("name") for match in JUST_CALL.finditer(stripped))
+            continue
+
+        current = None
+        if stripped.startswith("["):
+            pending_attributes.append(stripped)
+            continue
+        header = JUST_HEADER.match(stripped.lstrip("@"))
+        if header is None:
+            other.extend(pending_attributes)
+            pending_attributes = []
+            other.append(stripped)
+            continue
+        deps = [
+            match.group(1)
+            for match in re.finditer(r"(?:^|[\s(])([A-Za-z_][\w-]*)", header.group("deps"))
+        ]
+        current = {
+            "lines": [*pending_attributes, stripped],
+            "deps": deps,
+            "calls": [],
+        }
+        pending_attributes = []
+        recipes[header.group("name")] = current
+
+    other.extend(pending_attributes)
+    return recipes, other
+
+
+def just_recipe_closure(recipes: dict[str, dict[str, Any]], entries: tuple[str, ...]) -> set[str]:
+    """Every recipe reachable from `entries` through dependencies and calls."""
+    reachable: set[str] = set()
+    queue = list(entries)
+    while queue:
+        name = queue.pop()
+        if name in reachable:
+            continue
+        reachable.add(name)
+        recipe = recipes.get(name)
+        if recipe is not None:
+            queue.extend(recipe["deps"])
+            queue.extend(recipe["calls"])
+    return reachable
+
+
 def just_sources_at_ref(ref: str) -> dict[str, str]:
     """The root justfile and the `just/*.just` modules as they stand at `ref`.
 
-    The same file set `affected_scope.just_sources` reads from disk, taken
-    from the tree instead so two revisions can be compared without checking
-    either out. A file absent at `ref` is absent from the result.
+    The file set the planner reads from disk, taken from the tree instead so
+    two revisions can be compared without checking either out. A file absent at `ref` is absent from the result.
     """
     listing = git_optional("ls-tree", "-r", "--name-only", "--full-tree", ref, "--", "justfile", "just")
     sources: dict[str, str] = {}
@@ -213,9 +299,9 @@ def just_sources_at_ref(ref: str) -> dict[str, str]:
 def just_gate_inputs(gate: str, ref: str) -> list[str]:
     """The Just text that decides what `gate` executes, as it stands at `ref`.
 
-    One rule with the planner's `just_change_gates`, read from the tree: the
-    recipes reachable from the gate's CI entry recipes (`CI_RECIPES_BY_GATE`
-    and `CI_RECIPES_ALL_GATES`) through header dependencies and `just <name>`
+    One rule with evidence-client's `git_inputs::just`, read from the tree:
+    the recipes reachable from the gate's CI entry recipes (`ci_recipes_by_gate`
+    and `ci_recipes_all_gates` in the gate-input policy) through header dependencies and `just <name>`
     calls, with comments and blank lines dropped, plus every line outside a
     recipe (settings, imports, assignments), which is conservatively global to
     every gate. A recipe nothing in CI reaches — `pre-push`, `cross-check`,
@@ -228,14 +314,15 @@ def just_gate_inputs(gate: str, ref: str) -> list[str]:
     recipes: dict[str, dict[str, Any]] = {}
     entries: list[str] = []
     for path, text in sorted(just_sources_at_ref(ref).items()):
-        parsed, other = affected_scope.parse_just_recipes(text)
+        parsed, other = parse_just_recipes(text)
         recipes.update(parsed)
         entries.extend(f"{path}: {line}" for line in other)
+    policy = gate_input_policy()
     entries_recipes = (
-        *affected_scope.CI_RECIPES_ALL_GATES,
-        *affected_scope.CI_RECIPES_BY_GATE[planner_gate_of(gate)],
+        *policy["ci_recipes_all_gates"],
+        *policy["ci_recipes_by_gate"][planner_gate_of(gate)],
     )
-    for name in sorted(affected_scope.just_recipe_closure(recipes, entries_recipes)):
+    for name in sorted(just_recipe_closure(recipes, entries_recipes)):
         recipe = recipes.get(name)
         if recipe is not None:
             entries.extend(f"{name}: {line}" for line in recipe["lines"])
@@ -1184,121 +1271,6 @@ def _revision_mismatch(document: dict[str, Any], note_commit: str) -> str | None
 
 
 # ---------------------------------------------------------------------------
-# Scope evidence (fixes/2026-09-10-local-affected-scope, R1-R3)
-# ---------------------------------------------------------------------------
-
-
-def record_scope(plan_path: str, scope_path: str, base: str, head: str) -> str:
-    """The scope receipt for one committed `base..head`, as canonical bytes.
-
-    ## Errors
-
-    Raises ``ValueError`` when a revision does not resolve or the assembled
-    document would not validate. The comparison base may be an advanced PR
-    target; verification still requires this exact base, head, and tree.
-    """
-    prefetch_revisions(head, base, f"{head}^{{tree}}")
-    head_sha = revision(head)
-    base_sha = revision(base)
-    plan = load_plan(plan_path)
-    document = {
-        "schema_version": schema.SCOPE_RECEIPT_SCHEMA_VERSION,
-        "base": base_sha,
-        "head": head_sha,
-        "tree": revision(f"{head_sha}^{{tree}}"),
-        "plan_schema_version": plan.get("schema_version"),
-        "plan": plan,
-        "scope": load_scope(scope_path),
-    }
-    problems = schema.validate_scope_receipt(document)
-    if problems:
-        raise ValueError(f"the assembled scope receipt is invalid: {problems[0]}")
-    return schema.canonical(document)
-
-
-def verify_scope(
-    base: str,
-    head: str,
-    event: str | None = None,
-    plan_generation: int = schema.RESOLVED_PLAN_SCHEMA_VERSION,
-) -> tuple[dict[str, Any] | None, str]:
-    """The scope receipt that binds exactly `{base, head, head tree}`, or why not.
-
-    Read from the event head only — scope binds to an exact head, so an older
-    commit's note can never stand in. Checked in R3's order: schema, head,
-    tree, base, event, plan generation, then structure. Every miss fails safe:
-    the caller calculates scope itself.
-
-    `event` is the GitHub event the caller is running for. A receipt's plan
-    schedules the environments of the event it was planned for, so a plan for
-    another event — or for none — cannot stand in and misses as
-    `scope-event-mismatch`.
-
-    `plan_generation` is the resolved-plan version the caller's activation
-    decision requires (the planner's default unless it says otherwise). A
-    receipt carrying another generation's plan misses as `scope-schema`, so a
-    hook that planned under a different decision never reaches dispatch.
-
-    ## Returns
-
-    `(receipt, "")` on a hit; `(None, reason)` on a miss, the reason beginning
-    with a code from [`schema.SCOPE_REJECTIONS`].
-    """
-    try:
-        head_sha = revision(head)
-        head_tree = revision(f"{head_sha}^{{tree}}")
-        base_sha = revision(base)
-    except (OSError, ValueError, subprocess.SubprocessError):
-        return None, "scope-missing: the base/head pair does not resolve in this repository"
-    note = git_optional("notes", "--ref", SCOPE_NOTES_REF, "show", head_sha)
-    if not note:
-        return None, f"scope-missing: no scope receipt on {head_sha[:9]} under {SCOPE_NOTES_REF}"
-    try:
-        document = json.loads(note)
-    except json.JSONDecodeError:
-        return None, f"scope-malformed: the scope note on {head_sha[:9]} is not JSON"
-    if not isinstance(document, dict):
-        return None, f"scope-malformed: the scope note on {head_sha[:9]} is not an object"
-    if document.get("schema_version") != schema.SCOPE_RECEIPT_SCHEMA_VERSION:
-        return None, (
-            f"scope-schema: the scope note on {head_sha[:9]} is version "
-            f"{document.get('schema_version')!r}, this tool reads "
-            f"{schema.SCOPE_RECEIPT_SCHEMA_VERSION}"
-        )
-    for field, expected, code in (
-        ("head", head_sha, "scope-head-mismatch"),
-        ("tree", head_tree, "scope-tree-mismatch"),
-        ("base", base_sha, "scope-base-mismatch"),
-    ):
-        declared = document.get(field)
-        if declared != expected:
-            return None, (
-                f"{code}: the scope note on {head_sha[:9]} declares {field} "
-                f"{str(declared)[:9]}, the event's is {expected[:9]}"
-            )
-    if isinstance(document.get("plan"), dict) and "release_comparison" in document["plan"]:
-        return None, "scope-malformed: a release comparison must be recalculated by the trusted planner"
-    if event is not None:
-        plan = document.get("plan")
-        planned_event = plan.get("event") if isinstance(plan, dict) else None
-        if planned_event != event:
-            return None, (
-                f"scope-event-mismatch: the scope note on {head_sha[:9]} was planned "
-                f"for event {planned_event!r}, this run is {event!r}"
-            )
-    carried = document.get("plan_schema_version")
-    if not schema.is_version(carried, plan_generation):
-        return None, (
-            f"scope-schema: the scope note on {head_sha[:9]} carries a version {carried!r} "
-            f"plan, this run plans version {plan_generation}"
-        )
-    problems = schema.validate_scope_receipt(document)
-    if problems:
-        return None, problems[0]
-    return document, ""
-
-
-# ---------------------------------------------------------------------------
 # Version-2 recording
 # ---------------------------------------------------------------------------
 
@@ -1927,40 +1899,6 @@ def parse_args() -> argparse.Namespace:
     cross.add_argument("--build-key", default="")
     cross.add_argument("--build-digest", default="")
 
-    scope_recorder = subparsers.add_parser(
-        "scope-record", help="emit a scope receipt for one committed base..head"
-    )
-    scope_recorder.add_argument("--plan", required=True)
-    scope_recorder.add_argument("--scope", required=True, help="the legacy scope projection")
-    scope_recorder.add_argument("--base", required=True)
-    scope_recorder.add_argument("--head", required=True)
-
-    scope_verifier = subparsers.add_parser(
-        "scope-verify",
-        help="write the plan and scope a matching scope receipt carries; exit 3 on a miss",
-    )
-    scope_verifier.add_argument("--base", required=True)
-    scope_verifier.add_argument("--head", required=True)
-    scope_verifier.add_argument("--plan-out", required=True, metavar="FILE")
-    scope_verifier.add_argument("--scope-out", required=True, metavar="FILE")
-    scope_verifier.add_argument(
-        "--reason-out", metavar="FILE", help="write the coded miss reason here"
-    )
-    scope_verifier.add_argument(
-        "--event",
-        choices=affected_scope.EVENT_NAMES,
-        help="the GitHub event this run is for; a receipt planned for another misses",
-    )
-    scope_verifier.add_argument(
-        "--plan-generation",
-        type=int,
-        choices=schema.READABLE_PLAN_SCHEMA_VERSIONS,
-        default=schema.RESOLVED_PLAN_SCHEMA_VERSION,
-        metavar="VERSION",
-        help="the resolved-plan version this run plans (default "
-        f"{schema.RESOLVED_PLAN_SCHEMA_VERSION}); a receipt carrying another misses",
-    )
-
     verifier = subparsers.add_parser("verify")
     verifier.add_argument("--scope", help="legacy scope document (version-1 path)")
     verifier.add_argument("--plan", help="resolved plan (version-2 path)")
@@ -2009,22 +1947,6 @@ def main() -> None:
                 args.report_dir,
                 args.prior_receipt,
             )
-        )
-        return
-    if args.command == "scope-record":
-        print(record_scope(args.plan, args.scope, args.base, args.head))
-        return
-    if args.command == "scope-verify":
-        receipt, reason = verify_scope(args.base, args.head, args.event, args.plan_generation)
-        if receipt is None:
-            if args.reason_out:
-                Path(args.reason_out).write_text(reason + "\n", encoding="utf-8")
-            print(f"scope-verify: {reason}", file=sys.stderr)
-            raise SystemExit(3)
-        Path(args.plan_out).write_text(schema.canonical(receipt["plan"]), encoding="utf-8")
-        Path(args.scope_out).write_text(
-            schema.canonical(affected_scope.legacy_scope_document(receipt["plan"])),
-            encoding="utf-8",
         )
         return
     if args.command == "cross-check":

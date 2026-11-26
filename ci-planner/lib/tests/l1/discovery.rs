@@ -1,6 +1,6 @@
 //! L1 tests for `ci_planner::discovery`.
 //!
-//! Ports of `test_affected_scope.py`'s `NoResolveFixtureTests`,
+//! Ported from the retired Python planner suite's `NoResolveFixtureTests`,
 //! `ClosureTests`, `NativeClosureTests` (the closure half),
 //! `ShadowWorkspaceTests`, `BuildClosureEdgeTests`, `GraphErrorTests`,
 //! `PathIdentityTests`, `ReplacementAndLoaderGuardTests`,

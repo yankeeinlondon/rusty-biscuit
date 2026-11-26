@@ -74,6 +74,19 @@ impl CollectionGroup {
     pub fn from_original(original: &[u8], retained: &[&str]) -> Result<Self, DocumentError> {
         let parsed = super::parse::parse_collection(original, COLLECTION_SIZE_LIMIT)
             .map_err(DocumentError::Invalid)?;
+        Self::from_parsed(&parsed, biscuit_hash::sha256_hash_bytes(original), original.len() as u64, retained)
+    }
+
+    /// [`Self::from_original`] over a collection the caller has already
+    /// parsed: `parsed` must be the parse of the original bytes whose SHA-256
+    /// and length are given. A record of every cell of one collection then
+    /// parses and hashes the original once, not once per record.
+    pub(crate) fn from_parsed(
+        parsed: &ParsedCollection,
+        original_sha256: String,
+        original_bytes: u64,
+        retained: &[&str],
+    ) -> Result<Self, DocumentError> {
         if let Some(missing) = retained
             .iter()
             .find(|id| !parsed.observation_ids().any(|found| found == **id))
@@ -92,8 +105,8 @@ impl CollectionGroup {
             .collect();
         Self::assemble(
             parsed.collection_id().to_owned(),
-            biscuit_hash::sha256_hash_bytes(original),
-            original.len() as u64,
+            original_sha256,
+            original_bytes,
             [parsed.environment(), parsed.head(), parsed.tree()],
             observations
                 .iter()

@@ -36,6 +36,19 @@ command = 'just _ci_build_for_tests'
 filter = 'binary_id(repo-deps::bin/ci-build) | (binary_id(repo-deps::bin/feature-attribution) & (test(=tests::a_wrapped_fixture_build_compiles_exactly_the_predicted_configurations) | test(=tests::a_forwarded_feature_what_if_matches_a_build_with_the_alignment_declared) | test(=tests::a_forwarded_feature_as_built_matches_the_model_and_credits_the_removed_sidecar_compile)))'
 setup = 'build-ci-build'
 
+# repo-deps' plan-consumer tests read a plan the real planner writes, through
+# `scripts/ci/ci-planner.sh calc`. Without `BISCUIT_CI_PLANNER` that launcher
+# runs `cargo build` first, and from a cold target directory that build took
+# 26 s inside the test, so all three timed out at 30 s. The recipe builds the
+# planner once here and exports its path; the tests refuse to run without it.
+# A new test that runs the planner through the launcher belongs in this filter.
+[scripts.setup.build-ci-planner]
+command = 'just _ci_planner_for_tests'
+
+[[profile.default.scripts]]
+filter = '(binary_id(repo-deps::bin/ci-build) & (test(=archive::tests::every_build_record_the_shipped_planner_writes_round_trips_through_this_reader) | test(=archive::tests::every_real_build_record_declares_only_payloads_the_producer_can_emit))) | (binary_id(repo-deps::bin/ci-rollup) & test(=tests::the_real_planners_plan_rolls_up))'
+setup = 'build-ci-planner'
+
 # The archive end-to-end tests read one produced `archive-portability` fixture
 # (`shared_fixture`). Producing it inside the first test that asked charged
 # that test, and every test waiting on its lock, the whole build: about 5.4 s

@@ -1,7 +1,7 @@
 //! The build key's repository inputs, the package area rule, and release
 //! eligibility.
 //!
-//! Ports of `affected_scope.py`: `rust_channel`, `lockfile_digest`,
+//! Ported from the retired Python planner: `rust_channel`, `lockfile_digest`,
 //! `package_area`, and `release_eligible_packages`, with the part of
 //! `scripts/ci/release_path.py::load_release_config` eligibility reads.
 

@@ -20,6 +20,10 @@ whose `scripts/ci` is the reference planner), `root` (the sandbox), `out`
 `policy_date`, `environment`, `canned` (the fixed verifier answers), and,
 for replay, `tapes` and `recorded_files`.
 
+Historical tool: the Python planner is retired, so this harness works only
+from a checkout that still has `scripts/ci/affected_scope.py` (last present
+at revision `41df3cce5`).
+
 Standard library only, POSIX hosts only.
 """
 

@@ -1,16 +1,12 @@
-//! Tests of scope receipts, local inspection, and the decision document.
+//! Tests of local inspection and the decision document.
 //!
 //! **Parity.** The frozen corpus replays every recorded
-//! `local_evidence.verify_scope` call through [`scope::verify_scope`] and
-//! every `evidence_index.collect` call through [`inspection::collect`]; the
-//! receipts the corpus's hits carry are re-recorded by
-//! [`scope::record_scope`] and must equal the note bytes Python wrote.
+//! `evidence_index.collect` call through [`inspection::collect`].
 //! `scripts/ci/test_evidence_index.py`'s cases are ported on real
 //! repositories below them.
 //!
-//! **New behavior** follows: the event check, notes fan-out, receipt field
-//! robustness, pending bundles in the listing, and the decision document
-//! and its Python-shaped projections.
+//! **New behavior** follows: pending bundles in the listing, and the
+//! decision document and its Python-shaped projections.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -18,14 +14,13 @@ use std::process::Command;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use evidence_client::canonical::{Json, Object, canonical, load_strict};
+use evidence_client::canonical::{Json, Object, canonical};
 use evidence_client::git_inputs::{GitObjects, GixObjects, ObjectId, ObjectKind, RawTreeEntry};
 use evidence_client::inspection::{self, CommitHistory, RunResult};
 use evidence_client::qualification::{
     AcceptedEvidence, CellDecision, CellState, ConsultedVersion, DecisionBinding, Plan, VerificationRequest,
     VerificationResult, accepted_text, blocked_json, decision_document, rejections_file_text,
 };
-use evidence_client::scope::{self, Revisions, SCOPE_NOTES_REF, ScopeVerification};
 use evidence_client::storage::append::APPEND_ROUNDS;
 use evidence_client::storage::{ETag, ObjectKey};
 use evidence_client::{CellKey, EvidenceError, RepositoryContext, Scope};
@@ -38,15 +33,8 @@ fn corpus() -> Corpus {
     Corpus::new(biscuit_test_harness::manifest_dir!().parent().expect("area directory").join("tests/fixtures/qualification"))
 }
 
-/// The frozen repository as the scope port reads it.
+/// The frozen repository as the inspection port reads it.
 struct Frozen(FrozenRepository);
-
-#[async_trait]
-impl Revisions for Frozen {
-    async fn resolve(&self, name: &str) -> Result<Option<ObjectId>, EvidenceError> {
-        Ok(self.0.resolve(name))
-    }
-}
 
 #[async_trait]
 impl GitObjects for Frozen {
@@ -80,81 +68,6 @@ impl CommitHistory for Frozen {
         Ok(references)
     }
 }
-
-fn lossless(value: &Value) -> Json {
-    load_strict(serde_json::to_string(value).expect("serializes").as_bytes(), usize::MAX).expect("loads")
-}
-
-fn argument(case: &Value, name: &str) -> String {
-    case["arguments"][name].as_str().unwrap_or_else(|| panic!("{}: argument {name}", case["id"])).to_owned()
-}
-
-/// A recorded `(receipt, reason)` tuple: the receipt, or the reason.
-fn recorded_verification(corpus: &Corpus, case: &Value) -> Result<Value, String> {
-    let result = corpus.value(&case["result"]);
-    let tuple = result["$tuple"].as_array().expect("a (receipt, reason) tuple");
-    if tuple[0].is_null() { Err(tuple[1].as_str().expect("a reason").to_owned()) } else { Ok(tuple[0].clone()) }
-}
-
-// ---------------------------------------------------------------------------
-// Scope parity
-// ---------------------------------------------------------------------------
-
-#[test]
-fn every_recorded_scope_verification_is_reproduced() {
-    let mut corpus = corpus();
-    let cases = corpus.cases("local_evidence.verify_scope");
-    assert_eq!(cases.len(), 12, "the corpus's verify_scope cases");
-    for case in &cases {
-        let repository = Frozen(corpus.repository(case));
-        let event = case["arguments"]["event"].as_str();
-        let found = ready(scope::verify_scope(&repository, &repository, &argument(case, "base"), &argument(case, "head"), event));
-        match (recorded_verification(&corpus, case), found) {
-            (Err(reason), ScopeVerification::Miss(found)) => assert_eq!(found, reason, "{}", case["id"]),
-            (Ok(receipt), ScopeVerification::Hit(found)) => {
-                assert_eq!(canonical(&Json::Object(found.document().clone())), canonical(&lossless(&receipt)), "{}", case["id"]);
-                assert_eq!(found.plan_text(), canonical(&lossless(&receipt["plan"])), "{}", case["id"]);
-                assert_eq!(found.scope_text(), canonical(&lossless(&receipt["scope"])), "{}", case["id"]);
-            }
-            (expected, found) => panic!("{}: expected {expected:?}, found {found:?}", case["id"]),
-        }
-    }
-}
-
-#[test]
-fn a_recorded_receipt_is_rerecorded_byte_for_byte() {
-    let mut corpus = corpus();
-    let mut hits = 0;
-    for case in corpus.cases("local_evidence.verify_scope") {
-        let Ok(receipt) = recorded_verification(&corpus, &case) else { continue };
-        hits += 1;
-        let frozen = corpus.repository(&case);
-        let head = argument(&case, "head");
-        let notes = frozen.notes(SCOPE_NOTES_REF).expect("the scope notes ref");
-        let note = frozen.of_kind(&notes[&head], ObjectKind::Blob).expect("the note blob").to_vec();
-        let repository = Frozen(frozen);
-        let plan = canonical(&lossless(&receipt["plan"]));
-        let projection = canonical(&lossless(&receipt["scope"]));
-        let recorded = ready(scope::record_scope(
-            &repository,
-            &repository,
-            plan.as_bytes(),
-            "plan.json",
-            projection.as_bytes(),
-            "scope.json",
-            receipt["base"].as_str().expect("base"),
-            &head,
-        ))
-        .expect("recorded");
-        // `git notes add -m` ends the note with one newline.
-        assert_eq!(format!("{recorded}\n").as_bytes(), note.as_slice(), "{}", case["id"]);
-    }
-    assert_eq!(hits, 2, "the corpus's two hits");
-}
-
-// ---------------------------------------------------------------------------
-// Scope behavior beyond the corpus
-// ---------------------------------------------------------------------------
 
 /// A throwaway repository driven by the `git` binary, as the Python suites
 /// built theirs.
@@ -196,345 +109,6 @@ impl Repo {
     fn objects(&self) -> GixObjects {
         GixObjects::open(&self.path).expect("opens")
     }
-}
-
-/// A version 10 plan the qualification reading and the ported field checks
-/// accept.
-fn scope_plan(base: &str, head: &str, event: Option<&str>) -> Object {
-    let mut plan = Object::new();
-    plan.insert("schema_version", Json::uint(10)).insert("base", Json::string(base)).insert("head", Json::string(head));
-    for name in [
-        "change_class",
-        "change_inventory",
-        "full_scope",
-        "full_scope_gates",
-        "areas",
-        "source_packages",
-        "reverse_dependencies",
-        "environments",
-        "accepted_evidence",
-        "skip_policy",
-        "policy_gaps",
-        "prohibited_cells",
-        "job_estimate",
-        "preflight_os",
-        "preflight_reason",
-        "flags",
-    ] {
-        plan.insert(name, Json::Null);
-    }
-    let mut package = Object::new();
-    package.insert("package", "alpha");
-    plan.insert("packages", Json::Array(vec![Json::Object(package)]))
-        .insert("cells", Json::Array(Vec::new()))
-        .insert("builds", Json::Array(Vec::new()));
-    if let Some(event) = event {
-        plan.insert("event", Json::string(event));
-    }
-    plan
-}
-
-fn projection(packages: &[&str]) -> Object {
-    let mut scope = Object::new();
-    for name in [
-        "areas",
-        "scheduled_areas",
-        "area_rows",
-        "area_slugs",
-        "source_packages",
-        "reverse_dependencies",
-        "full_scope",
-        "full_scope_gates",
-        "change_class",
-        "preflight_os",
-        "preflight_reason",
-        "policy",
-        "build_owners",
-        "build_slices",
-        "build_artifacts",
-        "build_runners",
-        "job_estimate",
-        "flags",
-    ] {
-        scope.insert(name, Json::Null);
-    }
-    scope.insert("packages", Json::Array(packages.iter().map(|name| Json::string(name)).collect()));
-    scope
-}
-
-fn record(repo: &Repo, plan: &Object, scope: &Object, base: &str, head: &str) -> Result<String, EvidenceError> {
-    let git = repo.objects();
-    ready(scope::record_scope(
-        &git,
-        &git,
-        canonical(&Json::Object(plan.clone())).as_bytes(),
-        "plan.json",
-        canonical(&Json::Object(scope.clone())).as_bytes(),
-        "scope.json",
-        base,
-        head,
-    ))
-}
-
-fn verify(repo: &Repo, base: &str, head: &str, event: Option<&str>) -> ScopeVerification {
-    let git = repo.objects();
-    ready(scope::verify_scope(&git, &git, base, head, event))
-}
-
-fn reason(verification: ScopeVerification) -> String {
-    match verification {
-        ScopeVerification::Miss(reason) => reason,
-        ScopeVerification::Hit(_) => panic!("expected a miss"),
-    }
-}
-
-#[test]
-fn a_receipt_planned_for_another_event_misses_and_the_same_event_hits() {
-    let repo = Repo::new();
-    let base = repo.commit("base");
-    let head = repo.commit("head");
-    let receipt = record(&repo, &scope_plan(&base, &head, Some("push")), &projection(&["alpha"]), &base, &head).expect("recorded");
-    repo.git(&["notes", "--ref", SCOPE_NOTES_REF, "add", "-m", &receipt, &head]);
-
-    assert!(matches!(verify(&repo, &base, &head, Some("push")), ScopeVerification::Hit(_)));
-    assert!(matches!(verify(&repo, &base, &head, None), ScopeVerification::Hit(_)));
-    assert_eq!(
-        reason(verify(&repo, &base, &head, Some("pull_request"))),
-        format!(
-            "scope-event-mismatch: the scope note on {} was planned for event 'push', this run is 'pull_request'",
-            &head[..9]
-        )
-    );
-}
-
-#[test]
-fn a_note_in_a_fanned_out_notes_tree_is_found() {
-    let repo = Repo::new();
-    let base = repo.commit("base");
-    let head = repo.commit("head");
-    let receipt = record(&repo, &scope_plan(&base, &head, None), &projection(&["alpha"]), &base, &head).expect("recorded");
-    // Build the notes commit by hand: `<2 hex>/<38 hex>`, as Git lays out a large notes tree.
-    let note_blob = {
-        let path = repo.path.join("note.txt");
-        std::fs::write(&path, format!("{receipt}\n")).expect("note");
-        repo.git(&["hash-object", "-w", path.to_str().expect("UTF-8 path")])
-    };
-    let leaf = mktree(&repo, &format!("100644 blob {note_blob}\t{}\n", &head[2..]));
-    let root = mktree(&repo, &format!("040000 tree {leaf}\t{}\n", &head[..2]));
-    let notes = repo.git(&["commit-tree", &root, "-m", "notes"]);
-    repo.git(&["update-ref", SCOPE_NOTES_REF, &notes]);
-
-    assert!(matches!(verify(&repo, &base, &head, None), ScopeVerification::Hit(_)));
-}
-
-#[test]
-fn a_current_path_replays_only_a_generation_that_states_what_it_needs() {
-    use evidence_client::scope::{CurrentScope, PlanNeed, current_scope};
-    let repo = Repo::new();
-    let base = repo.commit("base");
-    // 7, 8, and 9 are stored history: valid receipts that a current path
-    // recalculates rather than replays.
-    for (generation, dispatch, reporting) in
-        [(7, false, false), (8, false, false), (9, false, false), (10, true, false), (11, true, true)]
-    {
-        let head = repo.commit(&format!("head {generation}"));
-        let mut plan = scope_plan(&base, &head, None);
-        plan.insert("schema_version", Json::uint(generation));
-        if generation < 10 {
-            plan.insert("archive_guard", Json::Null);
-        }
-        if matches!(generation, 9 | 11) {
-            plan.insert("environments", Json::Array(Vec::new()));
-            for name in ["reporting_environments", "reporting_requirements", "fresh_output_guards"] {
-                plan.insert(name, Json::Array(Vec::new()));
-            }
-        }
-        let receipt = record(&repo, &plan, &projection(&["alpha"]), &base, &head).expect("recorded");
-        repo.git(&["notes", "--ref", SCOPE_NOTES_REF, "add", "-m", &receipt, &head]);
-        for (need, serves) in [(PlanNeed::Dispatch, dispatch), (PlanNeed::Reporting, reporting)] {
-            match current_scope(verify(&repo, &base, &head, None), need) {
-                CurrentScope::Replay(receipt) => {
-                    assert!(serves, "{generation} {need:?}");
-                    assert_eq!(receipt.plan_generation(), generation);
-                }
-                CurrentScope::Recalculate { generation: carried, reason } => {
-                    assert!(!serves, "{generation} {need:?}");
-                    assert_eq!(carried, generation);
-                    assert!(reason.starts_with(&format!("scope-schema: scope receipt carries a version {generation} plan")), "{reason}");
-                }
-                CurrentScope::Miss(reason) => panic!("{generation} {need:?}: {reason}"),
-            }
-        }
-    }
-    let head = repo.commit("unnoted");
-    assert!(matches!(current_scope(verify(&repo, &base, &head, None), PlanNeed::Dispatch), CurrentScope::Miss(_)));
-}
-
-#[test]
-fn a_receipt_refuses_a_plan_whose_arrays_disagree_with_its_generation() {
-    let repo = Repo::new();
-    let base = repo.commit("base");
-    let head = repo.commit("head");
-    let mut older = scope_plan(&base, &head, None);
-    older.insert("fresh_output_guards", Json::Array(Vec::new()));
-    let refused = record(&repo, &older, &projection(&["alpha"]), &base, &head).expect_err("refused");
-    assert!(refused.to_string().contains("carries 'fresh_output_guards', which only version 11 defines"), "{refused}");
-    for generation in [11, 9] {
-        let mut newer = scope_plan(&base, &head, None);
-        newer.insert("schema_version", Json::uint(generation));
-        if generation == 9 {
-            newer.insert("archive_guard", Json::Null);
-        }
-        let refused = record(&repo, &newer, &projection(&["alpha"]), &base, &head).expect_err("refused");
-        assert!(refused.to_string().contains("missing required field 'reporting_environments'"), "{generation}: {refused}");
-    }
-}
-
-/// The retired scan scope is required in stored history and unknown in the
-/// current generations.
-#[test]
-fn a_receipt_requires_the_retired_scope_only_in_a_historical_plan() {
-    let repo = Repo::new();
-    let base = repo.commit("base");
-    let head = repo.commit("head");
-    let mut current = scope_plan(&base, &head, None);
-    current.insert("archive_guard", Json::Null);
-    let refused = record(&repo, &current, &projection(&["alpha"]), &base, &head).expect_err("refused");
-    assert!(refused.to_string().contains("resolved plan has unknown field 'archive_guard'"), "{refused}");
-    let mut stored = scope_plan(&base, &head, None);
-    stored.insert("schema_version", Json::uint(8));
-    let refused = record(&repo, &stored, &projection(&["alpha"]), &base, &head).expect_err("refused");
-    assert!(refused.to_string().contains("resolved plan is missing required field 'archive_guard'"), "{refused}");
-    stored.insert("archive_guard", Json::Null);
-    record(&repo, &stored, &projection(&["alpha"]), &base, &head).expect("a stored version 8 plan records");
-}
-
-/// A carried generation no reader admits misses as `scope-schema` before the
-/// plan it labels is read, even when that plan has the old shape and lacks a
-/// field every generation requires.
-#[test]
-fn an_unreadable_carried_generation_misses_before_the_plan_is_read() {
-    let valid = corpus_receipt();
-    let mut stale = valid.get("plan").and_then(Json::as_object).expect("plan").clone().without("cells");
-    stale.insert("archive_guard", Json::Null);
-    for generation in [
-        Json::uint(12),
-        Json::uint(6),
-        Json::string("10"),
-        Json::Bool(true),
-        Json::Null,
-        Json::Number(evidence_client::canonical::Number::parse("10.0").expect("number")),
-    ] {
-        let mut receipt = valid.without("plan").without("plan_schema_version");
-        receipt.insert("plan_schema_version", generation.clone()).insert("plan", Json::Object(stale.clone()));
-        let problem = first_problem(&receipt);
-        assert!(problem.starts_with("scope-schema: scope receipt carries a version "), "{generation:?}: {problem}");
-        assert!(problem.ends_with("plan, this tool reads 10 and 11"), "{generation:?}: {problem}");
-    }
-    let receipt = valid.without("plan_schema_version");
-    assert_eq!(first_problem(&receipt), "scope-malformed: scope receipt is missing required field 'plan_schema_version'");
-}
-
-fn mktree(repo: &Repo, listing: &str) -> String {
-    use std::io::Write as _;
-    let mut child = Command::new("git")
-        .current_dir(&repo.path)
-        .args(["mktree"])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .expect("git mktree");
-    child.stdin.take().expect("stdin").write_all(listing.as_bytes()).expect("listing");
-    let output = child.wait_with_output().expect("mktree output");
-    assert!(output.status.success());
-    String::from_utf8(output.stdout).expect("UTF-8").trim().to_owned()
-}
-
-#[test]
-fn recording_refuses_unresolvable_revisions_and_non_object_documents_before_writing() {
-    let repo = Repo::new();
-    let base = repo.commit("base");
-    let head = repo.commit("head");
-    let git = repo.objects();
-    let attempt = |plan: &[u8], scope: &[u8], base: &str, head: &str| {
-        ready(scope::record_scope(&git, &git, plan, "plan.json", scope, "scope.json", base, head))
-    };
-    let plan_text = canonical(&Json::Object(scope_plan(&base, &head, None)));
-    let scope_text = canonical(&Json::Object(projection(&["alpha"])));
-    for (label, result) in [
-        ("unresolvable base", attempt(plan_text.as_bytes(), scope_text.as_bytes(), "no-such-ref", &head)),
-        ("absent head", attempt(plan_text.as_bytes(), scope_text.as_bytes(), &base, &"f".repeat(40))),
-        ("plan not an object", attempt(b"[]", scope_text.as_bytes(), &base, &head)),
-        ("scope not an object", attempt(plan_text.as_bytes(), b"null", &base, &head)),
-        ("scope not JSON", attempt(plan_text.as_bytes(), b"{", &base, &head)),
-        ("other packages", attempt(plan_text.as_bytes(), canonical(&Json::Object(projection(&["beta"]))).as_bytes(), &base, &head)),
-    ] {
-        assert!(matches!(result, Err(EvidenceError::InvalidInput(_))), "{label}: {result:?}");
-    }
-}
-
-/// The corpus's exact hit, as a mutable receipt.
-fn corpus_receipt() -> Object {
-    let corpus = corpus();
-    let case = corpus
-        .cases("local_evidence.verify_scope")
-        .into_iter()
-        .find(|case| case["id"] == "ScopeReceiptTests.test_the_exact_identity_is_a_hit_carrying_both_documents-000")
-        .expect("the exact-identity case");
-    let receipt = recorded_verification(&corpus, &case).expect("a hit");
-    lossless(&receipt).as_object().expect("an object").clone()
-}
-
-fn first_problem(receipt: &Object) -> String {
-    scope::validate_scope_receipt(&Json::Object(receipt.clone())).into_iter().next().unwrap_or_default()
-}
-
-/// Robustness of the receipt's fields: absent, null, wrong type, and empty
-/// each produce a coded problem, so `scope-verify` misses and `scope-record`
-/// writes nothing.
-#[test]
-fn every_receipt_field_refuses_absent_null_wrong_type_and_empty_values() {
-    let valid = corpus_receipt();
-    assert_eq!(first_problem(&valid), "", "the recorded receipt is valid");
-    let shapes = |name: &str| -> Vec<(String, Option<Json>)> {
-        vec![
-            (format!("{name} absent"), None),
-            (format!("{name} null"), Some(Json::Null)),
-            (format!("{name} wrong type"), Some(Json::Bool(false))),
-            (format!("{name} empty"), Some(Json::string(""))),
-        ]
-    };
-    for name in ["base", "head", "tree", "plan", "scope", "schema_version", "plan_schema_version"] {
-        for (label, value) in shapes(name) {
-            let receipt = match value {
-                None => valid.without(name),
-                Some(value) => {
-                    let mut receipt = valid.without(name);
-                    receipt.insert(name, value);
-                    receipt
-                }
-            };
-            let problem = first_problem(&receipt);
-            let code = problem.split(':').next().unwrap_or_default();
-            assert!(scope::SCOPE_REJECTIONS.contains(&code), "{label}: {problem:?}");
-        }
-    }
-    let mut scope = valid.get("scope").and_then(Json::as_object).expect("scope").clone();
-    scope = scope.without("packages");
-    let mut receipt = valid.without("scope");
-    receipt.insert("scope", Json::Object(scope));
-    assert_eq!(first_problem(&receipt), "scope-malformed: the carried scope projection lacks 'packages'");
-    assert_eq!(first_problem(&Object::new()), "scope-malformed: scope receipt is missing required field 'schema_version'");
-}
-
-#[test]
-fn a_version_python_compares_equal_to_1_is_version_1() {
-    let mut receipt = corpus_receipt().without("schema_version");
-    receipt.insert("schema_version", Json::Number(evidence_client::canonical::Number::parse("1.0").expect("number")));
-    assert_eq!(first_problem(&receipt), "");
-    let mut receipt = corpus_receipt().without("schema_version");
-    receipt.insert("schema_version", Json::Bool(true));
-    assert_eq!(first_problem(&receipt), "");
 }
 
 // ---------------------------------------------------------------------------

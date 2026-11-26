@@ -8,8 +8,8 @@ one reader every producer uses: it joins the row back to its cell, refuses a
 row the plan does not schedule, and emits the cell's contract as step outputs.
 
 No job reads `.github/ci/environments.json`, a package manifest, or a Cargo
-policy block. The plan is the only input, which is what lets a run that carried
-a scope receipt dispatch without re-reading the checkout it was planned from.
+policy block. The plan is the only input, which is what lets a run dispatch
+from its plan without re-reading the checkout it was planned from.
 
 Python 3 stdlib only, for the reason `completion.py` is (ruling R2): the WSL2
 guest has a thin apt set and no compiler.

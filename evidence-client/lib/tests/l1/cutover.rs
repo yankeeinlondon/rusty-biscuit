@@ -74,6 +74,38 @@ fn cache_round_trips_and_updates_only_after_valid_live_reads() {
     assert_eq!(read(&outage, Some(&cache)).authority, Authority::R2);
 }
 
+/// The cache this client writes is owned by its user even where new files
+/// default to `Administrators`, so the next disconnected read finds it; a
+/// cache file the client did not create that way is still refused.
+#[cfg(windows)]
+#[test]
+fn a_cache_written_where_new_files_default_to_administrators_is_read_back() {
+    use crate::common::windows_owner::{ADMINISTRATORS, make_administrators_the_default_owner};
+
+    // Not elevated, the default cannot be moved, and only the ordinary
+    // round trip below is proved.
+    let forced = make_administrators_the_default_owner();
+    let home = tempfile::tempdir().unwrap();
+    let cache = AuthorityCache::under(home.path());
+    let live = Forge { commit: MAIN, file: Ok(state("r2")) };
+    let outage = Forge { commit: MAIN, file: Err(MainFileError::Disconnected("offline".to_owned())) };
+    assert_eq!(read(&live, Some(&cache)).authority, Authority::R2);
+    let offline = read(&outage, Some(&cache));
+    assert_eq!(offline.authority, Authority::R2, "{offline:?}");
+    assert!(matches!(offline.source, AuthoritySource::LocalCache(_)), "{offline:?}");
+
+    if forced {
+        let cached = evidence_client::config::config_path(home.path()).with_file_name("authority.json");
+        let bytes = std::fs::read(&cached).unwrap();
+        std::fs::remove_file(&cached).unwrap();
+        std::fs::write(&cached, bytes).unwrap();
+        let foreign = read(&outage, Some(&cache));
+        assert_eq!(foreign.authority, Authority::Paused, "an Administrators-owned cache is refused");
+        let AuthoritySource::Unreadable(why) = foreign.source else { panic!("{foreign:?}") };
+        assert!(why.contains(ADMINISTRATORS), "{why}");
+    }
+}
+
 #[test]
 fn authority_document_refuses_invalid_fields_with_locations() {
     let cases = [

@@ -1500,6 +1500,25 @@ fn a_dirty_checkout_still_submits_its_committed_selection() {
     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::InitialDirty)));
 }
 
+/// The checkout is clean when it is chosen as the tree, then changes after
+/// its selection ran (the render step follows it): the selection may hold
+/// the edit, so it is not submitted as the commit's.
+#[test]
+fn a_checkout_that_changes_while_it_is_planned_in_place_submits_no_selection() {
+    let mut fake = publishing_fake();
+    fake.transition = Some(("render", Transition::Dirty));
+    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
+    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+    assert_eq!(outcome.reviews[0].tree, TreeSource::Checkout);
+    assert!(fake.submissions().is_empty());
+    assert_eq!(
+        outcome.selection,
+        SelectionPublication::Withheld(
+            "the checkout changed while it was planned (the checkout has uncommitted changes)".to_owned()
+        )
+    );
+}
+
 #[test]
 fn a_failed_submission_is_named_and_leaves_the_exit_code_alone() {
     let mut fake = publishing_fake();
@@ -1782,4 +1801,3 @@ fn the_environment_follows_the_host_os() {
     assert_eq!(ci_environment(&OsType::Linux, "6.8.0-45-generic"), Some("ubuntu-latest"));
     assert_eq!(ci_environment(&OsType::FreeBSD, "14.1"), None);
 }
-
