@@ -17,7 +17,10 @@ availability. Write separate fixtures for that.
 
 ## Regenerate, check, and self-test
 
-Run these from any directory. They need a POSIX host with Python 3.9+ and Git.
+Run these from any directory. They need a POSIX host with Python 3.9+ and Git,
+and a checkout that still has the retired Python planner
+(`scripts/ci/affected_scope.py`, last present at revision `41df3cce5`), which
+the recorded suites import.
 
 ```sh
 python3 -I evidence-client/tests/fixtures/qualification/capture.py           # rewrite the corpus
@@ -70,7 +73,8 @@ The one exception is `gate_input_identity`, which is also recorded when an
 outer entry point calls it. That nested case names its caller in `nested_in`.
 Five wrapped entry points never run at the top level in these suites, so they
 have no case of their own: `just_gate_inputs`, `run_certification`,
-`eligible_runs`, `summarize_environment`, and `affected_scope.check_evidence`.
+`eligible_runs`, `summarize_environment`, and the retired Python planner's
+`check_evidence`.
 
 ## Layout
 
@@ -243,7 +247,7 @@ Case files are `cases/<suite>/<Class>.<test>-<nnn>.json`. All of these are in
 | Unlinked conflicts | `ObservationCollectionTests.test_unlinked_disagreeing_observations_on_one_commit_conflict`, `…test_unlinked_agreeing_passes_credit_the_cell_once`, `DuplicateEvidenceTests.*`, `PublicationTests.test_a_delayed_pass_published_after_a_newer_failure_is_not_its_retry`, `RigFailureAndIncompleteTests.test_a_delayed_pass_does_not_retry_a_failure_published_while_it_ran` |
 | Divergent ancestry and the coverage boundary | `ObservationCollectionTests.test_results_on_unordered_commits_conflict`, `…test_the_coverage_boundary_commit_is_a_candidate`, `…test_a_changed_gate_input_on_the_boundary_is_refused`, `PartialRecoveryTests.test_an_unordered_rig_and_hosted_disagreement_executes_until_a_later_commit_settles_it`, `BootstrapDiscoveryTests.*` (all-zero base, non-ancestor proof, note-bounded search) |
 | Gate-input equivalence | `GateInputIdentityTests.*`, `JustRecipeIdentityTests.*`, `GateGlobalInputTests.*` (`gate_global_inputs`), `PartialRecoveryTests.test_a_later_main_commit_reuses_unchanged_inputs_and_reruns_changed_ones`; `test_local_evidence` `BatchedGitReadTests.*` (batched `ls-tree`, with `LS_TREE_BATCH` and `git_optional` patched) |
-| Check/L1 restrictions | `ReceiptRecordingTests.test_lint_and_check_are_never_published_from_a_local_run` (`record_cells`). **Not covered:** a `check` cell satisfied through the package's L1 (`affected_scope.check_evidence`) |
+| Check/L1 restrictions | `ReceiptRecordingTests.test_lint_and_check_are_never_published_from_a_local_run` (`record_cells`). **Not covered:** a `check` cell satisfied through the package's L1 (the retired Python planner's `check_evidence`) |
 | Feature, build, and backend mismatches | `ObservationReportTests.test_features_other_than_the_plans_are_refused`, `…test_an_observation_that_misses_a_planned_backend_is_refused`, `RecorderPublicationTests.test_a_hook_observation_carries_the_feature_arguments_its_package_ran_with`, `BackendProofTests.*`, `CrossCheckPublicationTests.test_a_verified_archive_run_records_the_build_it_actually_ran`, `…test_a_run_that_named_no_archive_records_no_build` |
 | Unavailable proofs and reports | `ObservationReportTests.*` (missing or altered bytes, another host's directory, artifact probe, rig proof recheck), `PartialRecoveryTests.test_a_hosted_pass_whose_artifacts_expired_executes_while_the_rig_pass_stays_reusable`, `RigQualificationTests.test_retained_proof_that_was_altered_is_not_credited`, `ObservationMatrixTests.*`; in `test_hosted_observations`, `DiscoveryTests.test_altered_expired_or_missing_artifacts_earn_no_credit`, `…test_a_retrievable_unaltered_report_earns_credit_and_costs_one_download`, `…test_the_probe_never_raises`, and `EmitTests.*` (`build_observation` refusals) |
 | Narrowed test-input filters | `NarrowedEvidenceTests.*`, `ReceiptRecordingTests.test_a_narrowed_test_input_run_is_recorded_with_its_filter` |
@@ -260,12 +264,13 @@ These are findings about current test coverage. Nothing was invented to fill
 them.
 
 - **Dependent seams.** No case exercises `dependent_seam`. Its tests live in
-  `scripts/ci/test_affected_scope.py`, which is not one of the five suites.
+  the retired `scripts/ci/test_affected_scope.py`, which was not one of the
+  five suites.
 - **Companion counts.** No test in the five suites exercises companion-suite
   counts. The plans carry only `"companion_suites": []`.
-- **Check covered by L1.** `affected_scope.check_evidence`, which lets a
+- **Check covered by L1.** The retired Python planner's `check_evidence`, which lets a
   package's passing per-cell L1 stand in for its `check` cell, is never called
-  by the five suites. Its coverage is in `test_affected_scope.py`.
+  by the five suites. Its coverage was in the retired `test_affected_scope.py`.
 - **Rig recording through the CLI.** `RigQualificationTests`,
   `RigFailureAndIncompleteTests`, `RigProducerToReuseTests`, and some
   `PublicationTests` record rig and receipt evidence by running
@@ -276,7 +281,7 @@ them.
 - Tests that call no wrapped entry point have no case, though their outcome is
   still in `suite_results`. There are 38: CLI and printing tests,
   vocabulary-membership checks, `prefetch_revisions` tests, the
-  `OrchestrationExclusionTests` (which call `affected_scope` directly),
+  `OrchestrationExclusionTests` (which called the Python planner directly),
   `PendingWaiterTests`, and the subprocess-only rig tests above.
 - **Not covered by design.** New promotion or durable report-availability
   scenarios. This corpus freezes existing behavior only.

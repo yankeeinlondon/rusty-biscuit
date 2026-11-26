@@ -76,6 +76,13 @@ flowchart TD
   observed. When the run completes, `evidence-ingest.yml` ingests its
   evidence and then [certifies each environment](#certify-each-environment)
   on its own, so one environment's anchor can move while another's stays.
+- **Shared selection.** A push run whose activation writes also uploads its
+  pristine selection, the plan before any evidence was applied, as
+  `ci-pristine-selection-<attempt>`. `hosted ingest` verifies it against the
+  run and publishes it as a shared selection, and the ingestion summary
+  lists it under **Shared selections**. A re-check uploads none, and a pull
+  request's upload is refused
+  ([who publishes selections](../../ci-planner/docs/operations.md#which-callers-look-up-and-publish)).
 
 Under `notes` or `paused` nothing is certified: every environment is
 planned in full (`policy-uncertified`) and no anchor moves. The notes path
@@ -470,6 +477,15 @@ out.
 
 For publication recovery, dispatch **Release publication** on `main` with
 the full `expected-main` commit. See [releasing a version](../releases.md).
+
+A shared selection that was not published costs the next pull request one
+calculation and nothing else, so it never needs urgent recovery. A
+selection-only inbox submission that failed to publish stays in the inbox
+and is retried by the next drain. A push run's selection is published again
+when that run's ingestion is replayed (**Evidence ingestion** with
+`source_run_id` and `source_attempt`) while its artifact has not expired. A
+`conflicted` outcome is not a failure to retry; see
+[conflicts](../../ci-planner/docs/operations.md#conflicts-find-and-repair).
 
 Dispatch **Evidence maintenance** with the same main binding to certify
 every closed pull request and run one retention sweep. Each dispatch lists

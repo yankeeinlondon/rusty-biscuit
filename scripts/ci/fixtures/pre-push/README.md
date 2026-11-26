@@ -25,12 +25,6 @@ and a `cargo` stub answers the planner's `cargo metadata` without Cargo:
 output for that workspace, with its root written `@ROOT@`) under the
 directory it runs in, with the host's path separators.
 
-`affected_scope_stub.py` is committed as `scripts/ci/affected_scope.py` in
-those repositories only because the real evidence helpers committed beside
-it (`local_evidence.py`) import it. Nothing runs it as a planner: it defines
-the gate-input names those helpers read, each empty. Its docstring is the
-full contract.
-
 ## Constraint parity cases
 
 `constraints/parity.json` is not a control. It is a table of cases that both

@@ -336,7 +336,7 @@ The checkout check runs six tests, before the run and again after it:
 | `head` | `HEAD` is the plan's `head` |
 | `tree` | `HEAD`'s tree is the plan head's tree |
 | `index` | the index has no change against `HEAD` |
-| `tracked` | no tracked file differs from the index |
+| `tracked` | no tracked file differs from the index, and the index hides none from status (an `assume-unchanged` entry, or a `skip-worktree` entry whose file is present, counts as differing) |
 | `untracked` | there is no untracked file |
 | `ignored` | every ignored path lies inside a declared output directory |
 
@@ -700,7 +700,9 @@ The file holds a secret, so it is refused unless only its owner can read it:
   (drvfs), which cannot enforce permission bits.
 - **Windows:** owned by the current user, with an access list that grants
   nobody except the owner, `SYSTEM`, and `Administrators`, for example
-  `icacls config.json /inheritance:r /grant:r "%USERNAME%:F"`.
+  `icacls config.json /inheritance:r /grant:r "%USERNAME%:F"`. A file
+  created from an elevated shell is owned by `Administrators`, which is
+  refused; `icacls config.json /setowner "%USERNAME%"` makes it yours.
 
 An insecure file is an `InvalidInput` error saying what is wrong with it
 (for example its mode) without quoting any of its contents. A configuration's

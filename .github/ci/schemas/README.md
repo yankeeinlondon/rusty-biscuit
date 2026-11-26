@@ -18,6 +18,12 @@ The first five describe what CI will do or has certified; the last two are
 how a producer job proves it did it. The documents that bind one attempt of a
 scoped `main` request to what it tested and observed are defined beside their
 writers instead; see [attempt-bound run documents](#attempt-bound-run-documents).
+The documents that publish a calculated selection for reuse (the planning
+context, the selection claim, the lookup record, the conflict marker, the
+lookup snapshot, and the planner's compatibility report, each at version 1)
+are Rust-defined by `evidence-client` and not by `schema.py`; see
+[plan transport](../../../evidence-client/docs/plan-transport.md) and
+[plan reuse](../../../ci-planner/docs/plan-reuse.md).
 
 `contract.json` in this directory is the field contract dumped from that module
 so Rust tooling can assert against it without running Python. Regenerate it with
@@ -29,9 +35,8 @@ and its [usage and verification notes](../../../docs/cicd/evidence.md). This
 catalog documents the current format; it does not replace the runtime validator.
 
 > **Status.** `ci-planner` emits the resolved plan with `--resolved-plan`, or
-> with `--plan-out` alongside the legacy scope document; `affected_scope.py`
-> still carries the same calculation until it is removed, but no workflow,
-> hook, or recipe runs it.
+> with `--plan-out` alongside the legacy scope document. It replaced the
+> Python planner, `affected_scope.py`, which is retired.
 > Both receipt producers — the pre-push hook and `scripts/cross-check.sh` —
 > write version 2; version 1 is read-only and never upgraded in place.
 > `ci-rollup rollup --plan` derives its expected cells from `cells[]`, and
@@ -76,6 +81,30 @@ Identity and grouping are deliberately separate. **Package is the stored
 identity** of every cell, artifact, baseline entry, and receipt. **Area is a
 derived grouping field** carried alongside it for presentation and outcome
 ownership. A cell whose `area` disagrees with its package record is invalid.
+
+**Every identity appears once.** The validator refuses a plan that lists one
+identity twice, before any command writes output from it, because every
+reader keys these records and would otherwise drop or double the repeat
+without noticing:
+
+| Collection | Identity |
+| --- | --- |
+| `areas[]` | `area` |
+| `packages[]` | `package` |
+| `environments[]` | `name` |
+| `cells[]` | `{package, environment, gate}` |
+| `deferred_environments[]`, `proven_environments[]`, `producing_environments[]` | `name` |
+| `source_packages[]`, `reverse_dependencies[]`, an area's `packages[]` | the package name |
+| `builds[]` | `key` (a key with two owners) |
+| `rows` | `{package, environment, gate}` across every row set |
+| `coverage_anchors[]` | `environment` |
+
+For example, a plan whose `cells` carries `darkmatter/ubuntu-latest/lint`
+twice is refused with `malformed-receipt: resolved plan cells name cell
+darkmatter/ubuntu-latest/lint twice`, and `ci-planner project` and `apply`
+exit 1 with nothing on stdout and no plan file. `skip_policy.entries[]` is
+not identity-keyed: one cell may carry several approvals, each covering its
+own tests or backend.
 
 - `event`, `deferred_environments`, `proven_environments` — optional, absent
   rather than empty, so a plan resolved without an event is byte-identical to
@@ -182,7 +211,7 @@ ownership. A cell whose `area` disagrees with its package record is invalid.
   ID and the locator an accepted entry would cite for it). Kind `failure`
   rides only on a `known-failure` cell. Kind `conflict` rides only on an
   executing cell: passing and failing results nothing orders, shown as
-  context while the cell runs again. `affected_scope.py --apply-to
+  context while the cell runs again. `ci-planner apply --selection …
   --blocking-evidence FILE` writes it from a sorted, unique array of the same
   objects plus `package`, `environment`, and `gate`. Absent means what every
   cell meant before the amendment; historical 7, 8, and 9 refuse it.
@@ -198,7 +227,7 @@ ownership. A cell whose `area` disagrees with its package record is invalid.
   `test`, `check`, `lint`, and `wsl` sets plus a scalar `has_*_rows` guard for
   each. A row carries dispatch identity alone — `{package, gate, environment,
   runner}` — and the four sets partition that area's executing cells with no
-  duplicate key. Optional and derived: `affected_scope.row_sets` computes it,
+  duplicate key. Optional and derived: the planner's `row_sets` computes it,
   and every consumer re-derives rather than trusting a carried copy.
 - `builds[]` — the run-scoped build records the executing test cells consume
   (see below). Empty when nothing executes.
@@ -206,7 +235,7 @@ ownership. A cell whose `area` disagrees with its package record is invalid.
   reasons a cell is not executed, kept as separate lists so none can be
   silently read as another.
 - `release_scope` — present exactly on a release-readiness plan
-  (`affected_scope.py --release-packages-file`) and absent on every other, so
+  (`ci-planner select --release-packages-file`) and absent on every other, so
   no other plan changes by a byte and the version does not move for it.
   `packages` are the release candidates the plan selected (sorted; each holds
   a package record), `ineligible_packages` are `{package, reason}` for each
@@ -306,7 +335,7 @@ How the planner fills the arrays:
   version-10 plan, or the reverse, fails with `scope-schema:`. The caller then resolves a fresh plan.
 
 A reader that needs the fresh-output guard selection from a version-10 plan,
-or a historical 7 or 8, does not treat it as "no guards". `affected_scope.fresh_output_guard_demand` selects
+or a historical 7 or 8, does not treat it as "no guards". The planner's `fresh_output_guard_demand` selects
 the producer of every `schematic-gen` test cell instead, whatever its
 execution state.
 
@@ -323,9 +352,10 @@ is never baseline-eligible. Result identity stays `{package, environment,
 gate}` and is untouched by any of this.
 
 - `key` — the **planned build key**: sixteen hex digits of xxHash over the
-  canonical form of `identity` below, computed only through `ci-build key`
-  (`scripts/ci/build_key.py`). There is deliberately no second implementation
-  and no fallback: an unavailable helper fails the plan.
+  canonical form of `identity` below. `ci-planner` computes it in-process
+  with `biscuit-hash`'s `planned_build_key`, the same function behind
+  `ci-build key`, which stays the command-line contract for the key. There
+  is deliberately no second implementation.
 - `identity` — every plan-known compile-affecting input, stored unhashed so a
   reader can see *why* two cells share or split a key: source commit, lockfile
   digest, pinned Rust and Nextest, compiler host, target triple, Cargo profile,
@@ -534,13 +564,13 @@ and head, and that the projection carries every key the workflow reads
 (`SCOPE_PROJECTION_FIELDS`) and the plan's packages. The identity comparison
 is the verifier's, in R3's order: schema, head, tree, base, then structure.
 
-CI reads it from the event head only and, on a hit, writes both documents out
-in place of running the planner; verified validation evidence is then applied
-to the carried plan (`affected_scope.py --apply-to`) and the projection is
-re-derived from the result, still without selection. A plan schedules the
-environments of the event it was planned for (its optional `event`), so
-`scope-verify --event` refuses a receipt planned for another event, or for
-none. Its miss codes are `SCOPE_REJECTIONS`
+While the transport was live, CI read it from the event head only and, on a
+hit, wrote both documents out in place of running the planner; verified
+validation evidence was then applied to the carried plan (the planner's
+`--apply-to`) and the projection re-derived from the result, still without
+selection. A plan schedules the environments of the event it was planned for
+(its optional `event`), so the removed `scope-verify --event` refused a
+receipt planned for another event, or for none. Its miss codes are `SCOPE_REJECTIONS`
 (`scope-missing`, `scope-schema`, `scope-head-mismatch`, `scope-tree-mismatch`,
 `scope-base-mismatch`, `scope-event-mismatch`, `scope-malformed`), kept apart
 from the cell rejections below because they refuse a whole document rather
@@ -754,7 +784,7 @@ without `required_cells`, `inherited_probe`, and the source's
 `certification_sha256` and `plan_sha256` (`schema.certification_anchor`), so the
 version-1 shape is unchanged.
 
-The coverage contract (`affected_scope.coverage_contract`) is the identity of
+The coverage contract (the planner's `coverage_contract`) is the identity of
 what one cell must prove beyond its name: target kinds, test filter, companion
 suites, compiled dependents, and, by gate, the test feature arguments, slow-test
 inclusion (`L1`), the declared and hosted backends (`L2`), and the check

@@ -111,22 +111,40 @@ expression text. `preflight` carries the literal `Verify build prerequisites`;
 The Rust `ci-planner` (`ci-planner/`) is the canonical deterministic calculator
 for local and hosted runs: the hook links it, local tools run
 `scripts/ci/ci-planner.sh calc|carried`, and hosted jobs install the pinned
-release (`.github/actions/setup-ci-planner`). `scripts/ci/affected_scope.py`
-remains only as the Python reference the corpus replays. Its package policy is
+release (`.github/actions/setup-ci-planner`). It replaced the Python planner,
+`scripts/ci/affected_scope.py`, which is retired. Its package policy is
 deliberately narrow:
+
+- **Hosted planning installs a pinned release, never a build.** The pin is
+  `.github/ci/ci-planner-pin.json` (kind `ci_planner_pin`, generated and checked
+  by `scripts/ci/ci_planner_pin.py`; validated by the action's `install.py`).
+  The pin does **not exist yet**: it can only be generated from the first
+  published planner release, so until it lands every job that installs the
+  planner (scope, promote, release publication) fails at the setup step with
+  `invalid pin … does not exist`, before any plan. That is by design; there is
+  no fallback build. A pin-only change selects `repo-deps`, the `.github/ci/`
+  suite owner (`SUITE_OWNER_PREFIXES` in `ci-planner/lib/src/tables.rs`), so
+  its suites run, including `test_setup_ci_planner.py` (the installer and
+  generator contract). None of them reads the committed pin's bytes, so run
+  `python3 scripts/ci/ci_planner_pin.py check` on it before pushing.
+  The planner ships macOS and GNU Linux assets only; see the `os` skill for the
+  Windows and WSL2 consequences. Operations, recovery, and pin updates:
+  [`ci-planner/docs/operations.md`](../../../ci-planner/docs/operations.md) and
+  [`ci-planner/docs/installation.md`](../../../ci-planner/docs/installation.md);
+  reuse of published selections:
+  [`ci-planner/docs/plan-reuse.md`](../../../ci-planner/docs/plan-reuse.md).
 
 - **The frozen reference corpus guards its output.**
   `ci-planner/tests/fixtures/reference/` holds real pushes and synthetic
   requests with every input the planner read (files, listings, stats,
   `cargo metadata`, Git and `ci-build key` tapes, fixed verifier and guard
-  answers, argv, policy date) and the plan and stdout it produced.
-  `python3 -I ci-planner/tests/fixtures/reference/capture.py --check` replays
-  them with no Git, Cargo, or network; `PlannerReferenceCorpusTests` in
-  `test_affected_scope.py` runs one test per case. A planner change that moves
-  a plan recaptures (`capture.py`, needs `target/debug/ci-build`) in the same
-  change. The Rust `ci-planner` port must reproduce the same bytes from the
-  same records. Stored inputs are minimized only where a replay proves the
-  result unchanged.
+  answers, argv, policy date) and the plan and stdout the Python planner
+  produced. `just reference-replay` (in `ci-planner/`) replays them through
+  the Rust planner with no Git, Cargo, or network, and the Rust planner must
+  reproduce the same bytes from the same records. `capture.py` and
+  `harness.py` run the Python planner, so recapturing works only from a
+  checkout that still has it. Stored inputs are minimized only where a replay
+  proves the result unchanged.
 
 - **Release mode plans what a release needs.** `--release-packages-file`
   takes `{"kind": "release_packages", "schema_version": 1, "packages": [...]}`,
@@ -219,9 +237,8 @@ deliberately narrow:
   says the marker is stale. Never use it to silence a package that has
   tests, and never infer it: only declaring packages are scanned.
 - CI's own inputs are the exception, because CI's own suites now have owners.
-  The planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`,
-  kept identical to `SUITE_REGISTRY` in `affected_scope.py` until that file
-  retires) declares every suite's owner,
+  The planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`)
+  declares every suite's owner,
   canonical recipe, environment, and kind (`cargo` or `companion`);
   `SUITE_OWNER_PREFIXES` / `SUITE_OWNER_PATHS` map the inputs those suites read
   to that owner. `.github/ci/**` and `scripts/Cargo.toml` select `repo-deps`;
@@ -378,9 +395,8 @@ Both readers consume the one field and neither re-derives it: `ci-plan` in the
 terminal, `ci-reporting` in GitHub Markdown.
 
 Only the plan version moved, both times. `SCOPE_RECEIPT_SCHEMA_VERSION` stays
-1 — its embedded `plan_schema_version` check is what refuses a
-previous-generation receipt once with the existing `scope-schema` reason,
-forcing one fresh calculation rather than an in-place upgrade. `RECEIPT_SCHEMA_VERSION` and
+1, and the scope receipt is retired: no caller fetches or reads one.
+`RECEIPT_SCHEMA_VERSION` and
 `LEGACY_RECEIPT_SCHEMA_VERSION` are unchanged, so validation receipts stay
 reusable wherever their cell and gate-input checks still qualify.
 
@@ -460,8 +476,8 @@ changing it:
   In `r2`, the hook verifies inbox and durable candidates together, stages
   public proof separately from private reports, and submits it through a
   create-only Git lease before the ordinary push. The existing gate
-  outcome governs that push. Scope receipts use their Git notes ref in
-  each authority state. See [authority](../../../evidence-client/docs/cutover.md)
+  outcome governs that push. No authority state records or publishes a
+  scope receipt. See [authority](../../../evidence-client/docs/cutover.md)
   and [inbox](../../../evidence-client/docs/inbox.md).
 - **A reusable run never uses the developer checkout.** A run of the
   reviewed plan goes through `scripts/ci-push/capture.rs`: it is materialized
@@ -553,7 +569,13 @@ semantics:
   itself. The hook plans in process and, after a successful review and
   before any gate, submits the pristine selection as a selection-only inbox
   submission (withheld when the context is unpublishable, the authority is
-  not `r2`, or the activation does not write). On an `r2` pull request
+  not `r2`, the activation does not write, or a checkout planned in place
+  changed while it was planned). `ci-planner context`/`resolve` plan a
+  checkout that is not the clean committed tree of `--head` as a
+  `worktree-preview` (no key, no reuse, no claim; `adapter::checkout_departure`,
+  rechecked before the claim by `adapter::recheck_checkout`); untracked
+  top-level names absent from the committed tree, such as the scope job's
+  `context.json` and `planner-trusted/`, do not count. On an `r2` pull request
   `ci.yml` runs `ci-planner context`, `evidence-client plan candidates`,
   `ci-planner resolve` (`rustup show` only when there is no candidate),
   `evidence-client verify`, then bound `ci-planner apply --verification`;
@@ -565,10 +587,9 @@ semantics:
   nothing from the checkout. The
   plan has been self-contained since schema version 2 so that it can — it carries its `environments`
   table, per-package `l1_include_slow`/`exclusion`, per-cell `reusable`, and
-  (since version 3) its `builds[]` records; an older receipt misses as
-  `scope-schema` rather than being partially upgraded. The overlay derives no
+  (since version 3) its `builds[]` records. The overlay derives no
   build key: it only drops the demand a satisfied cell no longer makes, which
-  is what keeps the valid-receipt path free of a Rust toolchain.
+  is what keeps the published-selection path free of a Rust toolchain.
 - Only a complete passing cell is reusable. CI omits exactly those host cells;
   a complete failure remains published for diagnosis but is rejected with
   `failed-cell` and scheduled again. This rule is enforced by both the
@@ -689,7 +710,7 @@ to `_wsl-ci.yml` — four levels including the caller. GitHub documents ten, but
 design decision, not an edit.
 
 **The unit of dispatch is a plan CELL, not a package.** `_area-ci.yml` passes
-the four disjoint row sets `affected_scope.row_sets` derived — `test` (native
+the four disjoint row sets the planner's `row_sets` derives — `test` (native
 L1/L2/browser), `check`, `lint`, `wsl` — and skips the execution call entirely
 when all four are empty, which is what makes an all-reused or gap-only area
 schedule nothing while keeping its audit, its slice, and its gap publisher.
@@ -839,14 +860,14 @@ forbids it, `_archive_drop_build_flags` removes the Cargo build flags, and a
 missing `cargo-nextest` is a hard error — the `cargo test` fallback recompiles,
 which is the one thing an archive consumer must never do.
 
-The verified `<build>/tools/ci-build[.exe]` is also the planner's key helper:
+The verified `<build>/tools/ci-build[.exe]` is also exported as the key helper:
 `_ci_build_verify` emits `key_helper=${tool}` only after verification, the
 `gate` step (not `expected`) requires it nonempty and exports
 `BISCUIT_CI_BUILD_BIN`, and `just cross-check` binds the same variable in its
-Unix and Windows archive scripts. Without it `scripts/ci/build_key.py` runs
-`cargo run --bin ci-build`, a cold compile. `planned_keys` strips
-`BISCUIT_CI_BUILD_WRAP` and sets `RUSTC_WRAPPER=""` for the helper child so it
-never runs as a compiler wrapper. A `requires-toolchain` suite still makes its
+Unix and Windows archive scripts. The planner itself runs no helper:
+`ci-planner` computes build keys in-process with `biscuit-hash`, and
+`ci-build key` remains the command-line contract for the same keys. A
+`requires-toolchain` suite still makes its
 own deliberate Cargo calls; only the helper build is avoided. On BUILD_WIN a
 planner test passes in ~0.3 s when `python3` is the Store alias — check captured
 output, not PASS.
@@ -1180,7 +1201,8 @@ page over 100, or a short page before the count. Keep the three bounds equal.
 ## Where CI's own suites run, and where area drift is enforced
 
 **CI runs no separate job for its own tooling.** Those suites are scheduled by
-`SUITE_REGISTRY` in `scripts/ci/affected_scope.py` and executed by
+the planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`)
+and executed by
 `scripts/ci/companion_suites.py` from the `Run companion test suites` step of
 `_package-ci.yml`'s `test` job (and `Run companion lint suites` in `lint`, for a
 suite declaring a `lint_recipe`). A registered suite must also be named in its
@@ -1203,7 +1225,7 @@ nine-entry list of its own inputs (`ARCHIVE_GUARD_OWN_INPUTS` in
 `ci-planner/lib/src/tables.rs`) — rather than by its
 owner's package directory. An input is owned when its configuration has no
 consumer but the guard: the matcher, its fixture corpus, the driver, the
-canonical recipe, `affected_scope.py`, the planner's registry entry
+canonical recipe, the planner's registry entry
 (`ci-planner/lib/src/tables/suite_registry.json`), `tools/test-toolkit/Cargo.toml` (the
 `companion-suites` registry binding), `_package-ci.yml` (the companions-only
 fold), and `cell_contract.py`, the conduit that carries `companions_only` to
@@ -1277,7 +1299,7 @@ It is a job of its own rather than a companion suite because a release
 error would then redden a package's ordinary test cell rather than the check
 that exists to report it. What makes the cost acceptable is scope. A
 second planner flag, `area_drift`, schedules the job, and it is true for
-`sniff/**`, `scripts/ci/affected_scope.py`,
+`sniff/**`, `ci-planner/lib/src/policy/toolchain.rs`,
 `scripts/ci/test_resolved_plan.py`, **and every `Cargo.toml` at any depth** — a
 manifest that appears or moves re-maps areas without touching either
 implementation, and `git diff --name-only` cannot say which manifest edits did.
@@ -1327,9 +1349,10 @@ Three rules when adding a Python suite to the registry:
   `BASE_REVISION`; at depth 1 that revision is absent and the suite reported
   **11 tests green having run 3**.
 - **Expect no ordering control.** The registry cannot say "run after the step
-  that built what I shell out to". `test_build_key.py` therefore runs where
-  `ci-build` is not on disk and `build_key.py` falls back to `cargo run`:
-  correct, but ~14–26s rather than the 0.1s it costs beside a built binary.
+  that built what I shell out to", so a suite that shells out to a binary
+  another step builds must expect that binary to be absent and build it
+  itself. The retired `test_build_key.py` paid ~14–26s for that `cargo run`,
+  against 0.1s beside a built binary.
 
 The `just ci-local` self-test list is spelled out in `just/ci-local.just` and
 twice in `scripts/ci/test_ci_local.py`; editing the recipe alone produces ten
@@ -1344,7 +1367,7 @@ Measurements: `reviews/2026-09-15-python-test-code/spike-3-results.md` and
 
 `tools/evidence-store` (a Cloudflare Worker over D1 and a private R2 bucket)
 is **not part of CI scope or gating**. It has no CI cells, no Node
-provisioning, and no entry in `affected_scope.py`'s `SUITE_REGISTRY`; a change
+provisioning, and no entry in the planner's suite registry; a change
 under it schedules nothing. Git-note publication (`publish-receipt`, the
 pre-push hook, `ci.yml`, `seed.py`) remains the authority and never calls the
 service — do not add a call site.
@@ -1530,7 +1553,7 @@ cell (before this rule, any edit under
 `just/` invalidated every published cell). Verification recomputes that over
 both trees rather than trusting the identity the receipt stored. The planner's orchestration files
 (`ORCHESTRATION_PATHS`: `ci.yml`, `_area-ci.yml`, `_package-ci.yml`,
-`_wsl-ci.yml`, `environments.json`, `affected_scope.py`, `.github/actions/`;
+`_wsl-ci.yml`, `environments.json`, `.github/actions/`;
 this and the other gate-input tables live in `scripts/ci/gate-input-policy.json`,
 which the planner and the Rust evidence client both load)
 are **not**
@@ -1564,8 +1587,13 @@ was mistakenly promoted to a permanent ban; Ken corrected it on 2026-09-12.
 Missing qualifying passing evidence schedules required coverage, including WSL.
 
 The planner takes a verified **per-cell** result set (`--accepted-cells`),
-either while selecting or, in `ci.yml` and `just ci-local --plan`, applied
-afterwards to the plan already in hand (`ci-planner apply`). Both paths decide a
+either while selecting or, on the `notes` paths of `ci.yml` and
+`just ci-local --plan`, applied afterwards to the plan already in hand
+(`ci-planner apply`). Under `r2` both of those overlays are bound instead:
+`apply --verification <decision> --context <own context> --scope <scope>`
+takes `evidence-client verify --output json`'s whole decision and refuses one
+made for another selection, head, tree, scope, or cell order; no R2 caller
+hands the planner a bare accepted-cell projection. Both paths decide a
 reused cell's shape in one helper and are pinned byte-identical. An accepted
 cell has its execution omitted and stays a cell with local origin, so the
 rollup expects a local-origin result for it instead of reporting `MISSING`;
@@ -1940,7 +1968,8 @@ Installable binaries are built by `dist` from release-plz's tags in
 `distribute-binaries.yml`: GitHub Release archives, the shell installer,
 Homebrew, cargo-binstall, npm, and PyPI are implemented, though none is live
 until the rollout ledger records it (`docs/distribution.md`). **Planned:** the
-PowerShell installer, Windows binaries beyond `evidence-client-cli`, and
+PowerShell installer, Windows binaries beyond `evidence-client-cli` (never for
+`ci-planner-cli`, which ships no Windows asset by design), and
 crates.io publication where a crate's name is free. The design and its open
 questions are in `2026-10-03-binary-releases`.
 

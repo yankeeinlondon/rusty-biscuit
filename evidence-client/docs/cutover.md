@@ -217,7 +217,8 @@ flowchart TD
 
 - Every `refs/notes/ci-local/<environment>` and
   `refs/notes/ci-remote/<environment>` ref, for each known environment.
-  `refs/notes/ci-local/scope` is never read, and no ref is ever modified;
+  Any other ref under those prefixes (such as the retired
+  `refs/notes/ci-local/scope`) is never read, and no ref is ever modified;
   the journal records each ref's object ID so a later reader can tell
   whether a ref moved.
 - Only notes on commits that are `main`'s tip or its ancestors. A note on
@@ -351,6 +352,13 @@ the target does not hold the commit, the existing note is not a version-3
 collection or is another environment's, or an observation ID already in
 the note has different content. Without a journal there is nothing to roll
 back (exit 7).
+
+Under `notes` (and `paused`) the CI planner's shared selections are neither
+looked up nor published: the pre-push hook withholds its selection
+submission and CI's scope job calculates every selection. The lookup records
+already in the bucket stay as they are, and a later lookup under `r2` can
+still find one whose planning context matches
+([plan transport](plan-transport.md)).
 
 ## Retire the legacy service
 

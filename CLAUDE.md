@@ -25,9 +25,12 @@
   `{package, environment, tier}`. Area is derived from the manifest directory,
   never re-keyed onto anything, and never folded into a parent for nested areas
   like `claudine/rendezvous`. Do not introduce an area-keyed store.
-- `scripts/ci/affected_scope.py` emits **one** canonical resolved plan with a
+- the Rust planner (`ci-planner`, in the `ci-planner/` package area) emits
+  **one** canonical resolved plan with a
   `{package, environment, gate}` cell per unit of work. Every consumer reads
-  that document; nothing recalculates scope.
+  that document; nothing recalculates scope. Hosted scope installs the release
+  pinned in `.github/ci/ci-planner-pin.json` (no pin until the first release),
+  reuses a matching published selection, and a pin-only change runs `repo-deps`' suites.
 - **Environments are scheduled by event** (`events` in
   `.github/ci/environments.json`). Pull requests plan Linux and macOS, with
   `ci:all-os` opting into all four. Pushes to `main` and a main

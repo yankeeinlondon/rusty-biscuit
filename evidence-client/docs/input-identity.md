@@ -106,9 +106,9 @@ the last line of every batch of 64 paths loses a trailing space in its path.
 | `orchestration_paths`, `orchestration_prefixes` | `ORCHESTRATION_PATHS`, `ORCHESTRATION_PREFIXES` | files that decide what CI runs but not what a gate produces |
 | `lockfile_path` | `LOCKFILE_PATH` | `Cargo.lock` |
 
-`scripts/ci/affected_scope.py` loads it into those Python names for
-selection, and the Rust client embeds the file at compile time. Edit the JSON,
-never the Python assignments. The cell gates `L1`, `L2`, and `browser` all
+The Python names are the constants the retired Python planner loaded the
+tables into. `scripts/ci/local_evidence.py` still loads the file, and the
+Rust client embeds it at compile time. Edit the JSON, never a copy in code. The cell gates `L1`, `L2`, and `browser` all
 read the planner's `test` tables.
 
 A gate's global inputs are the all-gate paths, its own gate's paths, the

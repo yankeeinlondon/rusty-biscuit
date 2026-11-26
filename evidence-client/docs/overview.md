@@ -122,14 +122,14 @@ skipped; the other three schedule it.
 | 6 | a document or protocol generation this client does not read |
 | 7 | storage or a required service could not answer |
 
-Commands whose callers already depend on other codes, such as a scope miss
-(3), keep them; each such command documents its own mapping.
+Commands whose callers already depend on other codes, such as
+`publish-receipt`'s 3 and 4, keep them; each such command documents its own mapping.
 
 ## Document generations
 
 `evidence_client::contracts` lists every document generation the client
 accepts. The existing ones (collection 3, receipt 2 with legacy receipt 1,
-scope receipt 1, certification 1, expected listing 2, completion 1, resolved
+scope receipt 1 (retired: advertised as history, read by no command), certification 1, expected listing 2, completion 1, resolved
 plan 10 and 11 with historical 7, 8, and 9 still read, results 5) are owned by `scripts/ci/schema.py`
 and `scripts/ci-rollup.rs`, and the `l1` suite fails if the tables disagree.
 The documents introduced for R2 storage started at version 1; the
@@ -159,7 +159,6 @@ Which generations a caller writes is the
 | `retention` | classification, compaction, grace copies, two-sweep collection of unreferenced revisions and blobs, and retention certificates ([retention.md](retention.md)) | built |
 | `anchors` | coverage-anchor certification ([anchors.md](anchors.md)) | built |
 | `release` | readiness, publication authorization, publication results, the release App's immutable draft provenance, and the read-only release comparison ([release.md](release.md)) | built |
-| `scope` | scope receipts, which stay in Git notes ([scope.md](scope.md)) | built |
 | `reuse` | whole-run validation artifacts and the bounded reuse wait ([anchors.md](anchors.md)) | built |
 | `inspection` | read-only views for `just ci-evidence` ([inspection.md](inspection.md)) | built |
 | `failure_reports` | discovery of a `main` head's run attempts and plans, reconciliation of verified evidence into findings, the strict JUnit and slow-threshold readers, and inert rendering of the report files, the proposal and delivery state documents, and delivery to a draft pull request and comment per environment through `github::GitHubReportForge` ([failure-reports.md](failure-reports.md#delivery)) | built |

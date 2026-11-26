@@ -37,7 +37,7 @@ reads. Those tests simply did not run.
 ## How the tests that read a file are found
 
 The planner derives the mapping from source code; nobody maintains it. The
-index (`scripts/ci/test_inputs.py`) walks each Cargo target the way the
+index (`ci-planner/lib/src/inputs/scan.rs`) walks each Cargo target the way the
 compiler does — from its root file through every `mod` declaration — so it
 knows each file's module path and whether it is test code. It then looks for
 string literals that name repository paths, in exactly these forms:
@@ -195,9 +195,12 @@ A change to a declared path is scanned like a changed test input, and only the
 declaring package's references count. The declaration says *that* the
 coupling exists; which tests read the file is still derived from source, so
 each test must spell the path in one of the forms above. The planner refuses an
-entry that is not source, does not exist, or is the declarer's own source,
-and `RealWorkspaceTestInputTests` in `scripts/ci/test_affected_scope.py` fails
-when a declared path is spelled by none of the declarer's L1 tests.
+entry that is not source, does not exist, or is the declarer's own source.
+A whole-workspace audit in the planner's L1 suite
+(`every_declared_source_input_is_spelled_by_a_declarer_l1_test` in
+`ci-planner/lib/tests/l1/workspace_audit.rs`) also fails when a declared path
+is not spelled by at least one of the declarer's L1 tests, so a declaration
+that no test reads is caught.
 
 The test job intersects the filter with the tier's own selection
 (`BISCUIT_TEST_NARROW` in `just/devops.just`), so it can only narrow, never
@@ -290,7 +293,7 @@ skill.
 
 | Piece | File |
 |---|---|
-| The index | `ci-planner/lib/src/inputs/scan.rs` (the planner's port of `scripts/ci/test_inputs.py`) |
+| The index | `ci-planner/lib/src/inputs/scan.rs` |
 | Selection | `select_test_inputs`, `test_input_only_cells`, `cell_evidence` in `ci-planner/lib/src/selection/cells.rs` |
 | Declared source inputs | `source-inputs` in `[package.metadata.ci.tests]`; `validate_source_inputs` in `ci-planner/lib/src/policy/package.rs`, `test_input_references` in `ci-planner/lib/src/inputs.rs` |
 | Rename sources | `scripts/ci/diff_scope.py` (`--renamed-from`) |
@@ -300,7 +303,5 @@ skill.
 | Field contracts | `.github/ci/schemas/README.md` (`test_filter`) |
 | Frozen planner cases | `ci-planner/tests/fixtures/reference/` (see [What the planner decides](../topics/ci-cd.md#what-the-planner-decides)) |
 
-**Planned:** the index and selection move into the Rust `ci-planner`
-library with the same rules, and `scripts/ci/test_inputs.py` is removed.
 `scripts/ci/diff_scope.py` stays only for the NUL argument file of
 `just ci-local`'s worktree previews.

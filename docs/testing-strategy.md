@@ -842,8 +842,8 @@ never repeat what has already been proven.
 
 ### Lever one: select narrowly, per gate
 
-`scripts/ci/affected_scope.py` is the single deterministic calculator used by
-both CI and the local hook, so both agree on what a change affects. Its policy
+The Rust planner, `ci-planner` (`ci-planner/`), is the single deterministic
+calculator used by both CI and the local hook, so both agree on what a change affects. Its policy
 is deliberately tight:
 
 - A package that owns a changed source file gets lint, Level 1, and any higher
@@ -1095,7 +1095,7 @@ visible without blocking anyone.
 - `worktree/docs/performance-testing.md` as the model performance contract.
 - `.claude/skills/os/SKILL.md` for which host can produce which operating
   system's evidence, and the traps specific to each.
-- `scripts/ci/affected_scope.py` for the scope calculator itself, and
+- `ci-planner/README.md` for the scope calculator itself, and
   `just/ci-local.just` for the local stand-in for the CI gates.
 - `.github/ci/environments.json` for the registry of platform capabilities and
   policy gaps, each with an owner and an expiry.

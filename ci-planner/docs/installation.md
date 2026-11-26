@@ -5,9 +5,13 @@ committed pin and verified byte for byte, and checked for compatibility,
 before it plans anything. The `ci.yml` scope and promotion jobs and release
 publication run the action.
 
-> **Planned.** No pin is committed yet, so those jobs fail at the install
-> step. The pin can only be generated from a published `ci-planner-cli`
-> release, which needs the package's first release from `main`.
+> **Not yet live.** The action, the installer, and the pin generator are
+> built and tested, but no pin is committed yet, so those jobs fail at the
+> install step. The pin can only be generated from a published
+> `ci-planner-cli` release, which needs the package's first release from
+> `main` ([Pin the first release](operations.md#pin-the-first-release)).
+> Updating the pin later, and recovering from a bad release or pin, are in
+> [Operating the CI planner](operations.md#the-pinned-planner).
 
 Some background terms:
 

@@ -7,7 +7,7 @@ know CI and Rust, not this repository.
 ## Background: the planner and its plan
 
 CI in this repository does not run every test on every change. A planner
-(`scripts/ci/affected_scope.py`) reads what changed and schedules work per
+(the Rust `ci-planner`, in [`ci-planner/`](../../ci-planner/README.md)) reads what changed and schedules work per
 package, per operating system, per gate. Each unit of work is a **cell**,
 identified by `{package, environment, gate}`, for example
 `alpha-core / macos-latest / L1`. A **gate** is one kind of work: `lint`,
@@ -37,20 +37,27 @@ calculation at `main`'s tip H; for an accepted or resumed release,
 `release_path.py admit` writes it from the guard's verdict (planned at H) or
 from the stored batch (planned at the batch's authorized head). The plan is
 then handed to `release_path.py propose` or `release_path.py publish`
-([Evidence ingestion](evidence-ingestion.md#the-one-release-job)). By hand:
+([Evidence ingestion](evidence-ingestion.md#the-one-release-job)). The release
+job plans with the planner release `main`'s pin names, never with the candidate being
+released, so until the first planner release is pinned it fails at its
+planner install step
+([Operating the CI planner](../../ci-planner/docs/operations.md#the-pinned-planner)).
+By hand:
 
 ```sh
 cat > /tmp/release-packages.json <<'EOF'
 {"kind": "release_packages", "schema_version": 1, "packages": ["git-wt-cli"]}
 EOF
-python3 scripts/ci/affected_scope.py \
+bash scripts/ci/ci-planner.sh calc select \
   --release-packages-file /tmp/release-packages.json \
   --head "$(git rev-parse HEAD)" --plan-out /tmp/release-plan.json
 ```
 
-The command prints the resolved plan, and `--plan-out` also writes it to a
-file. Release mode always prints the full resolved plan, never the shorter
-legacy scope document that ordinary runs print by default.
+`scripts/ci/ci-planner.sh calc` builds the planner from this checkout (a
+no-op when nothing changed) and runs it. The command prints the resolved
+plan, and `--plan-out` also writes it to a file. Release mode always prints
+the full resolved plan, never the shorter legacy scope document that
+ordinary runs print by default.
 
 Release mode takes no diff and no event, so it can be combined only with
 `--base`, `--head`, `--plan-out`, and `--resolved-plan`. A changed-file list,
@@ -168,7 +175,7 @@ so the ordinary planner (not release mode) accepts a release comparison and
 trims exactly that work:
 
 ```sh
-python3 scripts/ci/affected_scope.py --repo CHECKOUT --resolved-plan \
+bash scripts/ci/ci-planner.sh calc select --repo CHECKOUT --resolved-plan \
   --event push --base H --head A \
   --release-comparison comparison.json --release-guard "$(command -v release-guard)" \
   --plan-out accepted-plan.json
@@ -201,7 +208,10 @@ release edit itself causes, between H and the head:
 
 `release_comparison.applied_environments` names the environments whose
 selection was trimmed this way, and `change_inventory` still reports the
-event's actual diff. Only the trusted planner may produce this field: a
-scope receipt whose plan carries a `release_comparison` is never reused and
-is refused as `scope-malformed`. The field contract is in
-[Schema versions](schema-versions.md#resolved-plan).
+event's actual diff. Only the trusted planner may produce this field, and a
+plan carrying it is never shared: a request with a release comparison (or a
+release-packages file) has no shared planning context, and a looked-up
+selection that carries `release_scope` or `release_comparison` is refused as
+an `invalid` candidate
+([Reusing a selection](../../ci-planner/docs/plan-reuse.md#plan-fields-checked-against-the-context)).
+The field contract is in [Schema versions](schema-versions.md#resolved-plan).

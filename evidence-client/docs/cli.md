@@ -14,7 +14,7 @@ library module that implements it.
   `--width` (`terminal`, `plain`, `markdown`, `json`, `yaml`, …). A data
   target (`json`, `yaml`, …) prints exactly one value on stdout. Human
   output is a `biscuit-terminal` render tree. Commands that port a Python
-  command whose callers read raw stdout (`scope-record`, `retry-predecessor`,
+  command whose callers read raw stdout (`retry-predecessor`,
   `anchors read`, `reuse check`, `reuse record`) keep that stdout byte for
   byte and say so below.
 - **Flags.** A command that ports a Python command accepts **the same flag
@@ -138,9 +138,14 @@ one JSON value, and projects the result.
   malformed document prints its reason on stderr and exits 7.
 - **`verify --plan P --base B --head H [--rejections F] [--repo R]`** runs
   `verify --output json` and prints the decision's `accepted` array, writing
-  `rejections` to `F`, exactly as `local_evidence.py verify --cells` did. A
-  failure prints its reason on stderr and exits nonzero (the binary's code,
-  or 7 for a protocol failure); nothing is printed on stdout.
+  `rejections` to `F`, exactly as `local_evidence.py verify --cells` did.
+  The array carries no binding, so it is printed only when the decision
+  names this repository, the SHA-256 of `P`'s bytes, `H`, and the scope
+  asked for; any other decision is a protocol failure. A planner overlay
+  never takes this projection: it passes the whole decision to
+  `ci-planner apply --verification`. A failure prints its reason on stderr
+  and exits nonzero (the binary's code, or 7 for a protocol failure);
+  nothing is printed on stdout.
 - **`exec -- <command> ...`** runs the binary with inherited input and
   output and exits with its code (7 when it cannot be started), for
   commands whose callers read raw stdout, such as `retry-predecessor`.
@@ -165,7 +170,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | 0 | Completed. An evaluation in which every cell missed is still 0. |
 | 1 | Command-specific refusal (named below), for example a release that may not proceed. |
 | 2 | Invalid input; nothing was read or written. |
-| 3 | `scope-verify`: no reusable scope receipt (unchanged from Python). `publish-receipt`: nothing was recorded. `hosted ingest`: an artifact was rejected. `failure-report check-publication` and `publish`: publication is disabled. |
+| 3 | `publish-receipt`: nothing was recorded. `hosted ingest`: an artifact was rejected. `failure-report check-publication` and `publish`: publication is disabled. |
 | 4 | `publish-receipt`: recorded and retained locally, not uploaded. |
 | 5 | `hosted ingest`: the run's artifacts could not be listed. |
 | 6 | A document or protocol generation this client does not read. |
@@ -179,8 +184,6 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `activation` | — | no (reads GitHub) | Prints the [activation decision](#the-activation-decision); exit 0 for any decision, 2 for `--pin` without `--authority`. |
 | `verify` | `local_evidence.py verify --cells` | reads | Decision JSON (below). New: `--repo`, `--pull-request N`, `--branch REF`, `--advisory FILE`, `--migration-comparison`. |
 | `inputs` | — | no | Each planned cell's input keys at `--head`. |
-| `scope-record` | `local_evidence.py scope-record` | no (Git) | Stdout byte-identical. |
-| `scope-verify` | `local_evidence.py scope-verify` | no (Git) | Exit 3 on a miss, reason as before. |
 | `inspect` | `evidence_index.py` | no (local) | Retained, pending, and unpublished runs. |
 | `record-cells` | `local_evidence.py record-cells` | no (local) | Stages a pending bundle; see [producers](#record-cells-and-publish-receipt). New: `--pull-request N` or `--branch REF` (one required), `--repo`. |
 | `publish-receipt` | `observation_notes.py publish-receipt` | writes | `--kind hook\|rig`; exit 0/3/4. New: `--retry-of ID`, `--branch REF` (rig), `--repo`. |
@@ -278,9 +281,9 @@ Stdout is one `decision` document, version 1:
 | `accepted_policy` | `decided` for a version 11 (or historical 9) plan, `resolved` for any other |
 | `accepted` | under `resolved`, exactly the array `verify --cells` printed: every resolved cell's accepted entry, before plan policy. Under `decided`, the evidence of every `accepted` cell in plan order, after plan policy: a check covered by its L1 says `covered_by: "L1"`, and a lint or check proved by its own command says `covered_by: "command"` and `completion: "complete"`, with no test counts |
 | `rejections` | exactly the list the Python wrote to `--rejections` |
-| `blocked` | `blocking_evidence`'s map as a list, for `affected_scope.inherited_blockers` |
+| `blocked` | `blocking_evidence`'s map as a list, for `ci-planner`'s inherited-blocker check |
 | `blocking_evidence` | one `{package, environment, gate, kind, reason, references}` per blocked cell whose blocker is a qualifying `failure` or `conflict`, sorted and unique by cell; each `cells[]` entry carries the same `{kind, reason, references}` object, or `null`. See [Blocking evidence](qualification.md#blocking-evidence) |
-| `known_failures` | each verified durable or inbox failure's evidence entry with its `reason`, for `affected_scope.read_known_failures` on a main plan |
+| `known_failures` | each verified durable or inbox failure's evidence entry with its `reason`, for `ci-planner`'s known-failure reader on a main plan |
 | `consulted` | every index and legacy key read and the ETag seen (`null` for absent) |
 | `rounds` | evaluation rounds; more than one means evidence changed while it was read |
 
@@ -314,31 +317,6 @@ A cell with a declared input closure has its gate-input identity first
 (when Git can prove it) and always its exact tree; a narrowed cell has
 `narrowed/<filter digest>/tree-<tree>`. Exit 2 for an invalid plan, head,
 or `--cell`, or a `--cell` the plan lacks.
-
-### `scope-record` and `scope-verify`
-
-```sh
-evidence-client scope-record --plan plan.json --scope scope.json --base <rev> --head <rev> [--repo .]
-evidence-client scope-verify --base <rev> --head <rev> --plan-out plan.json --scope-out scope.json \
-  [--reason-out reason.txt] [--event pull_request|push|schedule|workflow_dispatch] [--repo .]
-```
-
-These port `local_evidence.py`'s scope commands; the receipt and the
-`refs/notes/ci-local/scope` note are described in `scope.md`. They read
-Git only and no evidence authority. Neither takes `--output`.
-
-- **`scope-record`** prints the receipt as one canonical JSON line, byte
-  for byte what the Python printed. It writes no note: the caller publishes
-  it. Exit 0, or 2 when a revision does not resolve, a document is not a
-  JSON object, or the receipt does not validate; nothing is printed then.
-- **`scope-verify`** on a hit writes the carried plan to `--plan-out` and
-  its scope projection to `--scope-out` (canonical JSON, no newline) and
-  exits 0 with nothing on stdout. A receipt carrying a historical version 7,
-  8, or 9 plan is a miss, so the current planner calculates scope; version
-  10 and 11 plans replay. On a miss the command
-  writes the coded reason and a
-  newline to `--reason-out`, prints `scope-verify: <reason>` on stderr, and
-  exits 3. An unknown `--event` is exit 2.
 
 ### `inspect`
 
@@ -661,6 +639,12 @@ evidence-client hosted source-receipt [--repository owner/name] --source-run-id 
   records under `rb/runs/` and writes their receipt to `FILE`, even when
   ingestion is refused or cannot start; a bucket write that fails is exit 7.
   See [hosted.md](hosted.md#storing-the-attempts-run-records).
+  When a `main` push run uploaded its pristine selection
+  (`ci-pristine-selection-<attempt>`), `hosted ingest` verifies it against
+  the run and publishes it as a shared selection; the summary's per-run
+  `selection` member reports `published`, `already_published`, or
+  `conflicted`. A pull-request run's upload is refused
+  ([plan transport](plan-transport.md)).
 - **`hosted source-receipt`** writes `source.json` for the ingestion
   workflow from GitHub's facts of the exact source attempt and its
   admission, citing `--receipt` when given. It reads no credential but

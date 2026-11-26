@@ -541,7 +541,7 @@ The `l1` suite has two fakes under `lib/tests/l1/common/`:
 - `memory::MemoryStore` keeps R2's conditional-write semantics in memory.
   A hook runs before a matching call, may change objects (another writer
   winning a race, a sweep deleting a blob), and may fail the call or perform
-  it and lose its response. `append.rs` scripts every race this way.
+  it and lose its response. `append_protocol.rs` scripts every race this way.
 - `s3_fake::S3Fake` is a loopback HTTP server that records every request
   and answers from a script. `transport.rs` uses it to assert what the real
   adapter sends: the conditional headers, path-style URLs, the signing

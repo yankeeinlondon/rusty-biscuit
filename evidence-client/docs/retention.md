@@ -203,7 +203,11 @@ the client.
 
 Plan transport stores three kinds of object under `rb/plans/`, and a sweep
 classifies all of them with the same two-sweep machinery as blobs. A pull
-request cleanup never touches them. Plans have no separate lifetime or
+request cleanup never touches them. Only a client whose generation table
+includes `plan_context` 1, `plan_supersession_page` 1, and `sweep_manifest`
+3 classifies them: the **Evidence maintenance** workflow refuses to sweep
+with an older pinned client, which would read a version-3 manifest as an
+unreadable baseline and delete nothing. Plans have no separate lifetime or
 allowance: a deleted lookup or plan only costs the next request a fresh
 selection, never required work.
 
@@ -223,6 +227,14 @@ ancestry check the cell-record classification uses decides. Two lookups on
 the same head never supersede each other, lookups on unrelated histories
 never do, and a commit Git cannot place orders nothing, so its lookup is
 kept.
+
+Because the base must match exactly, two pushes to `main` with different
+bases (the usual case: each push's base is the previous tip) are in
+different groups and never supersede each other, so `main`'s push lookups
+mostly stay. Nothing reads them back as candidates either, because a push
+always recalculates its selection
+([who looks up](../../ci-planner/docs/operations.md#which-callers-look-up-and-publish)).
+They cost storage only: each one, and the selection bytes it keeps cited.
 
 The 14 days run from the verified start (`producer.started_at`) of the
 **earliest-started** descendant. Each sweep manifest records every

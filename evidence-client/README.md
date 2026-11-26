@@ -10,7 +10,7 @@ The area has two packages:
 - `evidence-client` — the library. Hosts, rigs, and hosted jobs call it to
   evaluate, record, promote, and certify evidence.
 - `evidence-client-cli` — the `evidence-client` binary, for callers that are
-  not Rust (Just recipes, workflows, the Python planner).
+  not Rust (Just recipes, workflows, Python helpers).
 
 A passing run can stand in for a cell wherever it ran: on a developer
 host, a test rig, or a hosted runner. What counts is an **attempt proof**
@@ -23,10 +23,10 @@ its committed client pin (`evidence-client activation`).
 
 The library is being built in stages. Evaluation, recording and replay,
 the R2 transport, promotion, coverage anchors, retention, release
-readiness and authorization, hosted ingestion, scope receipts, local
-inspection, the evidence authority, attempt-proof capture and
-qualification, the activation decision, and the Windows and WSL2 failure
-reports are implemented. Read the
+readiness and authorization, hosted ingestion, local inspection, the evidence authority, attempt-proof capture and
+qualification, the activation decision, plan transport (publishing and
+looking up the CI planner's shared selections), and the Windows and WSL2
+failure reports are implemented. Read the
 current authority before planning or publishing. The protected cutover
 guide covers the transition from Git notes to R2.
 
@@ -72,7 +72,7 @@ See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
   codes
 - [The evidence authority and protected cutover](docs/cutover.md): how callers choose between Git
   notes and R2
-- [Public Git inbox](docs/inbox.md), [Hosted evidence](docs/hosted.md), [Scope receipts](docs/scope.md), and
+- [Public Git inbox](docs/inbox.md), [Hosted evidence](docs/hosted.md), and
   [Local inspection](docs/inspection.md)
 - [Qualification](docs/qualification.md): how `evaluate` reads evidence and
   decides each cell
@@ -85,6 +85,10 @@ See the [failure reports runbook](../docs/cicd/os-failure-reports.md).
 - [Coverage anchors and whole-run reuse](docs/anchors.md): each
   environment's certified coverage boundary, how one CI attempt certifies
   it, and the whole-run reuse no workflow calls any more
+- [Plan transport](docs/plan-transport.md): the planning context, lookup
+  records, and conflict markers that let CI reuse a selection the CI
+  planner already calculated (operator view:
+  [Operating the CI planner](../ci-planner/docs/operations.md))
 - [Retention](docs/retention.md): what is kept, compacted, and deleted
 - [Failure reports](docs/failure-reports.md): Windows and WSL2 findings,
   verdicts, render safety, and delivery to a draft pull request and comment

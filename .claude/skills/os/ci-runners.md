@@ -61,12 +61,20 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
 - No L2 or browser cells: no terminal backend or headless browser is
   provisioned (`capabilities` in `environments.json`). This is a provisioning
   gap, not a design decision; see the standing rule in [SKILL.md](SKILL.md).
+- The planner (`ci-planner`) ships **no Windows asset**: `setup-ci-planner`
+  fails at once with `no Windows asset` on a Windows runner, and a native
+  Windows host builds the planner from source (the hook links it in process;
+  `scripts/ci/ci-planner.sh` builds `ci-planner.exe`). This is by design, not a
+  missing release target ([installation](../../../ci-planner/docs/installation.md)).
 
 ### WSL2 (`wsl2-ubuntu`)
 
 - A VM behind a bash wrapper on a `windows-latest` host. Actions cannot run in
   the guest, so every tool there is installed by script, which is where the
   anonymous API limit bites ([wsl.md](wsl.md)).
+- Anything that needs the planner inside the guest runs `install.py` with the
+  guest's Linux Python and gets the x86_64 GNU Linux asset; it never builds the
+  planner and never uses a Windows asset.
 - Runs the Linux-built archive, L1 only, never its own build. A test red only
   here is almost always an archive-mode failure; reproduce it with the
   builder's target directory hidden ([wsl.md](wsl.md)).
@@ -77,12 +85,11 @@ Shapes are stable across runs; absolute times are not, so none are kept here.
 
 ## Cross-cutting
 
-- **Python floor: 3.9 for anything a workflow step runs, 3.11 only for the
-  planner.** `scripts/ci/companion_suites.py` runs on every native environment
-  and imports `affected_scope`, so the planner must stay importable on macOS's
-  3.9; it imports `tomllib` defensively and refuses by name only when it
-  actually needs it. The planner itself runs only on `ubuntu-latest` and
-  developer hosts. `ast.parse(source, feature_version=(3, 9))` catches new
+- **Python floor: 3.9 for anything a workflow step runs.**
+  `scripts/ci/companion_suites.py` runs on every native environment, so it
+  must stay importable on macOS's 3.9; it reads the planner's frozen suite
+  registry and no longer imports a planner (the planner is the Rust
+  `ci-planner`). `ast.parse(source, feature_version=(3, 9))` catches new
   grammar but not new stdlib imports; check those by hand.
 - **The working tree is LF on every OS** (`.gitattributes`: `* text=auto
   eol=lf`, overriding `core.autocrlf`), so a tracked file hashes the same on

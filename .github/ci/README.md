@@ -142,7 +142,7 @@ than a property of GitHub's empty-matrix handling.
 against `main`'s committed client pin. Its outputs `plan_generation`,
 `evidence_proof`, `evidence_credit`, `evidence_writes`, `activation_state`, and
 `activation_reason` carry that one answer: generation 11 is passed to the
-planner, the scope-receipt check, and the overlay only when the decision is
+planner and the overlay only when the decision is
 `active`; `evidence_proof` becomes every producer's `evidence-proof` input
 through `area-ci`; `evidence_writes` becomes every producer's required
 `evidence-writes` input, and when it is not `true` the scope job also uploads
@@ -250,7 +250,8 @@ submission that carries no test outcome. The hook sends it after a
 successful review and before any gate runs, from the committed path set and
 never the worktree's, so a dirty tree still submits it. It is withheld, with
 the reason printed, when the planning context is unpublishable, when the
-evidence authority is not `r2`, or when the activation does not write. Its
+evidence authority is not `r2`, when the activation does not write, or when
+a checkout it planned in place changed while it was being planned. Its
 base is the comparison base of the first run the update triggers: the
 remote's current `main` for a push to `main` (`github.event.before`);
 otherwise the current remote tip of the target branch of the first open pull
@@ -268,7 +269,12 @@ the planning context (`ci-planner context`), collects published candidates
 (`evidence-client plan candidates`), and runs `ci-planner resolve`, which
 reuses a candidate's exact bytes on a hit and otherwise calculates, naming
 the miss. It materializes the pinned Rust toolchain (`rustup show`) only when
-there is no candidate. Any miss, including a conflict marker at
+there is no candidate. Both planner commands share and publish only when the
+checkout is the clean committed tree of the planned head; the job's own
+scratch files at the repository root (`context.json`, the
+`planner-trusted/` checkout) do not count, and anything else makes the
+request a worktree preview
+([A checkout that is not its commit](../../ci-planner/docs/plan-reuse.md#a-checkout-that-is-not-its-commit)). Any miss, including a conflict marker at
 `rb/plans/conflicts/sha256/{context-digest}.json`, costs a calculation and
 never removes work. A pull request labeled `ci:all-os` plans every
 environment, so its planning context differs and no hook selection stands in
@@ -479,7 +485,8 @@ See [evidence ingestion and recovery](../../docs/cicd/evidence-ingestion.md).
 `lint` and `check` are single-environment gates hosted on `ubuntu-latest`, so
 a plan that does not carry Linux lints and checks nowhere; every event plans
 Linux today. Without `--event` (a developer's
-`just ci-local --plan`) every environment is planned.
+`just ci-local --plan --all`, or a smoke run) every environment is planned;
+`just ci-local --plan` over a diff plans `pull_request`, as the hook does.
 
 `cargo_toolchain` and `archive_only` are distinct questions that happen to
 share an answer today. `archive_only` says *how* a cell executes;
@@ -586,8 +593,9 @@ CI-hostable), and a backend with no capability entry is hostable nowhere.
 
 Capability only: package policy decides *which* tiers are expected, so an
 unsupported required tier becomes an explicit `POLICY GAP` in the grid rather
-than disappearing. `affected_scope.py::load_environments` validates the schema
-loudly; `affected_scope.py::package_ci_policy` cross-checks every package's
+than disappearing. The planner's `load_environments`
+(`ci-planner/lib/src/policy/environments.rs`) validates the schema loudly;
+`package_ci_policy` (`ci-planner/lib/src/policy/package.rs`) cross-checks every package's
 declared native packages against the runner labels the table defines.
 
 ## `[package.metadata.ci]`
@@ -686,7 +694,7 @@ union of a selected package's `native` requirements across its dependency
 closure reaches every job that compiles or runs it — a dependent job that
 compiles `playa` needs ALSA even though it is not testing `playa` (R5).
 
-Validation (`affected_scope.py::validate_package_ci`) rejects unknown fields,
+Validation (the planner's `validate_package_ci`) rejects unknown fields,
 invalid tier or tool names, conflicting `features`/`all-features`, expired
 exclusions, an L2 tier without backends, l2-backends without L2, a companion
 suite whose canonical recipe does not exist in its owning directory's justfile,
@@ -754,7 +762,8 @@ A package whose L2 tier runs on a CI runner — `tiers` includes `L2` and
 `l2-backends` includes `tmux` — must declare `backend-proof` and
 `harness-broker`. `just _test_l2` spawns both, they were recipe-time `cargo`
 invocations before the cutover, and a consumer has no Cargo to rebuild them
-with. The whole-workspace audit in `test_affected_scope.py` is what enforces it.
+with. Nothing in the Rust planner enforces this yet: the whole-workspace
+audit that did was part of the retired Python planner's suite.
 
 Which of a package's declared backends an L2 cell must *prove* is the plan's
 decision, not the workflow's: each executing L2 cell carries `backends`, the
@@ -990,15 +999,15 @@ nothing compiles a replacement. The tier then runs the canonical recipe in
 archive mode (`--archive-file`, `--workspace-remap`), and its status records the
 planned key, producer, and realized digest it executed.
 
-**The verifier is also the planner's key helper.** After verification succeeds,
+**The verifier is also exported as the key helper.** After verification succeeds,
 `_ci_build_verify` reports the shipped verifier (`<build>/tools/ci-build[.exe]`)
 as its `key_helper` output, and the `gate` step exports it as
 `BISCUIT_CI_BUILD_BIN` before the canonical recipe runs (a missing value stops
-the cell). Planner-running tests, which ask `scripts/ci/build_key.py` for build
-keys, then execute that binary instead of falling back to `cargo run --bin
-ci-build` and paying a cold compile in a checkout that has no `ci-build`. The
-helper runs without compiler-wrapper mode (`BISCUIT_CI_BUILD_WRAP` removed,
-`RUSTC_WRAPPER` empty). The `expected` step gets no binding. A
+the cell). The Rust planner computes build keys in-process with
+`biscuit-hash`, so planning runs no helper; `ci-build key` remains the
+command-line contract for the same keys. The helper runs without
+compiler-wrapper mode (`BISCUIT_CI_BUILD_WRAP` removed, `RUSTC_WRAPPER`
+empty). The `expected` step gets no binding. A
 `requires-toolchain` suite that runs the planner avoids the helper build but
 keeps its own deliberate Cargo calls. `just cross-check` binds the same
 variable in its archive mode on Unix and Windows hosts.
@@ -1407,7 +1416,7 @@ deliberately does **not** deny warnings; `lint` does, through clippy, where
 2. Tier/backend/native/feature changes require evidence (measured durations,
    real backend/native requirements, the actual tier-test ownership) — not
    guesses.
-3. `python3 scripts/ci/test_affected_scope.py` and
+3. `just test` in `ci-planner/` and
    `cargo nextest run -p test-toolkit --test ci_workflow_contracts` must pass.
 
 ## Contract schemas
@@ -1417,11 +1426,19 @@ The resolved plan and the validation receipt are defined and validated in
 `schemas/contract.json` is the field contract dumped from that module for Rust
 tooling; regenerate it with `python3 scripts/ci/schema.py`.
 
-**Planned:** published selections add four documents with their own version
-1, independent of the resolved plan's version: the planning context, the
-publication envelope (the lookup record), the conflict marker, and the
-planner's compatibility report. The resolved plan and build-key versions do
-not change for the port.
+Published selections are carried by their own documents, each at version 1
+and versioned independently of the resolved plan: the planning context
+(`ci_planning_context`, whose canonical SHA-256 is the lookup key), the
+producer's selection claim (`plan_selection_claim`), the lookup record
+(`plan_context`, at `rb/plans/context/sha256/{context-digest}.json`), the
+conflict marker (`plan_conflict`), and the planner's compatibility report
+(`ci_planner_compatibility`), which a pinned install is checked against. The
+lookup snapshot (`ci_planner_lookup_snapshot`) that `evidence-client plan
+candidates` hands to `ci-planner resolve --candidates` is version 1 too. All
+are defined in Rust by `evidence-client` (`plan_contract::transport`), not in
+`schema.py`. Publishing selections did not change the resolved plan's version
+(10) or the build-key version (1). See
+[plan transport](../../evidence-client/docs/plan-transport.md).
 
 ### `change_inventory`
 
@@ -1452,9 +1469,10 @@ still returns `change_class` and that is still what sets preflight breadth.
 
 Both readers consume that one field and neither re-derives it — `ci-plan`
 renders it in the terminal through the `TerminalRenderable` components, and
-`ci-reporting` renders it as GitHub Markdown. A scope receipt written against
-version 2 is refused once with the existing `scope-schema` reason and one fresh
-calculation follows; it is never upgraded in place.
+`ci-reporting` renders it as GitHub Markdown. When version 3 landed, a scope
+receipt written against version 2 was refused once with the `scope-schema`
+reason and one fresh calculation followed; it was never upgraded in place.
+The scope receipt has since been retired.
 
 ## CI's own tooling
 
@@ -1465,8 +1483,7 @@ CI's own suites are owned by two ordinary workspace members. `repo-deps`
 gate, so a change to CI's own tooling reaches CI as an ordinary package job.
 
 The planner's suite registry, `ci-planner/lib/src/tables/suite_registry.json`
-(read by `ci-planner` and `companion_suites.py`, and kept identical to
-`SUITE_REGISTRY` in `affected_scope.py` until that file retires), is the one
+(read by `ci-planner` and `companion_suites.py`), is the one
 declaration site: suite name → owner, canonical recipe, environment, kind (`cargo` or `companion`), and how
 that suite reports counts. `validate_suite_registry` rejects an unknown,
 unowned, doubly-owned, recipe-less, or undeclared suite, and a companion that
@@ -1499,13 +1516,13 @@ pass, and `every_allowlist_entry_still_names_a_live_site` keeps each `ALLOWED`
 exemption pointing at a site that still exists.
 
 Whether the scan runs is the planner's question. Its triggers are two narrow
-rules in the planner's tables (`ci-planner/lib/src/tables.rs`, mirrored in
-`affected_scope.py` while that remains), plus a full-scope request:
+rules in the planner's tables (`ci-planner/lib/src/tables.rs`), plus a
+full-scope request:
 
 | changed input | selects |
 |---|---|
 | any `.rs` file the scanner would read — outside workspace members, rename destinations, and deletions included | the guard |
-| `ARCHIVE_GUARD_OWN_INPUTS`, source half: the matcher, its fixture corpus, the driver, `tools/test-toolkit/justfile`, `scripts/ci/affected_scope.py`, `scripts/ci/cell_contract.py` | the guard |
+| `ARCHIVE_GUARD_OWN_INPUTS`, source half: the matcher, its fixture corpus, the driver, `tools/test-toolkit/justfile`, `scripts/ci/cell_contract.py` | the guard |
 | `ARCHIVE_GUARD_OWN_INPUTS`, the planner's registry entry: `ci-planner/lib/src/tables/suite_registry.json` (the planner's `.rs` sources are scanned, so they select the guard already) | the guard |
 | `ARCHIVE_GUARD_OWN_INPUTS`, configuration half: `tools/test-toolkit/Cargo.toml`, `.github/workflows/_package-ci.yml` | the guard |
 | anything else — documentation, lockfiles, and every other manifest or workflow file | nothing |

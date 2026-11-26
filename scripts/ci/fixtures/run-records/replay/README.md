@@ -49,7 +49,7 @@ environments. "Writes" lists the anchors each attempt created or advanced.
 ## Regenerating
 
 The generator is `replay_files` in `scripts/ci/test_post_merge_report.py`. It
-uses the real writers: `affected_scope.py --apply-to`, `build_admission`, and
+uses the real writers: `ci-planner apply --selection`, `build_admission`, and
 `artifact_binding.write_binding`. After a contract change, run this from the
 repository root and review the diff:
 
@@ -64,8 +64,8 @@ the generator's output and fail on any difference. The overlaid plan comes
 from:
 
 ```bash
-python3 scripts/ci/affected_scope.py \
-    --apply-to scripts/ci/fixtures/run-records/plan-push-full.json \
+bash scripts/ci/ci-planner.sh carried apply \
+    --selection scripts/ci/fixtures/run-records/plan-push-full.json \
     --accepted-cells scripts/ci/fixtures/run-records/replay/accepted-cells.json \
     --resolved-plan --plan-out scripts/ci/fixtures/run-records/replay/resolved-plan.json
 ```

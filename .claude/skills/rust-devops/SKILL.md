@@ -18,6 +18,7 @@ measured results override generic ecosystem guidance.
 | Work | Read first |
 |---|---|
 | CI scope, pre-push behavior, local evidence, GitHub Actions, release-plz | [CI/CD and releases](./ci-cd.md) |
+| The CI planner (`ci-planner`): how hosted jobs install it, its pin, published-selection reuse, recovery | [CI/CD and releases](./ci-cd.md#affected-scope), then `ci-planner/docs/operations.md` |
 | Windows/WSL2 failure reports: the reporter workflow, its App and state branch, rollout, replay, resume | `docs/cicd/os-failure-reports.md` (runbook), then `evidence-client/docs/failure-reports.md` (rules and delivery protocol) |
 | Bumping or reading the version of a CI document (plan, receipts, manifests, results, baseline, environment table) | `docs/cicd/schema-versions.md` — the one changelog, its bump rules, and every mirror that must move together |
 | How release-plz itself works, and how to configure its workflow | `docs/cicd/release-plz-ci.md` (tool-level, repository-neutral) |
@@ -44,8 +45,8 @@ installer merely because the deployment survey lists it.
 ### Distribution contract (rusty-biscuit)
 
 `docs/distribution.md` is the current record; read it before changing anything
-below. Only `evidence-client-cli` is approved (Release assets alone), and no
-channel is live yet: the ledger's `verified` list is empty.
+below. Only `evidence-client-cli` and `ci-planner-cli` are approved (Release
+assets alone), and no channel is live yet: the ledger's `verified` list is empty.
 
 - **Workflow.** `.github/workflows/distribute-binaries.yml` attaches assets to
   a Release release-plz already published; it never creates or edits a
@@ -61,10 +62,11 @@ channel is live yet: the ledger's `verified` list is empty.
   `biscuit-hash-cli` is distributed until it holds a verified `bh` entry with
   every channel `pass` (so `bh` ships both `brew` and `binstall`), tied to a
   successful run; `disabled`/`unchanged` entries are records, not the first
-  chain. Entries are evidence, never approvals. `evidence-client-cli` is the
-  one exemption (`ASSETS_ONLY`): it ships GitHub Release assets only, so it
-  may enable no channel, carries no binstall metadata, and needs no `bh`
-  entry.
+  chain. Entries are evidence, never approvals. `evidence-client-cli` and
+  `ci-planner-cli` are the exemptions (`ASSETS_ONLY`): each ships GitHub
+  Release assets only, so it may enable no channel, carries no binstall
+  metadata, and needs no `bh` entry. CI installs each through a committed pin;
+  the planner's (`.github/ci/ci-planner-pin.json`) waits on its first release.
 - **Publication proof.** Preflight records a tagged `publication_proof`,
   gathered afresh and compared again before any upload:
   `r2-authorization` (the client's read-only `release distribution-proof`;

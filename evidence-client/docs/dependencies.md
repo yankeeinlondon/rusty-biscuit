@@ -28,7 +28,9 @@ Platform-specific: `libc` 0.2 on Unix (`geteuid`, so the protected
 configuration file must belong to the current user) and `windows` 0.62 on
 Windows (`Win32_Foundation`, `Win32_Security`,
 `Win32_Security_Authorization`, `Win32_System_Threading`: the configuration
-file's owner and access-control list).
+file's owner and access-control list, set on the private files the client
+creates and checked on every one it reads; the L1 tests also use it to make
+`Administrators` their process's default file owner).
 
 Dev-dependencies add `tokio` 1 (`rt`, `net`, `time`) for the loopback S3
 fake's transport tests.

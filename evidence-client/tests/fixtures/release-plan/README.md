@@ -1,11 +1,12 @@
 # Release-readiness plan fixture
 
-`plan.json` is a resolved plan written by the CI planner's release mode
-(`scripts/ci/affected_scope.py --release-packages-file`) for the request in
-`release-packages.json`. Rust code may read and evaluate it. It must not add
-cells to it: the planner is the only thing that decides which cells a release
-needs. Both files hold canonical bytes (sorted keys, no whitespace). To read
-the plan, pretty-print it with `python3 -m json.tool plan.json`.
+`plan.json` is a resolved plan written by the retired Python CI planner's
+release mode (`scripts/ci/affected_scope.py --release-packages-file`) for
+the request in `release-packages.json`. Rust code may read and evaluate it.
+It must not add cells to it: the planner is the only thing that decides
+which cells a release needs. Both files hold canonical bytes (sorted keys,
+no whitespace). To read the plan, pretty-print it with
+`python3 -m json.tool plan.json`.
 
 ## What the plan shows
 
@@ -27,6 +28,9 @@ least one cell, so `release_scope.environments_without_cells` is empty.
 
 ## Regenerate and check
 
+These are historical tools: they need a checkout that still has the retired
+Python planner and its suite (last present at revision `41df3cce5`).
+
 ```sh
 python3 -I evidence-client/tests/fixtures/release-plan/capture.py           # rewrite both files
 python3 -I evidence-client/tests/fixtures/release-plan/capture.py --check   # exit 1 and name files that differ
@@ -34,7 +38,6 @@ python3 -I evidence-client/tests/fixtures/release-plan/capture.py --check   # ex
 
 The workspace, the eligible set (`alpha-core` and `gamma-pending`, passed in
 rather than read from `release-plz.toml`), and the request are defined by
-`release_plan_fixture` in `scripts/ci/test_affected_scope.py`.
-`ReleasePlanTests.test_the_committed_fixture_is_what_the_planner_resolves`
-fails when the committed bytes differ from what the planner resolves now.
-Regenerate in the same change as the planner change that moved them.
+`release_plan_fixture` in the retired `scripts/ci/test_affected_scope.py`,
+whose `ReleasePlanTests.test_the_committed_fixture_is_what_the_planner_resolves`
+failed when the committed bytes differed from what the planner resolved.

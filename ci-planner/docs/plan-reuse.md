@@ -7,18 +7,20 @@ the same situation, a caller can reuse it instead. This page explains what
 why a reuse attempt can fail (a *miss*), in which case the planner simply
 calculates the selection itself.
 
-The library pieces below and the `context`, `resolve`, and bound `apply`
-commands ([Running reuse across separate commands](#running-reuse-across-separate-commands))
-exist and are tested.
-
 The pre-push hook publishes the selections CI looks up: after a successful
 review it submits the selection it calculated as a selection-only inbox
 submission, unless the context is unpublishable, the evidence authority is
-not `r2`, or the activation does not write. On a pull request with the `r2`
+not `r2`, or the activation does not write. A push to `main` hands its
+selection to protected ingestion as well. On a pull request with the `r2`
 authority, the `ci.yml` scope job runs `context`, collects candidates with
 `evidence-client plan candidates`, then `resolve`, `evidence-client verify`,
 and the bound `apply --verification`. Under the `notes` authority it
 calculates and applies without a lookup.
+
+This page is the reference for the library calls and commands. What each
+caller does with selections, what a miss costs an operator, how to repair a
+conflict, and how the hosted planner is pinned are in
+[Operating the CI planner](operations.md).
 
 ## What a planning context is
 
@@ -100,7 +102,10 @@ selection reads:
 
 A missing file is recorded as missing, so deleting a file and emptying it
 give different keys. Every other input (member manifests, sources, `just/`
-modules, test inputs) is covered by `tree`, the head commit's tree.
+modules, test inputs) is covered by `tree`, the head commit's tree. That
+holds only while the files selection reads on disk *are* that tree, which
+is why a checkout with uncommitted changes never shares (see
+[A checkout that is not its commit](#a-checkout-that-is-not-its-commit)).
 
 ### The approval state
 
@@ -122,7 +127,7 @@ Some requests calculate on their own and never look anything up or publish:
 | Reason | When |
 | --- | --- |
 | `anonymous` | no verified repository identity (a local run) |
-| `worktree-preview` | a dirty-tree or worktree preview |
+| `worktree-preview` | the checkout is not the clean committed tree of `head` (below) |
 | `partial-paths` | the change list is a caller-supplied partial list |
 | `release` | release readiness or a release comparison |
 | `manual-full` | an explicit manual `full` run |
@@ -130,6 +135,79 @@ Some requests calculate on their own and never look anything up or publish:
 
 Such a request still gets a local digest for evidence verification
 (`PreparedContext::verification_context`), different from any shared key.
+
+## A checkout that is not its commit
+
+A planning context names a commit (`head`) and its `tree`, but selection
+reads files from the checkout on disk: `cargo metadata`, member manifests
+and their `[package.metadata.ci]` feature policy, area recipes, test
+sources. If you edit `biscuit-hash/lib/Cargo.toml` and run `context` before
+committing, the context still names the committed tree, while the selection
+would use your edit. Publishing that selection under the commit's key would
+hand everyone else a selection the commit does not produce, and reusing the
+commit's published selection would hide your edit from you.
+
+So `ci-planner context` and `ci-planner resolve` first check that the
+checkout at `--repo` is the clean committed tree of `--head`
+(`ci_planner::adapter::checkout_departure`). When it is not, the request is
+a **worktree preview**: it is planned from the files on disk exactly as
+before, but it has no lookup key, reuses no published selection, and writes
+no claim. The command still succeeds and says why on stderr:
+
+```text
+ci-planner: the checkout is not the committed tree of 41df3cce… (it has an uncommitted change to biscuit-hash/lib/Cargo.toml); planned as a worktree preview, which shares and publishes nothing
+{"publishable":false,"context_sha256":null,"unpublishable":"worktree-preview"}
+```
+
+The checkout departs from `--head` when any of these holds:
+
+| Departure | Example |
+| --- | --- |
+| `HEAD` is another commit | `--head` names the pull request's tip while the branch is checked out one commit earlier |
+| a tracked file is modified, deleted, or staged | an edited member manifest, test source, or `justfile` |
+| a path is unmerged | a merge in progress |
+| the index hides a file on disk from status | a file marked `git update-index --assume-unchanged` to keep a local edit out of `git status`, or a `--skip-worktree` path whose file is present |
+| an untracked, nonignored file lies inside the committed tree's layout | a new `alpha/lib/tests/new.rs`, which becomes a test target |
+| an untracked `.cargo/` directory, or an untracked fixed policy input | `.cargo/config.toml`, which changes what Cargo reports |
+| the status cannot be read | a locked or corrupt index |
+
+An untracked file or directory whose top-level name the committed tree does
+not contain at all (for example `context.json` written at the repository
+root, or a second repository checked out beside the sources) is not a
+planning input and does not count. Ignored files never count, and a file
+that Git checked out with converted line endings (`core.autocrlf`) is not a
+change. A sparse checkout is not a departure either: the paths it leaves
+out are skip-worktree entries with no file on disk, so the planner reads
+nothing there. Status is read in-process through `sniff` and `gix`, never by
+running `git status`.
+
+A caller that already asks status whether its checkout is clean can add
+just the hidden-file test with `ci_planner::adapter::hidden_departure`. The
+pre-push hook does this: a clean status with a hidden file still makes the
+hook plan the committed tree in a temporary worktree, and withholds its
+validation result for the checkout.
+
+The check runs again just before `resolve` writes a claim
+(`ci_planner::adapter::recheck_checkout`). An edit made after `context` ran,
+or while the selection was being calculated, fails the command with exit
+code 1 and writes nothing:
+
+```mermaid
+flowchart TD
+    C["context: is the checkout the committed tree of --head?"] -->|yes| K["publishable: key printed"]
+    C -->|no| P["worktree-preview: no key"]
+    R["resolve: check again before planning"] -->|no| PP["preview: calculate, reuse nothing, no claim"]
+    R -->|yes| S["calculate or reuse"]
+    S -->|calculated| RC["check again before the claim"]
+    RC -->|still clean| W["write plan and claim"]
+    RC -->|changed| F["fail: nothing written"]
+```
+
+To get a shareable selection, commit (or stash) your changes and run the
+commands on the committed checkout. The pre-push hook does not need this:
+it plans a checkout with uncommitted changes in a temporary worktree of the
+pushed commit, and withholds its selection submission when a checkout it
+planned in place changed while it was being planned.
 
 ## How a recorded selection is admitted
 
@@ -166,18 +244,24 @@ recalculating the selection.
 
 ### Miss reasons
 
+Every miss has the same cost: the selection is calculated, which runs
+`cargo metadata` and the full selection (and, in the scope job, installs
+the pinned toolchain first). A miss never removes work, because the
+calculated selection is what a hit would have supplied, and current evidence
+is applied to it either way.
+
 | Code | Meaning |
 | --- | --- |
 | `unpublishable` | the request never shares (see the table above) |
-| `post-merge-fresh` | a `push` or an admitted `recheck` run always recalculates, because its inherited coverage depends on current evidence; its result is still published |
-| `unavailable` | a source could not be read completely |
+| `post-merge-fresh` | a `push` request, or one in `recheck` mode, always recalculates, because its inherited coverage depends on current evidence; a push run's calculated selection is still handed to ingestion, a re-check's is not |
+| `unavailable` | a source could not be read completely, including an invalid lookup record or conflict marker, or selection bytes that could not be fetched |
 | `conflict` | the context's conflict marker exists: producers disagreed once, so reuse stays off |
 | `absent` | nothing is recorded under the key |
 | `disagreement` | candidates name different selections |
 | `stale-policy` | the policy boundary has passed, or a member exclusion in the snapshot has expired |
-| `invalid` | a candidate failed a check below |
+| `invalid` | a candidate failed a check below; a stored selection over 8 MiB arrives as empty bytes and fails here |
 
-The first five are checked in that order before any candidate is examined.
+The first six are checked in that order before any candidate is examined.
 Then each candidate in turn must have, checked in this order:
 
 - a context identical to the prepared one;
@@ -267,7 +351,9 @@ It takes every `select` option except `--plan-out`, plus:
 
 The head's tree and the committed diff come from `--repo`'s object database,
 read in-process (no `git` process). A change list that is not the committed
-diff makes the request `partial-paths`. With `--anchors`, the post-merge
+diff makes the request `partial-paths`, and a checkout that is not the
+clean committed tree of `--head` makes it `worktree-preview`
+([above](#a-checkout-that-is-not-its-commit)). With `--anchors`, the post-merge
 proof is the SHA-256 of the anchors file. Stdout says whether the request can
 share:
 
@@ -288,7 +374,7 @@ which must describe the context in `--context FILE` exactly, plus:
 | `--context FILE` | the request's context file (required) |
 | `--candidates FILE` | the lookup snapshot collected for its key; without it the selection is calculated, with the miss `absent` |
 | `--plan-out FILE` | the pristine selection: the canonical plan, before any evidence (required) |
-| `--claim-out FILE` | the `plan_selection_claim` of a calculated, publishable selection; no file otherwise |
+| `--claim-out FILE` | the `plan_selection_claim` of a calculated, publishable selection; no file otherwise, so none for a worktree preview |
 | `--status-out FILE` | the status document below |
 
 Stdout is the document `select` prints for the same request. On a hit it is
@@ -312,7 +398,11 @@ script:
 
 `source` is the reused candidate's source on a hit. A malformed context or
 candidates file, a snapshot collected for another key, or a context file
-that is not this request's fails before any plan is written. A missing or
+that is not this request's fails before any plan is written, as does a
+checkout that changed while a publishable selection was calculated. A
+checkout that was already edited when `resolve` started is planned as a
+worktree preview: the context file still matches (it holds the same
+fields), but the candidates are ignored and no claim is written. A missing or
 corrupt selection inside a well-formed snapshot is an ordinary `invalid`
 miss: the selection is calculated.
 

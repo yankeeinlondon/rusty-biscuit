@@ -241,6 +241,19 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   The hosted `windows-latest` image disables real-time monitoring, so this
   host is slower than CI per process. Never change the host's Defender
   settings; cut processes and fresh files.
+- **A command line containing `append:` costs about 0.2 s, one process at a
+  time,** on `build-win` with Defender real-time protection on. The match is
+  case-insensitive anywhere in the line (`append::x`, `zz::append:1`,
+  `Append::x`; not `appends::`, `append_protocol::`, `append1`), the result
+  is cached per exact command line for well under a minute, and the holds
+  serialize across processes: eight concurrent `l1.exe --exact append::xN`
+  took 1.37 s against 0.12 s for `anchors::xN`. Nextest puts the test's full
+  name on each test process's command line, so a test module named `append`
+  queued its 33 tests to 5.5–6 s in a package run, and delayed the unrelated
+  tests started behind them. Never name a test module (or any path segment
+  before `::`) `append`; evidence-client's is `append_protocol`. Probe a
+  suspect word with `l1.exe --exact <word>::<random>` timed from PowerShell:
+  a filter that matches no test still pays.
 - **A test process pays about 0.8 ms for its first open of each existing
   file** on `build-win` (B: checkout), and pays it again in every new
   process even when nothing changed: opening the ~9,800 scoped files of the
@@ -260,6 +273,18 @@ consoles, WezTerm, and PowerShell are in [windows-console.md](windows-console.md
   about either; tracked `.rs` symlinks were once counted as checked unread.
   `cross-check --os windows` tests a fresh `git worktree add`, so every run
   is a first open.
+- **Reopening a file this process just wrote costs about 3 ms per file, once,**
+  on `build-win` with real-time protection on; later opens in the same
+  process cost about 0.3 ms. Writing ~190 small files took 0.12 s and the
+  first read of them back 0.57 s, alone. A new file renamed over an old one
+  costs about the same each time: 140 acknowledgment writes (a temporary
+  file, then a rename) took 0.37 s alone and 0.63 s with six such tests at
+  once. Reading back what was staged on disk is the protocol's own cost,
+  so count new files rather than reads when a disk-heavy test is slow only
+  here; evidence-client's differential tests open their staging with
+  `PendingStore::open_unrecoverable` (`test-fixtures`), which records no
+  acknowledgment files, and went from 4.2–4.5 s to 3.0–3.2 s in the package
+  run (2026-11-26).
 - **A freshly copied executable costs about 0.3 s on its first run** on
   `build-win-native` (Defender scans it; later runs take about 10 ms). A hard
   link to a file that has already run costs about 20 ms. A test fixture that
@@ -874,6 +899,29 @@ An SSH session on `BUILD_WIN` is elevated (High integrity, SeDebugPrivilege),
 so handle and permission results taken over SSH overstate what a normal user
 sees; use a filtered Medium-integrity token or a desktop session.
 
+Files created by a native process in that elevated session have
+`Administrators` (`S-1-5-32-544`) as their owner instead of the process user's
+SID: the elevated token's default owner is that group. Restricting the DACL
+does not change the owner, so a writer that then requires user ownership
+rejects its own new file (evidence-client's authority cache, operations
+journal, and secret files did, 2026-11-26). The same tests **pass when started
+from Cygwin `bash`**, which is what `just` recipes and `cross-check` use there:
+Cygwin sets its token's default owner to the user and child processes inherit
+it, so only a run started from PowerShell reproduces the defect.
+
+- **Fix it at creation.** Name the owner with the DACL (`O:<user sid>D:P(…)`)
+  and set `OWNER_SECURITY_INFORMATION` after the DACL, as
+  `evidence-client/lib/src/config.rs`'s `acl::restrict` does; a process may
+  always make its own token user the owner, so no privilege is needed.
+  `CreateDirectoryW` with that descriptor in `SECURITY_ATTRIBUTES` sets the
+  owner at creation (claudine rendezvous's `private_dir.rs`). Do not weaken
+  the check on existing files to accommodate a creation error.
+- **Test it under any launcher** by making `Administrators` the default owner
+  of the test's own process with `SetTokenInformation(TokenOwner, …)`
+  (`evidence-client/lib/tests/l1/common/windows_owner.rs`); nextest runs each
+  test in its own process, so no other test sees it. The call, and `icacls
+  <file> /setowner *S-1-5-32-544`, succeed only in an elevated process.
+
 - **Identity queries on a duplicated disk handle can block indefinitely**
   when the owner has synchronous I/O pending on that file object (for example
   in `LockFileEx`): `GetFileInformationByHandleEx`, `NtQueryInformationFile`,
@@ -1060,3 +1108,10 @@ into `Vec<u16>`.
 - A test that needs a command with a side effect cannot use `touch`: Darkmatter runs a command
   without a shell, and the rig has no such program. Copy the `darkmatter-argv-recorder` fixture
   into the fixture `bin` directory, which also records what ran.
+- **A `PATH` of shims cannot prove "spawned nothing" on Windows.**
+  `Command::new("cargo")` resolves only `cargo.exe`, never a script shim, so a
+  shim directory of logging scripts is silently bypassed. The planner's
+  prebuilt smoke (`ci-planner/cli/tests/l1/prebuilt_smoke.rs`) instead sets
+  `PATH` to an empty directory there: any spawn fails the run, so a passing run
+  is the proof. The cold miss, which must reach Cargo, is checked by its
+  refusal instead.

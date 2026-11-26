@@ -8,13 +8,13 @@
 ## Recent Dependency Notes
 
 - `ci-planner/lib` (`ci-planner`) and `ci-planner/cli` (`ci-planner-cli`)
-  are new workspace crates (2026-11-25), the Rust port of
-  `scripts/ci/affected_scope.py`. The library uses `evidence-client`,
+  are new workspace crates (2026-11-25), the Rust port of the now retired
+  Python planner, `scripts/ci/affected_scope.py`. The library uses `evidence-client`,
   `biscuit-hash` (`xx_hash` and `sha256`; also its build-dependency, for the
   embedded implementation digest), `sniff`, `gix` `=0.90.0` (default features off),
   `toml` 1, `regex` 1, `tempfile` 3, and `thiserror` 2; the CLI adds `clap`
   and `biscuit-file` (default features off). No new crate enters the
-  workspace graph. See [`ci-planner/docs/overview.md`](../ci-planner/docs/overview.md).
+  workspace graph. See [`ci-planner/docs/dependencies.md`](../ci-planner/docs/dependencies.md).
 - `repo-deps` (`scripts/`) adds `ci-planner` and `biscuit-file`
   (`default-features = false`) to its `local-tools` feature (2026-11-25):
   the pre-push hook (`ci-push`) plans each reviewed push in process, and
@@ -92,7 +92,7 @@
   `Win32_System_Console`, `Win32_System_JobObjects`,
   `Win32_System_Threading`). gix does the repository reads; git2 covers only
   the writes gix 0.90 has no API for (a detached linked worktree for a
-  committed-tree review, a scope note). `libc` and `windows-sys` let
+  committed-tree review). `libc` and `windows-sys` let
   `ci-push` own its children's process tree and signals. It carries the
   `libgit2-sys >=0.18.3, <0.18.6` ceiling that sniff and tree-hugger carry,
   because sniff's `hyperpolyglot` links `pcre2-sys` and a newer bundled
@@ -378,11 +378,13 @@
   none of them.
 - `repo-deps` gains a path dependency on `biscuit-hash`. The `ci-build`
   compiler-work counter names its event files by an xxHash digest of the rustc
-  command line, and `scripts/ci/affected_scope.py` computes every planned build
-  key through the same boundary — two hashing implementations in one contract is
-  how digests silently diverge. No crate was added for this; `biscuit-hash` and
+  command line, and the Python planner (`scripts/ci/affected_scope.py`, since
+  retired) computed every planned build key through the same boundary — two
+  hashing implementations in one contract is how digests silently diverge.
+  The Rust `ci-planner` now calls the same `biscuit_hash::planned_build_key`
+  in-process. No crate was added for this; `biscuit-hash` and
   `biscuit-terminal` moved into the `build-tools` feature that `local-tools` now
-  includes. The split exists because the planner calls `ci-build` on every scope
+  includes. The split exists because the Python planner called `ci-build` on every scope
   calculation, including the pre-push hook's: gating it at `local-tools` would
   make resolving a plan compile sniff's duckdb and gix closure to answer a hash.
   `ci-rollup`, the always-runs merge-gate binary, still links none of the

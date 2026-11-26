@@ -118,12 +118,12 @@ its modification time.
 
 The Python companion suites (`scripts/ci/test_*.py`) are the opposite case:
 unittest runs every test in one process, so a memo keyed on content is shared
-by the whole suite. `scripts/ci/test_inputs.py` keeps each file's
-candidate-independent facts on its text, so every plan after the first skips
-them, and the real-workspace matrices give each row its own test with
+by the whole suite. The retired Python test-input scanner kept each file's
+candidate-independent facts on its text, so every plan after the first
+skipped them, and real-workspace matrices give each row its own test with
 `stamp_row_tests` and `assert_rows_have_tests` from `scripts/ci/row_tests.py`
-(the source-inputs matrix went from one 574 s test to 105 tests of at most
-2.3 s, the suite from 750 s to 200 s). A row run alone still pays one cold
+(the retired planner suite's source-inputs matrix went from one 574 s test to
+105 tests of at most 2.3 s, the suite from 750 s to 200 s). A row run alone still pays one cold
 workspace scan, about 4 s for the heaviest. `scripts/ci/suite_runner.py`
 times every Python test and lists each one at or over Nextest's 5 s slow
 period after the run, so run a suite through it, not bare `unittest`, to see
@@ -247,6 +247,19 @@ The same script produces the shared-deps owner records in parallel with those
 builds (`produce_shared_deps`): measured inside its one test, that production
 was 5.5 s alone and 10.4 s in a loaded package run on native Windows; the test
 now reads it in 0.55 s alone and 0.95 s in the package run.
+
+The same applies to a tool a test only consumes. repo-deps' plan-consumer
+tests (`ci-build`'s and `ci-rollup`'s round trips over a real plan) ran the
+planner through `scripts/ci/ci-planner.sh calc`, which builds `ci-planner`
+first: 26 s from a cold target directory, so all three timed out at 30 s. A
+third setup script, `build-ci-planner` (recipe `_ci_planner_for_tests`),
+now builds it with the launcher's exact command and target directory and
+exports `BISCUIT_CI_PLANNER`, and the tests fail at once when that variable
+is unset instead of building. Unlike the two above it is not best effort:
+a test that may compile production tooling when its setup is missing passes
+warm and times out cold, which is the failure being fixed. The launcher's
+own build path is tested separately, with a stub `cargo`
+(`scripts/ci/test_ci_planner_launcher.py`).
 
 ### 11. Tests that each run a real compile, fast alone and slow together
 

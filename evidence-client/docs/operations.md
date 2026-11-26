@@ -162,11 +162,12 @@ A created token's secret is written only to a new file under
 `~/.rusty-biscuit/evidence-client/operations/secrets/` (change it with
 `--secrets-dir`). The file is owner-only, held to the same rules as the
 host configuration: mode 0600 on Unix, an ACL granting only you, `SYSTEM`,
-and `Administrators` on Windows, and never on a WSL drvfs (`/mnt/c`)
-volume. Apply checks that the directory can hold such files, and that no
-file it would write already exists, **before** it creates any token, so a
-secret is never lost to a refused file. Nothing overwrites a secret file;
-move an old one away first. No secret, and no account ID, appears on
+and `Administrators` on Windows, with you as its owner even when an elevated
+shell would make `Administrators` the owner of new files, and never on a WSL
+drvfs (`/mnt/c`) volume. Apply checks that the directory can hold such
+files, and that no file it would write already exists, **before** it
+creates any token, so a secret is never lost to a refused file. Nothing
+overwrites a secret file; move an old one away first. No secret, and no account ID, appears on
 stdout, stderr, or in the journal.
 
 If a create fails partway (exit 7), run `inspect`: a token that exists but
@@ -194,7 +195,7 @@ ssh build-linux chmod 600 .rusty-biscuit/evidence-client/config.json
 ```
 
 On Windows the file under the user profile inherits an owner-only ACL; the
-client refuses it otherwise (see [Recording](recording.md#configuration)).
+client refuses it otherwise (see [Recording](recording.md#configuring-the-bucket)).
 Delete the copy in `secrets/` once it is installed. To retire a host,
 revoke its token in the dashboard; the next `inspect` reports it `missing`
 only if you name that host again.
@@ -345,6 +346,10 @@ object under `rb/` to the last page and reports objects and bytes per class:
 | `run_audits` | hosted ingestion audits under `rb/runs/<run>/<attempt>/audit/` |
 | `anchor_certifications` | historical coverage certifications under `rb/runs/anchor-certifications/` |
 | `promotions`, `anchors`, `control`, `plans`, `legacy`, `release_results` | their areas |
+
+`plans` holds the CI planner's stored selections, their lookup records,
+and conflict markers ([plan transport](plan-transport.md)); the maintenance
+sweep prunes them ([retention](retention.md#plans)).
 
 Run records and their index are never deleted, so these four classes only
 grow: about 2 KiB per admitted attempt plus its record (see

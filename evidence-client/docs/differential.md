@@ -36,7 +36,7 @@ test in `evidence-client/lib/tests/l1/differential.rs`:
 
 | Scenario | Plan | Head |
 | --- | --- | --- |
-| `main-tip-{terminal,claudine,workspace,models}` | `affected_scope.py` over one group of changed files, as a pull request touching them gets | `main`'s tip at capture |
+| `main-tip-{terminal,claudine,workspace,models}` | the retired Python planner over one group of changed files, as a pull request touching them gets | `main`'s tip at capture |
 | `merge-146-{terminal,claudine,workspace,models}` | the same four plans | the head of pull request 146, which Windows runs failed on |
 | `main-tip-nightly` | a nightly plan with full-scope coverage anchors; certifications are written over it | `main`'s tip |
 | `main-tip-pruned` | the `models` plan | `main`'s tip, with every stored report file removed but its directory kept |

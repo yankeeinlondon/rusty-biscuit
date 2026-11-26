@@ -15,6 +15,7 @@ Every caller that plans CI scope uses this planner:
 | --- | --- |
 | The pre-push hook (`ci-push`) | links the library and plans each reviewed push in process |
 | `just ci-local`, `just ci-seed`, `just cross-check` | run the CLI through `scripts/ci/ci-planner.sh`, which builds it from the checkout first |
+| repo-deps' tests that read a real plan (`ci-build`, `ci-rollup`) | run the launcher with `BISCUIT_CI_PLANNER` set by the `build-ci-planner` Nextest setup script, which builds the checkout's planner before any test starts; without it they fail rather than build |
 | Hosted CI (`ci.yml` scope, release publication) | installs the pinned release with the `setup-ci-planner` action ([installation](installation.md)) |
 
 `scripts/ci/ci-planner.sh calc ARGS…` runs a fresh calculation and keeps the
@@ -34,8 +35,13 @@ calculated as a selection-only inbox submission, which carries no test
 outcome, so CI can reuse it ([plan reuse](plan-reuse.md)). It withholds the
 submission, printing why, when the planning context is unpublishable, when
 the evidence authority is not `r2`, or when the activation does not write.
-Hosted CI's scope job fails at the install step until a planner pin is
-committed; the pin is generated from a published release's provenance.
+What every caller looks up and publishes, and how to recover when a lookup
+or the pinned planner fails, is in [Operating the CI planner](operations.md).
+
+The hosted path is built but not yet live: no planner release has been
+published, so no pin is committed, and hosted jobs that install the planner
+fail at the install step until the first release is pinned
+([Pin the first release](operations.md#pin-the-first-release)).
 
 ## What you can do with it
 
@@ -53,8 +59,9 @@ committed; the pin is generated from a published release's provenance.
 | Replay a reference-compatible `--apply-to` | `ci_planner::apply_carried_evidence` | `ci-planner apply … [--context FILE]` |
 | Print what an install check pins (the `ci_planner_compatibility` report) | — | `ci-planner compatibility --json` |
 
-`select` and `apply` take the same flags as `affected_scope.py`, so a caller
-can swap one for the other during the cutover. `--help` on each lists them.
+`select` and `apply` take the same flags the retired Python planner
+(`affected_scope.py`) took, so its callers moved over without changing
+their arguments. `--help` on each lists them.
 `apply --context FILE` also reads a `ci_planning_context` document and
 refuses a carried selection that contradicts it. Reusing a selection another
 planner calculated, and the `context`, `resolve`, and `apply --verification`
@@ -140,23 +147,27 @@ not requested.
 
 The reference-compatible `apply_carried_evidence` (the CLI's `apply`
 without `--verification`) still reads raw `--accepted-cells` files. It is
-kept for parity with `affected_scope.py --apply-to` and for local tools.
+kept for parity with the retired Python planner's `--apply-to` and for local
+tools.
 `apply --verification` is the bound path above across a process boundary:
 the planner reads the decision document and binds it itself before calling
 `verify_selection` and `apply_evidence`.
 
 ## Byte parity with the Python planner
 
-The planner is a port, so its main test is the frozen corpus in
-`ci-planner/tests/fixtures/reference/`. Each case records the argv, every
-file the Python planner read, every tool it ran, and the plan and stdout it
-produced. The replay test answers those reads from the recording and fails
-on any read the case did not record.
+The planner is a port of the retired Python planner, so its main test is
+the frozen corpus in `ci-planner/tests/fixtures/reference/`. Each case
+records the argv, every file the Python planner read, every tool it ran, and
+the plan and stdout it produced. The replay test answers those reads from
+the recording and fails on any read the case did not record.
 
 ```sh
 just reference-replay   # the Rust planner against every frozen case
-just reference-check    # the Python planner against the same cases
 ```
+
+The corpus can only be recaptured, or replayed through the Python planner,
+from a checkout that still has it
+([historical tools](../tests/fixtures/reference/README.md#historical-tools-capturepy-and-harnesspy)).
 
 A plan is written as its canonical text: keys sorted by code point, no
 whitespace, non-ASCII escaped as `\uXXXX` (astral characters as surrogate

@@ -20,7 +20,9 @@ anchors, promotions, and release manifests already cite. Where they are
 written and in which order is in [storage.md](storage.md#shared-selections);
 how retention prunes them is in [retention.md](retention.md); how the
 planner decides whether to reuse one is in
-[`ci-planner/docs/plan-reuse.md`](../../ci-planner/docs/plan-reuse.md).
+[`ci-planner/docs/plan-reuse.md`](../../ci-planner/docs/plan-reuse.md); which
+callers look up and publish, and what a miss costs, is in
+[`ci-planner/docs/operations.md`](../../ci-planner/docs/operations.md).
 
 Every document is version 1 and is read strictly, like every document
 introduced with R2 storage ([contracts.md](contracts.md)): `kind` and
@@ -154,7 +156,9 @@ once, create-only:
 
 A marker is never deleted. While it exists no reader reuses the context,
 whatever the lookup record says; the fix is to correct the planner or policy,
-which gives the corrected requests a new key.
+which gives the corrected requests a new key. How to find a marker and work
+out which producer was wrong is in
+[Operating the CI planner](../../ci-planner/docs/operations.md#conflicts-find-and-repair).
 
 ## The planner compatibility report
 

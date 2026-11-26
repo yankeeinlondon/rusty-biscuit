@@ -1,26 +1,36 @@
 # Planner reference corpus
 
-This directory freezes what the CI planner, `scripts/ci/affected_scope.py`,
-decides for a set of real pushes and focused synthetic requests, together
-with everything it read to decide it. Each case can be replayed without a
-network, a Rust toolchain, or the repository's Git history. The Python planner
-replays it today, and the Rust `ci-planner` must produce the same bytes from
-the same records.
+This directory freezes what the retired Python CI planner,
+`scripts/ci/affected_scope.py`, decided for a set of real pushes and focused
+synthetic requests, together with everything it read to decide it. Each case
+can be replayed without a network, a Rust toolchain, or the repository's Git
+history, and the Rust `ci-planner` must produce the same bytes from the same
+records.
 
 ## Check the planner against the corpus
+
+```sh
+just reference-replay    # from ci-planner/
+```
+
+The replay (`lib/tests/l1/reference.rs`) rebuilds each case from its
+records, answers every checkout read and subprocess from them, and compares
+the exit status, the error, the stdout projection, and the canonical plan
+written by `--plan-out` with the frozen ones. A subprocess with no tape, an
+unused tape, or a read of a file the case did not record is a failure too.
+
+### Historical tools: `capture.py` and `harness.py`
+
+`capture.py` and `harness.py` run the Python planner itself, so they work
+only from a checkout that still has `scripts/ci/affected_scope.py`; the last
+revision that has it is `41df3cce5`. There, `capture.py --check` replays the
+corpus through the Python planner (it prints `ok` or `FAIL` per case and
+exits 1 when any case differs):
 
 ```sh
 python3 -I ci-planner/tests/fixtures/reference/capture.py --check
 python3 -I ci-planner/tests/fixtures/reference/capture.py --check --case pr-docs-hook
 ```
-
-`--check` prints `ok` or `FAIL` per case and exits 1 when any case differs.
-For each case it rebuilds a sandbox from the case's records, runs the planner
-in a process whose every subprocess is answered from the case's tapes, and
-compares the exit status, the error, the stdout projection, and the
-canonical plan written by `--plan-out` with the frozen ones. A subprocess with
-no tape, an unused tape, or a read of a file the case did not record is a
-failure too.
 
 Both replays change one recorded input. The corpus was frozen before
 `ci-planner-cli` joined the release allowlist, and the planner refuses a
@@ -30,8 +40,8 @@ frozen `release-plz.toml` (`RELEASE_ALLOWLIST_AMENDMENT` in `capture.py` and
 in `lib/tests/l1/reference.rs`). No case names the planner as a release
 candidate, so no frozen plan moves.
 
-A planner change that moves a plan on purpose recaptures the corpus in the
-same change and explains each difference in its commit:
+Recapturing the corpus also needs the Python planner, so it can only be
+done from such a checkout:
 
 ```sh
 python3 -I ci-planner/tests/fixtures/reference/capture.py               # every case

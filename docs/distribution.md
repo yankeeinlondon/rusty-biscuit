@@ -54,8 +54,12 @@ and version; the **command** is the program a user types. They are usually named
 Release assets only**. Neither can ever enable a package-manager channel (Homebrew,
 cargo-binstall, npm, or PyPI), neither `Cargo.toml` carries a `[package.metadata.binstall]` table,
 and neither waits for the `bh` rollout (see [The rollout ledger](#7-the-rollout-ledger)). CI
-downloads each from its Release through a committed pin (the planner's pin is **planned**), so
-neither may depend on a channel that is proven later. Both are also in the release allowlist (`release-plz.toml` and
+downloads each from its Release through a committed pin, so neither may depend on a channel that
+is proven later. For the planner, the pin's generator and checker (`scripts/ci/ci_planner_pin.py`)
+and the setup action that installs from it (`.github/actions/setup-ci-planner`) are built; the pin
+itself, `.github/ci/ci-planner-pin.json`, is **planned**, because it is generated from a published
+release and the planner has none yet. Until the first release is published and its pin committed,
+the setup action fails on the missing pin, so hosted planning fails at install. Both are also in the release allowlist (`release-plz.toml` and
 `APPROVED_RELEASE_SET` in `scripts/ci/release_path.py`), so a release can produce the assets a
 pin names. The planner ships the four default targets only, with no Windows asset: native Windows
 builds it from source, and WSL2 uses the x86_64 Linux archive. Its first release is an ordinary

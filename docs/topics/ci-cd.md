@@ -53,7 +53,8 @@ A docs-only push gates nothing unless a test reads a changed document, in which
 case it runs that test alone ([test inputs](../cicd/test-inputs.md)). Before any gate, the hook reviews every branch update
 the push carries, in order — each revision's COMMITTED tree (its own planner, manifests, and
 policy, in a temporary worktree unless the checkout, re-read just before the tree is chosen, is
-clean at that revision), never the working tree — applies
+clean at that revision; a file kept out of `git status` with `git update-index --assume-unchanged`
+or `--skip-worktree` makes it unclean too), never the working tree — applies
 published evidence to it, prints it, and refuses on a recorded execution constraint scoped to that
 update's remote branch (either name when the refspec renames) and remote only when a cell in the
 prohibited environment would still execute; reused or absent cells satisfy it.
@@ -262,11 +263,24 @@ malformed one blocks, because an instruction that cannot be read is not one that
 `just ci-local --plan` is the pre-trigger review surface: it resolves the plan, prints every cell
 with its execution, origin, state, evidence, and governance, and exits non-zero when a prohibited
 cell has no qualifying evidence. It runs no gate and starts no build. `--plan-out <path>` writes
-the same cells as canonical JSON. Its reuse preview follows the
-[evidence authority](#the-evidence-authority): `local_evidence.py verify --cells` under `notes`,
-`evidence-client verify` (through `scripts/ci/evidence_client.py verify`, which prints the same
-accepted cells and rejections file) under `r2`, and no reuse under `paused`, which it says. A
-verifier that fails prints a warning with its message and the preview shows no reused cell. Under
+the same cells as canonical JSON. Over a diff it plans the `pull_request` event, as the hook plans
+a branch push, so the preview shows the environments a pull request runs. Its reuse preview
+follows the [evidence authority](#the-evidence-authority): `local_evidence.py verify --cells`
+under `notes`, and no reuse under `paused`, which it says. Under `r2` the preview binds evidence
+the way the scope job does. It writes its own planning context for the request it planned
+(this repository, `refs/heads/main`, the merge base, and `HEAD`), keeps the whole decision
+`evidence-client verify --output json` prints for the `main` scope, and overlays it with
+`ci-planner apply --verification … --context … --scope main`. The planner reuses a cell only when
+that decision is for this plan's exact bytes, this context's head and tree, and every planned cell
+in order, so a decision made for another head or another selection reuses nothing:
+
+```text
+ci-local: warning: the planner refused the verification (exit 1); the preview reuses no evidence.
+  ci-planner: evidence-binding: the verification is of head 1111…, not the context's 2222…
+```
+
+A verifier or overlay that fails prints a warning with its message, and the preview shows the plan
+as it was planned, with no reused cell. Under
 `r2` the preview also reads the
 [activation decision](#which-evidence-generations-a-run-uses) from canonical main, as the hook
 does: it plans generation 11 only when the decision is `active`, and when the decision is `refused`
@@ -424,7 +438,7 @@ flowchart LR
     Validation --> Pass
 ```
 
-**Python.** The planner and evidence helpers are Python 3.10 or newer.
+**Python.** The planner runs in process, but the evidence helpers are Python 3.10 or newer.
 `ci-push` picks one interpreter before the first review by *running* each
 candidate with a version probe (2 s each), in this order: `python3`, `py -3`
 (native Windows only), `python`. A name that exists but does not answer, such
@@ -1120,8 +1134,7 @@ contracts, and `test-toolkit` (`tools/test-toolkit/`) owns `ci_workflow_contract
 `tools/test-audit` typecheck/Vitest pair. Both gate, so a change to CI's own tooling reaches CI as
 an ordinary package job rather than as a job that exists to run suites for everyone.
 
-`ci-planner/lib/src/tables/suite_registry.json` (kept identical to `SUITE_REGISTRY` in
-`scripts/ci/affected_scope.py` until that file retires) is the one declaration site — suite name → owner, canonical
+`ci-planner/lib/src/tables/suite_registry.json` is the one declaration site — suite name → owner, canonical
 recipe, environment, kind (`cargo` or `companion`), and how that suite reports counts — and
 `validate_suite_registry` rejects an unknown, unowned, doubly-owned, recipe-less, or undeclared
 suite. Selection follows ownership: `scripts/**` and `tools/test-toolkit/**` are their owners'
@@ -1408,9 +1421,7 @@ field.
 excluded package) is read from its own `Cargo.toml`, because its feature requests can switch on
 optional member dependencies. It never appears in results: no node, no native union, no input
 directory, and no bridged `a → outside → b` edge. Its dev dependencies are ignored, and
-`workspace = true` entries inherit from the nearest workspace root. This loader needs `tomllib`
-(Python 3.11+) and refuses by name when it is missing and a manifest is needed; the scope job
-runs Python 3.12.
+`workspace = true` entries inherit from the nearest workspace root.
 
 **Unsupported: replacements.** `[patch]` or `[replace]` in the root manifest, or in a
 `.cargo/config(.toml)` from the root upward or under `CARGO_HOME`, that names a member or points
@@ -1420,22 +1431,12 @@ match Cargo's resolve.
 **The toolchain is still required.** `cargo metadata` runs through the pinned toolchain
 (`rustup show`) and the prebuilt helper, exactly as before. Only the registry is no longer needed.
 
-**Checking the graph against Cargo.** Small all-local workspaces in
-`scripts/ci/test_affected_scope.py` run in the Ubuntu `Run companion test suites` step: each is compared
-with Cargo's full resolve using `--offline`, an empty temporary `CARGO_HOME`, and no compile.
-The real workspace is not compared on every push; that is a local check, run when member
-manifests, features, or the toolchain change:
-
-```sh
-cargo metadata --format-version 1 --locked > /tmp/full.json
-cargo metadata --no-deps --offline --format-version 1 > /tmp/nodeps.json
-cd scripts/ci && python3 -c "import json, test_affected_scope as t; \
-nd=json.load(open('/tmp/nodeps.json')); full=json.load(open('/tmp/full.json')); \
-print(t.derived_edges(nd) == t.resolved_edges(full))"
-```
-
-It must print `True`. A recurring check on the real workspace is deliberately not scheduled, so
-a manifest change that makes the two diverge is found by this command, not by CI.
+**Checking the graph against Cargo.** Small all-local workspaces in the `ci-planner` L1 suite
+(`ci-planner/lib/tests/l1/discovery.rs`) are each compared with Cargo's full resolve using
+`--offline`, an empty temporary `CARGO_HOME`, and no compile.
+The real workspace is not compared on every push. The local command that compared it ran the
+retired Python planner's suite, and no replacement exists yet, so a manifest change that makes
+the planner's graph and Cargo's resolve diverge is not caught automatically.
 
 ### What the planner decides
 
@@ -1477,56 +1478,64 @@ consumer `beta-app`, and change only `alpha/lib/src/lib.rs`:
 everything the planner read: the files and directory listings it observed, the `cargo metadata`
 output, every Git and build-key subprocess with its answer, the fixed answers of the evidence
 verifier and release guard, its argv and argument files, and the policy date. Each case also holds
-the plan and stdout the planner produced. Replaying a case needs no network, no Cargo, and no Git
-history:
+the plan and stdout the planner produced. The cases were recorded from the retired Python planner,
+and the Rust planner must reproduce them byte for byte. Replaying a case needs no network, no
+Cargo metadata, and no Git history:
 
 ```sh
-python3 -I ci-planner/tests/fixtures/reference/capture.py --check
+just reference-replay    # from ci-planner/
 ```
 
-The command prints `ok` or `FAIL` for each case and exits 1 if any case differs. A planner change
-that moves a plan on purpose recaptures the corpus in the same change
-(`python3 -I ci-planner/tests/fixtures/reference/capture.py`) and explains the difference.
-`ci-planner/tests/fixtures/reference/README.md` lists the cases.
+The replay fails on any case whose exit status, error, stdout, or plan differs, and on any read or
+subprocess the case did not record. The capture tools ran the Python planner, so the corpus can no
+longer be recaptured from a current checkout; a planner change that moves a plan on purpose must
+explain the difference and amend the replay
+([the corpus README](../../ci-planner/tests/fixtures/reference/README.md) lists the cases and the
+amendments).
 
-#### Planned: one Rust planner and published selections
+#### Published selections
 
-**Planned.** The planner moves to a Rust library and command, `ci-planner` and `ci-planner-cli`,
-which the hook calls in-process and CI runs as a pinned, checksummed release asset. The rules
-above do not change, and the resolved plan keeps its fields and canonical bytes. What changes is
-how a calculated selection is reused:
+The planner is the Rust library and command `ci-planner` and `ci-planner-cli`. The hook links the
+library and plans in process; local tools build the command from the checkout; hosted CI installs a
+pinned, checksummed release asset. A calculated selection, the plan before evidence and local bans
+are applied, can be published and reused by another caller for exactly the same request:
 
-- The selection, the plan before evidence and local bans are applied, is stored at
-  `rb/plans/sha256/{digest}` in the evidence bucket. A lookup record at
+- The selection is stored at `rb/plans/sha256/{digest}` in the evidence bucket. A lookup record at
   `rb/plans/context/sha256/{context-digest}.json` names it for one complete planning context:
   repository, integration ref, base, head, tree, the full change inventory, event and overrides,
   any proof that removed environments, the planner and policy identity, the effective approvals,
   and the plan and build-key versions.
-- A hit skips package discovery. Current evidence is still verified for every selected cell, and
-  local bans are applied afterwards, so evidence can restore a cell that an earlier run reused.
-  Post-merge selection is always calculated afresh, because its inherited coverage depends on
-  current evidence.
-- Only the protected ingestion job writes selections and lookup records. A host sends its
-  committed selection in an `evidence/inbox/{id}` submission, and a trusted default-branch run
-  hands its selection to ingestion. Two publishers that disagree leave the first record in place
-  and an immutable conflict marker at `rb/plans/conflicts/sha256/{context-digest}.json`, which
-  disables reuse for that context.
-- A missing, invalid, stale, or conflicting candidate costs a recalculation; it never removes
-  work. An invalid request fails the scope job before dispatch.
+- A pull request's scope job looks one up under the `r2` authority. A hit skips package discovery
+  and the toolchain install. Current evidence is still verified for every selected cell, so
+  evidence can restore a cell that an earlier run reused. Pushes and re-checks always calculate
+  afresh, because their inherited coverage depends on current evidence.
+- Only protected ingestion writes selections and lookup records. The hook sends its committed
+  selection as a selection-only `evidence/inbox/{id}` submission, and a push run on `main` hands
+  its selection to ingestion as an artifact. Two publishers that disagree leave the first record in
+  place and an immutable conflict marker at `rb/plans/conflicts/sha256/{context-digest}.json`,
+  which disables reuse for that context.
+- A missing, invalid, stale, or conflicting candidate costs a recalculation; it never removes work.
+  An invalid request fails the scope job before dispatch.
 - Nothing reads or writes the old scope receipt, `refs/notes/ci-local/scope`; the ref is
   historical.
 
 ```mermaid
 flowchart TD
     Request[Request and complete planning context] --> Lookup{Valid published selection?}
-    Lookup -->|yes, ordinary request| Load[Load the stored selection]
+    Lookup -->|yes, pull request| Load[Load the stored selection]
     Lookup -->|no, unavailable, or post-merge| Select[Calculate the selection]
     Load --> Verify[Verify current evidence for every selected cell]
     Select --> Verify
-    Verify --> Apply[Apply verified decisions, then local bans]
+    Verify --> Apply[Apply verified decisions, then local bans on a host]
     Apply --> Project[Validate the final plan and derive dispatch outputs]
     Select -.->|trusted committed selection| Publish[Submit for protected publication]
 ```
+
+The hosted install is not yet live: no planner release has been published, so no pin is committed,
+and the jobs that install the planner fail at that step until the first release is pinned. Miss
+reasons, conflict repair, sweeping, hook modes, and pin updates and recovery are in
+[Operating the CI planner](../../ci-planner/docs/operations.md); the commands are in
+[plan reuse](../../ci-planner/docs/plan-reuse.md).
 
 ### One native owner compiles, every tier consumes
 
@@ -1656,9 +1665,9 @@ native Windows and WSL2 are structurally incompatible and can never pair. Clippy
 check-only example/bench targets stay their own compile configurations, in their own jobs, with
 their own caches.
 
-The verifier a consumer just ran is also the planner's **key helper**. Tests that compute build
-keys go through `scripts/ci/build_key.py`, which otherwise falls back to `cargo run --bin ci-build`
-— a cold compile in a checkout with no `ci-build`. So once verification succeeds,
+The verifier a consumer just ran is also exported as the **key helper**. The Rust planner itself
+computes build keys in-process with `biscuit-hash` and runs no helper; `ci-build key` remains the
+command-line contract for the same keys. Once verification succeeds,
 `_ci_build_verify` reports `key_helper=<build>/tools/ci-build[.exe]`, and the `gate` step exports it
 as `BISCUIT_CI_BUILD_BIN` before the recipe runs; an empty value stops the cell. The `expected`
 step gets no binding, and the helper runs with compiler-wrapper mode removed (`BISCUIT_CI_BUILD_WRAP`
@@ -2101,8 +2110,6 @@ repository-relative spelling, sorted, de-duplicated, and bucketed exhaustively i
 contributes one logical path; `--all` records no diff inventory rather than an empty list that
 would read as "nothing changed". It is a sibling of `change_class`, not a replacement, and both
 readers — `ci-plan` in the terminal, `ci-reporting` in GitHub Markdown — consume the one field.
-A scope receipt written against version 2 is refused once with the existing `scope-schema` reason
-and one fresh calculation follows.
 
 ### Layer 3 — Specialized runtime contracts
 
