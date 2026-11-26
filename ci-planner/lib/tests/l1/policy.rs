@@ -74,6 +74,12 @@ impl Memory {
     }
 }
 
+/// A path as Python's `repr` quotes it inside an `OSError` message: every
+/// backslash doubled, which only a Windows spelling contains.
+fn escaped(path: &str) -> String {
+    path.replace('\\', "\\\\")
+}
+
 impl Workspace for Memory {
     fn root(&self) -> &Path {
         &self.root
@@ -281,7 +287,7 @@ fn environments_a_missing_table_is_refused_as_a_missing_file() {
     let error = message(load_environments(&workspace, ENVIRONMENTS_PATH, today()));
     assert_eq!(
         error,
-        format!("[Errno 2] No such file or directory: '{}'", workspace.shown(ENVIRONMENTS_PATH))
+        format!("[Errno 2] No such file or directory: '{}'", escaped(&workspace.shown(ENVIRONMENTS_PATH)))
     );
 }
 
@@ -1341,7 +1347,7 @@ fn archive_a_sidecar_table_is_read_strictly() {
     let shown = workspace.shown(SIDECAR_TABLE);
     assert_eq!(
         message(load_sidecars(&workspace)),
-        format!("cannot read the build-sidecar table {shown}: [Errno 2] No such file or directory: '{shown}'")
+        format!("cannot read the build-sidecar table {shown}: [Errno 2] No such file or directory: '{}'", escaped(&shown))
     );
     for text in [r#"{"schema_version": 1, "sidecars": {}, "sidecars": {}}"#, r#"{"schema_version": 1} x"#] {
         let workspace = Memory::new().with(SIDECAR_TABLE, text);
@@ -1485,6 +1491,7 @@ fn suites_every_registered_suite_has_exactly_one_owner() {
         ("test_build_key.py", "repo-deps"),
         ("test_build_status.py", "repo-deps"),
         ("test_ci_local.py", "repo-deps"),
+        ("test_ci_planner_launcher.py", "repo-deps"),
         ("test_completion.py", "repo-deps"),
         ("test_constraints.py", "repo-deps"),
         ("test_cross_check.py", "repo-deps"),
@@ -1503,6 +1510,7 @@ fn suites_every_registered_suite_has_exactly_one_owner() {
         ("test_runner_loss.py", "repo-deps"),
         ("test_schema.py", "repo-deps"),
         ("test_seed.py", "repo-deps"),
+        ("test_setup_ci_planner.py", "repo-deps"),
         ("test_setup_evidence_client.py", "repo-deps"),
         ("test_storage_sample.py", "repo-deps"),
         ("test-audit-typecheck", "test-toolkit"),
@@ -2101,7 +2109,7 @@ fn toolchain_a_missing_file_or_channel_is_refused() {
     let shown = workspace.shown("rust-toolchain.toml");
     assert_eq!(
         message(rust_channel(&workspace)),
-        format!("cannot read the pinned toolchain from {shown}: [Errno 2] No such file or directory: '{shown}'")
+        format!("cannot read the pinned toolchain from {shown}: [Errno 2] No such file or directory: '{}'", escaped(&shown))
     );
     let unpinned = Memory::new().with("rust-toolchain.toml", "[toolchain]\nprofile = \"minimal\"\n");
     assert_eq!(message(rust_channel(&unpinned)), format!("{shown} declares no [toolchain] channel"));
@@ -2122,7 +2130,7 @@ fn toolchain_the_lockfile_digest_is_its_planned_build_key() {
     let missing = Memory::new();
     assert_eq!(
         message(lockfile_digest(&missing)),
-        format!("[Errno 2] No such file or directory: '{}'", missing.shown("Cargo.lock"))
+        format!("[Errno 2] No such file or directory: '{}'", escaped(&missing.shown("Cargo.lock")))
     );
 }
 
@@ -2172,6 +2180,10 @@ name = "evidence-client-cli"
 release = true
 
 [[package]]
+name = "ci-planner-cli"
+release = true
+
+[[package]]
 name = "darkmatter"
 "#;
 
@@ -2184,7 +2196,7 @@ fn release_the_shipped_configuration_enables_the_approved_set() {
     let repo = biscuit_test_harness::manifest_dir!().join("../..");
     assert!(repo.join("release-plz.toml").is_file());
     let enabled = release_eligible_packages(&FsWorkspace::new(repo)).expect("the shipped configuration loads");
-    let expected: BTreeSet<String> = ["evidence-client-cli", "git-wt-cli", "sniff-detection-cli"]
+    let expected: BTreeSet<String> = ["ci-planner-cli", "evidence-client-cli", "git-wt-cli", "sniff-detection-cli"]
         .into_iter()
         .map(str::to_owned)
         .collect();
@@ -2194,7 +2206,7 @@ fn release_the_shipped_configuration_enables_the_approved_set() {
 #[test]
 fn release_a_valid_configuration_enables_exactly_the_released_packages() {
     let enabled = release(RELEASE_CONFIG).expect("valid");
-    assert_eq!(enabled.len(), 3);
+    assert_eq!(enabled.len(), 4);
     assert!(!enabled.contains("darkmatter"));
 }
 
@@ -2260,8 +2272,8 @@ fn release_package_entries_are_located_when_refused() {
         ),
         (
             format!("{head}[[package]]\nname = \"a\"\nrelease = true\n"),
-            "release-plz.toml:package: release-eligible packages must be exactly ['evidence-client-cli', \
-             'git-wt-cli', 'sniff-detection-cli'], found ['a']",
+            "release-plz.toml:package: release-eligible packages must be exactly ['ci-planner-cli', \
+             'evidence-client-cli', 'git-wt-cli', 'sniff-detection-cli'], found ['a']",
         ),
     ];
     for (text, expected) in cases {
@@ -2277,6 +2289,6 @@ fn release_unparseable_or_missing_configuration_is_refused() {
     let missing = Memory::new();
     assert_eq!(
         message(release_eligible_packages(&missing)),
-        format!("[Errno 2] No such file or directory: '{}'", missing.shown("release-plz.toml"))
+        format!("[Errno 2] No such file or directory: '{}'", escaped(&missing.shown("release-plz.toml")))
     );
 }

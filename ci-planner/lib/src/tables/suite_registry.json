@@ -97,6 +97,14 @@
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },
+  "test_ci_planner_launcher.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_ci_planner_launcher.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
   "test_completion.py": {
     "owner": "repo-deps",
     "kind": "companion",
@@ -238,6 +246,14 @@
     "kind": "companion",
     "environment": "ubuntu-latest",
     "recipe": "python3 scripts/ci/suite_runner.py test_seed.py",
+    "counts": "json",
+    "counts_args": "--counts-out {out}"
+  },
+  "test_setup_ci_planner.py": {
+    "owner": "repo-deps",
+    "kind": "companion",
+    "environment": "ubuntu-latest",
+    "recipe": "python3 scripts/ci/suite_runner.py test_setup_ci_planner.py",
     "counts": "json",
     "counts_args": "--counts-out {out}"
   },

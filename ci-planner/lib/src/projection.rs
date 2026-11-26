@@ -98,6 +98,7 @@ pub fn project_workflow(plan: &Json, today: PolicyDate) -> Result<Outcome> {
         plan: Json::Object(projected),
         stdout: Json::Object(stdout),
         diagnostics: Vec::new(),
+        exclusion_expiries: Vec::new(),
     })
 }
 

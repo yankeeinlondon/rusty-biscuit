@@ -65,6 +65,26 @@ pub fn apply_accepted_cells(
     plan_generation: Option<u32>,
     today: PolicyDate,
 ) -> Result<Json> {
+    let accepted = accepted_passes(evidence.accepted_cells)?;
+    let whole_environments = whole_environment_evidence(evidence.accepted_environments);
+    overlay(plan, evidence, plan_generation, today, &|cell, generation| {
+        cell_evidence(cell, &accepted, Some(&whole_environments), generation)
+    })
+}
+
+/// The evidence that reuses one eligible cell under the plan's generation,
+/// or `None` when the cell keeps its execution.
+pub(crate) type ReuseSource<'a> = dyn Fn(&Object, u32) -> Result<Option<Object>> + 'a;
+
+/// [`apply_accepted_cells`] with the reuse decision supplied by `reuse`;
+/// `evidence.accepted_cells` and `accepted_environments` are not read here.
+pub(crate) fn overlay(
+    plan: &Json,
+    evidence: &AppliedEvidence<'_>,
+    plan_generation: Option<u32>,
+    today: PolicyDate,
+    reuse: &ReuseSource<'_>,
+) -> Result<Json> {
     if let Some(problem) = validate_resolved_plan(plan, today, false).into_iter().next() {
         return Err(PlanError::Runtime(format!("the plan to apply evidence to is invalid: {problem}")));
     }
@@ -84,10 +104,8 @@ pub fn apply_accepted_cells(
         )));
     }
     let mut applied = carried.clone();
-    let accepted = accepted_passes(evidence.accepted_cells)?;
     let failures = keyed(evidence.known_failures)?;
     let blocking = keyed(evidence.blocking_evidence)?;
-    let whole_environments = whole_environment_evidence(evidence.accepted_environments);
 
     let mut cells = objects_of(&applied, "cells")?;
     for cell in &mut cells {
@@ -122,7 +140,7 @@ pub fn apply_accepted_cells(
                 continue;
             }
         }
-        if let Some(found) = cell_evidence(cell, &accepted, Some(&whole_environments), generation)? {
+        if let Some(found) = reuse(cell, generation)? {
             mark_reused(cell, &found);
         }
     }
@@ -190,7 +208,7 @@ fn objects_of(object: &Object, key: &str) -> Result<Vec<Object>> {
 ///
 /// A usage error for a refused flag combination, and a runtime error with the
 /// reference's message when an input is invalid or the plan does not apply.
-pub fn apply_evidence(request: &ApplyRequest) -> Result<Outcome> {
+pub fn apply_carried_evidence(request: &ApplyRequest) -> Result<Outcome> {
     request.validate()?;
     let today = request.policy_date()?;
     let accepted = request.accepted_cells.as_deref().map(read_accepted_cells).transpose()?.unwrap_or_default();
@@ -230,5 +248,5 @@ pub fn apply_evidence(request: &ApplyRequest) -> Result<Outcome> {
         let object = plan.as_object().ok_or_else(|| PlanError::runtime("the applied plan is not an object"))?;
         Json::Object(legacy_scope_document(object)?)
     };
-    Ok(Outcome { plan, stdout, diagnostics: Vec::new() })
+    Ok(Outcome { plan, stdout, diagnostics: Vec::new(), exclusion_expiries: Vec::new() })
 }

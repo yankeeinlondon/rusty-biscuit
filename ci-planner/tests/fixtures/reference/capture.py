@@ -774,11 +774,22 @@ def needles_for(lists: dict[str, list[str]] | None, files: dict[str, bytes]) -> 
 # ---------------------------------------------------------------------------
 
 
+#: Appended to every frozen `release-plz.toml` a replay materializes. The
+#: corpus was frozen before `ci-planner-cli` joined the release allowlist
+#: (`release_path.APPROVED_RELEASE_SET`), and the planner requires the enabled
+#: set to equal today's allowlist exactly, so without it every frozen
+#: configuration is refused. No case names the planner as a release
+#: candidate, so the frozen plans do not move. The Rust replay appends the
+#: same bytes (`RELEASE_ALLOWLIST_AMENDMENT` in `lib/tests/l1/reference.rs`).
+RELEASE_ALLOWLIST_AMENDMENT = b'\n[[package]]\nname = "ci-planner-cli"\nrelease = true\n'
+
+
 def materialize(record: dict[str, Any], root: Path) -> None:
     """The sandbox a replay plans: exactly what the planner observed, nothing else.
 
     Listed and stat'd entries that were never read are empty files, which is
-    all the planner learned about them.
+    all the planner learned about them. The one change to a recorded file is
+    `RELEASE_ALLOWLIST_AMENDMENT`.
     """
     inputs = record["inputs"]
     kinds: dict[str, str] = {}
@@ -798,6 +809,8 @@ def materialize(record: dict[str, Any], root: Path) -> None:
         elif kind == "file":
             target.parent.mkdir(parents=True, exist_ok=True)
             data = get_blob(inputs["files"][path]) if path in inputs["files"] else b""
+            if path == "release-plz.toml" and path in inputs["files"]:
+                data += RELEASE_ALLOWLIST_AMENDMENT
             target.write_bytes(data)
         elif kind == "dangling":
             target.parent.mkdir(parents=True, exist_ok=True)

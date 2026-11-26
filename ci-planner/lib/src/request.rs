@@ -119,6 +119,10 @@ pub struct Outcome {
     pub stdout: Json,
     /// Diagnostics the reference prints to stderr, in order.
     pub diagnostics: Vec<String>,
+    /// Every workspace member's time-bounded exclusion, selected or not,
+    /// sorted by package: the snapshot a selection claim carries. Only
+    /// [`crate::select`] fills it; it is in neither the plan nor stdout.
+    pub exclusion_expiries: Vec<evidence_client::plan_contract::transport::ExclusionExpiry>,
 }
 
 impl SelectRequest {
@@ -192,8 +196,8 @@ pub struct Invocation {
     pub repo: Option<String>,
     /// `--plan-out`; `None` (or an empty value) writes no plan.
     pub plan_out: Option<String>,
-    /// `apply --context FILE`, accepted and not yet read (bound context
-    /// verification is planned).
+    /// `apply --context FILE`: the `ci_planning_context` the carried
+    /// selection must not contradict ([`crate::admission::check_plan_against_context`]).
     pub context: Option<String>,
     pub request: Request,
 }

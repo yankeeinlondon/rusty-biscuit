@@ -185,7 +185,7 @@ fn replay(corpus: &Path, name: &str) {
     let result = parse_legacy_argv(&argv, Surface::Legacy, today, &replay).and_then(|invocation| {
         let outcome = match &invocation.request {
             Request::Select(request) => ci_planner::select(request, &replay, &replay),
-            Request::Apply(request) => ci_planner::apply_evidence(request),
+            Request::Apply(request) => ci_planner::apply_carried_evidence(request),
         }?;
         Ok((invocation, outcome))
     });
@@ -408,6 +408,13 @@ impl Replay {
     }
 }
 
+/// Appended to every frozen `release-plz.toml`. The corpus was frozen before
+/// `ci-planner-cli` joined the release allowlist, and the planner requires
+/// the enabled set to equal the current allowlist exactly, so without it every
+/// frozen configuration is refused. No case names the planner as a release
+/// candidate, so the frozen plans do not move.
+const RELEASE_ALLOWLIST_AMENDMENT: &str = "\n[[package]]\nname = \"ci-planner-cli\"\nrelease = true\n";
+
 impl Workspace for Replay {
     fn root(&self) -> &Path {
         &self.root
@@ -415,7 +422,11 @@ impl Workspace for Replay {
 
     fn read(&self, path: &str) -> ci_planner::error::Result<Option<Vec<u8>>> {
         if let Some(digest) = self.files.get(path).and_then(Json::as_str) {
-            return Ok(Some(self.blob(digest)));
+            let mut bytes = self.blob(digest);
+            if path == "release-plz.toml" {
+                bytes.extend_from_slice(RELEASE_ALLOWLIST_AMENDMENT.as_bytes());
+            }
+            return Ok(Some(bytes));
         }
         match self.known_kind(path) {
             Some(EntryKind::File) => {
@@ -436,11 +447,16 @@ impl Workspace for Replay {
                 .iter()
                 .map(|entry| {
                     let entry = entry.as_array().expect("a listing entry");
-                    Entry {
-                        name: entry[0].as_str().expect("entry name").to_owned(),
-                        kind: entry_kind(entry[1].as_str().expect("entry kind")),
-                        link: false,
-                    }
+                    let name = entry[0].as_str().expect("entry name").to_owned();
+                    let kind = entry_kind(entry[1].as_str().expect("entry kind"));
+                    // The corpus records a linked directory as `dir` and
+                    // never lists it, because the reference's walks
+                    // (`os.walk`, `Path.rglob`) do not follow links. A
+                    // directory entry the case never listed is therefore one
+                    // the reference's walk did not enter.
+                    let child = if path == "." { name.clone() } else { format!("{path}/{name}") };
+                    let link = kind == EntryKind::Dir && !self.listings.contains(&child);
+                    Entry { name, kind, link }
                 })
                 .collect();
             return Ok(Some(entries));

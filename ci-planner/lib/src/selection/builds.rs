@@ -189,7 +189,7 @@ pub fn derive_build_records(
         .map(|(slot, identity)| (slot.clone(), biscuit_hash::planned_build_key(&canonical(&Json::Object(identity.clone())))))
         .collect();
 
-    let mut builds: Vec<(String, Object, Vec<(String, String)>)> = Vec::new();
+    let mut builds: Vec<(String, Object, Vec<Consumer>)> = Vec::new();
     for (index, producer) in &demand {
         let cell = &mut cells[*index];
         let package = str_field(cell, "package")?.to_owned();
@@ -234,7 +234,10 @@ pub fn derive_build_records(
     Ok(records)
 }
 
-fn consumer_list(consumers: Vec<(String, String)>) -> Json {
+/// `(environment, gate)` of a build's consumer.
+type Consumer = (String, String);
+
+fn consumer_list(consumers: Vec<Consumer>) -> Json {
     Json::Array(
         consumers
             .into_iter()
@@ -383,7 +386,7 @@ pub fn reporting_only_records(dispatch: &[Object], wide: &[Object], deferred_cel
 ///
 /// A `KeyError` when a cell or record lacks a member read here.
 pub fn prune_build_records(builds: &[Object], cells: &mut [Object]) -> Result<Vec<Object>> {
-    let mut demanded: Vec<(Json, Vec<(String, String)>)> = Vec::new();
+    let mut demanded: Vec<(Json, Vec<Consumer>)> = Vec::new();
     for cell in cells.iter_mut() {
         let executes = str_field(cell, "execution")? == "execute" && BUILD_GATES.contains(&str_field(cell, "gate")?);
         if !executes {

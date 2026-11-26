@@ -979,7 +979,7 @@ fn a_test_outside_the_l1_tier_is_not_a_unit() {
 }
 
 #[test]
-fn slow_tests_are_units_where_the_package_keeps_them_in_l1() {
+fn tests_named_slow_are_units_where_the_package_keeps_them_in_l1() {
     let files = [
         ("pkg/lib/src/lib.rs", ""),
         (
@@ -1076,7 +1076,7 @@ fn an_l1_test_in_a_level2_binary_is_a_unit() {
 }
 
 #[test]
-fn level2_tests_in_a_mixed_tier_binary_are_still_not_units() {
+fn tests_at_level2_in_a_mixed_tier_binary_are_still_not_units() {
     let mut result = references_with(MIXED_TIER, &["docs/guide.md"], level2());
     result.sort_by_key(|entry| entry.1.clone().unwrap_or_default());
     assert_eq!(

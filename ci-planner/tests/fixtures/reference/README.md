@@ -22,6 +22,14 @@ canonical plan written by `--plan-out` with the frozen ones. A subprocess with
 no tape, an unused tape, or a read of a file the case did not record is a
 failure too.
 
+Both replays change one recorded input. The corpus was frozen before
+`ci-planner-cli` joined the release allowlist, and the planner refuses a
+`release-plz.toml` whose enabled packages differ from today's allowlist, so
+each replay appends a `[[package]]` entry enabling `ci-planner-cli` to the
+frozen `release-plz.toml` (`RELEASE_ALLOWLIST_AMENDMENT` in `capture.py` and
+in `lib/tests/l1/reference.rs`). No case names the planner as a release
+candidate, so no frozen plan moves.
+
 A planner change that moves a plan on purpose recaptures the corpus in the
 same change and explains each difference in its commit:
 

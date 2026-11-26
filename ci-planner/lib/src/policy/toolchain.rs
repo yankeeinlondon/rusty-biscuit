@@ -88,7 +88,7 @@ pub fn package_area(relative_manifest_directory: &str) -> Result<String> {
 }
 
 /// `release_path.APPROVED_RELEASE_SET`, sorted.
-const APPROVED_RELEASE_SET: &[&str] = &["evidence-client-cli", "git-wt-cli", "sniff-detection-cli"];
+const APPROVED_RELEASE_SET: &[&str] = &["ci-planner-cli", "evidence-client-cli", "git-wt-cli", "sniff-detection-cli"];
 /// `release_path.PR_BRANCH_PREFIX`.
 const PR_BRANCH_PREFIX: &str = "release-plz-";
 /// `release_path.TAG_TEMPLATE`.

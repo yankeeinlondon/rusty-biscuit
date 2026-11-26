@@ -16,7 +16,7 @@ use super::python::{json_repr, json_str, json_type, toml_repr, toml_type};
 use super::{DependencyKind, MemberGraph};
 use crate::doc::{Json, Object};
 use crate::error::{PlanError, Result};
-use crate::host::{Tools, Workspace};
+use crate::host::{EntryKind, Tools, Workspace};
 
 /// One dependency declaration, in the shape `cargo metadata --no-deps`
 /// reports (`_GraphEntry`).
@@ -173,9 +173,35 @@ impl<'a> Builder<'a> {
     /// through [`Workspace::read_external`].
     fn read_file(&self, spelled: &str) -> Result<Option<Vec<u8>>> {
         match paths::relative_to(spelled, &self.root, self.style) {
-            Some(relative) => self.workspace.read(&relative),
+            Some(relative) => match self.style {
+                PathStyle::Posix => self.workspace.read(&relative),
+                PathStyle::Windows => match self.stored_spelling(&relative)? {
+                    Some(stored) => self.workspace.read(&stored),
+                    None => Ok(None),
+                },
+            },
             None => self.workspace.read_external(Path::new(spelled)),
         }
+    }
+
+    /// The workspace's own spelling of a case-folded relative path. The
+    /// reference reads the folded spelling and relies on the filesystem
+    /// folding case; a [`Workspace`] over a committed tree does not fold.
+    fn stored_spelling(&self, folded: &str) -> Result<Option<String>> {
+        if self.workspace.kind(folded)? == EntryKind::File {
+            return Ok(Some(folded.to_owned()));
+        }
+        let mut stored = String::from(".");
+        for part in folded.split('/') {
+            let Some(entries) = self.workspace.list(&stored)? else {
+                return Ok(None);
+            };
+            let Some(entry) = entries.iter().find(|entry| entry.name.to_lowercase() == part) else {
+                return Ok(None);
+            };
+            stored = if stored == "." { entry.name.clone() } else { format!("{stored}/{}", entry.name) };
+        }
+        Ok(Some(stored))
     }
 
     fn manifest_of(&self, directory: &str) -> String {

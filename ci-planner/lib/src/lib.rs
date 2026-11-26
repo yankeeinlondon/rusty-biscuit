@@ -4,7 +4,7 @@
 //! This crate is the Rust port of `scripts/ci/affected_scope.py`. Its
 //! contract is byte parity with that reference under the same inputs: the
 //! frozen corpus in `ci-planner/tests/fixtures/reference/` replays every case
-//! through [`select`] and [`apply_evidence`] and compares the canonical plan
+//! through [`select`] and [`apply_carried_evidence`] and compares the canonical plan
 //! and stdout projection byte for byte.
 //!
 //! Every read of the checkout goes through [`host::Workspace`] and every
@@ -19,10 +19,18 @@
 //! | [`policy`] | the environment table, skip baseline, sidecars, package CI policy, suite registry |
 //! | [`selection`] | `calculate_scope`: cells, scheduling, post-merge anchors, release readiness, build records |
 //! | [`apply`] | applying verified evidence and blocking dispositions to a carried plan |
+//! | [`decisions`] | validated selections and verifier decisions bound to them |
+//! | [`context`] | planning contexts: the lookup key, the implementation and policy digests, approval state, selection claims |
+//! | [`adapter`] | the context, resolve, and bound-apply steps a workflow runs as separate commands |
+//! | [`admission`] | lookup admission of published and open-submission selections, named misses, [`resolve_selection`] |
 //! | [`tables`] | the reference's module constants and suite registry |
 //! | [`projection`] | rows, preflight, owner matrix, slices, job estimate, the legacy scope document |
 
+pub mod adapter;
+pub mod admission;
 pub mod apply;
+pub mod context;
+pub mod decisions;
 pub mod diff;
 pub mod discovery;
 pub mod doc;
@@ -35,7 +43,10 @@ pub mod request;
 pub mod selection;
 pub mod tables;
 
-pub use apply::apply_evidence;
+pub use admission::{Admission, Miss, Resolution, admit, resolve_selection};
+pub use apply::apply_carried_evidence;
+pub use context::{ContextRequest, PreparedContext, prepare_context, selection_claim};
+pub use decisions::{Selection, VerificationContext, VerifiedDecisions, apply_evidence, validate_selection, verify_selection};
 pub use error::PlanError;
 pub use projection::project_workflow;
 pub use request::{Outcome, SelectRequest};

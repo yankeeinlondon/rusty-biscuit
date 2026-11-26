@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 fn ci_planner(args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_ci-planner"))
+    Command::new(biscuit_test_harness::bin_exe!("ci-planner"))
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
         .output()
@@ -60,21 +60,76 @@ fn write(directory: &Path, name: &str, text: &str) -> PathBuf {
 }
 
 #[test]
-fn compatibility_prints_one_versioned_json_report() {
+fn compatibility_prints_the_versioned_report() {
+    use evidence_client::contracts::Document;
+    use evidence_client::plan_contract::transport::PlannerCompatibility;
     let output = ci_planner(&["compatibility", "--json"]);
-    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
     let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
-    assert_eq!(
-        stdout,
-        format!(
-            "{{\"kind\":\"ci-planner-compatibility\",\"schema_version\":1,\"version\":\"{}\",\
-             \"plan\":{{\"read\":[10,11],\"write\":[10,11],\"default_write\":10}},\"build_key\":{{\"version\":1}}}}\n",
-            env!("CARGO_PKG_VERSION")
-        )
-    );
+    assert!(stdout.ends_with('\n') && stdout.lines().count() == 1, "{stdout}");
+    let report = PlannerCompatibility::load(stdout.trim_end().as_bytes()).expect("a compatibility report");
+    assert_eq!(report.planner_version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(report.plan_write, [10, 11]);
+    assert_eq!(report.plan_default_write, 10);
+    assert_eq!(report.implementation_sha256, ci_planner::context::IMPLEMENTATION_SHA256);
+    assert_eq!(report.to_canonical().expect("canonical"), stdout.trim_end(), "printed as its canonical text");
     let output = ci_planner(&["compatibility"]);
     assert_eq!(output.status.code(), Some(2));
     assert!(output.stdout.is_empty());
+}
+
+/// The carried plan's planning context, with `event` as given.
+fn planning_context(directory: &Path, event: &str) -> PathBuf {
+    use evidence_client::contracts::Document;
+    use evidence_client::git_inputs::ObjectId;
+    use evidence_client::plan_contract::transport::{BUILD_KEY_VERSION, ChangeInventory, DiffKind, PlanningContext};
+    let context = PlanningContext {
+        repository_id: 1_131_837_348,
+        integration_ref: "refs/heads/main".to_owned(),
+        base: Some(ObjectId("7eecfdf8c710a346b6b16c21bd8107c00b5d70af".to_owned())),
+        head: ObjectId("67a05ebea9419b08405552e50c606437d963ec0c".to_owned()),
+        tree: ObjectId("3c".repeat(20)),
+        diff_kind: DiffKind::Computed,
+        change_inventory_sha256: ChangeInventory::new(&["docs/cicd/schema-versions.md".to_owned()], &[], &[]).sha256(),
+        event: event.to_owned(),
+        request_mode: None,
+        full_workspace: false,
+        all_environments: false,
+        environments: Vec::new(),
+        whole_run_proof: None,
+        planner_policy_sha256: "5e".repeat(32),
+        approval_state_sha256: "6f".repeat(32),
+        post_merge_proof: None,
+        resolved_plan_version: 10,
+        build_key_version: BUILD_KEY_VERSION,
+    };
+    write(directory, &format!("context-{event}.json"), &context.to_canonical().expect("a valid context"))
+}
+
+#[test]
+fn apply_refuses_a_selection_that_contradicts_its_context() {
+    let fixture = biscuit_test_harness::manifest_dir!()
+        .join("../tests/fixtures/reference/blobs/3cd380d331914e3b1d8d5a6323b0468bb4fbd476291d8ea2888554c9697f87a9");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let carried = carried_plan(&fixture, scratch.path());
+    let plan = scratch.path().join("plan.json");
+    let run = |context: &Path| {
+        let _ = std::fs::remove_file(&plan);
+        ci_planner(&["apply", "--selection", path(&carried), "--context", path(context), "--plan-out", path(&plan)])
+    };
+    let matching = planning_context(scratch.path(), "pull_request");
+    let output = run(&matching);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(plan.exists(), "an accepted selection writes its plan");
+    let contradicting = planning_context(scratch.path(), "push");
+    assert_refused(
+        &run(&contradicting),
+        1,
+        &format!("{}: the selection contradicts its planning context: event is pull_request", path(&contradicting)),
+        &plan,
+    );
+    let not_a_context = write(scratch.path(), "not-a-context.json", r#"{"kind":"plan_context","schema_version":1}"#);
+    assert_refused(&run(&not_a_context), 1, &format!("{}: ", path(&not_a_context)), &plan);
 }
 
 #[test]
@@ -124,7 +179,9 @@ fn anchors_file_loader() {
         ci_planner(&args)
     };
     let good = write(scratch.path(), "anchors.json", "{}");
-    assert_accepted(&run(&good, &[]), "[Errno 2]");
+    // The empty checkout has no environment table, so planning fails after
+    // the loader; only a refusal naming the anchors file is the loader's.
+    assert_accepted(&run(&good, &[]), &format!("[Errno 2] No such file or directory: '{}'", path(&good)));
     let absent = scratch.path().join("absent.json");
     assert_refused(&run(&absent, &[]), 1, "[Errno 2] ", &plan);
     assert!(String::from_utf8_lossy(&run(&absent, &[]).stderr).contains("absent.json"));
@@ -167,7 +224,10 @@ fn accepted_cells_and_rejection_loaders() {
     let scratch = tempfile::tempdir().expect("a scratch directory");
     let carried = carried_plan(&fixture, scratch.path());
     let plan = scratch.path().join("plan.json");
+    // An accepted run writes the plan; each run starts without one so a
+    // refusal's "nothing written" is its own.
     let run = |flag: &str, file: &Path| {
+        let _ = std::fs::remove_file(&plan);
         ci_planner(&["apply", "--selection", path(&carried), flag, path(file), "--plan-out", path(&plan)])
     };
     let cells = write(scratch.path(), "cells.json", "[]");
@@ -190,7 +250,11 @@ fn blocking_evidence_loader() {
     let scratch = tempfile::tempdir().expect("a scratch directory");
     let carried = carried_plan(&fixture, scratch.path());
     let plan = scratch.path().join("plan.json");
-    let run = |file: &Path| ci_planner(&["apply", "--selection", path(&carried), "--blocking-evidence", path(file), "--plan-out", path(&plan)]);
+    // As above: each run starts without a plan.
+    let run = |file: &Path| {
+        let _ = std::fs::remove_file(&plan);
+        ci_planner(&["apply", "--selection", path(&carried), "--blocking-evidence", path(file), "--plan-out", path(&plan)])
+    };
     let empty = write(scratch.path(), "empty.json", "[]");
     assert_accepted(&run(&empty), "blocking evidence");
     let object = write(scratch.path(), "object.json", "{}");
@@ -206,4 +270,237 @@ fn blocking_evidence_loader() {
         &format!("{} /0 names zz/ubuntu-latest/test, which is not a cell of the plan", path(&elsewhere)),
         &plan,
     );
+}
+
+/// Runs `git` in `repository` with no system or global configuration.
+fn git(repository: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .args(["-c", "user.name=fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false"])
+        .args(args)
+        .current_dir(repository)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", repository.join("no-global-config"))
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+        .expect("run git");
+    assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+    String::from_utf8(output.stdout).expect("UTF-8 git output").trim().to_owned()
+}
+
+/// A repository whose base commit holds the frozen environment table (its
+/// approvals' expiries moved past any test date) and `a.txt`, and whose
+/// head commit changes `a.txt`: `(base, head)`.
+fn planning_repository(repository: &Path) -> (String, String) {
+    let table = std::fs::read_to_string(
+        biscuit_test_harness::manifest_dir!()
+            .join("../tests/fixtures/reference/blobs/de36412ad162595f8fc5e0f33a165ac04b12cc09704cd818e3f86fdddf5e7c0d"),
+    )
+    .expect("read the frozen environment table");
+    let table = table.replace("\"expiry\": \"2026-12-31\"", "\"expiry\": \"9999-12-31\"").replace(
+        "\"expiry\": \"2027-01-31\"",
+        "\"expiry\": \"9999-12-31\"",
+    );
+    std::fs::create_dir_all(repository.join(".github/ci")).expect("create .github/ci");
+    write(&repository.join(".github/ci"), "environments.json", &table);
+    write(repository, "a.txt", "one\n");
+    git(repository, &["init", "-q"]);
+    git(repository, &["add", "-A"]);
+    git(repository, &["commit", "-q", "-m", "base"]);
+    let base = git(repository, &["rev-parse", "HEAD"]);
+    write(repository, "a.txt", "two\n");
+    git(repository, &["commit", "-q", "-am", "head"]);
+    (base, git(repository, &["rev-parse", "HEAD"]))
+}
+
+/// The `select` flags of the fixture repository's pull request, with the
+/// context options.
+fn context_args<'a>(repository: &'a Path, base: &'a str, head: &'a str, event: &'a str) -> Vec<&'a str> {
+    vec![
+        "--repo",
+        path(repository),
+        "--base",
+        base,
+        "--head",
+        head,
+        "--event",
+        event,
+        "--repository-id",
+        "1131837348",
+        "--integration-ref",
+        "refs/heads/main",
+    ]
+}
+
+#[test]
+fn context_writes_the_planning_context_and_prints_its_key() {
+    use evidence_client::contracts::Document;
+    use evidence_client::plan_contract::transport::PlanningContext;
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let out = scratch.path().join("context.json");
+    let run = |extra: &[&str]| {
+        let mut args = vec!["context"];
+        args.extend(extra);
+        args.extend(["--context-out", path(&out), "--", "a.txt"]);
+        ci_planner(&args)
+    };
+    let output = run(&context_args(repository.path(), &base, &head, "pull_request"));
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let context = PlanningContext::load(&std::fs::read(&out).expect("the context file")).expect("a planning context");
+    assert_eq!(context.head.0, head);
+    assert_eq!(context.tree.0, git(repository.path(), &["rev-parse", "HEAD^{tree}"]), "the head's tree, read in-process");
+    let key = context.sha256().expect("a key");
+    assert_eq!(
+        String::from_utf8(output.stdout).expect("UTF-8 stdout"),
+        format!("{{\"publishable\":true,\"context_sha256\":\"{key}\",\"unpublishable\":null}}\n")
+    );
+    std::fs::remove_file(&out).expect("remove the context file");
+
+    let anonymous = ["--repo", path(repository.path()), "--base", &base, "--head", &head, "--event", "pull_request"];
+    assert_refused(&run(&anonymous), 2, "the following arguments are required: --repository-id", &out);
+    let unknown = context_args(repository.path(), &base, "1111111111111111111111111111111111111111", "pull_request");
+    assert_refused(&run(&unknown), 1, "could not read the tree of 1111111111111111111111111111111111111111", &out);
+}
+
+#[test]
+fn resolve_reads_its_context_and_candidates_before_planning() {
+    let repository = tempfile::tempdir().expect("a repository");
+    let (base, head) = planning_repository(repository.path());
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let make_context = |event: &str| {
+        let out = scratch.path().join(format!("context-{event}.json"));
+        let mut args = vec!["context"];
+        args.extend(context_args(repository.path(), &base, &head, event));
+        args.extend(["--context-out", path(&out), "--", "a.txt"]);
+        let output = ci_planner(&args);
+        assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+        let report = String::from_utf8(output.stdout).expect("UTF-8 stdout");
+        let key = report.split('"').nth(5).expect("the context key").to_owned();
+        (out, key)
+    };
+    let (context, key) = make_context("pull_request");
+    let plan = scratch.path().join("plan.json");
+    let run = |context: &Path, candidates: Option<&Path>| {
+        let _ = std::fs::remove_file(&plan);
+        let mut args = vec!["resolve"];
+        args.extend(context_args(repository.path(), &base, &head, "pull_request"));
+        args.extend(["--context", path(context), "--plan-out", path(&plan)]);
+        if let Some(candidates) = candidates {
+            args.extend(["--candidates", path(candidates)]);
+        }
+        args.extend(["--", "a.txt"]);
+        ci_planner(&args)
+    };
+    let snapshot = |name: &str, key: &str| {
+        let text = ci_planner::adapter::lookup_snapshot_text(key, &Default::default()).expect("a snapshot");
+        write(scratch.path(), name, &text)
+    };
+    // The fixture has no Cargo workspace, so the miss fails while it
+    // calculates; only a refusal naming an input file is its loader's.
+    let good = snapshot("snapshot.json", &key);
+    assert_accepted(&run(&context, Some(&good)), &format!("{}: ", path(&good)));
+
+    let garbage = write(scratch.path(), "garbage.json", &format!("{} {{}}", std::fs::read_to_string(&good).unwrap()));
+    assert_refused(&run(&context, Some(&garbage)), 1, &format!("{}: (document)", path(&garbage)), &plan);
+    let elsewhere = snapshot("elsewhere.json", &"9c".repeat(32));
+    assert_refused(&run(&context, Some(&elsewhere)), 1, "the lookup snapshot was collected for context 9c9c", &plan);
+    let (pushed, _) = make_context("push");
+    assert_refused(
+        &run(&pushed, None),
+        1,
+        &format!("{}: the planning context is not this request's: event differs", path(&pushed)),
+        &plan,
+    );
+}
+
+/// The `decision` document `evidence-client verify` prints for `plan`
+/// read at `prs/7`, every cell rejected, claiming `plan_sha256`.
+fn decision_for(plan: &[u8], head: &str, tree: &str, plan_sha256: &str) -> String {
+    use evidence_client::git_inputs::ObjectId;
+    use evidence_client::qualification::{DecisionBinding, Plan, decision_document};
+    use evidence_client::{CellDecision, CellState, RepositoryContext, Scope, VerificationRequest, VerificationResult};
+    let today = evidence_client::plan_contract::PolicyDate::parse("2026-11-25").expect("a date");
+    let selection = ci_planner::validate_selection(plan, today).expect("a canonical selection");
+    let repository = RepositoryContext::rusty_biscuit();
+    let request = VerificationRequest::new(
+        repository.clone(),
+        Scope::PullRequest(7),
+        ObjectId(head.to_owned()),
+        Plan::from_value(selection.plan(), "selection").expect("a plan"),
+        selection.cells().to_vec(),
+    )
+    .expect("a request");
+    let decisions = request
+        .cells()
+        .iter()
+        .map(|cell| CellDecision {
+            cell: cell.clone(),
+            state: CellState::Rejected,
+            reasons: Vec::new(),
+            evidence: None,
+            blocker: None,
+            candidates: Vec::new(),
+        })
+        .collect();
+    let result = VerificationResult {
+        decisions,
+        policy_digest: evidence_client::git_inputs::policy_digest().to_owned(),
+        rounds: 1,
+        head: Some(request.head().clone()),
+        scope: Some(request.scope().clone()),
+        ..VerificationResult::default()
+    };
+    let binding =
+        DecisionBinding { plan_sha256: plan_sha256.to_owned(), base: None, tree: ObjectId(tree.to_owned()) };
+    evidence_client::canonical::canonical(&decision_document(&repository, &request, &result, &binding))
+}
+
+#[test]
+fn apply_binds_a_verification_to_its_selection_and_context() {
+    let fixture = biscuit_test_harness::manifest_dir!()
+        .join("../tests/fixtures/reference/blobs/3cd380d331914e3b1d8d5a6323b0468bb4fbd476291d8ea2888554c9697f87a9");
+    let scratch = tempfile::tempdir().expect("a scratch directory");
+    let carried = carried_plan(&fixture, scratch.path());
+    let bytes = std::fs::read(&carried).expect("read the carried plan");
+    let context = planning_context(scratch.path(), "pull_request");
+    let head = "67a05ebea9419b08405552e50c606437d963ec0c";
+    let tree = "3c".repeat(20);
+    let plan = scratch.path().join("plan.json");
+    let run = |verification: &Path, extra: &[&str]| {
+        let _ = std::fs::remove_file(&plan);
+        let mut args = vec![
+            "apply",
+            "--selection",
+            path(&carried),
+            "--context",
+            path(&context),
+            "--verification",
+            path(verification),
+            "--plan-out",
+            path(&plan),
+        ];
+        args.extend(extra);
+        ci_planner(&args)
+    };
+    let sha256 = evidence_client::canonical::identity(std::str::from_utf8(&bytes).expect("UTF-8 plan"));
+    let good = write(scratch.path(), "decision.json", &decision_for(&bytes, head, &tree, &sha256));
+    let output = run(&good, &["--scope", "prs/7"]);
+    assert_eq!(output.status.code(), Some(0), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    assert!(plan.exists(), "a bound verification writes the applied plan");
+    let stdout = String::from_utf8(output.stdout).expect("UTF-8 stdout");
+    assert!(stdout.starts_with('{') && stdout.ends_with("}\n") && stdout.lines().count() == 1, "{stdout}");
+
+    let cells = write(scratch.path(), "cells.json", "[]");
+    assert_refused(
+        &run(&good, &["--scope", "prs/7", "--accepted-cells", path(&cells)]),
+        2,
+        "argument --accepted-cells: not allowed with argument --verification",
+        &plan,
+    );
+    assert_refused(&run(&good, &[]), 2, "the following arguments are required: --scope", &plan);
+    let garbage = write(scratch.path(), "garbage.json", &format!("{}x", std::fs::read_to_string(&good).unwrap()));
+    assert_refused(&run(&garbage, &["--scope", "prs/7"]), 1, &format!("{}: (document)", path(&garbage)), &plan);
+    let other = write(scratch.path(), "other.json", &decision_for(&bytes, head, &tree, &"9c".repeat(32)));
+    assert_refused(&run(&other, &["--scope", "prs/7"]), 1, "evidence-binding: the verification is of plan 9c9c", &plan);
 }
