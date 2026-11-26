@@ -1,0 +1,2698 @@
+diff --git a/.claude/skills/rust-devops/ci-cd.md b/.claude/skills/rust-devops/ci-cd.md
+index 58748df1dab647deb21330a79ec915fc1871a049..d5823011491a5a676801a772ccc3045318fa544e 100644
+--- a/.claude/skills/rust-devops/ci-cd.md
++++ b/.claude/skills/rust-devops/ci-cd.md
+@@ -274,9 +274,7 @@ reads `--plan-out`'s plan, and producers read `cell_contract.py`. Do not
+ reintroduce a scope-side lookup: `jq` returns `null` for a missing key, which
+ iterates to nothing, so the gate loop would run no gate and still report green.
+ `no_shipped_reader_consumes_a_retired_environment_list_projection` sweeps for
+-that. A scope receipt written before the retirement still validates, because
+-the receipt check requires keys and ignores extras, and CI re-projects from
+-the carried plan.
++that.
+ 
+ The same work adds **two producer-side documents on their own version lines**,
+ so how a job proves its cell never invalidates a resolved plan. The
+@@ -374,9 +372,8 @@ Both readers consume the one field and neither re-derives it: `ci-plan` in the
+ terminal, `ci-reporting` in GitHub Markdown.
+ 
+ Only the plan version moved, both times. `SCOPE_RECEIPT_SCHEMA_VERSION` stays
+-1 — its embedded `plan_schema_version` check is what refuses a
+-previous-generation receipt once with the existing `scope-schema` reason,
+-forcing one fresh calculation rather than an in-place upgrade. `RECEIPT_SCHEMA_VERSION` and
++1, and the scope receipt is retired: no caller fetches or reads one, so every
++request calculates its plan afresh. `RECEIPT_SCHEMA_VERSION` and
+ `LEGACY_RECEIPT_SCHEMA_VERSION` are unchanged, so validation receipts stay
+ reusable wherever their cell and gate-input checks still qualify.
+ 
+@@ -456,8 +453,8 @@ changing it:
+   In `r2`, the hook verifies inbox and durable candidates together, stages
+   public proof separately from private reports, and submits it through a
+   create-only Git lease before the ordinary push. The existing gate
+-  outcome governs that push. Scope receipts use their Git notes ref in
+-  each authority state. See [authority](../../../evidence-client/docs/cutover.md)
++  outcome governs that push. No authority state records or publishes a
++  scope receipt. See [authority](../../../evidence-client/docs/cutover.md)
+   and [inbox](../../../evidence-client/docs/inbox.md).
+ - **A reusable run never uses the developer checkout.** A run of the
+   reviewed plan goes through `scripts/ci-push/capture.rs`: it is materialized
+@@ -544,26 +541,22 @@ Keep two claims distinct:
+ When changing the current evidence implementation, preserve these agreed
+ semantics:
+ 
+-- A matching local scope receipt is authoritative, except on a `ci:all-os`
+-  pull request. CI reuses it; a missing,
+-  stale, malformed, or mismatched receipt makes CI calculate scope itself.
+-  Live as of 2026-09-11: the hook publishes it on `refs/notes/ci-local/scope`
+-  in every mode, before any gate, from the committed `base..head` path set;
+-  `ci.yml` runs `local_evidence.py scope-verify` before the planner and
+-  reports `scope source` in its summary with the miss code on a fallback;
+-  `rustup show` runs only on that miss, right before selection, so a hit
+-  sets up no toolchain, and the summary's `validation environments`,
+-  `reused passing cells`, and `cells retained (evidence incomplete or
+-  rejected)` rows come from the written plan.
+-  Validation evidence never reopens selection: on a hit with accepted cells,
+-  `affected_scope.py --apply-to` overlays them on the carried plan and
+-  re-projects `scope.json` from it, reading nothing from the checkout. The
++- CI calculates scope itself for every request; no plan is reused. The
++  scope receipt on `refs/notes/ci-local/scope` is retired and historical:
++  the hook neither records nor publishes one, the scope job's notes fetch
++  excludes that ref, and nothing adopts a receipt even when one on the head
++  matches the request exactly. `ci.yml` reports `scope source` in its
++  summary; `rustup show` runs right before selection, and the summary's
++  `validation environments`, `reused passing cells`, and `cells retained
++  (evidence incomplete or rejected)` rows come from the written plan.
++  Validation evidence never reopens selection: accepted cells are applied
++  after the one selection run by `affected_scope.py --apply-to`, which
++  overlays them on the written plan and re-projects `scope.json` from it,
++  reading nothing from the checkout. The
+   plan has been self-contained since schema version 2 so that it can — it carries its `environments`
+   table, per-package `l1_include_slow`/`exclusion`, per-cell `reusable`, and
+-  (since version 3) its `builds[]` records; an older receipt misses as
+-  `scope-schema` rather than being partially upgraded. The overlay derives no
+-  build key: it only drops the demand a satisfied cell no longer makes, which
+-  is what keeps the valid-receipt path free of a Rust toolchain.
++  (since version 3) its `builds[]` records. The overlay derives no
++  build key: it only drops the demand a satisfied cell no longer makes.
+ - Only a complete passing cell is reusable. CI omits exactly those host cells;
+   a complete failure remains published for diagnosis but is rejected with
+   `failed-cell` and scheduled again. This rule is enforced by both the
+@@ -1501,7 +1494,7 @@ pre-push` (`just ci-local --plan-in`, via `BISCUIT_CI_PLAN_IN`), so the
+ planner never selects twice, a cell prior passing evidence covers is skipped,
+ a cell whose newest evidence is a failure is rerun, lint always runs, and the
+ receipt — recorded against that same plan and base, so its `scope_identity`
+-is the scope receipt's plan identity — lists only the cells that ran. A dirty
++is the reviewed plan's identity — lists only the cells that ran. A dirty
+ checkout or `RUSTY_BISCUIT_PRE_PUSH_AREAS` keeps the working-tree replan and
+ publishes nothing, saying why.
+ 
+@@ -1616,7 +1609,7 @@ behavior of the publisher, re-run attempts that repeat an artifact name.
+ runs `evidence_client.py activation --authority A [--pin <main's pin>]
+ --github-output` once, before planning (off r2 it launches no client and
+ answers `legacy`). Its outputs are the only source of `--plan-generation 11`
+-(planner, `scope-verify`, `--apply-to`), of `evidence_proof`, and of the
++(planner and `--apply-to`), of `evidence_proof`, and of the
+ credit guard that skips every verifier; the r2 verifier writes the advisory
+ only for a written version 11 plan, uploaded by a separate best-effort step,
+ and the overlay takes `evidence_client.py dispatch-acceptances`, never the raw
+@@ -1698,9 +1691,7 @@ the remote URL Git hands the hook, the branch is the remote branch the update
+ writes, and a renamed refspec (`feature:other`) binds a record under either
+ name; the checked-out branch and `origin` are never substituted. Deletions,
+ tags, and other non-branch refs trigger no run and are skipped by name; the
+-first failing update blocks the push before any note is published. HEAD's
+-reviewed plan is also the scope receipt it publishes, so the two cannot
+-disagree. `just ci-local --plan` is the
++first failing update blocks the push before any note is published. `just ci-local --plan` is the
+ working-tree preview; a committed change masked by an unstaged revert is
+ absent there and present in the hook's review, which is why the preview is
+ not the decision.
+@@ -1718,10 +1709,8 @@ both states — against the target's current tip and against the incoming
+ revision; a target the push deletes leaves its pull request no base, and the
+ hook blocks that update by name. The pull request opened next — from the web UI, where
+ no hook runs — is a trigger the hook cannot see, so the provisional plan is
+-constrained too. The scope receipt binds the first context's base and is
+-recorded even when that base has advanced beyond HEAD's branch point. An
+-all-zero branch-creation base still publishes no scope receipt. The reviewed
+-plan feeds clean local validation independently of receipt publication success.
++constrained too. The hook records and publishes no scope receipt for any
++context. The reviewed plan feeds clean local validation.
+ 
+ If prior evidence cannot be reused or CI cannot express the requested
+ exclusions, resolve that limitation before pushing. Preserve the restriction
+diff --git a/.github/ci/README.md b/.github/ci/README.md
+index 073d993bb34759380ef6f54dc4606f71ec72d1b5..140d7da1bd6a1533925e7785e8210522e5eebcc5 100644
+--- a/.github/ci/README.md
++++ b/.github/ci/README.md
+@@ -86,8 +86,9 @@ nothing retried it, dispatch a re-check. The walkthrough is in
+ [the post-merge queue](../../docs/topics/ci-cd.md#the-post-merge-queue).
+ 
+ No push is excused by its pull request's run as a whole: a receipt planned
+-one diff and cannot cover a replaced request's changes. The scope receipt
+-(`refs/notes/ci-local/scope`) is consulted for ordinary pull requests only.
++one diff and cannot cover a replaced request's changes. No request reuses a
++plan: the historical scope receipts (`refs/notes/ci-local/scope`) are never
++fetched or consulted.
+ 
+ Validate this boundary with `actionlint .github/workflows/ci.yml` and the
+ `ci_workflow_contracts` nextest suite, which `test-toolkit` owns and runs in
+@@ -101,7 +102,7 @@ its own cell.
+ | job | blocks the merge? | what it is for |
+ |---|---|---|
+ | `validation` | yes | admits the request (`Admit CI request`): its mode, and on a `main` push or re-check the tested head, `main`'s tip when the run starts; a re-check of another ref, or a retry whose admitted head is no longer `main`'s tip, fails here and nothing is planned |
+-| `scope` | yes | sources the resolved plan — a matching scope receipt or one selection run — and publishes it |
++| `scope` | yes | calculates the resolved plan with one selection run and publishes it |
+ | `preflight` | yes | bootstrap prerequisites only, per selected OS. Runs no test suite |
+ | `build` | yes | the native build owners; each builds the archives its plan keys name, serially, after running schematic's fresh-output guard when its owner row selects it (an owner may run the guard alone) |
+ | `area-ci` | yes | one caller identity per selected package area; every package gate lives under it |
+@@ -142,7 +143,7 @@ than a property of GitHub's empty-matrix handling.
+ against `main`'s committed client pin. Its outputs `plan_generation`,
+ `evidence_proof`, `evidence_credit`, `evidence_writes`, `activation_state`, and
+ `activation_reason` carry that one answer: generation 11 is passed to the
+-planner, the scope-receipt check, and the overlay only when the decision is
++planner and the overlay only when the decision is
+ `active`; `evidence_proof` becomes every producer's `evidence-proof` input
+ through `area-ci`; `evidence_writes` becomes every producer's required
+ `evidence-writes` input, and when it is not `true` the scope job also uploads
+@@ -242,64 +243,41 @@ absent from `gates` schedules no job.
+ 
+ Two documents ride on `refs/notes/ci-local/*`, and they make different claims.
+ 
+-The **scope receipt** (`refs/notes/ci-local/scope`, one ref for every host,
+-schema version 1) is what the planner selected for one committed `base..head`:
+-the canonical resolved plan plus the legacy `scope.json` projection `ci.yml`
+-fans out from, bound to the exact `{base, head, tree}`. The hook publishes it
+-in every mode before any gate runs, from the committed path set and never the
+-worktree's, so a dirty tree still publishes scope. Its base is the comparison
+-base of the first run the update triggers: the remote's current `main` for a
+-push to `main` (`github.event.before`); otherwise the current remote tip of
+-the target branch of the first open pull request from that head
+-(`pull_request.base.sha`, listed with `gh pr list` on a GitHub remote), or the
+-remote's `main` when no pull request is open yet. A target that has advanced
+-past the branch point is reviewed for constraints but records no receipt —
+-the receipt requires an ancestor base — and CI calculates scope itself. A
+-target branch the same push also updates is reviewed in both states it can
+-be in (its current tip and the incoming revision), and the receipt binds the
+-current tip; a target the push deletes blocks that update. A pull request
+-labeled `ci:all-os` never consults the receipt: it is planned for the
+-event's own environments, so it cannot stand in for every environment, and
+-the summary's `scope source` reads `CI (ci:all-os plans every environment)`.
+-Otherwise CI's scope job runs `local_evidence.py scope-verify`
+-first; on an exact match it emits the carried documents as the plan and the
+-policy artifact **without running the planner**, and on any miss —
+-`scope-missing`, `scope-schema`, `scope-head-mismatch`, `scope-tree-mismatch`,
+-`scope-base-mismatch`, `scope-malformed` — it calculates scope exactly as
+-before and names the code in the summary's `scope source` row. The job
+-materializes the pinned Rust toolchain (`rustup show`) only on that miss,
++The **scope receipt** (`refs/notes/ci-local/scope`, schema version 1) is
++retired. It used to carry what the planner selected for one committed
++`base..head`; now nothing records, publishes, fetches, or adopts one. The
++hook publishes no scope receipt in any mode, the scope job's notes fetch
++excludes the ref (and the R2 path fetches no notes at all), and every request
++calculates its own scope, even when a receipt on the head would match its
++`{base, head, tree, event, generation}` exactly. Historical receipts stay on
++the remote, unread.
++
++The scope job materializes the pinned Rust toolchain (`rustup show`)
+ immediately before the selection run that reads `cargo metadata --no-deps
+ --offline` (workspace members only: no registry or git download, so it needs
+-the pinned toolchain and the prebuilt helper but no dependency cache); a hit is
+-Python and jq end to end and sets up no toolchain (R9). Whichever way the
+-scope was sourced, the summary's `validation environments`, `reused passing
+-cells`, and `cells retained (evidence incomplete or rejected)` rows report
+-which `refs/notes/ci-local/<environment>` refs the verifier consulted and
+-which matched, the cells reused from a pass, and the refusals by code — read
+-from the written plan, so they
+-describe exactly what the fan-out sees. `workflow_dispatch` never consults it. When a matching receipt is combined
+-with accepted validation cells, selection still never runs: the accepted set is
+-applied to the carried plan (`affected_scope.py --apply-to`, which reads no
+-manifest, policy, or environment table) and `scope.json` is re-projected from
+-the result. Only a cell's execution, origin, state, and evidence, plus the
+-fields derived from them (`accepted_evidence`, `evidence_rejections`,
+-`prohibited_cells`, `job_estimate`, `change_class`, `preflight_os`,
+-`preflight_reason`), can differ from the receipt; every other execution
+-attribute reaches the fan-out as the hook resolved it. The same operation
+-applies evidence on a scope miss, after the one selection run.
+-
+-**Planned: published selections replace the scope receipt.** A single change
+-will switch every planner caller to the Rust `ci-planner` and retire the
+-receipt. After it, a calculated selection (the plan before evidence and local
++the pinned toolchain and the prebuilt helper but no dependency cache). The
++summary's `scope source` row names how the plan was calculated, and its
++`validation environments`, `reused passing cells`, and `cells retained
++(evidence incomplete or rejected)` rows report which
++`refs/notes/ci-local/<environment>` refs the verifier consulted and which
++matched, the cells reused from a pass, and the refusals by code — read from
++the written plan, so they describe exactly what the fan-out sees.
++`workflow_dispatch` consults no validation evidence. Accepted validation cells
++are applied after the one selection run (`affected_scope.py --apply-to`, which
++reads no manifest, policy, or environment table) and `scope.json` is
++re-projected from the result.
++
++**Planned: published selections.** A single change will switch every planner
++caller to the Rust `ci-planner`. After it, a calculated selection (the plan before evidence and local
+ bans) is published by the protected ingestion job to
+ `rb/plans/sha256/{digest}`, and a lookup record at
+ `rb/plans/context/sha256/{context-digest}.json` names it for one complete
+ planning context. A host carries its committed selection in an
+-`evidence/inbox/{id}` submission instead of the note. A hit still verifies
++`evidence/inbox/{id}` submission. A hit still verifies
+ current evidence per cell and re-projects the dispatch outputs. Any miss,
+ including a conflict marker at `rb/plans/conflicts/sha256/{context-digest}.json`,
+-calculates scope as a receipt miss does today. Until that change lands, the
+-receipt described above is the only reuse path. See
++calculates scope as every request does today. Until that change lands, no
++plan is reused. See
+ [What the planner decides](../../docs/topics/ci-cd.md#what-the-planner-decides).
+ 
+ The **validation receipt** is what a host measured. The pre-push hook runs
+@@ -313,9 +291,8 @@ always. A dirty checkout or an override replans from the working tree for
+ wider feedback and publishes nothing. It uses `sniff os --json` to identify macOS, Linux, native Windows,
+ or WSL2. For a clean outgoing `HEAD` it publishes a **validation receipt** under
+ `refs/notes/ci-local/<environment>`: schema version 2, carrying the reviewed
+-base (the same base as the scope receipt — a pull request's target tip, never
+-a merge base with `origin/main`), head, tree, the scope receipt's plan
+-identity, and one record per `{package, gate}` cell that this run executed with its
++base (the reviewed plan's base — a pull request's target tip, never a merge
++base with `origin/main`), head, tree, the reviewed plan's identity, and one record per `{package, gate}` cell that this run executed with its
+ outcome, exit code, completion, test counts, duration, gate-input identity,
+ backend proof, and bounded failure detail. Those records come from the JUnit
+ report each canonical tier recipe already stages, so a receipt reports what the
+@@ -331,7 +308,7 @@ failure is retained for diagnosis and refused with `failed-cell`; a gate that
+ produced no report is recorded `partial` and is not reusable, so a compile
+ failure cannot pass for a tested cell. An override
+ (`RUSTY_BISCUIT_PRE_PUSH_AREAS`) or a dirty tree publishes no validation
+-receipt (the scope receipt still goes out), and so does a run in which every
++receipt, and so does a run in which every
+ recordable cell was already covered; every withheld receipt is announced with
+ its reason on stderr.
+ 
+@@ -1468,9 +1445,7 @@ still returns `change_class` and that is still what sets preflight breadth.
+ 
+ Both readers consume that one field and neither re-derives it — `ci-plan`
+ renders it in the terminal through the `TerminalRenderable` components, and
+-`ci-reporting` renders it as GitHub Markdown. A scope receipt written against
+-version 2 is refused once with the existing `scope-schema` reason and one fresh
+-calculation follows; it is never upgraded in place.
++`ci-reporting` renders it as GitHub Markdown.
+ 
+ ## CI's own tooling
+ 
+diff --git a/.github/ci/schemas/README.md b/.github/ci/schemas/README.md
+index 971fa0c7d6ef89487e023cc9255c49d3e8977e02..c82923e86787c7c30ac72bad075e85a9cf81cea1 100644
+--- a/.github/ci/schemas/README.md
++++ b/.github/ci/schemas/README.md
+@@ -10,7 +10,7 @@ is also their validator.
+ | Validation receipt | 2 | the pre-push hook, `scripts/cross-check.sh` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
+ | Observation collection | 3 | the pre-push hook and `scripts/cross-check.sh`, through `scripts/ci/observation_notes.py` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
+ | Coverage certification | 1 | protected ingestion: `evidence-ingest.yml`'s `certify` job, through `evidence-client anchors certify` | the anchor store and `evidence-client anchors read`, the planner (`--anchors`) |
+-| Scope receipt | 1 | the pre-push hook (`local_evidence.py scope-record`) | `ci.yml` through `local_evidence.py scope-verify` |
++| Scope receipt | 1 (retired) | nothing; the pre-push hook once wrote it (`local_evidence.py scope-record`) | nothing live; the readers remain for existing notes |
+ | Expected manifest | 2 | `just _expected_manifest`, on the execution target | `scripts/ci/completion.py` |
+ | Completion record | 1 | `scripts/ci/completion.py`, on success only | the area's `ci-rollup verdict` |
+ 
+@@ -508,6 +508,11 @@ require proof those producers do not yet write.
+ 
+ ## Scope receipt
+ 
++> **Retired.** The pre-push hook no longer publishes a scope receipt and no
++> workflow fetches or adopts one: CI's notes fetch excludes
++> `refs/notes/ci-local/scope`, and every request calculates its own scope.
++> The format below is kept so an existing note can still be read as history.
++
+ What the planner selected for one committed `base..head`, published on
+ `refs/notes/ci-local/scope` — one ref for every host, since scope is
+ OS-independent — and bound to the exact `{base, head, tree}`. It carries two
+@@ -527,13 +532,13 @@ and head, and that the projection carries every key the workflow reads
+ (`SCOPE_PROJECTION_FIELDS`) and the plan's packages. The identity comparison
+ is the verifier's, in R3's order: schema, head, tree, base, then structure.
+ 
+-CI reads it from the event head only and, on a hit, writes both documents out
+-in place of running the planner; verified validation evidence is then applied
+-to the carried plan (`affected_scope.py --apply-to`) and the projection is
+-re-derived from the result, still without selection. A plan schedules the
+-environments of the event it was planned for (its optional `event`), so
+-`scope-verify --event` refuses a receipt planned for another event, or for
+-none. Its miss codes are `SCOPE_REJECTIONS`
++While the transport was live, CI read it from the event head only and, on a
++hit, wrote both documents out in place of running the planner; verified
++validation evidence was then applied to the carried plan (`affected_scope.py
++--apply-to`) and the projection re-derived from the result, still without
++selection. A plan schedules the environments of the event it was planned for
++(its optional `event`), so `scope-verify --event` refuses a receipt planned
++for another event, or for none. Its miss codes are `SCOPE_REJECTIONS`
+ (`scope-missing`, `scope-schema`, `scope-head-mismatch`, `scope-tree-mismatch`,
+ `scope-base-mismatch`, `scope-event-mismatch`, `scope-malformed`), kept apart
+ from the cell rejections below because they refuse a whole document rather
+diff --git a/.github/workflows/_package-ci.yml b/.github/workflows/_package-ci.yml
+index 9855c7713fe0b970597cb6cd85d4c1fcac6c1264..a31a44bd718dc7fe9a67e49d0c84174e193cf468 100644
+--- a/.github/workflows/_package-ci.yml
++++ b/.github/workflows/_package-ci.yml
+@@ -21,7 +21,7 @@ name: Package checks
+ # non-executing, or mismatched row with a coded reason before anything runs.
+ # No job here reads `.github/ci/environments.json`, a Cargo manifest, or a
+ # package policy block: the plan is the one document that decides what runs,
+-# and a run that carried a scope receipt has no checkout to re-derive it from.
++# and no job here re-derives it from the checkout.
+ #
+ # `environment` is NOT `os`. Windows, macOS, and Linux are operating systems;
+ # WSL2 is a distinct supported Linux environment that a Windows runner HOSTS.
+diff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml
+index 727fc3d8a7216682bdec28db31715bb0de652dd4..d70171d2c39005d91ed3dadfcca55b5c5547647d 100644
+--- a/.github/workflows/ci.yml
++++ b/.github/workflows/ci.yml
+@@ -503,18 +503,14 @@ jobs:
+               echo "attempt_bound=false"
+             } >>"$GITHUB_OUTPUT"
+           fi
+-      # On the R2 path only the scope receipts still live in notes.
++      # The Git-note path's evidence: every environment's notes ref. The
++      # retired scope-receipt ref is excluded; no plan is read from notes.
++      # The R2 path reads no notes at all.
+       - name: Fetch local test evidence
++        if: needs.validation.outputs.authority == 'notes'
+         continue-on-error: true
+         shell: bash
+-        env:
+-          AUTHORITY: ${{ needs.validation.outputs.authority }}
+-        run: |
+-          if [[ "$AUTHORITY" == "r2" ]]; then
+-            git fetch origin '+refs/notes/ci-local/scope:refs/notes/ci-local/scope'
+-          else
+-            git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*'
+-          fi
++        run: git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*' '^refs/notes/ci-local/scope'
+       # The pinned client, on the R2 path only; nothing on the Git-note path
+       # needs it. The action and its pin are provisioned with the bucket.
+       - name: Set up the evidence client
+@@ -740,8 +736,7 @@ jobs:
+           fi
+ 
+           # The event decides which environments are planned
+-          # (`environments.json` `events`); a scope receipt planned for
+-          # another event is refused below for the same reason.
++          # (`environments.json` `events`).
+           event_args=(--event "$planner_event")
+           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
+             event_args+=(--all-environments)
+@@ -757,20 +752,10 @@ jobs:
+           fi
+           scope_args=(--repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}" --plan-out resolved-plan.json --base "$base" --head "$head" "${event_args[@]}" "${scope_args[@]}")
+ 
+-          # A scope receipt on refs/notes/ci-local/scope that binds this pull
+-          # request's exact {base, head, tree} IS the plan: selection never
+-          # runs again for it, with or without validation evidence. Any miss
+-          # — no note, another schema, head, tree, base, or event, or a
+-          # malformed document — calculates scope exactly as before. Only an
+-          # ordinary pull request consults the note: a scoped request plans
+-          # from its anchors (a receipt planned one push's diff and cannot
+-          # cover a replaced request's changes), and a full run has no
+-          # comparison base. A receipt is planned for the event's own
+-          # environments, so a `ci:all-os` pull request never takes one: the
+-          # hook publishes a receipt on every push, and taking it silently
+-          # dropped the label. A receipt whose plan is not the generation
+-          # this run plans misses too.
+-          local_scope=0
++          # Every request calculates its own scope. The scope receipts on
++          # refs/notes/ci-local/scope are retired and historical: this job
++          # neither fetches nor consults one, so a receipt that matches this
++          # request's {base, head, tree, event, generation} plans nothing.
+           scope_source="CI (no comparison base)"
+           if (( ${#release_args[@]} )); then
+             scope_source="CI (trusted release comparison)"
+@@ -783,37 +768,21 @@ jobs:
+           elif [[ "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
+             scope_source="CI (ci:all-os plans every environment)"
+           elif [[ -n "$base" && ! "$base" =~ ^0+$ ]]; then
+-            if python3 scripts/ci/local_evidence.py scope-verify \
+-                --base "$base" --head "$head" --event "$EVENT_NAME" "${generation_args[@]}" \
+-                --plan-out resolved-plan.json --scope-out scope.json \
+-                --reason-out scope-reason.txt; then
+-              local_scope=1
+-              scope_source="local (refs/notes/ci-local/scope @ ${head:0:9})"
+-            else
+-              reason="$(cat scope-reason.txt 2>/dev/null || true)"
+-              scope_source="CI fallback (${reason:-scope-verify failed})"
+-            fi
++            scope_source="CI (pull request diff)"
+           fi
+-          if (( local_scope )); then
+-            scope_json="$(cat scope.json)"
++          # Selection reads `cargo metadata`, so this is the one place the
++          # scope job needs Rust: a runner without the pinned toolchain
++          # installs it here and nowhere else.
++          rustup show
++          # Only an anchored plan reads evidence while it plans: its
++          # inherited-cell probe reopens a cell whose current evidence
++          # failed or conflicts. Every other plan reads no credential.
++          if [[ -f coverage-anchors.json ]]; then
++            scope_json="$(BISCUIT_CI_EVIDENCE_AUTHORITY="$AUTHORITY" python3 "$planner" "${scope_args[@]}")"
+           else
+-            # Selection reads `cargo metadata`, so this is the one place the
+-            # scope job needs Rust: a runner without the pinned toolchain
+-            # installs it here and nowhere else. A receipt hit never reaches
+-            # this branch — scope-verify, verify --cells, --apply-to, jq, and
+-            # the summary need no toolchain (R9: the valid-receipt path pays
+-            # for no Rust it does not use).
+-            rustup show
+-            # Only an anchored plan reads evidence while it plans: its
+-            # inherited-cell probe reopens a cell whose current evidence
+-            # failed or conflicts. Every other plan reads no credential.
+-            if [[ -f coverage-anchors.json ]]; then
+-              scope_json="$(BISCUIT_CI_EVIDENCE_AUTHORITY="$AUTHORITY" python3 "$planner" "${scope_args[@]}")"
+-            else
+-              scope_json="$(env -u GH_TOKEN -u GITHUB_TOKEN -u EVIDENCE_R2_READ_ENDPOINT -u EVIDENCE_R2_READ_BUCKET \
+-                -u EVIDENCE_R2_READ_ACCESS_KEY_ID -u EVIDENCE_R2_READ_SECRET_ACCESS_KEY \
+-                python3 "$planner" "${scope_args[@]}")"
+-            fi
++            scope_json="$(env -u GH_TOKEN -u GITHUB_TOKEN -u EVIDENCE_R2_READ_ENDPOINT -u EVIDENCE_R2_READ_BUCKET \
++              -u EVIDENCE_R2_READ_ACCESS_KEY_ID -u EVIDENCE_R2_READ_SECRET_ACCESS_KEY \
++              python3 "$planner" "${scope_args[@]}")"
+           fi
+           evidence_failure=""
+           verifier_status=0
+diff --git a/docs/cicd/release-planning.md b/docs/cicd/release-planning.md
+index 84cec96cb4fdba3fd7de9299d3bc4c9ed0e31459..6633bb0808712e7b03fe5981c7031af533bb93c6 100644
+--- a/docs/cicd/release-planning.md
++++ b/docs/cicd/release-planning.md
+@@ -201,7 +201,6 @@ release edit itself causes, between H and the head:
+ 
+ `release_comparison.applied_environments` names the environments whose
+ selection was trimmed this way, and `change_inventory` still reports the
+-event's actual diff. Only the trusted planner may produce this field: a
+-scope receipt whose plan carries a `release_comparison` is never reused and
+-is refused as `scope-malformed`. The field contract is in
++event's actual diff. Only the trusted planner may produce this field, and no
++request reuses a plan: the retired scope receipt is never fetched or adopted. The field contract is in
+ [Schema versions](schema-versions.md#resolved-plan).
+diff --git a/docs/cicd/schema-versions.md b/docs/cicd/schema-versions.md
+index a28bc5abc2e14f5c495700253109f123b82b3344..4ede2a762a58bb31a28078634e2a9f0f49756fff 100644
+--- a/docs/cicd/schema-versions.md
++++ b/docs/cicd/schema-versions.md
+@@ -16,7 +16,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
+ | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
+ | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
+ | [Coverage certification](#coverage-certification) | 1 | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
+-| [Scope receipt](#scope-receipt) | 1 | `schema.py::SCOPE_RECEIPT_SCHEMA_VERSION` | — |
++| [Scope receipt](#scope-receipt) | 1 (retired: read only as history) | `schema.py::SCOPE_RECEIPT_SCHEMA_VERSION` | — |
+ | [Expected-test manifest](#expected-test-manifest) | 2 | `schema.py::EXPECTED_MANIFEST_SCHEMA_VERSION` | `ci-rollup.rs::EXPECTED_MANIFEST_SCHEMA_VERSION` stays **1** on purpose (see below) |
+ | [Completion record](#completion-record) | 1 | `schema.py::COMPLETION_RECORD_SCHEMA_VERSION` | `ci-rollup.rs::COMPLETION_RECORD_SCHEMA_VERSION` |
+ | [Result document](#result-document) (`ci-results.json`) | 5 | `ci-rollup.rs::RESULT_SCHEMA_VERSION` | — |
+@@ -166,10 +166,10 @@ release and compatibility document.
+   one number names two incompatible shapes. It has happened twice: version 4
+   and version 7 of the plan.
+ - **A plan bump never moves the receipt version.** A new plan shape isn't a
+-  reason to invalidate a cell that was already validated. The scope receipt
+-  carries the plan's version inside it (`plan_schema_version`), so an older
+-  scope receipt misses once as `scope-schema` and CI runs one fresh
+-  calculation. Nothing is ever upgraded in place.
++  reason to invalidate a cell that was already validated. The retired scope
++  receipt carries the plan's version inside it (`plan_schema_version`), so
++  its validator refuses an older one as `scope-schema`. Nothing is ever
++  upgraded in place.
+ - **Every mirror moves in the same change.** The mirrors are listed in the
+   table above. Contract tests catch most drift
+   (`the_plan_schema_version_matches_the_frozen_contract`,
+@@ -228,7 +228,7 @@ The document that describes everything one run will do. Field contract:
+ | 10/11 (amended again) | Two optional members of each `coverage_anchors` row, so certification can verify an inherited cell: `source.certification_sha256` and `source.plan_sha256` (both or neither; `null` when the source kind is `none` or `nightly-legacy`, otherwise 64 lowercase hex), the exact certification and stored plan of the anchor the row was planned from; and `inherited_probe` `{packages, cells, builds}`, the would-be inherited candidates filtered to the row's final `inherited_cells` and the packages and builds they reference, which the certifier re-evaluates against durable evidence. The current planner always writes both (a full row has `null` digests and an empty probe). No bump: absence keeps today's meaning for every reader but the certifier, which blocks the inherited cells of a row that lacks them, so an older plan loads and its environments simply do not advance until a newer plan supplies them. Certification version 1 leaves both out of `anchors_used` (`schema.certification_anchor`). | — |
+ | 10/11 (amended for releases) | The optional top-level `release_comparison` `{head, outcome, reason, applied_environments, pr?, base?, verdict?, path?}`, present only when the planner was given a release comparison (`affected_scope.py --release-comparison FILE --release-guard GUARD`) that is not an ordinary change. `outcome` is `conforming` (reason `verified`), `rejected` (`guard-rejected`, `package-selection`, or `changelog-input`, which alone carries `path`, the changelog compiled code embeds or a test reads), or `unavailable` (the forge comparison's `record-missing`, `record-invalid`, `association-mismatch`, `stale-base`, or `tree-mismatch`, or the planner's `comparison-unavailable`). `conforming` and `rejected` carry `pr`, `base` (the tested commit H), and `verdict`, the `release-guard check` result with its packages sorted by name, its paths sorted, and its violations sorted; `unavailable` carries no verdict and omits `pr` when the comparison never identified one. `head` equals the plan's head, and `applied_environments` (sorted, all in the plan's table) names the environments whose selection read only the range before H, so it is non-empty only on `conforming`. The plan's `change_inventory` still reports the event's actual diff. A present `null` is invalid. A scope receipt whose plan carries the field is refused as `scope-malformed`, because only the trusted planner may project it; the `--apply-to` overlay keeps it unchanged. No bump: absence means an ordinary plan, every other plan is byte-identical, and `validate_resolved_plan` checks the field against the plan it rides in; `schema.py::RESOLVED_PLAN_FIELDS`, `RELEASE_COMPARISON_FIELDS`, `RELEASE_COMPARISON_REASONS`, and the `release_verdict` tables in `.github/ci/schemas/contract.json` moved with it. | — |
+ 
+-A scope receipt from any earlier generation misses once as `scope-schema`.
++The scope receipt validator refuses a receipt from any earlier generation as `scope-schema`.
+ 
+ ## Validation receipt
+ 
+@@ -286,9 +286,14 @@ anchor reasons are in the
+ 
+ ## Scope receipt
+ 
+-What the planner selected for one exact `{base, head, tree}`. The hook publishes
+-it under `refs/notes/ci-local/scope`, and CI adopts it as the plan on an exact
+-match.
++What the planner selected for one exact `{base, head, tree}`. The hook used to
++publish it under `refs/notes/ci-local/scope`, and CI adopted it as the plan on
++an exact match.
++
++It is **retired**: the hook no longer writes it, and no workflow fetches or
++adopts it (CI's notes fetch excludes the ref), so every request calculates its
++own scope. `schema.py` and `local_evidence.py` keep the format's validator so
++an existing note can still be read as history.
+ 
+ | Version | Change | Source |
+ |---|---|---|
+diff --git a/docs/dependencies.md b/docs/dependencies.md
+index c8ba004ae44bf431ac511df0b84b4294dfe88c18..c3cf137671ca25ea59be5a5c82d8cfc7abbbfe8a 100644
+--- a/docs/dependencies.md
++++ b/docs/dependencies.md
+@@ -78,7 +78,7 @@
+   `Win32_System_Console`, `Win32_System_JobObjects`,
+   `Win32_System_Threading`). gix does the repository reads; git2 covers only
+   the writes gix 0.90 has no API for (a detached linked worktree for a
+-  committed-tree review, a scope note). `libc` and `windows-sys` let
++  committed-tree review, and a notes write the hook no longer calls). `libc` and `windows-sys` let
+   `ci-push` own its children's process tree and signals. It carries the
+   `libgit2-sys >=0.18.3, <0.18.6` ceiling that sniff and tree-hugger carry,
+   because sniff's `hyperpolyglot` links `pcre2-sys` and a newer bundled
+diff --git a/docs/topics/ci-cd.md b/docs/topics/ci-cd.md
+index 141dec682a764eb14c17057fdd056293a04c3c29..f9dcdba993d809e900395fd85cb6945af4b3d776 100644
+--- a/docs/topics/ci-cd.md
++++ b/docs/topics/ci-cd.md
+@@ -47,7 +47,7 @@ that qualifying prior passing evidence already covers is skipped, a cell whose n
+ evidence is a failure is rerun, and lint runs as always; a checkout that is dirty when the push
+ starts or just before the gates (or whose HEAD or status cannot then be read), or an
+ `RUSTY_BISCUIT_PRE_PUSH_AREAS` override, replans from the working tree for wider feedback and
+-publishes no validation outcomes. Committed scope receipts remain independent of that validation.
++publishes no validation outcomes.
+ A docs-only push gates nothing unless a test reads a changed document, in which
+ case it runs that test alone ([test inputs](../cicd/test-inputs.md)). Before any gate, the hook reviews every branch update
+ the push carries, in order — each revision's COMMITTED tree (its own planner, manifests, and
+@@ -59,13 +59,11 @@ prohibited environment would still execute; reused or absent cells satisfy it.
+ `just ci-local --plan` is the working-tree preview of that review; the two differ exactly when
+ the checkout is dirty.
+ 
+-Before any gate, and in every mode, the hook publishes a **scope receipt** under
+-`refs/notes/ci-local/scope`: the resolved plan and `scope.json` projection for the COMMITTED
+-`base..head` (never unstaged or untracked files), bound to the exact base, head, and tree. CI's
+-scope job takes a matching receipt as its plan without running the planner or setting up a Rust
+-toolchain, falls back to its own calculation on any miss (materializing the toolchain only then)
+-and says which (`scope-missing`, `scope-base-mismatch`, ...), and ignores it on
+-`workflow_dispatch`. Its summary also lists the validation environments consulted and matched, the
++Before any gate, and in every mode, the hook reviews the resolved plan for the COMMITTED
++`base..head` (never unstaged or untracked files). It publishes no **scope receipt**: those
++documents on `refs/notes/ci-local/scope` are retired, so the hook neither records nor pushes one,
++and CI's scope job never fetches or adopts one, even one that matches the request exactly; every
++request calculates its own scope. The scope job's summary lists the validation environments consulted and matched, the
+ cells reused from passing evidence and the refusals by code. A failing receipt is retained for diagnosis but never suppresses execution. The base is the one the CI event will compare with: the remote's
+ current `main` for a push to `main` (`github.event.before`); otherwise — `ci.yml` fires
+ `pull_request` for every target branch — the current remote tip of each open pull request's target
+@@ -75,14 +73,12 @@ against the remote's `main` when no pull request is open. A target branch the sa
+ updates is reviewed in both states its run can see — the current tip and the incoming revision —
+ and a target the push deletes leaves the pull request no base, so that update is blocked. A pull
+ request opened from the web UI is
+-a trigger no hook reviews, which is why the provisional plan is constrained too. The receipt binds
+-the first context's base even when that target advanced past the branch point. Other contexts
+-calculate their own scope; an all-zero comparison base publishes no scope receipt.
++a trigger no hook reviews, which is why the provisional plan is constrained too.
+ 
+ The hook uses `sniff` to identify macOS, Linux, native Windows, or WSL2 and publishes a
+ **validation receipt** — schema version 2, carrying the
+-reviewed base (the scope receipt's: a pull request's target tip, never a merge base with
+-`origin/main`), head, tree, and the scope receipt's plan identity plus one record per
++reviewed base (a pull request's target tip, never a merge base with
++`origin/main`), head, tree, and the reviewed plan's identity plus one record per
+ `{package, gate}` cell that this run executed with its
+ outcome, exit code, completion, test counts, duration, gate-input identity, backend proof, and
+ bounded failure detail. Those records come from the JUnit report each canonical tier recipe
+@@ -158,7 +154,7 @@ while leaving the policy expecting a CI result was the PR #76 seven-cell regress
+ The hook is controlled by `RUSTY_BISCUIT_PRE_PUSH`:
+ 
+ - `auto` — `strict` when the push itself starts a CI run (an update of `main`, or of a branch with an open pull request), otherwise `scope-only` (the default)
+-- `scope-only` — resolve and print the plan, publish the scope receipt, run no gate, publish no outcomes, exclude no CI cells
++- `scope-only` — resolve and print the plan, run no gate, publish no outcomes, exclude no CI cells
+ - `off` — deprecated alias of `scope-only`
+ - `warn` — test failures do not block the push; scope-review and execution-constraint errors still do
+ - `strict` — run and block the push on failure
+@@ -346,11 +342,10 @@ flowchart TD
+ | --- | --- | --- | --- |
+ | Reuse during the review | `local_evidence.py verify` | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope, in the inbox and the bucket; none when the activation decision is `refused` |
+ | Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then submitted to the public inbox; nothing is staged when the decision is `refused` |
+-| Scope receipt | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` |
++| Scope receipt | retired: none | retired: none | retired: none |
+ | Execution constraints | enforced | enforced | enforced |
+ 
+-Scope receipts are not part of the move and keep their notes ref in every
+-state. Under `r2` the hook reads no `refs/notes/ci-local/<environment>` ref,
++No state records or publishes a scope receipt. Under `r2` the hook reads no `refs/notes/ci-local/<environment>` ref,
+ and it hands `affected_scope.py --apply-to` the same two files the Python
+ verifier wrote: the accepted cells and the rejections.
+ 
+@@ -414,9 +409,8 @@ flowchart LR
+     Launcher --> CiPush[ci-push]
+     CiPush --> Review["review every update<br/>(all modes)"]
+     Review -->|blocked| Refuse[push refused]
+-    Review --> Scope[publish scope receipt]
+-    Scope -->|scope-only, or auto with no CI run| Pass[push continues]
+-    Scope -->|strict / warn, or auto starting a run| Gates["just pre-push"]
++    Review -->|scope-only, or auto with no CI run| Pass[push continues]
++    Review -->|strict / warn, or auto starting a run| Gates["just pre-push"]
+     Gates --> Validation[publish validation receipt]
+     Validation --> Pass
+ ```
+@@ -834,7 +828,7 @@ The step publishes these scope job outputs:
+ 
+ | Output | Values | Used for |
+ |---|---|---|
+-| `plan_generation` | `10` or `11` | `11` adds `--plan-generation 11` to the planner, the scope-receipt check, and the evidence overlay; `10` passes no flag |
++| `plan_generation` | `10` or `11` | `11` adds `--plan-generation 11` to the planner and the evidence overlay; `10` passes no flag |
+ | `evidence_proof` | `legacy` or `attempt-proof` | the `evidence-proof` input of every producer workflow |
+ | `evidence_credit` | `true` or `false` | `false` runs no verifier, so every planned cell executes |
+ | `evidence_writes` | `true` or `false` | the `evidence-writes` input of every producer workflow, and the refusal marker below; `false` when the decision is `refused` |
+@@ -849,10 +843,6 @@ The scope summary shows the decision in one row, for example:
+ 
+ What each decision changes in the scope job:
+ 
+-- **A hook scope receipt of another generation is a miss.** The hook may
+-  have planned under a different decision, so `local_evidence.py
+-  scope-verify --plan-generation N` refuses a receipt whose plan is not
+-  version `N` (`scope-schema`), and the scope is calculated afresh.
+ - **Credit refused.** No verifier runs. The summary's evidence-processing row
+   and a warning read `evidence credit refused: <reason>`, and nothing is
+   reused, the same path a failed verifier takes. If the activation step
+@@ -1509,8 +1499,9 @@ how a calculated selection is reused:
+   disables reuse for that context.
+ - A missing, invalid, stale, or conflicting candidate costs a recalculation; it never removes
+   work. An invalid request fails the scope job before dispatch.
+-- The scope receipt on `refs/notes/ci-local/scope` stays the reuse path until the change that
+-  switches every planner caller at once. After that change nothing reads or writes the note.
++- Until the change that switches every planner caller at once, no selection is reused: every
++  request calculates its own scope. The retired scope receipts on `refs/notes/ci-local/scope`
++  are never read or written.
+ 
+ ```mermaid
+ flowchart TD
+@@ -2097,8 +2088,6 @@ repository-relative spelling, sorted, de-duplicated, and bucketed exhaustively i
+ contributes one logical path; `--all` records no diff inventory rather than an empty list that
+ would read as "nothing changed". It is a sibling of `change_class`, not a replacement, and both
+ readers — `ci-plan` in the terminal, `ci-reporting` in GitHub Markdown — consume the one field.
+-A scope receipt written against version 2 is refused once with the existing `scope-schema` reason
+-and one fresh calculation follows.
+ 
+ ### Layer 3 — Specialized runtime contracts
+ 
+diff --git a/scripts/ci-push/evidence.rs b/scripts/ci-push/evidence.rs
+index f46ae9fe4c78655482c935b6266a63b498b1e883..5de0cc15317a5425ee8d4c35e2b715b8075314bb 100644
+--- a/scripts/ci-push/evidence.rs
++++ b/scripts/ci-push/evidence.rs
+@@ -1,13 +1,11 @@
+-//! What a push may publish: HEAD's scope receipt after a successful review,
+-//! and a validation receipt after a complete run of the gates on exactly the
+-//! outgoing tree.
++//! What a push may publish: a validation receipt after a complete run of the
++//! gates on exactly the outgoing tree.
+ //!
+-//! The two prove different things. Scope describes the committed tree and
+-//! never depends on the checkout or the gates. Validation describes what the
+-//! gates ran, so it is withheld (with its reason printed) whenever the run
+-//! may not have been the outgoing tree's or may not have finished. Reports
+-//! move to their durable home before a receipt names them; publication
+-//! failures are advisory, because CI then calculates and executes itself.
++//! Validation describes what the gates ran, so it is withheld (with its
++//! reason printed) whenever the run may not have been the outgoing tree's or
++//! may not have finished. Reports move to their durable home before a
++//! receipt names them; publication failures are advisory, because CI then
++//! executes itself.
+ //!
+ //! A reusable run is one the gates ran in a private worktree of HEAD under a
+ //! capture bound before launch ([`super::capture`]); that worktree, not the
+@@ -18,8 +16,9 @@
+ //! (`paused`), or a create-only public Git inbox submission (`r2`). Under
+ //! `paused` and `r2` the bundle is staged by `capture::finish`, in the
+ //! cell-record generation the push's activation selects; an activation that
+-//! refuses writes withholds the receipt instead. Scope receipts stay on their
+-//! notes ref in every state.
++//! refuses writes withholds the receipt instead. The retired scope receipt
++//! (`refs/notes/ci-local/scope`) is neither recorded nor published in any
++//! state: CI calculates every request's scope itself.
+ 
+ use std::ffi::OsString;
+ use std::path::{Path, PathBuf};
+@@ -41,8 +40,6 @@ use super::capture::{self, Capture};
+ use super::review::{FirstContext, PushReview};
+ use super::{Diagnostic, Flow, GateRun, HelperError, WithholdReason};
+ 
+-/// The notes ref HEAD's scope receipt is published on.
+-pub const SCOPE_NOTES_REF: &str = "refs/notes/ci-local/scope";
+ /// The staging subdirectory the gates write reports into.
+ pub(super) const REPORTS_DIRECTORY: &str = "reports";
+ /// `BISCUIT_CI_SCOPE_OUT` and `BISCUIT_CI_PLAN_OUT` of the gates.
+@@ -59,17 +56,6 @@ const MANIFEST: &str = "manifest.jsonl";
+ /// Overrides the durable evidence root (default `<home>/.rusty-biscuit/ci-evidence`).
+ pub const EVIDENCE_DIRECTORY_VARIABLE: &str = "BISCUIT_CI_EVIDENCE_DIR";
+ 
+-/// The fate of HEAD's scope receipt.
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub enum ScopePublication {
+-    /// No receipt was recorded (no HEAD context, an all-zero base, a refused
+-    /// recording, or a blocked review).
+-    NotRecorded,
+-    Published { base: ObjectId },
+-    /// Recorded locally but not attached or pushed; CI plans itself.
+-    Failed { base: ObjectId, message: String },
+-}
+-
+ /// The fate of the validation receipt once the gates ran.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum Validation {
+@@ -114,35 +100,6 @@ pub fn ci_environment(os: &OsType, kernel: &str) -> Option<&'static str> {
+     }
+ }
+ 
+-/// Attaches and pushes HEAD's scope receipt, if the review recorded one.
+-pub(super) fn publish_scope(flow: &mut Flow<'_, '_>, remote_name: &str, review: &PushReview) {
+-    let Some(receipt) = &review.scope_receipt else {
+-        return;
+-    };
+-    let head = short(review.head);
+-    let base = short(receipt.base);
+-    let published = std::fs::read(&receipt.path)
+-        .map_err(|error| format!("cannot read {}: {error}", receipt.path.display()))
+-        .and_then(|bytes| flow.session.publish_scope_note(&bytes, review.head));
+-    flow.report.outcome.scope = match published {
+-        Ok(()) => {
+-            flow.info(format!(
+-                "Published scope evidence for {head} (base {base}) on {SCOPE_NOTES_REF}."
+-            ));
+-            ScopePublication::Published { base: receipt.base }
+-        }
+-        Err(message) => {
+-            flow.say(Diagnostic::Advisory(format!(
+-                "Scope evidence PUBLICATION failed for {head} (calculated against {base}, not published to {remote_name}); CI will calculate scope itself. {message}"
+-            )));
+-            ScopePublication::Failed {
+-                base: receipt.base,
+-                message,
+-            }
+-        }
+-    };
+-}
+-
+ /// Decides, retains, records, and publishes the validation receipt of a
+ /// gate run. Returns `false` when the staged reports could not be retained,
+ /// so the caller keeps the staging directory for the developer to read.
+diff --git a/scripts/ci-push/git.rs b/scripts/ci-push/git.rs
+index 66baca05da5bf778369f2a2e60d1c9ce91708806..1f54f3456c25e34a5adacb66be2b63aa87ceccf0 100644
+--- a/scripts/ci-push/git.rs
++++ b/scripts/ci-push/git.rs
+@@ -1,4 +1,4 @@
+-//! Repository reads, the committed two-tree diff, scope-note writes, and the
++//! Repository reads, the committed two-tree diff, Git note writes, and the
+ //! remote transport boundary.
+ //!
+ //! Three Git implementations meet here, each where only it fits:
+@@ -8,8 +8,9 @@
+ //!   committed `base..head` tree diff. sniff's own `changed_paths` unions the
+ //!   checkout's status into that diff and loses rename classification, so it
+ //!   cannot stand in for `git diff --name-status BASE HEAD`.
+-//! - **git2** writes the scope note ([`attach_note`]): gix 0.90 has no notes
+-//!   write API. Runtime worktrees are git2 too, in [`super::worktree`].
++//! - **git2** writes a Git note ([`attach_note`]): gix 0.90 has no notes
++//!   write API. The hook no longer calls it: the scope receipt it wrote is
++//!   retired. Runtime worktrees are git2 too, in [`super::worktree`].
+ //! - **The Git CLI** runs only `ls-remote`, `fetch`, and `push`
+ //!   ([`TransportCommand`]), because those must honor the user's own
+ //!   transport configuration (credential helpers, SSH config, `insteadOf`
+@@ -858,7 +859,7 @@ impl fmt::Display for TransportError {
+ 
+ impl std::error::Error for TransportError {}
+ 
+-/// A scope-note write failed.
++/// A note write failed.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub enum NoteError {
+     /// The document is empty once Git's note cleanup is applied; Git would
+diff --git a/scripts/ci-push/host.rs b/scripts/ci-push/host.rs
+index 4e28d72642c988aac3342ac2fd6f463dd5e4b990..00da6170d1ee413c582e5434af6adcc02087a48a 100644
+--- a/scripts/ci-push/host.rs
++++ b/scripts/ci-push/host.rs
+@@ -11,10 +11,10 @@ use chrono::NaiveDate;
+ use evidence_client::recording::capture::{CheckoutInspector, GitCheckout, HostFacts, HostPlatform};
+ use gix::ObjectId;
+ 
+-use super::evidence::{SCOPE_NOTES_REF, ci_environment};
++use super::evidence::ci_environment;
+ use super::git::{
+     CommandOutput, CommandRunner, GitError, HeadIdentity, Remote, RemoteTipError, Repository,
+-    TransportCommand, attach_note,
++    TransportCommand,
+ };
+ use super::process::{CancelSignal, Cancellation, ChildCommand, Completed, ProcessError, Termination};
+ use super::python::PythonSelectionError;
+@@ -213,11 +213,6 @@ impl PushSession for HostSession<'_> {
+         crate::ci_plan_render::render_document(plan, terminal)
+     }
+ 
+-    fn publish_scope_note(&mut self, receipt: &[u8], head: ObjectId) -> Result<(), String> {
+-        attach_note(&mut self.remote, SCOPE_NOTES_REF, receipt, head).map_err(|error| error.to_string())?;
+-        self.remote.push_ref(SCOPE_NOTES_REF).map_err(|error| error.to_string())
+-    }
+-
+     fn run_gates(
+         &mut self,
+         cwd: &Path,
+diff --git a/scripts/ci-push/integration/evidence_fixture.rs b/scripts/ci-push/integration/evidence_fixture.rs
+index 9f9a782add28ccbb1a626c685a121b52e01cff79..1b88e84ce3f12d2b3c5e1abafc581e5c969a7a4a 100644
+--- a/scripts/ci-push/integration/evidence_fixture.rs
++++ b/scripts/ci-push/integration/evidence_fixture.rs
+@@ -862,11 +862,6 @@ impl Evidence {
+         format!("refs/notes/ci-local/{}", self.environment)
+     }
+ 
+-    /// The scope receipt on `commit` in the checkout.
+-    pub fn scope_receipt(&self, commit: git2::Oid) -> Option<Value> {
+-        note(&self.repo, "refs/notes/ci-local/scope", commit)
+-    }
+-
+     /// The validation note on `commit` in the checkout.
+     pub fn local_validation(&self, commit: git2::Oid) -> Option<Value> {
+         note(&self.repo, &self.validation_ref(), commit)
+@@ -877,11 +872,6 @@ impl Evidence {
+         note(&self.origin, &self.validation_ref(), commit)
+     }
+ 
+-    /// The scope receipt on `commit` as it sits on the bare remote.
+-    pub fn remote_scope_receipt(&self, commit: git2::Oid) -> Option<Value> {
+-        note(&self.origin, "refs/notes/ci-local/scope", commit)
+-    }
+-
+     pub fn remote_has_ref(&self, name: &str) -> bool {
+         git2::Repository::open_bare(&self.origin)
+             .unwrap()
+@@ -918,27 +908,6 @@ impl Evidence {
+         );
+     }
+ 
+-    /// `schema.identity(schema.canonical(receipt["plan"]))`, from the
+-    /// checkout's committed (real) `schema.py`.
+-    pub fn plan_identity(&self, scope_receipt: &Value) -> String {
+-        let file = self.root().join("scope-receipt-for-identity.json");
+-        std::fs::write(&file, scope_receipt.to_string()).unwrap();
+-        let output = self
+-            .python_command()
+-            .arg("-c")
+-            .arg("import json, sys; sys.path.insert(0, sys.argv[2]); import schema; print(schema.identity(schema.canonical(json.load(open(sys.argv[1]))['plan'])))")
+-            .arg(&file)
+-            .arg(self.repo.join("scripts").join("ci"))
+-            .output()
+-            .unwrap();
+-        assert!(
+-            output.status.success(),
+-            "{}",
+-            String::from_utf8_lossy(&output.stderr)
+-        );
+-        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+-    }
+-
+     /// The `ci-local` harness (`stage_ci_local_harness`): the real recipe
+     /// imported by a harness justfile, the real `constraints.py`, no-op
+     /// self-test suites, and a planner that logs `ci-local …` and answers
+diff --git a/scripts/ci-push/integration/fixture.rs b/scripts/ci-push/integration/fixture.rs
+index 0295dfa9ab3a485515152682beb67a248fa435ad..fe7e215d29aa33e537f990d144ec17f80003b450 100644
+--- a/scripts/ci-push/integration/fixture.rs
++++ b/scripts/ci-push/integration/fixture.rs
+@@ -126,28 +126,6 @@ fn link_or_copy(source: &Path, destination: &Path) {
+     }
+ }
+ 
+-/// Copies the tool into `dir` as `name` (`.exe` on Windows) beside its own
+-/// control file holding `tools`, with no invocation log: a stub placed where
+-/// another program looks for it (a bare remote's `hooks/`). Returns the copy.
+-pub fn install_tool(dir: &Path, name: &str, tools: Value) -> PathBuf {
+-    std::fs::create_dir_all(dir).unwrap();
+-    let file = if cfg!(windows) {
+-        format!("{name}.exe")
+-    } else {
+-        name.to_owned()
+-    };
+-    let copy = dir.join(file);
+-    let tool = biscuit_test_harness::bin_exe!("ci-push-test-tool");
+-    std::fs::copy(&tool, &copy)
+-        .unwrap_or_else(|error| panic!("copy {} as {name}: {error}", tool.display()));
+-    std::fs::write(
+-        dir.join("ci-push-test-tool.json"),
+-        serde_json::to_vec_pretty(&json!({ "tools": tools })).unwrap(),
+-    )
+-    .unwrap();
+-    copy
+-}
+-
+ /// Polls `condition` until it holds, panicking with `what` after `limit`.
+ pub fn wait_until(limit: Duration, what: &str, mut condition: impl FnMut() -> bool) {
+     let stop = Instant::now() + limit;
+diff --git a/scripts/ci-push/integration/launcher.rs b/scripts/ci-push/integration/launcher.rs
+index 97da983642e2d7a63c23b3c38938fa8db4c55e66..ff60dd58e24cc7bcedb95a467a7fbfa11cc80e1b 100644
+--- a/scripts/ci-push/integration/launcher.rs
++++ b/scripts/ci-push/integration/launcher.rs
+@@ -664,8 +664,8 @@ else:
+     print('{"scope": "document"}')
+ "#;
+ 
+-/// The evidence stand-in: `verify` rejects nothing, `scope-record` answers
+-/// a receipt.
++/// The evidence stand-in: `verify` rejects nothing; any other call (the
++/// retired `scope-record` included) fails.
+ const LOCAL_EVIDENCE: &str = r#"import json, sys
+ args = sys.argv[1:]
+ def value(flag):
+@@ -674,8 +674,6 @@ if args[0] == "verify":
+     with open(value("--rejections"), "w") as rejections:
+         rejections.write("[]")
+     print("[]")
+-elif args[0] == "scope-record":
+-    print(json.dumps({"receipt": "scope", "base": value("--base"), "head": value("--head")}))
+ else:
+     sys.exit("unexpected " + args[0])
+ "#;
+diff --git a/scripts/ci-push/integration/parity.rs b/scripts/ci-push/integration/parity.rs
+index 75296f2365f09afb1bacfaaaeccf531dfdda81e6..da5f7c094b8abaca3d950fd51f34b100e257cc5e 100644
+--- a/scripts/ci-push/integration/parity.rs
++++ b/scripts/ci-push/integration/parity.rs
+@@ -23,7 +23,6 @@ use crate::evidence_fixture::{
+     cell_names, receipt_view, relabel, Evidence, Run, TestGate, GATE_PLAN_FILE, GATE_SCOPE_FILE,
+     GITHUB_URL, PROHIBITION_REASON, REPORTS_DIRECTORY, ZERO,
+ };
+-use crate::fixture::install_tool;
+ 
+ /// A publishing fixture (`stage_publishing_tools`): the stub planner emits
+ /// `plan`, and the gate stages one passing `alpha` report.
+@@ -34,32 +33,25 @@ fn publishing(plan: &str) -> Evidence {
+     fixture
+ }
+ 
+-/// The scope receipt on HEAD binds `base`, HEAD, and HEAD's tree, carries a
+-/// plan naming the same pair, and projects `alpha`.
++/// The review planned `base..HEAD`, and no scope receipt was recorded or
++/// published: scope receipts are retired, so the checkout and the remote
++/// carry no `refs/notes/ci-local/scope` at all.
+ #[track_caller]
+-fn assert_scope_receipt_base(fixture: &Evidence, base: git2::Oid) {
++fn assert_reviewed_base_and_no_scope_receipt(fixture: &Evidence, base: git2::Oid) {
+     let head = fixture.head();
+-    let receipt = fixture
+-        .scope_receipt(head)
+-        .expect("a scope receipt on HEAD");
+-    let tree = fixture.git().find_commit(head).unwrap().tree_id();
+-    assert_eq!(receipt["base"], json!(base.to_string()), "{receipt:#}");
+-    assert_eq!(receipt["head"], json!(head.to_string()), "{receipt:#}");
+-    assert_eq!(receipt["tree"], json!(tree.to_string()), "{receipt:#}");
+-    assert_eq!(
+-        receipt["plan"]["base"],
+-        json!(base.to_string()),
+-        "{receipt:#}"
+-    );
+-    assert_eq!(
+-        receipt["plan"]["head"],
+-        json!(head.to_string()),
+-        "{receipt:#}"
++    assert_planned(fixture, &format!("--base {base} --head {head}"));
++    assert_no_scope_receipt(fixture);
++}
++
++#[track_caller]
++fn assert_no_scope_receipt(fixture: &Evidence) {
++    assert!(
++        !fixture.local_has_ref("refs/notes/ci-local/scope"),
++        "the push recorded a scope receipt"
+     );
+-    assert_eq!(
+-        receipt["scope"]["packages"],
+-        json!(["alpha"]),
+-        "{receipt:#}"
++    assert!(
++        !fixture.remote_has_ref("refs/notes/ci-local/scope"),
++        "the push published a scope receipt"
+     );
+ }
+ 
+@@ -410,14 +402,7 @@ fn a_stacked_pull_request_records_its_target_tip_as_the_receipt_base() {
+     );
+     assert_eq!(view["base"], json!(parent.to_string()), "{view:#}");
+     assert_eq!(cell_names(&view), ["alpha/L1", "beta/L1"]);
+-    let scope = fixture
+-        .scope_receipt(child)
+-        .expect("the child's scope receipt");
+-    assert_eq!(
+-        view["scope_identity"],
+-        json!(fixture.plan_identity(&scope)),
+-        "{view:#}"
+-    );
++    assert_no_scope_receipt(&fixture);
+     fixture.assert_retained_reports(child, &outcome);
+ }
+ 
+@@ -585,8 +570,8 @@ fn an_advanced_non_main_target_reuses_prior_cells_and_publishes_exact_receipts()
+     assert_reuses_alpha_from(&fixture, head_a);
+ }
+ 
+-/// The receipts a push into an advanced non-main target publishes, locally
+-/// and on the remote, bind the advanced tip.
++/// The validation receipts a push into an advanced non-main target
++/// publishes, locally and on the remote, bind the advanced tip.
+ #[test]
+ fn an_advanced_non_main_target_publishes_exact_receipts() {
+     let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
+@@ -610,10 +595,6 @@ fn an_advanced_non_main_target_publishes_exact_receipts() {
+     );
+     assert_eq!(local["base"], json!(advanced.to_string()), "{local:#}");
+     assert_eq!(cell_names(&local), ["alpha/L1"]);
+-    let scope = fixture
+-        .remote_scope_receipt(head)
+-        .expect("the scope receipt on the remote");
+-    assert_eq!(scope["base"], json!(advanced.to_string()), "{scope:#}");
+     let remote = receipt_view(
+         &fixture
+             .remote_validation(head)
+@@ -621,11 +602,8 @@ fn an_advanced_non_main_target_publishes_exact_receipts() {
+     );
+     assert_eq!(remote["base"], json!(advanced.to_string()), "{remote:#}");
+     assert_eq!(remote["cells"][0]["outcome"], json!("pass"), "{remote:#}");
+-    assert_eq!(
+-        remote["scope_identity"],
+-        json!(fixture.plan_identity(&scope)),
+-        "{remote:#}"
+-    );
++    assert_eq!(remote["scope_identity"], local["scope_identity"], "{remote:#}");
++    assert_no_scope_receipt(&fixture);
+     fixture.assert_retained_reports(head, &outcome);
+ }
+ 
+@@ -1209,10 +1187,10 @@ fn a_complete_warn_failure_publishes_its_note() {
+     assert_remote_complete_failure(&fixture, fixture.head());
+ }
+ 
+-// ---------- scope evidence (rows 37–43) ----------
++// ---------- scope evidence (rows 37–43): retired, never recorded ----------
+ 
+ #[test]
+-fn scope_only_publishes_committed_scope_for_a_push_to_main() {
++fn scope_only_reviews_a_push_to_main_and_publishes_no_scope() {
+     let fixture = publishing(&relabel(include_str!(
+         "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
+     )));
+@@ -1228,75 +1206,13 @@ fn scope_only_publishes_committed_scope_for_a_push_to_main() {
+     run.assert_exit(0);
+     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
+     run.assert_says("the push event's before");
+-    run.assert_says("Published scope evidence");
+-    assert_scope_receipt_base(&fixture, main);
++    run.assert_silent_on("Published scope evidence");
++    assert_reviewed_base_and_no_scope_receipt(&fixture, main);
+     // Options, then `--`, then the committed path set of base..head.
+     assert_planned(
+         &fixture,
+         &format!("--base {main} --head {head} -- work.txt"),
+     );
+-    assert!(
+-        fixture.remote_has_ref("refs/notes/ci-local/scope"),
+-        "the scope ref was not pushed"
+-    );
+-}
+-
+-#[test]
+-fn the_published_scope_receipt_binds_this_plan_generation() {
+-    let fixture = publishing(&relabel(include_str!(
+-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
+-    )));
+-    let (main, head) = (fixture.main, fixture.head());
+-    let url = fixture.origin_url();
+-    fixture
+-        .push(
+-            Some("scope-only"),
+-            &url,
+-            &format!("refs/heads/feature {head} refs/heads/main {main}"),
+-        )
+-        .assert_exit(0);
+-    let receipt = fixture
+-        .scope_receipt(head)
+-        .expect("a scope receipt on HEAD");
+-    let file = fixture.root().join("scope-receipt.json");
+-    std::fs::write(&file, receipt.to_string()).unwrap();
+-
+-    // The committed (real) `schema.py` validates the receipt, and refuses each
+-    // obsolete plan generation (8 and 9, which carried `archive_guard`) whole,
+-    // once, as `scope-schema:`.
+-    let check = r#"
+-import json, sys
+-from pathlib import Path
+-sys.path.insert(0, sys.argv[1])
+-import schema
+-path = Path(sys.argv[2])
+-receipt = json.loads(path.read_text(encoding="utf-8"))
+-version = schema.RESOLVED_PLAN_SCHEMA_VERSION
+-assert receipt["plan_schema_version"] == version, receipt["plan_schema_version"]
+-assert receipt["plan"]["schema_version"] == version, receipt["plan"]["schema_version"]
+-problems = schema.validate_scope_receipt(receipt)
+-assert not problems, problems
+-assert version == 10, version
+-for obsolete in (8, 9):
+-    stale = json.loads(path.read_text(encoding="utf-8"))
+-    stale["plan_schema_version"] = obsolete
+-    stale["plan"]["schema_version"] = obsolete
+-    problems = schema.validate_scope_receipt(stale)
+-    assert len(problems) == 1 and problems[0].startswith("scope-schema:"), (obsolete, problems)
+-"#;
+-    let output = fixture
+-        .python_command()
+-        .arg("-c")
+-        .arg(check)
+-        .arg(fixture.repo.join("scripts").join("ci"))
+-        .arg(&file)
+-        .output()
+-        .unwrap();
+-    assert!(
+-        output.status.success(),
+-        "{}",
+-        String::from_utf8_lossy(&output.stderr)
+-    );
+ }
+ 
+ #[test]
+@@ -1355,7 +1271,7 @@ fn a_feature_branch_push_records_the_pull_request_base_not_its_previous_tip() {
+ 
+     run.assert_exit(0);
+     run.assert_says("provisional: no open pull request");
+-    assert_scope_receipt_base(&fixture, fixture.main);
++    assert_reviewed_base_and_no_scope_receipt(&fixture, fixture.main);
+ }
+ 
+ #[test]
+@@ -1369,24 +1285,13 @@ fn a_branch_creating_push_records_the_remote_main_tip_and_says_so() {
+     run.assert_exit(0);
+     run.assert_says("provisional: no open pull request");
+     run.assert_says("a pull request opened against main before main advances will run this plan");
+-    assert_scope_receipt_base(&fixture, fixture.main);
+-    // Scope goes out before the gates run, whatever they then do.
+-    let scope = run
+-        .stderr
+-        .find("Published scope evidence")
+-        .expect("scope published");
+-    let validation = run
+-        .stderr
+-        .find(&format!("Published 1 {} cell(s)", fixture.environment))
+-        .expect("validation published");
+-    assert!(
+-        scope < validation,
+-        "scope evidence was published after the validation receipt:\n{run}"
+-    );
++    assert_reviewed_base_and_no_scope_receipt(&fixture, fixture.main);
++    run.assert_silent_on("Published scope evidence");
++    run.assert_says(&format!("Published 1 {} cell(s)", fixture.environment));
+ }
+ 
+ #[test]
+-fn a_dirty_strict_run_publishes_scope_but_no_validation_receipt() {
++fn a_dirty_strict_run_publishes_no_validation_receipt() {
+     let fixture = publishing(&relabel(include_str!(
+         "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
+     )));
+@@ -1397,7 +1302,7 @@ fn a_dirty_strict_run_publishes_scope_but_no_validation_receipt() {
+ 
+     run.assert_exit(0);
+     assert!(gate_ran(&fixture), "{:?}", fixture.just_calls());
+-    assert_scope_receipt_base(&fixture, fixture.main);
++    assert_reviewed_base_and_no_scope_receipt(&fixture, fixture.main);
+     // The committed path set, never the working tree's.
+     let calls = fixture.planner_calls().join("\n");
+     assert!(!calls.contains("README.md"), "{calls}");
+@@ -1407,32 +1312,6 @@ fn a_dirty_strict_run_publishes_scope_but_no_validation_receipt() {
+     run.assert_silent_on(&format!("Published 1 {}", fixture.environment));
+ }
+ 
+-#[test]
+-fn a_failed_scope_publication_is_named_and_leaves_the_exit_code_alone() {
+-    let fixture = publishing(&relabel(include_str!(
+-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
+-    )));
+-    // The remote stays readable and refuses only the scope notes ref.
+-    install_tool(
+-        &fixture.origin.join("hooks"),
+-        "pre-receive",
+-        json!({ "pre-receive": {
+-            "read_stdin": true,
+-            "refuse_stdin_containing": "refs/notes/ci-local/scope",
+-        } }),
+-    );
+-
+-    let run = fixture.push_feature(Some("scope-only"));
+-
+-    run.assert_exit(0);
+-    run.assert_says("Scope evidence PUBLICATION failed");
+-    run.assert_silent_on("RECORDING failed");
+-    run.assert_silent_on("Published scope evidence");
+-    // Calculated and recorded locally; only the transfer failed.
+-    assert_scope_receipt_base(&fixture, fixture.main);
+-    assert!(!fixture.remote_has_ref("refs/notes/ci-local/scope"));
+-}
+-
+ // ---------- the outgoing revision's committed tree (rows 44–46) ----------
+ 
+ #[test]
+@@ -1459,11 +1338,7 @@ fn a_committed_change_masked_by_an_unstaged_revert_is_still_reviewed() {
+     run.assert_says(PROHIBITION_REASON);
+     assert_planned(&fixture, "-- pkg/alpha/src/lib.rs");
+     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
+-    // Constraints are decided before any receipt is published.
+-    assert!(
+-        fixture.scope_receipt(fixture.head()).is_none(),
+-        "a blocked push left a scope receipt"
+-    );
++    assert_no_scope_receipt(&fixture);
+     run.assert_says("temporary worktree");
+     fixture.assert_no_leftover_worktree();
+ }
+@@ -1482,18 +1357,7 @@ fn an_unstaged_policy_edit_never_reaches_the_committed_plan_or_receipt() {
+     let run = fixture.push_feature(Some("scope-only"));
+ 
+     run.assert_exit(0);
+-    assert_scope_receipt_base(&fixture, fixture.main);
+-    let receipt = fixture.scope_receipt(fixture.head()).unwrap();
+-    assert_eq!(
+-        receipt["plan"]["preflight_reason"],
+-        json!("committed policy"),
+-        "{receipt:#}"
+-    );
+-    assert_eq!(
+-        receipt["scope"]["preflight_reason"],
+-        json!("committed policy"),
+-        "{receipt:#}"
+-    );
++    assert_reviewed_base_and_no_scope_receipt(&fixture, fixture.main);
+     // The planner that produced it lived in the committed tree.
+     assert!(
+         !same_path(&fixture.planner_root(), &fixture.repo),
+@@ -1601,7 +1465,7 @@ fn a_pull_request_into_main_from_a_restoring_child_selects_nothing() {
+ }
+ 
+ #[test]
+-fn an_advanced_target_branch_is_read_from_the_remote_and_records_exact_scope() {
++fn an_advanced_target_branch_is_read_from_the_remote_and_planned_exactly() {
+     let fixture = Evidence::new();
+     fixture.planner_plan(include_str!(
+         "../../ci/fixtures/pre-push/plans/plan-wsl-executing.json"
+@@ -1631,9 +1495,7 @@ fn an_advanced_target_branch_is_read_from_the_remote_and_records_exact_scope() {
+         &format!("--base {new_main} --head {head} -- pkg/alpha/src/lib.rs work.txt"),
+     );
+     run.assert_says("pull request #7 into main");
+-    let receipt = fixture.scope_receipt(head).expect("a scope receipt");
+-    assert_eq!(receipt["base"], json!(new_main.to_string()), "{receipt:#}");
+-    run.assert_says("Published scope evidence");
++    assert_no_scope_receipt(&fixture);
+ }
+ 
+ #[test]
+@@ -1763,7 +1625,6 @@ fn a_broken_python3_hands_the_fallback_to_every_helper_and_the_gates() {
+             "affected_scope.py --event",
+             "local_evidence.py verify",
+             "affected_scope.py --apply-to",
+-            "local_evidence.py scope-record",
+             "local_evidence.py record-cells",
+             "observation_notes.py publish-receipt",
+         ]
+@@ -1896,7 +1757,7 @@ fn an_interrupt_during_the_gates_ends_their_tree_and_publishes_nothing() {
+ 
+ /// SIGTERM while the planner runs in a temporary worktree: the planner ends,
+ /// the worktree and its administrative record are removed, the run exits
+-/// 143, and no scope receipt is recorded.
++/// 143, and no gate runs.
+ #[cfg(unix)]
+ #[test]
+ fn a_termination_during_the_review_removes_its_temporary_worktree() {
+@@ -1931,9 +1792,6 @@ fn a_termination_during_the_review_removes_its_temporary_worktree() {
+         process_gone(planner_pid)
+     });
+     fixture.assert_no_leftover_worktree();
+-    assert!(
+-        fixture.scope_receipt(fixture.head()).is_none(),
+-        "an interrupted review recorded scope"
+-    );
++    assert_no_scope_receipt(&fixture);
+     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
+ }
+diff --git a/scripts/ci-push/integration/push.rs b/scripts/ci-push/integration/push.rs
+index bbb5aa53b39a252f850e23f365b70213723529c6..500f8bd56f7829779fd54d5b241cce922f5de9df 100644
+--- a/scripts/ci-push/integration/push.rs
++++ b/scripts/ci-push/integration/push.rs
+@@ -37,7 +37,7 @@ with open(os.environ["CI_PUSH_STANDIN_LOG"], "a") as log:
+     log.write(json.dumps(record) + "\n")
+ "#;
+ 
+-/// `verify` and `scope-record`.
++/// `verify`; a retired `scope-record` call fails the push.
+ const LOCAL_EVIDENCE: &str = r#"import json, os, sys
+ args = sys.argv[1:]
+ def value(flag):
+@@ -46,8 +46,6 @@ if args[0] == "verify":
+     with open(value("--rejections"), "w") as rejections:
+         rejections.write("[]")
+     print("[]")
+-elif args[0] == "scope-record":
+-    print(json.dumps({"receipt": "scope", "base": value("--base"), "head": value("--head")}))
+ else:
+     sys.exit("unexpected " + args[0])
+ with open(os.environ["CI_PUSH_STANDIN_LOG"], "a") as log:
+@@ -124,7 +122,7 @@ fn repository() -> (Repository, git2::Oid, git2::Oid) {
+ }
+ 
+ #[test]
+-fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewed_plan() {
++fn a_strict_push_to_main_reviews_publishes_no_scope_and_hands_the_gates_the_reviewed_plan() {
+     let (repository, first, second) = repository();
+     let gates = Fixture::new(
+         &["just"],
+@@ -201,7 +199,6 @@ fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewe
+             "affected_scope.py --event",
+             "local_evidence.py verify",
+             "affected_scope.py --apply-to",
+-            "local_evidence.py scope-record",
+         ]
+     );
+     let planner = &standins[0];
+@@ -211,14 +208,12 @@ fn a_strict_push_to_main_reviews_publishes_scope_and_hands_the_gates_the_reviewe
+     assert!(argv.windows(2).any(|pair| pair == ["--head", &second.to_string()]));
+     assert_eq!(planner["arguments"], json!(["--", "README.md", ""]));
+ 
+-    // The scope receipt reached the remote as a note on the pushed commit.
+-    let remote = git2::Repository::open_bare(&repository.remote).unwrap();
+-    let note = remote
+-        .find_note(Some("refs/notes/ci-local/scope"), second)
+-        .expect("the scope note was pushed");
+-    let receipt: Value = serde_json::from_str(note.message().unwrap()).unwrap();
+-    assert_eq!(receipt, json!({"receipt": "scope", "base": first.to_string(), "head": second.to_string()}));
+-    assert!(stderr.contains("Published scope evidence for"), "{stderr}");
++    // Scope receipts are retired: none is recorded or reaches the remote.
++    for path in [&repository.checkout, &repository.remote] {
++        let git = git2::Repository::open(path).unwrap();
++        assert!(git.find_reference("refs/notes/ci-local/scope").is_err(), "{}", path.display());
++    }
++    assert!(!stderr.contains("scope evidence"), "{stderr}");
+ 
+     // The gates got the reviewed plan (not the inherited one), the selected
+     // interpreter, and no repository-pinning variable.
+diff --git a/scripts/ci-push/mod.rs b/scripts/ci-push/mod.rs
+index 53a69ea3bc922a965b35143b79cce54a77bfeadc..f1d929f1c6283bf2a42f259ee4bb146cf7e2a498 100644
+--- a/scripts/ci-push/mod.rs
++++ b/scripts/ci-push/mod.rs
+@@ -14,20 +14,19 @@
+ //!
+ //! 1. validate the mode, the selection, and the complete update list;
+ //! 2. review every context of every branch update ([`review`]);
+-//! 3. publish HEAD's scope receipt (advisory);
+-//! 4. resolve `auto`, then run `just pre-push` for `strict`/`warn`: a run of
++//! 3. resolve `auto`, then run `just pre-push` for `strict`/`warn`: a run of
+ //!    the reviewed plan in a private worktree of HEAD, bound by a capture
+ //!    before launch ([`capture`]), and any other run as smoke in the checkout;
+-//! 5. decide and publish the validation receipt ([`evidence`]).
++//! 4. decide and publish the validation receipt ([`evidence`]).
+ //!
+ //! The evidence authority (`evidence-client/docs/cutover.md`) is read once,
+-//! before the review, and decides how steps 2 and 5 reuse and publish
++//! before the review, and decides how steps 2 and 4 reuse and publish
+ //! evidence: through the Git-note helpers (`notes`), not at all (`paused`),
+ //! or through the in-process evidence client (`r2`). The activation read
+ //! with it from the same main commit selects the plan generation and the
+ //! cell-record generation, and refuses credit and new writes when main's pin
+-//! enables generations this build does not write. Scope receipts are not
+-//! part of the cutover and stay on their notes ref in every state.
++//! enables generations this build does not write. Scope receipts are retired:
++//! the hook neither records nor publishes one, in any state.
+ 
+ mod bucket;
+ mod capture;
+@@ -59,7 +58,7 @@ pub use documents::{
+     parse_constraint_plan, parse_constraint_record, parse_pull_requests, parse_resolved_plan,
+ };
+ pub use bucket::{Authority, EvidenceStore};
+-pub use evidence::{ScopePublication, Validation, ci_environment, short};
++pub use evidence::{Validation, ci_environment, short};
+ pub use host::HostServices;
+ pub use mode::{ModeError, ModeSetting, PushMode, SelectionError, parse_selection};
+ pub use review::{ContextReview, ReviewStatus, TreeSource};
+@@ -144,8 +143,6 @@ pub trait PushSession {
+     fn python(&mut self, cwd: &Path, args: &[OsString]) -> Result<Completed, ProcessError>;
+     /// The resolved plan rendered for the terminal; display only.
+     fn render_plan(&mut self, plan: &[u8]) -> anyhow::Result<String>;
+-    /// Attaches `receipt` to `head` on the scope notes ref and pushes it.
+-    fn publish_scope_note(&mut self, receipt: &[u8], head: ObjectId) -> Result<(), String>;
+     /// Runs `just pre-push <selection...>` in `cwd` (the checkout, or the
+     /// private worktree of a reusable run) with `variables` set, the
+     /// selected interpreter handed over through `staging`, and its output
+@@ -482,7 +479,6 @@ pub struct PushOutcome {
+     pub updates: Vec<RefUpdate>,
+     /// Every context reviewed or attempted, in review order.
+     pub reviews: Vec<ContextReview>,
+-    pub scope: ScopePublication,
+     pub gates: Option<GateRun>,
+     /// `None` when no gate ran.
+     pub validation: Option<Validation>,
+@@ -496,7 +492,6 @@ impl PushOutcome {
+             mode: None,
+             updates: Vec::new(),
+             reviews: Vec::new(),
+-            scope: ScopePublication::NotRecorded,
+             gates: None,
+             validation: None,
+             diagnostics: Vec::new(),
+@@ -615,7 +610,6 @@ fn reviewed_push(
+         }
+     };
+ 
+-    evidence::publish_scope(&mut flow, &request.remote_name, &review);
+     if let Err(reason) = flow.interruption() {
+         flow.block(reason);
+         return Ok(());
+diff --git a/scripts/ci-push/review.rs b/scripts/ci-push/review.rs
+index e694bb932e1ec0377fe9de2d12e9ef6ef78d65e9..1b72630be546a03679a3dbff1bdae3e5d5a31c55 100644
+--- a/scripts/ci-push/review.rs
++++ b/scripts/ci-push/review.rs
+@@ -25,7 +25,7 @@ use super::bucket::{self, Authority};
+ use super::constraints;
+ use super::git::{GithubRemote, github_repo_of};
+ use super::{
+-    BlockReason, ContextSource, Flow, HelperError, PushMode, RefUpdate, ReviewContext,
++    BlockReason, ContextSource, Flow, PushMode, RefUpdate, ReviewContext,
+     TriggerEvent, parse_pull_requests, parse_resolved_plan, short,
+ };
+ 
+@@ -73,13 +73,6 @@ pub(super) struct FirstContext {
+     pub event: TriggerEvent,
+ }
+ 
+-/// A scope receipt `scope-record` wrote for HEAD's first context.
+-#[derive(Debug, Clone, PartialEq, Eq)]
+-pub(super) struct ScopeReceipt {
+-    pub base: ObjectId,
+-    pub path: PathBuf,
+-}
+-
+ /// What the review established for the steps after it.
+ #[derive(Debug, Clone, PartialEq, Eq)]
+ pub(super) struct PushReview {
+@@ -95,7 +88,6 @@ pub(super) struct PushReview {
+     /// A reviewed update starts a CI run now (main, or an open pull request).
+     pub starts_run: bool,
+     pub first: Option<FirstContext>,
+-    pub scope_receipt: Option<ScopeReceipt>,
+     /// The remote is this repository on GitHub, so its branches are the
+     /// source branches the bucket's branch scopes name.
+     pub this_repository: bool,
+@@ -159,7 +151,6 @@ pub(super) fn review_push(
+         pushes_head: false,
+         starts_run: false,
+         first: None,
+-        scope_receipt: None,
+         this_repository: matches!(
+             github_repo_of(remote.url()),
+             GithubRemote::Repository(repository)
+@@ -272,7 +263,6 @@ fn review_update(
+             branches: &branches,
+             kind,
+             first_of_update: position == 0,
+-            contexts: contexts.len(),
+         };
+         result = review_context(flow, review, remote, context, &target, staging);
+         if result.is_err() {
+@@ -312,8 +302,6 @@ struct Target<'a> {
+     /// Why this base, for the narration.
+     kind: &'a str,
+     first_of_update: bool,
+-    /// How many contexts the update has.
+-    contexts: usize,
+ }
+ 
+ enum ContextError {
+@@ -678,7 +666,6 @@ fn review_context(
+             branch: target.branches[0].clone(),
+             event: context.event,
+         });
+-        record_scope(flow, review, target, &files)?;
+     }
+     flow.report.outcome.reviews[entry].status = ReviewStatus::Passed;
+     Ok(())
+@@ -705,7 +692,6 @@ struct ContextFiles {
+     accepted: PathBuf,
+     rejected: PathBuf,
+     review_plan: PathBuf,
+-    scope_receipt: PathBuf,
+ }
+ 
+ impl ContextFiles {
+@@ -717,7 +703,6 @@ impl ContextFiles {
+             accepted: directory.join("accepted.json"),
+             rejected: directory.join("rejected.json"),
+             review_plan: directory.join("review.json"),
+-            scope_receipt: directory.join("scope-receipt.json"),
+         }
+     }
+ }
+@@ -855,67 +840,3 @@ fn check_constraints(
+         Err(refuse(refusals))
+     }
+ }
+-
+-/// Records HEAD's scope receipt for its first context. Recording is
+-/// advisory: CI calculates scope itself on any miss. An all-zero base binds
+-/// no receipt.
+-fn record_scope(
+-    flow: &mut Flow<'_, '_>,
+-    review: &mut PushReview,
+-    target: &Target<'_>,
+-    files: &ContextFiles,
+-) -> Result<(), BlockReason> {
+-    let head = short(review.head);
+-    let Some(first) = &review.first else {
+-        return Ok(());
+-    };
+-    let base = first.base;
+-    if base.is_null() {
+-        flow.info(format!(
+-            "No scope receipt for {head}: a branch-creating push of main carries no comparison base, so CI calculates full scope itself."
+-        ));
+-        return Ok(());
+-    }
+-    let checkout = flow.session.root().to_path_buf();
+-    let record: Vec<OsString> = vec![
+-        target.root.join("scripts").join("ci").join("local_evidence.py").into(),
+-        "scope-record".into(),
+-        "--plan".into(),
+-        files.raw_plan.clone().into(),
+-        "--scope".into(),
+-        files.scope.clone().into(),
+-        "--base".into(),
+-        base.to_string().into(),
+-        "--head".into(),
+-        review.head.to_string().into(),
+-    ];
+-    let recorded = match flow.helper(&checkout, &record) {
+-        Ok(recorded) => recorded,
+-        Err(HelperError::Interrupted(exit_code)) => {
+-            return Err(BlockReason::Interrupted { exit_code });
+-        }
+-        Err(HelperError::Failed { detail, .. }) => {
+-            flow.say(super::Diagnostic::Advisory(format!(
+-                "Scope evidence RECORDING failed for {head}; nothing is published and CI will calculate scope itself. {detail}"
+-            )));
+-            return Ok(());
+-        }
+-    };
+-    if let Err(problem) = write(&files.scope_receipt, &recorded.stdout) {
+-        flow.say(super::Diagnostic::Advisory(format!(
+-            "Scope evidence RECORDING failed for {head}; nothing is published and CI will calculate scope itself. {problem}"
+-        )));
+-        return Ok(());
+-    }
+-    review.scope_receipt = Some(ScopeReceipt {
+-        base,
+-        path: files.scope_receipt.clone(),
+-    });
+-    if target.contexts > 1 {
+-        flow.info(format!(
+-            "The scope receipt for {head} binds its first comparison base only ({}); one note holds one receipt, and CI calculates scope itself for every other context.",
+-            target.kind
+-        ));
+-    }
+-    Ok(())
+-}
+diff --git a/scripts/ci-push/tests/orchestration.rs b/scripts/ci-push/tests/orchestration.rs
+index 2be9a5d02c9e205223fa47927dd87af22991b8b9..c6d310fffa57b28d06ffdb6a3e67b626988c3972 100644
+--- a/scripts/ci-push/tests/orchestration.rs
++++ b/scripts/ci-push/tests/orchestration.rs
+@@ -26,7 +26,7 @@ use crate::ci_push::python::PythonSelectionError;
+ use crate::ci_push::worktree::{CleanupFailure, CreateError};
+ use crate::ci_push::{
+     BlockReason, ContextSource, Diagnostic, EvidenceStore, PushMode, PushOutcome, PushRequest,
+-    PushServices, PushSession, ReviewStatus, ScopePublication, TreeSource, Validation,
++    PushServices, PushSession, ReviewStatus, TreeSource, Validation,
+     WithholdReason, run,
+ };
+ 
+@@ -87,7 +87,6 @@ pub(super) enum Call {
+     /// The helper's script file name, its subcommand or first flag, and
+     /// every argument.
+     Python { script: String, cwd: PathBuf, args: Vec<String> },
+-    Note(ObjectId),
+     Gates { cwd: PathBuf, selection: Vec<String>, variables: HashMap<String, String> },
+ }
+ 
+@@ -211,8 +210,7 @@ pub(super) struct Fake {
+     pub(super) gates: Gates,
+     pub(super) environment: Option<&'static str>,
+     pub(super) variables: HashMap<String, OsString>,
+-    pub(super) note_fails: bool,
+-    /// `(call, change)`: applied once, during `select-python` or `note`.
++    /// `(call, change)`: applied once, during `select-python` or `render`.
+     pub(super) transition: Option<(&'static str, Transition)>,
+     pub(super) head_unreadable: bool,
+     pub(super) status_unreadable: bool,
+@@ -279,7 +277,6 @@ impl Fake {
+             gates: Gates::default(),
+             environment: Some("macos-latest"),
+             variables,
+-            note_fails: false,
+             transition: None,
+             head_unreadable: false,
+             status_unreadable: false,
+@@ -327,10 +324,6 @@ impl Fake {
+         self.calls.iter().filter(|call| matches!(call, Call::Gates { .. })).collect()
+     }
+ 
+-    pub(super) fn notes(&self) -> usize {
+-        self.calls.iter().filter(|call| matches!(call, Call::Note(_))).count()
+-    }
+-
+     pub(super) fn python_args(&self, label: &str) -> Vec<Vec<String>> {
+         self.calls
+             .iter()
+@@ -476,7 +469,6 @@ impl PushSession for Fake {
+             ("affected_scope.py", "--event") => "plan",
+             ("affected_scope.py", "--apply-to") => "apply",
+             ("local_evidence.py", "verify") => "verify",
+-            ("local_evidence.py", "scope-record") => "scope-record",
+             ("local_evidence.py", "record-cells") => "record-cells",
+             ("observation_notes.py", "publish-receipt") => "publish-receipt",
+             other => panic!("unexpected helper {other:?}"),
+@@ -529,7 +521,6 @@ impl PushSession for Fake {
+                 std::fs::write(value(&args, "--plan-out"), review).unwrap();
+                 Vec::new()
+             }
+-            "scope-record" => b"{\"receipt\": \"scope\"}\n".to_vec(),
+             "record-cells" if self.valid_receipt => super::bucket::receipt(&args),
+             "record-cells" => b"{\"cells\": [{}, {}]}\n".to_vec(),
+             _ => Vec::new(),
+@@ -538,19 +529,10 @@ impl PushSession for Fake {
+     }
+ 
+     fn render_plan(&mut self, plan: &[u8]) -> anyhow::Result<String> {
++        self.transition("render");
+         Ok(format!("(rendered {} bytes)", plan.len()))
+     }
+ 
+-    fn publish_scope_note(&mut self, _receipt: &[u8], head: ObjectId) -> Result<(), String> {
+-        self.calls.push(Call::Note(head));
+-        self.transition("note");
+-        if self.note_fails {
+-            Err("the remote refused the notes ref".to_owned())
+-        } else {
+-            Ok(())
+-        }
+-    }
+-
+     fn run_gates(
+         &mut self,
+         cwd: &Path,
+@@ -866,10 +848,7 @@ fn a_branch_creating_push_of_main_plans_full_scope_and_its_gates_replan() {
+     assert!(planner.contains(&"--all".to_owned()));
+     assert!(!planner.contains(&"--arguments-file".to_owned()));
+     assert!(!fake.calls.iter().any(|call| matches!(call, Call::ArgumentsFile(..))));
+-    // No receipt binds an all-zero base, so nothing is recorded or
+-    // published, and the gates replan rather than consume the plan.
+-    assert!(fake.python_args("local_evidence.py scope-record").is_empty());
+-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
++    // An all-zero base: the gates replan rather than consume the plan.
+     assert_eq!(outcome.gates.as_ref().unwrap().plan_in, None);
+     assert_eq!(
+         outcome.validation,
+@@ -901,10 +880,6 @@ fn every_open_pull_request_is_reviewed_in_gh_order() {
+     assert_eq!(sources, expected);
+     // An open pull request starts a run, so auto gates strictly.
+     assert_eq!(outcome.gates.as_ref().unwrap().mode, PushMode::Strict);
+-    // One note binds HEAD's first context only.
+-    let recorded = fake.python_args("local_evidence.py scope-record");
+-    assert_eq!(recorded.len(), 1);
+-    assert_eq!(value(&recorded[0], "--base"), outcome.reviews[0].context.base.to_string());
+ }
+ 
+ /// The fixture's `(number, base)` pairs, with a distinct tip per base.
+@@ -979,7 +954,7 @@ fn a_push_deleting_an_open_pull_requests_base_is_refused() {
+     let text = problem(&outcome);
+     assert!(text.contains("pull request #7 into develop"), "{text}");
+     assert!(text.contains("this push also deletes develop"), "{text}");
+-    assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty() && fake.notes() == 0);
++    assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty());
+ }
+ 
+ #[rstest]
+@@ -1002,7 +977,7 @@ fn a_pull_request_lookup_that_fails_blocks_every_mode(#[case] gh: Gh, #[case] ex
+         if matches!(gh, Gh::Missing | Gh::Fails(_)) {
+             assert!(problem(&outcome).contains("push with --no-verify"), "{mode}: {}", problem(&outcome));
+         }
+-        assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty() && fake.notes() == 0);
++        assert!(fake.helpers().is_empty() && fake.gate_calls().is_empty());
+     }
+ }
+ 
+@@ -1026,7 +1001,6 @@ fn a_non_github_remote_never_asks_gh_and_gets_a_provisional_plan() {
+     assert!(fake.emitted.iter().any(|line| line.contains(&format!(
+         "provisional: no open pull request, since {ELSEWHERE} is not a GitHub remote"
+     ))));
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+     // A provisional plan starts no run: auto runs no gate.
+     assert!(outcome.diagnostics.contains(&Diagnostic::NoGateRuns));
+     assert!(fake.gate_calls().is_empty());
+@@ -1048,7 +1022,6 @@ fn a_github_branch_with_no_open_pull_request_gets_a_provisional_plan() {
+     )));
+     let planner = &fake.python_args("affected_scope.py --event")[0];
+     assert_eq!((value(planner, "--base"), value(planner, "--head")), (MAIN_TIP, HEAD));
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+     assert!(outcome.diagnostics.contains(&Diagnostic::NoGateRuns));
+ 
+     // The pull request opened next is the trigger, so the provisional plan
+@@ -1057,11 +1030,10 @@ fn a_github_branch_with_no_open_pull_request_gets_a_provisional_plan() {
+     fake.url = Some(GITHUB.to_owned());
+     fake.plans.insert(id(HEAD), WSL_EXECUTING);
+     fake.constraint("wsl.json", &record("wsl2-ubuntu", ""));
+-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
++    let (outcome, _) = push(fake, "scope-only", None, &feature(HEAD));
+     assert_eq!(outcome.exit_code, 1);
+     let BlockReason::Constraint { refusals, .. } = blocked(&outcome) else { panic!() };
+     assert!(refusals[0].contains("no wsl2-ubuntu here"), "{refusals:?}");
+-    assert_eq!(fake.notes(), 0);
+ }
+ 
+ #[test]
+@@ -1082,11 +1054,10 @@ fn the_planner_gets_the_committed_arguments_file_and_no_constraint_store() {
+     assert_eq!(value(planner, "--head"), HEAD);
+     assert_eq!(fake.arguments_seen, [ARGUMENTS.to_vec()]);
+     assert!(!planner.iter().any(|arg| arg.contains("constraint")));
+-    // Verify, apply, and scope recording read the plan the planner wrote.
++    // Verify and apply read the plan the planner wrote.
+     let plan = value(planner, "--plan-out");
+     assert_eq!(value(&fake.python_args("local_evidence.py verify")[0], "--plan"), plan);
+     assert_eq!(value(&fake.python_args("affected_scope.py --apply-to")[0], "--apply-to"), plan);
+-    assert_eq!(value(&fake.python_args("local_evidence.py scope-record")[0], "--plan"), plan);
+ }
+ 
+ 
+@@ -1104,22 +1075,19 @@ fn a_helper_failure_blocks_naming_the_revision_and_the_command(#[case] step: &'s
+     assert!(text.contains("exited with status 3") && text.contains(&format!("{step} refused")), "{text}");
+     assert!(text.contains("`python ") && text.contains(".py "), "{text}");
+     assert_eq!(outcome.reviews[0].status, ReviewStatus::Blocked);
+-    assert!(fake.gate_calls().is_empty() && fake.notes() == 0);
++    assert!(fake.gate_calls().is_empty());
+ }
+ 
+ #[test]
+ fn a_later_context_failure_publishes_nothing_and_runs_no_gate() {
+-    // HEAD's own context records a scope receipt; the next update's review
+-    // fails, so neither the note nor any gate may follow.
++    // HEAD's own context passes; the next update's review fails, so no gate
++    // may follow.
+     let mut fake = Fake::new();
+     fake.fail = Some(("verify", 2, 1));
+     let input = [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat();
+     let (outcome, fake) = push(fake, "strict", None, &input);
+     assert_eq!(outcome.exit_code, 2);
+-    assert_eq!(fake.python_args("local_evidence.py scope-record").len(), 1);
+-    assert_eq!(fake.notes(), 0);
+     assert!(fake.gate_calls().is_empty());
+-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+     let statuses: Vec<ReviewStatus> = outcome.reviews.iter().map(|review| review.status).collect();
+     assert_eq!(statuses, [ReviewStatus::Passed, ReviewStatus::Blocked]);
+     assert!(matches!(blocked(&outcome), BlockReason::Review { update: Some(update), .. } if update == "refs/heads/second -> refs/heads/second"));
+@@ -1188,8 +1156,6 @@ fn a_checkout_that_changes_before_tree_selection_is_not_reused(#[case] change: T
+     let planner = &fake.python_args("affected_scope.py --event")[0];
+     assert!(Path::new(&planner[0]).starts_with(fake.root.parent().unwrap().join("tree-1")));
+     assert_eq!(value(planner, "--head"), HEAD);
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+-    assert!(fake.calls.contains(&Call::Note(id(HEAD))));
+     assert!(fake.emitted.iter().any(|line| line.contains(why)), "{:#?}", fake.emitted);
+ }
+ 
+@@ -1210,7 +1176,7 @@ fn a_signal_during_review_blocks_with_its_status_and_runs_nothing_after() {
+     assert_eq!(outcome.exit_code, 143);
+     assert_eq!(blocked(&outcome), &BlockReason::Interrupted { exit_code: 143 });
+     assert!(fake.python_args("affected_scope.py --apply-to").is_empty());
+-    assert!(fake.gate_calls().is_empty() && fake.notes() == 0);
++    assert!(fake.gate_calls().is_empty());
+ }
+ 
+ // ----------------------------------------------------------- constraints --
+@@ -1233,7 +1199,7 @@ fn an_executing_prohibited_cell_blocks_every_mode(#[case] mode: &str) {
+         }
+         other => panic!("{other:?}"),
+     }
+-    assert!(fake.gate_calls().is_empty() && fake.notes() == 0);
++    assert!(fake.gate_calls().is_empty());
+ }
+ 
+ #[rstest]
+@@ -1300,64 +1266,42 @@ fn a_malformed_record_binds_and_names_its_field() {
+ fn an_unreadable_reviewed_plan_blocks_even_with_an_empty_store() {
+     let mut fake = Fake::new();
+     fake.unreadable_review = true;
+-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
++    let (outcome, _) = push(fake, "scope-only", None, &feature(HEAD));
+     assert_eq!(outcome.exit_code, 1);
+     let BlockReason::Constraint { refusals, .. } = blocked(&outcome) else { panic!() };
+     assert!(refusals[0].contains("review.json") && refusals[0].contains("cells"), "{refusals:?}");
+-    assert_eq!(fake.notes(), 0);
+ }
+ 
+ // ------------------------------------------------------------ scope note --
+ 
+-#[test]
+-fn scope_is_published_after_every_review_and_before_auto_decides() {
+-    let input = [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat();
+-    let (outcome, fake) = push(Fake::new(), "auto", None, &input);
+-    assert_eq!(outcome.exit_code, 0);
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+-    let note = fake.calls.iter().position(|call| *call == Call::Note(id(HEAD))).unwrap();
+-    let last_helper = fake.calls.iter().rposition(|call| matches!(call, Call::Python { .. })).unwrap();
+-    assert!(last_helper < note, "the note waits for every review");
+-    assert!(fake.gate_calls().is_empty());
+-}
+-
+-#[test]
+-fn a_dirty_checkout_still_publishes_its_committed_scope() {
+-    let mut fake = Fake::new();
+-    fake.dirty = true;
+-    let (outcome, _) = push(fake, "strict", None, &main_push(MAIN_TIP));
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+-    assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::InitialDirty)));
+-}
+-
+-#[test]
+-fn a_failed_scope_publication_is_named_and_leaves_the_exit_code_alone() {
+-    let mut fake = Fake::new();
+-    fake.note_fails = true;
+-    let (outcome, fake) = push(fake, "scope-only", None, &feature(HEAD));
+-    assert_eq!(outcome.exit_code, 0);
+-    assert!(matches!(&outcome.scope, ScopePublication::Failed { message, .. } if message.contains("refused")));
+-    assert!(fake.emitted.iter().any(|line| line.contains("Scope evidence PUBLICATION failed for 111111111")));
+-}
+-
+-#[test]
+-fn a_refused_scope_recording_still_feeds_the_reviewed_plan_to_the_gates() {
+-    // `scope-record` refuses a base that is not an ancestor; the comparison
+-    // itself is still the reviewed one.
++/// Scope receipts are retired: no push records one (`scope-record`) or
++/// publishes one, whichever mode, update, or checkout state.
++#[rstest]
++#[case::auto_two_updates("auto", false)]
++#[case::strict_main("strict", false)]
++#[case::strict_dirty("strict", true)]
++#[case::scope_only("scope-only", false)]
++fn no_push_records_or_publishes_a_scope_receipt(#[case] mode: &str, #[case] dirty: bool) {
+     let mut fake = Fake::new();
+-    fake.fail = Some(("scope-record", 1, 1));
+-    let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+-    assert_eq!(outcome.exit_code, 0);
+-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+-    assert_eq!(fake.notes(), 0);
+-    assert!(outcome.gates.as_ref().unwrap().plan_in.is_some());
+-    assert!(fake.emitted.iter().any(|line| line.contains("Scope evidence RECORDING failed")));
++    fake.dirty = dirty;
++    let input = match mode {
++        "auto" => [feature(HEAD), line("refs/heads/second", OTHER, "refs/heads/second", ZERO)].concat(),
++        "strict" => main_push(MAIN_TIP),
++        _ => feature(HEAD),
++    };
++    let (outcome, fake) = push(fake, mode, None, &input);
++    assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
++    assert!(outcome.reviews.iter().all(|review| review.status == ReviewStatus::Passed));
++    let helpers = fake.helpers();
++    assert!(!helpers.iter().any(|label| label.contains("scope-record")), "{helpers:?}");
++    assert!(!fake.emitted.iter().any(|line| line.contains("Scope evidence")), "{:#?}", fake.emitted);
+ }
+ 
+ // ----------------------------------------------------------------- gates --
+ 
+-/// The checkout changes after the review, while scope is published: the
+-/// gates get no reviewed plan, so they replan, and validation is withheld.
++/// The checkout changes after the tree was chosen, while the plan is
++/// rendered: the gates get no reviewed plan, so they replan, and validation
++/// is withheld.
+ #[rstest]
+ #[case::dirtied(Transition::Dirty, WithholdReason::FinalDirty)]
+ #[case::unreadable_status(Transition::UnreadableStatus, WithholdReason::FinalDirty)]
+@@ -1368,11 +1312,10 @@ fn a_checkout_that_changes_before_the_gates_replans_and_publishes_no_validation(
+     #[case] reason: WithholdReason,
+ ) {
+     let mut fake = Fake::new();
+-    fake.transition = Some(("note", change));
++    fake.transition = Some(("render", change));
+     let (outcome, fake) = push(fake, "strict", None, &main_push(MAIN_TIP));
+     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
+     assert_eq!(outcome.reviews[0].tree, TreeSource::Checkout);
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"), "the gates replan");
+     assert_eq!(outcome.gates.as_ref().unwrap().plan_in, None);
+     assert_eq!(outcome.validation, Some(Validation::Withheld(reason)));
+@@ -1445,7 +1388,6 @@ fn a_push_that_does_not_carry_head_reviews_its_revision_and_withholds_validation
+     let (outcome, fake) = push(Fake::new(), "strict", None, &input);
+     assert_eq!(outcome.exit_code, 0);
+     assert_eq!(outcome.reviews[0].trigger, id(OTHER));
+-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+     assert!(!gate_variables(&fake).contains_key("BISCUIT_CI_PLAN_IN"));
+     assert_eq!(outcome.validation, Some(Validation::Withheld(WithholdReason::OutgoingHeadMissing)));
+ }
+diff --git a/scripts/ci-push/tests/parity.rs b/scripts/ci-push/tests/parity.rs
+index 56bf29550f83415a31fb01811ba4cd685a64de0f..c88e1f8b861d12fce9f5829fbce49f10536bb0d1 100644
+--- a/scripts/ci-push/tests/parity.rs
++++ b/scripts/ci-push/tests/parity.rs
+@@ -14,7 +14,7 @@ use super::orchestration::{
+     BASE_TIP, Call, Fake, GITHUB, HEAD, MAIN_TIP, OTHER, WSL_EXECUTING, ZERO, blocked, feature, id,
+     line, main_push, problem, push, push_with, record, value,
+ };
+-use crate::ci_push::{BlockReason, Diagnostic, PushMode, ReviewStatus, ScopePublication};
++use crate::ci_push::{BlockReason, Diagnostic, PushMode, ReviewStatus};
+ 
+ /// A prohibition of `wsl2-ubuntu` scoped by one optional field, whose
+ /// reason names that scope.
+@@ -189,7 +189,7 @@ fn an_unreadable_plan_blocks() {
+     let (update, refusals) = refused(&outcome);
+     assert_eq!(update, "refs/heads/feature -> refs/heads/feature");
+     assert!(refusals[0].contains("review.json"), "{refusals:?}");
+-    assert!(fake.gate_calls().is_empty() && fake.notes() == 0);
++    assert!(fake.gate_calls().is_empty());
+ }
+ 
+ #[test]
+@@ -230,9 +230,6 @@ fn a_push_that_does_not_carry_head_reviews_the_pushed_revision() {
+     assert_eq!(planned_heads(&fake), [OTHER]);
+     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(OTHER))]);
+     assert!(said(&fake, "222222222 is not HEAD"));
+-    // Scope evidence binds HEAD, and HEAD is not going anywhere.
+-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+-    assert_eq!(fake.notes(), 0);
+     assert_eq!(fake.calls.last(), Some(&Call::Release));
+ }
+ 
+@@ -273,10 +270,7 @@ fn every_pushed_branch_is_planned_with_its_own_path_set() {
+     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(HEAD)), (id(MAIN_TIP), id(OTHER))]);
+     let statuses: Vec<ReviewStatus> = outcome.reviews.iter().map(|review| review.status).collect();
+     assert_eq!(statuses, [ReviewStatus::Passed, ReviewStatus::Blocked]);
+-    // Blocked before publication: the passing HEAD update left no scope note.
+     assert!(fake.gate_calls().is_empty());
+-    assert_eq!(fake.notes(), 0);
+-    assert_eq!(outcome.scope, ScopePublication::NotRecorded);
+ }
+ 
+ #[rstest]
+@@ -321,8 +315,7 @@ fn deletions_and_tags_among_branch_updates_are_skipped_by_name() {
+     assert!(said(&fake, "Not reviewing (delete) -> refs/heads/stale: a deletion triggers no run."));
+     assert!(said(&fake, "refs/tags/v1 -> refs/tags/v1: only a branch update triggers a run"));
+     assert_eq!(planned_heads(&fake), [HEAD]);
+-    assert!(said(&fake, "Published scope evidence"));
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
++    assert!(!said(&fake, "scope evidence"));
+ }
+ 
+ #[test]
+@@ -362,9 +355,6 @@ fn two_open_pull_requests_from_one_head_are_each_reviewed() {
+     assert!(said(&fake, "pull request #12 into main"));
+     assert!(said(&fake, "pull request #13 into parent"));
+     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(HEAD)), (id(BASE_TIP), id(HEAD))]);
+-    // One note holds one receipt: the first context's, and the hook says so.
+-    assert!(said(&fake, "binds its first comparison base only"));
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
+ 
+     // A prohibition only the second context violates still blocks.
+     let (outcome, fake) = setup(true);
+@@ -373,7 +363,6 @@ fn two_open_pull_requests_from_one_head_are_each_reviewed() {
+     assert_eq!(refused(&outcome).0, "refs/heads/feature -> refs/heads/feature");
+     let statuses: Vec<ReviewStatus> = outcome.reviews.iter().map(|review| review.status).collect();
+     assert_eq!(statuses, [ReviewStatus::Passed, ReviewStatus::Blocked]);
+-    assert_eq!(fake.notes(), 0);
+ }
+ 
+ /// A child branch (HEAD) with pull request #12 into `parent`, pushed with
+@@ -431,8 +420,6 @@ fn a_simultaneous_push_with_no_prohibited_work_passes_in_either_order(#[case] ch
+     // The parent has no pull request of its own: one provisional plan.
+     assert!(files.contains(&(id(MAIN_TIP), id(OTHER))), "{files:?}");
+     assert!(!outcome.diagnostics.iter().any(is_blocked));
+-    assert!(said(&fake, "binds its first comparison base only"));
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(BASE_TIP) });
+ }
+ 
+ #[rstest]
+@@ -471,9 +458,8 @@ fn each_update_is_reviewed_against_its_own_pull_requests_base() {
+         outcome.reviews.iter().map(|review| (review.context.update, review.context.base)).collect();
+     assert_eq!(bases, [(0, id(MAIN_TIP)), (1, id(BASE_TIP))]);
+     assert_eq!(arguments_files(&fake), [(id(MAIN_TIP), id(HEAD)), (id(BASE_TIP), id(OTHER))]);
+-    // HEAD's own context, not the later update's, binds scope, the gates'
+-    // input, and the validation receipt.
+-    assert_eq!(outcome.scope, ScopePublication::Published { base: id(MAIN_TIP) });
++    // HEAD's own context, not the later update's, binds the gates' input
++    // and the validation receipt.
+     let review_plan = value(&fake.python_args("affected_scope.py --apply-to")[0], "--plan-out").to_owned();
+     assert_eq!(outcome.gates.as_ref().unwrap().plan_in.as_deref(), Some(std::path::Path::new(&review_plan)));
+     assert_eq!(value(&fake.python_args("local_evidence.py record-cells")[0], "--base"), MAIN_TIP);
+diff --git a/scripts/ci/affected_scope.py b/scripts/ci/affected_scope.py
+index d8c0ec9103eab465718abad83a6d3a409f4a9e58..dd29131bda44b2db7ac7dc60db50beb0fc1a2187 100644
+--- a/scripts/ci/affected_scope.py
++++ b/scripts/ci/affected_scope.py
+@@ -10,8 +10,8 @@ scope is emitted.
+ 
+ `calculate_scope` returns the canonical resolved plan that
+ `scripts/ci/schema.py` defines and validates. `apply_accepted_cells` overlays
+-verified evidence on a plan that already exists — the operation CI performs on
+-a matching scope receipt, which is never re-selected. `legacy_scope_document`
++verified evidence on a plan that already exists, after the one selection run,
++without selecting again. `legacy_scope_document`
+ projects a plan into the `scope.json` outputs `ci.yml` publishes and the policy
+ and build-owner lists `ci-rollup` reads.
+ """
+@@ -804,8 +804,8 @@ def load_skip_policy(root: Path, today: date | None = None) -> dict[str, Any]:
+     Raises ``RuntimeError`` for an unreadable or unparseable file, a schema
+     generation this planner does not read, an entry missing its governance, or
+     an entry whose expiry has passed. An expired approval is a planning error
+-    rather than a producer-time surprise, because the plan is the artifact a
+-    carried scope receipt reuses.
++    rather than a producer-time surprise, because the plan is the artifact every
++    producer dispatches from.
+     """
+     today = today or date.today()
+     path = root / BASELINE_POLICY_PATH
+@@ -5739,9 +5739,9 @@ def apply_accepted_cells(
+ ) -> dict[str, Any]:
+     """The resolved plan with verified evidence applied, selection untouched.
+ 
+-    The plan a scope receipt carries is authoritative for one exact
+-    `{base, head, tree}` (fixes/2026-09-10-local-affected-scope, R3): CI may
+-    add the evidence it verified after the receipt was written, but it may not
++    A written plan is authoritative for one exact `{base, head, tree}`
++    (fixes/2026-09-10-local-affected-scope, R3): CI may add the evidence it
++    verified after the plan was written, but it may not
+     re-select areas, packages, gates, targets, features, or environment
+     policy. This is the only operation CI performs on a carried plan, and it
+     reads nothing from the checkout — no `cargo metadata`, no manifest policy,
+diff --git a/scripts/ci/cell_contract.py b/scripts/ci/cell_contract.py
+index 9ae0e5beaeedf3fa8dda4f207137bf0911f5d823..da648dd5f338e6c3e3081cdac3d7f07345347142 100644
+--- a/scripts/ci/cell_contract.py
++++ b/scripts/ci/cell_contract.py
+@@ -8,8 +8,8 @@ one reader every producer uses: it joins the row back to its cell, refuses a
+ row the plan does not schedule, and emits the cell's contract as step outputs.
+ 
+ No job reads `.github/ci/environments.json`, a package manifest, or a Cargo
+-policy block. The plan is the only input, which is what lets a run that carried
+-a scope receipt dispatch without re-reading the checkout it was planned from.
++policy block. The plan is the only input, which is what lets a run dispatch
++from its plan without re-reading the checkout it was planned from.
+ 
+ Python 3 stdlib only, for the reason `completion.py` is (ruling R2): the WSL2
+ guest has a thin apt set and no compiler.
+diff --git a/scripts/ci/fixtures/pre-push/affected_scope_stub.py b/scripts/ci/fixtures/pre-push/affected_scope_stub.py
+index 863e9a1d377e095e31ae7a949be49ba51a243aef..8bc2db634f05090794be050322a991a69d36c97b 100644
+--- a/scripts/ci/fixtures/pre-push/affected_scope_stub.py
++++ b/scripts/ci/fixtures/pre-push/affected_scope_stub.py
+@@ -466,8 +466,7 @@ def main() -> None:
+                 "reason": "explicit full-scope request; no diff was consulted",
+             }
+         if "--event" in values:
+-            # Like the real planner: the event the plan is for rides in it, so
+-            # CI's scope-verify can refuse a receipt planned for another.
++            # Like the real planner: the event the plan is for rides in it.
+             plan["event"] = values["--event"]
+     if "--plan-out" in values:
+         with open(values["--plan-out"], "w", encoding="utf-8") as handle:
+diff --git a/scripts/ci/local_evidence.py b/scripts/ci/local_evidence.py
+index c91f0502e404c25e7fafeff4fa1b75e0e66d2283..fa87e15e37460abf9768802c0ac152249890361f 100644
+--- a/scripts/ci/local_evidence.py
++++ b/scripts/ci/local_evidence.py
+@@ -13,10 +13,11 @@ on one environment combine across commits and across observations of one
+ commit, which the environment-at-a-time predecessor could never express.
+ `observation_notes.py` is the writer of the version-3 collections it reads.
+ 
+-`record_scope` and `verify_scope` carry the *scope* receipt, a separate
+-document on `refs/notes/ci-local/scope`: what the planner selected for one
+-exact `{base, head, tree}`, which CI takes as its plan on an exact match and
+-otherwise recomputes.
++`record_scope` and `verify_scope` read and write the retired *scope* receipt,
++a separate document on `SCOPE_NOTES_REF`: what the planner selected for one
++exact `{base, head, tree}`. No workflow or hook calls them any more;
++every request calculates its own scope, and historical receipts stay unread.
++Tests keep them to recognize a receipt the retired path would have taken.
+ 
+ `verified_environment` and `record` preserve the predecessor's CLI contract.
+ Current per-cell verification reads version-1 notes through `_read_legacy`
+diff --git a/scripts/ci/schema.py b/scripts/ci/schema.py
+index 157b282b0b4736edaf0d51233061cfd136e47bfa..ead9871a0f48bc0cbe851988cbc0c544ca5f947d 100644
+--- a/scripts/ci/schema.py
++++ b/scripts/ci/schema.py
+@@ -206,9 +206,10 @@ ANCHOR_REASON_SHAPES: dict[str, tuple[str, str]] = {
+ }
+ 
+ #: The scope receipt: what the planner selected for one exact `{base, head,
+-#: tree}`, published by the hook under `refs/notes/ci-local/scope` and taken as
+-#: the plan by CI on an exact match (`fixes/2026-09-10-local-affected-scope`,
+-#: R3). Distinct from the validation receipt: it carries no outcome.
++#: tree}`, once published by the hook under `refs/notes/ci-local/scope` and
++#: taken as the plan by CI on an exact match
++#: (`fixes/2026-09-10-local-affected-scope`, R3). Retired: nothing records or
++#: takes one now. Distinct from the validation receipt: it carries no outcome.
+ SCOPE_RECEIPT_SCHEMA_VERSION = 1
+ 
+ #: The last receipt version that predates per-cell outcomes. Accepted only on
+diff --git a/scripts/ci/test_ci_local.py b/scripts/ci/test_ci_local.py
+index 88b8b76fc5ad3834c5bb811c7635d40ef4b5bc6e..5a79134fac5f6fabb983526e833e053663a010ea 100644
+--- a/scripts/ci/test_ci_local.py
++++ b/scripts/ci/test_ci_local.py
+@@ -2523,9 +2523,12 @@ class StepRun:
+     `evidence_calls` is every `local_evidence.py` invocation's arguments, kept
+     apart so a receipt consultation (`scope-verify`) is visible without
+     disturbing that order. `blocking_evidence` is the list the step handed the
+-    overlay, or `None` when it wrote none.
++    overlay, or `None` when it wrote none. `notes_before` and `notes_after`
++    are the fixture's `refs/notes/` refs and their objects around the steps.
+     """
+ 
++    notes_before: str = ""
++
+     def __init__(self, root: Path, result: subprocess.CompletedProcess, output: Path, summary: Path, call_log: Path) -> None:
+         self.result = result
+         self.summary = summary.read_text(encoding="utf-8")
+@@ -2550,6 +2553,7 @@ class StepRun:
+         self.plan = json.loads(self.plan_bytes) if self.plan_bytes else {}
+         scope_path = root / "scope.json"
+         self.scope = json.loads(scope_path.read_text(encoding="utf-8")) if scope_path.is_file() else {}
++        self.notes_after = fixture_git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/notes/")
+ 
+     def summary_row(self, field: str) -> str:
+         for line in self.summary.splitlines():
+@@ -2571,16 +2575,15 @@ class WorkflowScopeStepTests(unittest.TestCase):
+     """The scope job's shell, run for real against every event shape it handles.
+ 
+     Every `run:` step of the job through the scope step executes, in order,
+-    one shell each as GitHub runs them, so a toolchain step placed ahead of
+-    the receipt decision is seen — the proof that a receipt hit sets up no
+-    Rust has to span that boundary. The REAL planner and evidence verifier
++    one shell each as GitHub runs them. The REAL planner and evidence verifier
+     run (the workspace's, reached through a trampoline in the temp cwd, since
+     the step spells them as cwd-relative paths); `rustup` is a counting stub
+     first on PATH, since the toolchain must not be materialized by a test.
+     Only the Git repository the step diffs and verifies against is a fixture.
+     Three commits — `root`, `base`, `head` — give a pull request a resolvable
+-    `base..head` and a second real base for a mismatched scope receipt; a
+-    full dispatch and a scoped request (push, re-check) diff nothing.
++    `base..head` and a second real base; a full dispatch and a scoped request
++    (push, re-check) diff nothing. Scope receipts are retired: one attached to
++    `head` is a historical receipt every request must ignore.
+ 
+     The step runs under the Bash that `resolve_step_bash` found, never a bare
+     `bash` from PATH; `BISCUIT_TEST_BASH` names one explicitly and is then the
+@@ -2792,6 +2795,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
+             # `${{ steps.<id>.outputs.<key> }}` env entry reads them, and an
+             # output a step never wrote renders empty, as Actions does.
+             outputs: dict[str, dict[str, str]] = {}
++            notes_before = fixture_git(root, "for-each-ref", "--format=%(refname) %(objectname)", "refs/notes/")
+             for index, step in enumerate(self.steps):
+                 step_environment = dict(environment)
+                 for name, value in step.env.items():
+@@ -2821,6 +2825,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
+                 if result.returncode != 0 and not step.continue_on_error:
+                     break
+             run = StepRun(root, result, output, summary, call_log)
++            run.notes_before = notes_before
+             if expect_failure:
+                 self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
+                 return run
+@@ -3080,36 +3085,67 @@ class WorkflowScopeStepTests(unittest.TestCase):
+ 
+     # -- local scope evidence (2026-09-10 spec R3) ---------------------------
+ 
+-    def test_a_matching_scope_receipt_is_the_plan_and_the_planner_never_runs(self) -> None:
+-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt)
+-        self.assertEqual([], run.planner_calls, "the planner ran although the receipt matched")
+-        self.assertEqual([], run.rustup_calls, "a receipt hit needs no Rust, so no step may set up the toolchain (R9)")
+-        self.assertEqual(f"local ({SCOPE_REF} @ {run.plan['head'][:9]})", run.scope_source())
+-        self.assertEqual(SCOPE_MARKER, run.outputs["preflight_reason"])
+-        self.assertEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+-        # `test-toolkit` rides along as the archive-path guard's lint-only
+-        # owner: the changed file is Rust, which is source the guard scans.
++    def historical_receipt(self, mutate=None):
++        """A scope receipt the pre-cutover step would adopt, for `run_step`.
++
++        It is recorded as the retired hook recorded one: for the event the
++        request runs, its plan generation, `base`, `head`, and `head`'s tree.
++        `mutate(document)` edits it first. Before the steps run, the retired
++        consumer (`local_evidence.py scope-verify`, kept only as this oracle)
++        must accept the attached note, so the request is ignoring a receipt
++        that would have matched.
++        """
++        def receipt(root: Path, base: str, head: str) -> str:
++            text = self.local_scope_receipt(root, base, head)
++            if mutate is not None:
++                document = json.loads(text)
++                mutate(document)
++                text = schema.canonical(document)
++            fixture_git(root, "notes", "--ref", SCOPE_REF, "add", "-f", "-m", text, head)
++            self.tool(
++                root, "local_evidence.py", "scope-verify", "--base", base, "--head", head,
++                "--event", self.receipt_event, "--plan-out", "oracle-plan.json",
++                "--scope-out", "oracle-scope.json", "--reason-out", "oracle-reason.txt",
++            )
++            return text
++
++        return receipt
++
++    def assert_calculated_afresh(self, run: StepRun) -> None:
++        self.assertEqual("CI (pull request diff)", run.scope_source())
++        self.assertEqual(["rustup show"], run.rustup_calls)
++        selection = [call for call in run.planner_calls if "--apply-to" not in call]
++        self.assertEqual(1, len(selection), run.planner_calls)
++        self.assertIn("--event pull_request", selection[0])
++        self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
++        self.assertNotEqual(SCOPE_MARKER, run.outputs.get("preflight_reason"))
+         self.assertEqual(
+-            ["biscuit-hash", "test-toolkit"],
+-            [entry["package"] for entry in run.plan["packages"]],
++            [], [call for call in run.evidence_calls if call.split()[:1] in (["scope-verify"], ["scope-record"])],
++            "no step consults or records a scope receipt",
+         )
+-        self.assertEqual("true", run.outputs["has_packages"])
++        self.assertIn(SCOPE_REF, run.notes_before, "the historical receipt was present")
++        self.assertEqual(run.notes_before, run.notes_after, "no step wrote a note")
++        self.assertEqual(legacy_scope_document(run.plan), run.scope)
+ 
+-    def test_the_written_plan_is_byte_identical_to_the_receipts(self) -> None:
+-        receipts: dict = {}
++    def test_a_matching_historical_scope_receipt_is_ignored_and_scope_is_calculated(self) -> None:
++        # A receipt binding this request's exact {base, head, tree, event,
++        # generation} plans nothing: scope receipts are historical.
++        def pre_retirement(document: dict) -> None:
++            # From before the environment lists retired; the pre-cutover step
++            # adopted this shape too.
++            document["scope"]["matrix"] = [{"package": "biscuit-hash", "native_environments": []}]
++            document["scope"]["area_matrix"] = {"biscuit-hash": {"include": []}}
+ 
+-        def remember(root: Path, base: str, head: str) -> str:
+-            receipts["text"] = self.local_scope_receipt(root, base, head)
+-            return receipts["text"]
++        for label, mutate in (("as the hook recorded it", None), ("pre-retirement projection", pre_retirement)):
++            with self.subTest(label):
++                run = self.run_step("pull_request", scope_receipt=self.historical_receipt(mutate))
++                self.assert_calculated_afresh(run)
+ 
+-        run = self.run_step("pull_request", scope_receipt=remember)
+-        receipt = json.loads(receipts["text"])
+-        self.assertEqual(schema.canonical(receipt["plan"]), run.plan_bytes)
+-        self.assertEqual(receipt["scope"], run.scope)
+-        # Either document could serve: the carried projection is exactly what
+-        # projecting the carried plan yields, so a hit with no evidence and a
+-        # hit with evidence read the same shape.
+-        self.assertEqual(receipt["scope"], legacy_scope_document(receipt["plan"]))
++    def test_a_historical_receipt_with_accepted_evidence_still_selects_afresh(self) -> None:
++        run = self.run_step("pull_request", scope_receipt=self.historical_receipt(), validation_receipt=True)
++        self.assert_calculated_afresh(run)
++        self.assertEqual(1, len(self.overlay_calls(run)), run.planner_calls)
++        self.assertEqual(["reuse"], self.reused_l1(run))
+ 
+     def test_the_all_os_label_plans_every_environment_despite_a_matching_receipt(self) -> None:
+         # A receipt is planned for the event's own environments, so it can
+@@ -3121,12 +3157,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
+         self.assertIn("--all-environments", run.planner_calls[0])
+         self.assertEqual([], run.plan.get("deferred_environments", []), "nothing deferred")
+ 
+-    def test_a_receipt_for_another_base_falls_back_with_its_code(self) -> None:
+-        run = self.run_step("pull_request", pr_base="FIRST", scope_receipt=self.local_scope_receipt)
+-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-base-mismatch:"), run.scope_source())
+-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-        self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+-
+     def check_scoped_request_ignores_receipt(self, mode: str) -> None:
+         """A scoped request never consults a matching receipt."""
+         # The receipt binds exactly this `base..head` for the `push` event, as
+@@ -3146,14 +3176,14 @@ class WorkflowScopeStepTests(unittest.TestCase):
+     def test_every_scoped_request_has_its_own_receipt_test(self) -> None:
+         assert_rows_have_tests(self, "test_scoped_request_ignores_receipt", SCOPED_REQUEST_EVENTS)
+ 
+-    def test_a_missing_receipt_falls_back_with_its_code(self) -> None:
++    def test_a_pull_request_without_a_receipt_calculates_its_scope(self) -> None:
+         run = self.run_step("pull_request")
+-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-missing:"), run.scope_source())
++        self.assertEqual("CI (pull request diff)", run.scope_source())
+         self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+ 
+     # -- the toolchain is set up only for selection (2026-09-10 spec R9) -----
+ 
+-    def test_a_receipt_miss_sets_up_the_toolchain_once_before_selection(self) -> None:
++    def test_the_toolchain_is_set_up_once_before_selection(self) -> None:
+         run = self.run_step("pull_request")
+         self.assertEqual(["rustup show"], run.rustup_calls)
+         # Order, from the shared log: the toolchain first, then the one
+@@ -3163,36 +3193,22 @@ class WorkflowScopeStepTests(unittest.TestCase):
+         self.assertTrue(run.calls[1].startswith(PLANNER_CALL), run.calls)
+         self.assertNotIn("--apply-to", run.calls[1])
+ 
+-    def test_a_hit_with_accepted_evidence_sets_up_no_toolchain_and_reports_the_reuse(self) -> None:
+-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt, validation_receipt=True)
+-        self.assertEqual(["reuse"], self.reused_l1(run))
+-        self.assertEqual([], run.rustup_calls, "verify --cells and --apply-to are Python; no step may set up Rust")
+-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-        self.assertIn("--apply-to", run.planner_calls[0])
+-        self.assertEqual("consulted: macos-latest; matched: macos-latest", run.summary_row("validation environments"))
+-        # No check rides on the macOS pass: check is a single-environment gate
+-        # hosted on Linux (fixes/2026-09-18-ci-cadence, decision 3).
+-        self.assertEqual("1: biscuit-hash/macos-latest/L1", run.summary_row("reused passing cells"))
+-        self.assertEqual("none", run.summary_row("cells retained (evidence incomplete or rejected)"))
+-
+     # -- the summary's evidence provenance (2026-09-10 spec R9, AC15) --------
+ 
+     def test_all_rejected_evidence_still_publishes_its_rejections(self) -> None:
+         def interrupted(document: dict) -> None:
+             document["completion"] = "interrupted"
+ 
+-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt,
+-                            evidence=[{"mutate": interrupted}])
++        run = self.run_step("pull_request", evidence=[{"mutate": interrupted}])
+         rejections = run.plan["evidence_rejections"]
+         self.assertEqual(1, len(rejections), rejections)
+         self.assertTrue(rejections[0].startswith("incomplete-run: the macos-latest run is interrupted"), rejections)
+         self.assertEqual([], run.plan["accepted_evidence"])
+         self.assertEqual(["execute"], self.reused_l1(run))
+         # The refusal reached the plan through the overlay, with nothing to
+-        # accept, and selection still never ran.
+-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-        self.assertIn("--apply-to", run.planner_calls[0])
+-        self.assertEqual([], run.rustup_calls)
++        # accept, after the one selection run.
++        self.assertEqual(2, len(run.planner_calls), run.planner_calls)
++        self.assertIn("--apply-to", run.planner_calls[1])
+         self.assertEqual("consulted: macos-latest; matched: none", run.summary_row("validation environments"))
+         self.assertEqual("none", run.summary_row("reused passing cells"))
+         self.assertEqual("1 rejection(s): incomplete-run (1)", run.summary_row("cells retained (evidence incomplete or rejected)"))
+@@ -3200,7 +3216,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
+     def test_passing_cells_are_reused_and_failing_cells_are_retained(self) -> None:
+         run = self.run_step(
+             "pull_request",
+-            scope_receipt=self.local_scope_receipt,
+             evidence=[{"environment": "macos-latest", "outcome": "pass"},
+                       {"environment": "ubuntu-latest", "outcome": "fail"}],
+         )
+@@ -3215,61 +3230,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
+         # hosted on Linux (fixes/2026-09-18-ci-cadence, decision 3).
+         self.assertEqual("1: biscuit-hash/macos-latest/L1", run.summary_row("reused passing cells"))
+         self.assertEqual("1 rejection(s): failed-cell (1)", run.summary_row("cells retained (evidence incomplete or rejected)"))
+-        self.assertEqual([], run.rustup_calls)
+-
+-    def test_a_receipt_declaring_another_head_or_tree_falls_back(self) -> None:
+-        def other_head(root: Path, base: str, head: str) -> str:
+-            document = json.loads(self.local_scope_receipt(root, base, head))
+-            document["head"] = base
+-            return schema.canonical(document)
+-
+-        def other_tree(root: Path, base: str, head: str) -> str:
+-            document = json.loads(self.local_scope_receipt(root, base, head))
+-            document["tree"] = fixture_git(root, "rev-parse", f"{base}^{{tree}}")
+-            return schema.canonical(document)
+-
+-        for label, receipt, code in (
+-            ("head", other_head, "scope-head-mismatch"),
+-            ("tree", other_tree, "scope-tree-mismatch"),
+-        ):
+-            with self.subTest(label):
+-                run = self.run_step("pull_request", scope_receipt=receipt)
+-                self.assertTrue(run.scope_source().startswith(f"CI fallback ({code}:"), run.scope_source())
+-                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+-                self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-
+-    def test_a_receipt_planned_for_another_event_falls_back(self) -> None:
+-        # A plan schedules the environments of the event it was planned for,
+-        # so a push-event receipt (Windows planned, say) cannot stand in for a
+-        # pull request, and one planned with no event at all cannot either.
+-        def push_receipt(root: Path, base: str, head: str) -> str:
+-            self.receipt_event = "push"
+-            return self.local_scope_receipt(root, base, head)
+-
+-        def eventless_receipt(root: Path, base: str, head: str) -> str:
+-            self.receipt_event = None
+-            return self.local_scope_receipt(root, base, head)
+-
+-        for label, receipt in (("push", push_receipt), ("none", eventless_receipt)):
+-            with self.subTest(label):
+-                run = self.run_step("pull_request", scope_receipt=receipt)
+-                self.assertTrue(
+-                    run.scope_source().startswith("CI fallback (scope-event-mismatch:"),
+-                    run.scope_source(),
+-                )
+-                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+-                self.assertEqual("pull_request", run.plan["event"])
+-                self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-                self.assertIn("--event pull_request", run.planner_calls[0])
+-
+-    def test_a_receipt_of_another_schema_version_falls_back(self) -> None:
+-        def future(root: Path, base: str, head: str) -> str:
+-            document = json.loads(self.local_scope_receipt(root, base, head))
+-            document["schema_version"] = 99
+-            return schema.canonical(document)
+-
+-        run = self.run_step("pull_request", scope_receipt=future)
+-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-schema:"), run.scope_source())
+ 
+     def test_a_full_dispatch_never_consults_the_receipt(self) -> None:
+         run = self.run_step("workflow_dispatch", scope_receipt=self.local_scope_receipt)
+@@ -3296,53 +3256,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
+         self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+         self.assertNotIn("--apply-to", run.planner_calls[0])
+ 
+-    def test_scope_hit_projects_the_plan_instead_of_stale_legacy_scheduling(self) -> None:
+-        def stale_projection(root: Path, base: str, head: str) -> str:
+-            document = json.loads(self.local_scope_receipt(root, base, head))
+-            document["scope"]["scheduled_areas"] = []
+-            document["scope"]["area_rows"] = {}
+-            return schema.canonical(document)
+-
+-        run = self.run_step("pull_request", scope_receipt=stale_projection)
+-        self.assertEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+-        self.assertEqual([], run.planner_calls)
+-        self.assertEqual([], run.rustup_calls)
+-        self.assertEqual(legacy_scope_document(run.plan), run.scope)
+-        self.assertTrue(run.scope["area_rows"])
+-        self.assertTrue(run.scope["scheduled_areas"])
+-
+-    def test_a_receipt_from_before_the_environment_lists_retired_still_hits(self) -> None:
+-        # Same plan version, plus the two projections Phase 8 retired: the
+-        # step must reuse the carried plan and publish a projection without them.
+-        def pre_retirement(root: Path, base: str, head: str) -> str:
+-            document = json.loads(self.local_scope_receipt(root, base, head))
+-            document["scope"]["matrix"] = [{"package": "biscuit-hash", "native_environments": []}]
+-            document["scope"]["area_matrix"] = {"biscuit-hash": {"include": []}}
+-            return schema.canonical(document)
+-
+-        run = self.run_step("pull_request", scope_receipt=pre_retirement)
+-        self.assertEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+-        self.assertEqual([], run.planner_calls, "a matching receipt is never re-selected")
+-        self.assertEqual(legacy_scope_document(run.plan), run.scope)
+-        self.assertNotIn("matrix", run.scope)
+-        self.assertNotIn("area_matrix", run.scope)
+-        self.assertEqual("true", run.outputs["has_packages"])
+-
+-    def test_malformed_scope_notes_recalculate_through_the_real_step(self) -> None:
+-        for malformed in ("{broken json", "[]"):
+-            with self.subTest(note=malformed):
+-                run = self.run_step(
+-                    "pull_request",
+-                    scope_receipt=lambda root, base, head: malformed,
+-                )
+-                self.assertTrue(run.scope_source().startswith("CI fallback (scope-malformed:"),
+-                                run.scope_source())
+-                self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-                self.assertEqual(["rustup show"], run.rustup_calls)
+-                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
+-                self.assertTrue(run.plan["cells"])
+-                self.assertFalse(any(cell["execution"] == "reuse" for cell in run.plan["cells"]))
+-
+     # -- validation evidence on top of scope (review-2, "still recomputed") --
+ 
+     #: What applying evidence may change. Everything else on the carried plan
+@@ -3381,44 +3294,8 @@ class WorkflowScopeStepTests(unittest.TestCase):
+             if cell["package"] == "biscuit-hash" and cell["environment"] == "macos-latest" and cell["gate"] == "L1"
+         ]
+ 
+-    def test_evidence_on_a_scope_hit_is_applied_to_the_carried_plan_without_selection(self) -> None:
+-        receipts: dict = {}
+-
+-        def remember(root: Path, base: str, head: str) -> str:
+-            receipts["text"] = self.local_scope_receipt(root, base, head)
+-            return receipts["text"]
+-
+-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True)
+-        self.assertTrue(run.scope_source().startswith("local ("), run.scope_source())
+-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-        for call in run.planner_calls:
+-            self.assertIn("--apply-to resolved-plan.json", call, "a planner call performed selection")
+-        self.assertEqual(["reuse"], self.reused_l1(run))
+-        carried = json.loads(receipts["text"])["plan"]
+-        self.assertEqual(self.without_evidence(carried), self.without_evidence(run.plan))
+-        self.assertEqual([carried["cells"][0]["package"]], [cell["package"] for cell in run.plan["cells"][:1]])
+-
+-        # The reused macOS L1 cell was biscuit-hash's only consumer of the macOS
+-        # build, so the overlay removes that record while every other producer's
+-        # survives. No key is recomputed: the overlay reads no checkout.
+-        def macos_builds(plan: dict) -> list[str]:
+-            return [
+-                record["key"]
+-                for record in plan["builds"]
+-                if record["package"] == "biscuit-hash" and record["producer"] == "macos-latest"
+-            ]
+-
+-        self.assertEqual(1, len(macos_builds(carried)), carried["builds"])
+-        self.assertEqual([], macos_builds(run.plan), run.plan["builds"])
+-        self.assertTrue(run.plan["builds"], "unrelated producers must keep their records")
+-        self.assertTrue(
+-            {record["key"] for record in run.plan["builds"]}
+-            <= {record["key"] for record in carried["builds"]},
+-            "the overlay may only remove records, never mint one",
+-        )
+-
+-    def test_the_projection_on_an_evidence_hit_is_derived_from_the_written_plan(self) -> None:
+-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt, validation_receipt=True)
++    def test_the_projection_with_accepted_evidence_is_derived_from_the_written_plan(self) -> None:
++        run = self.run_step("pull_request", validation_receipt=True)
+         self.assertEqual(legacy_scope_document(run.plan), run.scope)
+         hash_rows = [
+             row
+@@ -3442,9 +3319,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
+         self.assertNotIn("reuse", self.reused_l1(run))
+         self.assertIn("the evidence authority is paused", run.result.stdout)
+ 
+-    def test_evidence_on_a_scope_miss_is_applied_after_one_selection_run(self) -> None:
++    def test_evidence_is_applied_after_one_selection_run(self) -> None:
+         run = self.run_step("pull_request", validation_receipt=True)
+-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-missing:"), run.scope_source())
++        self.assertEqual("CI (pull request diff)", run.scope_source())
+         selection = [call for call in run.planner_calls if "--apply-to" not in call]
+         applications = [call for call in run.planner_calls if "--apply-to" in call]
+         self.assertEqual(1, len(selection), run.planner_calls)
+@@ -3518,9 +3395,9 @@ class WorkflowScopeStepTests(unittest.TestCase):
+         "job_estimate", "preflight_os", "preflight_reason", "change_class",
+     )
+ 
+-    def assert_unmodified_plan_and_nothing_reused(self, run: StepRun, carried_receipt: str) -> None:
+-        self.assertEqual(schema.canonical(json.loads(carried_receipt)["plan"]), run.plan_bytes,
+-                         "the written plan must be the pre-overlay plan, byte for byte")
++    def assert_unmodified_plan_and_nothing_reused(self, run: StepRun) -> None:
++        selection = [call for call in run.planner_calls if "--apply-to" not in call]
++        self.assertEqual(1, len(selection), run.planner_calls)
+         self.assertEqual([], run.plan.get("accepted_evidence", []))
+         self.assertEqual([], [cell for cell in run.plan["cells"] if cell.get("execution") == "reuse"])
+         self.assertEqual(legacy_scope_document(run.plan), run.scope)
+@@ -3532,50 +3409,28 @@ class WorkflowScopeStepTests(unittest.TestCase):
+         self.assertEqual("none", run.summary_row("cells retained (evidence incomplete or rejected)"))
+ 
+     def test_a_crashing_verifier_retains_the_plan_and_reuses_nothing(self) -> None:
+-        receipts: dict = {}
+-
+-        def remember(root: Path, base: str, head: str) -> str:
+-            receipts["text"] = self.local_scope_receipt(root, base, head)
+-            return receipts["text"]
+-
+-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True,
+-                            verifier_failure="42")
+-        self.assert_unmodified_plan_and_nothing_reused(run, receipts["text"])
+-        self.assertEqual([], run.planner_calls, "no overlay may run on a verifier crash")
++        run = self.run_step("pull_request", validation_receipt=True, verifier_failure="42")
++        self.assert_unmodified_plan_and_nothing_reused(run)
++        self.assertEqual([], self.overlay_calls(run), "no overlay may run on a verifier crash")
+         self.assertIn("| evidence processing | verifier failed (exit 42); no cell reused |", run.summary)
+         self.assertIn("::warning title=CI scope::local evidence verifier failed (exit 42)", run.result.stdout)
+ 
+     def test_a_verifier_printing_garbage_is_a_failure_not_evidence(self) -> None:
+-        receipts: dict = {}
+-
+-        def remember(root: Path, base: str, head: str) -> str:
+-            receipts["text"] = self.local_scope_receipt(root, base, head)
+-            return receipts["text"]
+-
+-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True,
+-                            verifier_failure="garbage")
+-        self.assert_unmodified_plan_and_nothing_reused(run, receipts["text"])
+-        self.assertEqual([], run.planner_calls)
++        run = self.run_step("pull_request", validation_receipt=True, verifier_failure="garbage")
++        self.assert_unmodified_plan_and_nothing_reused(run)
++        self.assertEqual([], self.overlay_calls(run))
+         self.assertIn("| evidence processing | verifier output is not a JSON list; no cell reused |", run.summary)
+         self.assertIn("::warning title=CI scope::local evidence verifier output is not a JSON list", run.result.stdout)
+ 
+     def test_a_crashing_overlay_retains_the_plan_and_reuses_nothing(self) -> None:
+-        receipts: dict = {}
+-
+-        def remember(root: Path, base: str, head: str) -> str:
+-            receipts["text"] = self.local_scope_receipt(root, base, head)
+-            return receipts["text"]
+-
+-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True,
+-                            overlay_failure=True)
++        run = self.run_step("pull_request", validation_receipt=True, overlay_failure=True)
+         # The verifier accepted the macOS L1 cell, so the overlay was reached.
+-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+-        self.assertIn("--apply-to resolved-plan.json", run.planner_calls[0])
+-        self.assert_unmodified_plan_and_nothing_reused(run, receipts["text"])
++        self.assertEqual(1, len(self.overlay_calls(run)), run.planner_calls)
++        self.assertIn("--apply-to resolved-plan.json", run.planner_calls[-1])
++        self.assert_unmodified_plan_and_nothing_reused(run)
+         self.assertIn("| evidence processing | overlay failed (exit 7); no cell reused |", run.summary)
+         self.assertIn("::warning title=CI scope::local evidence overlay failed (exit 7)", run.result.stdout)
+ 
+-
+ stamp_row_tests(
+     WorkflowScopeStepTests,
+     "test_scoped_request_ignores_receipt",
+diff --git a/tools/test-toolkit/tests/ci_workflow_contracts.rs b/tools/test-toolkit/tests/ci_workflow_contracts.rs
+index b355d222b9907d2bd07e2c88e6e8b6dbfd9134a2..c4b3ff93c62fc52ea0dbc53a8be573e516e2493b 100644
+--- a/tools/test-toolkit/tests/ci_workflow_contracts.rs
++++ b/tools/test-toolkit/tests/ci_workflow_contracts.rs
+@@ -5001,7 +5001,7 @@ fn release_guard_verdict_and_summary_follow_the_projection() {
+ /// pull request's run as a whole, waits for it, or narrows the plan by the
+ /// environments it proved: a replaced request's changes lie between the
+ /// coverage anchor and the admitted head, which one pull request's run never
+-/// covered. Only an ordinary pull request consults its scope receipt.
++/// covered. No request consults a scope receipt.
+ #[test]
+ fn no_scoped_request_is_excused_by_a_pull_requests_validation() {
+     let ci = executable_lines(&workflow("ci.yml"));
+@@ -5037,20 +5037,13 @@ fn no_scoped_request_is_excused_by_a_pull_requests_validation() {
+             && scope.contains("if: ${{ !cancelled() && needs.validation.outputs.head != '' }}"),
+         "scope plans whenever admission resolved a head"
+     );
+-    // The receipt is reached only past the full and scoped branches of one
+-    // `if`/`elif` chain, so neither a full dispatch nor a scoped request
+-    // takes it.
+     let full = scope
+         .find(r#"elif [[ "$MODE" == "full" ]]; then"#)
+         .expect("a full dispatch ignores local scope");
+     let scoped = scope
+         .find("elif (( scoped )); then")
+         .expect("a scoped request plans from its anchors");
+-    let receipt = scope
+-        .find("local_evidence.py scope-verify")
+-        .expect("an ordinary pull request consults its scope receipt");
+-    assert!(full < scoped && scoped < receipt);
+-    assert_eq!(1, scope.matches("local_evidence.py scope-verify").count());
++    assert!(full < scoped);
+ 
+     let gate = job_block("ci.yml", "  ci-gate:");
+     assert!(
+@@ -14107,8 +14100,8 @@ fn the_scope_job_decides_activation_once_before_planning() {
+     );
+ }
+ 
+-/// Generation 11 reaches the planner, the receipt check, and the overlay only
+-/// through the activation output; otherwise no flag is passed at all.
++/// Generation 11 reaches the planner and the overlay only through the
++/// activation output; otherwise no flag is passed at all.
+ #[test]
+ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
+     let (scope, _, plan) = scope_steps();
+@@ -14124,15 +14117,49 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
+     ));
+     for reader in [
+         r#"scope_args=(--repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
+-        r#"--event "$EVENT_NAME" "${generation_args[@]}""#,
+         r#"--apply-to resolved-plan.json "${generation_args[@]}""#,
+     ] {
+         assert!(calculate.contains(reader), "`{reader}` must take the activation's generation");
+     }
+-    let receipt = calculate.find("local_evidence.py scope-verify").expect("the receipt check");
++}
++
++/// The coordinated rollback keeps the retired scope-receipt transport
++/// retired: no workflow or composite action fetches, verifies, records, or
++/// publishes a scope receipt. The only spelling of `refs/notes/ci-local/scope`
++/// left is the exclusion that keeps the Git-note path's wildcard fetch from
++/// carrying it, and the R2 path fetches no notes at all.
++#[test]
++fn no_workflow_reads_or_publishes_the_retired_scope_receipt() {
++    let mut sources: Vec<(String, String)> =
++        workflow_files().into_iter().map(|file| (file.clone(), workflow(&file))).collect();
++    for entry in fs::read_dir(repo_root().join(".github/actions")).expect("the actions directory is readable") {
++        let action = entry.expect("an action entry").path().join("action.yml");
++        if action.is_file() {
++            let relative = action.strip_prefix(repo_root()).unwrap().to_string_lossy().replace('\\', "/");
++            sources.push((relative.clone(), read(&relative)));
++        }
++    }
++    assert!(sources.len() > 20, "every workflow and action is read, got {}", sources.len());
++    for (file, source) in &sources {
++        let executable = executable_lines(source);
++        for (index, _) in executable.match_indices("refs/notes/ci-local/scope") {
++            assert!(
++                index > 0 && &executable[index - 1..index] == "^",
++                "{file} names the retired scope-receipt ref other than as a fetch exclusion"
++            );
++        }
++        for retired in ["scope-verify", "scope-record"] {
++            assert!(!executable.contains(retired), "{file} must not run `{retired}`");
++        }
++    }
++    let fetch = scope_step("Fetch local test evidence");
++    assert!(
++        fetch.contains("if: needs.validation.outputs.authority == 'notes'"),
++        "only the Git-note path fetches notes:\n{fetch}"
++    );
+     assert!(
+-        calculate[receipt..].find(r#""${generation_args[@]}""#).unwrap() < calculate[receipt..].find("--plan-out").unwrap(),
+-        "scope-verify is told the generation"
++        fetch.contains(r#"git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*' '^refs/notes/ci-local/scope'"#),
++        "the scope job's notes fetch must exclude the retired scope receipt:\n{fetch}"
+     );
+ }
+ 

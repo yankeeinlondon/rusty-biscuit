@@ -4,11 +4,11 @@ name: rust-ci-planner
 date: 2026-11-06
 status: human-in-the-loop
 depends-on:
-  - 2026-11-13-r2-evidence
+- 2026-11-13-r2-evidence
 next_spec: 2026-11-17-too-much-work
 related:
-  - 2026-11-06-any-host-evidence
-  - 2026-11-18-evidence-pipeline-readiness
+- 2026-11-06-any-host-evidence
+- 2026-11-18-evidence-pipeline-readiness
 $schema:
   status: |-
     enum(
@@ -30,48 +30,29 @@ $schema:
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
 reviewed: true
-reviewed_by: "codex/gpt-6.2-sol"
-reviewed_on: "2026-11-19"
-review_iterations: 0
-implemented: false
+reviewed_by: codex/gpt-6.2-sol
+reviewed_on: 2026-11-19
+review_iterations: 4
+implemented: true
 needs_rulings: false
 rulings:
-  - id: planner-package
-    decided_by: Ken Snyder
-    decided_on: 2026-11-12
-    decision: >-
-      A dedicated `ci-planner` library and `ci-planner-cli` package area, approved for versioned GitHub Release assets only (every package-manager channel disabled), mirroring rust-evidence-client's `evidence-cli-distribution-approval` ruling; CI's prebuilt planner carries none of repo-deps' other dependencies.
-
-  - id: plan-context-lookup
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      A reader finds the plan for a complete planning context through an
-      immutable R2 context index object, plans/context/sha256/{context-
-      digest}.json, naming the plan digest and envelope version. Only
-      GitHub Actions writes it, create-if-absent; a second write naming
-      a different plan digest for the same context is a detected
-      conflict. Workflow artifacts are not the lookup.
-  - id: planner-windows-target
-    decided_by: Ken Snyder
-    decided_on: 2026-11-19
-    decision: >-
-      ci-planner-cli publishes no native Windows release asset,
-      consistent with r2 rule 22. CI planning jobs run on Linux, WSL2
-      uses the x86_64 GNU Linux asset, and a native Windows host's hook
-      compiles the in-process library; L1 on all four environments still
-      proves portability. Add a Windows asset only if a native Windows
-      CI job ever needs the prebuilt planner.
-
-  - id: plan-publication-path
-    decided_by: Claude (delegated by Ken Snyder)
-    decided_on: 2026-11-19
-    decision: >-
-      The scope job stays read-only and hands its plan to the protected
-      ingestion path, which alone writes plans and context index objects
-      to R2; conflict markers live under rb/plans/conflicts/. This
-      follows actions-central-writer and keeps writer credentials out of
-      ci-gate jobs.
+- id: planner-package
+  decided_by: Ken Snyder
+  decided_on: 2026-11-12
+  decision: A dedicated `ci-planner` library and `ci-planner-cli` package area, approved for versioned GitHub Release assets only (every package-manager channel disabled), mirroring rust-evidence-client's `evidence-cli-distribution-approval` ruling; CI's prebuilt planner carries none of repo-deps' other dependencies.
+- id: plan-context-lookup
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: A reader finds the plan for a complete planning context through an immutable R2 context index object, plans/context/sha256/{context- digest}.json, naming the plan digest and envelope version. Only GitHub Actions writes it, create-if-absent; a second write naming a different plan digest for the same context is a detected conflict. Workflow artifacts are not the lookup.
+- id: planner-windows-target
+  decided_by: Ken Snyder
+  decided_on: 2026-11-19
+  decision: ci-planner-cli publishes no native Windows release asset, consistent with r2 rule 22. CI planning jobs run on Linux, WSL2 uses the x86_64 GNU Linux asset, and a native Windows host's hook compiles the in-process library; L1 on all four environments still proves portability. Add a Windows asset only if a native Windows CI job ever needs the prebuilt planner.
+- id: plan-publication-path
+  decided_by: Claude (delegated by Ken Snyder)
+  decided_on: 2026-11-19
+  decision: The scope job stays read-only and hands its plan to the protected ingestion path, which alone writes plans and context index objects to R2; conflict markers live under rb/plans/conflicts/. This follows actions-central-writer and keeps writer credentials out of ci-gate jobs.
+implemented_by: claude/opus
 ---
 
 # Port the planner to Rust

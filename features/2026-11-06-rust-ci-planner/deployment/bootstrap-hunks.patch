@@ -1,0 +1,85 @@
+diff --git a/scripts/Cargo.toml b/scripts/Cargo.toml
+index fa97f8662cdbf62dc1254a3353efd38dce396b7f..eb50cb6a027fc8d4b3f393a17e88279190b3dbc8 100644
+--- a/scripts/Cargo.toml
++++ b/scripts/Cargo.toml
+@@ -218,6 +218,7 @@ companion-suites = [
+     "test_runner_loss.py",
+     "test_schema.py",
+     "test_seed.py",
++    "test_setup_ci_planner.py",
+     "test_setup_evidence_client.py",
+     "test_storage_sample.py",
+ ]
+diff --git a/scripts/ci/affected_scope.py b/scripts/ci/affected_scope.py
+index f9b45601868ea6f18c66b7e586f9e67229fed3e6..d8c0ec9103eab465718abad83a6d3a409f4a9e58 100644
+--- a/scripts/ci/affected_scope.py
++++ b/scripts/ci/affected_scope.py
+@@ -272,6 +272,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
+             "test_runner_loss.py",
+             "test_schema.py",
+             "test_seed.py",
++            "test_setup_ci_planner.py",
+             "test_setup_evidence_client.py",
+             "test_storage_sample.py",
+         )
+diff --git a/scripts/ci/release_path.py b/scripts/ci/release_path.py
+index 2bfaadb2b922a5b3b50295450b008b9f310cdb50..55c66f0c94743f5db8d1afaf1fe926514ab273cd 100644
+--- a/scripts/ci/release_path.py
++++ b/scripts/ci/release_path.py
+@@ -268,7 +268,7 @@ TAG_TEMPLATE = "{{ package }}-v{{ version }}"
+ # The temporary first-release allowlist `release-plz.toml` declares. A
+ # calculation that names any other package is an error, never a reason to
+ # release it. Restoring workspace-wide eligibility edits both.
+-APPROVED_RELEASE_SET = frozenset({"git-wt-cli", "sniff-detection-cli", "evidence-client-cli"})
++APPROVED_RELEASE_SET = frozenset({"git-wt-cli", "sniff-detection-cli", "evidence-client-cli", "ci-planner-cli"})
+ # GitHub's numeric ID for `CANONICAL_REPOSITORY`, which every evidence-client
+ # release document carries (`RepositoryContext::rusty_biscuit`).
+ CANONICAL_REPOSITORY_ID = 1131837348
+diff --git a/scripts/ci/test_affected_scope.py b/scripts/ci/test_affected_scope.py
+index 6e1a0895b513fc28306d11d4bfef0e26a029b123..198a7ffb001fcd016a4cd2b67778e19f1e73cf71 100644
+--- a/scripts/ci/test_affected_scope.py
++++ b/scripts/ci/test_affected_scope.py
+@@ -4756,6 +4756,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
+         "test_runner_loss.py": "repo-deps",
+         "test_schema.py": "repo-deps",
+         "test_seed.py": "repo-deps",
++        "test_setup_ci_planner.py": "repo-deps",
+         "test_setup_evidence_client.py": "repo-deps",
+         "test_storage_sample.py": "repo-deps",
+         "test-audit-typecheck": "test-toolkit",
+diff --git a/tools/test-toolkit/tests/ci_workflow_contracts.rs b/tools/test-toolkit/tests/ci_workflow_contracts.rs
+index 3f6ff8eec81f9e540990e9356016158315bab7d9..b355d222b9907d2bd07e2c88e6e8b6dbfd9134a2 100644
+--- a/tools/test-toolkit/tests/ci_workflow_contracts.rs
++++ b/tools/test-toolkit/tests/ci_workflow_contracts.rs
+@@ -1975,10 +1975,10 @@ fn tag_only_recovery_relies_on_the_release_plz_version_it_was_verified_against()
+ }
+ 
+ /// The first release through a never-proven publication path may create tags
+-/// for exactly three packages. Everything else that shapes those tags and
+-/// Releases is unchanged.
++/// only for the approved packages (`release_path.APPROVED_RELEASE_SET`).
++/// Everything else that shapes those tags and Releases is unchanged.
+ #[test]
+-fn release_eligibility_is_the_temporary_three_package_allowlist() {
++fn release_eligibility_is_the_temporary_approved_allowlist() {
+     let config: toml::Table = read("release-plz.toml").parse().expect("release-plz.toml parses");
+     let workspace = config["workspace"].as_table().expect("[workspace]");
+     for (key, expected) in [
+@@ -2015,7 +2015,7 @@ fn release_eligibility_is_the_temporary_three_package_allowlist() {
+             changelogs.insert(name, path.as_str().expect("changelog_path string").to_string());
+         }
+     }
+-    assert_eq!(enabled, ["sniff-detection-cli", "git-wt-cli", "evidence-client-cli"]);
++    assert_eq!(enabled, ["sniff-detection-cli", "git-wt-cli", "evidence-client-cli", "ci-planner-cli"]);
+     assert_eq!(excluded, ["biscuit-tui", "biscuit-tui-cli", "tabby", "ui"]);
+     assert_eq!(changelogs["sniff-detection-cli"], "sniff/cli/CHANGELOG.md");
+     assert_eq!(changelogs["git-wt-cli"], "worktree/cli/CHANGELOG.md");
+@@ -2735,7 +2735,7 @@ const RELEASE_SELECTION_CASES: &[&str] = &[
+     "unrelated_pull_requests_are_no_ops",
+     "a_plausible_proposal_failing_identity_is_refused",
+     "the_strict_json_loader_refuses_ambiguous_documents",
+-    "the_shipped_configuration_is_the_three_package_allowlist",
++    "the_shipped_configuration_is_the_approved_allowlist",
+     "per_package_configuration_keeps_settings_and_disables_tags_only_on_recovery",
+     "remote_tags_are_peeled_to_their_commit",
+     "automation_env_scopes_the_token_and_identity_to_one_process",

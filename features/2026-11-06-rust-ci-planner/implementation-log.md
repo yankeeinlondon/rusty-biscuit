@@ -26,6 +26,9 @@ packages:
 - biscuit-hash
 - sniff
 - evidence-client-cli
+- test-toolkit
+- claudine-catalog-types
+- '@rusty-biscuit/evidence-store'
 decisions_for_review:
 - |-
   The reference baseline is branch commit 8c245898a (feat/fuzz-infra-release), not main (e94a4a2ea).
@@ -264,26 +267,138 @@ decisions_for_review:
   event, generation, full scope) and nothing more. Bound verification inside the receiving command, through
   `verify_selection` and `apply_evidence`, is wired with the adapters in Phase 4. When every candidate
   agrees, admission prefers a published record over an open submission as the reported source.
-message_to_agent: |-
-  Phase 4 starts from a shared-plan transport that is library-only. No workflow YAML, `just` recipe, or
-  hook calls it yet. Run `just test` in ci-planner/ (704 passed) and in evidence-client/ (1272 passed)
-  first.
-  The adapter sequence:
-  - `ci_planner::context::prepare_context` builds the key (an `Unpublishable` reason means no lookup);
-  - `evidence_client::plan_publication::collect_candidates` reads the lookup, the conflict marker, and
-    open submissions;
-  - `ci_planner::admission::resolve_selection` reuses or calculates;
-  - a calculated selection is published through `inbox::prepare_selection` (a local or seed submission)
-    or as the pristine selection artifact of a hosted run (`hosted.rs` `PRISTINE_SELECTION_*`).
-  `ci-planner apply --context` is a check only. Bound verification through `verify_selection` and
-  `apply_evidence` belongs to the receiving command you wire.
-  Retention's plan sweep runs only once the maintenance workflow is pinned to a client release that
-  contains it. Until then the old pinned client deletes nothing.
-  Planner context tests read the frozen policy table blob, not the live `.github/ci` files, so policy
-  edits do not break them; keep it that way.
-  The CLI wiring test used a compile-time binary path, which the test-toolkit archive guard caught; it
-  now uses `bin_exe!`. Run `just test test-toolkit` whenever you add a test that spawns a binary.
-completed_phase: 3
+- |-
+  The working tree holds the cutover, which includes the bootstrap. The plan says to record the bootstrap change
+  before wiring the cutover. With nothing committed between them, the bootstrap is recorded as a file and hunk list in
+  the log ("Deployment boundaries"), for Phase 6's temporary-index export. `release_path.py` mixes one bootstrap hunk
+  (the allowlist) with one cutover hunk (the planner call). Alternative: two working-tree states with a stash between
+  them. Redo cost: none in code; only the export in Phase 6.
+- |-
+  No real `.github/ci/ci-planner-pin.json` is added, because a pin can only be generated from a published release.
+  In the cutover, the scope, promote, and release-publication jobs therefore fail at the planner install, before any
+  plan exists, as the spec requires (no fallback build). The cutover cannot merge before production step 2.
+  Alternative: a source-build fallback when the pin is absent, which the spec forbids. Redo cost: the setup steps in
+  three workflows.
+- |-
+  The frozen reference corpus predates `ci-planner-cli`'s release registration. Both replay harnesses (Rust
+  `tests/l1/reference.rs` and Python `capture.py materialize`) append the same `[[package]] ci-planner-cli` entry to
+  every frozen `release-plz.toml`, instead of recapturing the corpus. No frozen plan moved. Alternative: recapture at a
+  later tree, which mixes in unrelated workspace drift. Redo cost: delete both amendments after a recapture.
+- |-
+  The release allowlist exists twice, in `release_path.APPROVED_RELEASE_SET` and in the planner's
+  `policy/toolchain.rs`, and both now list four packages. The planner requires the enabled set to equal its own copy,
+  so each new release package needs both edits. Alternative: the planner reads the set from one data file. Redo cost:
+  `toolchain.rs` and the release-path reader.
+- |-
+  The hook does not reuse published selections (no `resolve_selection` with candidates). Collecting candidates needs
+  the verified open-inbox batch, which only the hook's evidence evaluation builds, and every push-event context is
+  `post-merge-fresh`, so it always recalculates. The hook still publishes its selection. The hosted scope job does
+  the lookup, for pull requests only. Alternative: thread the verified inbox batch out of `evaluate_evidence`. Redo
+  cost: `scripts/ci-push/review.rs` and its tests.
+- |-
+  The hook's selection submission is withheld unless the authority is r2 with activation writes, the remote is this
+  repository, and the context is publishable. A null-base push drafts an `unavailable_base` context; previously such a
+  push recorded no receipt. The integration ref is the pull request's base branch, otherwise `main`. Alternative:
+  submit under every authority. Redo cost: `scripts/ci-push/evidence.rs`.
+- |-
+  The new bound `ci-planner apply --verification` ignores the verifier's blocking evidence and known failures unless
+  `--overlay-failures` is passed. That flag is refused outside a `main`-scope push or dispatch selection, and `ci.yml`
+  passes it exactly where it used to pass `--blocking-evidence`. Dropping failures can only add work. Alternative:
+  always overlay them. Redo cost: `adapter/verification.rs`.
+- |-
+  The candidates file `ci_planner_lookup_snapshot` v1 lives in `evidence-client`'s transport module (registered in
+  the generation table) and is written by a new `evidence-client plan candidates --context F --snapshot-out F`. The
+  command does not check the authority itself; `ci.yml` calls it only for pull requests on r2 with credit. A failed
+  collection is written as a snapshot with an unavailable source, so the planner calculates. Alternative: a
+  planner-side reader with its own R2 access. Redo cost: the CLI command and one workflow step.
+- |-
+  A re-check (`workflow_dispatch` with mode `recheck`) does not upload its pristine selection.
+  `collect_run_selection` requires the claim's event to equal the run's event, and a re-check plans as `push`. Only
+  `push` runs hand over a selection. Alternative: relax the rule in `plan_publication.rs`. Redo cost: that rule and one
+  workflow condition.
+- |-
+  When `ci-planner resolve` reuses a selection, the nested members of its stdout projection are in code-point order
+  (as `project` prints them), not byte-identical to a fresh `select`. The JSON is equal. The context file and the
+  commands each use today's UTC date, so a scope job that crosses UTC midnight between `context` and `resolve`
+  refuses the mismatch (exit 1). Alternative: a `--policy-date` flag. Redo cost: the CLI flags and `projection.rs`.
+- |-
+  `evidence-client-bootstrap.yml` is kept, not retired: the evidence client's first release has not been
+  bootstrapped, so its provenance is not captured. Its planner call is now `bash scripts/ci/ci-planner.sh calc
+  select`, built from the checked-out main source. Alternative: delete it now. Redo cost: the workflow and its
+  contract.
+- |-
+  Local `--plan` uses the `calc` launcher mode for the evidence overlay, so it runs the same freshly built binary as
+  the selection did. `--plan-in` validates and projects with `carried project`. The new local ban recheck treats every
+  executed unit as a cell of this host's environment. Alternative: carried mode everywhere. Redo cost:
+  `just/ci-local.just`.
+- |-
+  The test-input ownership tables changed in both planners: `AREA_DRIFT_PATHS` gains
+  `ci-planner/lib/src/policy/toolchain.rs`, and `ARCHIVE_GUARD_OWN_INPUTS` gains `suite_registry.json`. These are
+  small planner behavior changes made during the join. Without them, a change to the Rust area rule or the registry
+  would not schedule its guards. Redo cost: two table rows in each planner and one test.
+- |-
+  Python companion suites and the area-drift job build `ci-planner-cli` with Cargo when `BISCUIT_CI_PLANNER` is unset
+  (`scripts/ci/real_planner.py`), which adds build time to those CI legs. Six `JustRecipeIdentityTests` agreement
+  checks were initially dropped because their fixture repo is not a workspace the Rust planner can load. Phase 5
+  restored all six cases in the Rust test `input_identity::each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it`.
+- |-
+  Frozen-corpus replay after retiring two Python suites. The frozen inputs still declare `test_affected_scope.py`
+  and `test_build_key.py` as `repo-deps` companion suites, and the planner refuses names its registry lacks. I added
+  a replay-only amendment (`RETIRED_COMPANION_SUITES` in `ci-planner/lib/tests/l1/reference.rs`). It removes the two
+  names from the frozen inputs. Where a frozen plan names them, it removes their records and the `repo-deps` cells'
+  `contract` digest from both sides before comparing. All 19 corpus cases still run (the reference module also runs helper tests). Alternatives: keep two placeholder
+  entries in the live registry (the frozen files stay exact, but the shipped registry names files that no longer
+  exist), or retire the 15 affected cases (less coverage). Redo cost: one test file.
+- |-
+  `PolicyDate::next_day` now returns nothing after 9999-12-31, so an approval or exclusion expiring on that date
+  never expires and adds no policy boundary to a selection claim. Before, the planner wrote `10000-01-01`, which its
+  own claim reader refused. Alternative: refuse a 9999-12-31 expiry when policy loads. Redo cost: `plan_contract.rs`,
+  two lines in `ci-planner/lib/src/context.rs`, the claim validator, and three tests.
+- |-
+  `scripts/ci/gate-input-policy.json` drops the deleted `scripts/ci/affected_scope.py` from both lists and adds no
+  replacement path (for example the planner's own sources). The file's SHA-256 is bound into evidence decisions, so
+  evidence recorded under the old policy file is not reused once. Alternative: list `ci-planner/` paths as global
+  or orchestration inputs. Redo cost: the JSON file and its readers' tests.
+- |-
+  Three checks from the deleted Python suite were not ported: the real-workspace comparison of the planner's member
+  graph with Cargo's full resolve (it needs a full, non-`--no-deps` resolve; the small-workspace comparison is
+  ported), `DependentSeamFixtureTests` (a real `cargo check` of a broken consumer), and
+  `HistoricalDocumentationBlindSpotReplayTests` (a replay of three historical commits). `docs/topics/ci-cd.md`
+  states the first gap. The two other real-workspace audits (L2 sidecars, and source inputs being spelled by a test)
+  were ported to `workspace_audit.rs`. Redo cost: one tool-guarded test each.
+- |-
+  `evidence-client` keeps the `scope-receipt` v1 row in `contracts::EXISTING`, although nothing reads scope receipts
+  any more, because the compatibility document advertises that table and removing the row would change the
+  published contract. Alternative: drop the row and bump the compatibility document. Redo cost: the table and its
+  generation tests.
+- |-
+  The handoff baseline for the deployment patches is commit f7cc37c24. This branch's history mixes this
+  feature's commits with unrelated release, distribution and CI work, so no single "before" commit exists.
+  f7cc37c24 is the last commit before the transport, adapter and retirement commits: the planner library exists
+  but nothing calls it. Alternative: rebuild a baseline from main. That would pull unrelated branch work into the
+  bootstrap patch. Redo cost: rerun export-patches.sh with a different BASELINE.
+- |-
+  The bootstrap change was redrawn from the Phase 4 list. It now carries the final ci-planner and evidence-client
+  packages, including their docs, plus the plan-aware guard in evidence-maintenance.yml, because a release cut from
+  the old boundary would have shipped the stub planner. Four ci-planner tests that compare the compiled suite
+  registry with the live checkout (two in policy.rs, and all of workspace_audit.rs) are held back to the cutover,
+  because the bootstrap still runs the Python planner's suites. Alternatives: a bootstrap-only registry, which
+  changes the planner digest; switching the suites early, which stops the Python planner's tests while it is live;
+  or leaving the tests red. Redo cost: bootstrap-holdback.patch and export-patches.sh.
+- |-
+  The plan lands both pins in the cutover (production step 3). The rehearsal shows the plan-aware evidence-client
+  pin must land first, as a pin-only change on main, because evidence-maintenance.yml installs main's evidence-client
+  pin and the step 2 sweep needs a plan-aware client. The cutover then adds only the planner pin. Alternative: add a
+  pin input to the maintenance dispatch, which is a new workflow surface. Redo cost: the production checklist only.
+- |-
+  The coordinated rollback is git apply -R of the cutover, which restores the bootstrap exactly. Under the r2
+  authority, that brings back scope-receipt reading for plan selection on ordinary pull requests, including receipts
+  written before the cutover. It does not bring back evidence qualification from notes, which the spec forbids.
+  Receipts are bound to head, tree, base, event and plan generation, but not to the policy date or the planner
+  digest. This was accepted as within the spec's rule. Alternative: a dedicated rollback adapter that keeps the
+  cutover's fetch exclusion and drops scope-verify, so no scope-note reader remains. Redo cost: a small ci.yml and
+  hook change, written and rehearsed as a third patch.
+completed_phase: 6
 source_files_during_phase_2:
 - Cargo.toml
 - biscuit-hash/lib/src/lib.rs
@@ -445,6 +560,648 @@ docs_created_during_phase_3:
 - evidence-client/docs/plan-transport.md
 - ci-planner/docs/plan-reuse.md
 skills_files_updated_during_phase_3: []
+source_files_during_phase_4:
+- .github/actions/setup-ci-planner/action.yml
+- .github/actions/setup-ci-planner/install.py
+- .github/distribution/rollout.json
+- .github/workflows/_area-ci.yml
+- .github/workflows/_package-ci.yml
+- .github/workflows/area-drift.yml
+- .github/workflows/ci.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- ci-planner/cli/src/main.rs
+- ci-planner/cli/src/output.rs
+- ci-planner/cli/tests/l1/wiring.rs
+- ci-planner/lib/src/adapter.rs
+- ci-planner/lib/src/adapter/resolve.rs
+- ci-planner/lib/src/adapter/verification.rs
+- ci-planner/lib/src/lib.rs
+- ci-planner/lib/src/policy/toolchain.rs
+- ci-planner/lib/src/tables.rs
+- ci-planner/lib/src/tables/suite_registry.json
+- ci-planner/lib/tests/l1/adapter.rs
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/policy.rs
+- ci-planner/lib/tests/l1/reference.rs
+- ci-planner/lib/tests/l1/selection.rs
+- ci-planner/tests/fixtures/reference/capture.py
+- docs/deployment.yaml
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/plan_candidates.rs
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/plan_candidates.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/plan_contract/transport.rs
+- evidence-client/lib/tests/l1/plan_transport.rs
+- just/ci-local.just
+- release-plz.toml
+- scripts/Cargo.toml
+- scripts/ci-build-archive-tests.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/capture.rs
+- scripts/ci-push/documents.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/git.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/fixture.rs
+- scripts/ci-push/integration/launcher.rs
+- scripts/ci-push/integration/main.rs
+- scripts/ci-push/integration/parity.rs
+- scripts/ci-push/integration/push.rs
+- scripts/ci-push/integration/workspace.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/planner.rs
+- scripts/ci-push/review.rs
+- scripts/ci-push/tests/activation.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/capture.rs
+- scripts/ci-push/tests/git.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-push/tests/parity.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/cell_contract.py
+- scripts/ci/ci-planner.sh
+- scripts/ci/ci_planner_pin.py
+- scripts/ci/companion_suites.py
+- scripts/ci/distribution.py
+- scripts/ci/evidence_cutover.py
+- scripts/ci/fixtures/frozen_plans/completion/audit-rows.json
+- scripts/ci/fixtures/frozen_plans/completion/biscuit-terminal-cli-l2.json
+- scripts/ci/fixtures/pre-push/affected_scope_stub.py
+- scripts/ci/fixtures/pre-push/policy/environments.json
+- scripts/ci/fixtures/pre-push/workspace/cargo_metadata.py
+- scripts/ci/fixtures/pre-push/workspace/metadata.json
+- scripts/ci/real_planner.py
+- scripts/ci/release_path.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_ci_planner_launcher.py
+- scripts/ci/test_completion.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_distribution.py
+- scripts/ci/test_evidence_reuse.py
+- scripts/ci/test_hosted_observations.py
+- scripts/ci/test_local_evidence.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/test_release_path.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_seed.py
+- scripts/ci/test_setup_ci_planner.py
+- scripts/cross-check.sh
+- scripts/distribution/build.sh
+- scripts/distribution/test_inspect.py
+- tools/test-toolkit/Cargo.toml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+docs_updated_during_phase_4:
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- ci-planner/README.md
+- ci-planner/docs/overview.md
+- ci-planner/docs/plan-reuse.md
+- ci-planner/tests/fixtures/reference/README.md
+- docs/cicd/schema-versions.md
+- docs/cicd/test-inputs.md
+- docs/dependencies.md
+- docs/distribution.md
+- docs/releases.md
+- docs/topics/ci-cd.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/plan-transport.md
+- scripts/ci/fixtures/pre-push/README.md
+docs_created_during_phase_4:
+- ci-planner/docs/installation.md
+- scripts/ci/fixtures/frozen_plans/README.md
+skills_files_updated_during_phase_4:
+- .claude/skills/rust-devops/ci-cd.md
+source_files_during_phase_5:
+- ci-planner/cli/src/main.rs
+- ci-planner/cli/tests/l1/main.rs
+- ci-planner/cli/tests/l1/wiring.rs
+- ci-planner/justfile
+- ci-planner/lib/src/context.rs
+- ci-planner/lib/src/diff.rs
+- ci-planner/lib/src/discovery.rs
+- ci-planner/lib/src/discovery/graph.rs
+- ci-planner/lib/src/inputs.rs
+- ci-planner/lib/src/inputs/scan.rs
+- ci-planner/lib/src/lib.rs
+- ci-planner/lib/src/policy.rs
+- ci-planner/lib/src/policy/baseline.rs
+- ci-planner/lib/src/policy/environments.rs
+- ci-planner/lib/src/policy/package.rs
+- ci-planner/lib/src/policy/suites.rs
+- ci-planner/lib/src/policy/toolchain.rs
+- ci-planner/lib/src/projection.rs
+- ci-planner/lib/src/request.rs
+- ci-planner/lib/src/selection.rs
+- ci-planner/lib/src/selection/anchors.rs
+- ci-planner/lib/src/selection/builds.rs
+- ci-planner/lib/src/selection/cells.rs
+- ci-planner/lib/src/selection/readers.rs
+- ci-planner/lib/src/selection/release.rs
+- ci-planner/lib/src/selection/schedule.rs
+- ci-planner/lib/src/selection/scope.rs
+- ci-planner/lib/src/tables.rs
+- ci-planner/lib/src/tables/suite_registry.json
+- ci-planner/lib/tests/l1/admission.rs
+- ci-planner/lib/tests/l1/discovery.rs
+- ci-planner/lib/tests/l1/inputs.rs
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/policy.rs
+- ci-planner/lib/tests/l1/reference.rs
+- ci-planner/lib/tests/l1/selection.rs
+- ci-planner/tests/fixtures/reference/capture.py
+- ci-planner/tests/fixtures/reference/harness.py
+- claudine/catalog-types/Cargo.toml
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/src/anchors/coverage.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/lib/src/git_inputs/just.rs
+- evidence-client/lib/src/git_inputs/policy.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/migration/mod.rs
+- evidence-client/lib/src/migration/notes.rs
+- evidence-client/lib/src/plan_contract.rs
+- evidence-client/lib/src/plan_contract/cells.rs
+- evidence-client/lib/src/plan_contract/transport.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/recording/observe.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/tests/l1/capture.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/input_identity.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/plan_transport.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/tests/fixtures/differential/capture.py
+- evidence-client/tests/fixtures/qualification/capture.py
+- evidence-client/tests/fixtures/release-plan/capture.py
+- just/ci-local.just
+- just/devops.just
+- just/distribution.just
+- scripts/Cargo.toml
+- scripts/ci-push-test-tool.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/parity.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/build_key.py
+- scripts/ci/diff_scope.py
+- scripts/ci/fixtures/pre-push/affected_scope_stub.py
+- scripts/ci/gate-input-policy.json
+- scripts/ci/local_evidence.py
+- scripts/ci/plan_fixtures.py
+- scripts/ci/post_merge_report.py
+- scripts/ci/publish_gaps.py
+- scripts/ci/schema.py
+- scripts/ci/test_affected_scope.py
+- scripts/ci/test_artifact_dirs.py
+- scripts/ci/test_build_key.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_evidence_reuse.py
+- scripts/ci/test_inputs.py
+- scripts/ci/test_local_evidence.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_schema.py
+- scripts/distribution/run_suites.py
+- tools/evidence-store/cli/inventory.ts
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.canonical
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.json
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.canonical
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.json
+- tools/evidence-store/tests/fixtures/parity/manifest.json
+- tools/evidence-store/tests/node/inventory.test.ts
+- tools/test-toolkit/src/backend.rs
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- ci-planner/cli/tests/l1/prebuilt_smoke.rs
+- ci-planner/lib/tests/l1/workspace_audit.rs
+- scripts/ci/test_companion_suites.py
+- scripts/ci/test_diff_scope.py
+docs_updated_during_phase_5:
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- CLAUDE.md
+- ci-planner/README.md
+- ci-planner/docs/overview.md
+- ci-planner/tests/fixtures/reference/README.md
+- docs/cicd/release-planning.md
+- docs/cicd/schema-versions.md
+- docs/cicd/test-inputs.md
+- docs/dependencies.md
+- docs/testing-strategy.md
+- docs/topics/ci-cd.md
+- evidence-client/README.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/differential.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/overview.md
+- evidence-client/tests/fixtures/qualification/README.md
+- evidence-client/tests/fixtures/release-plan/README.md
+- scripts/ci/fixtures/pre-push/README.md
+- scripts/ci/fixtures/run-records/replay/README.md
+- tools/test-toolkit/README.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+- .claude/skills/os/ci-runners.md
+- .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/rust-testing/test-speed.md
+source_files_during_phase_6:
+- evidence-client/lib/tests/l1/retention_plans.rs
+- ci-planner/lib/tests/l1/decisions.rs
+- scripts/ci-push/tests/orchestration.rs
+- features/2026-11-06-rust-ci-planner/deployment/export-patches.sh
+- features/2026-11-06-rust-ci-planner/deployment/rehearse.sh
+- features/2026-11-06-rust-ci-planner/deployment/bootstrap-hunks.patch
+- features/2026-11-06-rust-ci-planner/deployment/bootstrap-holdback.patch
+docs_updated_during_phase_6:
+- CLAUDE.md
+- ci-planner/README.md
+- ci-planner/docs/overview.md
+- ci-planner/docs/plan-reuse.md
+- ci-planner/docs/installation.md
+- docs/topics/ci-cd.md
+- docs/cicd/test-inputs.md
+- docs/cicd/schema-versions.md
+- docs/cicd/evidence-ingestion.md
+- docs/cicd/release-planning.md
+- evidence-client/README.md
+- evidence-client/docs/plan-transport.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/operations.md
+- evidence-client/docs/cli.md
+- .github/ci/README.md
+- .github/ci/schemas/README.md
+- docs/distribution.md
+- docs/dependencies.md
+docs_created_during_phase_6:
+- ci-planner/docs/operations.md
+- ci-planner/docs/dependencies.md
+- features/2026-11-06-rust-ci-planner/deployment/README.md
+skills_files_updated_during_phase_6:
+- .claude/skills/rust-devops/ci-cd.md
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/os/ci-runners.md
+- .claude/skills/os/windows.md
+source_code:
+- ci-planner/tests/fixtures/reference/capture.py
+- ci-planner/tests/fixtures/reference/harness.py
+- ci-planner/tests/fixtures/reference/manifest.json
+- ci-planner/tests/fixtures/reference/cases/
+- ci-planner/tests/fixtures/reference/blobs/
+- scripts/ci/test_affected_scope.py
+- Cargo.toml
+- biscuit-hash/lib/src/lib.rs
+- biscuit-hash/lib/src/xx.rs
+- scripts/ci-build.rs
+- sniff/lib/src/filesystem/repo/detection.rs
+- sniff/lib/src/filesystem/repo/mod.rs
+- evidence-client/lib/src/lib.rs
+- evidence-client/lib/src/canonical.rs
+- evidence-client/lib/src/canonical/value.rs
+- evidence-client/lib/src/plan_contract.rs
+- evidence-client/lib/src/plan_contract/anchors.rs
+- evidence-client/lib/src/plan_contract/builds.rs
+- evidence-client/lib/src/plan_contract/cells.rs
+- evidence-client/lib/src/plan_contract/fields.rs
+- evidence-client/lib/src/plan_contract/inventory.rs
+- evidence-client/lib/src/plan_contract/release.rs
+- evidence-client/lib/src/plan_contract/reporting.rs
+- evidence-client/lib/src/plan_contract/support.rs
+- evidence-client/lib/src/plan_contract/validate.rs
+- evidence-client/lib/src/qualification/plan.rs
+- evidence-client/lib/tests/l1/main.rs
+- evidence-client/lib/tests/l1/plan_contract.rs
+- ci-planner/justfile
+- ci-planner/lib/Cargo.toml
+- ci-planner/lib/src/lib.rs
+- ci-planner/lib/src/apply.rs
+- ci-planner/lib/src/decisions.rs
+- ci-planner/lib/src/diff.rs
+- ci-planner/lib/src/discovery.rs
+- ci-planner/lib/src/discovery/graph.rs
+- ci-planner/lib/src/discovery/paths.rs
+- ci-planner/lib/src/discovery/python.rs
+- ci-planner/lib/src/doc.rs
+- ci-planner/lib/src/error.rs
+- ci-planner/lib/src/host.rs
+- ci-planner/lib/src/inputs.rs
+- ci-planner/lib/src/inputs/scan.rs
+- ci-planner/lib/src/policy.rs
+- ci-planner/lib/src/policy/baseline.rs
+- ci-planner/lib/src/policy/environments.rs
+- ci-planner/lib/src/policy/package.rs
+- ci-planner/lib/src/policy/pyfmt.rs
+- ci-planner/lib/src/policy/suites.rs
+- ci-planner/lib/src/policy/toolchain.rs
+- ci-planner/lib/src/projection.rs
+- ci-planner/lib/src/projection/outcome.rs
+- ci-planner/lib/src/projection/owners.rs
+- ci-planner/lib/src/projection/rows.rs
+- ci-planner/lib/src/request.rs
+- ci-planner/lib/src/selection.rs
+- ci-planner/lib/src/selection/anchors.rs
+- ci-planner/lib/src/selection/builds.rs
+- ci-planner/lib/src/selection/cells.rs
+- ci-planner/lib/src/selection/readers.rs
+- ci-planner/lib/src/selection/release.rs
+- ci-planner/lib/src/selection/schedule.rs
+- ci-planner/lib/src/selection/scope.rs
+- ci-planner/lib/src/tables.rs
+- ci-planner/lib/src/tables/suite_registry.json
+- ci-planner/lib/tests/l1/main.rs
+- ci-planner/lib/tests/l1/apply.rs
+- ci-planner/lib/tests/l1/decisions.rs
+- ci-planner/lib/tests/l1/diff.rs
+- ci-planner/lib/tests/l1/discovery.rs
+- ci-planner/lib/tests/l1/golden.rs
+- ci-planner/lib/tests/l1/inputs.rs
+- ci-planner/lib/tests/l1/policy.rs
+- ci-planner/lib/tests/l1/projection.rs
+- ci-planner/lib/tests/l1/reference.rs
+- ci-planner/lib/tests/l1/selection.rs
+- ci-planner/lib/tests/l1/test_layout.rs
+- ci-planner/cli/Cargo.toml
+- ci-planner/cli/src/main.rs
+- ci-planner/cli/src/output.rs
+- ci-planner/cli/src/policy_date.rs
+- ci-planner/cli/tests/l1/main.rs
+- ci-planner/cli/tests/l1/test_layout.rs
+- ci-planner/cli/tests/l1/wiring.rs
+- ci-planner/lib/build.rs
+- ci-planner/lib/src/context.rs
+- ci-planner/lib/src/context/framing.rs
+- ci-planner/lib/src/admission.rs
+- ci-planner/lib/tests/l1/context.rs
+- ci-planner/lib/tests/l1/admission.rs
+- evidence-client/lib/src/contracts.rs
+- evidence-client/lib/src/contracts/document.rs
+- evidence-client/lib/src/contracts/maintenance.rs
+- evidence-client/lib/src/git_inputs/mod.rs
+- evidence-client/lib/src/git_inputs/policy.rs
+- evidence-client/lib/src/plan_contract/transport.rs
+- evidence-client/lib/src/plan_publication.rs
+- evidence-client/lib/src/keys.rs
+- evidence-client/lib/src/storage/plans.rs
+- evidence-client/lib/src/inbox.rs
+- evidence-client/lib/src/inbox/manifest.rs
+- evidence-client/lib/src/inbox/payload.rs
+- evidence-client/lib/src/hosted.rs
+- evidence-client/lib/src/provenance.rs
+- evidence-client/lib/src/provenance/receipt.rs
+- evidence-client/lib/src/qualification/inbox.rs
+- evidence-client/lib/src/retention.rs
+- evidence-client/lib/src/retention/plans.rs
+- evidence-client/lib/src/retention/scan.rs
+- evidence-client/lib/src/retention/classify.rs
+- evidence-client/lib/src/anchors.rs
+- evidence-client/lib/src/promotion.rs
+- evidence-client/lib/src/release/authorize.rs
+- evidence-client/lib/tests/l1/plan_transport.rs
+- evidence-client/lib/tests/l1/plan_publication.rs
+- evidence-client/lib/tests/l1/retention_plans.rs
+- evidence-client/lib/tests/l1/retention.rs
+- evidence-client/lib/tests/l1/generations.rs
+- evidence-client/lib/tests/l1/inbox.rs
+- evidence-client/cli/src/inbox.rs
+- evidence-client/cli/src/hosted.rs
+- evidence-client/cli/src/maintenance.rs
+- schemas/ci-evidence.yaml
+- .github/actions/setup-ci-planner/action.yml
+- .github/actions/setup-ci-planner/install.py
+- .github/distribution/rollout.json
+- .github/workflows/_area-ci.yml
+- .github/workflows/_package-ci.yml
+- .github/workflows/area-drift.yml
+- .github/workflows/ci.yml
+- .github/workflows/evidence-client-bootstrap.yml
+- .github/workflows/evidence-ingest.yml
+- .github/workflows/evidence-maintenance.yml
+- .github/workflows/release-publication.yml
+- Cargo.lock
+- ci-planner/lib/src/adapter.rs
+- ci-planner/lib/src/adapter/resolve.rs
+- ci-planner/lib/src/adapter/verification.rs
+- ci-planner/lib/tests/l1/adapter.rs
+- docs/deployment.yaml
+- evidence-client/cli/src/main.rs
+- evidence-client/cli/src/plan_candidates.rs
+- evidence-client/cli/src/release.rs
+- evidence-client/cli/tests/l1/main.rs
+- evidence-client/cli/tests/l1/plan_candidates.rs
+- just/ci-local.just
+- release-plz.toml
+- scripts/Cargo.toml
+- scripts/ci-build-archive-tests.rs
+- scripts/ci-push/bucket.rs
+- scripts/ci-push/capture.rs
+- scripts/ci-push/documents.rs
+- scripts/ci-push/evidence.rs
+- scripts/ci-push/git.rs
+- scripts/ci-push/host.rs
+- scripts/ci-push/integration/evidence_fixture.rs
+- scripts/ci-push/integration/fixture.rs
+- scripts/ci-push/integration/launcher.rs
+- scripts/ci-push/integration/main.rs
+- scripts/ci-push/integration/parity.rs
+- scripts/ci-push/integration/push.rs
+- scripts/ci-push/integration/workspace.rs
+- scripts/ci-push/mod.rs
+- scripts/ci-push/planner.rs
+- scripts/ci-push/review.rs
+- scripts/ci-push/tests/activation.rs
+- scripts/ci-push/tests/bucket.rs
+- scripts/ci-push/tests/capture.rs
+- scripts/ci-push/tests/git.rs
+- scripts/ci-push/tests/orchestration.rs
+- scripts/ci-push/tests/parity.rs
+- scripts/ci-rollup-tests.rs
+- scripts/ci-rollup.rs
+- scripts/ci/affected_scope.py
+- scripts/ci/cell_contract.py
+- scripts/ci/ci-planner.sh
+- scripts/ci/ci_planner_pin.py
+- scripts/ci/companion_suites.py
+- scripts/ci/distribution.py
+- scripts/ci/evidence_cutover.py
+- scripts/ci/fixtures/frozen_plans/completion/audit-rows.json
+- scripts/ci/fixtures/frozen_plans/completion/biscuit-terminal-cli-l2.json
+- scripts/ci/fixtures/pre-push/affected_scope_stub.py
+- scripts/ci/fixtures/pre-push/policy/environments.json
+- scripts/ci/fixtures/pre-push/workspace/cargo_metadata.py
+- scripts/ci/fixtures/pre-push/workspace/metadata.json
+- scripts/ci/real_planner.py
+- scripts/ci/release_path.py
+- scripts/ci/schema.py
+- scripts/ci/seed.py
+- scripts/ci/test_ci_local.py
+- scripts/ci/test_ci_planner_launcher.py
+- scripts/ci/test_completion.py
+- scripts/ci/test_cross_check.py
+- scripts/ci/test_distribution.py
+- scripts/ci/test_evidence_reuse.py
+- scripts/ci/test_hosted_observations.py
+- scripts/ci/test_local_evidence.py
+- scripts/ci/test_post_merge_report.py
+- scripts/ci/test_release_path.py
+- scripts/ci/test_resolved_plan.py
+- scripts/ci/test_seed.py
+- scripts/ci/test_setup_ci_planner.py
+- scripts/cross-check.sh
+- scripts/distribution/build.sh
+- scripts/distribution/test_inspect.py
+- tools/test-toolkit/Cargo.toml
+- tools/test-toolkit/tests/ci_workflow_contracts.rs
+- tools/test-toolkit/tests/fixtures/release_path/driver.py
+- claudine/catalog-types/Cargo.toml
+- evidence-client/cli/src/readers.rs
+- evidence-client/cli/tests/l1/readers.rs
+- evidence-client/lib/src/anchors/coverage.rs
+- evidence-client/lib/src/anchors/evaluate.rs
+- evidence-client/lib/src/git_inputs/just.rs
+- evidence-client/lib/src/migration/import.rs
+- evidence-client/lib/src/migration/mod.rs
+- evidence-client/lib/src/migration/notes.rs
+- evidence-client/lib/src/qualification/mod.rs
+- evidence-client/lib/src/recording/observe.rs
+- evidence-client/lib/src/scope.rs
+- evidence-client/lib/tests/l1/capture.rs
+- evidence-client/lib/tests/l1/differential.rs
+- evidence-client/lib/tests/l1/hosted.rs
+- evidence-client/lib/tests/l1/input_identity.rs
+- evidence-client/lib/tests/l1/migration.rs
+- evidence-client/lib/tests/l1/readers.rs
+- evidence-client/tests/fixtures/differential/capture.py
+- evidence-client/tests/fixtures/qualification/capture.py
+- evidence-client/tests/fixtures/release-plan/capture.py
+- just/devops.just
+- just/distribution.just
+- scripts/ci-push-test-tool.rs
+- scripts/ci/build_key.py
+- scripts/ci/diff_scope.py
+- scripts/ci/gate-input-policy.json
+- scripts/ci/local_evidence.py
+- scripts/ci/plan_fixtures.py
+- scripts/ci/post_merge_report.py
+- scripts/ci/publish_gaps.py
+- scripts/ci/test_artifact_dirs.py
+- scripts/ci/test_build_key.py
+- scripts/ci/test_inputs.py
+- scripts/ci/test_schema.py
+- scripts/distribution/run_suites.py
+- tools/evidence-store/cli/inventory.ts
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.canonical
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-fail.json
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.canonical
+- tools/evidence-store/tests/fixtures/parity/collection-hosted-pass.json
+- tools/evidence-store/tests/fixtures/parity/manifest.json
+- tools/evidence-store/tests/node/inventory.test.ts
+- tools/test-toolkit/src/backend.rs
+- ci-planner/cli/tests/l1/prebuilt_smoke.rs
+- ci-planner/lib/tests/l1/workspace_audit.rs
+- scripts/ci/test_companion_suites.py
+- scripts/ci/test_diff_scope.py
+- features/2026-11-06-rust-ci-planner/deployment/export-patches.sh
+- features/2026-11-06-rust-ci-planner/deployment/rehearse.sh
+- features/2026-11-06-rust-ci-planner/deployment/bootstrap-hunks.patch
+- features/2026-11-06-rust-ci-planner/deployment/bootstrap-holdback.patch
+documentation:
+- docs/topics/ci-cd.md
+- docs/cicd/test-inputs.md
+- .github/ci/README.md
+- ci-planner/tests/fixtures/reference/README.md
+- .claude/skills/rust-devops/ci-cd.md
+- docs/dependencies.md
+- ci-planner/README.md
+- ci-planner/docs/overview.md
+- .claude/skills/os/windows-paths.md
+- .claude/skills/os/SKILL.md
+- evidence-client/docs/anchors.md
+- evidence-client/docs/cli.md
+- evidence-client/docs/contracts.md
+- evidence-client/docs/hosted.md
+- evidence-client/docs/inbox.md
+- evidence-client/docs/input-identity.md
+- evidence-client/docs/input-validation.md
+- evidence-client/docs/overview.md
+- evidence-client/docs/promotion.md
+- evidence-client/docs/release.md
+- evidence-client/docs/retention.md
+- evidence-client/docs/storage.md
+- docs/cicd/schema-versions.md
+- evidence-client/docs/plan-transport.md
+- ci-planner/docs/plan-reuse.md
+- .github/ci/schemas/README.md
+- docs/distribution.md
+- docs/releases.md
+- scripts/ci/fixtures/pre-push/README.md
+- ci-planner/docs/installation.md
+- scripts/ci/fixtures/frozen_plans/README.md
+- CLAUDE.md
+- docs/cicd/release-planning.md
+- docs/testing-strategy.md
+- evidence-client/README.md
+- evidence-client/docs/cutover.md
+- evidence-client/docs/differential.md
+- evidence-client/tests/fixtures/qualification/README.md
+- evidence-client/tests/fixtures/release-plan/README.md
+- scripts/ci/fixtures/run-records/replay/README.md
+- tools/test-toolkit/README.md
+- .claude/skills/os/ci-runners.md
+- .claude/skills/rust-testing/test-speed.md
+- docs/cicd/evidence-ingestion.md
+- evidence-client/docs/operations.md
+- ci-planner/docs/operations.md
+- ci-planner/docs/dependencies.md
+- features/2026-11-06-rust-ci-planner/deployment/README.md
+- .claude/skills/rust-devops/SKILL.md
+- .claude/skills/os/windows.md
+phase_result:
+  phase: 6
+  status: complete
+  checks:
+  - command: just test (ci-planner)
+    outcome: passed
+    evidence: 746 tests passed, none at or above 5 s
+  - command: just lint (ci-planner)
+    outcome: passed
+    evidence: clean
+  - command: just reference-replay
+    outcome: passed
+    evidence: 24 tests passed
+  - command: just test (evidence-client)
+    outcome: passed
+    evidence: 1267 passed, 2 skipped, none at or above 5 s
+  - command: just lint (evidence-client)
+    outcome: passed
+    evidence: clean
+  - command: just check-tier-coverage ci-planner / evidence-client
+    outcome: passed
+    evidence: 0 stranded
+  - command: dependent checks (repo-deps clippy + orchestration tests, just test test-toolkit, darkmatter narrowed cell)
+    outcome: passed
+    evidence: clippy clean; 78 passed; 620 passed, 4 skipped; 2 passed
+  - command: deployment/export-patches.sh and deployment/rehearse.sh
+    outcome: passed
+    evidence: every step PASS cold (633 s) and warm (457 s); trees bootstrap 0c788fab84, cutover eb65a5bd04
+implemented: true
 ---
 
 # Implementation Log for 2026-11-06-rust-ci-planner (6 phases)
@@ -1837,3 +2594,570 @@ command, no file written on refusal).
   - actionlint: clean.
 - 27 `ci_workflow_contracts` tests then failed: 10 assert the old `ci.yml` and bootstrap text, and 17 come from the
   allowlist change and the release-path fixture workspace. Both groups are join work.
+
+### Host hook
+
+- `ci-push` plans in-process through a new seam on `PushSession` (`scripts/ci-push/planner.rs`, `host.rs`):
+  - `select_scope` runs `ci_planner::select` over `FsWorkspace` with `HookTools`, which supervises children and
+    strips the variables that pin Git to the hook's repository;
+  - `submit_selection` and `tree_of` are the other two methods;
+  - `policy_today` returns the UTC date.
+- Under r2 with credit, the review runs `validate_selection`, then `verify_selection` (the bucket's real
+  evaluation is the verifier), then `apply_evidence`. Notes, paused, and no-credit authorities use
+  `apply_carried_evidence`. Constraints are still checked on the reviewed plan.
+- Scope publication is replaced by a selection-only inbox submission at the same point: after every review, before
+  the gates, in every mode. It is built from `selection_claim` and `inbox::prepare_selection`, and is withheld (with
+  one info line) for an unpublishable context or a non-r2 or no-writes activation. A failed submission is
+  advisory.
+- Deleted: `SCOPE_NOTES_REF`, `publish_scope`, `publish_scope_note`, and the note attach, read, and push plumbing in
+  `git.rs`.
+- `repo-deps` gains `ci-planner` and `biscuit-file` under `local-tools` only.
+- The ordinary lookup (`resolve_selection` with candidates) is **not** wired into the hook. Resolving needs the
+  verified open-inbox batch, which only `evaluate_evidence` builds internally, and a push event's admission always
+  misses (see decisions).
+- Tests: `ci_push` lib 393, `ci-push` integration 81. Targeted cross-checks passed on Linux (451), Windows (446),
+  and WSL2 archive mode (451).
+
+### Join
+
+- Python suites were migrated off planner imports:
+  - fixture trees carry the real launcher, with stub or real `ci-planner` binaries;
+  - the new `scripts/ci/real_planner.py` builds the binary once per process, or takes `BISCUIT_CI_PLANNER`;
+  - frozen plans are under `scripts/ci/fixtures/frozen_plans/`.
+- Final counts:
+
+  | Suite | Passed |
+  | --- | --- |
+  | `test_ci_local` | 138 |
+  | `test_cross_check` | 120 |
+  | `test_resolved_plan` | 139 |
+  | `test_evidence_reuse` | 224 |
+  | `test_local_evidence` | 38 |
+  | `test_completion` | 76 |
+  | `test_hosted_observations` | 54 |
+  | `test_post_merge_report` | 84 |
+
+- Tests still on the Python planner, until Phase 5 retires it:
+  - `FreshOutputGuardDemandTests`, because of plan versions 7 and 8;
+  - `AreaGroupingTests.test_a_directory_named_like_the_root_area_is_refused`;
+  - one `test_local_evidence` test of `scope-verify`.
+- Tests removed, and what covers them now:
+  - 14 scope-note receipt tests in `test_ci_local`: the path is gone; `adapter.rs` covers reuse;
+  - six `JustRecipeIdentityTests` agreement checks: the fixture repo is not a workspace the Rust planner loads.
+    This is a possible parity gap for Phase 5.
+- `test_setup_ci_planner.py` and `test_ci_planner_launcher.py` are registered as `repo-deps` companion suites in
+  all four registries: `scripts/Cargo.toml`, `SUITE_REGISTRY`, `suite_registry.json`, and
+  `EXPECTED_COMPANION_OWNERS`.
+- `ci_workflow_contracts`: 321 passed. The 10 old-text contracts were rewritten to the same invariants on the new
+  commands. The allowlist contract and the release-path driver fixture now include `ci-planner-cli`. Four new
+  cutover contracts:
+  - no workflow runs the Python planner or the scope-note transport;
+  - every planner run installs a trusted planner or uses the launcher;
+  - no native Windows job installs the prebuilt planner;
+  - the pristine selection is handed over only on push.
+- `area-drift.yml` and `ci.yml`'s area-drift job build `ci-planner-cli` and `sniff-detection-cli` from the tree
+  under test, which keeps that comparison independent of the pinned planner.
+- `AREA_DRIFT_PATHS` gains `ci-planner/lib/src/policy/toolchain.rs` and `ARCHIVE_GUARD_OWN_INPUTS` gains
+  `suite_registry.json`, in both planners. No frozen plan moved.
+- `scripts/shipped_schemas.py` lists no CI formats; it regenerates only the Simplified Schema, Darkmatter, and
+  Claudine artifacts. The CI format rows are in `docs/cicd/schema-versions.md`, which gained
+  `ci_planner_resolution` and `ci_planner_pin`, and `.github/ci/schemas/README.md`. In both, the scope receipt is
+  marked retired and stays readable as history.
+- `ci-rollup` diagnostics and comments now name `ci-planner select`.
+- `ci-rollup-tests` and `ci-build-archive-tests` run the real planner through `ci-planner.sh calc`, from the
+  checkout found at run time. Both first strip the Cargo crate variables nextest sets, because a changed
+  `CARGO_MANIFEST_DIR` made `ring` rebuild on every alternation and the tests hit their 30 s timeout.
+- The Python corpus replay (`capture.py materialize`) applies the same `release-plz.toml` amendment as the Rust
+  harness: `just reference-check` 19 of 19, `just reference-replay` 23 of 23.
+- Docs corrected for drift: `docs/dependencies.md`, `docs/releases.md` (now the four-package restriction),
+  `docs/distribution.md`, the ci-planner README and docs, `docs/topics/ci-cd.md`, `.github/ci/README.md`,
+  `docs/cicd/test-inputs.md`, and the rust-devops skill.
+- At the end of Phase 4, `CLAUDE.md` still named `affected_scope.py` as the canonical planner. Phases 5–6 corrected
+  it to name the Rust `ci-planner`; no author edit remains outstanding.
+- After merge, `test_affected_scope.RealWorkspaceTestInputTests` failed: test-toolkit had newly declared
+  `ci-planner/lib/src/tables.rs` in `source-inputs`. I added the path to
+  `DECLARED_SOURCE_INPUTS`, and the class reran green (132).
+
+### Deployment boundaries
+
+The working tree holds the cutover, which includes the bootstrap. Phase 6 exports the two patches with a temporary
+index.
+
+The **bootstrap** change is the following files, or the named hunks:
+
+- `release-plz.toml`, `.github/distribution/rollout.json`, `docs/deployment.yaml`, `scripts/ci/distribution.py`,
+  `scripts/distribution/build.sh`;
+- the `APPROVED_RELEASE_SET` hunk of `scripts/ci/release_path.py`;
+- `.github/actions/setup-ci-planner/**`, `scripts/ci/ci_planner_pin.py`, `ci-planner/docs/installation.md`;
+- the tests `test_setup_ci_planner.py`, `test_distribution.py`, `test_release_path.py`,
+  `scripts/distribution/test_inspect.py`;
+- the planner's allowlist (`policy/toolchain.rs` with `tests/l1/policy.rs`), and both corpus amendments
+  (`tests/l1/reference.rs` and `capture.py`, with the corpus README);
+- the test-toolkit release-path driver and the allowlist contract;
+- the roster parts of `docs/distribution.md` and `docs/releases.md`;
+- the suite registration of `test_setup_ci_planner.py`.
+
+Every workflow keeps the Python planner in that patch.
+
+Everything else is the **cutover**. It cannot pass CI until `.github/ci/ci-planner-pin.json` exists (production
+sequence step 2): until then, the scope, promote, and release-publication jobs fail at the planner install, before
+any plan, by design.
+
+A bootstrap-only fixture run was not executed in this phase. The working tree cannot hold both states at once, so
+that rehearsal stays in Phase 6.
+
+### Gates (run once, after every slice was merged, with no slice running)
+
+| Command | Result |
+| --- | --- |
+| `just test` (ci-planner) | 732 passed, none slow |
+| `just lint` (ci-planner) | clean |
+| `just reference-replay` / `reference-check` | 23 / 19 passed |
+| `just test` (evidence-client) | 1278 passed, 2 skipped, none slow |
+| `just lint` (evidence-client) | clean |
+| `just check-tier-coverage ci-planner` / `evidence-client` | 0 stranded |
+| `just test repo-deps` | 1164 passed, 1 skipped, none slow |
+| `cargo clippy -p repo-deps --all-targets --all-features -D warnings` | clean |
+| `just test test-toolkit` | 619 passed, 4 skipped, none slow |
+| narrowed dependents (darkmatter 2, darkmatter-cli 1, sniff 2) | passed |
+| `python3 scripts/ci/test_affected_scope.py` | 741 of 742, then the one failure fixed and its class 132 OK |
+| `python3 scripts/ci/test_resolved_plan.py` | 139 OK |
+| `just cross-check ci-planner --os windows` | pass |
+| `just cross-check evidence-client --os windows` | pass (1179 passed, 2 skipped) |
+
+Scope: `affected_scope.py` over the working tree reported `change_class: package`, with the packages
+`ci-planner`, `ci-planner-cli`, `evidence-client`, `evidence-client-cli`, `repo-deps`, `test-toolkit`,
+`darkmatter`, `darkmatter-cli`, and `sniff`. The last three were narrowed test-input cells and were run as such.
+
+Load-sensitive: `test_cross_check RigPublicationRunTests.test_an_interrupted_leg_records_nothing_and_keeps_earlier_proof`
+failed once while ten Python suites ran in parallel, then passed three times alone and in a full solo run.
+
+Note: during the gates, an outside process committed the working tree (`c5ee93a46` through `41df3cce5`, author
+Ken Snyder). Only the final `test_affected_scope.py` edit and these log and plan updates are uncommitted. This phase
+made no commit.
+## Phase 5
+
+Phase 5 proves the executable paths of the Rust planner and retires the Python planner and the scope-note
+transport.
+
+Start: tree clean apart from the Phase 4 bookkeeping (log, plan, one `DECLARED_SOURCE_INPUTS` row in
+`test_affected_scope.py`, which this phase deletes).
+
+Work was split into four parallel slices with disjoint file ownership:
+
+1. **evidence-client retirement**: note-only `scope.rs` APIs and `scope record|verify` CLI wiring, the scope
+   classification in `migration/notes.rs`, the scope-note inventory branch in `tools/evidence-store`, the retired
+   entries in `scripts/ci/gate-input-policy.json`, and the `JustRecipeIdentityTests` parity check;
+2. **Python retirement**: `affected_scope.py`, `test_affected_scope.py`, `test_inputs.py`, `build_key.py`,
+   `test_build_key.py`, the hook planner stub, the scope glue in `local_evidence.py`, the suite registries, recipes,
+   and workflow contracts; `DiffScopeParserTests` and `CompanionRunnerTests` move to retained Python suites;
+3. **executable-path proof**: the prebuilt smoke with failing toolchain shims, and the hermetic adapter-path audit
+   (hook, local, hosted, admission);
+4. **documentation drift**: Markdown, skills, ci-planner source comments, and the historical capture tools that
+   named the deleted files.
+
+### Executable-path proof
+
+- New `ci-planner/cli/tests/l1/prebuilt_smoke.rs` runs the built `ci-planner` binary:
+  - the environment is cleared;
+  - `PATH` holds only logging shims for `cargo`, `rustc`, `rustup`, `git`, `python3`, `python` and `ci-build`;
+  - every shim exits 3, except that `cargo` answers the exact `metadata --no-deps --offline --format-version 1`
+    argv with a canned document.
+
+  Six tests, each about 0.7 s:
+
+  | Test | Proves |
+  | --- | --- |
+  | `a_published_hit_runs_no_subprocess` | `context` and `resolve --candidates` reuse the published bytes, and the log is empty |
+  | `carried_plan_operations_run_no_subprocess` | bound `apply --verification` and `project --plan` log nothing |
+  | `a_qualified_failure_returns_the_executing_row_without_selection_calls` | a pass reuses the cell; a qualified failure returns its row; zero calls; the pristine selection bytes are unchanged |
+  | `a_cold_miss_runs_only_the_metadata_call_and_compiles_nothing` | `resolve` with no candidates, and `select`: the log is exactly the metadata call |
+  | `a_missing_or_corrupt_published_selection_recalculates` | miss `invalid`, recalculation, only the metadata call |
+  | `a_failed_recalculation_emits_nothing_and_fails` | exit 1, empty stdout, the old plan target untouched, no claim, status or temporary file |
+
+  On Windows, `Command` resolves only `cargo.exe`, so script shims cannot work there. Instead `PATH` is an empty
+  directory, and a successful run proves that nothing was spawned. The Windows leg has not run yet; CI covers it.
+- The smoke found no unexpected subprocess. It did find two defects, both fixed:
+  1. `project` treated `evidence_rejections` as required, but the plan contract makes it optional (fix in
+     `ci-planner/lib/src/projection.rs`; regression test `wiring::project_reads_an_absent_evidence_rejections_as_none`).
+  2. `PolicyDate::next_day` rolled 9999-12-31 into `10000-01-01`. `--claim-out` wrote that date and
+     `SelectionClaim::load` then refused it.
+     - `next_day` now returns `None` past 9999-12-31: an approval expiring on that date never expires. Callers
+       updated: `context.rs` (two places) and the claim validator.
+     - Regression tests: `plan_contract::tests::the_day_after_crosses_month_and_year_boundaries`,
+       `plan_transport::a_claim_for_an_exclusion_that_never_expires_has_no_boundary_and_round_trips`, and the smoke
+       fixture, which now uses the original failing input `9999-12-31` end to end through `--claim-out`.
+- Hermetic adapter-path audit (requirement → test):
+
+  | Requirement | Test(s) | |
+  | --- | --- | --- |
+  | Malformed request / failed recalculation: no dispatch, nonzero exit (hook) | `ci-push` `orchestration.rs::a_planner_failure_blocks_naming_the_revision_and_its_error`, `::a_later_context_failure_publishes_nothing_and_runs_no_gate`; `run.rs::a_malformed_line_blocks_the_whole_push_before_review` | existing |
+  | Same (local) | `test_ci_planner_launcher.py::test_carried_with_no_compatible_binary_and_no_cargo_fails_clearly`, `::test_an_override_that_cannot_read_the_plan_is_refused_rather_than_replaced`; `test_ci_local.py::test_a_truncated_args_file_fails_and_runs_nothing` | existing |
+  | Same (hosted `resolve`) | `prebuilt_smoke::a_failed_recalculation_emits_nothing_and_fails`; `wiring::resolve_reads_its_context_and_candidates_before_planning` | added + existing |
+  | Missing/corrupt remote selection recalculates | `prebuilt_smoke::a_missing_or_corrupt_published_selection_recalculates`; `adapter::resolution::each_miss_is_reported_and_a_published_calculation_is_reused`; `admission::missing_corrupted_and_mislengthened_bytes_are_invalid` | added + existing |
+  | Evidence removes/restores a cell; pristine selection unchanged | `prebuilt_smoke::a_qualified_failure_returns_the_executing_row_without_selection_calls`; `adapter::bound_apply::an_accepted_decision_reuses_and_a_later_rejection_restores_execution`; `admission::a_hit_runs_no_tool_and_current_evidence_restores_execution` | added + existing |
+  | Local bans after the refresh | hook `orchestration.rs::an_executing_prohibited_cell_blocks_every_mode`; ci-local fed plan `parity.rs::the_real_recipe_refuses_a_fed_plan_a_later_constraint_forbids` | existing + added |
+  | Stdout contract, diagnostics, atomic writes | `wiring::assert_accepted`/`assert_refused`, `::plan_out_replaces_the_target_with_the_canonical_plan`; `prebuilt_smoke` stderr and kept-target checks | existing + added |
+  | Oversized plans/projections | `projection::an_over_limit_row_set_is_refused_with_a_named_error`, `::an_oversized_area_payload_is_refused_with_a_named_error`, `::the_combined_output_budget_refuses_many_small_areas`; `plan_transport::an_oversized_lookup_is_refused` | existing |
+  | Provenance rejection | `test_setup_ci_planner.py` checksum, size, target, version and compatibility refusals | existing |
+  | Admission of trusted runs and selection-only submissions | `plan_publication.rs::a_main_push_runs_selection_is_published_as_the_workflow_run`, `::a_pull_request_runs_selection_is_refused_as_a_shared_source`, `::an_untrusted_or_unbound_submission_is_never_a_candidate_or_a_conflict`; `orchestration.rs::scope_only_submits_heads_selection_built_from_its_claim` | existing |
+  | Paused authority refuses, artifacts kept | `bucket.rs::paused_accepts_nothing_and_retains_a_bundle_without_uploading_it`; `orchestration.rs::an_authority_that_ingests_no_submission_withholds_the_selection::paused`; evidence-client-cli `producers.rs::inbox_submit_refuses_when_authority_is_unavailable` | existing |
+
+### Retirement
+
+- Deleted:
+  - `scripts/ci/affected_scope.py`, `test_affected_scope.py`, `test_inputs.py`, `build_key.py`, `test_build_key.py`;
+  - `scripts/ci/fixtures/pre-push/affected_scope_stub.py`;
+  - `evidence-client/lib/src/scope.rs` (`Revisions` moved to `migration/notes.rs`) and `evidence-client/docs/scope.md`.
+- Moved to retained Python suites:
+  - `DiffScopeParserTests` → `scripts/ci/test_diff_scope.py` (15);
+  - `CompanionRunnerTests` → `scripts/ci/test_companion_suites.py` (11, plus 3 new tests: a carried record runs, an
+    unattached suite exits 2, the registry is the Rust `suite_registry.json`).
+
+  Both are registered in `scripts/Cargo.toml`, `suite_registry.json`, the owners list in `tests/l1/policy.rs`, and
+  the `ci-local.just` and `test_ci_local.py` self-test lists. The two deleted suites are unregistered from all of
+  them.
+- Retired with their feature, or already covered in Rust:
+  - `FreshOutputGuardDemandTests` → `projection.rs` generation tests;
+  - `AreaGroupingTests…root_area…` → `policy.rs::area_a_real_directory_named_root_is_refused`;
+  - `test_local_evidence.ScopeReceiptTests` (17) retires with the scope-note glue;
+  - the Python corpus replay retires with the Python planner;
+  - `HelperResolutionTests` (build key) tested only the Python helper lookup.
+- Build-key coverage: `scripts/ci-build-tests.rs` (key format, stability, splitting, batch order, empty batch,
+  generation refusal, file/stdin), `biscuit_hash::planned_build_key`, and `reference::build_key_tapes_match_planned_build_key`.
+- `local_evidence.py` no longer imports a planner:
+  - its gate-input tables come from `scripts/ci/gate-input-policy.json`;
+  - `parse_just_recipes` and `just_recipe_closure` moved in unchanged;
+  - `record_scope`, `verify_scope`, `SCOPE_NOTES_REF` and the `scope-record`/`scope-verify` subcommands are removed;
+    nothing in a workflow, recipe or script called them.
+- evidence-client:
+  - the `scope-record`/`scope-verify` subcommands are removed; a new test
+    (`the_retired_scope_commands_are_usage_errors`) shows both exit 2;
+  - 11 lib and 4 CLI scope tests retired; nothing reads scope receipts any more;
+  - `contracts::EXISTING` keeps the `scope-receipt` v1 row, because the compatibility document advertises that
+    table;
+  - `migration/notes.rs` never had a special scope class (only a comment named the ref). The import test keeps the
+    scope note as a labeled frozen input and asserts that it is not read.
+- `tools/evidence-store`:
+  - the `kind: "scope"` inventory branch and the `scope_notes` counter are removed, with a new test that a scope
+    receipt on the retired ref is neither listed nor counted;
+  - the `collection-hosted-{pass,fail}` parity fixtures were stale before this phase. Their derived
+    `scope_identity`/`observation_id` changed; the agent saw the same value at HEAD and at `42d5f900d`. They were
+    regenerated with `pnpm exec tsx cli/capture-parity.ts`: 5 files, only those two values per record. `--check`
+    then reports "297 files match".
+- `scripts/ci/gate-input-policy.json`:
+  - the retired `scripts/ci/affected_scope.py` entries are removed from `global_paths_all_gates` and
+    `orchestration_paths`;
+  - the `$comment` now names the current readers.
+- `ci-planner/lib/src/tables.rs` drops `scripts/ci/affected_scope.py` from `AREA_DRIFT_PATHS` and
+  `ARCHIVE_GUARD_OWN_INPUTS`. The test-toolkit guard-input count goes from 9 to 8.
+- `post_merge_report.py` computes the area slug inline with the planner's rule (`/` → `--`).
+- `ci-push`:
+  - the fixture carries `gate-input-policy.json` instead of the stub;
+  - the `ci-local` harness launcher projects through a `ci-push-test-tool` mode that links the planner library;
+    before, it called the Python `--apply-to`.
+- Frozen corpus. 15 of 23 reference-module tests failed after the unregistration. The frozen `scripts/Cargo.toml` and `cargo metadata`
+  still declare `test_affected_scope.py` and `test_build_key.py` for `repo-deps`, and the compiled registry no
+  longer knows them.
+  - `tests/l1/reference.rs` gained `RETIRED_COMPANION_SUITES`, the same kind of replay amendment as the release
+    allowlist. It strips the two names from the frozen manifest and metadata. Where a frozen plan or stdout names
+    them, it strips their companion records and the `repo-deps` cells' `contract` digests from both the frozen and
+    the actual document before comparing.
+  - New test: `reference::the_retired_suite_amendment_removes_only_the_retired_suites`.
+  - Result: `just reference-replay` 24 of 24 reference-module tests (19 corpus cases and five helper tests). With the two registry entries
+    temporarily restored, the unamended replay passed 23 of 23, so the unregistration is the only cause.
+- `ci-planner/justfile` drops `reference-check`, which replayed against the live Python planner. `capture.py`,
+  `harness.py` and the evidence-client `capture.py` tools are labeled historical; they run only from a checkout at
+  `41df3cce5` or earlier.
+- Whole-workspace audits that lived only in the deleted suite are ported to the new
+  `ci-planner/lib/tests/l1/workspace_audit.rs`:
+  - new `policy::missing_tier_sidecars` (the first user of `HOSTABLE_L2_SIDECARS`);
+  - `every_ci_hostable_l2_package_declares_the_sidecars_its_recipe_needs` (0.10 s);
+  - `every_declared_source_input_is_spelled_by_a_declarer_l1_test` (2.4 s). It derives declarations from the
+    manifests, so the hand-kept `DECLARED_SOURCE_INPUTS` tuple is gone;
+  - synthetic negative cases for each.
+
+  The real workspace passes both.
+- `JustRecipeIdentityTests` parity: the six dropped checks are now one Rust test,
+  `input_identity::each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it`. It covers the unreached
+  module recipe, the unreached root recipe, a helper reached through a module call, the lint recipe, text outside
+  any recipe, and a comment-only edit, each against all gates. No parity gap was found.
+- Not ported:
+  - the real-workspace comparison of the planner graph with Cargo's full resolve (it needs a full resolve; the
+    small-workspace comparison is in `discovery.rs`). `docs/topics/ci-cd.md` states the gap;
+  - `DependentSeamFixtureTests` (a real `cargo check` of a broken consumer);
+  - `HistoricalDocumentationBlindSpotReplayTests`.
+- No-live-reference proof:
+  - `git grep -n "affected_scope\|import build_key\|import test_inputs" -- scripts .github .githooks just tools`
+    finds only the negative assertions in `ci_workflow_contracts.rs`;
+  - the one `refs/notes/ci-local/scope` in `ci.yml` is the deliberate fetch exclusion;
+  - new contract `the_python_planner_and_its_helpers_are_retired`: the six files are absent, and nothing imports
+    or runs them.
+- Docs and skills corrected for the deletion (the full operations write-up is Phase 6), including `CLAUDE.md`'s CI
+  Structure bullet, which now names `ci-planner`.
+
+### Gates (run once, after every slice was merged, with no slice running)
+
+| Command | Result |
+| --- | --- |
+| `just test` (ci-planner: ci-planner + ci-planner-cli) | 746 passed, none slow |
+| `just lint` (ci-planner) | clean |
+| `just reference-replay` | 24 passed (19 corpus cases + five helper tests) |
+| `just test` (evidence-client) | 1266 passed, 2 skipped, none slow |
+| `just lint` (evidence-client) | clean |
+| `just check-tier-coverage ci-planner` / `evidence-client` | 0 stranded |
+| `just test repo-deps` | 1165 passed, 1 skipped, none slow (see below) |
+| `cargo clippy -p repo-deps --all-targets --all-features -- -D warnings` | clean |
+| `just test test-toolkit` | 620 passed, 4 skipped, none slow |
+| `tools/evidence-store`: `just test` / `just typecheck` / `capture-parity --check` | 981 passed / clean / 297 files match |
+| darkmatter narrowed cell (`shipped_schema_corpus::shipped_markdown_{inline_schemas_parse_passively,named_type_references_resolve}`) | 2 passed |
+| `cargo check -p claudine-catalog-types` (comment-only manifest edit) | clean |
+| 21 Python suites, run serially (test_diff_scope 15, test_companion_suites 14, test_local_evidence 21, test_evidence_reuse 224, test_ci_local 138, test_cross_check 120, test_resolved_plan 133, test_post_merge_report 84, test_completion 76, test_schema 234, test_artifact_dirs 27, test_hosted_observations 54, test_publish_gaps 30, test_setup_ci_planner 45, test_ci_planner_launcher 9, test_seed 40, test_constraints 48, test_runner_loss 94, test_evidence_client 36, test_release_path 9, test_evidence_cutover 10) | all OK |
+| `just cross-check ci-planner --os windows` / `linux` / `wsl` | pass (725 / 727 / 727) |
+| `just cross-check ci-planner-cli --os windows` / `linux` | pass (19 / 19; the six smoke tests ran on Windows through the empty-`PATH` branch) |
+| `just cross-check evidence-client --os windows` | pass (1170 passed, 2 skipped) |
+
+Cross-check evidence was not published: the authority is `paused`, and the rigs tested a patched tree. The macOS
+evidence is the local runs above. Hosted proof stays with CI and the post-merge lane.
+
+Load-sensitive or warm-up: the first `just test repo-deps` run timed out three tests at 30 s:
+`ci-build archive::tests::every_build_record_the_shipped_planner_writes_round_trips_through_this_reader`,
+`…every_real_build_record_declares_only_payloads_the_producer_can_emit`, and
+`ci-rollup tests::the_real_planners_plan_rolls_up`. Each runs the real planner through `ci-planner.sh calc`, which
+runs `cargo build` first, and this phase's planner and evidence-client source edits made that build cold (26 s
+alone, load average 7.5). Warm, they took 1.1–1.5 s alone, and the full rerun of the package recorded none at or
+above 5 s.
+
+Scope: `affected_scope.py` no longer exists, so the gate-skip check ran through the Rust planner:
+`git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs bash scripts/ci/ci-planner.sh calc select`.
+It reported `change_class: package`, with the packages `ci-planner`, `ci-planner-cli`, `evidence-client`,
+`evidence-client-cli`, `repo-deps`, `test-toolkit`, and `darkmatter` (the narrowed 2-test cell above). No gate was
+skipped.
+## Phase 6
+
+Phase 6 finishes the operations documentation and rehearses the two deployment changes (bootstrap and cutover)
+against fixtures.
+
+Start: HEAD `41df3cce5`, with Phase 5's work uncommitted in the working tree (136 paths).
+
+Handoff baseline: `f7cc37c24`. This branch's history interleaves this feature's commits with unrelated work. The
+first such commit, `5ff30aa71`, precedes release, distribution and CI work this feature does not own. So no single
+"before" commit exists. `f7cc37c24` is the last commit before the transport, adapter and retirement commits
+(`c5ee93a46` onward). At that tree the `ci-planner` library exists, but every caller still runs
+`affected_scope.py` and the scope note is active. That is the state the bootstrap change starts from.
+
+Work ran as three parallel foreground slices with disjoint files (two documentation slices and the deployment
+rehearsal). A second rehearsal slice then redrew the bootstrap boundary, after the first rehearsal showed the boundary
+recorded in Phase 4 could not be deployed.
+
+### Documentation
+
+- New `ci-planner/docs/operations.md`, the operator page. It covers:
+  - a "not yet live" callout: no planner release and no pin exist yet, so hosted scope, promotion and release
+    publication fail at install, with no source-build fallback;
+  - a Mermaid flow from the request through context, candidate lookup (R2 plus the open inbox), hit or
+    recalculation, bound evidence apply, local bans, and projection, to the selection handoff and protected
+    publication or a conflict marker;
+  - stored selection versus runnable plan, with a worked example of evidence removing and restoring a cell;
+  - miss handling, conflict inspection and repair, protected sweeping, hook modes and withheld submissions;
+  - which callers look up and which publish: a re-check does not upload, and a seed publishes evidence, not
+    selections;
+  - pin generation, checking, updating, and recovery from a bad release or pin.
+- Miss codes and their cost stay canonical in `ci-planner/docs/plan-reuse.md`, which `admission.rs` points at.
+- New `ci-planner/docs/dependencies.md`, the per-area dependency page.
+- Updated:
+  - `ci-planner/README.md`, cut back to an overview;
+  - `ci-planner/docs/{overview,installation,plan-reuse}.md`;
+  - `docs/topics/ci-cd.md`: the "Planned: one Rust planner and published selections" section is now
+    "Published selections", described as current behavior; the corpus check is `just reference-replay`;
+  - `docs/cicd/{test-inputs,schema-versions,evidence-ingestion,release-planning}.md`;
+  - `evidence-client/README.md` and `evidence-client/docs/{plan-transport,retention,cutover,operations,cli}.md`;
+  - `.github/ci/README.md` and `.github/ci/schemas/README.md`. The "Planned: four documents" paragraph is now
+    built behavior: six transport documents, all version 1 (`ci_planning_context`, `plan_selection_claim`,
+    `plan_context`, `plan_conflict`, `ci_planner_compatibility`, `ci_planner_lookup_snapshot`), owned by
+    `evidence-client`'s `plan_contract::transport`. The resolved plan and build key versions are unchanged;
+  - `docs/distribution.md`: the planner pin is still not live, and the page now says what is built (generator,
+    checker, setup action) and what waits (the first release, then the pin);
+  - `docs/dependencies.md`;
+  - skills: `rust-devops/{ci-cd,SKILL}.md` and `os/{ci-runners,windows}.md`;
+  - root `CLAUDE.md`, two lines on the pinned planner and selection reuse.
+- Drift found and corrected (the code was taken as right):
+  - `test-inputs.md` said no audit checks declared `source-inputs`; `workspace_audit.rs` does;
+  - `plan-reuse.md` said "five" pre-candidate miss checks; the code has six. It also said post-merge selections are
+    published; re-checks are not;
+  - `release-planning.md` described the retired scope receipt;
+  - `schema-versions.md` named `schema.py` as the resolved-plan writer; the Rust planner writes it;
+  - `ci-cd.md` used the retired `capture.py --check` and called the planner Python;
+  - `rust-devops/SKILL.md` said `evidence-client-cli` is the only assets-only package; `ci-planner-cli` is one too;
+  - `docs/dependencies.md` said `ci-push` writes a scope note;
+  - a broken anchor in `evidence-client/docs/operations.md`.
+- `ci-planner/docs/operations.md` and the log record operational consequences that the code implies:
+  - **A pin change cannot validate itself in its own pull request.** The scope job installs canonical `main`'s pin,
+    so the first pin, or a repair, fails the pull request's scope job. How it lands depends on branch protection.
+  - **The first planner release has to come from a `main` that does not require a pin yet.** That `main` is the
+    bootstrap.
+  - **A hook selection is found by CI only when the hook was built from the same planner sources as the pinned
+    release.** The implementation digest is in the context, so after any planner source change, lookups miss as
+    `absent` until the pin moves.
+  - **Push selections accumulate.** They are published, but pushes always recalculate, and lookups supersede each
+    other only under one exact base.
+- No caller skill covers CI (only `claudine` and `darkmatter` have `docs/use-skills`), so nothing was republished.
+- The `.claude/skills/sniff` skill does not describe planner use, so it was not changed. The planner calls only
+  `sniff::package_area_from_manifest_dir`.
+- Two violations of the no-spec-names rule were seen and left alone, because they predate this work and are not
+  about the planner: `docs/cicd/schema-versions.md`'s Source columns, and two `features/_unscheduled` names in
+  `.github/ci/README.md`.
+
+### Public command surface (`ci-planner 0.1.0`)
+
+`ci-planner --help` lists `select`, `apply`, `context`, `resolve`, `project`, `compatibility`:
+
+- `select`: `--repo --base --head --event --all --all-environments --environment --proven-event --anchors
+  --full-recovery-anchors --release-packages-file --release-comparison --release-guard --constraints
+  --resolved-plan --plan-generation --plan-out --arguments-file --deleted --renamed-from`
+- `apply`: `--selection --context --verification --scope --overlay-failures --accepted-cells
+  --accepted-environment --evidence-rejections --failure-decision --blocking-evidence --resolved-plan
+  --plan-generation --plan-out`
+- `context`: `--repository-id --integration-ref --request-mode --whole-run-proof --partial-paths --context-out`
+  plus the selection request flags
+- `resolve`: `--context --candidates --plan-out --claim-out --status-out`
+- `project --plan FILE`
+- `compatibility --json` prints (abridged):
+  `{"kind":"ci_planner_compatibility","schema_version":1,"planner_version":"0.1.0","context_version":1,
+  "envelope_version":1,"conflict_version":1,"inbox_protocol":2,"plan_read":[10,11],"plan_write":[10,11],
+  "plan_default_write":10,"build_key_version":1,"gate_input_policy_version":1,"gate_input_policy_sha256":"487df1d2…",
+  "implementation_sha256":"b6b19b0a…"}`
+
+Schema versions: resolved plan 10 (11 under an `active` activation), unchanged by the port; build key 1; the six
+transport documents are each version 1. Parity: the frozen corpus replays 24 of 24 reference-module tests (19 corpus cases plus five helper tests), here and in the bootstrap fixture copy. Every mismatch, removed rule, and test
+transfer is accounted for in Phases 1–5 above.
+
+Plan check for invented scope: Phase 6 added no CI cell, gate, matrix entry, or workflow. It added one L1 test,
+`retention_plans::a_clean_store_is_certified_with_nothing_withheld_and_every_plan_counted`, which closes a gap the
+rehearsal found.
+
+### Deployment rehearsal
+
+Everything is in `features/2026-11-06-rust-ci-planner/deployment/`:
+
+- `export-patches.sh` builds both trees in a temporary Git index; `.git/index` is never touched, and its hash was
+  checked before and after;
+- `rehearse.sh` runs the bounded fixture rehearsal;
+- `bootstrap-hunks.patch` and `bootstrap-holdback.patch` are its committed inputs;
+- the generated outputs are `bootstrap.patch`, `cutover.patch`, `trees.env`, `rollback.stat`, and `rollback.files`;
+- `README.md` holds the change boundaries, coupling decisions, rollback facts, findings, and the production
+  checklist.
+
+The first rehearsal ran every step green, and showed that the bootstrap boundary recorded in Phase 4 could not be
+deployed. That boundary held only the registration, the pin tool and the setup action, so a release cut from it
+would ship the baseline's stub planner (`select` was "not implemented yet"; there was no `context` or `resolve`) and
+an evidence-client without plan transport. The mock asset had been built from the working tree, which hid this.
+
+The boundary was redrawn:
+
+- The bootstrap (162 files, tree `0c788fab84…`) holds the baseline plus:
+  - the final `ci-planner/**` and `evidence-client/**`, including their docs;
+  - the registration, pin tool and setup-action set;
+  - the plan-aware guard in `evidence-maintenance.yml`, which depends on the evidence client alone.
+- Four ci-planner tests compare the compiled suite registry with the live checkout, so they are held back to the
+  cutover (`bootstrap-holdback.patch`): two in `policy.rs`, and all of `workspace_audit.rs`, a port of Python
+  suites that still run in the bootstrap.
+- `Cargo.lock` stays at the baseline.
+- The baseline `repo-deps` never uses the removed evidence-client scope module or the planner library.
+- The cutover is 117 files (tree `eb65a5bd04…`).
+
+Rehearsal steps:
+
+| Step | What | Result |
+| --- | --- | --- |
+| setup | `git archive f7cc37c24` into a temp dir equals the baseline tree | PASS |
+| a | `bootstrap.patch` applies; the tree equals the bootstrap tree | PASS |
+| b | Every planner caller still runs `affected_scope.py`; the scope note is fetched, verified, recorded and published; registrations are present; no live caller uses the removed evidence-client scope commands | PASS |
+| b2 | Bootstrap build and test in the copy: four packages 2007/2007 L1, corpus replay 24/24, clippy `-D warnings` clean, `repo-deps` 1160/1160 (1 skipped), `ci_workflow_contracts` 317/317, `test_affected_scope.py` 741 OK, `test_setup_ci_planner.py` 45 OK, `test_release_path.py` 9, distribution 301 + 59, release driver 51 cases, Python corpus replay 19 | PASS |
+| c | Mock Release asset built from the bootstrap copy; the bootstrap's `ci_planner_pin.py` generates the pin twice, byte-identical, and `check` passes; `install.py` installs from a `file://` Release and reuses it; a toolchain-free smoke (`PATH` holds only failing `cargo`/`rustc`/`git`/`python3` stand-ins) runs `--version`, `compatibility` and `project`; a tampered archive (`digest mismatch`) and a wrong compatibility (`compatibility mismatch`) are refused before any plan | PASS |
+| d | Sweep certificate: the maintenance guard accepts the bootstrap-built client; 8/8 `retention_plans` tests on the L1 fake store, including the new clean-store certificate test | PASS |
+| e | `cutover.patch` plus a mock pin: the tree equals the cutover tree plus the pin; the cutover's generator reproduces the pin byte for byte; no live `affected_scope.py` or `refs/notes/ci-local/scope` use (only the deliberate negative refspec in `ci.yml`, plus comments, tests and frozen fixtures) | PASS |
+| f | Conflict retry: 5 `plan_publication` tests (the first lookup is kept and one immutable marker is recorded, an identical retry is the same publication, concurrent identical producers succeed, a durable conflict is acknowledged and survives the branch, an untrusted submission never conflicts) plus `a_conflict_marker_disables_reuse` | PASS |
+| g | `git apply -R cutover.patch` returns the copy exactly to the bootstrap tree (117 files: 6 re-added, 14 removed, 97 modified; see `rollback.stat`/`rollback.files`); the receipt-binding facts are asserted | PASS |
+| h | Temp dir removed | PASS |
+
+- Runtime: 633 s cold (Rust 151 s, Python 319 s) and 457 s warm. Builds use `~/.cache/rb-rehearse-target` and a
+  fixed build copy at `~/.cache/rb-rehearse-src`.
+- The evidence-client CLI accepts only an `https://` store endpoint. Steps d and f therefore run the narrowest
+  existing L1 tests against the in-memory fake store rather than the CLI.
+- Portability:
+  - the full rehearsal ran on macOS;
+  - `export-patches.sh` ran under GNU sed, grep and coreutils (Debian container) on a synthetic repository and
+    produced a byte-identical `bootstrap.patch`;
+  - both scripts avoid `sed -i`, `readlink -f`, and GNU-only flags.
+- Rollback facts: a scope receipt is bound to head, tree, base, event, and plan generation. It is not bound to the
+  policy date, a planner or policy digest, the authority, the pull request, or the writer. The bootstrap's `ci.yml`
+  fetches the scope note under `r2`, and validation notes only under `notes`. So the rollback restores scope-note
+  *selection* for matching pull-request contexts, but not evidence qualification from notes (see
+  `decisions_for_review`).
+- Live prerequisites, read on 2026-11-25 with read-only `gh` calls (names only, no values):
+
+  | Prerequisite | Status |
+  | --- | --- |
+  | Evidence authority | **`paused`**: main has no `.github/ci/evidence-authority.json` |
+  | `evidence-operator` environment | exists, `main` only |
+  | R2 writer secrets | `EVIDENCE_R2_ACCESS_KEY_ID`/`EVIDENCE_R2_SECRET_ACCESS_KEY` present; **`EVIDENCE_R2_ENDPOINT`/`EVIDENCE_R2_BUCKET` missing** |
+  | R2 read secrets | **all four `EVIDENCE_R2_READ_*` missing** |
+  | Release App | **`RELEASE_APP_ID`, `RELEASE_APP_BOT_LOGIN`, `RELEASE_APP_PRIVATE_KEY` missing** |
+  | Asset floors | glibc 2.35 and macOS 15 are configured in `.github/distribution/build-images.json` and `dist-workspace.toml`, unchanged |
+
+  These block production steps 1–3, not this phase. The rehearsal touches no production ref, credential, or
+  publication. The production checklist in `deployment/README.md` keeps each missing capability visible.
+- Not rehearsed: the TypeScript suites and other packages' tests in the bootstrap copy (the bootstrap's own CI runs
+  them), and live acceptance (the first trusted main run, a real PR lookup, a scope-only submission through
+  admission).
+- The handoff baseline `f7cc37c24` is on this branch, not on `origin/main`. Landing the bootstrap first needs this
+  branch's earlier history on `main`.
+
+### Small fixes
+
+- `ci-planner/lib/tests/l1/decisions.rs` and `scripts/ci-push/tests/orchestration.rs` ended with an extra blank line,
+  which made `git apply` warn on the cutover. Both are trimmed (whitespace only).
+- New `evidence-client/lib/tests/l1/retention_plans.rs::a_clean_store_is_certified_with_nothing_withheld_and_every_plan_counted`.
+  Production step 2 requires a certificate with complete plan coverage before publication starts, and no test
+  asserted `plans.withheld == []`. On a store with one published selection, its lookup, and a promotion-cited plan,
+  the first sweep reports the following, with all three objects kept:
+  - `complete: true`;
+  - `withheld: []`;
+  - lookups retained 1, deleted 0;
+  - bytes cited 2, unreferenced 0, deleted 0;
+  - 0 conflicts;
+  - nothing deleted, 3 preserved.
+
+  The first sweep cancels deletion by design: it only records.
+
+### Gates (run once, after every slice finished, with no slice running)
+
+| Command | Result |
+| --- | --- |
+| `just test` (ci-planner) | 746 passed, none at or above 5 s |
+| `just lint` (ci-planner) | clean |
+| `just reference-replay` | 24 passed |
+| `just test` (evidence-client) | 1267 passed, 2 skipped, none at or above 5 s |
+| `just lint` (evidence-client) | clean |
+| `just check-tier-coverage ci-planner` / `evidence-client` | 0 stranded |
+| `cargo clippy -p repo-deps --all-targets --all-features -- -D warnings` | clean |
+| `cargo nextest run -p repo-deps -E 'test(/orchestration::/)'` (the whitespace-only edit) | 78 passed |
+| `just test test-toolkit` | 620 passed, 4 skipped, none slow |
+| darkmatter narrowed cell (the 2 `shipped_schema_corpus` tests the planner selected) | 2 passed |
+| `export-patches.sh` rerun after all edits | tree IDs unchanged; ordinary index unchanged |
+| `rehearse.sh` (cold and warm) | every step PASS |
+
+Scope: `git status --porcelain --untracked-files=all | awk '{print $NF}' | xargs bash scripts/ci/ci-planner.sh calc select`
+reported `change_class: package` with packages `ci-planner`, `ci-planner-cli`, `evidence-client`,
+`evidence-client-cli`, `repo-deps`, `test-toolkit`, `darkmatter`. No gate was skipped.
+
+The cross-OS check was not rerun: Phase 6 changed only Markdown, one in-memory L1 test, two trailing newlines, and
+bash scripts under `features/`. Phase 5's Windows, Linux and WSL2 cross-checks cover the code.
+
+## Review record corrections — 2026-11-26
+
+- The final decision list still described six Just-recipe comparisons as dropped. They were restored in Phase 5 as `evidence-client`'s `input_identity::each_just_edit_moves_exactly_the_gates_whose_ci_recipes_reach_it`. Verified by reading that test's six cases and by the review's passing `just test` in evidence-client (1,267 tests, two skipped, none slow). The decision list now describes the completed transfer.
+- Phase 4 said the canonical-planner description in `CLAUDE.md` was left for the author. Later phases updated it. Verified directly in `CLAUDE.md`'s CI Structure section; the Phase 4 entry now identifies its historical state and the subsequent correction.
+- Current parity summaries confused reference-module test counts with corpus-case counts. There are 19 `case.json` files, 19 entries in the `corpus!` invocation, and five separately declared helper tests. `just reference-replay` on 2026-11-26 ran 24 tests successfully. Current summaries now distinguish 19 cases from the 24-test module; the earlier unregistration failure count is described as tests rather than cases.
+- Correction (R1-F4): Phase 6 recorded the coordinated rollback as `git apply -R cutover.patch`, accepted in `decisions_for_review`, with step g of the rehearsal asserting that the reverse restores scope-note fetching under `r2`, `scope-verify` adoption, and hook publication. Review 1 ruled that reversal is not the plan's rollback. The rollback is now the dedicated `deployment/rollback.patch` (cutover → bootstrap plus `deployment/rollback-hunks.patch`), written by `export-patches.sh`. It restores the Python planner in every caller, keeps the cutover's notes fetch with its `'^refs/notes/ci-local/scope'` exclusion, removes receipt adoption from `ci.yml` and receipt recording and publication from the hook, rewrites the docs and comments that described the receipt as live (they now mark it retired and read only as history), and keeps R2 qualification. Step g applies it and rehearses it with a matching historical receipt present (see `deployment/README.md`, "Rollback"). The Phase 6 entries above stay as written.
