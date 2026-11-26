@@ -190,7 +190,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `capture finish` | — | no (local) | Stages the run with its attempt proofs; `--proof-writes legacy` by default. |
 | `inbox submit` | — | Git | Replays one locally staged public bundle. |
 | `inbox inspect` | — | reads | Verifies inbox attribution and proof. |
-| `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt. |
+| `inbox ingest` | — | protected writes | Persists attributed, landed proof and its receipt, and publishes a selection-only submission's selection. |
 | `hosted emit` | `hosted_observations.py emit` | no | Writes the artifact; exit 0 written, 1 refused. New: `--repo`, `--envelope-version 2` with a capture. |
 | `hosted command-proof` | — | no | Writes a lint or check cell's attempt proof; exit 0 written, 1 refused. |
 | `hosted ingest` | `hosted_observations.py publish` | writes | Protected jobs only. Downloads the run's artifacts itself, so `--directory` and `--expect-run-id` are gone; see [`hosted`](#hosted-emit-and-hosted-ingest). New: `--source-receipt-out FILE` also stores the attempt's run records. |
@@ -209,6 +209,7 @@ and `verify(plan, base, head, repo)` give the same answers;
 | `release distribution-proof` | — | reads | The versioned proof `distribution.py` consumes. |
 | `release comparison` | `release_path.py comparison` | reads | Whether a pull request or admitted commit is the release App's recorded draft; exit 0 for every outcome. See `release.md`. |
 | `plan put` | — | writes | Stores a resolved plan by SHA-256. |
+| `plan candidates` | — | reads | Writes the [lookup snapshot](plan-transport.md#the-lookup-snapshot-file) of a planning context: `--context FILE --snapshot-out FILE [--repo PATH]`; exit 0 written (unreadable sources recorded in it), 2 for an invalid or foreign context. |
 | `operator cutover` | — | reads | The evidence authority. |
 | `operator provision inspect` | — | no (Cloudflare API) | Bucket, public access, lifecycle, and tokens; read-only. See [operator](#operator). |
 | `operator provision apply` | — | no (Cloudflare API) | Creates what is missing; exit 0 converged, 1 refused on drift. |
@@ -605,7 +606,9 @@ explains when an explicit retry can push again. It needs the `r2`
 authority. `inspect` shows verified entries and reports pending, refused,
 and unavailable submissions. With live `r2` authority and a protected writer
 credential, `ingest` appends eligible evidence and rereads the receipt it
-writes. Automatic lease deletion after acknowledgment is planned.
+writes; a selection-only submission is published as a shared selection
+without waiting for its source to land (see
+[inbox.md](inbox.md#selection-only-submissions)). Automatic lease deletion after acknowledgment is planned.
 
 ### `hosted emit` and `hosted ingest`
 
@@ -824,12 +827,18 @@ Runs one closed pull request's cleanup or a full sweep (see
 ```json
 {"cancelled":[],"certificate":"rb/maintenance/certificates/<sha256>.json","complete":true,
  "counts":{"compacted":2,"consulted":40,"deleted":0,"preserved":31,"sealed":0},
- "kind":"retention_run","request":{"kind":"pull_request_closed","merged":true,"number":152},
- "rounds":1,"schema_version":1,"sweep":null,"time":1800000000}
+ "kind":"retention_run","plans":{"covered":false},
+ "request":{"kind":"pull_request_closed","merged":true,"number":152},
+ "rounds":1,"schema_version":2,"sweep":null,"time":1800000000}
 ```
 
 `certificate` is the stored certificate's key; `cancelled` says why nothing
-was deleted. Both commands need the writer credential and exit 0 whenever a
+was deleted. `plans` is the certificate's plan coverage: `{"covered":false}`
+for a pull-request cleanup, and for a sweep `covered: true` with the
+`withheld` reasons and the `lookups`, `bytes`, and `conflicts` counts
+described in [retention.md](retention.md#the-certificate-and-its-documents).
+The maintenance workflow keeps the sweep's output as its
+`retention-sweep-<attempt>` artifact. Both commands need the writer credential and exit 0 whenever a
 certificate was stored, 2 for invalid input or a read-only credential, and 7
 when GitHub or storage could not answer or the authority is not `r2`.
 

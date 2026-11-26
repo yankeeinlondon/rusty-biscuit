@@ -444,7 +444,9 @@ An `inbox_ingestion` receipt binds verified cells to the immutable submission
 ID and one branch lifetime's creation activity. It records the verified
 repository, actor and rule facts alongside the exact ref and commit. The writer
 checks each cell's durable proof before recording the receipt and reads the
-receipt back before acknowledgment. See [Public evidence inbox](inbox.md).
+receipt back before acknowledgment. A selection-only submission's receipt
+binds no cells and records the durably published selection instead. See
+[Public evidence inbox](inbox.md).
 
 ## ci-evidence-advisory
 

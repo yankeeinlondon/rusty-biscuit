@@ -13,6 +13,7 @@ mod inbox;
 mod maintenance;
 mod migration;
 mod operator;
+mod plan_candidates;
 mod producers;
 mod readers;
 mod release;
@@ -68,7 +69,7 @@ enum Command {
     /// Release readiness, authorization, and publication records.
     #[command(subcommand)]
     Release(release::ReleaseCommand),
-    /// Store resolved plans.
+    /// Store resolved plans and collect shared selections.
     #[command(subcommand)]
     Plan(release::PlanCommand),
     /// The evidence authority and operator commands.

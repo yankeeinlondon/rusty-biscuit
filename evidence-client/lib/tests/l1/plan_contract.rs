@@ -1841,3 +1841,51 @@ fn plan_generation_refusals_match_schema_py() {
         ],
     );
 }
+
+/// Golden canonical bytes, each pair computed by
+/// `json.dumps(json.loads(text), sort_keys=True, separators=(",", ":"))` and
+/// its SHA-256: escaped non-ASCII (ensure_ascii), surrogate pairs for astral
+/// characters, key order by code point (not UTF-16 unit), integer shape.
+mod golden {
+    use evidence_client::canonical::{canonical, compact, identity, load_strict};
+    use evidence_client::plan_contract::plan_sha256;
+
+    const VECTORS: &[(&str, &str, &str)] = &[
+        (
+            "{\"b\":1,\"a\":\"\u{e9}\",\"c\":\"\u{1F600}\",\"d\":\"\u{2028}\\u0000\\\"\\\\\",\"\u{e9}\":[0,-1,9007199254740993,true,null]}",
+            r#"{"a":"\u00e9","b":1,"c":"\ud83d\ude00","d":"\u2028\u0000\"\\","\u00e9":[0,-1,9007199254740993,true,null]}"#,
+            "23a7780cde2dcb9095094df01debdb6688ffd29eb9a0d01d9c853ba958ef481d",
+        ),
+        (
+            "{\"z\":{\"y\":[],\"x\":{}},\"A\":\"\",\"a\":\"tab\\there\"}",
+            r#"{"A":"","a":"tab\there","z":{"x":{},"y":[]}}"#,
+            "30a06abcd51501b26ae27244727ba63593c43b79e037c67c20bfb84c030b31a6",
+        ),
+        (
+            "{\"\u{ffff}\":1,\"\u{1F600}\":2,\"~\":3}",
+            r#"{"~":3,"\uffff":1,"\ud83d\ude00":2}"#,
+            "01af03a3a94a1f8428e0c604069fbde3b083961e80d0640ca8edb8e7e01230be",
+        ),
+        (
+            "[-0,0,18446744073709551616,-9223372036854775809]",
+            "[0,0,18446744073709551616,-9223372036854775809]",
+            "7ab7b9fc50b775d0bfb57ea7e3ff8b2172305fc98b8fb6bba42ddf66e3bbc80c",
+        ),
+    ];
+
+    #[test]
+    fn canonical_text_matches_the_python_reference() {
+        for (input, text, digest) in VECTORS {
+            let value = load_strict(input.as_bytes(), 1 << 20).unwrap_or_else(|problem| panic!("{input}: {problem:?}"));
+            assert_eq!(canonical(&value), *text, "{input}");
+            assert_eq!(identity(&canonical(&value)), *digest, "{input}");
+            assert_eq!(plan_sha256(&value), *digest, "{input}");
+        }
+    }
+
+    #[test]
+    fn compact_text_keeps_insertion_order() {
+        let value = load_strict(VECTORS[1].0.as_bytes(), 1 << 20).unwrap();
+        assert_eq!(compact(&value), r#"{"z":{"y":[],"x":{}},"A":"","a":"tab\there"}"#);
+    }
+}

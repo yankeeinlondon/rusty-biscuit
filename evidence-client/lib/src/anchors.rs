@@ -46,6 +46,7 @@ use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
 use crate::keys::{CellKey, Keys, Scope};
 use crate::qualification::{CellDecision, CellState, PLAN_SIZE_LIMIT, Plan, VerificationRequest};
+use crate::retention::reverify_plan;
 use crate::storage::plans::{get_plan, put_plan};
 use crate::storage::{ETag, ObjectKey, ObjectStore, PutOutcome};
 
@@ -482,6 +483,11 @@ impl EvidenceClient {
             }
         };
         keep(&request.certification, &envelope.plan_sha256, &mut history).await;
+        // Every acknowledgment below follows a write that cites the plan (the
+        // anchor, or at least its durable certification): a sweep may have
+        // deleted the bytes as unreferenced after `put_plan`, so they are
+        // checked and restored first.
+        let cited = async || reverify_plan(store, &keys, &envelope.plan_sha256, &request.plan).await.map(drop);
         for _ in 0..ANCHOR_ROUNDS {
             let current = read_stored(store, &key).await?;
             let (created, previous, written) = match current {
@@ -490,10 +496,14 @@ impl EvidenceClient {
                 Some((etag, _, Ok(current))) => {
                     let current_head = ObjectId(current.head.clone());
                     if current_head == head {
+                        cited().await?;
                         return Ok(AdvanceReport { outcome: AdvanceOutcome::Unchanged { envelope: current, etag }, history });
                     }
                     match self.order(&current_head, &head).await? {
-                        Some(refusal) => return Ok(AdvanceReport { outcome: AdvanceOutcome::Refused(refusal), history }),
+                        Some(refusal) => {
+                            cited().await?;
+                            return Ok(AdvanceReport { outcome: AdvanceOutcome::Refused(refusal), history });
+                        }
                         None => {
                             keep(current.certification.as_bytes(), &current.plan_sha256, &mut history).await;
                             (false, Some(current_head), store.put_match(&key, &etag, bytes.clone()).await)
@@ -503,6 +513,7 @@ impl EvidenceClient {
             };
             match written {
                 Ok(PutOutcome::Written(etag)) => {
+                    cited().await?;
                     return Ok(AdvanceReport { outcome: advanced(created, previous, envelope, etag), history });
                 }
                 Ok(PutOutcome::ConditionFailed) => continue,
@@ -510,6 +521,7 @@ impl EvidenceClient {
                     // An ambiguous response: the write may have committed.
                     match read_stored(store, &key).await {
                         Ok(Some((etag, stored, _))) if stored == bytes => {
+                            cited().await?;
                             return Ok(AdvanceReport { outcome: advanced(created, previous, envelope, etag), history });
                         }
                         _ => return Err(error),

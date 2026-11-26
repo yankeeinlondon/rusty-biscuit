@@ -11,6 +11,8 @@ use crate::git_inputs::ObjectId;
 use crate::hosted::{ARCHIVE_LIMIT, MEMBER_COUNT_LIMIT};
 use crate::keys::{CellKey, InputDescriptor};
 use crate::pending::{MemberRef, SourceContext};
+use crate::plan_contract::transport::LOOKUP_SIZE_LIMIT;
+use crate::qualification::PLAN_SIZE_LIMIT;
 
 /// The full ref prefix reserved for immutable submissions.
 pub const REF_PREFIX: &str = "refs/heads/evidence/inbox/";
@@ -60,6 +62,32 @@ impl InboxCell {
     }
 }
 
+/// A selection-carrying submission's two attachments: the producer's
+/// [`crate::plan_contract::transport::SelectionClaim`] and the pristine
+/// selection bytes it names. Readable in either generation; a submission
+/// that carries one carries no cells or collections.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InboxSelection {
+    pub claim: MemberRef,
+    pub selection: MemberRef,
+}
+
+impl InboxSelection {
+    fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
+        nested(value, pointer, "inbox selection", |fields| {
+            let claim = fields.required("claim", MemberRef::read);
+            let selection = fields.required("selection", MemberRef::read);
+            Some(Self { claim: claim?, selection: selection? })
+        })
+    }
+
+    fn to_json(&self) -> Json {
+        let mut value = Object::new();
+        value.insert("claim", self.claim.to_json()).insert("selection", self.selection.to_json());
+        Json::Object(value)
+    }
+}
+
 /// The submission generation without attempt proofs.
 pub const FIRST_SUBMISSION_GENERATION: u32 = 1;
 /// The submission generation that carries `attempt_proofs`.
@@ -79,6 +107,10 @@ pub struct InboxManifest {
     /// byte it cites among [`Self::attachments`]. An empty map, or an ID
     /// without an entry, carries no supplemental proof.
     pub attempt_proofs: Option<BTreeMap<String, AttemptProof>>,
+    /// A selection-only submission's claim and selection. `None` keeps every
+    /// result-submission rule, and the member is then absent on the wire, so
+    /// a result-only submission's bytes and ID are unchanged.
+    pub selection: Option<InboxSelection>,
 }
 
 impl InboxManifest {
@@ -110,8 +142,10 @@ impl Document for InboxManifest {
         let cells = fields.required("cells", |value, pointer| array(value, pointer, InboxCell::read))?;
         let attachments = fields.required("attachments", |value, pointer| array(value, pointer, MemberRef::read))?;
         let attempt_proofs = if proofs { Some(fields.required("attempt_proofs", read_proofs)?) } else { None };
+        let selection = fields.optional("selection", InboxSelection::read)?;
         Some(Self {
             source: SourceContext { repository_id, reference, head, tree }, environment, collections, cells, attachments, attempt_proofs,
+            selection,
         })
     }
 
@@ -129,6 +163,9 @@ impl Document for InboxManifest {
             let proofs: Object = proofs.iter().map(|(id, proof)| (id.clone(), proof.to_json())).collect();
             object.insert("attempt_proofs", proofs);
         }
+        if let Some(selection) = &self.selection {
+            object.insert("selection", selection.to_json());
+        }
         object
     }
 
@@ -144,7 +181,19 @@ impl Document for InboxManifest {
         require(self.source.head.to_raw().is_some(), "/head", "must be a full object ID");
         require(self.source.tree.to_raw().is_some(), "/tree", "must be a full object ID");
         require(ENVIRONMENTS.contains(&self.environment.as_str()), "/environment", "must be a known environment");
-        require(!self.cells.is_empty(), "/cells", "must name at least one planned cell");
+        match &self.selection {
+            None => require(!self.cells.is_empty(), "/cells", "must name at least one planned cell"),
+            Some(selection) => {
+                require(self.cells.is_empty(), "/cells", "must be empty in a selection-only submission");
+                require(self.collections.is_empty(), "/collections", "must be empty in a selection-only submission");
+                for (name, member, limit) in [("claim", &selection.claim, LOOKUP_SIZE_LIMIT), ("selection", &selection.selection, PLAN_SIZE_LIMIT)] {
+                    let at = format!("/selection/{name}");
+                    require(self.attachments.binary_search(member).is_ok(), &at, "must name an exact attachment");
+                    require((1..=limit as u64).contains(&member.bytes), &format!("{at}/bytes"), "is empty or over its size bound");
+                }
+                require(selection.claim.sha256 != selection.selection.sha256, "/selection/selection", "must differ from the claim");
+            }
+        }
         require(self.cells.windows(2).all(|pair| pair[0].sort_key() < pair[1].sort_key()), "/cells", "must be sorted with unique coordinates and inputs");
         for (index, cell) in self.cells.iter().enumerate() {
             let at = format!("/cells/{index}");
@@ -159,7 +208,7 @@ impl Document for InboxManifest {
             }, &format!("{at}/inputs"), "must be an input descriptor of the tested tree or a gate-input identity");
             require(cell.expected_listing.as_ref().is_none_or(|listing| self.attachments.binary_search(listing).is_ok()), &format!("{at}/expected_listing"), "must name an exact attachment");
         }
-        require(!self.collections.is_empty(), "/collections", "must contain original evidence");
+        require(self.selection.is_some() || !self.collections.is_empty(), "/collections", "must contain original evidence");
         require(self.collections.len().saturating_add(self.attachments.len()) < MEMBER_COUNT_LIMIT,
             "/attachments", "exceeds the member-count bound including manifest.json");
         for (name, members, limit) in [

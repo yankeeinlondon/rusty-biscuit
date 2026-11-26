@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use evidence_client::canonical::{canonical, observation_identity};
 use evidence_client::contracts::{Document, MEMBER_LIMIT, ProofCell};
 use evidence_client::git_inputs::{GixObjects, ObjectId};
-use evidence_client::inbox::{InboxCell, InboxManifest, InboxTransport, prepare_members, submit, validate, validate_with_budget};
+use evidence_client::inbox::{
+    InboxCell, InboxManifest, InboxSelection, InboxTransport, prepare_members, prepare_selection, submit, validate, validate_with_budget,
+};
 use evidence_client::pending::{MemberRef, SourceContext};
 use evidence_client::recording::staged::{junit_counts, project_public_completion, project_public_junit, project_public_listing};
 use evidence_client::{CellKey, EvidenceError, GitObjects, RepositoryContext};
@@ -105,7 +107,7 @@ impl Fixture {
         Self { _temp: temp, repository, git, manifest: InboxManifest {
             source: source.clone(), environment, collections: Vec::new(), attachments: Vec::new(),
             cells: vec![InboxCell { cell, inputs: format!("tree-{}", source.tree.0), expected_listing: None }],
-            attempt_proofs: None,
+            attempt_proofs: None, selection: None,
         }, members: BTreeMap::new() }
     }
 
@@ -124,6 +126,33 @@ impl Fixture {
         self.manifest.attachments.sort();
         self.manifest.cells[0].expected_listing = Some(listing_ref);
         public
+    }
+
+    /// A selection-only submission of the fixture's source, as
+    /// `inbox::prepare_selection` stages it.
+    pub(crate) fn selection_only() -> Self {
+        let source = Self::new().manifest.source;
+        let (claim, selection) = crate::plan_publication::selection_for(&source);
+        Self::with_selection(source, claim.to_canonical().unwrap().into_bytes(), selection)
+    }
+
+    /// A selection-only submission of exactly these claim and selection
+    /// bytes, for one-member mutations.
+    fn with_selection(source: SourceContext, claim: Vec<u8>, selection: Vec<u8>) -> Self {
+        let mut fixture = Self::new();
+        assert_eq!(fixture.manifest.source.tree, source.tree, "the fixture's empty tree is shared");
+        fixture.manifest.source = source;
+        let (claim_ref, selection_ref) = (MemberRef::of(&claim), MemberRef::of(&selection));
+        let mut attachments = vec![claim_ref.clone(), selection_ref.clone()];
+        attachments.sort();
+        fixture.manifest.cells.clear();
+        fixture.manifest.attachments = attachments;
+        fixture.manifest.selection = Some(InboxSelection { claim: claim_ref.clone(), selection: selection_ref.clone() });
+        fixture.members = BTreeMap::from([
+            (format!("blobs/sha256/{}", claim_ref.sha256), claim),
+            (format!("blobs/sha256/{}", selection_ref.sha256), selection),
+        ]);
+        fixture
     }
 
     fn replace_collection(&mut self, mut observation: Value) {
@@ -255,12 +284,18 @@ fn inbox_refuses_a_test_observation_claiming_a_hosted_producer() {
 
 #[test]
 fn inbox_rejects_a_traversal_tree_and_requires_a_single_exact_parent() {
-    let mut fixture = Fixture::new();
-    fixture.add_proof(
+    let mut proof = Fixture::new();
+    proof.add_proof(
         include_bytes!("../../../tests/fixtures/hosted-cell/junit/L1/queue.xml"),
         include_bytes!("../../../tests/fixtures/hosted-cell/junit/expected-L1.json"),
     );
-    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members)).unwrap();
+    for fixture in [proof, Fixture::selection_only()] {
+        traversal_and_parent_are_refused(&fixture);
+    }
+}
+
+fn traversal_and_parent_are_refused(fixture: &Fixture) {
+    let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
     let tree = ready(fixture.git.commit_tree(submission.commit())).unwrap().unwrap();
     let raw = gix::ObjectId::from_bytes_or_panic(&tree.to_raw().unwrap());
     let forged = commit(&fixture.repository, raw, None, "No parent\n");
@@ -1423,7 +1458,12 @@ fn the_read_path_refuses_a_version_2_submission_that_prepare_would_refuse() {
 
 #[test]
 fn the_public_inbox_admits_only_protocol_member_paths() {
-    let fixture = proven_fixture();
+    for fixture in [proven_fixture(), Fixture::selection_only()] {
+        only_protocol_member_paths(&fixture);
+    }
+}
+
+fn only_protocol_member_paths(fixture: &Fixture) {
     let submission = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap();
     let tree = ready(fixture.git.commit_tree(submission.commit())).unwrap().unwrap();
     let entries = ready(fixture.git.tree(&tree)).unwrap().unwrap();
@@ -1743,4 +1783,120 @@ fn a_lost_push_acknowledgment_is_submitted_only_when_the_ref_holds_the_same_subm
     assert_eq!(retry.member("manifest.json"), submission.member("manifest.json"));
     let reached = LostAcknowledgment { tip: Mutex::new(None), reaches_remote: true };
     assert_eq!(ready(submit(&reached, &fixture.git, &retry)).unwrap(), *submission.commit());
+}
+
+#[test]
+fn a_selection_only_submission_round_trips_and_a_result_manifest_is_unchanged() {
+    let fixture = Fixture::selection_only();
+    let (claim, selection) = crate::plan_publication::selection_for(&fixture.manifest.source);
+    let staged = ready(prepare_selection(&fixture.git, &fixture.manifest.source, ENVIRONMENT, &claim, &selection)).unwrap();
+    assert_eq!(staged.manifest(), &fixture.manifest);
+    let read = ready(validate(&fixture.git, fixture.manifest.source.repository_id, staged.reference(), staged.commit())).unwrap();
+    assert_eq!(read.selection_claim(), Some((&claim, selection.as_slice())));
+    let bytes = read.member("manifest.json").unwrap();
+    let wire: Value = serde_json::from_slice(bytes).unwrap();
+    assert_eq!((wire["schema_version"].clone(), wire["cells"].clone(), wire["collections"].clone()), (json!(1), json!([]), json!([])));
+    assert_eq!(InboxManifest::load(bytes).unwrap().to_canonical().unwrap().as_bytes(), bytes);
+
+    // A result submission names no selection member, so its bytes and ID
+    // are what they were before selections existed.
+    let result = proven_fixture();
+    let text = result.manifest.to_canonical().unwrap();
+    assert!(serde_json::from_str::<Value>(&text).unwrap().get("selection").is_none(), "{text}");
+    let submission = ready(prepare_members(&result.git, &result.manifest, result.members.clone())).unwrap();
+    assert_eq!(submission.selection_claim(), None);
+}
+
+#[test]
+fn selection_manifest_shapes_are_refused_at_their_pointer() {
+    let fixture = Fixture::selection_only();
+    let good: Value = serde_json::from_str(&fixture.manifest.to_canonical().unwrap()).unwrap();
+    let load = |edit: &dyn Fn(&mut Value)| {
+        let mut candidate = good.clone();
+        edit(&mut candidate);
+        InboxManifest::load(candidate.to_string().as_bytes()).map_err(|error| error.to_string())
+    };
+    assert!(load(&|_| {}).is_ok());
+    assert!(load(&|value| { value["schema_version"] = json!(2); value["attempt_proofs"] = json!({}); }).is_ok(), "version 2 reads a selection");
+    let cell = json!({"cell": {"package": "queue", "environment": ENVIRONMENT, "gate": "L1"}, "inputs": format!("tree-{}", fixture.manifest.source.tree.0)});
+    let collection = good["attachments"][0].clone();
+    let unlisted = json!({"sha256": "7a".repeat(32), "bytes": 10});
+    let cases: [ManifestCase; 11] = [
+        ("null selection", "/selection", Box::new(|value| value["selection"] = Value::Null)),
+        ("selection of the wrong type", "/selection", Box::new(|value| value["selection"] = json!(5))),
+        ("absent selection", "/cells", Box::new(|value| { value.as_object_mut().unwrap().remove("selection"); })),
+        ("null claim", "/selection/claim", Box::new(|value| value["selection"]["claim"] = Value::Null)),
+        ("absent selection member", "/selection/selection", Box::new(|value| { value["selection"].as_object_mut().unwrap().remove("selection"); })),
+        ("unknown member", "/selection/extra", Box::new(|value| value["selection"]["extra"] = json!(1))),
+        ("claim not attached", "/selection/claim", Box::new(move |value| value["selection"]["claim"] = unlisted.clone())),
+        ("empty selection bytes", "/selection/selection/bytes", Box::new(|value| value["selection"]["selection"]["bytes"] = json!(0))),
+        ("claim is the selection", "/selection/selection", Box::new(|value| value["selection"]["claim"] = value["selection"]["selection"].clone())),
+        ("cells beside a selection", "/cells", Box::new(move |value| value["cells"] = json!([cell.clone()]))),
+        ("collections beside a selection", "/collections", Box::new(move |value| value["collections"] = json!([collection.clone()]))),
+    ];
+    for (name, pointer, edit) in &cases {
+        let error = load(edit.as_ref()).expect_err(name);
+        assert!(error.contains(pointer), "{name}: {error}");
+    }
+}
+
+#[test]
+fn selection_payloads_that_do_not_match_their_submission_are_refused_before_transport() {
+    use evidence_client::plan_contract::transport::SelectionClaim;
+    let source = Fixture::new().manifest.source;
+    let (claim, selection) = crate::plan_publication::selection_for(&source);
+    let canonical_claim = |claim: &SelectionClaim| claim.to_canonical().unwrap().into_bytes();
+    let renamed = |claim: &SelectionClaim, bytes: &[u8]| {
+        let mut claim = claim.clone();
+        let member = MemberRef::of(bytes);
+        (claim.selection_sha256, claim.selection_bytes) = (member.sha256, member.bytes);
+        claim
+    };
+    let plan_of = |edit: &dyn Fn(&mut Value)| {
+        let mut plan: Value = serde_json::from_slice(&selection).unwrap();
+        edit(&mut plan);
+        plan
+    };
+    let canonical_plan = |plan: &Value| canonical(&lossless(plan)).into_bytes();
+    let other = ObjectId("4d".repeat(20));
+    let mut other_head = claim.clone();
+    other_head.context.head = other.clone();
+    let other_head_plan = canonical_plan(&plan_of(&|plan| plan["head"] = json!(other.0)));
+    let other_head = renamed(&other_head, &other_head_plan);
+    let mut other_tree = claim.clone();
+    other_tree.context.tree = other.clone();
+    let mut other_repository = claim.clone();
+    other_repository.context.repository_id += 1;
+    let variant = canonical_plan(&plan_of(&|plan| plan["preflight_reason"] = json!("another planner")));
+    let pretty = serde_json::to_vec_pretty(&plan_of(&|_| {})).unwrap();
+    let invalid = canonical_plan(&plan_of(&|plan| { plan.as_object_mut().unwrap().remove("cells"); }));
+    let pretty_claim = serde_json::to_vec_pretty(&serde_json::from_slice::<Value>(&canonical_claim(&claim)).unwrap()).unwrap();
+    for (name, claim_bytes, selection_bytes, expected) in [
+        ("claim head is not the tested head", canonical_claim(&other_head), other_head_plan.clone(), "another repository, head, or tree"),
+        ("claim tree is not the tested tree", canonical_claim(&other_tree), selection.clone(), "another repository, head, or tree"),
+        ("claim repository is not the source's", canonical_claim(&other_repository), selection.clone(), "another repository, head, or tree"),
+        ("claim names other selection bytes", canonical_claim(&renamed(&claim, &variant)), selection.clone(), "names other bytes"),
+        ("non-canonical plan bytes", canonical_claim(&renamed(&claim, &pretty)), pretty.clone(), "canonical text"),
+        ("invalid plan", canonical_claim(&renamed(&claim, &invalid)), invalid.clone(), "selection"),
+        ("non-canonical claim bytes", pretty_claim.clone(), selection.clone(), "canonical bytes"),
+        ("claim of the wrong kind", selection.clone(), variant.clone(), "kind"),
+    ] {
+        let fixture = Fixture::with_selection(source.clone(), claim_bytes, selection_bytes);
+        let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap_err();
+        assert!(matches!(error, EvidenceError::InvalidInput(_)), "{name}: {error}");
+        assert!(error.to_string().contains(expected), "{name}: {error}");
+    }
+    // The producer helper refuses the same claim before writing anything.
+    let fixture = Fixture::new();
+    let error = ready(prepare_selection(&fixture.git, &source, ENVIRONMENT, &other_tree, &selection)).unwrap_err();
+    assert!(error.to_string().contains("another repository, head, or tree"), "{error}");
+
+    // An extra attachment no selection names is unused.
+    let mut fixture = Fixture::selection_only();
+    let extra = b"unreferenced".to_vec();
+    fixture.manifest.attachments.push(MemberRef::of(&extra));
+    fixture.manifest.attachments.sort();
+    fixture.members.insert(format!("blobs/sha256/{}", MemberRef::of(&extra).sha256), extra);
+    let error = ready(prepare_members(&fixture.git, &fixture.manifest, fixture.members.clone())).unwrap_err();
+    assert!(error.to_string().contains("no observation uses"), "{error}");
 }

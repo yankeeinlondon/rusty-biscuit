@@ -204,6 +204,11 @@ stateDiagram-v2
     Refused --> [*]
 ```
 
+Before any outcome after the first write is reported, the plan's bytes are
+checked and restored if a retention sweep deleted them as unreferenced
+while the anchor or its durable certification was being written
+([retention.md](retention.md#deleting-safely-while-writers-run)).
+
 Each rule, with what you would see:
 
 | Situation | Outcome |

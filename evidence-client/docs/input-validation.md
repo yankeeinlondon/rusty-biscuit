@@ -446,13 +446,14 @@ and from `command-record.json`, by the `attempt_proofs` suite.
 | `/head` (pointer) | `git_object` | | `robustness_cell_index_and_main_pointer_fields` [head-empty] [head-wrong-type] [head-uppercase] |
 | `/inputs` (pointer) | input-key descriptor | | `robustness_cell_index_and_main_pointer_fields` [inputs-not-a-descriptor] [inputs-exact-tree] [inputs-narrowed] [inputs-narrowed-short-digest] |
 
-#### Retention documents (`InventoryPage`, `SweepManifest`, `SweepPointer`, `StoredCertificate`)
+#### Retention documents (`InventoryPage`, `PlanSupersessionPage`, `SweepManifest`, `SweepPointer`, `StoredCertificate`)
 
 These are the documents a retention request writes under
 `rb/maintenance/`; [Retention](retention.md) explains what each one is for.
 Each is a control document of at most 1 MiB. A list that could outgrow
-that bound is stored as content-addressed inventory pages and named by page
-references.
+that bound is stored as content-addressed pages and named by page
+references. The sweep manifest is written at version 3 and read at 1, 2,
+and 3; the certificate is written at version 2 and read at 1 and 2.
 
 | Field | Validator | Exception | Tests |
 |---|---|---|---|
@@ -462,11 +463,15 @@ references.
 | manifest `/repository_id`, `/time`, `/certificate` | `positive`, `count` (Unix seconds), `sha256` | | `robustness_retention_document_fields` [repository-id-zero] [time-null] [certificate-absent] |
 | manifest `/previous` | optional `sha256` | **absent on the first sweep**; null is invalid | `robustness_retention_document_fields` [previous-absent] [previous-null] [previous-short] |
 | manifest `/unindexed`, `/unreferenced` | `array` of page references, no page repeated | | `robustness_retention_document_fields` [unindexed-absent] [unindexed-null] [unindexed-wrong-type] [unindexed-empty] [unindexed-mixed] [unindexed-all-invalid] [unreferenced-null] |
-| pointer `/sweep`, `/bytes`, `/time` | `sha256`; `positive` up to 1,048,576; `count`; `verify` checks the manifest's digest, length, time, and generation | | `robustness_retention_document_fields` [sweep-not-a-digest] [sweep-null] [bytes-zero] [bytes-over-bound] [time-absent] [time-negative] [time-float] [time-string] [unknown-field] |
+| pointer `/sweep`, `/bytes`, `/time` | `sha256`; `positive` up to 1,048,576; `count`; `verify` checks the manifest's digest, length, time, and generation (a version-2 pointer names a version-2 or version-3 manifest, a version-1 pointer only a version-1 one) | | `robustness_retention_document_fields` [sweep-not-a-digest] [sweep-null] [bytes-zero] [bytes-over-bound] [time-absent] [time-negative] [time-float] [time-string] [unknown-field] |
 | certificate `/request` | nested `{kind, number?, merged?}`; `kind` is `sweep` (no other field) or `pull_request_closed` (both `number`, `positive`, and `merged`, boolean) | | `robustness_retention_document_fields` [request-null] [request-kind-unknown] [request-pull-request] [request-pull-request-without-merged] [request-merged-string] [request-number-zero] [request-sweep-with-number] [request-unknown-field] |
 | certificate `/rounds`, `/complete`, `/time` | `positive`; boolean; `count` | | `robustness_retention_document_fields` [rounds-zero] [complete-string] [complete-null] [complete-number] [time-negative] |
 | certificate `/cancelled` | `array` of non-empty strings, sorted and unique | **an incomplete certificate names at least one reason, and a cancelled one deleted nothing** | `robustness_retention_document_fields` [incomplete-without-a-reason] [incomplete-with-a-reason] [cancelled-null] [cancelled-unsorted] [cancelled-mixed] [cancelled-yet-deleted] |
 | certificate `/consulted`, `/preserved`, `/compacted`, `/sealed`, `/deleted` | `array` of page references, no page repeated | | `robustness_retention_document_fields` [consulted-page-repeated] [consulted-absent] [preserved-null] [compacted-wrong-type] [sealed-mixed] [deleted-absent] |
+| certificate `/plans` (version 2) | nested `{withheld, lookups, bytes, conflicts}`: `withheld` an `array` of strings, sorted and unique; `lookups` `{retained, superseded, protected, deleted}` and `bytes` `{cited, unreferenced, protected, deleted}`, each a `count`; `conflicts` a `count`; unknown members refused | **required on a version-2 sweep certificate, refused on a pull-request cleanup and on version 1** | `retention_plans::plan_retention_documents_refuse_invalid_shapes`; `retention_plans::a_plan_supersession_survives_in_the_stored_sweep_and_certificate` |
+| manifest `/plans` (version 3) | nested `{unreferenced, superseded}`, each an `array` of page references | **required in version 3, refused in versions 1 and 2**; `unreferenced` is empty when a plan reference was unknown | `retention_plans::plan_retention_documents_refuse_invalid_shapes` |
+| supersession page `/entries` | non-empty `array` of `{context, successor, started_at}`, sorted and unique by `context` | a list with no entries has no pages | `retention_plans::plan_retention_documents_refuse_invalid_shapes` |
+| supersession page `/entries/{i}/…` | `sha256`, `sha256` other than `context`, `positive` (Unix seconds); unknown members refused | | `retention_plans::plan_retention_documents_refuse_invalid_shapes` |
 
 #### Promotion boundary (`PromotionBoundary`, `promotion_boundary` version 1)
 

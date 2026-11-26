@@ -447,6 +447,51 @@ and tree, with a non-empty argv), and every member it cites must be in the
 named artifact with the recorded digest and size; otherwise the artifact is
 rejected and the command is recorded without a proof.
 
+### A trusted run's pristine selection
+
+A post-merge scope run can share the selection it calculated, so later
+planners with the same planning context reuse it (see
+[storage.md](storage.md#shared-selections)). The scope job uploads it as
+its own artifact, once per attempt: `ci-pristine-selection-<attempt>`
+(`hosted::PRISTINE_SELECTION_ARTIFACT` with the attempt appended), holding
+exactly two members:
+
+| Member | Contents |
+| --- | --- |
+| `selection-claim.json` (`PRISTINE_SELECTION_CLAIM`) | the `plan_selection_claim`: the planning context, the selection's digest and length, and the policy snapshot |
+| `selection.json` (`PRISTINE_SELECTION_MEMBER`) | the selection's canonical bytes, before reuse and bans are applied |
+
+`ci.yml`'s scope job uploads it for a `push` run on the R2 path whose
+activation allows writes, from `ci-planner resolve --claim-out` and the
+pristine `--plan-out` bytes. A re-check uploads none: it plans as the `push`
+event but runs as a `workflow_dispatch`, so its claim could not name the
+run's event. `evidence-ingest.yml` reports each published selection in its
+summary, and says so when its pinned client predates plan transport. After
+a run passes the checks above,
+`hosted ingest` reads the attempt's artifact with
+`plan_publication::collect_run_selection` and publishes it only when all of
+this holds:
+
+- the run is a completed same-repository `ci.yml` run of `main`, either a
+  `push` or a `workflow_dispatch`, whose head is `main`'s history and
+  whose activation did not withhold writes;
+- the claim names this repository, `refs/heads/main`, the run's event, and
+  a request mode exactly when the run is a dispatch;
+- the claim's head is GitHub's run head, or a later `main` tip that
+  descends from it (a run that admitted `main`'s tip when it started), and
+  its tree is GitHub's tree of that head;
+- the selection bytes pass the same claim check inbox ingestion uses.
+
+The producer it publishes with is the run itself, never the claim:
+`{"kind": "workflow_run", "id": "<run_id>/<attempt>", "started_at": <run_started_at>}`.
+
+A pull-request run's upload is refused: a pull request's selection plans
+only its own run and is never shared. A `schedule` run's upload is refused
+too. A refusal is reported like a rejected artifact (exit 3) and the run's
+evidence is still written. An attempt that uploaded no selection has
+nothing to publish, and an upload by another attempt is left to that
+attempt's ingestion.
+
 ### Where accepted evidence goes
 
 Accepted evidence is recorded through the ordinary recording path (see
@@ -485,7 +530,10 @@ stderr, prefixed `hosted ingest:`.
 ```
 
 `scope` is where the run's evidence was written (`prs/<n>` or `main`);
-`pull_request` is present for a pull-request run only. A run that could not
+`pull_request` is present for a pull-request run only. `selection` is
+present when the attempt's pristine selection was published:
+`{"context_sha256": "…", "selection_sha256": "…", "producer": "<run>/<attempt>", "outcome": "published"}`,
+with `outcome` one of `published`, `already_published`, or `conflicted`. A run that could not
 be imported has an `error` field instead of the counts.
 
 | Exit | Meaning |
@@ -493,9 +541,9 @@ be imported has an `error` field instead of the counts.
 | 0 | every artifact was written, or there was nothing to write |
 | 1 | a run was refused (fork, other event, branch, workflow, repository, or attempt, mismatched pull request, a `main` run's head not verified as `main`'s history, withheld evidence writes); nothing of it was written |
 | 2 | invalid flags, or `--repository` is not this repository |
-| 3 | at least one artifact was rejected; the others were written |
-| 5 | a run or its artifact list could not be read from GitHub (with `--recent`, such a run counts as 3) |
-| 7 | storage, Git, or GitHub could not answer for a write, a bundle stays pending, or the authority is not `r2` |
+| 3 | at least one artifact was rejected (including a pristine selection that may not be shared); the others were written |
+| 5 | a run, its artifact list, or its pristine selection could not be read from GitHub (with `--recent`, such a run counts as 3) |
+| 7 | storage, Git, or GitHub could not answer for a write, a bundle stays pending, a selection could not be published durably, or the authority is not `r2` |
 
 When several runs end differently, the highest-priority status wins:
 7, then 5, then 3, then 1.

@@ -28,6 +28,7 @@ use crate::keys::{CellKey, InputDescriptor, Keys, RepositoryContext, Scope, bran
 use crate::qualification::{Plan, input_descriptors};
 use crate::retention::scan::list_all;
 use crate::storage::append::{AppendReceipt, BlobSource, append_record};
+use crate::retention::reverify_plan;
 use crate::storage::plans::put_plan;
 use crate::storage::pointer::advance_pointer;
 use crate::storage::{ObjectKey, ObjectStore, PutOutcome};
@@ -223,17 +224,25 @@ pub(crate) async fn promote(
         sources: found.sources,
     };
     let text = boundary.to_canonical().map_err(|error| error.into_stored_error(&boundary_key.0))?;
-    match store.put_create(&boundary_key, Bytes::from(text)).await {
-        Ok(PutOutcome::Written(_)) => Ok(boundary),
+    let stored = match store.put_create(&boundary_key, Bytes::from(text)).await {
+        Ok(PutOutcome::Written(_)) => boundary,
         // Another promoter of this head completed first, or our write
         // committed and its response was lost: the stored boundary is the
         // completed one.
         Ok(PutOutcome::ConditionFailed) => load_boundary(store, &boundary_key, context, head)
             .await?
-            .ok_or_else(|| EvidenceError::Unavailable(format!("{}: the create was refused and nothing is there", boundary_key.0))),
-        Err(lost @ EvidenceError::Unavailable(_)) => load_boundary(store, &boundary_key, context, head).await?.ok_or(lost),
-        Err(error) => Err(error),
+            .ok_or_else(|| EvidenceError::Unavailable(format!("{}: the create was refused and nothing is there", boundary_key.0)))?,
+        Err(lost @ EvidenceError::Unavailable(_)) => load_boundary(store, &boundary_key, context, head).await?.ok_or(lost)?,
+        Err(error) => return Err(error),
+    };
+    // A sweep may have deleted the plan as unreferenced between `put_plan`
+    // and the boundary that now cites it; restore it before acknowledging.
+    // Another promoter's plan is that promoter's to restore.
+    let ours = biscuit_hash::sha256_hash_bytes(&request.plan_bytes);
+    if stored.plan_sha256 == ours {
+        reverify_plan(store, &keys, &ours, &request.plan_bytes).await?;
     }
+    Ok(stored)
 }
 
 /// Reconcile an import against the last completed promotion without

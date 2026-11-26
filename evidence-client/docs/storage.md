@@ -330,6 +330,105 @@ serves every citation).
 `run_index`, `run_audits`, and `anchor_certifications` classes, with their
 exact listed bytes ([operations.md](operations.md#inventory-the-bucket)).
 
+## Shared selections
+
+A **selection** is the pristine resolved plan a planner calculated for one
+planning context, before per-cell reuse and local bans. Publishing it lets
+another planner with the same context reuse it instead of calculating
+again. This section covers where a published selection is stored, the
+order the protected writer stores it in, and what a reader collects.
+
+Three keys hold one publication (the documents are defined in
+`plan_contract::transport`):
+
+| Key | What it holds | Written |
+| --- | --- | --- |
+| `rb/plans/sha256/<selection-sha256>` | the selection's canonical bytes, at most 8 MiB | first, create-only (`put_plan`) |
+| `rb/plans/context/sha256/<context-sha256>.json` | the lookup record (`plan_context`): the claim and the verified producer | second, create-only |
+| `rb/plans/conflicts/sha256/<context-sha256>.json` | the conflict marker (`plan_conflict`), only after a disagreement | create-only, never replaced |
+
+### Publishing: `plan_publication::publish_selection`
+
+Only a protected job holding the writer credential publishes, after the
+CLI has checked that the live authority is `r2` (the same
+`require_live_r2` fence as every other protected write). The selection's
+producer is never taken from the producer's own claim: inbox ingestion
+derives it from the verified inbox ref, and hosted ingestion from the
+GitHub run (see [inbox.md](inbox.md#selection-only-submissions) and
+[hosted.md](hosted.md#a-trusted-runs-pristine-selection)).
+
+```rust,ignore
+use evidence_client::plan_publication::{publish_selection, PublishOutcome};
+
+let outcome = publish_selection(&store, &keys, &claim, &selection, producer, now_secs).await?;
+match outcome {
+    PublishOutcome::Published | PublishOutcome::AlreadyPublished => {}  // the lookup names this selection
+    PublishOutcome::Conflicted(marker) => eprintln!("context {} disagrees", marker.context_sha256),
+}
+```
+
+The writer first checks the claim against the bytes: they must have the
+claim's digest and length, be the canonical text of a readable resolved
+plan of the claimed generation, validate on the claim's policy date, and
+plan the claim's head. Then:
+
+```mermaid
+flowchart TD
+    C[Check claim against bytes] -->|invalid| X[InvalidInput, nothing written]
+    C --> B[Store bytes at plans/sha256]
+    B --> L[Create lookup at plans/context if absent]
+    L --> R[Read the lookup back]
+    R -->|absent| U[Unavailable: not durable]
+    R -->|names this selection| S[Published or AlreadyPublished]
+    R -->|names another selection| M[Create the conflict marker if absent, read it back]
+    M --> K[Conflicted]
+    S --> V[Reread the selection bytes]
+    K --> V
+    V -->|present and exact| OK[Success]
+    V -->|missing or changed| E[Error: not durable]
+```
+
+| Stored lookup after the create | Result |
+| --- | --- |
+| this record (just written, or a lost response that committed) | `Published` |
+| the same selection from another producer | `AlreadyPublished`; the stored record is kept |
+| another selection | `Conflicted`; the stored record is kept and the marker names both selections and producers |
+| none (the write was refused or lost without committing) | `Unavailable` error |
+
+A response that may have committed (an `Unavailable` write) is always read
+back, so a retry after any interruption reaches the same result. An
+interruption before the lookup write leaves only unreferenced selection
+bytes, which retention classifies. An existing marker is never replaced, so
+a third disagreeing selection is reported against the first marker. Any
+error means the publication is not durable: the caller must not
+acknowledge the inbox submission that carried it.
+
+### Collecting candidates: `plan_publication::collect_candidates`
+
+Readers and the writer use the same inbox verification. A reader passes the
+verified batch of inbox discovery, and `collect_candidates` returns a
+`LookupSnapshot` for the planner's admission step:
+
+```rust,ignore
+use evidence_client::plan_publication::collect_candidates;
+
+// `store` is None without a read credential: only open submissions count.
+let snapshot = collect_candidates(Some(&store), &keys, &context_sha256, &round.verified).await;
+assert!(snapshot.unavailable.is_empty(), "a source could not be read; calculate instead");
+```
+
+| Source | Contributes |
+| --- | --- |
+| The lookup record | one `Published` candidate, with the selection bytes read raw (not verified, so a corrupt object reaches admission as bytes that do not match the claim); `selection: None` when the object is absent; empty bytes when it is over 8 MiB |
+| The conflict marker | `conflict` |
+| An open submission | one `OpenSubmission` candidate when its provenance names its exact ref and commit in this repository and its claim's context digest matches |
+
+Every store error, including an authorization error or a stored record
+that does not validate, becomes an `unavailable` line rather than an empty
+result. A submission that was not attributed to a repository administrator,
+or did not validate, never reaches the verified batch, so it can neither be
+a candidate nor create a conflict.
+
 ## Reading with limits
 
 `ObjectStore::get(key, limit)` returns a streamed `ObjectBody`. Read it

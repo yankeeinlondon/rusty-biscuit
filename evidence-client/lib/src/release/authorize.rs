@@ -31,6 +31,7 @@ use crate::promotion::ReleaseFacts;
 use crate::qualification::{ConsultedVersion, FRESHNESS_ROUNDS};
 use crate::retention::scan::{put_content_named, read_pages, write_pages};
 use crate::storage::ObjectStore;
+use crate::retention::reverify_plan;
 use crate::storage::plans::put_plan;
 
 use super::{readiness, reviewed};
@@ -437,6 +438,9 @@ async fn fresh(
                 }
             }
         }
+        // The manifest cites the plan; a sweep may have deleted it as
+        // unreferenced after `put_plan`, so restore it before authorizing.
+        reverify_plan(store, &keys, &manifest.plan.sha256, request.plan_bytes()).await?;
         outcome.manifest = Some(ContentRef::of(text.as_bytes()));
         outcome.readiness = Some(report);
         outcome.outcome = AuthorizationOutcome::Authorized(

@@ -88,6 +88,16 @@ pub const PLAN_MEMBER: &str = "resolved-plan.json";
 /// audits, so [`collect_run`] refuses the whole run when this is listed;
 /// its members are never read.
 pub const WRITES_REFUSED_ARTIFACT: &str = "ci-evidence-writes-refused";
+/// The logical artifact a trusted `main` scope run uploads its pristine
+/// selection as, once per attempt (`ci-pristine-selection-<attempt>`, see
+/// [`crate::run_records::attempt_artifact`]). Its members are
+/// [`PRISTINE_SELECTION_CLAIM`] and [`PRISTINE_SELECTION_MEMBER`];
+/// [`crate::plan_publication::collect_run_selection`] verifies them.
+pub const PRISTINE_SELECTION_ARTIFACT: &str = "ci-pristine-selection";
+/// The `plan_selection_claim` document of [`PRISTINE_SELECTION_ARTIFACT`].
+pub const PRISTINE_SELECTION_CLAIM: &str = "selection-claim.json";
+/// The canonical selection bytes the claim names.
+pub const PRISTINE_SELECTION_MEMBER: &str = "selection.json";
 pub const COMPLETION_FILE: &str = "completion.json";
 pub const STATUS_FILE: &str = "status.json";
 /// The one member of [`attempt_proof_artifact`].
@@ -1250,6 +1260,65 @@ pub struct Collected {
 
 type Members = BTreeMap<String, Vec<u8>>;
 
+/// GitHub's facts of `run_id` (at `attempt`, or the latest), and the
+/// document they were read from, after the run-level checks every import
+/// shares: the run asked for, a completed same-repository `ci.yml` run of
+/// an imported event, with a full head object ID.
+///
+/// # Errors
+///
+/// `Unlisted` when the facts cannot be read; `Refused` otherwise.
+pub(crate) async fn admitted_run(
+    source: &dyn RunArtifacts,
+    context: &RepositoryContext,
+    run_id: u64,
+    attempt: Option<u64>,
+) -> Result<(RunFacts, Json), IngestFailure> {
+    let unlisted = |error: EvidenceError| IngestFailure::Unlisted(error.to_string());
+    let label = match attempt {
+        Some(attempt) => format!("/actions/runs/{run_id}/attempts/{attempt}"),
+        None => format!("/actions/runs/{run_id}"),
+    };
+    let document = source.run(run_id, attempt).await.map_err(unlisted)?;
+    let run = RunFacts::parse(&document, &label).map_err(IngestFailure::Unlisted)?;
+    let refuse = |reason: String| Err(IngestFailure::Refused(format!("run {run_id}: {reason}")));
+    if run.id != run_id {
+        return refuse(format!("GitHub answered for run {}", run.id));
+    }
+    if let Some(attempt) = attempt
+        && run.attempt != attempt
+    {
+        return refuse(format!("GitHub reports attempt {}, not the requested {attempt}", run.attempt));
+    }
+    if run.path != WORKFLOW_PATH {
+        return refuse(format!("is a run of {}, not {WORKFLOW_PATH}", run.path));
+    }
+    let main_run = MAIN_EVENTS.contains(&run.event.as_str());
+    if run.event != "pull_request" && !main_run {
+        return refuse(format!(
+            "is a {} run; only pull_request runs and {} runs of {MAIN_BRANCH} are imported",
+            run.event,
+            MAIN_EVENTS.join(", ")
+        ));
+    }
+    if run.status != "completed" {
+        return refuse(format!("is {}, not completed", run.status));
+    }
+    if run.repository_id != context.repository_id {
+        return refuse(format!("belongs to repository {}, not {}", run.repository_id, context.repository_id));
+    }
+    if run.head_repository_id != context.repository_id {
+        return refuse(format!(
+            "is a fork pull request's run (head repository {}); fork artifacts are not imported",
+            run.head_repository_id
+        ));
+    }
+    if !is_object_id(&run.head_sha) {
+        return refuse("GitHub's head is not a full object ID".to_owned());
+    }
+    Ok((run, document))
+}
+
 /// Downloads, digest-checks, and unpacks artifacts once each.
 ///
 /// GitHub lists every attempt's uploads of a run together, so a name that
@@ -1493,47 +1562,9 @@ pub async fn collect_run(
     run_id: u64,
     attempt: Option<u64>,
 ) -> Result<Collected, IngestFailure> {
-    let unlisted = |error: EvidenceError| IngestFailure::Unlisted(error.to_string());
-    let label = match attempt {
-        Some(attempt) => format!("/actions/runs/{run_id}/attempts/{attempt}"),
-        None => format!("/actions/runs/{run_id}"),
-    };
-    let run = RunFacts::parse(&source.run(run_id, attempt).await.map_err(unlisted)?, &label).map_err(IngestFailure::Unlisted)?;
+    let (run, _) = admitted_run(source, context, run_id, attempt).await?;
     let refuse = |reason: String| Err(IngestFailure::Refused(format!("run {run_id}: {reason}")));
-    if run.id != run_id {
-        return refuse(format!("GitHub answered for run {}", run.id));
-    }
-    if let Some(attempt) = attempt
-        && run.attempt != attempt
-    {
-        return refuse(format!("GitHub reports attempt {}, not the requested {attempt}", run.attempt));
-    }
-    if run.path != WORKFLOW_PATH {
-        return refuse(format!("is a run of {}, not {WORKFLOW_PATH}", run.path));
-    }
     let main_run = MAIN_EVENTS.contains(&run.event.as_str());
-    if run.event != "pull_request" && !main_run {
-        return refuse(format!(
-            "is a {} run; only pull_request runs and {} runs of {MAIN_BRANCH} are imported",
-            run.event,
-            MAIN_EVENTS.join(", ")
-        ));
-    }
-    if run.status != "completed" {
-        return refuse(format!("is {}, not completed", run.status));
-    }
-    if run.repository_id != context.repository_id {
-        return refuse(format!("belongs to repository {}, not {}", run.repository_id, context.repository_id));
-    }
-    if run.head_repository_id != context.repository_id {
-        return refuse(format!(
-            "is a fork pull request's run (head repository {}); fork artifacts are not imported",
-            run.head_repository_id
-        ));
-    }
-    if !is_object_id(&run.head_sha) {
-        return refuse("GitHub's head is not a full object ID".to_owned());
-    }
     let head = ObjectId(run.head_sha.clone());
     let (scope, verified_tip) = if main_run {
         if run.head_branch != MAIN_BRANCH {

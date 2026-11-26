@@ -1,7 +1,8 @@
 //! Retention's durable documents: sweep manifests (`sweep_manifest`), the
 //! sweep pointer (`sweep_pointer`), retention certificates
-//! (`retention_certificate`), and the content-addressed inventory pages
-//! (`inventory_page`) their lists are partitioned into.
+//! (`retention_certificate`), and the content-addressed pages their lists
+//! are partitioned into: inventory pages (`inventory_page`) and the plan
+//! supersessions a sweep observed (`plan_supersession_page`).
 //!
 //! A list that could outgrow the 1 MiB control-document bound (every key a
 //! sweep consulted, every unreferenced blob) is never inlined: it is split
@@ -231,6 +232,151 @@ impl PageRef {
     }
 }
 
+impl PageRef {
+    /// The reference to a supersession `page`.
+    ///
+    /// # Errors
+    ///
+    /// As [`Document::to_canonical`].
+    pub fn of_supersessions(page: &PlanSupersessionPage) -> Result<Self, DocumentError> {
+        let (sha256, bytes) = page.digest()?;
+        Ok(Self { sha256, bytes: bytes as u64, entries: page.entries.len() as u64 })
+    }
+
+    /// Whether `content` is the supersession page this names.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::verify`].
+    pub fn verify_supersessions(&self, content: &[u8]) -> Result<PlanSupersessionPage, DocumentError> {
+        if content.len() as u64 != self.bytes || biscuit_hash::sha256_hash_bytes(content) != self.sha256 {
+            return Err(DocumentError::one("integrity", "", "names a page whose bytes differ from the ones read"));
+        }
+        let page = PlanSupersessionPage::load(content)?;
+        if page.entries.len() as u64 != self.entries {
+            return Err(DocumentError::one(
+                "integrity",
+                "/entries",
+                "holds a different number of entries than its reference records",
+            ));
+        }
+        Ok(page)
+    }
+}
+
+/// A lookup record a sweep found superseded: the planning context it is
+/// stored under, the earliest-started strict descendant in its group, and
+/// that descendant's verified start (`producer.started_at`), from which the
+/// 14-day period runs. Carried from sweep to sweep, so deleting the
+/// successor never resets or extends the period.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct PlanSupersession {
+    pub context: String,
+    pub successor: String,
+    pub started_at: u64,
+}
+
+impl PlanSupersession {
+    fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
+        nested(value, pointer, "plan supersession", |fields| {
+            let context = fields.required("context", sha256);
+            let successor = fields.required("successor", sha256);
+            let started_at = fields.required("started_at", positive);
+            Some(Self { context: context?, successor: successor?, started_at: started_at? })
+        })
+    }
+
+    fn to_json(&self) -> Json {
+        let mut object = Object::new();
+        object
+            .insert("context", Json::string(&self.context))
+            .insert("successor", Json::string(&self.successor))
+            .insert("started_at", Json::uint(self.started_at));
+        Json::Object(object)
+    }
+}
+
+/// One content-addressed page of supersessions (`plan_supersession_page`),
+/// at `maintenance/pages/<sha256>.json` beside the inventory pages, sorted
+/// by context without duplicates.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanSupersessionPage {
+    entries: Vec<PlanSupersession>,
+}
+
+impl PlanSupersessionPage {
+    pub fn entries(&self) -> &[PlanSupersession] {
+        &self.entries
+    }
+
+    /// Splits sorted, unique `entries` into pages that each fit the bound.
+    ///
+    /// # Errors
+    ///
+    /// Entries out of order or repeated.
+    pub fn paginate(entries: &[PlanSupersession]) -> Result<Vec<Self>, DocumentError> {
+        const OVERHEAD: usize = 96;
+        let mut pages = Vec::new();
+        let mut current: Vec<PlanSupersession> = Vec::new();
+        let mut size = OVERHEAD;
+        for entry in entries {
+            let length = canonical(&entry.to_json()).len() + 1;
+            if !current.is_empty() && size + length > CONTROL_DOCUMENT_LIMIT {
+                pages.push(Self { entries: std::mem::take(&mut current) });
+                size = OVERHEAD;
+            }
+            current.push(entry.clone());
+            size += length;
+        }
+        if !current.is_empty() {
+            pages.push(Self { entries: current });
+        }
+        for page in &pages {
+            page.to_canonical()?;
+        }
+        if pages.windows(2).any(|pair| pair[0].entries.last().map(|entry| &entry.context) >= pair[1].entries.first().map(|entry| &entry.context)) {
+            return Err(DocumentError::one("invalid-field", "/entries", "must be sorted by context without duplicates"));
+        }
+        Ok(pages)
+    }
+}
+
+impl Document for PlanSupersessionPage {
+    const KIND: &'static str = "plan_supersession_page";
+    const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+
+    fn read(fields: &mut Fields<'_>) -> Option<Self> {
+        let entries = fields.required("entries", |value, pointer| array(value, pointer, PlanSupersession::read));
+        Some(Self { entries: entries? })
+    }
+
+    fn body(&self) -> Object {
+        let mut object = Object::new();
+        object.insert("entries", Json::Array(self.entries.iter().map(PlanSupersession::to_json).collect()));
+        object
+    }
+
+    fn invariants(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if self.entries.is_empty() {
+            problems.push(problem("invalid-field", "/entries", "must name at least one supersession; an empty list has no pages"));
+        }
+        if self.entries.windows(2).any(|pair| pair[0].context >= pair[1].context) {
+            problems.push(problem("invalid-field", "/entries", "must be sorted by context without duplicates"));
+        }
+        for (index, entry) in self.entries.iter().enumerate() {
+            if entry.successor == entry.context {
+                problems.push(problem(
+                    "invalid-field",
+                    &format!("{}/successor", index_pointer("/entries", index)),
+                    "must name another context: a lookup never supersedes itself",
+                ));
+            }
+        }
+        problems
+    }
+}
+
 fn pages(fields: &mut Fields<'_>, name: &'static str) -> Option<Vec<PageRef>> {
     fields.required(name, |value, pointer| array(value, pointer, PageRef::read))
 }
@@ -244,10 +390,39 @@ fn time(fields: &mut Fields<'_>) -> Option<u64> {
     fields.required("time", count)
 }
 
+/// What a version-3 sweep found under `plans/`, for the next sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SweepPlans {
+    /// Plan bytes (`plans/sha256/<sha256>`) nothing referenced when the
+    /// sweep ended, with their ETags. Empty when a reference was unknown.
+    pub unreferenced: Vec<PageRef>,
+    /// [`PlanSupersessionPage`]s: every remaining lookup found superseded.
+    pub superseded: Vec<PageRef>,
+}
+
+impl SweepPlans {
+    fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
+        nested(value, pointer, "plan sweep", |fields| {
+            let unreferenced = pages(fields, "unreferenced");
+            let superseded = pages(fields, "superseded");
+            Some(Self { unreferenced: unreferenced?, superseded: superseded? })
+        })
+    }
+
+    fn to_json(&self) -> Json {
+        let mut object = Object::new();
+        object
+            .insert("unreferenced", pages_json(&self.unreferenced))
+            .insert("superseded", pages_json(&self.superseded));
+        Json::Object(object)
+    }
+}
+
 /// One complete maintenance sweep, at `maintenance/sweeps/<sha256>.json`
 /// where the digest is that of this document's canonical bytes. The next
 /// sweep, at least 24 hours later, deletes only what this one already found
-/// unindexed or unreferenced.
+/// unindexed or unreferenced. Version 3 adds `plans`; version 2 is still
+/// read (it covered no plans) and version 1 is history.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SweepManifest {
     pub(crate) version: u32,
@@ -261,12 +436,15 @@ pub struct SweepManifest {
     pub unindexed: Vec<PageRef>,
     /// Blobs nothing referenced when the sweep ended, with their ETags.
     pub unreferenced: Vec<PageRef>,
+    /// Present exactly in version 3.
+    pub plans: Option<SweepPlans>,
 }
 
 impl Document for SweepManifest {
     const KIND: &'static str = "sweep_manifest";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
     const READS_V1: bool = true;
+    const READS_EARLIER: &'static [u32] = &[2];
 
     fn schema_version(&self) -> u32 {
         self.version
@@ -279,14 +457,21 @@ impl Document for SweepManifest {
         let certificate = fields.required("certificate", sha256);
         let unindexed = pages(fields, "unindexed");
         let unreferenced = pages(fields, "unreferenced");
+        let version = match fields.schema_version() {
+            Some(1) => 1,
+            Some(2) => 2,
+            _ => 3,
+        };
+        let plans = if version == 3 { fields.required("plans", SweepPlans::read).map(Some) } else { Some(None) };
         Some(Self {
-            version: if fields.schema_version() == Some(1) { 1 } else { 2 },
+            version,
             repository_id: repository_id?,
             time: time?,
             previous: previous?,
             certificate: certificate?,
             unindexed: unindexed?,
             unreferenced: unreferenced?,
+            plans: plans?,
         })
     }
 
@@ -301,7 +486,18 @@ impl Document for SweepManifest {
         if let Some(previous) = &self.previous {
             object.insert("previous", Json::string(previous));
         }
+        if let Some(plans) = &self.plans {
+            object.insert("plans", plans.to_json());
+        }
         object
+    }
+
+    fn invariants(&self) -> Vec<Problem> {
+        if self.plans.is_some() != (self.version == 3) {
+            vec![problem("invalid-field", "/plans", "is given exactly in version 3")]
+        } else {
+            Vec::new()
+        }
     }
 }
 
@@ -332,7 +528,9 @@ impl SweepPointer {
             ));
         }
         let manifest = SweepManifest::load(content)?;
-        if manifest.version != self.version {
+        // A version-2 pointer names a version-2 or version-3 manifest; a
+        // version-1 pointer only a version-1 one.
+        if (manifest.version == 1) != (self.version == 1) {
             return Err(DocumentError::one("integrity", "/schema_version", "differs from the sweep manifest it names"));
         }
         if manifest.time != self.time {
@@ -460,11 +658,112 @@ fn boolean(value: &Json, pointer: &str) -> Result<bool, Vec<Problem>> {
     })
 }
 
+/// How a sweep classified the lookup records under `plans/context/`. Every
+/// listed lookup is counted once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct LookupCounts {
+    /// Valid and not superseded.
+    pub retained: u64,
+    /// Superseded less than 14 days ago, so kept.
+    pub superseded: u64,
+    /// Kept because they could not be classified, or were due for deletion
+    /// and the sweep withheld it.
+    pub protected: u64,
+    pub deleted: u64,
+}
+
+/// How a sweep classified the plan bytes under `plans/sha256/`. Every
+/// listed plan is counted once.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct PlanByteCounts {
+    /// Cited by an anchor, a historical certification, a run record, a
+    /// promotion boundary, a release manifest, or a retained lookup.
+    pub cited: u64,
+    /// Unreferenced, and not yet unreferenced for two sweeps a day apart.
+    pub unreferenced: u64,
+    /// Kept because a reference was unknown, or because they were due for
+    /// deletion and the sweep withheld it.
+    pub protected: u64,
+    pub deleted: u64,
+}
+
+/// A sweep's coverage of `plans/`: present on every version-2 sweep
+/// certificate, which classified every object there.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PlanCoverage {
+    /// Why plan deletions were withheld, sorted; empty when none were.
+    pub withheld: Vec<String>,
+    pub lookups: LookupCounts,
+    pub bytes: PlanByteCounts,
+    /// Conflict markers, which are never deleted.
+    pub conflicts: u64,
+}
+
+impl PlanCoverage {
+    fn read(value: &Json, pointer: &str) -> Result<Self, Vec<Problem>> {
+        nested(value, pointer, "plan coverage", |fields| {
+            let withheld = fields.required("withheld", |value, pointer| array(value, pointer, string));
+            let lookups = fields.required("lookups", |value, pointer| {
+                nested(value, pointer, "lookup counts", |fields| {
+                    let retained = fields.required("retained", count);
+                    let superseded = fields.required("superseded", count);
+                    let protected = fields.required("protected", count);
+                    let deleted = fields.required("deleted", count);
+                    Some(LookupCounts { retained: retained?, superseded: superseded?, protected: protected?, deleted: deleted? })
+                })
+            });
+            let bytes = fields.required("bytes", |value, pointer| {
+                nested(value, pointer, "plan byte counts", |fields| {
+                    let cited = fields.required("cited", count);
+                    let unreferenced = fields.required("unreferenced", count);
+                    let protected = fields.required("protected", count);
+                    let deleted = fields.required("deleted", count);
+                    Some(PlanByteCounts { cited: cited?, unreferenced: unreferenced?, protected: protected?, deleted: deleted? })
+                })
+            });
+            let conflicts = fields.required("conflicts", count);
+            Some(Self { withheld: withheld?, lookups: lookups?, bytes: bytes?, conflicts: conflicts? })
+        })
+    }
+
+    fn to_json(&self) -> Json {
+        let mut lookups = Object::new();
+        lookups
+            .insert("retained", Json::uint(self.lookups.retained))
+            .insert("superseded", Json::uint(self.lookups.superseded))
+            .insert("protected", Json::uint(self.lookups.protected))
+            .insert("deleted", Json::uint(self.lookups.deleted));
+        let mut bytes = Object::new();
+        bytes
+            .insert("cited", Json::uint(self.bytes.cited))
+            .insert("unreferenced", Json::uint(self.bytes.unreferenced))
+            .insert("protected", Json::uint(self.bytes.protected))
+            .insert("deleted", Json::uint(self.bytes.deleted));
+        let mut object = Object::new();
+        object
+            .insert("withheld", Json::Array(self.withheld.iter().map(|reason| Json::string(reason)).collect()))
+            .insert("lookups", Json::Object(lookups))
+            .insert("bytes", Json::Object(bytes))
+            .insert("conflicts", Json::uint(self.conflicts));
+        Json::Object(object)
+    }
+
+    fn problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if self.withheld.windows(2).any(|pair| pair[0] >= pair[1]) {
+            problems.push(problem("invalid-field", "/plans/withheld", "must be sorted without duplicates"));
+        }
+        problems
+    }
+}
+
 /// The stored form of a retention certificate (`retention_certificate`
-/// version 1), at `maintenance/certificates/<sha256>.json`: what one
-/// request decided and every version that decision rests on.
+/// version 2, which still reads version 1), at
+/// `maintenance/certificates/<sha256>.json`: what one request decided and
+/// every version that decision rests on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredCertificate {
+    pub(crate) version: u32,
     pub repository_id: u64,
     pub request: CertifiedRequest,
     pub time: u64,
@@ -485,11 +784,19 @@ pub struct StoredCertificate {
     pub sealed: Vec<PageRef>,
     /// Objects deleted, with the ETag rechecked just before.
     pub deleted: Vec<PageRef>,
+    /// The sweep's coverage of `plans/`: given exactly on a version-2
+    /// sweep certificate.
+    pub plans: Option<PlanCoverage>,
 }
 
 impl Document for StoredCertificate {
     const KIND: &'static str = "retention_certificate";
     const MAX_BYTES: usize = CONTROL_DOCUMENT_LIMIT;
+    const READS_V1: bool = true;
+
+    fn schema_version(&self) -> u32 {
+        self.version
+    }
 
     fn read(fields: &mut Fields<'_>) -> Option<Self> {
         let repository_id = fields.required("repository_id", positive);
@@ -505,7 +812,10 @@ impl Document for StoredCertificate {
         let compacted = pages(fields, "compacted");
         let sealed = pages(fields, "sealed");
         let deleted = pages(fields, "deleted");
+        let version = if fields.schema_version() == Some(1) { 1 } else { 2 };
+        let plans = if version == 1 { Some(None) } else { fields.optional("plans", PlanCoverage::read) };
         Some(Self {
+            version,
             repository_id: repository_id?,
             request: request?,
             time: time?,
@@ -517,6 +827,7 @@ impl Document for StoredCertificate {
             compacted: compacted?,
             sealed: sealed?,
             deleted: deleted?,
+            plans: plans?,
         })
     }
 
@@ -537,6 +848,9 @@ impl Document for StoredCertificate {
             .insert("compacted", pages_json(&self.compacted))
             .insert("sealed", pages_json(&self.sealed))
             .insert("deleted", pages_json(&self.deleted));
+        if let Some(plans) = &self.plans {
+            object.insert("plans", plans.to_json());
+        }
         object
     }
 
@@ -562,6 +876,20 @@ impl Document for StoredCertificate {
                 "/deleted",
                 "must be empty when deletion was cancelled",
             ));
+        }
+        let sweep = self.request == CertifiedRequest::Sweep;
+        match &self.plans {
+            Some(_) if self.version == 1 => {
+                problems.push(problem("invalid-field", "/plans", "is not part of version 1"));
+            }
+            Some(_) if !sweep => {
+                problems.push(problem("invalid-field", "/plans", "is given only for a sweep, which classifies plans"));
+            }
+            None if self.version == 2 && sweep => {
+                problems.push(problem("missing-field", "/plans", "is required: a version-2 sweep covers plans"));
+            }
+            Some(plans) => problems.extend(plans.problems()),
+            None => {}
         }
         for (name, list) in [
             ("consulted", &self.consulted),

@@ -13,6 +13,7 @@ mod hosted;
 mod maintenance;
 mod migration;
 mod operator;
+mod plan_candidates;
 mod producers;
 mod readers;
 mod release;

@@ -27,7 +27,7 @@ pub use just::{JustRecipe, just_recipe_closure, parse_just_recipes};
 pub use ls_tree::{Listing, ls_tree, quote_path};
 pub use objects::{CommitFields, LooseObject, ObjectKind, parse_commit, parse_loose, parse_tree};
 pub use policy::{
-    GateInputPolicy, POLICY_JSON, gate_global_inputs, planner_gate_of, policy, policy_digest,
+    GateInputPolicy, POLICY_JSON, POLICY_SCHEMA_VERSION, gate_global_inputs, planner_gate_of, policy, policy_digest,
 };
 
 /// A 40-hex SHA-1 object ID, lowercase.

@@ -18,6 +18,18 @@ pub struct IngestionReceipt {
     lifetime: Lifetime,
     provenance: Attribution,
     cells: Vec<ReceiptCell>,
+    /// A selection-only submission's published (or conflict-marked)
+    /// selection; such a receipt binds no cells. Absent on the wire for a
+    /// result submission, whose receipt bytes are therefore unchanged.
+    selection: Option<ReceiptSelection>,
+}
+
+/// The selection an ingestion receipt records as durable: the lookup record
+/// at `context_sha256` names it, or that context's conflict marker exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReceiptSelection {
+    pub context_sha256: String,
+    pub selection_sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -45,6 +57,7 @@ impl IngestionReceipt {
     pub fn actor_id(&self) -> u64 { self.provenance.actor_id }
     pub fn commit(&self) -> &ObjectId { &self.lifetime.candidate.commit }
     pub fn creation_activity_id(&self) -> u64 { self.lifetime.creation_activity_id }
+    pub fn selection(&self) -> Option<&ReceiptSelection> { self.selection.as_ref() }
 
     pub fn matches_lifetime(&self, provenance: &VerifiedProvenance) -> bool {
         self.lifetime.candidate == provenance.candidate
@@ -76,6 +89,29 @@ pub async fn record_ingestion(
     provenance: &VerifiedProvenance,
     cells: &[(CellKey, InputDescriptor)],
 ) -> Result<ObjectKey, EvidenceError> {
+    write_receipt(store, repository, provenance, cells, None).await
+}
+
+/// [`record_ingestion`] for a selection-only submission: the receipt binds
+/// no cells and records `selection`. The caller must first have published
+/// it durably (`plan_publication::publish_submission_selection` returned
+/// success, including a durable conflict).
+pub async fn record_selection_ingestion(
+    store: &dyn ObjectStore,
+    repository: &RepositoryContext,
+    provenance: &VerifiedProvenance,
+    selection: ReceiptSelection,
+) -> Result<ObjectKey, EvidenceError> {
+    write_receipt(store, repository, provenance, &[], Some(selection)).await
+}
+
+async fn write_receipt(
+    store: &dyn ObjectStore,
+    repository: &RepositoryContext,
+    provenance: &VerifiedProvenance,
+    cells: &[(CellKey, InputDescriptor)],
+    selection: Option<ReceiptSelection>,
+) -> Result<ObjectKey, EvidenceError> {
     let candidate = provenance.candidate().clone();
     let receipt = IngestionReceipt {
         lifetime: Lifetime {
@@ -97,6 +133,7 @@ pub async fn record_ingestion(
             verified.sort_unstable();
             verified
         },
+        selection,
     };
     let canonical = receipt.to_canonical().map_err(|error| EvidenceError::InvalidInput(error.to_string()))?;
     let bytes = Bytes::from(canonical);
@@ -121,7 +158,8 @@ impl Document for IngestionReceipt {
         let lifetime = fields.required("lifetime", read_lifetime);
         let provenance = fields.required("provenance", read_attribution);
         let cells = fields.required("cells", |value, pointer| array(value, pointer, read_cell));
-        Some(Self { lifetime: lifetime?, provenance: provenance?, cells: cells? })
+        let selection = fields.optional("selection", read_selection);
+        Some(Self { lifetime: lifetime?, provenance: provenance?, cells: cells?, selection: selection? })
     }
 
     fn body(&self) -> Object {
@@ -150,6 +188,12 @@ impl Document for IngestionReceipt {
                 value.insert("cell", cell).insert("inputs", entry.inputs.as_str());
                 Json::Object(value)
             }).collect()));
+        if let Some(selection) = &self.selection {
+            let mut value = Object::new();
+            value.insert("context_sha256", selection.context_sha256.as_str())
+                .insert("selection_sha256", selection.selection_sha256.as_str());
+            object.insert("selection", value);
+        }
         object
     }
 
@@ -166,8 +210,8 @@ impl Document for IngestionReceipt {
         {
             problems.push(invalid("/provenance/rules", "must list every required active rule, sorted by type and ruleset ID"));
         }
-        if self.cells.is_empty() || !self.cells.windows(2).all(|pair| pair[0] < pair[1]) {
-            problems.push(invalid("/cells", "must contain sorted, unique cells and inputs"));
+        if self.cells.is_empty() != self.selection.is_some() || !self.cells.windows(2).all(|pair| pair[0] < pair[1]) {
+            problems.push(invalid("/cells", "must contain sorted, unique cells and inputs, and be empty exactly for a selection"));
         }
         for (index, entry) in self.cells.iter().enumerate() {
             if entry.cell.package.is_empty()
@@ -212,6 +256,14 @@ fn read_attribution(value: &Json, pointer: &str) -> Result<Attribution, Vec<Prob
             })
         }));
         Some(Attribution { repository_id: repository_id?, actor_id: actor_id?, created_at: created_at?, rules: rules? })
+    })
+}
+
+fn read_selection(value: &Json, pointer: &str) -> Result<ReceiptSelection, Vec<Problem>> {
+    nested(value, pointer, "ingested selection", |fields| {
+        let context_sha256 = fields.required("context_sha256", sha256);
+        let selection_sha256 = fields.required("selection_sha256", sha256);
+        Some(ReceiptSelection { context_sha256: context_sha256?, selection_sha256: selection_sha256? })
     })
 }
 

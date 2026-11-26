@@ -180,6 +180,10 @@ that fails:
 7. Create the initial manifest for every batch tag. A reviewed release
    stores an immutable attempt and conditionally selects it under the
    lead tag before returning authorization.
+8. Check the plan the manifest cites is still stored, and put it back if a
+   retention sweep deleted it as unreferenced in the meantime
+   ([retention.md](retention.md#deleting-safely-while-writers-run)), before
+   reporting the authorization.
 
 After three rounds of changing records the call fails `Unavailable`.
 

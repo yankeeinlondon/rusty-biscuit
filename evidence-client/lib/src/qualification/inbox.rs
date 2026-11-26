@@ -69,7 +69,7 @@ pub trait InboxReader: Sync {
 }
 
 impl VerifiedInbox {
-    pub(super) fn verify_binding(&self, repository: &RepositoryContext) -> Result<(), EvidenceError> {
+    pub(crate) fn verify_binding(&self, repository: &RepositoryContext) -> Result<(), EvidenceError> {
         let candidate = self.provenance.candidate();
         if self.provenance.repository_id() == repository.repository_id
             && self.submission.manifest().source.repository_id == repository.repository_id

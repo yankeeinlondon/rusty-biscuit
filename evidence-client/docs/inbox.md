@@ -97,7 +97,9 @@ an immutable `inbox_ingestion` receipt under
 `rb/inbox/ingested/<submission-id>/<creation-activity-id>.json`. The receipt
 records the exact ref and commit, the repository and actor IDs, the creation
 timestamp, the active rule types and ruleset IDs, and the cells with their input
-descriptors. Ingestion rereads the receipt before reporting success. Repeating
+descriptors. A selection-only submission's receipt has no cells and records
+the published selection instead (see
+[Selection-only submissions](#selection-only-submissions)). Ingestion rereads the receipt before reporting success. Repeating
 the same write verifies its existing bytes.
 
 The protected ingester verifies the current indexes and proof bytes before
@@ -217,6 +219,70 @@ version-2 submission unless every proof passes these checks:
 When a version-2 submission is ingested, a record that holds a proven
 observation is stored as a version-2 cell record with the proof and its
 cited bytes. A record with no proven observation stays version 1.
+
+### Selection-only submissions
+
+A host can share the selection its planner calculated, so another planner
+with the same planning context can reuse it (see
+[storage.md](storage.md#shared-selections)). It submits a
+**selection-only submission**: a manifest with no cells and no collections,
+an optional `selection` member, and exactly two attachments, the
+producer's `plan_selection_claim` and the selection bytes it names:
+
+```json
+{"kind":"inbox_submission","schema_version":1,"repository_id":1131837348,
+ "tested_ref":"refs/heads/topic","head":"2b…","tree":"3c…","environment":"ubuntu-latest",
+ "collections":[],"cells":[],
+ "attachments":[{"sha256":"86…","bytes":3012},{"sha256":"91…","bytes":912}],
+ "selection":{"claim":{"sha256":"91…","bytes":912},"selection":{"sha256":"86…","bytes":3012}}}
+```
+
+A producer stages one with `inbox::prepare_selection`, then submits it like
+any other submission. It is a version-1 submission with its own ID, so
+results for the same head travel in a separate submission:
+
+```rust,ignore
+let submission = evidence_client::inbox::prepare_selection(&git, &source, "ubuntu-latest", &claim, &selection).await?;
+let (claim, bytes) = submission.selection_claim().expect("a selection-only submission");
+```
+
+The `selection` member is read in both generations. When it is absent,
+every rule above applies unchanged (at least one cell and one collection),
+and a result submission's canonical bytes and ID are what they were before
+the member existed. When it is present, readers and the protected ingester
+refuse the submission unless:
+
+- `cells` and `collections` are both empty, and both members are listed in
+  `attachments` (the claim at most 8 MiB, the selection at most 8 MiB, and
+  never the same bytes);
+- the claim attachment is a valid `plan_selection_claim` in canonical
+  bytes, whose context names the submission's repository, head, and tree,
+  and whose `selection_sha256` and `selection_bytes` are the `selection`
+  member's;
+- the selection bytes are the canonical text of a readable resolved plan of
+  the claim's `resolved_plan_version`, valid on the claim's
+  `policy_evaluated_on` date, whose `head` is the submission's head.
+
+The synthetic commit's `collections/` tree is empty in such a submission;
+that is the only empty subtree a reader admits.
+
+**Ingestion.** `inbox ingest` publishes a verified selection-only
+submission without waiting for its source to land, because a selection is
+most useful before its branch is pushed or merged. It confirms the ref is
+still the verified lifetime, publishes with the submission's ID and the
+ref's creation time as the producer, then writes an `inbox_ingestion`
+receipt with no cells and a `selection` member (the context and selection
+digests). A durable conflict counts as durable: the conflict marker is
+stored before the receipt, so the disagreement stays visible after the
+branch is removed. Any publication error, including a refused write
+credential, writes no receipt, so the ref stays open for the next run.
+
+| `inbox ingest` entry | Meaning |
+| --- | --- |
+| `"state": "verified"` with `selection` | inspected only, nothing published |
+| `"publication": "published"` or `"already_published"` | the lookup names this selection |
+| `"publication": "conflicted"` | another selection was published first; a `inbox-conflict:` diagnostic names both |
+| `"state": "acknowledged"` | the receipt was reread and the ref deleted by exact lease |
 
 ### Submitting: submitted and stored
 

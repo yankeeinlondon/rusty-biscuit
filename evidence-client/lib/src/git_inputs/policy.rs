@@ -50,6 +50,9 @@ pub fn policy() -> &'static GateInputPolicy {
     })
 }
 
+/// The only `schema_version` of the policy document this build reads.
+pub const POLICY_SCHEMA_VERSION: u64 = 1;
+
 /// SHA-256 of [`POLICY_JSON`]'s exact bytes, as lowercase hex: what a decision
 /// records to say which policy computed its identities.
 pub fn policy_digest() -> &'static str {

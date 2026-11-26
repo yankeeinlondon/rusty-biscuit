@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::canonical::{Json, Object, Problem, load_strict};
 use crate::contracts::{
-    AttemptProof, COLLECTION_SIZE_LIMIT, CommandObservation, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, Observation,
+    AttemptProof, COLLECTION_SIZE_LIMIT, CommandObservation, Document, FAILURE_DETAIL_LIMIT, MEMBER_LIMIT, Observation,
     ProofCell, ProofSubject, Selection, subject_problems,
 };
 use crate::error::EvidenceError;
@@ -15,10 +15,15 @@ use crate::recording::public_proof::{
 };
 use crate::recording::staged::junit_counts;
 
-use super::manifest::{InboxCell, InboxManifest, lower_hex};
+use crate::plan_contract::transport::SelectionClaim;
+use crate::plan_publication::check_selection;
+
+use super::manifest::{InboxCell, InboxManifest, InboxSelection, lower_hex};
 use super::{attachment_path, collection_path, invalid};
 
-pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<u8>>) -> Result<(), EvidenceError> {
+/// Validate every member against the manifest. Returns a selection-only
+/// submission's claim, already checked against its selection bytes.
+pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<u8>>) -> Result<Option<SelectionClaim>, EvidenceError> {
     let mut proof = ProofMembers {
         members, used: BTreeSet::new(), current: BTreeSet::new(),
     };
@@ -89,13 +94,41 @@ pub(super) fn validate(manifest: &InboxManifest, members: &BTreeMap<String, Vec<
             cursor = previous.retry_of.as_deref();
         }
     }
+    let claim = manifest.selection.as_ref().map(|selection| selection_claim(manifest, members, selection, &mut proof.used)).transpose()?;
     if bound.len() != manifest.cells.len() {
         return Err(invalid("manifest.json lists a cell or input descriptor with no corresponding observation"));
     }
     if manifest.attachments.iter().any(|member| !proof.used.contains(&member.sha256)) {
         return Err(invalid("manifest.json contains an attachment that no observation uses"));
     }
-    Ok(())
+    Ok(claim)
+}
+
+/// The selection claim, held as canonical bytes, for the submission's own
+/// repository, head, and tree, whose selection [`check_selection`] admits.
+/// Both members are marked used.
+fn selection_claim(
+    manifest: &InboxManifest, members: &BTreeMap<String, Vec<u8>>, selection: &InboxSelection, used: &mut BTreeSet<String>,
+) -> Result<SelectionClaim, EvidenceError> {
+    let path = attachment_path(&selection.claim.sha256);
+    let bytes = members.get(&path).ok_or_else(|| invalid(format!("{path}: the selection claim is absent")))?;
+    let claim = SelectionClaim::load(bytes).map_err(|error| error.into_input_error(&path))?;
+    if claim.to_canonical().map_err(|error| error.into_input_error(&path))?.as_bytes() != bytes.as_slice() {
+        return Err(invalid(format!("{path}: the selection claim must use canonical bytes")));
+    }
+    let (source, context) = (&manifest.source, &claim.context);
+    if (context.repository_id, &context.head, &context.tree) != (source.repository_id, &source.head, &source.tree) {
+        return Err(invalid(format!("{path}: the selection claim names another repository, head, or tree than the submission")));
+    }
+    if (claim.selection_sha256.as_str(), claim.selection_bytes) != (selection.selection.sha256.as_str(), selection.selection.bytes) {
+        return Err(invalid(format!("{path}: the selection claim names other bytes than manifest.json's selection")));
+    }
+    let path = attachment_path(&selection.selection.sha256);
+    let bytes = members.get(&path).ok_or_else(|| invalid(format!("{path}: the selection is absent")))?;
+    check_selection(&claim, bytes).map_err(|error| invalid(format!("{path}: {error}")))?;
+    used.insert(selection.claim.sha256.clone());
+    used.insert(selection.selection.sha256.clone());
+    Ok(claim)
 }
 
 fn bind_cells<'a>(

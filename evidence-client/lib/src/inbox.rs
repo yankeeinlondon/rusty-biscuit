@@ -14,9 +14,10 @@ use crate::error::EvidenceError;
 use crate::git_inputs::{CommitFields, GitObjects, GixObjects, ObjectId, ObjectKind, RawTreeEntry};
 use crate::hosted::{ARCHIVE_LIMIT, MEMBER_COUNT_LIMIT};
 use crate::keys::CellKey;
-use crate::pending::{MemberRef, PendingBundle};
+use crate::pending::{MemberRef, PendingBundle, SourceContext};
+use crate::plan_contract::transport::SelectionClaim;
 
-pub use manifest::{FIRST_SUBMISSION_GENERATION, InboxCell, InboxManifest, PROOF_SUBMISSION_GENERATION, REF_PREFIX};
+pub use manifest::{FIRST_SUBMISSION_GENERATION, InboxCell, InboxManifest, InboxSelection, PROOF_SUBMISSION_GENERATION, REF_PREFIX};
 pub(crate) use payload::safe_metadata as public_metadata;
 
 /// Git's object database, with bounded preflight reads in addition to the
@@ -36,6 +37,7 @@ pub struct ValidatedSubmission {
     tree: ObjectId,
     manifest: InboxManifest,
     members: Arc<BTreeMap<String, Vec<u8>>>,
+    selection: Option<SelectionClaim>,
 }
 
 impl ValidatedSubmission {
@@ -45,6 +47,14 @@ impl ValidatedSubmission {
     pub fn member(&self, path: &str) -> Option<&[u8]> { self.members.get(path).map(Vec::as_slice) }
     pub fn collection(&self, digest: &str) -> Option<&[u8]> { self.member(&collection_path(digest)) }
     pub fn attachment(&self, digest: &str) -> Option<&[u8]> { self.member(&attachment_path(digest)) }
+
+    /// A selection-only submission's claim and the selection bytes it names,
+    /// validated together ([`crate::plan_publication::check_selection`]) and
+    /// against the submission's repository, head, and tree.
+    pub fn selection_claim(&self) -> Option<(&SelectionClaim, &[u8])> {
+        let selection = self.manifest.selection.as_ref()?;
+        Some((self.selection.as_ref()?, self.attachment(&selection.selection.sha256)?))
+    }
 }
 
 fn invalid(detail: impl Into<String>) -> EvidenceError {
@@ -130,8 +140,10 @@ pub async fn validate_with_budget(
         }
         members.insert(path, bytes);
     }
-    payload::validate(&manifest, &members)?;
-    Ok(ValidatedSubmission { reference: reference.to_owned(), commit: commit.clone(), tree, manifest, members: Arc::new(members) })
+    let selection = payload::validate(&manifest, &members)?;
+    Ok(ValidatedSubmission {
+        reference: reference.to_owned(), commit: commit.clone(), tree, manifest, members: Arc::new(members), selection,
+    })
 }
 
 fn member_paths(manifest: &InboxManifest) -> BTreeMap<String, &MemberRef> {
@@ -164,7 +176,9 @@ async fn collect_tree(
     let size = bounded_header(git, root, ObjectKind::Tree, CONTROL_DOCUMENT_LIMIT as u64, "submission tree").await?;
     charge(size)?;
     let entries = git.tree(root).await?.ok_or_else(|| invalid("an inbox tree object is missing"))?;
-    if entries.len() > MEMBER_COUNT_LIMIT || (entries.is_empty() && !prefix.is_empty()) {
+    // The writer always writes `collections/`, which is empty in a
+    // selection-only submission; every other subtree has members.
+    if entries.len() > MEMBER_COUNT_LIMIT || (entries.is_empty() && !matches!(prefix, "" | "collections/")) {
         return Err(invalid("an inbox tree is empty or exceeds its entry count limit"));
     }
     let mut seen = BTreeSet::new();
@@ -257,7 +271,7 @@ pub async fn prepare_with_listings(
     let manifest = InboxManifest {
         source: pending.source.clone(), environment, cells,
         collections: collections.keys().cloned().collect(), attachments: attachments.keys().cloned().collect(),
-        attempt_proofs,
+        attempt_proofs, selection: None,
     };
     manifest.to_canonical().map_err(|error| error.into_input_error("manifest.json"))?;
     let mut members = BTreeMap::new();
@@ -275,6 +289,34 @@ pub async fn prepare_with_listings(
         };
         members.insert(attachment_path(&member.sha256), bytes);
     }
+    prepare_members(git, &manifest, members).await
+}
+
+/// Stage a selection-only submission: `claim` and the `selection` bytes it
+/// names, for `source` as tested in `environment`, with no cells or
+/// collections. It is a version-1 submission and has its own ID, so results
+/// for the same head are submitted separately.
+///
+/// # Errors
+///
+/// As [`prepare_members`]: a claim that does not name `source`'s
+/// repository, head, and tree, or bytes it does not admit, is refused
+/// before any object is written.
+pub async fn prepare_selection(
+    git: &GixObjects, source: &SourceContext, environment: &str, claim: &SelectionClaim, selection: &[u8],
+) -> Result<ValidatedSubmission, EvidenceError> {
+    let claim_bytes = claim.to_canonical().map_err(|error| error.into_input_error("selection claim"))?.into_bytes();
+    let (claim_ref, selection_ref) = (MemberRef::of(&claim_bytes), MemberRef::of(selection));
+    let mut attachments = vec![claim_ref.clone(), selection_ref.clone()];
+    attachments.sort();
+    let manifest = InboxManifest {
+        source: source.clone(), environment: environment.to_owned(), collections: Vec::new(), cells: Vec::new(),
+        attachments, attempt_proofs: None, selection: Some(InboxSelection { claim: claim_ref.clone(), selection: selection_ref.clone() }),
+    };
+    let members = BTreeMap::from([
+        (attachment_path(&claim_ref.sha256), claim_bytes),
+        (attachment_path(&selection_ref.sha256), selection.to_vec()),
+    ]);
     prepare_members(git, &manifest, members).await
 }
 

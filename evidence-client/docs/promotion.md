@@ -82,7 +82,10 @@ flowchart TD
     boundary --> return2[return the boundary]
 ```
 
-Any error at any step returns the error and writes no boundary.
+Any error at any step returns the error and writes no boundary. Once the
+boundary is stored, the promoter checks its plan is still stored and puts it
+back if a retention sweep deleted it as unreferenced in between
+([retention.md](retention.md#deleting-safely-while-writers-run)).
 
 ## Rules
 

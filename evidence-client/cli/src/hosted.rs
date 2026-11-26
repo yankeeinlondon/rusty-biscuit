@@ -19,6 +19,7 @@ use evidence_client::hosted::{
     RunArtifacts, RunContext, build_envelope_with, captured_command_proof, captured_test_proof, collect_run,
     proof_document, publish_collected, recent_runs, record_audit, workflow_path,
 };
+use evidence_client::plan_publication::{PublishOutcome, collect_run_selection, publish_selection};
 use evidence_client::recording::capture::{ActualBuild, GitCheckout, cargo_config_identity};
 use evidence_client::pending::{self, BundleStatus, PendingStore, TargetState};
 use evidence_client::run_records::contracts::{IngestionRun, JOB_OUTCOMES, MemberReceipt, RECEIPT_MEMBERS, RunRecordReceipt};
@@ -631,6 +632,16 @@ async fn ingest_run(
             errors.push(format!("late promotion: {error}"));
         }
     }
+    match publish_run_selection(github, context, git, &collected).await {
+        Ok(None) => {}
+        Ok(Some(selection)) => {
+            document.insert("selection", selection);
+        }
+        Err((failure, reason)) => {
+            code = code.max(failure);
+            errors.push(format!("selection: {reason}"));
+        }
+    }
     for error in &errors {
         let _ = writeln!(std::io::stderr(), "hosted ingest: {error}");
     }
@@ -678,6 +689,53 @@ async fn ingest_run(
         }
     }
     (RunSummary { document, code }, Some(collected))
+}
+
+/// Publishes the attempt's pristine selection, when it uploaded one, after
+/// the same fence as every other write. `Ok(Some)` is the summary's
+/// `selection` member; an error is its exit status and reason. A refused
+/// artifact (for example a pull-request run's) is a rejection; a
+/// publication that could not be made durable is unavailable.
+async fn publish_run_selection(
+    github: &GitHubActions, context: &RepositoryContext, git: &dyn GitObjects, collected: &Collected,
+) -> Result<Option<Json>, (u8, String)> {
+    let run = &collected.run;
+    let selection = match collect_run_selection(github, context, git, run.id, run.attempt).await {
+        Ok(None) => return Ok(None),
+        Ok(Some(selection)) => selection,
+        Err(IngestFailure::Refused(reason)) => return Err((EXIT_REJECTED, format!("not a shared selection: {reason}"))),
+        Err(IngestFailure::Unlisted(reason)) => return Err((EXIT_UNLISTED, format!("cannot read the pristine selection: {reason}"))),
+        Err(IngestFailure::Git(error)) => return Err((EXIT_UNAVAILABLE, error.to_string())),
+    };
+    let unavailable = |error: EvidenceError| (EXIT_UNAVAILABLE, format!("not published: {error}"));
+    let context_sha256 = selection.claim.context_sha256().map_err(|error| unavailable(error.into_input_error("selection claim")))?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|error| unavailable(EvidenceError::Unavailable(error.to_string())))?
+        .as_secs();
+    require_live_r2("publish selection").await.map_err(unavailable)?;
+    let store = store().map_err(unavailable)?;
+    let keys = evidence_client::keys::Keys::new(context);
+    let outcome = publish_selection(&store, &keys, &selection.claim, &selection.selection, selection.producer.clone(), now)
+        .await
+        .map_err(unavailable)?;
+    let mut summary = Object::new();
+    summary
+        .insert("context_sha256", Json::string(&context_sha256))
+        .insert("selection_sha256", Json::string(&selection.claim.selection_sha256))
+        .insert("producer", Json::string(&selection.producer.id))
+        .insert("outcome", outcome.as_str());
+    if let PublishOutcome::Conflicted(marker) = &outcome {
+        let _ = writeln!(
+            std::io::stderr(),
+            "hosted ingest: selection conflict for context {context_sha256}: {} ({}) is published; {} ({}) is recorded in the marker",
+            marker.published.selection_sha256,
+            marker.published.producer.id,
+            marker.conflicting.selection_sha256,
+            marker.conflicting.producer.id
+        );
+    }
+    Ok(Some(Json::Object(summary)))
 }
 
 // --- run records -------------------------------------------------------------

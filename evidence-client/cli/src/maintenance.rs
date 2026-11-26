@@ -693,9 +693,29 @@ fn retention_output(certificate: &RetentionCertificate) -> Rendered {
             serde_json::json!({"kind": "pull_request_closed", "number": number, "merged": merged})
         }
     };
+    let plans = match &certificate.plans {
+        None => serde_json::json!({"covered": false}),
+        Some(plans) => serde_json::json!({
+            "covered": true,
+            "withheld": plans.withheld,
+            "lookups": {
+                "retained": plans.lookups.retained,
+                "superseded": plans.lookups.superseded,
+                "protected": plans.lookups.protected,
+                "deleted": plans.lookups.deleted,
+            },
+            "bytes": {
+                "cited": plans.bytes.cited,
+                "unreferenced": plans.bytes.unreferenced,
+                "protected": plans.bytes.protected,
+                "deleted": plans.bytes.deleted,
+            },
+            "conflicts": plans.conflicts,
+        }),
+    };
     let data = serde_json::json!({
         "kind": "retention_run",
-        "schema_version": 1,
+        "schema_version": 2,
         "certificate": certificate.key.0,
         "request": request,
         "time": certificate.time,
@@ -710,6 +730,7 @@ fn retention_output(certificate: &RetentionCertificate) -> Rendered {
             "deleted": certificate.deleted.len(),
         },
         "sweep": certificate.sweep.as_ref().map(|key| key.0.clone()),
+        "plans": plans,
     });
     let mut prose = vec![
         heading(format!("Retention certificate {}", certificate.key.0)),
@@ -726,6 +747,24 @@ fn retention_output(certificate: &RetentionCertificate) -> Rendered {
         ]),
     ];
     prose.extend(reasons(&certificate.cancelled));
+    if let Some(plans) = &certificate.plans {
+        prose.push(paragraph(vec![
+            strong("Plans covered. "),
+            RenderNode::text(format!(
+                "Lookups: {} retained, {} superseded, {} protected, {} deleted. Plan bytes: {} cited, {} unreferenced, {} protected, {} deleted. {} conflict markers kept.",
+                plans.lookups.retained,
+                plans.lookups.superseded,
+                plans.lookups.protected,
+                plans.lookups.deleted,
+                plans.bytes.cited,
+                plans.bytes.unreferenced,
+                plans.bytes.protected,
+                plans.bytes.deleted,
+                plans.conflicts
+            )),
+        ]));
+        prose.extend(reasons(&plans.withheld));
+    }
     Rendered { data, prose }
 }
 

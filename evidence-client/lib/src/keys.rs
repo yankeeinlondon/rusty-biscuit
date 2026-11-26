@@ -434,6 +434,17 @@ impl Keys {
 
 
 
+    /// Everything plan transport stores: `rb/plans/` (plan bytes, lookup
+    /// records, and conflict markers).
+    pub fn plans_prefix(&self) -> Result<ObjectKey, EvidenceError> {
+        self.key(["plans"], "/")
+    }
+
+    /// Every environment's coverage anchor: `rb/anchors/`.
+    pub fn anchors_prefix(&self) -> Result<ObjectKey, EvidenceError> {
+        self.key(["anchors"], "/")
+    }
+
     /// The note import's journal: `rb/control/migration.json`.
     pub fn migration_journal(&self) -> Result<ObjectKey, EvidenceError> {
         self.key(["control", "migration"], ".json")
@@ -443,6 +454,20 @@ impl Keys {
     pub fn plan(&self, sha256: &str) -> Result<ObjectKey, EvidenceError> {
         require_hex(sha256, 64..=64, "plan digest")?;
         self.key(["plans", "sha256", sha256], "")
+    }
+
+    /// A selection lookup record, named by its planning context's SHA-256:
+    /// `rb/plans/context/sha256/<sha256>.json`.
+    pub fn plan_context(&self, context_sha256: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(context_sha256, 64..=64, "planning context digest")?;
+        self.key(["plans", "context", "sha256", context_sha256], ".json")
+    }
+
+    /// The immutable conflict marker of a planning context:
+    /// `rb/plans/conflicts/sha256/<sha256>.json`.
+    pub fn plan_conflict(&self, context_sha256: &str) -> Result<ObjectKey, EvidenceError> {
+        require_hex(context_sha256, 64..=64, "planning context digest")?;
+        self.key(["plans", "conflicts", "sha256", context_sha256], ".json")
     }
 
     /// Immutable provenance for the release App's draft pull request.

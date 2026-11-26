@@ -7,11 +7,14 @@
 //! classifies every record with the resolver's order, compacts a record by a
 //! conditional index write, and deletes only what two complete sweeps at
 //! least a day apart agree nothing needs, after rechecking every version
-//! the decision rests on. Indexes are never deleted. The returned
-//! [`RetentionCertificate`] is also stored, with its lists in
-//! content-addressed pages. See `evidence-client/docs/retention.md`.
+//! the decision rests on. Indexes are never deleted. A sweep also
+//! classifies `plans/`: superseded lookup records go 14 days after
+//! supersession and unreferenced plan bytes under the same two-sweep rule
+//! (`plans`). The returned [`RetentionCertificate`] is also stored, with its
+//! lists in content-addressed pages. See `evidence-client/docs/retention.md`.
 
 mod classify;
+mod plans;
 pub(crate) mod scan;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,7 +25,8 @@ use crate::canonical::{Json, load_strict};
 use crate::client::Services;
 use crate::contracts::{
     Availability, CONTROL_DOCUMENT_LIMIT, CellIndex, CellRecord, CellRecordHeader, Document, ENVIRONMENTS, PinPage,
-    PromotionBoundary, RECORD_SIZE_LIMIT, ReleaseManifest, StoredCertificate, SweepManifest, SweepPointer,
+    PlanSupersession, PromotionBoundary, RECORD_SIZE_LIMIT, ReleaseManifest, StoredCertificate, SweepManifest, SweepPlans,
+    SweepPointer,
 };
 use crate::error::EvidenceError;
 use crate::git_inputs::ObjectId;
@@ -32,10 +36,15 @@ use crate::release::{manifest_citations, pin_page_key};
 use crate::storage::append::{APPEND_ROUNDS, RevisionAttempt};
 use crate::storage::{ETag, ObjectKey, ObjectMeta, PutOutcome};
 
-pub use crate::contracts::{CertifiedRequest, InventoryEntry};
+pub use crate::contracts::{CertifiedRequest, InventoryEntry, PlanCoverage};
+pub use plans::SUPERSEDED_PLAN_DAYS;
+pub(crate) use plans::reverify_plan;
 
 use classify::{Ancestry, Mode};
-use scan::{Verifier, list_all, put_content_named, read, read_pages, write_pages};
+use scan::{
+    Verifier, list_all, put_content_named, read, read_pages, read_supersession_pages, write_pages,
+    write_supersession_pages,
+};
 
 /// Calculation rounds before evidence that keeps changing is reported
 /// unavailable. A round whose consulted versions changed before deletion is
@@ -105,6 +114,9 @@ pub struct RetentionCertificate {
     pub deleted: Vec<InventoryEntry>,
     /// The sweep manifest written, when this request completed a sweep.
     pub sweep: Option<ObjectKey>,
+    /// How a sweep classified `plans/`; `None` for a pull-request cleanup,
+    /// which does not cover plans.
+    pub plans: Option<PlanCoverage>,
 }
 
 pub(crate) async fn certify(
@@ -212,6 +224,10 @@ enum Baseline {
         sweep: String,
         unindexed: BTreeSet<InventoryEntry>,
         unreferenced: BTreeSet<InventoryEntry>,
+        /// Plan bytes it found unreferenced (none before version 3).
+        plan_unreferenced: BTreeSet<InventoryEntry>,
+        /// The supersessions it carried, by lookup context.
+        plan_superseded: BTreeMap<String, PlanSupersession>,
     },
 }
 
@@ -236,6 +252,7 @@ struct Outcome {
     compacted: Vec<InventoryEntry>,
     sealed: Vec<InventoryEntry>,
     deleted: Vec<InventoryEntry>,
+    plans: Option<PlanCoverage>,
 }
 
 fn entry(key: &ObjectKey, etag: Option<&ETag>) -> InventoryEntry {
@@ -303,6 +320,7 @@ struct Round {
     revision_deletions: Vec<RevisionDeletion>,
     blob_deletions: Vec<(ObjectKey, ETag)>,
     deletion_raced: bool,
+    plans: plans::PlanRound,
 }
 
 impl Run<'_> {
@@ -336,12 +354,14 @@ impl Run<'_> {
         if self.scopes.is_none() {
             self.scan_grace_copies(&mut round).await?;
             self.scan_blobs(&mut round).await?;
+            self.scan_plans(&mut round).await?;
         }
         self.read_baseline(&mut round).await?;
         self.compact(&mut round).await?;
         self.classify_unindexed(&mut round).await?;
         if self.scopes.is_none() {
             self.collect_blobs(&mut round);
+            self.classify_plans(&mut round).await?;
         }
 
         let mut cancelled: BTreeSet<String> = round.blockers.clone();
@@ -364,6 +384,7 @@ impl Run<'_> {
         if !(round.revision_deletions.is_empty() && round.blob_deletions.is_empty()) && !self.recheck(&round).await? {
             return Ok(None);
         }
+        let deletes = cancelled.is_empty();
         let mut outcome = Outcome {
             complete: round.blockers.is_empty(),
             cancelled: cancelled.into_iter().collect(),
@@ -371,7 +392,13 @@ impl Run<'_> {
             ..Outcome::default()
         };
         self.delete(&mut round, &mut outcome).await?;
-        outcome.consulted = consulted_entries(&round);
+        // Plans are deleted only where everything else could be, and after
+        // it, so a raced revision deletion defers them to the next sweep.
+        if deletes && !round.deletion_raced {
+            self.delete_plans(&mut round, &mut outcome).await;
+        }
+        outcome.plans = self.plan_coverage(&round);
+        outcome.consulted = self.consulted_entries(&round);
         outcome.preserved = self.preserved(&round);
         for list in [&mut outcome.compacted, &mut outcome.sealed, &mut outcome.deleted] {
             list.sort();
@@ -380,6 +407,7 @@ impl Run<'_> {
         let records_sweep = self.scopes.is_none()
             && outcome.complete
             && !round.deletion_raced
+            && !round.plans.failed
             && matches!(round.baseline, Some(Baseline::Absent | Baseline::Historical(_) | Baseline::Usable { .. }));
         let certified = self.certified.clone();
         if !records_sweep {
@@ -394,6 +422,7 @@ impl Run<'_> {
             .into_iter()
             .filter(|entry| !deleted.contains(entry.key.as_str()))
             .collect();
+        let (plan_unreferenced, plan_superseded) = self.plan_sweep(&round);
         let certificate =
             store_certificate(self.services, &self.keys, self.context.repository_id, certified, self.now, self.round, outcome)
                 .await?;
@@ -410,7 +439,7 @@ impl Run<'_> {
             .expect("Keys::retention_certificate names <sha256>.json")
             .to_owned();
         let manifest = SweepManifest {
-            version: 2,
+            version: 3,
             repository_id: self.context.repository_id,
             time: self.services.clock.now().duration_since(std::time::UNIX_EPOCH)
                 .map_err(|_| EvidenceError::Unavailable("the sweep completion clock is before the Unix epoch".to_owned()))?
@@ -420,6 +449,10 @@ impl Run<'_> {
             certificate: certificate_sha,
             unindexed: write_pages(self.store(), &self.keys, &unindexed).await?,
             unreferenced: write_pages(self.store(), &self.keys, &unreferenced).await?,
+            plans: Some(SweepPlans {
+                unreferenced: write_pages(self.store(), &self.keys, &plan_unreferenced).await?,
+                superseded: write_supersession_pages(self.store(), &self.keys, &plan_superseded).await?,
+            }),
         };
         let text = manifest.to_canonical().map_err(|error| error.into_stored_error("sweep manifest"))?;
         let sweep_sha = biscuit_hash::sha256_hash_bytes(text.as_bytes());
@@ -636,6 +669,7 @@ impl Run<'_> {
                                 } else {
                                     round.referenced.extend(citations.blobs);
                                     cited_pages.extend(citations.pin_pages);
+                                    round.plans.cites(meta, [manifest.plan.sha256.clone()]);
                                     continue;
                                 }
                             }
@@ -747,6 +781,7 @@ impl Run<'_> {
             match read::<PromotionBoundary>(self.store(), &meta.key, CONTROL_DOCUMENT_LIMIT).await? {
                 Some(Ok((_, _, boundary)))
                     if boundary.head == head.0 && boundary.repository_id == self.context.repository_id => {
+                        round.plans.cites(meta, [boundary.plan_sha256.clone()]);
                         for source in &boundary.sources {
                             let Some((coordinates, revision_id)) = Keys::parse_relative_revision(&source.revision) else {
                                 round.blockers.insert(format!("{} has an invalid revision citation", meta.key.0));
@@ -923,6 +958,8 @@ impl Run<'_> {
             round.baseline = Some(Baseline::Historical(pointer.sweep));
             return Ok(());
         }
+        let (plan_pages, superseded_pages) =
+            manifest.plans.as_ref().map_or((&[][..], &[][..]), |plans| (&plans.unreferenced[..], &plans.superseded[..]));
         if self.now - manifest.time < SWEEP_SPACING_SECONDS {
             round.baseline = Some(Baseline::TooRecent);
             return Ok(());
@@ -941,10 +978,26 @@ impl Run<'_> {
                 return Ok(());
             }
         };
+        let plan_unreferenced = match read_pages(self.store(), &self.keys, plan_pages).await? {
+            Ok(entries) => entries,
+            Err(why) => {
+                unreadable(round, why);
+                return Ok(());
+            }
+        };
+        let plan_superseded = match read_supersession_pages(self.store(), &self.keys, superseded_pages).await? {
+            Ok(entries) => entries,
+            Err(why) => {
+                unreadable(round, why);
+                return Ok(());
+            }
+        };
         round.baseline = Some(Baseline::Usable {
             sweep: pointer.sweep,
             unindexed: unindexed.into_iter().collect(),
             unreferenced: unreferenced.into_iter().collect(),
+            plan_unreferenced: plan_unreferenced.into_iter().collect(),
+            plan_superseded: plan_superseded.into_iter().map(|entry| (entry.context.clone(), entry)).collect(),
         });
         Ok(())
     }
@@ -1241,17 +1294,20 @@ impl Run<'_> {
                 }
             }
         }
+        preserved.extend(self.plan_preserved(round));
         preserved.iter().map(|(key, etag)| entry(key, Some(etag))).collect()
     }
-}
 
-fn consulted_entries(round: &Round) -> Vec<InventoryEntry> {
-    let mut consulted: BTreeMap<&ObjectKey, Option<&ETag>> =
-        round.consulted.iter().map(|(key, etag)| (key, etag.as_ref())).collect();
-    for listing in round.pins.values() {
-        consulted.extend(listing.iter().map(|(key, etag)| (key, Some(etag))));
+    fn consulted_entries(&self, round: &Round) -> Vec<InventoryEntry> {
+        let mut consulted: BTreeMap<ObjectKey, Option<ETag>> = round.consulted.clone();
+        for listing in round.pins.values() {
+            consulted.extend(listing.iter().map(|(key, etag)| (key.clone(), Some(etag.clone()))));
+        }
+        for (key, etag) in self.plan_consulted(round) {
+            consulted.entry(key).or_insert(Some(etag));
+        }
+        consulted.iter().map(|(key, etag)| entry(key, etag.as_ref())).collect()
     }
-    consulted.into_iter().map(|(key, etag)| entry(key, etag)).collect()
 }
 
 /// Stores the certificate (pages first, then the content-named root) and
@@ -1268,6 +1324,7 @@ async fn store_certificate(
     let store = services.store.as_ref();
     let complete = outcome.complete;
     let stored = StoredCertificate {
+        version: 2,
         repository_id,
         request: request.clone(),
         time,
@@ -1279,6 +1336,7 @@ async fn store_certificate(
         compacted: write_pages(store, keys, &outcome.compacted).await?,
         sealed: write_pages(store, keys, &outcome.sealed).await?,
         deleted: write_pages(store, keys, &outcome.deleted).await?,
+        plans: outcome.plans.clone(),
     };
     let text = stored.to_canonical().map_err(|error| error.into_stored_error("retention certificate"))?;
     let key = keys.retention_certificate(&biscuit_hash::sha256_hash_bytes(text.as_bytes()))?;
@@ -1296,5 +1354,6 @@ async fn store_certificate(
         sealed: outcome.sealed,
         deleted: outcome.deleted,
         sweep: None,
+        plans: outcome.plans,
     })
 }

@@ -58,6 +58,7 @@ pub use cell_record::{
     CellRecord, CellRecordHeader, CollectionGroup, FIRST_GENERATION, PROOF_GENERATION,
 };
 pub(crate) use cell_record::{ProofSubject, merge_proof, read_proofs, subject_problems};
+pub(crate) use document::{header, problem};
 pub use command::{
     ArtifactRef, COMMAND_GATES, CommandGroup, CommandObservation, CommandObservationBody,
     CommandRun, Companion, Invocation, command_artifact_problems,
@@ -67,8 +68,8 @@ pub use document::{
     git_object, hex_identity, nested, one_of, positive, sha256, sorted_strings, string,
 };
 pub use maintenance::{
-    CertifiedRequest, InventoryEntry, InventoryPage, PageRef, StoredCertificate, SweepManifest,
-    SweepPointer,
+    CertifiedRequest, InventoryEntry, InventoryPage, LookupCounts, PageRef, PlanByteCounts, PlanCoverage,
+    PlanSupersession, PlanSupersessionPage, StoredCertificate, SweepManifest, SweepPlans, SweepPointer,
 };
 pub use original::{
     COLLECTION_SCHEMA_VERSION, COLLECTION_SIZE_LIMIT, COMPLETIONS, ENVIRONMENTS,
@@ -208,13 +209,16 @@ pub const INTRODUCED: &[Generation] = &[
         kind: "publication_record",
         version: 1,
     },
+    // Read at 1 and 2; version 2 adds a sweep's plan coverage.
     Generation {
         kind: "retention_certificate",
-        version: 1,
+        version: 2,
     },
+    // Read at 1, 2, and 3; version 3 carries what the sweep found under
+    // `plans/`. A version-2 pointer names a version-2 or version-3 manifest.
     Generation {
         kind: "sweep_manifest",
-        version: 2,
+        version: 3,
     },
     Generation {
         kind: "sweep_pointer",
@@ -222,6 +226,10 @@ pub const INTRODUCED: &[Generation] = &[
     },
     Generation {
         kind: "inventory_page",
+        version: 1,
+    },
+    Generation {
+        kind: "plan_supersession_page",
         version: 1,
     },
     // Read at 1 and 2; a submission is written at 1 unless its records
@@ -346,6 +354,36 @@ pub const INTRODUCED: &[Generation] = &[
     },
     Generation {
         kind: "ci_failure_report_proposal",
+        version: 1,
+    },
+    // Plan transport (`plan_contract::transport`): the planning context a
+    // lookup is keyed by, the lookup record (`plan_context`) at
+    // `plans/context/sha256/`, its conflict marker, and the planner's
+    // compatibility report.
+    Generation {
+        kind: "ci_planning_context",
+        version: 1,
+    },
+    Generation {
+        kind: "plan_selection_claim",
+        version: 1,
+    },
+    Generation {
+        kind: "plan_context",
+        version: 1,
+    },
+    Generation {
+        kind: "plan_conflict",
+        version: 1,
+    },
+    Generation {
+        kind: "ci_planner_compatibility",
+        version: 1,
+    },
+    // The lookup snapshot file `evidence-client plan candidates` writes and
+    // `ci-planner resolve --candidates` reads.
+    Generation {
+        kind: crate::plan_contract::transport::LOOKUP_SNAPSHOT_KIND,
         version: 1,
     },
     // `anchors certify --run-id … --attempt …`'s `outcome.json`, which this

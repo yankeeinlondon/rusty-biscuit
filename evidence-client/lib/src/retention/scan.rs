@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use bytes::Bytes;
 
 use crate::contracts::{
-    BlobRef, CONTROL_DOCUMENT_LIMIT, Document, InventoryEntry, InventoryPage, MEMBER_LIMIT, PageRef,
+    BlobRef, CONTROL_DOCUMENT_LIMIT, Document, InventoryEntry, InventoryPage, MEMBER_LIMIT, PageRef, PlanSupersession,
+    PlanSupersessionPage,
 };
 use crate::error::EvidenceError;
 use crate::keys::Keys;
@@ -207,6 +208,54 @@ pub(crate) async fn read_pages(
         };
         if entries.last().zip(page.entries().first()).is_some_and(|(last, first)| last.key >= first.key) {
             return Ok(Err(format!("{}: the pages of one list are not in key order", key.0)));
+        }
+        entries.extend_from_slice(page.entries());
+    }
+    Ok(Ok(entries))
+}
+
+/// Stores `entries` as content-addressed supersession pages and returns
+/// their references.
+pub(crate) async fn write_supersession_pages(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    entries: &[PlanSupersession],
+) -> Result<Vec<PageRef>, EvidenceError> {
+    let pages = PlanSupersessionPage::paginate(entries).map_err(|error| error.into_stored_error("plan supersession page"))?;
+    let mut references = Vec::with_capacity(pages.len());
+    for page in pages {
+        let text = page.to_canonical().map_err(|error| error.into_stored_error("plan supersession page"))?;
+        let reference = PageRef::of_supersessions(&page).map_err(|error| error.into_stored_error("plan supersession page"))?;
+        let key = keys.inventory_page(&reference.sha256)?;
+        put_content_named(store, &key, Bytes::from(text), CONTROL_DOCUMENT_LIMIT).await?;
+        references.push(reference);
+    }
+    Ok(references)
+}
+
+/// The supersessions of `pages`, in order; `Ok(Err(..))` as [`read_pages`].
+pub(crate) async fn read_supersession_pages(
+    store: &dyn ObjectStore,
+    keys: &Keys,
+    pages: &[PageRef],
+) -> Result<Result<Vec<PlanSupersession>, Unreadable>, EvidenceError> {
+    let mut entries: Vec<PlanSupersession> = Vec::new();
+    for reference in pages {
+        let key = keys.inventory_page(&reference.sha256)?;
+        let Some(body) = store.get(&key, CONTROL_DOCUMENT_LIMIT as u64).await? else {
+            return Ok(Err(format!("{} is named by a sweep and absent", key.0)));
+        };
+        let bytes = match body.bytes().await {
+            Ok(bytes) => bytes,
+            Err(EvidenceError::Malformed { reason, .. }) => return Ok(Err(format!("{} {reason}", key.0))),
+            Err(error) => return Err(error),
+        };
+        let page = match reference.verify_supersessions(&bytes) {
+            Ok(page) => page,
+            Err(error) => return Ok(Err(format!("{} does not validate: {error}", key.0))),
+        };
+        if entries.last().zip(page.entries().first()).is_some_and(|(last, first)| last.context >= first.context) {
+            return Ok(Err(format!("{}: the pages of one list are not in context order", key.0)));
         }
         entries.extend_from_slice(page.entries());
     }

@@ -6,7 +6,11 @@ use evidence_client::git_inputs::GixObjects;
 use evidence_client::inbox::{SubmissionState, SubmitReceipt};
 use evidence_client::inbox_transport::{InboxRecovery, submit_saved, submit_saved_with_recovery};
 use evidence_client::pending::{self, PendingBundle, PendingStore};
-use evidence_client::provenance::{DiscoveryBudget, acknowledge, lifetime_age, record_ingestion, record_refusal, refusal_due};
+use evidence_client::plan_publication::{PublishOutcome, publish_submission_selection};
+use evidence_client::provenance::{
+    DiscoveryBudget, ReceiptSelection, acknowledge, lifetime_age, record_ingestion, record_refusal, record_selection_ingestion,
+    refusal_due,
+};
 use evidence_client::qualification::persist_inbox;
 use evidence_client::github::Discovery;
 use evidence_client::{EvidenceError, Forge, RepositoryContext};
@@ -152,6 +156,43 @@ async fn read_command(args: &ReadArgs, ingest: bool) -> Result<(Rendered, u8), E
         let mut entry = json!({"state": "verified", "ref": reference, "commit": verified.submission.commit().0,
             "creation_activity_id": provenance.creation().id, "actor_id": provenance.actor_id()});
         let result = async {
+            if let Some((claim, _)) = verified.submission.selection_claim() {
+                // A selection-only submission is published once it is
+                // verified, landed or not: a selection is most useful before
+                // its source lands.
+                let receipt = ReceiptSelection {
+                    context_sha256: claim.context_sha256().map_err(|error| error.into_input_error("selection claim"))?,
+                    selection_sha256: claim.selection_sha256.clone(),
+                };
+                entry["selection"] = json!({"context_sha256": receipt.context_sha256, "selection_sha256": receipt.selection_sha256});
+                let Some(storage) = &storage else { return Ok(()) };
+                if let Some(expected) = &args.expected_main {
+                    verify_main(&forge, expected).await?;
+                }
+                require_live_r2("inbox publish selection").await?;
+                let outcome = publish_submission_selection(storage, &repository, &forge, &verified, now).await?;
+                entry["publication"] = json!(outcome.as_str());
+                if let PublishOutcome::Conflicted(marker) = &outcome {
+                    diagnostics.push(format!(
+                        "inbox-conflict: {reference}: context {} already names selection {} ({} {}); this submission's {} is recorded in its conflict marker",
+                        marker.context_sha256, marker.published.selection_sha256, marker.published.producer.kind.as_str(),
+                        marker.published.producer.id, marker.conflicting.selection_sha256,
+                    ));
+                }
+                require_live_r2("inbox ingest").await?;
+                let ack = record_selection_ingestion(storage, &repository, provenance, receipt).await?;
+                entry["state"] = json!("ingested");
+                entry["receipt"] = json!(ack.0);
+                if token.is_some() {
+                    if let Some(expected) = &args.expected_main {
+                        verify_main(&forge, expected).await?;
+                    }
+                    require_live_r2("inbox acknowledge").await?;
+                    acknowledge(storage, &repository, &forge, provenance, &ack, delete).await?;
+                    entry["state"] = json!("acknowledged");
+                }
+                return Ok(());
+            }
             let Some(scope) = verified.landed_scope(&repository, &forge, &git).await? else {
                 entry["state"] = json!("pending");
                 entry["age_seconds"] = json!(lifetime_age(provenance, now as i64));

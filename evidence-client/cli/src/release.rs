@@ -1,6 +1,6 @@
 //! `release ready`, `release authorize`, `release record-result`,
 //! `release reconcile`, `release distribution-proof`, `release comparison`,
-//! and `plan put`: thin
+//! and `plan put` (`plan candidates` is `plan_candidates.rs`): thin
 //! wrappers over the library's release API. The document shapes and exit
 //! codes are in `evidence-client/docs/release.md`.
 
@@ -148,6 +148,9 @@ pub enum PlanCommand {
         #[command(flatten)]
         output: OutputArgs,
     },
+    /// Collect every shared selection for a planning context into the
+    /// lookup snapshot file `ci-planner resolve --candidates` reads.
+    Candidates(crate::plan_candidates::CandidatesArgs),
 }
 
 pub fn ready(args: &DecisionArgs) -> ExitCode {
@@ -256,7 +259,10 @@ pub fn release(command: &ReleaseCommand) -> ExitCode {
 }
 
 pub fn plan(command: &PlanCommand) -> ExitCode {
-    let PlanCommand::Put { file, output } = command;
+    let (file, output) = match command {
+        PlanCommand::Put { file, output } => (file, output),
+        PlanCommand::Candidates(args) => return crate::plan_candidates::candidates(args),
+    };
     run(output, async {
         let bytes = read(file)?;
         let context = RepositoryContext::rusty_biscuit();

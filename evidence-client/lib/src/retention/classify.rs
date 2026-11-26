@@ -117,7 +117,7 @@ pub(crate) struct Ancestry(HashMap<(String, String), bool>);
 impl Ancestry {
     /// Whether `older` is a strict ancestor of `newer`; an unavailable
     /// commit orders nothing.
-    async fn before(
+    pub(crate) async fn before(
         &mut self,
         git: &dyn GitObjects,
         older: &str,

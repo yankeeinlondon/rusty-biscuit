@@ -14,7 +14,10 @@ use crate::git_inputs::ObjectId;
 mod receipt;
 mod setup;
 
-pub use receipt::{ClosedDisposition, IngestionReceipt, RefusalReceipt, acknowledge, closed_disposition, record_ingestion, record_refusal};
+pub use receipt::{
+    ClosedDisposition, IngestionReceipt, ReceiptSelection, RefusalReceipt, acknowledge, closed_disposition, record_ingestion,
+    record_refusal, record_selection_ingestion,
+};
 pub use setup::{SetupPolicy, check_setup_policy};
 
 pub use crate::inbox::REF_PREFIX as INBOX_REF_PREFIX;

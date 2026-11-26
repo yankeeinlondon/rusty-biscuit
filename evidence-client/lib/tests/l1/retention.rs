@@ -745,8 +745,10 @@ fn retention_v1_sweep_is_readable_but_requires_two_fresh_observations() {
     world.store.insert(&stray, report("historical-orphan"));
     let first = world.sweep_at(T0).sweep.expect("first sweep");
     let bytes = world.store.bytes(&first.0).expect("manifest");
+    // The written manifest is version 3; version 1 had no `plans`.
     let historic = String::from_utf8(bytes.to_vec()).expect("UTF-8")
-        .replace("\"schema_version\":2", "\"schema_version\":1");
+        .replace("\"plans\":{\"superseded\":[],\"unreferenced\":[]},", "")
+        .replace("\"schema_version\":3", "\"schema_version\":1");
     let digest = sha256(historic.as_bytes());
     world.store.insert(&world.keys.sweep(&digest).expect("sweep key").0, historic.clone());
     let pointer_key = world.keys.sweep_pointer().expect("pointer key");

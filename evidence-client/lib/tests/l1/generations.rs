@@ -82,13 +82,21 @@ fn slice_proof_generation_matches_ci_rollup() {
 fn introduced_documents_advertise_their_current_generations_and_names_are_unique() {
     // `cell_record`, `inbox_submission`, and `hosted_observation_envelope`
     // 2 are read capabilities: writers keep version 1 until a document
-    // carries attempt proofs. `ci_post_merge_record` is read at 1 and 2.
+    // carries attempt proofs. `ci_post_merge_record` is read at 1 and 2,
+    // `retention_certificate` at 1 and 2, and `sweep_manifest` at 1 to 3.
     const SECOND_GENERATION: &[&str] = &[
-        "cell_index", "main_pointer", "sweep_manifest", "sweep_pointer", "release_manifest", "cell_record",
-        "inbox_submission", "hosted_observation_envelope", "ci_post_merge_record",
+        "cell_index", "main_pointer", "sweep_pointer", "release_manifest", "cell_record",
+        "inbox_submission", "hosted_observation_envelope", "ci_post_merge_record", "retention_certificate",
     ];
+    const THIRD_GENERATION: &[&str] = &["sweep_manifest"];
     for generation in INTRODUCED {
-        let expected = if SECOND_GENERATION.contains(&generation.kind) { 2 } else { 1 };
+        let expected = if THIRD_GENERATION.contains(&generation.kind) {
+            3
+        } else if SECOND_GENERATION.contains(&generation.kind) {
+            2
+        } else {
+            1
+        };
         assert_eq!(generation.version, expected, "{}", generation.kind);
     }
     let mut kinds: Vec<_> = EXISTING.iter().chain(INTRODUCED).map(|generation| generation.kind).collect();

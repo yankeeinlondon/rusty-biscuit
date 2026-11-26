@@ -30,6 +30,7 @@ pub mod migration;
 pub mod operator;
 pub mod pending;
 pub mod plan_contract;
+pub mod plan_publication;
 pub mod promotion;
 pub mod provenance;
 pub mod qualification;

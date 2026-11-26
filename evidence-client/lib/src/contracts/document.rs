@@ -148,6 +148,8 @@ pub trait Document: Sized {
     const MAX_BYTES: usize;
     /// Whether this contract also reads its frozen version 1.
     const READS_V1: bool = false;
+    /// Earlier generations after version 1 this contract still reads.
+    const READS_EARLIER: &'static [u32] = &[];
 
     /// The wire generation of this value.
     fn schema_version(&self) -> u32 {
@@ -182,7 +184,7 @@ pub trait Document: Sized {
     ///
     /// As [`Self::load`], without the loader's problems.
     fn from_value(value: &Json) -> Result<Self, DocumentError> {
-        let mut fields = read_header(value, Self::KIND, "", Self::READS_V1)?;
+        let mut fields = read_header(value, Self::KIND, "", Self::READS_V1, Self::READS_EARLIER)?;
         let document = Self::read(&mut fields);
         let wire_version = fields.schema_version();
         fields.finish()?;
@@ -269,7 +271,7 @@ pub(crate) fn header<'a>(
     kind: &str,
     pointer: &str,
 ) -> Result<Fields<'a>, DocumentError> {
-    read_header(value, kind, pointer, false)
+    read_header(value, kind, pointer, false, &[])
 }
 
 fn read_header<'a>(
@@ -277,6 +279,7 @@ fn read_header<'a>(
     kind: &str,
     pointer: &str,
     reads_v1: bool,
+    earlier: &[u32],
 ) -> Result<Fields<'a>, DocumentError> {
     let mut fields = Fields::new(value, pointer, kind).map_err(DocumentError::Invalid)?;
     match fields.object.get("kind") {
@@ -307,6 +310,7 @@ fn read_header<'a>(
         }
         Some(found) if found.as_u64() == Some(u64::from(expected)) => {}
         Some(found) if reads_v1 && found.as_u64() == Some(1) => {}
+        Some(found) if found.as_u64().is_some_and(|version| earlier.iter().any(|earlier| u64::from(*earlier) == version)) => {}
         Some(found) => {
             return Err(DocumentError::Incompatible {
                 kind: kind.to_owned(),
