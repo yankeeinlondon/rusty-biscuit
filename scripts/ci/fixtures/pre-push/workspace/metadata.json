@@ -1,0 +1,100 @@
+{
+  "packages": [
+    {
+      "name": "alpha",
+      "version": "0.1.0",
+      "id": "path+file://@ROOT@/pkg/alpha#0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "alpha",
+          "src_path": "@ROOT@/pkg/alpha/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "@ROOT@/pkg/alpha/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    },
+    {
+      "name": "beta",
+      "version": "0.1.0",
+      "id": "path+file://@ROOT@/pkg/beta#0.1.0",
+      "license": null,
+      "license_file": null,
+      "description": null,
+      "source": null,
+      "dependencies": [],
+      "targets": [
+        {
+          "kind": [
+            "lib"
+          ],
+          "crate_types": [
+            "lib"
+          ],
+          "name": "beta",
+          "src_path": "@ROOT@/pkg/beta/src/lib.rs",
+          "edition": "2024",
+          "doc": true,
+          "doctest": true,
+          "test": true
+        }
+      ],
+      "features": {},
+      "manifest_path": "@ROOT@/pkg/beta/Cargo.toml",
+      "metadata": null,
+      "publish": null,
+      "authors": [],
+      "categories": [],
+      "keywords": [],
+      "readme": null,
+      "repository": null,
+      "homepage": null,
+      "documentation": null,
+      "edition": "2024",
+      "links": null,
+      "default_run": null,
+      "rust_version": null
+    }
+  ],
+  "workspace_members": [
+    "path+file://@ROOT@/pkg/alpha#0.1.0",
+    "path+file://@ROOT@/pkg/beta#0.1.0"
+  ],
+  "workspace_default_members": [
+    "path+file://@ROOT@/pkg/alpha#0.1.0",
+    "path+file://@ROOT@/pkg/beta#0.1.0"
+  ],
+  "resolve": null,
+  "target_directory": "@ROOT@/target",
+  "build_directory": "@ROOT@/target",
+  "version": 1,
+  "workspace_root": "@ROOT@",
+  "metadata": null
+}

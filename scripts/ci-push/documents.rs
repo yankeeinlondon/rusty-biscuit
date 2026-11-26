@@ -159,7 +159,7 @@ fn plan_generation(root: &serde_json::Map<String, Value>) -> Result<u64, Located
     Ok(version)
 }
 
-/// Reads a resolved plan written by `affected_scope.py`.
+/// Reads a resolved plan written by the planner.
 pub fn parse_resolved_plan(bytes: &[u8], document: &str) -> Result<ResolvedPlan, DocumentError> {
     let error = |located| DocumentError::at(document, located);
     let value = json::load(bytes).map_err(error)?;

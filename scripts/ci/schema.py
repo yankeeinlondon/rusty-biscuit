@@ -208,7 +208,9 @@ ANCHOR_REASON_SHAPES: dict[str, tuple[str, str]] = {
 #: The scope receipt: what the planner selected for one exact `{base, head,
 #: tree}`, published by the hook under `refs/notes/ci-local/scope` and taken as
 #: the plan by CI on an exact match (`fixes/2026-09-10-local-affected-scope`,
-#: R3). Distinct from the validation receipt: it carries no outcome.
+#: R3). Distinct from the validation receipt: it carries no outcome. Retired
+#: as a transport: the hook no longer publishes it and no workflow adopts it;
+#: the format stays so an existing note can be read as history.
 SCOPE_RECEIPT_SCHEMA_VERSION = 1
 
 #: The last receipt version that predates per-cell outcomes. Accepted only on

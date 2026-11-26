@@ -14,11 +14,12 @@ publish = false
 # renderer. CI builds it as:
 #     cargo run -p repo-deps --no-default-features --bin ci-rollup
 #
-# `build-tools` is the middle level, for the two binaries the *planner* depends
-# on. `affected_scope.py` computes every planned build key through `ci-build`,
-# so that binary is now on the critical path of every scope calculation —
-# including the pre-push hook's. Putting it behind `local-tools` would make
-# resolving a plan compile sniff's duckdb and gix closure to answer a hash:
+# `build-tools` is the middle level, for `ci-plan` and `ci-build`. `ci-build`
+# answers build keys (`ci-build key`, the same XXH64 `ci-planner` computes in
+# process) and produces CI's build archives; the Python reference planner,
+# `affected_scope.py`, still computes its planned build keys through it.
+# Putting it behind `local-tools` would make answering a hash compile sniff's
+# duckdb and gix closure:
 #     cargo run -p repo-deps \
 #       --no-default-features --features build-tools --bin ci-build
 #
@@ -33,7 +34,9 @@ build-tools = ["dep:biscuit-hash", "dep:biscuit-terminal", "dep:object", "dep:fi
 local-tools = [
     "build-tools",
     "dep:async-trait",
+    "dep:biscuit-file",
     "dep:cargo_metadata",
+    "dep:ci-planner",
     "dep:chrono",
     "dep:ctrlc",
     "dep:dirs",
@@ -129,6 +132,13 @@ sniff = { path = "../sniff/lib", optional = true }
 # Never `build-tools`: the planner's hash binaries must not compile the
 # evidence client's storage stack.
 evidence-client = { path = "../evidence-client/lib", optional = true }
+# `ci-push` (local-tools) plans each reviewed context in process: selection,
+# planning contexts, selection claims, and bound evidence decisions.
+ci-planner = { path = "../ci-planner/lib", optional = true }
+# `canonicalize_simplified`: the planned tree's root as Cargo spells its
+# `workspace_root`, without a Windows verbatim prefix. Already linked through
+# sniff and evidence-client.
+biscuit-file = { path = "../biscuit-file/lib", default-features = false, optional = true }
 # `ci-push`'s one blocking facade around the async evidence client: a
 # current-thread runtime per push, and the `Forge` it implements to read
 # nothing from GitHub.
@@ -140,9 +150,9 @@ object = { version = "0.37.3", default-features = false, features = ["read", "st
 find-msvc-tools = { version = "0.1.12", optional = true }
 
 # `ci-push` (local-tools). Repository reads go through gix, at sniff's pinned
-# version. git2 covers the two writes gix 0.90 has no API for: creating a
-# detached linked worktree for a committed-tree review, and attaching a scope
-# note. Remote transport (ls-remote, fetch, push) stays on the Git CLI.
+# version. git2 covers the write gix 0.90 has no API for: creating a detached
+# linked worktree for a committed-tree review. Remote transport (ls-remote,
+# fetch) stays on the Git CLI.
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"], optional = true }
 dirs = { version = "6", optional = true }
 git2 = { version = "0.20", default-features = false, optional = true }
@@ -189,8 +199,9 @@ test-toolkit = { path = "../tools/test-toolkit" }
 #
 # The planner's Python contracts are this package's companion suites: they test
 # `scripts/ci/`, they are not reachable through `cargo nextest`, and every one
-# is registered to `repo-deps` in `scripts/ci/affected_scope.py`'s
-# `SUITE_REGISTRY`. They run on the one environment that registry declares.
+# is registered to `repo-deps` in the planner's suite registry
+# (`ci-planner/lib/src/tables/suite_registry.json`). They run on the one
+# environment that registry declares.
 [package.metadata.ci.tests]
 tiers = ["L1"]
 companion-suites = [
@@ -202,6 +213,7 @@ companion-suites = [
     "test_build_key.py",
     "test_build_status.py",
     "test_ci_local.py",
+    "test_ci_planner_launcher.py",
     "test_completion.py",
     "test_constraints.py",
     "test_cross_check.py",
@@ -218,10 +230,12 @@ companion-suites = [
     "test_runner_loss.py",
     "test_schema.py",
     "test_seed.py",
+    "test_setup_ci_planner.py",
     "test_setup_evidence_client.py",
     "test_storage_sample.py",
 ]
-# `ci-rollup`'s round-trip test runs the real planner, and the planner opens the
-# workspace with `cargo metadata`. Environments without a toolchain render a
+# `ci-rollup`'s and `ci-build`'s round-trip tests run the real planner through
+# `scripts/ci/ci-planner.sh`, which builds it with Cargo, and the planner opens
+# the workspace with `cargo metadata`. Environments without a toolchain render a
 # governed ACCEPTED GAP instead of a red cell.
 requires-toolchain = true

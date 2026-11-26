@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise the real local CI recipe with isolated command stubs, without Rust builds."""
+"""Exercise the real local CI recipe with isolated command stubs, without Rust builds.
+
+The one exception is the planner: the suites that need the real `ci-planner`
+(a fed plan's projection, the scope job's step, the plan-shape fixtures) take
+`BISCUIT_CI_PLANNER` or build `ci-planner-cli` once (`real_planner.py`).
+"""
 
 from __future__ import annotations
 
@@ -16,13 +21,13 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
+import companion_suites  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 import tool_guard  # noqa: E402
+from real_planner import real_planner  # noqa: E402
 from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
 from tool_guard import require_tools, requires_tools  # noqa: E402
-from affected_scope import change_inventory, legacy_scope_document  # noqa: E402
 from workflow_reading import (  # noqa: E402
     WorkflowLayoutError,
     job_names,
@@ -36,7 +41,13 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPE = ROOT / "just" / "ci-local.just"
 DEVOPS = ROOT / "just" / "devops.just"
 CONSTRAINTS = ROOT / "scripts" / "ci" / "constraints.py"
+LAUNCHER = ROOT / "scripts" / "ci" / "ci-planner.sh"
 JUST = shutil.which("just")
+#: The declared suite registry, the Rust planner's frozen table.
+SUITE_REGISTRY = companion_suites.load_registry()
+ARCHIVE_GUARD_SUITE = "archive-path-guard"
+#: Where the suites that run the real planner say it is guaranteed to run.
+REAL_PLANNER_ENFORCED_BY = "the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)"
 
 #: The only job that runs this suite. `preflight` does not, so the tools below
 #: are declared required in exactly one place and a developer host without them
@@ -74,6 +85,80 @@ def thread_policy_recipe() -> str:
     return "\n".join(recipes)
 
 
+#: Every stub planner's preamble. `command` is the `ci-planner` subcommand and
+#: `args` the rest. It answers `compatibility --json` for the launcher's
+#: carried mode with both plan generations these fixtures write.
+STUB_PLANNER_PREAMBLE = (
+    "import json, sys\n"
+    "command, args = (sys.argv[1:2] or [''])[0], sys.argv[2:]\n"
+    "if command == 'compatibility':\n"
+    "    print(json.dumps({'kind': 'ci_planner_compatibility', 'plan_read': [10, 11]}))\n"
+    "    raise SystemExit(0)\n"
+)
+
+
+def install_planner(root: Path, environment: dict[str, str], body: str) -> None:
+    """The shipped launcher at `root/scripts/ci/ci-planner.sh`, with
+    `BISCUIT_CI_PLANNER` naming a stub planner that runs `body` after
+    `STUB_PLANNER_PREAMBLE`.
+
+    The stub is `scripts/ci/planner-stub.py` (so `body` can import its
+    neighbors), started by a Bash wrapper under this suite's own interpreter,
+    so a broken `python3` on PATH never runs it.
+    """
+    scripts = root / "scripts" / "ci"
+    scripts.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(LAUNCHER, scripts / "ci-planner.sh")
+    (scripts / "planner-stub.py").write_text(STUB_PLANNER_PREAMBLE + body, encoding="utf-8")
+    wrapper = scripts / "planner-stub"
+    wrapper.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$0.py" "$@"\n', encoding="utf-8")
+    wrapper.chmod(0o755)
+    environment["BISCUIT_CI_PLANNER"] = str(wrapper)
+
+
+def install_logged_planner(root: Path, environment: dict[str, str], planner: Path, *, refuse_selection: bool) -> None:
+    """The shipped launcher, with `BISCUIT_CI_PLANNER` naming a Bash wrapper
+    around the REAL `planner` that appends each call's arguments to
+    `$TEST_PLANNER_LOG`, one line per call.
+
+    The launcher's own `compatibility --json` probe is not logged: it is how
+    the carried mode picks a binary, not a planner operation. With
+    `refuse_selection`, a selection (`select`, `context`, `resolve`) fails
+    the recipe loudly instead of running.
+    """
+    scripts = root / "scripts" / "ci"
+    scripts.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(LAUNCHER, scripts / "ci-planner.sh")
+    refusal = (
+        'case "${1:-}" in select | context | resolve)\n'
+        '    echo "the planner selected scope although a plan was fed in" >&2; exit 1 ;;\nesac\n'
+        if refuse_selection else ""
+    )
+    wrapper = root / "logged-planner"
+    wrapper.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [[ "${1:-}" != compatibility ]]; then printf \'%s\\n\' "$*" >> "$TEST_PLANNER_LOG"; fi\n'
+        + refusal
+        + f'exec "{planner}" "$@"\n',
+        encoding="utf-8",
+    )
+    wrapper.chmod(0o755)
+    environment["BISCUIT_CI_PLANNER"] = str(wrapper)
+
+
+def change_inventory(source: Sequence[str] = (), documentation: Sequence[str] = (), *, diff_available: bool = True) -> dict:
+    """A plan's `change_inventory` for these paths, in the shape the planner
+    emits (each fixture plan carrying one is validated by `schema`)."""
+    paths = {"configuration": [], "documentation": sorted(documentation), "source": sorted(source), "other": []}
+    counts = {bucket: len(listed) for bucket, listed in paths.items()}
+    return {
+        "diff_available": diff_available,
+        "paths": paths,
+        "counts": {**counts, "total": sum(counts.values())},
+        "deleted": [],
+    }
+
+
 def clean_policy_environment() -> dict[str, str]:
     environment = os.environ.copy()
     # Evidence storage would make `evidence_client.py` launch the binary.
@@ -93,6 +178,7 @@ def clean_policy_environment() -> dict[str, str]:
         "BISCUIT_JUNIT_WORKSPACE_ROOT",
         "NEXTEST_PROFILE",
         "NEXTEST_TEST_THREADS",
+        "BISCUIT_CI_PLANNER",
     ):
         environment.pop(key, None)
     return environment
@@ -221,15 +307,12 @@ class CiLocalTests(unittest.TestCase):
                 json.dumps({"packages": packages, "cells": cells, **(plan_fields or {})}),
                 encoding="utf-8",
             )
-            (scripts / "affected_scope.py").write_text(
-                "import sys\n"
+            planner = (
                 "from pathlib import Path\n"
-                "arguments = sys.argv[1:]\n"
-                "if '--plan-out' in arguments:\n"
-                "    Path(arguments[arguments.index('--plan-out') + 1]).write_text(\n"
-                "        Path('plan.json').read_text())\n"
-                "print(Path('scope.json').read_text())\n",
-                encoding="utf-8",
+                "assert command == 'select', sys.argv\n"
+                "if '--plan-out' in args:\n"
+                "    Path(args[args.index('--plan-out') + 1]).write_text(Path('plan.json').read_text())\n"
+                "print(Path('scope.json').read_text())\n"
             )
             # Records each invocation's arguments, one line per invocation, so
             # the log's length is the invocation count. The RECIPE each suite
@@ -314,6 +397,7 @@ class CiLocalTests(unittest.TestCase):
                 path.chmod(0o755)
             environment = clean_policy_environment()
             relocate_home(environment, root / "home")
+            install_planner(root, environment, planner)
             environment.update({
                 "PATH": str(bin_dir) + os.pathsep + environment.get("PATH", ""),
                 "CARGO_TARGET_DIR": str(root / "polluted-target"),
@@ -572,8 +656,8 @@ stamp_row_tests(
 )
 
 
-#: The guard owner's package record exactly as
-#: `affected_scope.archive_guard_only_selection` writes it: a lint gate, no
+#: The guard owner's package record exactly as the planner writes a
+#: guard-only selection: a lint gate, no
 #: tier. Its one cell, in `GUARD_PLAN`, carries the companions as the whole
 #: required work.
 GUARD_PACKAGE = {
@@ -677,10 +761,13 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
                 "--suites", '["archive-path-guard"]',
                 "--environment", "ubuntu-latest",
                 "--gate", "lint",
-                "--out",
+                "--plan",
             ],
-            arguments[:-1],
+            arguments[:7],
         )
+        # The records run are the ones the plan carries on the guard owner's cell.
+        self.assertEqual(["--package", "test-toolkit", "--out"], arguments[8:11])
+        self.assertEqual(12, len(arguments), arguments)
         self.assertTrue(arguments[-1].endswith("/archive-path-guard.json"), arguments)
 
     def test_no_guard_runs_without_the_lint_gate(self) -> None:
@@ -704,8 +791,8 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
         # the one registry CI reads. This is the other half of the proof above:
         # the arguments the recipe passes select exactly this record, and the
         # record names the canonical recipe.
-        records = affected_scope.companion_records(
-            ["archive-path-guard"], "ubuntu-latest", "lint"
+        records = companion_suites.companion_records(
+            SUITE_REGISTRY, ["archive-path-guard"], "ubuntu-latest", "lint"
         )
         self.assertEqual(
             ["cd tools/test-toolkit && just archive-path-guard"],
@@ -738,14 +825,10 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
         # The recipe needs no machinery to withhold the local result: the
         # planner already marks every lint cell non-reusable, which is the
         # specification's "initially prefer non-reusable guard execution".
+        planner = real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY)
         plan = json.loads(
             subprocess.run(
-                [
-                    sys.executable,
-                    str(ROOT / "scripts" / "ci" / "affected_scope.py"),
-                    "--resolved-plan",
-                    "darkmatter/dmls/src/lib.rs",
-                ],
+                [str(planner), "select", "--resolved-plan", "darkmatter/dmls/src/lib.rs"],
                 cwd=ROOT,
                 capture_output=True,
                 text=True,
@@ -761,7 +844,7 @@ class ArchiveGuardLocalExecutionTests(unittest.TestCase):
         self.assertTrue(guard_cells[0]["companions_only"])
         self.assertFalse(guard_cells[0]["reusable"])
         self.assertEqual(
-            [affected_scope.ARCHIVE_GUARD_SUITE],
+            [ARCHIVE_GUARD_SUITE],
             [companion["name"] for companion in guard_cells[0]["companions"]],
         )
 
@@ -819,13 +902,15 @@ class CiLocalDiffScopeTests(unittest.TestCase):
             # The parser is the boundary under test, so the shipped one runs.
             shutil.copyfile(ROOT / "scripts" / "ci" / "diff_scope.py",
                             scripts / "diff_scope.py")
-            (scripts / "affected_scope.py").write_text(
-                "import json, os, sys\n"
+            planner = (
+                "import os\n"
                 "with open(os.environ['TEST_PLANNER_LOG'], 'w', encoding='utf-8') as log:\n"
                 "    log.write(json.dumps(sys.argv[1:]))\n"
-                f"print(json.dumps({self.SCOPE_DOCUMENT!r}))\n",
-                encoding="utf-8",
+                f"print(json.dumps({self.SCOPE_DOCUMENT!r}))\n"
             )
+            # Installed before the commits, so the stub is no changed file.
+            planner_environment: dict[str, str] = {}
+            install_planner(root, planner_environment, planner)
 
             for name, body in (
                 ("kept.rs", "pub fn kept() {}\n"),
@@ -846,6 +931,7 @@ class CiLocalDiffScopeTests(unittest.TestCase):
 
             environment = clean_policy_environment()
             relocate_home(environment, root / "home")
+            environment.update(planner_environment)
             environment.update({
                 "TEST_PLANNER_LOG": str(root / "planner.json"),
                 "CI_LOCAL_BASE": base,
@@ -862,7 +948,8 @@ class CiLocalDiffScopeTests(unittest.TestCase):
             return json.loads((root / "planner.json").read_text(encoding="utf-8"))
 
     def test_the_recipe_declares_its_deletion_and_lists_the_rename_destination(self) -> None:
-        arguments = self.planner_arguments()
+        command, *arguments = self.planner_arguments()
+        self.assertEqual("select", command)
         separator = arguments.index("--")
         options, changed = arguments[:separator], arguments[separator + 1:]
         deleted = [
@@ -1153,7 +1240,7 @@ class PlanSurfaceTests(unittest.TestCase):
             "head": "b" * 40,
             "change_class": "documentation",
             "change_inventory": change_inventory(
-                ["docs/topics/ci-cd.md", "alpha/README.md"], False
+                documentation=["docs/topics/ci-cd.md", "alpha/README.md"]
             ),
             "full_scope": False,
             "full_scope_gates": [],
@@ -1256,9 +1343,7 @@ class PlanSurfaceTests(unittest.TestCase):
             "base": "a" * 40,
             "head": "b" * 40,
             "change_class": "package",
-            # The real producer, so a fixture plan cannot describe a shape the
-            # planner no longer emits.
-            "change_inventory": change_inventory(["alpha/src/lib.rs"], False),
+            "change_inventory": change_inventory(["alpha/src/lib.rs"]),
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [
@@ -1310,12 +1395,11 @@ class PlanSurfaceTests(unittest.TestCase):
     #: the plan surface depends on, so the recipe's store resolution is proven
     #: by the reason a refusal names.
     STUB_PLANNER = (
-        "import json, sys\n"
         "from pathlib import Path\n"
         "sys.path.insert(0, str(Path(__file__).resolve().parent))\n"
         "import constraints\n"
+        "assert command == 'select', sys.argv\n"
         "plan = json.loads(Path('plan.json').read_text())\n"
-        "args = sys.argv[1:]\n"
         "store = args[args.index('--constraints') + 1] if '--constraints' in args else ''\n"
         "active, _expired, malformed = constraints.load(store)\n"
         "for entry in active + malformed:\n"
@@ -1367,7 +1451,6 @@ class PlanSurfaceTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "plan.json").write_text(schema.canonical(document), encoding="utf-8")
-            (scripts / "affected_scope.py").write_text(self.STUB_PLANNER, encoding="utf-8")
             shutil.copyfile(CONSTRAINTS, scripts / "constraints.py")
             home = root / "home"
             for relative, record in (records or {}).items():
@@ -1387,6 +1470,7 @@ class PlanSurfaceTests(unittest.TestCase):
                 path.chmod(0o755)
             environment = clean_policy_environment()
             relocate_home(environment, home)
+            install_planner(root, environment, self.STUB_PLANNER)
             environment["PATH"] = str(bin_dir) + os.pathsep + environment.get("PATH", "")
             environment.pop("BISCUIT_CI_PLAN_OUT", None)
             environment.pop("BISCUIT_CI_PLAN_IN", None)
@@ -1516,8 +1600,8 @@ class PlanSurfaceTests(unittest.TestCase):
             "selection_reason": "source change",
         }
         if attachment != "absent":
-            lint["companions"] = affected_scope.companion_records(
-                [affected_scope.ARCHIVE_GUARD_SUITE], "ubuntu-latest", "lint"
+            lint["companions"] = companion_suites.companion_records(
+                SUITE_REGISTRY, [ARCHIVE_GUARD_SUITE], "ubuntu-latest", "lint"
             )
         if attachment == "prohibited":
             lint.update(
@@ -1570,7 +1654,10 @@ class PlanSurfaceTests(unittest.TestCase):
 
     def test_a_full_scope_plan_reports_that_no_diff_was_consulted(self) -> None:
         document = self.documentation_plan()
-        document["change_inventory"] = change_inventory([], True)
+        document["change_inventory"] = {
+            "diff_available": False,
+            "reason": "explicit full-scope request selects every package; no diff was consulted",
+        }
         result = self.run_plan(document=document)
         self.assertEqual(0, result.returncode, result.stdout + result.stderr)
         self.assertIn("Change inventory: no diff was consulted", result.stdout)
@@ -1583,9 +1670,6 @@ class PlanSurfaceTests(unittest.TestCase):
         for cell in document["cells"]:
             key = f"{cell['package']}/{cell['environment']}/{cell['gate']}"
             self.assertIn(key, rendered, f"the rendered plan omits {key}")
-
-
-PLANNER = ROOT / "scripts" / "ci" / "affected_scope.py"
 
 
 @requires_tools("just", "jq", enforced_by=CI_TOOLING)
@@ -1603,12 +1687,12 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
         require_tools("just", "jq", "git", enforced_by=CI_TOOLING)
 
     PLANNER = (
-        "import json, os, sys\n"
+        "import os\n"
         "from pathlib import Path\n"
-        "args = sys.argv[1:]\n"
         "with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
-        "    log.write(json.dumps(['planner', *args]) + '\\n')\n"
-        "source = args[args.index('--apply-to') + 1] if '--apply-to' in args else os.environ['TEST_PLAN']\n"
+        "    log.write(json.dumps(['planner', command, *args]) + '\\n')\n"
+        "assert command in ('select', 'apply'), sys.argv\n"
+        "source = args[args.index('--selection') + 1] if command == 'apply' else os.environ['TEST_PLAN']\n"
         "text = Path(source).read_text(encoding='utf-8')\n"
         "if '--plan-out' in args:\n"
         "    Path(args[args.index('--plan-out') + 1]).write_text(text, encoding='utf-8')\n"
@@ -1671,8 +1755,10 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
             )
             for module in ("constraints.py", "diff_scope.py", "evidence_client.py", "schema.py"):
                 shutil.copyfile(ROOT / "scripts" / "ci" / module, scripts / module)
-            (scripts / "affected_scope.py").write_text(self.PLANNER, encoding="utf-8")
             (scripts / "local_evidence.py").write_text(self.VERIFIER, encoding="utf-8")
+            # Installed before the commits, so the stub is no changed file.
+            planner_environment: dict[str, str] = {}
+            install_planner(root, planner_environment, self.PLANNER)
             plan = root / "fixture-plan.json"
             plan.write_text(schema.canonical(PlanSurfaceTests().resolved_plan(True)), encoding="utf-8")
             client = root / "evidence-client"
@@ -1692,6 +1778,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
             for key in ("BISCUIT_CI_SCOPE_OUT", "BISCUIT_CI_PLAN_OUT", "BISCUIT_CI_PLAN_IN",
                         "BISCUIT_CI_PLAN_BIN", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
                 environment.pop(key, None)
+            environment.update(planner_environment)
             environment.update({
                 "CI_LOCAL_BASE": base,
                 "TEST_CALL_LOG": str(log),
@@ -1712,7 +1799,7 @@ class PlanPreviewEvidenceTests(unittest.TestCase):
 
     @staticmethod
     def overlaid(calls: list) -> bool:
-        return any(call[0] == "planner" and "--apply-to" in call for call in calls)
+        return any(call[:2] == ["planner", "apply"] for call in calls)
 
     def test_without_storage_the_python_verifier_previews_reuse(self) -> None:
         result, calls = self.preview(None)
@@ -1783,22 +1870,14 @@ class PlanFedRunTests(unittest.TestCase):
     A fed plan carries the evidence its caller verified, so the recipe must
     run only the cells the plan leaves executing for this host — plus a cell
     reused from a FAILURE, which is rerun — and must never run the planner's
-    selection again. The planner on PATH is a trampoline that logs every
-    invocation, refuses selection outright, and answers `--apply-to` with the
-    real module, so the count is of real invocations, not of a stub's opinion.
+    selection again. The planner is the REAL `ci-planner`, behind a wrapper
+    that logs every invocation and refuses selection outright, so the count is
+    of real invocations and the projection is the shipped one.
     """
 
-    #: Refuses selection so a regression to replanning fails the recipe loudly;
-    #: `--apply-to` (the projection, which reads nothing from the checkout) is
-    #: answered by the real planner.
-    TRAMPOLINE = (
-        "import os, subprocess, sys\n"
-        "with open(os.environ['TEST_PLANNER_LOG'], 'a', encoding='utf-8') as log:\n"
-        "    log.write(' '.join(sys.argv[1:]) + '\\n')\n"
-        "if '--apply-to' not in sys.argv:\n"
-        "    raise SystemExit('the planner selected scope although a plan was fed in')\n"
-        "raise SystemExit(subprocess.run([sys.executable, os.environ['TEST_REAL_PLANNER'], *sys.argv[1:]], check=False).returncode)\n"
-    )
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.planner = real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY)
 
     def fed_plan(self, alpha_reused_outcome: str) -> dict:
         """alpha/L1 reused (with the given outcome) beside beta/L1 executing.
@@ -1869,11 +1948,7 @@ class PlanFedRunTests(unittest.TestCase):
             "base": "a" * 40,
             "head": "b" * 40,
             "change_class": "package",
-            # The real producer, so a fixture plan cannot describe a shape the
-            # planner no longer emits.
-            "change_inventory": change_inventory(
-                ["alpha/src/lib.rs", "beta/src/lib.rs"], False
-            ),
+            "change_inventory": change_inventory(["alpha/src/lib.rs", "beta/src/lib.rs"]),
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [
@@ -1898,6 +1973,7 @@ class PlanFedRunTests(unittest.TestCase):
             ],
             "cells": cells,
             "accepted_evidence": [cells[1]["evidence"]],
+            "evidence_rejections": [],
             "builds": [],
             "policy_gaps": [],
             "prohibited_cells": [],
@@ -1937,7 +2013,6 @@ class PlanFedRunTests(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "plan.json").write_text(schema.canonical(document), encoding="utf-8")
-            (scripts / "affected_scope.py").write_text(self.TRAMPOLINE, encoding="utf-8")
             shutil.copyfile(CONSTRAINTS, scripts / "constraints.py")
             for suite in (
                 "test_schema.py",
@@ -1994,11 +2069,11 @@ class PlanFedRunTests(unittest.TestCase):
                 path.chmod(0o755)
             environment = clean_policy_environment()
             relocate_home(environment, root / "home")
+            install_logged_planner(root, environment, self.planner, refuse_selection=True)
             environment.update({
                 "PATH": str(bin_dir) + os.pathsep + environment.get("PATH", ""),
                 "TEST_CALL_LOG": str(root / "calls.jsonl"),
                 "TEST_PLANNER_LOG": str(root / "planner.log"),
-                "TEST_REAL_PLANNER": str(PLANNER),
             })
             for key in (
                 "BISCUIT_L2_THREADS", "BISCUIT_TEST_REQUIRED_BACKENDS", "BISCUIT_CI_SCOPE_OUT",
@@ -2096,11 +2171,11 @@ class PlanFedRunTests(unittest.TestCase):
             "only beta's L1 runs here: alpha's is reused from a pass, alpha's other L1 "
             "belongs to ubuntu-latest, and lint is never reusable",
         )
-        # One projection (`--apply-to`) and no selection: the trampoline would
-        # have failed the recipe on a selection call, and the log proves the
-        # projection call is the only one.
+        # One projection and no selection: the wrapper would have failed the
+        # recipe on a selection call, and the log proves the projection call
+        # is the only one.
         self.assertEqual(1, len(run["planner"]), run["planner"])
-        self.assertIn("--apply-to", run["planner"][0])
+        self.assertTrue(run["planner"][0].startswith("project --plan "), run["planner"])
         self.assertIn("skip   alpha/L1", run["stdout"])
         self.assertIn("run    beta/L1", run["stdout"])
 
@@ -2210,12 +2285,13 @@ class SelectedInterpreterTests(unittest.TestCase):
     #: The replanning path's planner: a plan that schedules no package, so
     #: the run reaches its self-test loop and gate summary without a gate.
     REPLANNER = (
-        "import json, sys\n"
+        "import os\n"
         "from pathlib import Path\n"
-        "arguments = sys.argv[1:]\n"
-        "assert '--apply-to' not in arguments, arguments\n"
+        "with open(os.environ['TEST_PLANNER_LOG'], 'a', encoding='utf-8') as log:\n"
+        "    log.write(' '.join(sys.argv[1:]) + '\\n')\n"
+        "assert command == 'select', sys.argv\n"
         "plan = {'packages': [], 'cells': [], 'change_inventory': {}}\n"
-        "Path(arguments[arguments.index('--plan-out') + 1]).write_text(json.dumps(plan))\n"
+        "Path(args[args.index('--plan-out') + 1]).write_text(json.dumps(plan))\n"
         "print(json.dumps({'packages': [], 'full_scope': False,\n"
         "                  'change_class': 'package', 'full_scope_gates': []}))\n"
     )
@@ -2307,14 +2383,13 @@ class SelectedInterpreterTests(unittest.TestCase):
             if fed:
                 document = PlanFedRunTests.fed_plan(self, "pass")  # type: ignore[arg-type]
                 (root / "plan.json").write_text(schema.canonical(document), encoding="utf-8")
-                (scripts / "affected_scope.py").write_text(
-                    PlanFedRunTests.TRAMPOLINE, encoding="utf-8"
+                install_logged_planner(
+                    root, environment, real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY), refuse_selection=True
                 )
-                environment["TEST_REAL_PLANNER"] = str(PLANNER)
                 environment["BISCUIT_CI_PLAN_IN"] = str(root / "plan.json")
             else:
                 shutil.copyfile(ROOT / "scripts" / "ci" / "diff_scope.py", scripts / "diff_scope.py")
-                (scripts / "affected_scope.py").write_text(self.REPLANNER, encoding="utf-8")
+                install_planner(root, environment, self.REPLANNER)
                 (root / "lib.rs").write_text("pub fn kept() {}\n", encoding="utf-8")
                 fixture_git(root, "init", "-q", "-b", "main")
                 fixture_git(root, "add", "-A")
@@ -2348,9 +2423,10 @@ class SelectedInterpreterTests(unittest.TestCase):
         for argv in run["selected"]:
             self.assertEqual(list(prefix), argv[: len(prefix)], argv)
         scripts = {Path(argv[len(prefix)]).name for argv in run["selected"]}
-        self.assertTrue(
-            {"constraints.py", "affected_scope.py", *SELF_TEST_SUITES} <= scripts, scripts
-        )
+        self.assertTrue({"constraints.py", *SELF_TEST_SUITES} <= scripts, scripts)
+        # The planner is no Python helper: the launcher runs the binary itself.
+        self.assertNotIn("ci-planner.sh", scripts)
+        self.assertTrue(run["planner"], "the planner ran")
 
     def test_a_fed_plan_runs_every_helper_under_the_selected_interpreter(self) -> None:
         prefix = b"".join(argument.encode() + b"\0" for argument in self.PREFIX)
@@ -2359,7 +2435,7 @@ class SelectedInterpreterTests(unittest.TestCase):
         # The run went through to its gates, and the planner only projected.
         self.assertIn(["_test", "beta", "--no-fail-fast", "--features", "beta-tests"], run["calls"])
         self.assertEqual(1, len(run["planner"]), run["planner"])
-        self.assertIn("--apply-to", run["planner"][0])
+        self.assertTrue(run["planner"][0].startswith("project --plan "), run["planner"])
 
     def test_a_working_tree_replan_runs_every_helper_under_the_selected_interpreter(self) -> None:
         prefix = b"".join(argument.encode() + b"\0" for argument in self.PREFIX)
@@ -2388,9 +2464,7 @@ class SelectedInterpreterTests(unittest.TestCase):
         self.assertEqual(0, run["result"].returncode, run["output"])
         self.assertEqual([], run["selected"])
         launched = {Path(line.split(" ")[0]).name for line in run["python3"]}
-        self.assertTrue(
-            {"constraints.py", "affected_scope.py", *SELF_TEST_SUITES} <= launched, launched
-        )
+        self.assertTrue({"constraints.py", *SELF_TEST_SUITES} <= launched, launched)
 
 
 #: `CI_WORKFLOW_UNDER_TEST=<path>` runs the step suites against another copy
@@ -2484,14 +2558,19 @@ def resolve_step_bash(
 
 
 STEP_BASH = resolve_step_bash()
-SCOPE_REF = "refs/notes/ci-local/scope"
-SCOPE_MARKER = "carried by the local scope receipt"
 #: The `mode` the validation job resolves each event to by default; a main
 #: re-check (`recheck`) is a `workflow_dispatch` that names its mode.
 EVENT_MODES = {"pull_request": "pull_request", "push": "push", "workflow_dispatch": "full"}
+#: How the summary reports a pull request's selection `resolve` calculated
+#: with no lookup snapshot, as every one here is: no fixture reads the R2
+#: authority, the only one that looks a shared selection up.
+CALCULATED = "selection calculated (absent: no selection is recorded for this context)"
 #: The scope source of a scoped request under an authority that certifies no
-#: anchors (`notes`, `paused`).
-UNCERTIFIED_SCOPE_SOURCE = "CI (post-merge plan, every environment in full: policy-uncertified)"
+#: anchors (`notes`, `paused`). A post-merge selection is never looked up.
+UNCERTIFIED_SCOPE_SOURCE = (
+    "CI (post-merge plan, every environment in full: policy-uncertified); "
+    "selection calculated (post-merge-fresh: post-merge selection is always recalculated)"
+)
 #: A real workspace source path, so a fixture commit touching it selects a
 #: real package and the plan owns cells a validation receipt can satisfy.
 SOURCE_FILE = "biscuit-hash/lib/src/lib.rs"
@@ -2499,6 +2578,10 @@ SOURCE_FILE = "biscuit-hash/lib/src/lib.rs"
 DELETED_FILE = "biscuit-hash/lib/src/gone.rs"
 RENAMED_FROM = "biscuit-hash/lib/src/before.rs"
 RENAMED_TO = "biscuit-hash/lib/src/after.rs"
+#: The fixture repository's forge identity and integration branch, which the
+#: planning context records.
+REPOSITORY_ID = "1131837348"
+INTEGRATION_REF = "refs/heads/main"
 
 
 def fixture_git(root: Path, *args: str) -> str:
@@ -2510,7 +2593,61 @@ def fixture_git(root: Path, *args: str) -> str:
     ).stdout.strip()
 
 
-PLANNER_CALL = "affected_scope.py "
+#: Variables a Git hook exports that would point a fixture's Git elsewhere.
+GIT_LOCATION_VARIABLES = (
+    "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR",
+)
+
+
+def workspace_git(*args: str, index: Path | None = None, stdin: str | None = None) -> str:
+    environment = {key: value for key, value in os.environ.items() if key not in GIT_LOCATION_VARIABLES}
+    environment.update({
+        "GIT_TERMINAL_PROMPT": "0",
+        "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    })
+    if index is not None:
+        environment["GIT_INDEX_FILE"] = str(index)
+    return subprocess.run(
+        ["git", "-C", str(ROOT), *args], check=True, capture_output=True, text=True,
+        input=stdin, env=environment,
+    ).stdout.strip()
+
+
+def workspace_commit(parent: str | None, edits: Mapping[str, str | None], message: str) -> str:
+    """A commit in the workspace's own object database: `parent`'s tree (the
+    workspace's `HEAD` tree when None) with `edits` applied, each a path's
+    new text or None to remove it.
+
+    The planner reads the head's tree and the committed diff from `--repo`'s
+    object database, so the scope step's commits must exist there. Nothing
+    else of the workspace changes: no ref, index, or working-tree file. The
+    unreferenced objects are Git's to prune.
+    """
+    with tempfile.TemporaryDirectory(prefix="ci-scope-index-") as temporary:
+        index = Path(temporary) / "index"
+        workspace_git("read-tree", f"{parent or 'HEAD'}^{{tree}}", index=index)
+        for path, text in edits.items():
+            if text is None:
+                workspace_git("update-index", "--force-remove", "--", path, index=index)
+            else:
+                blob = workspace_git("hash-object", "-w", "--stdin", stdin=text)
+                workspace_git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", index=index)
+        tree = workspace_git("write-tree", index=index)
+    parents = ["-p", parent] if parent else ["-p", workspace_git("rev-parse", "HEAD")]
+    return workspace_git("commit-tree", tree, *parents, "-m", message)
+
+
+def fixture_repository(root: Path) -> None:
+    """An empty repository at `root` that reads the workspace's objects, so
+    the step's diff, notes, and verifier see the `workspace_commit`s."""
+    fixture_git(root, "init", "-q", "-b", "main")
+    objects = Path(workspace_git("rev-parse", "--path-format=absolute", "--git-common-dir")) / "objects"
+    (root / ".git" / "objects" / "info" / "alternates").write_text(f"{objects}\n", encoding="utf-8")
+
+
+PLANNER_CALL = "ci-planner "
 RUSTUP_CALL = "rustup "
 
 
@@ -2520,13 +2657,15 @@ class StepRun:
     `result` is the scope step's own process. `calls` is the shared tool log
     in invocation order — every planner and `rustup` call any step made —
     with `planner_calls` and `rustup_calls` the two projections of it.
-    `evidence_calls` is every `local_evidence.py` invocation's arguments, kept
-    apart so a receipt consultation (`scope-verify`) is visible without
-    disturbing that order. `blocking_evidence` is the list the step handed the
-    overlay, or `None` when it wrote none.
+    `evidence_calls` is every `local_evidence.py` invocation's arguments.
+    `blocking_evidence` is the list the step handed the overlay, or `None`
+    when it wrote none. `pristine` is the selection `resolve` wrote, before
+    any overlay, and `projection` the real planner's projection of the plan
+    the step finally wrote.
     """
 
-    def __init__(self, root: Path, result: subprocess.CompletedProcess, output: Path, summary: Path, call_log: Path) -> None:
+    def __init__(self, root: Path, result: subprocess.CompletedProcess, output: Path, summary: Path,
+                 call_log: Path, planner: Path) -> None:
         self.result = result
         self.summary = summary.read_text(encoding="utf-8")
         self.calls = call_log.read_text(encoding="utf-8").splitlines() if call_log.is_file() else []
@@ -2548,8 +2687,17 @@ class StepRun:
         plan_path = root / "resolved-plan.json"
         self.plan_bytes = plan_path.read_text(encoding="utf-8") if plan_path.is_file() else ""
         self.plan = json.loads(self.plan_bytes) if self.plan_bytes else {}
+        pristine_path = root / "pristine-copy.json"
+        self.pristine = pristine_path.read_text(encoding="utf-8") if pristine_path.is_file() else ""
         scope_path = root / "scope.json"
         self.scope = json.loads(scope_path.read_text(encoding="utf-8")) if scope_path.is_file() else {}
+        self.projection = (
+            json.loads(subprocess.run(
+                [str(planner), "project", "--plan", str(plan_path)],
+                capture_output=True, text=True, check=True,
+            ).stdout)
+            if self.plan_bytes else {}
+        )
 
     def summary_row(self, field: str) -> str:
         for line in self.summary.splitlines():
@@ -2560,11 +2708,29 @@ class StepRun:
     def scope_source(self) -> str:
         return self.summary_row("scope source")
 
+    def subcommand_calls(self, subcommand: str) -> list[str]:
+        return [call for call in self.planner_calls if call.split(" ", 1)[0] == subcommand]
 
-#: The scoped requests that must not take a matching pull-request receipt:
-#: each mode and the event that requests it. One test per row, because each
-#: row runs the scope job's shell.
-SCOPED_REQUEST_EVENTS = {"push": "push", "recheck": "workflow_dispatch"}
+
+#: The pinned planner's stand-in: the REAL planner behind a logging wrapper.
+#: It records every call but the launcher-free `compatibility` probe, keeps a
+#: copy of the selection `resolve` wrote, and carries the overlay fault
+#: `run_step` arms, which fires on `apply` alone.
+SCOPE_PLANNER_TRAMPOLINE = (
+    "import os, shutil, subprocess, sys\n"
+    "args = sys.argv[1:]\n"
+    "if args[:1] != ['compatibility'] and os.environ.get('TEST_CALL_LOG'):\n"
+    "    with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
+    f"        log.write({PLANNER_CALL!r} + ' '.join(args) + '\\n')\n"
+    "if os.environ.get('TEST_OVERLAY_FAILURE') and args[:1] == ['apply']:\n"
+    "    out = args[args.index('--plan-out') + 1]\n"
+    "    open(out, 'w', encoding='utf-8').write('{\"corrupt\": true}')\n"
+    "    sys.exit(7)\n"
+    "code = subprocess.run([os.environ['TEST_REAL_PLANNER'], *args], check=False).returncode\n"
+    "if code == 0 and args[:1] == ['resolve']:\n"
+    "    shutil.copyfile(args[args.index('--plan-out') + 1], 'pristine-copy.json')\n"
+    "sys.exit(code)\n"
+)
 
 
 class WorkflowScopeStepTests(unittest.TestCase):
@@ -2572,15 +2738,18 @@ class WorkflowScopeStepTests(unittest.TestCase):
 
     Every `run:` step of the job through the scope step executes, in order,
     one shell each as GitHub runs them, so a toolchain step placed ahead of
-    the receipt decision is seen — the proof that a receipt hit sets up no
-    Rust has to span that boundary. The REAL planner and evidence verifier
-    run (the workspace's, reached through a trampoline in the temp cwd, since
-    the step spells them as cwd-relative paths); `rustup` is a counting stub
-    first on PATH, since the toolchain must not be materialized by a test.
-    Only the Git repository the step diffs and verifies against is a fixture.
-    Three commits — `root`, `base`, `head` — give a pull request a resolvable
-    `base..head` and a second real base for a mismatched scope receipt; a
-    full dispatch and a scoped request (push, re-check) diff nothing.
+    the selection is seen. The REAL `ci-planner` runs (as the pinned one,
+    `BISCUIT_CI_PLANNER`, behind a logging trampoline) and so does the real
+    evidence verifier (through a trampoline in the temp cwd, since the step
+    spells it as a cwd-relative path); `rustup` is a counting stub first on
+    PATH, since the toolchain must not be materialized by a test.
+
+    The planner reads the head's tree from the workspace's object database,
+    so the fixture's three commits — `root`, `base`, `head` — are the
+    workspace's own `HEAD` tree with one edit each, written there with no ref
+    (`workspace_commit`); the fixture repository the step runs in reads those
+    objects. A pull request diffs `base..head`; a full dispatch and a scoped
+    request (push, re-check) diff nothing.
 
     The step runs under the Bash that `resolve_step_bash` found, never a bare
     `bash` from PATH; `BISCUIT_TEST_BASH` names one explicitly and is then the
@@ -2603,6 +2772,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
             ),
             locate=lambda tool: STEP_BASH if tool == "bash" else shutil.which(tool),
         )
+        cls.planner = real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY)
         steps = job_run_steps(WORKFLOW, "scope")
         names = [step.name for step in steps]
         if SCOPE_STEP not in names:
@@ -2623,8 +2793,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
         event: str,
         *,
         mode: str | None = None,
-        pr_base: str | None = None,
-        scope_receipt=None,
         validation_receipt: bool = False,
         evidence: Sequence[dict] | None = None,
         expect_failure: bool = False,
@@ -2640,35 +2808,34 @@ class WorkflowScopeStepTests(unittest.TestCase):
         `mode` is the validation job's `mode` output (`MODE`); it defaults to
         the one the event resolves to (`pull_request`, `push`, and `full` for a
         `workflow_dispatch`), so a main re-check is `workflow_dispatch` with
-        `mode="recheck"`. `pr_base="FIRST"` makes the pull request's base the
-        fixture's first commit rather than the `base` a receipt binds.
+        `mode="recheck"`.
 
-        `seed(root) -> (first, base, head)` builds that repository; the default
-        is `seed_repository`, and every receipt fixture depends on the paths it
+        `seed() -> (first, base, head)` writes the commits; the default is
+        `seed_commits`, and every receipt fixture depends on the paths it
         commits, so a test needing other history supplies its own.
 
-        `scope_receipt(root, base, head) -> str` is attached to `head` under
-        `refs/notes/ci-local/scope` before the steps run; `validation_receipt`
-        publishes a complete passing macOS L1 receipt for the source package
-        so the accepted-cells path is exercised, and `evidence` publishes one
-        receipt per entry with `publish_validation_receipt`'s keyword
-        arguments (environment, outcome, mutate).
+        `validation_receipt` publishes a complete passing macOS L1 receipt for
+        the source package so the accepted-cells path is exercised, and
+        `evidence` publishes one receipt per entry with
+        `publish_validation_receipt`'s keyword arguments (environment,
+        outcome, mutate).
 
         `verifier_failure` breaks only `local_evidence.py verify` (the
         trampoline's other subcommands stay real): a digit string is the exit
         code it dies with, `"garbage"` prints a non-JSON line and exits 0.
-        `overlay_failure` breaks only the planner's `--apply-to` form: it
-        clobbers the `--plan-out` target and exits 7, so a step that let the
-        overlay write straight into `resolved-plan.json` would hand the
-        fan-out a corrupt plan. `all_environments` is the `ci:all-os` label on
-        the pull request (`ALL_ENVIRONMENTS`, `true` or `false` as GitHub
-        renders it). `authority` is the validation job's `authority` output
-        (`AUTHORITY`); `notes` is what an unconfigured repository reads, and
-        `None` leaves it unset, as when that reading never ran.
+        `overlay_failure` breaks only the planner's `apply`: it clobbers the
+        `--plan-out` target and exits 7, so a step that let the overlay write
+        straight into `resolved-plan.json` would hand the fan-out a corrupt
+        plan. `all_environments` is the `ci:all-os` label on the pull request
+        (`ALL_ENVIRONMENTS`, `true` or `false` as GitHub renders it).
+        `authority` is the validation job's `authority` output (`AUTHORITY`);
+        `notes` is what an unconfigured repository reads, and `None` leaves it
+        unset, as when that reading never ran.
         """
         with tempfile.TemporaryDirectory(prefix="ci-scope-step-") as temporary:
             root = Path(temporary).resolve()
-            first, base, head = (seed or self.seed_repository)(root)
+            fixture_repository(root)
+            first, base, head = (seed or self.seed_commits)()
             scripts = root / "scripts" / "ci"
             scripts.mkdir(parents=True)
             # The diff parser is a real file, not a trampoline: it is the
@@ -2685,47 +2852,32 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 f"runpy.run_path({str(ROOT / 'scripts' / 'ci' / 'evidence_client.py')!r}, run_name='__main__')\n",
                 encoding="utf-8",
             )
-            for tool in ("affected_scope.py", "local_evidence.py"):
-                real = ROOT / "scripts" / "ci" / tool
-                # The planner trampoline records every invocation in the
-                # shared call log: on a scope hit the proof is that it was
-                # never invoked for selection, and on a miss that the
-                # toolchain was set up before it. Both trampolines carry an
-                # evidence-processing fault, armed by `run_step`, that fires
-                # on exactly one subcommand.
-                if tool == "affected_scope.py":
-                    fault = (
-                        "import os, sys\n"
-                        "if os.environ.get('TEST_CALL_LOG'):\n"
-                        "    with open(os.environ['TEST_CALL_LOG'], 'a', encoding='utf-8') as log:\n"
-                        f"        log.write({PLANNER_CALL!r} + ' '.join(sys.argv[1:]) + '\\n')\n"
-                        "if os.environ.get('TEST_OVERLAY_FAILURE') and '--apply-to' in sys.argv:\n"
-                        "    out = sys.argv[sys.argv.index('--plan-out') + 1]\n"
-                        "    open(out, 'w', encoding='utf-8').write('{\"corrupt\": true}')\n"
-                        "    sys.exit(7)\n"
-                    )
-                else:
-                    fault = (
-                        "import os, sys\n"
-                        "if os.environ.get('TEST_EVIDENCE_LOG'):\n"
-                        "    with open(os.environ['TEST_EVIDENCE_LOG'], 'a', encoding='utf-8') as log:\n"
-                        "        log.write(' '.join(sys.argv[1:]) + '\\n')\n"
-                        "mode = os.environ.get('TEST_VERIFIER_FAILURE')\n"
-                        "if mode and sys.argv[1:2] == ['verify']:\n"
-                        "    if mode == 'garbage':\n"
-                        "        print('not json {')\n"
-                        "        sys.exit(0)\n"
-                        "    sys.exit(int(mode))\n"
-                    )
-                (scripts / tool).write_text(
-                    "import runpy\n" + fault
-                    + f"runpy.run_path({str(real)!r}, run_name='__main__')\n",
-                    encoding="utf-8",
-                )
+            # The verifier trampoline logs every invocation and carries an
+            # evidence-processing fault, armed by `run_step`, that fires on
+            # exactly one subcommand.
+            (scripts / "local_evidence.py").write_text(
+                "import runpy\n"
+                "import os, sys\n"
+                "if os.environ.get('TEST_EVIDENCE_LOG'):\n"
+                "    with open(os.environ['TEST_EVIDENCE_LOG'], 'a', encoding='utf-8') as log:\n"
+                "        log.write(' '.join(sys.argv[1:]) + '\\n')\n"
+                "mode = os.environ.get('TEST_VERIFIER_FAILURE')\n"
+                "if mode and sys.argv[1:2] == ['verify']:\n"
+                "    if mode == 'garbage':\n"
+                "        print('not json {')\n"
+                "        sys.exit(0)\n"
+                "    sys.exit(int(mode))\n"
+                f"runpy.run_path({str(ROOT / 'scripts' / 'ci' / 'local_evidence.py')!r}, run_name='__main__')\n",
+                encoding="utf-8",
+            )
+            (root / "planner-trampoline.py").write_text(SCOPE_PLANNER_TRAMPOLINE, encoding="utf-8")
+            pinned = root / "planner-trampoline"
+            pinned.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$0.py" "$@"\n', encoding="utf-8")
+            pinned.chmod(0o755)
             shutil.copyfile(ROOT / "rust-toolchain.toml", root / "rust-toolchain.toml")
             # The toolchain invocation counter. A real `rustup show` would
             # install the pinned toolchain on a bare host, which is exactly
-            # the cost the receipt path must never pay, so the stub records
+            # the cost a reused selection must never pay, so the stub records
             # the call and does nothing else.
             stubs = root / "bin"
             stubs.mkdir()
@@ -2736,10 +2888,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
                 encoding="utf-8",
             )
             rustup.chmod(0o755)
-            if scope_receipt is not None:
-                self.receipt_event = event
-                fixture_git(root, "notes", "--ref", SCOPE_REF, "add", "-f", "-m",
-                            scope_receipt(root, base, head), head)
             for receipt in ([{}] if validation_receipt else []) + list(evidence or []):
                 self.publish_validation_receipt(root, base, head, **receipt)
             output = root / "github-output"
@@ -2748,7 +2896,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
             summary.touch()
 
             environment = clean_policy_environment()
-            for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"):
+            for key in GIT_LOCATION_VARIABLES:
                 environment.pop(key, None)
             environment.update(
                 {
@@ -2758,14 +2906,19 @@ class WorkflowScopeStepTests(unittest.TestCase):
                     # Actions always sets it; the verifier names it as the
                     # repository whose hosted artifacts back an observation.
                     "GITHUB_REPOSITORY": "owner/repo",
+                    "GITHUB_REPOSITORY_ID": REPOSITORY_ID,
+                    "INTEGRATION_REF": INTEGRATION_REF,
                     # Actions sets it too; a scoped request names its plan
                     # artifacts after it.
                     "GITHUB_RUN_ATTEMPT": "1",
                     "TEST_CALL_LOG": str(call_log),
                     "TEST_EVIDENCE_LOG": str(root / "evidence-calls.log"),
+                    "TEST_REAL_PLANNER": str(self.planner),
+                    # What the job's setup action exports.
+                    "BISCUIT_CI_PLANNER": str(pinned),
                     "EVENT_NAME": event,
-                    # The planner reads workspace metadata and CI policy
-                    # from `--repo`; the fixture holds only the history.
+                    # The planner reads workspace metadata, CI policy, and the
+                    # commits from `--repo`; the fixture holds only the refs.
                     "GITHUB_WORKSPACE": str(ROOT),
                     "RUNNER_TEMP": str(root),
                     # A manual run defaults to the explicit full dispatch.
@@ -2774,11 +2927,10 @@ class WorkflowScopeStepTests(unittest.TestCase):
                     "PUSH_HEAD": head,
                     "PR_BASE": base if event == "pull_request" else "",
                     "PR_HEAD": head if event == "pull_request" else "",
+                    "PR_NUMBER": "7" if event == "pull_request" else "",
                     "ALL_ENVIRONMENTS": "true" if all_environments else "false",
                 }
             )
-            if pr_base == "FIRST":
-                environment["PR_BASE"] = first
             if authority is not None:
                 environment["AUTHORITY"] = authority
             if verifier_failure is not None:
@@ -2820,7 +2972,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
                             outputs.setdefault(step.id, {})[key] = value
                 if result.returncode != 0 and not step.continue_on_error:
                     break
-            run = StepRun(root, result, output, summary, call_log)
+            run = StepRun(root, result, output, summary, call_log, self.planner)
             if expect_failure:
                 self.assertNotEqual(0, result.returncode, result.stdout + result.stderr)
                 return run
@@ -2830,27 +2982,17 @@ class WorkflowScopeStepTests(unittest.TestCase):
             return run
 
     @staticmethod
-    def seed_repository(root: Path) -> tuple[str, str, str]:
-        fixture_git(root, "init", "-q", "-b", "main")
-        (root / "README.md").write_text("zero\n", encoding="utf-8")
-        fixture_git(root, "add", "README.md")
-        fixture_git(root, "commit", "-q", "-m", "first")
-        first = fixture_git(root, "rev-parse", "HEAD")
-        (root / "README.md").write_text("one\n", encoding="utf-8")
-        fixture_git(root, "commit", "-q", "-am", "base")
-        base = fixture_git(root, "rev-parse", "HEAD")
+    def seed_commits() -> tuple[str, str, str]:
         # `base..head` changes only Rust source. A changed non-source file
-        # makes every planner run scan the whole workspace for its readers
-        # (about 3 s), which no test of this step is about.
-        source = root / SOURCE_FILE
-        source.parent.mkdir(parents=True)
-        source.write_text("pub fn fixture() {}\n", encoding="utf-8")
-        fixture_git(root, "add", "-A")
-        fixture_git(root, "commit", "-q", "-m", "head")
-        return first, base, fixture_git(root, "rev-parse", "HEAD")
+        # makes every planner run scan the whole workspace for its readers,
+        # which no test of this step is about.
+        first = workspace_commit(None, {"README.md": "zero\n"}, "first")
+        base = workspace_commit(first, {"README.md": "one\n"}, "base")
+        head = workspace_commit(base, {SOURCE_FILE: "pub fn fixture() {}\n"}, "head")
+        return first, base, head
 
     @staticmethod
-    def seed_deletion_and_rename(root: Path) -> tuple[str, str, str]:
+    def seed_deletion_and_rename() -> tuple[str, str, str]:
         """`base..head` deletes one Rust file and renames another.
 
         The two shapes the boundary must keep apart. A deletion has to reach
@@ -2858,25 +3000,19 @@ class WorkflowScopeStepTests(unittest.TestCase):
         nothing at all, because a changed path that does not exist and was
         never reported deleted is precisely the ambiguity `--deleted` removes.
         """
-        fixture_git(root, "init", "-q", "-b", "main")
-        (root / "README.md").write_text("zero\n", encoding="utf-8")
-        fixture_git(root, "add", "README.md")
-        fixture_git(root, "commit", "-q", "-m", "first")
-        first = fixture_git(root, "rev-parse", "HEAD")
-        source = root / SOURCE_FILE
-        source.parent.mkdir(parents=True)
-        source.write_text("pub fn fixture() {}\n", encoding="utf-8")
-        (root / DELETED_FILE).write_text("pub fn gone() {}\n", encoding="utf-8")
-        (root / RENAMED_FROM).write_text("pub fn moved() {}\n", encoding="utf-8")
-        fixture_git(root, "add", "-A")
-        fixture_git(root, "commit", "-q", "-m", "base")
-        base = fixture_git(root, "rev-parse", "HEAD")
-        source.write_text("pub fn fixture() { let _ = 1; }\n", encoding="utf-8")
-        fixture_git(root, "rm", "-q", DELETED_FILE)
-        fixture_git(root, "mv", RENAMED_FROM, RENAMED_TO)
-        fixture_git(root, "add", "-A")
-        fixture_git(root, "commit", "-q", "-m", "head")
-        return first, base, fixture_git(root, "rev-parse", "HEAD")
+        first = workspace_commit(None, {"README.md": "zero\n"}, "first")
+        base = workspace_commit(first, {
+            SOURCE_FILE: "pub fn fixture() {}\n",
+            DELETED_FILE: "pub fn gone() {}\n",
+            RENAMED_FROM: "pub fn moved() {}\n",
+        }, "base")
+        head = workspace_commit(base, {
+            SOURCE_FILE: "pub fn fixture() { let _ = 1; }\n",
+            DELETED_FILE: None,
+            RENAMED_FROM: None,
+            RENAMED_TO: "pub fn moved() {}\n",
+        }, "head")
+        return first, base, head
 
     # -- receipts ------------------------------------------------------------
 
@@ -2891,39 +3027,14 @@ class WorkflowScopeStepTests(unittest.TestCase):
             raise AssertionError(f"{name} {' '.join(args)} failed: {result.stderr}")
         return result.stdout
 
-    #: The event the receipt under construction is planned for: `run_step`
-    #: sets it to the event it is about to run, as the hook plans for the
-    #: event the push will trigger. A receipt for another event must miss.
-    receipt_event: str | None = None
-
-    def planned_documents(self, root: Path, base: str, head: str) -> tuple[dict, dict]:
-        """The real planner's plan and projection for the fixture's `base..head`."""
-        event_args = ["--event", self.receipt_event] if self.receipt_event else []
-        projection = json.loads(self.tool(
-            root, "affected_scope.py", "--plan-out", "receipt-plan.json",
-            "--base", base, "--head", head, *event_args, "--", SOURCE_FILE,
-        ))
-        plan = json.loads((root / "receipt-plan.json").read_text(encoding="utf-8"))
-        (root / "tool-calls.log").unlink(missing_ok=True)
-        return plan, projection
-
-    def local_scope_receipt(self, root: Path, base: str, head: str, mutate=None) -> str:
-        """A scope receipt for `base..head` whose free text names its origin.
-
-        The marker is what proves the handoff: the planner never writes it, so
-        its presence in the step's outputs shows the receipt was used.
-        """
-        plan, projection = self.planned_documents(root, base, head)
-        plan["preflight_reason"] = SCOPE_MARKER
-        projection["preflight_reason"] = SCOPE_MARKER
-        if mutate is not None:
-            mutate(plan, projection)
-        (root / "receipt-plan.json").write_text(schema.canonical(plan), encoding="utf-8")
-        (root / "receipt-scope.json").write_text(schema.canonical(projection), encoding="utf-8")
-        return self.tool(
-            root, "local_evidence.py", "scope-record", "--plan", "receipt-plan.json",
-            "--scope", "receipt-scope.json", "--base", base, "--head", head,
-        ).strip()
+    def planned_plan(self, root: Path, base: str, head: str) -> dict:
+        """The real planner's plan for the fixture's `base..head`."""
+        subprocess.run(
+            [str(self.planner), "select", "--repo", str(ROOT), "--plan-out", "receipt-plan.json",
+             "--base", base, "--head", head, "--", SOURCE_FILE],
+            cwd=root, capture_output=True, text=True, check=True,
+        )
+        return json.loads((root / "receipt-plan.json").read_text(encoding="utf-8"))
 
     def publish_validation_receipt(
         self,
@@ -2942,7 +3053,7 @@ class WorkflowScopeStepTests(unittest.TestCase):
         `mutate(document)` edits the recorded receipt before it is attached,
         for notes the verifier must refuse.
         """
-        plan, _ = self.planned_documents(root, base, head)
+        plan = self.planned_plan(root, base, head)
         (root / "validation-plan.json").write_text(schema.canonical(plan), encoding="utf-8")
         stage_root = root / "stage" / environment
         stage = stage_root / "L1"
@@ -2984,20 +3095,40 @@ class WorkflowScopeStepTests(unittest.TestCase):
         # the toolchain, and says it ran no verifier rather than `none`.
         self.assertEqual(["rustup show"], run.rustup_calls)
         self.assertEqual("n/a (workflow_dispatch runs no verifier)", run.summary_row("validation environments"))
+        self.assertEqual("CI (full dispatch); selection calculated "
+            "(unpublishable: the request (manual-full) calculates without shared lookup)", run.scope_source())
 
     def test_a_pull_request_diffs_its_base_and_head(self) -> None:
         run = self.run_step("pull_request")
         self.assertEqual("false", run.outputs["full_scope"])
         self.assertNotEqual(NULL_OID, run.plan["base"])
+        self.assertEqual(f"CI (pull request diff); {CALCULATED}", run.scope_source())
+
+    def test_the_context_and_the_selection_share_one_request(self) -> None:
+        # `resolve` rebuilds the context from its own flags and refuses a
+        # context file that differs, so both must be handed the same request.
+        run = self.run_step("pull_request")
+        (context,) = run.subcommand_calls("context")
+        (resolve,) = run.subcommand_calls("resolve")
+        for call in (context, resolve):
+            arguments = call.split()
+            self.assertEqual(REPOSITORY_ID, arguments[arguments.index("--repository-id") + 1], call)
+            self.assertEqual(INTEGRATION_REF, arguments[arguments.index("--integration-ref") + 1], call)
+            self.assertEqual(str(ROOT), arguments[arguments.index("--repo") + 1], call)
+        self.assertEqual(
+            context.split("--repository-id", 1)[1],
+            resolve.split("--repository-id", 1)[1],
+            "the request after the command's own options is the same",
+        )
 
     def assert_uncertified_scoped_plan(self, run: StepRun) -> None:
         """A scoped request planned as `push` through the anchored path, every
         environment in full because the authority certifies no anchors: no
-        diff, no file list, and no receipt consulted."""
+        diff and no file list."""
         self.assertEqual(UNCERTIFIED_SCOPE_SOURCE, run.scope_source())
         self.assertEqual(NULL_OID, run.plan["base"])
         self.assertEqual("push", run.plan["event"])
-        selection = [call for call in run.planner_calls if "--apply-to" not in call]
+        selection = run.subcommand_calls("resolve")
         self.assertEqual(1, len(selection), run.planner_calls)
         arguments = selection[0].split()
         self.assertEqual("push", arguments[arguments.index("--event") + 1], selection[0])
@@ -3010,11 +3141,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertNotIn("--anchors", arguments)
         self.assertNotIn("--deleted", arguments)
         self.assertNotIn("--", arguments, "a scoped plan carries no file list")
-        self.assertNotIn(
-            "scope-verify",
-            [call.split()[0] for call in run.evidence_calls],
-            "a scoped request never consults a scope receipt",
-        )
 
     def test_a_scoped_push_plans_every_push_environment_without_a_diff(self) -> None:
         # Neither `notes` nor `paused` certifies coverage anchors, so the
@@ -3023,16 +3149,22 @@ class WorkflowScopeStepTests(unittest.TestCase):
             with self.subTest(authority=authority):
                 run = self.run_step("push", authority=authority)
                 self.assert_uncertified_scoped_plan(run)
+                self.assertEqual(["rustup show"], run.rustup_calls)
 
     def assert_recheck_planned_as_scoped_push(self, authority: str) -> None:
         push = self.run_step("push", authority=authority)
         recheck = self.run_step("workflow_dispatch", mode="recheck", authority=authority)
         self.assert_uncertified_scoped_plan(recheck)
         self.assertEqual(push.outputs["full_scope"], recheck.outputs["full_scope"])
-        # Each run has its own fixture history, so only the head differs.
+        # The admitted mode is part of the planning context and nothing else:
+        # with it removed, each planner call is the push's, up to the head
+        # (each run has its own fixture history).
+        for call in (*recheck.subcommand_calls("context"), *recheck.subcommand_calls("resolve")):
+            self.assertIn("--request-mode recheck", call)
         self.assertEqual(
             [call.replace(push.plan["head"], "HEAD") for call in push.planner_calls],
-            [call.replace(recheck.plan["head"], "HEAD") for call in recheck.planner_calls],
+            [call.replace(recheck.plan["head"], "HEAD").replace(" --request-mode recheck", "")
+             for call in recheck.planner_calls],
         )
         self.assertEqual(
             [(cell["package"], cell["environment"], cell["gate"], cell["execution"]) for cell in push.plan["cells"]],
@@ -3044,6 +3176,16 @@ class WorkflowScopeStepTests(unittest.TestCase):
 
     def test_a_recheck_is_planned_exactly_as_a_scoped_push_while_paused(self) -> None:
         self.assert_recheck_planned_as_scoped_push("paused")
+
+    def test_the_all_os_label_plans_every_environment(self) -> None:
+        # On PR #112 a carried scope stood in for `ci:all-os`, and Windows and
+        # WSL2 were deferred although the label was set.
+        run = self.run_step("pull_request", all_environments=True)
+        self.assertEqual(f"CI (ci:all-os plans every environment); {CALCULATED}",
+                         run.scope_source())
+        (selection,) = run.subcommand_calls("resolve")
+        self.assertIn("--all-environments", selection)
+        self.assertEqual([], run.plan.get("deferred_environments", []), "nothing deferred")
 
     def test_a_pull_request_declares_every_deletion_to_the_planner(self) -> None:
         run = self.run_step("pull_request", seed=self.seed_deletion_and_rename)
@@ -3078,121 +3220,47 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertNotIn(RENAMED_FROM, changed)
         self.assertNotIn(RENAMED_FROM, inventory["deleted"])
 
-    # -- local scope evidence (2026-09-10 spec R3) ---------------------------
-
-    def test_a_matching_scope_receipt_is_the_plan_and_the_planner_never_runs(self) -> None:
-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt)
-        self.assertEqual([], run.planner_calls, "the planner ran although the receipt matched")
-        self.assertEqual([], run.rustup_calls, "a receipt hit needs no Rust, so no step may set up the toolchain (R9)")
-        self.assertEqual(f"local ({SCOPE_REF} @ {run.plan['head'][:9]})", run.scope_source())
-        self.assertEqual(SCOPE_MARKER, run.outputs["preflight_reason"])
-        self.assertEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-        # `test-toolkit` rides along as the archive-path guard's lint-only
-        # owner: the changed file is Rust, which is source the guard scans.
-        self.assertEqual(
-            ["biscuit-hash", "test-toolkit"],
-            [entry["package"] for entry in run.plan["packages"]],
-        )
-        self.assertEqual("true", run.outputs["has_packages"])
-
-    def test_the_written_plan_is_byte_identical_to_the_receipts(self) -> None:
-        receipts: dict = {}
-
-        def remember(root: Path, base: str, head: str) -> str:
-            receipts["text"] = self.local_scope_receipt(root, base, head)
-            return receipts["text"]
-
-        run = self.run_step("pull_request", scope_receipt=remember)
-        receipt = json.loads(receipts["text"])
-        self.assertEqual(schema.canonical(receipt["plan"]), run.plan_bytes)
-        self.assertEqual(receipt["scope"], run.scope)
-        # Either document could serve: the carried projection is exactly what
-        # projecting the carried plan yields, so a hit with no evidence and a
-        # hit with evidence read the same shape.
-        self.assertEqual(receipt["scope"], legacy_scope_document(receipt["plan"]))
-
-    def test_the_all_os_label_plans_every_environment_despite_a_matching_receipt(self) -> None:
-        # A receipt is planned for the event's own environments, so it can
-        # never stand in for `ci:all-os`; on PR #112 one did, and Windows and
-        # WSL2 were deferred although the label was set.
-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt, all_environments=True)
-        self.assertEqual("CI (ci:all-os plans every environment)", run.scope_source())
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-        self.assertIn("--all-environments", run.planner_calls[0])
-        self.assertEqual([], run.plan.get("deferred_environments", []), "nothing deferred")
-
-    def test_a_receipt_for_another_base_falls_back_with_its_code(self) -> None:
-        run = self.run_step("pull_request", pr_base="FIRST", scope_receipt=self.local_scope_receipt)
-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-base-mismatch:"), run.scope_source())
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-        self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-
-    def check_scoped_request_ignores_receipt(self, mode: str) -> None:
-        """A scoped request never consults a matching receipt."""
-        # The receipt binds exactly this `base..head` for the `push` event, as
-        # the hook published one before receipts became pull-request only. A
-        # scoped request plans from its anchors and must not take it.
-        event = SCOPED_REQUEST_EVENTS[mode]
-
-        def push_receipt(root: Path, base: str, head: str) -> str:
-            self.receipt_event = "push"
-            return self.local_scope_receipt(root, base, head)
-
-        run = self.run_step(event, mode=mode, scope_receipt=push_receipt)
-        self.assert_uncertified_scoped_plan(run)
-        self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-        self.assertEqual(["rustup show"], run.rustup_calls)
-
-    def test_every_scoped_request_has_its_own_receipt_test(self) -> None:
-        assert_rows_have_tests(self, "test_scoped_request_ignores_receipt", SCOPED_REQUEST_EVENTS)
-
-    def test_a_missing_receipt_falls_back_with_its_code(self) -> None:
-        run = self.run_step("pull_request")
-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-missing:"), run.scope_source())
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-
     # -- the toolchain is set up only for selection (2026-09-10 spec R9) -----
 
-    def test_a_receipt_miss_sets_up_the_toolchain_once_before_selection(self) -> None:
+    def test_a_calculated_selection_sets_up_the_toolchain_once_before_it(self) -> None:
         run = self.run_step("pull_request")
         self.assertEqual(["rustup show"], run.rustup_calls)
-        # Order, from the shared log: the toolchain first, then the one
-        # selection run that needs it, and nothing in between.
-        self.assertEqual(2, len(run.calls), run.calls)
-        self.assertEqual("rustup show", run.calls[0])
-        self.assertTrue(run.calls[1].startswith(PLANNER_CALL), run.calls)
-        self.assertNotIn("--apply-to", run.calls[1])
+        # Order, from the shared log: the context (which reads no Cargo
+        # metadata) first, then the toolchain, then the one selection run that
+        # needs it, and nothing in between.
+        self.assertEqual(3, len(run.calls), run.calls)
+        self.assertTrue(run.calls[0].startswith(PLANNER_CALL + "context "), run.calls)
+        self.assertEqual("rustup show", run.calls[1])
+        self.assertTrue(run.calls[2].startswith(PLANNER_CALL + "resolve "), run.calls)
+        self.assertIn("calculated (", run.scope_source())
 
-    def test_a_hit_with_accepted_evidence_sets_up_no_toolchain_and_reports_the_reuse(self) -> None:
-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt, validation_receipt=True)
+    # -- the summary's evidence provenance (2026-09-10 spec R9, AC15) --------
+
+    def test_accepted_evidence_is_reused_and_reported(self) -> None:
+        run = self.run_step("pull_request", validation_receipt=True)
         self.assertEqual(["reuse"], self.reused_l1(run))
-        self.assertEqual([], run.rustup_calls, "verify --cells and --apply-to are Python; no step may set up Rust")
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-        self.assertIn("--apply-to", run.planner_calls[0])
+        self.assertEqual(["rustup show"], run.rustup_calls, "only the selection sets up Rust")
+        self.assertEqual(1, len(run.subcommand_calls("apply")), run.planner_calls)
         self.assertEqual("consulted: macos-latest; matched: macos-latest", run.summary_row("validation environments"))
         # No check rides on the macOS pass: check is a single-environment gate
         # hosted on Linux (fixes/2026-09-18-ci-cadence, decision 3).
         self.assertEqual("1: biscuit-hash/macos-latest/L1", run.summary_row("reused passing cells"))
         self.assertEqual("none", run.summary_row("cells retained (evidence incomplete or rejected)"))
 
-    # -- the summary's evidence provenance (2026-09-10 spec R9, AC15) --------
-
     def test_all_rejected_evidence_still_publishes_its_rejections(self) -> None:
         def interrupted(document: dict) -> None:
             document["completion"] = "interrupted"
 
-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt,
-                            evidence=[{"mutate": interrupted}])
+        run = self.run_step("pull_request", evidence=[{"mutate": interrupted}])
         rejections = run.plan["evidence_rejections"]
         self.assertEqual(1, len(rejections), rejections)
         self.assertTrue(rejections[0].startswith("incomplete-run: the macos-latest run is interrupted"), rejections)
         self.assertEqual([], run.plan["accepted_evidence"])
         self.assertEqual(["execute"], self.reused_l1(run))
         # The refusal reached the plan through the overlay, with nothing to
-        # accept, and selection still never ran.
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-        self.assertIn("--apply-to", run.planner_calls[0])
-        self.assertEqual([], run.rustup_calls)
+        # accept, after the one selection.
+        self.assertEqual(1, len(run.subcommand_calls("resolve")), run.planner_calls)
+        self.assertEqual(1, len(run.subcommand_calls("apply")), run.planner_calls)
         self.assertEqual("consulted: macos-latest; matched: none", run.summary_row("validation environments"))
         self.assertEqual("none", run.summary_row("reused passing cells"))
         self.assertEqual("1 rejection(s): incomplete-run (1)", run.summary_row("cells retained (evidence incomplete or rejected)"))
@@ -3200,7 +3268,6 @@ class WorkflowScopeStepTests(unittest.TestCase):
     def test_passing_cells_are_reused_and_failing_cells_are_retained(self) -> None:
         run = self.run_step(
             "pull_request",
-            scope_receipt=self.local_scope_receipt,
             evidence=[{"environment": "macos-latest", "outcome": "pass"},
                       {"environment": "ubuntu-latest", "outcome": "fail"}],
         )
@@ -3215,74 +3282,11 @@ class WorkflowScopeStepTests(unittest.TestCase):
         # hosted on Linux (fixes/2026-09-18-ci-cadence, decision 3).
         self.assertEqual("1: biscuit-hash/macos-latest/L1", run.summary_row("reused passing cells"))
         self.assertEqual("1 rejection(s): failed-cell (1)", run.summary_row("cells retained (evidence incomplete or rejected)"))
-        self.assertEqual([], run.rustup_calls)
-
-    def test_a_receipt_declaring_another_head_or_tree_falls_back(self) -> None:
-        def other_head(root: Path, base: str, head: str) -> str:
-            document = json.loads(self.local_scope_receipt(root, base, head))
-            document["head"] = base
-            return schema.canonical(document)
-
-        def other_tree(root: Path, base: str, head: str) -> str:
-            document = json.loads(self.local_scope_receipt(root, base, head))
-            document["tree"] = fixture_git(root, "rev-parse", f"{base}^{{tree}}")
-            return schema.canonical(document)
-
-        for label, receipt, code in (
-            ("head", other_head, "scope-head-mismatch"),
-            ("tree", other_tree, "scope-tree-mismatch"),
-        ):
-            with self.subTest(label):
-                run = self.run_step("pull_request", scope_receipt=receipt)
-                self.assertTrue(run.scope_source().startswith(f"CI fallback ({code}:"), run.scope_source())
-                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-                self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-
-    def test_a_receipt_planned_for_another_event_falls_back(self) -> None:
-        # A plan schedules the environments of the event it was planned for,
-        # so a push-event receipt (Windows planned, say) cannot stand in for a
-        # pull request, and one planned with no event at all cannot either.
-        def push_receipt(root: Path, base: str, head: str) -> str:
-            self.receipt_event = "push"
-            return self.local_scope_receipt(root, base, head)
-
-        def eventless_receipt(root: Path, base: str, head: str) -> str:
-            self.receipt_event = None
-            return self.local_scope_receipt(root, base, head)
-
-        for label, receipt in (("push", push_receipt), ("none", eventless_receipt)):
-            with self.subTest(label):
-                run = self.run_step("pull_request", scope_receipt=receipt)
-                self.assertTrue(
-                    run.scope_source().startswith("CI fallback (scope-event-mismatch:"),
-                    run.scope_source(),
-                )
-                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-                self.assertEqual("pull_request", run.plan["event"])
-                self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-                self.assertIn("--event pull_request", run.planner_calls[0])
-
-    def test_a_receipt_of_another_schema_version_falls_back(self) -> None:
-        def future(root: Path, base: str, head: str) -> str:
-            document = json.loads(self.local_scope_receipt(root, base, head))
-            document["schema_version"] = 99
-            return schema.canonical(document)
-
-        run = self.run_step("pull_request", scope_receipt=future)
-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-schema:"), run.scope_source())
-
-    def test_a_full_dispatch_never_consults_the_receipt(self) -> None:
-        run = self.run_step("workflow_dispatch", scope_receipt=self.local_scope_receipt)
-        self.assertEqual("CI (a full dispatch ignores local scope)", run.scope_source())
-        self.assertNotIn("scope-verify", [call.split()[0] for call in run.evidence_calls])
-        self.assertEqual("true", run.outputs["full_scope"])
-        self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
+        self.assertEqual(["rustup show"], run.rustup_calls)
 
     def test_dispatch_ignores_published_validation_outcomes(self) -> None:
         run = self.run_step(
             "workflow_dispatch",
-            scope_receipt=self.local_scope_receipt,
             evidence=[{"environment": "macos-latest", "outcome": "pass"},
                       {"environment": "ubuntu-latest", "outcome": "fail"}],
             verifier_failure="7",
@@ -3293,67 +3297,21 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertEqual([], run.plan["accepted_evidence"])
         self.assertEqual("n/a (workflow_dispatch runs no verifier)",
                          run.summary_row("validation environments"))
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-        self.assertNotIn("--apply-to", run.planner_calls[0])
+        self.assertEqual(1, len(run.subcommand_calls("resolve")), run.planner_calls)
+        self.assertEqual([], run.subcommand_calls("apply"), run.planner_calls)
+        self.assertEqual([], [call for call in run.evidence_calls if call.startswith("verify ")])
 
-    def test_scope_hit_projects_the_plan_instead_of_stale_legacy_scheduling(self) -> None:
-        def stale_projection(root: Path, base: str, head: str) -> str:
-            document = json.loads(self.local_scope_receipt(root, base, head))
-            document["scope"]["scheduled_areas"] = []
-            document["scope"]["area_rows"] = {}
-            return schema.canonical(document)
+    # -- validation evidence on top of the selection (review-2) --------------
 
-        run = self.run_step("pull_request", scope_receipt=stale_projection)
-        self.assertEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-        self.assertEqual([], run.planner_calls)
-        self.assertEqual([], run.rustup_calls)
-        self.assertEqual(legacy_scope_document(run.plan), run.scope)
-        self.assertTrue(run.scope["area_rows"])
-        self.assertTrue(run.scope["scheduled_areas"])
-
-    def test_a_receipt_from_before_the_environment_lists_retired_still_hits(self) -> None:
-        # Same plan version, plus the two projections Phase 8 retired: the
-        # step must reuse the carried plan and publish a projection without them.
-        def pre_retirement(root: Path, base: str, head: str) -> str:
-            document = json.loads(self.local_scope_receipt(root, base, head))
-            document["scope"]["matrix"] = [{"package": "biscuit-hash", "native_environments": []}]
-            document["scope"]["area_matrix"] = {"biscuit-hash": {"include": []}}
-            return schema.canonical(document)
-
-        run = self.run_step("pull_request", scope_receipt=pre_retirement)
-        self.assertEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-        self.assertEqual([], run.planner_calls, "a matching receipt is never re-selected")
-        self.assertEqual(legacy_scope_document(run.plan), run.scope)
-        self.assertNotIn("matrix", run.scope)
-        self.assertNotIn("area_matrix", run.scope)
-        self.assertEqual("true", run.outputs["has_packages"])
-
-    def test_malformed_scope_notes_recalculate_through_the_real_step(self) -> None:
-        for malformed in ("{broken json", "[]"):
-            with self.subTest(note=malformed):
-                run = self.run_step(
-                    "pull_request",
-                    scope_receipt=lambda root, base, head: malformed,
-                )
-                self.assertTrue(run.scope_source().startswith("CI fallback (scope-malformed:"),
-                                run.scope_source())
-                self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-                self.assertEqual(["rustup show"], run.rustup_calls)
-                self.assertNotEqual(SCOPE_MARKER, run.plan["preflight_reason"])
-                self.assertTrue(run.plan["cells"])
-                self.assertFalse(any(cell["execution"] == "reuse" for cell in run.plan["cells"]))
-
-    # -- validation evidence on top of scope (review-2, "still recomputed") --
-
-    #: What applying evidence may change. Everything else on the carried plan
-    #: — selection, targets, features, environments, policy — must reach the
-    #: fan-out byte-for-byte as the hook resolved it.
+    #: What applying evidence may change. Everything else on the selection —
+    #: areas, targets, features, environments, policy — must reach the
+    #: fan-out byte-for-byte as `resolve` wrote it.
     EVIDENCE_PLAN_FIELDS = (
         "accepted_evidence", "evidence_rejections", "prohibited_cells", "job_estimate",
         "change_class", "preflight_os", "preflight_reason",
         # A cell satisfied by evidence stops demanding its build, and a record
         # whose last consumer is satisfied is removed. The overlay derives no
-        # key — it only drops demand the carried plan already computed.
+        # key — it only drops demand the selection already computed.
         "builds",
         # For the same reason: a cell that will not run dispatches no row.
         "rows",
@@ -3381,22 +3339,15 @@ class WorkflowScopeStepTests(unittest.TestCase):
             if cell["package"] == "biscuit-hash" and cell["environment"] == "macos-latest" and cell["gate"] == "L1"
         ]
 
-    def test_evidence_on_a_scope_hit_is_applied_to_the_carried_plan_without_selection(self) -> None:
-        receipts: dict = {}
-
-        def remember(root: Path, base: str, head: str) -> str:
-            receipts["text"] = self.local_scope_receipt(root, base, head)
-            return receipts["text"]
-
-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True)
-        self.assertTrue(run.scope_source().startswith("local ("), run.scope_source())
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-        for call in run.planner_calls:
-            self.assertIn("--apply-to resolved-plan.json", call, "a planner call performed selection")
+    def test_evidence_is_applied_to_the_selection_after_one_selection_run(self) -> None:
+        run = self.run_step("pull_request", validation_receipt=True)
+        (selection,) = run.subcommand_calls("resolve")
+        (application,) = run.subcommand_calls("apply")
+        self.assertNotIn("--accepted-cells", selection, "selection must not resolve evidence")
+        self.assertIn("--selection resolved-plan.json", application)
         self.assertEqual(["reuse"], self.reused_l1(run))
-        carried = json.loads(receipts["text"])["plan"]
+        carried = json.loads(run.pristine)
         self.assertEqual(self.without_evidence(carried), self.without_evidence(run.plan))
-        self.assertEqual([carried["cells"][0]["package"]], [cell["package"] for cell in run.plan["cells"][:1]])
 
         # The reused macOS L1 cell was biscuit-hash's only consumer of the macOS
         # build, so the overlay removes that record while every other producer's
@@ -3418,8 +3369,8 @@ class WorkflowScopeStepTests(unittest.TestCase):
         )
 
     def test_the_projection_on_an_evidence_hit_is_derived_from_the_written_plan(self) -> None:
-        run = self.run_step("pull_request", scope_receipt=self.local_scope_receipt, validation_receipt=True)
-        self.assertEqual(legacy_scope_document(run.plan), run.scope)
+        run = self.run_step("pull_request", validation_receipt=True)
+        self.assertEqual(run.projection, run.scope)
         hash_rows = [
             row
             for document in run.scope["area_rows"].values()
@@ -3442,22 +3393,11 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertNotIn("reuse", self.reused_l1(run))
         self.assertIn("the evidence authority is paused", run.result.stdout)
 
-    def test_evidence_on_a_scope_miss_is_applied_after_one_selection_run(self) -> None:
-        run = self.run_step("pull_request", validation_receipt=True)
-        self.assertTrue(run.scope_source().startswith("CI fallback (scope-missing:"), run.scope_source())
-        selection = [call for call in run.planner_calls if "--apply-to" not in call]
-        applications = [call for call in run.planner_calls if "--apply-to" in call]
-        self.assertEqual(1, len(selection), run.planner_calls)
-        self.assertEqual(1, len(applications), run.planner_calls)
-        self.assertNotIn("--accepted-cells", selection[0], "selection must not resolve evidence")
-        self.assertEqual(["reuse"], self.reused_l1(run))
-        self.assertEqual(legacy_scope_document(run.plan), run.scope)
-
     # -- typed blocking evidence on scoped requests --------------------------
 
     @staticmethod
     def overlay_calls(run: StepRun) -> list[list[str]]:
-        return [call.split() for call in run.planner_calls if "--apply-to" in call]
+        return [call.split() for call in run.subcommand_calls("apply")]
 
     def test_a_scoped_request_overlays_its_blocking_evidence_even_when_empty(self) -> None:
         # No evidence at all: the verifier blocks nothing, and the overlay
@@ -3518,12 +3458,13 @@ class WorkflowScopeStepTests(unittest.TestCase):
         "job_estimate", "preflight_os", "preflight_reason", "change_class",
     )
 
-    def assert_unmodified_plan_and_nothing_reused(self, run: StepRun, carried_receipt: str) -> None:
-        self.assertEqual(schema.canonical(json.loads(carried_receipt)["plan"]), run.plan_bytes,
-                         "the written plan must be the pre-overlay plan, byte for byte")
+    def assert_unmodified_plan_and_nothing_reused(self, run: StepRun) -> None:
+        self.assertTrue(run.pristine)
+        self.assertEqual(run.pristine, run.plan_bytes,
+                         "the written plan must be the pre-overlay selection, byte for byte")
         self.assertEqual([], run.plan.get("accepted_evidence", []))
         self.assertEqual([], [cell for cell in run.plan["cells"] if cell.get("execution") == "reuse"])
-        self.assertEqual(legacy_scope_document(run.plan), run.scope)
+        self.assertEqual(run.projection, run.scope)
         self.assertEqual("true", run.outputs["has_packages"])
         self.assertEqual(set(), set(self.MATRIX_OUTPUTS) - set(run.outputs), "matrix outputs missing")
         # The provenance rows describe the unmodified plan, honestly.
@@ -3532,56 +3473,27 @@ class WorkflowScopeStepTests(unittest.TestCase):
         self.assertEqual("none", run.summary_row("cells retained (evidence incomplete or rejected)"))
 
     def test_a_crashing_verifier_retains_the_plan_and_reuses_nothing(self) -> None:
-        receipts: dict = {}
-
-        def remember(root: Path, base: str, head: str) -> str:
-            receipts["text"] = self.local_scope_receipt(root, base, head)
-            return receipts["text"]
-
-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True,
-                            verifier_failure="42")
-        self.assert_unmodified_plan_and_nothing_reused(run, receipts["text"])
-        self.assertEqual([], run.planner_calls, "no overlay may run on a verifier crash")
+        run = self.run_step("pull_request", validation_receipt=True, verifier_failure="42")
+        self.assert_unmodified_plan_and_nothing_reused(run)
+        self.assertEqual([], run.subcommand_calls("apply"), "no overlay may run on a verifier crash")
         self.assertIn("| evidence processing | verifier failed (exit 42); no cell reused |", run.summary)
         self.assertIn("::warning title=CI scope::local evidence verifier failed (exit 42)", run.result.stdout)
 
     def test_a_verifier_printing_garbage_is_a_failure_not_evidence(self) -> None:
-        receipts: dict = {}
-
-        def remember(root: Path, base: str, head: str) -> str:
-            receipts["text"] = self.local_scope_receipt(root, base, head)
-            return receipts["text"]
-
-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True,
-                            verifier_failure="garbage")
-        self.assert_unmodified_plan_and_nothing_reused(run, receipts["text"])
-        self.assertEqual([], run.planner_calls)
+        run = self.run_step("pull_request", validation_receipt=True, verifier_failure="garbage")
+        self.assert_unmodified_plan_and_nothing_reused(run)
+        self.assertEqual([], run.subcommand_calls("apply"))
         self.assertIn("| evidence processing | verifier output is not a JSON list; no cell reused |", run.summary)
         self.assertIn("::warning title=CI scope::local evidence verifier output is not a JSON list", run.result.stdout)
 
     def test_a_crashing_overlay_retains_the_plan_and_reuses_nothing(self) -> None:
-        receipts: dict = {}
-
-        def remember(root: Path, base: str, head: str) -> str:
-            receipts["text"] = self.local_scope_receipt(root, base, head)
-            return receipts["text"]
-
-        run = self.run_step("pull_request", scope_receipt=remember, validation_receipt=True,
-                            overlay_failure=True)
+        run = self.run_step("pull_request", validation_receipt=True, overlay_failure=True)
         # The verifier accepted the macOS L1 cell, so the overlay was reached.
-        self.assertEqual(1, len(run.planner_calls), run.planner_calls)
-        self.assertIn("--apply-to resolved-plan.json", run.planner_calls[0])
-        self.assert_unmodified_plan_and_nothing_reused(run, receipts["text"])
+        (overlay,) = run.subcommand_calls("apply")
+        self.assertIn("--selection resolved-plan.json", overlay)
+        self.assert_unmodified_plan_and_nothing_reused(run)
         self.assertIn("| evidence processing | overlay failed (exit 7); no cell reused |", run.summary)
         self.assertIn("::warning title=CI scope::local evidence overlay failed (exit 7)", run.result.stdout)
-
-
-stamp_row_tests(
-    WorkflowScopeStepTests,
-    "test_scoped_request_ignores_receipt",
-    SCOPED_REQUEST_EVENTS,
-    WorkflowScopeStepTests.check_scoped_request_ignores_receipt,
-)
 
 
 GATE_STEP = "Fold the blocking jobs' results"
@@ -3890,7 +3802,7 @@ class HookCompanionPreparationTests(unittest.TestCase):
         script.chmod(0o755)
         (self.bin / "pnpm.cmd").write_text(f'@"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
         self.suites = sorted(
-            name for name, entry in affected_scope.SUITE_REGISTRY.items()
+            name for name, entry in SUITE_REGISTRY.items()
             if entry.get("owner") == "test-toolkit" and entry.get("kind") == "companion"
             and entry.get("environment") == "ubuntu-latest" and entry.get("recipe")
         )
@@ -3913,7 +3825,7 @@ class HookCompanionPreparationTests(unittest.TestCase):
 
     def test_the_registry_selects_the_test_audit_node_suites(self) -> None:
         self.assertEqual(["test-audit-typecheck", "test-audit-vitest"], self.suites)
-        self.assertTrue(all(affected_scope.SUITE_REGISTRY[name].get("node") for name in self.suites))
+        self.assertTrue(all(SUITE_REGISTRY[name].get("node") for name in self.suites))
 
     def test_a_fresh_worktree_is_installed_once_before_its_node_suites_run(self) -> None:
         code, results, calls = self.run_suites("--install-node")
@@ -4275,34 +4187,26 @@ class EmptyMatrixGuardTests(unittest.TestCase):
     def plans(cls) -> dict[str, dict]:
         """The three plan shapes spec section 8 names, from the real planner.
 
-        Cached on the class: `load_metadata` shells out to `cargo metadata`.
+        Cached on the class: each selection shells out to `cargo metadata`.
         """
         if getattr(cls, "_plans", None) is None:
-            from affected_scope import (  # noqa: PLC0415
-                ENVIRONMENTS_CONFIG,
-                apply_accepted_cells,
-                calculate_scope,
-                load_environments,
-                load_metadata,
-                package_ci_policy,
-                workspace_packages,
-            )
+            planner = real_planner(enforced_by=REAL_PLANNER_ENFORCED_BY)
 
-            metadata = load_metadata(ROOT)
-            environments = load_environments(ENVIRONMENTS_CONFIG)
-            policy = package_ci_policy(
-                workspace_packages(metadata),
-                runner_labels={entry["runner"] for entry in environments},
-                root=ROOT,
-            )
+            def run(*arguments: str) -> dict:
+                return json.loads(subprocess.run(
+                    [str(planner), *arguments, "--resolved-plan"],
+                    cwd=ROOT, capture_output=True, text=True, check=True,
+                ).stdout)
 
             def plan_for(files: list[str]) -> dict:
-                return calculate_scope(files, ROOT, metadata, environments, policy)
+                return run("select", "--", *files)
 
             scheduled = plan_for([SOURCE_FILE])
-            reused = apply_accepted_cells(
-                scheduled,
-                [
+            with tempfile.TemporaryDirectory(prefix="empty-matrix-") as temporary:
+                selection = Path(temporary) / "selection.json"
+                selection.write_text(schema.canonical(scheduled), encoding="utf-8")
+                accepted = Path(temporary) / "accepted.json"
+                accepted.write_text(json.dumps([
                     {
                         "package": cell["package"],
                         "environment": cell["environment"],
@@ -4311,10 +4215,8 @@ class EmptyMatrixGuardTests(unittest.TestCase):
                         "evidence": {"origin": "prior-local"},
                     }
                     for cell in scheduled["cells"]
-                ],
-                None,
-                None,
-            )
+                ]), encoding="utf-8")
+                reused = run("apply", "--selection", str(selection), "--accepted-cells", str(accepted))
             cls._plans = {
                 # No test reads this document; one that a test does read
                 # schedules that test (fixes/2026-09-22-test-input-blind-spot).

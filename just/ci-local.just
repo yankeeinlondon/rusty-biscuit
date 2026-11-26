@@ -28,7 +28,8 @@
 # `--lint-only` first — it is minutes, not tens of minutes, and it caught four
 # of the seven CI rounds of 2026-08-27.
 #
-# Scope comes from `scripts/ci/affected_scope.py`, the same script CI uses, fed
+# Scope comes from the `ci-planner` CLI, the same planner CI uses, run through
+# `scripts/ci/ci-planner.sh` (which builds it from this checkout first) and fed
 # the files that differ from the base ref (committed, staged, unstaged, and
 # untracked). Global inputs are scoped per GATE there, as in CI: `Cargo.toml`,
 # the toolchain, `.cargo/`, and the CI workflows widen every gate; `clippy.toml`
@@ -73,12 +74,17 @@
 # `--plan-in <path>` (or `BISCUIT_CI_PLAN_IN`, the form the hook uses) runs the
 # gates FROM a resolved plan instead of computing one: the planner's selection
 # never runs, the package list is the scope projection of that plan
-# (`affected_scope.py --apply-to`, which reads nothing from the checkout), the
+# (`ci-planner project`, which validates the plan and reads nothing from the
+# checkout, run by the first already-built planner that can read the plan's
+# generation, so a carried run needs no Cargo build when one exists), the
 # gates and test arguments are its package records, and for this host's environment an L1/L2 cell runs only
 # when the plan says it EXECUTES — or when it was reused from prior evidence
 # whose outcome is a FAILURE, since a local rerun is cheap and the fresh result
 # supersedes the old one (spec ruling D2). Lint stages no report and is never
-# reusable, so it runs as always. This is how a clean-checkout push runs only
+# reusable, so it runs as always. The plan was reviewed against the execution
+# constraint store when it was resolved, but a record may have landed since,
+# so the work this run is about to execute on this host is checked against the
+# store again, and a ban stops the run before any gate. This is how a clean-checkout push runs only
 # the cells prior passing evidence does not already cover: the hook feeds the
 # reviewed, evidence-overlaid plan of the outgoing head, then records a receipt
 # for the cells that actually ran against that same plan and base. The hook
@@ -240,12 +246,29 @@ ci-local *args="":
         exit 2
     else
         if ! command -v python3 > /dev/null 2>&1; then
-            echo "ci-local: python3 is required (scripts/ci/affected_scope.py); run 'just init'." >&2
+            echo "ci-local: python3 is required (the scripts/ci helpers); run 'just init'." >&2
             exit 2
         fi
         python=(python3)
     fi
     ci_repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd -P)"
+    # The planner runs with the caller's own Cargo target and wrapper, not the
+    # gates' (set below): it is tooling, and the developer's warm build of it
+    # is the one to reuse.
+    # `env` takes its `-u` options before any assignment.
+    planner_unset=()
+    planner_set=()
+    for variable in CARGO_TARGET_DIR RUSTC_WRAPPER; do
+        if [[ -n "${!variable+set}" ]]; then
+            planner_set+=("${variable}=${!variable}")
+        else
+            planner_unset+=(-u "${variable}")
+        fi
+    done
+    planner() {
+        env ${planner_unset[@]+"${planner_unset[@]}"} ${planner_set[@]+"${planner_set[@]}"} \
+            bash "${ci_repo_root}/scripts/ci/ci-planner.sh" "$@"
+    }
     # The reserved directory exists because of a rustc wrapper (see above).
     # With none in effect, the gates build in the normal target directory and
     # reuse the developer's warm build. A wrapper of any kind, or a decision
@@ -376,9 +399,9 @@ ci-local *args="":
     merge_base=""
     if [[ -n "${plan_in}" ]]; then
         # A fed plan IS the selection. Its cells already carry the evidence the
-        # caller verified, so the planner never runs here: the legacy shape the
-        # gate loop reads is projected from the plan by `--apply-to` with no
-        # accepted cells, which reads nothing from the checkout.
+        # caller verified, so the planner's selection never runs here: the
+        # legacy shape the gate loop reads is `project`ed from the plan, which
+        # validates it and reads nothing from the checkout.
         if (( select_all == 1 )) || (( ${#selectors[@]} > 0 )); then
             echo "ci-local: --plan-in runs the given plan; it cannot be combined with --all or package selectors." >&2
             exit 2
@@ -388,12 +411,15 @@ ci-local *args="":
             exit 2
         fi
         cp "${plan_in}" "${plan_file}"
-        "${python[@]}" scripts/ci/affected_scope.py --apply-to "${plan_file}" > "${scope_file}"
+        if ! planner carried project --plan "${plan_file}" > "${scope_file}"; then
+            echo "ci-local: the plan at '${plan_in}' (--plan-in / BISCUIT_CI_PLAN_IN) is not a valid resolved plan." >&2
+            exit 2
+        fi
         plan_view="${plan_file}"
         echo
         echo "Plan supplied by the caller: ${plan_in}"
     elif (( select_all == 1 )) || (( ${#selectors[@]} > 0 )); then
-        "${python[@]}" scripts/ci/affected_scope.py "${scope_args[@]}" --all > "${scope_file}"
+        planner calc select "${scope_args[@]}" --all > "${scope_file}"
     else
         if ! merge_base="$(git merge-base "${base}" HEAD 2>/dev/null)"; then
             echo "ci-local: cannot resolve base ref '${base}' (set --base or CI_LOCAL_BASE)." >&2
@@ -433,7 +459,7 @@ ci-local *args="":
         # The revision pair is part of the plan: a receipt records the head it
         # tested, and a reviewer reconciles the plan against the outgoing work.
         scope_args+=(--base "${merge_base}" --head "$(git rev-parse HEAD)")
-        "${python[@]}" scripts/ci/affected_scope.py "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
+        planner calc select "${scope_args[@]}" "${path_args[@]}" > "${scope_file}"
         echo
         echo "Changed vs ${base} (${merge_base:0:9}): ${changed_count} file(s)"
     fi
@@ -447,7 +473,7 @@ ci-local *args="":
     # The run that does consume evidence is the one fed a plan (`--plan-in`),
     # whose caller — the hook — verified and overlaid the evidence already, so
     # `merge_base` is empty and this block is skipped for it. `plan_file` is
-    # read and rewritten by the one Python process, and stdout goes to the
+    # read and rewritten by the one planner process, and stdout goes to the
     # separate `scope_file`. The verifier follows the evidence authority read
     # above: `notes` is `local_evidence.py`, `r2` is `evidence-client verify`
     # through its launcher (same flags, same output) when the activation
@@ -477,7 +503,7 @@ ci-local *args="":
             "${verifier[@]}" --plan "${plan_view}" --base "${merge_base}" --head "${head_sha}" \
                 --rejections "${rejected_file}" > "${accepted_file}" 2> "${verify_errors}" || verify_status=$?
             if (( verify_status == 0 )); then
-                "${python[@]}" scripts/ci/affected_scope.py --apply-to "${plan_file}" \
+                planner calc apply --selection "${plan_file}" \
                     --accepted-cells "${accepted_file}" \
                     --evidence-rejections "${rejected_file}" \
                     ${generation_args[@]+"${generation_args[@]}"} \
@@ -719,6 +745,39 @@ ci-local *args="":
             exit 2
         fi
     fi
+    # A fed plan's local bans, rechecked (see the header) on exactly the work
+    # the loop below will run on this host: lint for every package the plan
+    # gives a lint gate, the L1/L2 cells it runs or reruns here, and a
+    # narrowed L1 cell, which runs here whatever environment it was planned
+    # for. Each becomes an executing cell of this host's environment, so a
+    # constraint on this environment (and gate) binds it. A detached worktree
+    # names no branch, and a record bound to a branch then applies.
+    if [[ -n "${plan_in}" ]]; then
+        local_work="$(mktemp "${TMPDIR:-/tmp}/biscuit-ci-local-work.XXXXXX")"
+        jq --arg e "${local_environment}" --argjson lint "${run_lint}" --argjson test "${run_test}" --argjson l2 "${run_l2}" '
+            {cells: (
+              [if $lint == 1 then .packages[] | select(any(.gates[]; . == "lint")) | {environment: $e, gate: "lint", execution: "execute"} else empty end]
+              + [.cells[]
+                 | select(((.gate == "L1" and $test == 1) or (.gate == "L2" and $l2 == 1))
+                     and (((.test_filter // "") == "" and .environment == $e
+                           and (.execution == "execute" or (.execution == "reuse" and .evidence.outcome == "fail")))
+                          or (.gate == "L1" and (.test_filter // "") != "" and .execution == "execute")))
+                 | {environment: $e, gate, execution: "execute"}]
+              | unique)}' "${plan_file}" > "${local_work}"
+        ban_branch=()
+        if current_branch="$(git symbolic-ref -q --short HEAD 2>/dev/null)"; then
+            ban_branch=(--branch "${current_branch}")
+        fi
+        ban_status=0
+        "${python[@]}" scripts/ci/constraints.py check --directory "${constraints_dir}" \
+            --repository "$(git remote get-url origin 2>/dev/null || true)" \
+            ${ban_branch[@]+"${ban_branch[@]}"} --plan "${local_work}" || ban_status=$?
+        rm -f "${local_work}"
+        if (( ban_status != 0 )); then
+            echo "ci-local: the supplied plan would run work on ${local_environment} that a recorded execution constraint forbids; nothing was run." >&2
+            exit 1
+        fi
+    fi
 
     # The capture's command and companion records (see the header), written
     # only for a hook run that stages public proof of a fed plan. Its lint
@@ -731,7 +790,8 @@ ci-local *args="":
         lint_rustflags="${RUSTFLAGS:+${RUSTFLAGS} }-D warnings"
     fi
     # The planned companion suites of this host's `<package>/<gate>` cell,
-    # run by the runner CI's jobs use, with CI's hard-fail declarations so a
+    # run by the runner CI's jobs use from the records the plan carries on the
+    # cell, with CI's hard-fail declarations so a
     # suite that cannot find a tool fails rather than skipping green. A suite
     # that does not pass here is reported and leaves the cell unproved (its
     # proof records the failed activity); it is not a gate failure, because a
@@ -756,7 +816,7 @@ ci-local *args="":
         mkdir -p "$(dirname "${out}")"
         if BISCUIT_FRONTEND_REQUIRED=1 BISCUIT_REQUIRE_CARGO=1 BISCUIT_REQUIRE_JUST=1 BISCUIT_REQUIRE_JQ=1 BISCUIT_REQUIRE_BASH=1 \
             "${python[@]}" scripts/ci/companion_suites.py --suites "${suites}" --environment "${local_environment}" \
-            --gate "${gate}" ${install[@]+"${install[@]}"} --out "${out}"; then
+            --gate "${gate}" --plan "${plan_file}" --package "${package}" ${install[@]+"${install[@]}"} --out "${out}"; then
             passed+=("companions ${package}/${gate} (recorded with the cell's proof)")
         else
             abort_if_interrupted "$?"
@@ -968,6 +1028,7 @@ ci-local *args="":
                 --suites '["archive-path-guard"]' \
                 --environment ubuntu-latest \
                 --gate lint \
+                --plan "${plan_file}" --package "${package}" \
                 --out "${reports_dir}/archive-path-guard.json"; then
                 passed+=("archive-path-guard ${package}${guard_note}")
             else

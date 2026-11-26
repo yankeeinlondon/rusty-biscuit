@@ -1,19 +1,19 @@
-//! Repository reads, the committed two-tree diff, scope-note writes, and the
-//! remote transport boundary.
+//! Repository reads, the committed two-tree diff, and the remote transport
+//! boundary.
 //!
 //! Three Git implementations meet here, each where only it fits:
 //!
 //! - **gix** (through a handle opened from sniff's discovery) answers every
-//!   read: HEAD identity, object peeling, ancestry, refs, notes, and the
+//!   read: HEAD identity, object peeling, trees, ancestry, refs, and the
 //!   committed `base..head` tree diff. sniff's own `changed_paths` unions the
 //!   checkout's status into that diff and loses rename classification, so it
 //!   cannot stand in for `git diff --name-status BASE HEAD`.
-//! - **git2** writes the scope note ([`attach_note`]): gix 0.90 has no notes
-//!   write API. Runtime worktrees are git2 too, in [`super::worktree`].
-//! - **The Git CLI** runs only `ls-remote`, `fetch`, and `push`
-//!   ([`TransportCommand`]), because those must honor the user's own
-//!   transport configuration (credential helpers, SSH config, `insteadOf`
-//!   rewrites) exactly as `git push` itself does.
+//! - **git2** creates runtime worktrees, in [`super::worktree`]: gix 0.90 has
+//!   no worktree write API.
+//! - **The Git CLI** runs only `ls-remote` and `fetch` ([`TransportCommand`]),
+//!   because those must honor the user's own transport configuration
+//!   (credential helpers, SSH config, `insteadOf` rewrites) exactly as
+//!   `git push` itself does.
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -91,8 +91,9 @@ pub struct HeadIdentity {
     pub branch: Option<String>,
 }
 
-/// The path lists `affected_scope.py` takes for one `base..head` comparison,
-/// in the order `git diff --name-status -z BASE HEAD --` reports them.
+/// The path lists the planner's legacy argument vector takes for one
+/// `base..head` comparison, in the order `git diff --name-status -z BASE
+/// HEAD --` reports them.
 ///
 /// `deleted` is a subset of `changed`; `renamed_from` (a rename's source) is
 /// disjoint from it. A copy contributes its destination only.
@@ -327,53 +328,16 @@ impl Repository {
             .transpose()
     }
 
-    /// The note `notes_ref` attaches to `target`, as `git notes --ref
-    /// NOTES_REF show TARGET` prints it; `None` when there is none. Reads
-    /// every fan-out layout Git writes.
-    pub fn read_note(
-        &self,
-        notes_ref: &str,
-        target: ObjectId,
-    ) -> Result<Option<Vec<u8>>, GitError> {
-        let Some(notes_commit) = self.resolve_ref(notes_ref)? else {
-            return Ok(None);
-        };
-        let unreadable = |error: &dyn fmt::Display| {
-            GitError::read(format!("cannot read the tree of {notes_ref}"), error)
-        };
-        let mut tree = self
-            .gix
-            .find_object(notes_commit)
+    /// The root tree of the commit `id` names.
+    pub fn tree(&self, id: ObjectId) -> Result<ObjectId, GitError> {
+        let commit = self.peel_to_commit(id)?;
+        let unreadable = |error: &dyn fmt::Display| GitError::read(format!("cannot read the tree of {id}"), error);
+        self.gix
+            .find_commit(commit)
             .map_err(|error| unreadable(&error))?
-            .peel_to_tree()
-            .map_err(|error| unreadable(&error))?;
-        let hex = target.to_string();
-        let mut rest = hex.as_str();
-        loop {
-            if let Some(entry) = tree.find_entry(rest) {
-                if entry.mode().is_blob() {
-                    let blob = entry.object().map_err(|error| {
-                        GitError::read(format!("cannot read the note of {target}"), error)
-                    })?;
-                    return Ok(Some(blob.detach().data));
-                }
-            }
-            if rest.len() <= 2 {
-                return Ok(None);
-            }
-            let (fanout, tail) = rest.split_at(2);
-            let Some(entry) = tree
-                .find_entry(fanout)
-                .filter(|entry| entry.mode().is_tree())
-            else {
-                return Ok(None);
-            };
-            tree = entry
-                .object()
-                .map(|object| object.into_tree())
-                .map_err(|error| GitError::read(format!("cannot read {notes_ref}"), error))?;
-            rest = tail;
-        }
+            .tree_id()
+            .map(|tree| tree.detach())
+            .map_err(|error| unreadable(&error))
     }
 
     /// The committed comparison `git diff --name-status -z BASE HEAD --`
@@ -550,9 +514,9 @@ pub fn github_repo_of(url: &str) -> GithubRemote {
     }
 }
 
-/// One Git CLI transport invocation. Only [`TransportCommand::ls_remote`],
-/// [`TransportCommand::fetch`], and [`TransportCommand::push`] construct one,
-/// so nothing else can reach the CLI through this boundary.
+/// One Git CLI transport invocation. Only [`TransportCommand::ls_remote`]
+/// and [`TransportCommand::fetch`] construct one, so nothing else can reach
+/// the CLI through this boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TransportCommand {
     args: Vec<OsString>,
@@ -585,10 +549,6 @@ impl TransportCommand {
 
     pub fn fetch(remote: &str, refspec: &str) -> Self {
         Self::new(["fetch", "--no-tags", remote, refspec])
-    }
-
-    pub fn push(remote: &str, refspec: &str) -> Self {
-        Self::new(["push", "--no-verify", remote, refspec])
     }
 
     fn new<'a>(args: impl IntoIterator<Item = &'a str>) -> Self {
@@ -795,25 +755,6 @@ impl<'r> Remote<'r> {
             .map_err(RemoteTipError::Repository)
     }
 
-    /// Pushes the local ref `name` to the same name on the remote, as the
-    /// shell's `push_note` did.
-    pub fn push_ref(&mut self, name: &str) -> Result<(), TransportError> {
-        let command = TransportCommand::push(&self.name, &format!("{name}:{name}"));
-        let rendered = render(&command);
-        let output = self.run(command).map_err(|error| TransportError {
-            command: rendered.clone(),
-            message: error.to_string(),
-        })?;
-        if output.success() {
-            Ok(())
-        } else {
-            Err(TransportError {
-                command: rendered,
-                message: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
-            })
-        }
-    }
-
     fn run(&mut self, command: TransportCommand) -> Result<CommandOutput, RemoteTipError> {
         let rendered = render(&command);
         self.repository
@@ -841,125 +782,4 @@ fn parse_ls_remote(stdout: &[u8], hash: gix::hash::Kind) -> Option<ObjectId> {
     (hex.len() == hash.len_in_hex())
         .then(|| ObjectId::from_hex(hex).ok())
         .flatten()
-}
-
-/// A transport command failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TransportError {
-    pub command: String,
-    pub message: String,
-}
-
-impl fmt::Display for TransportError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "`{}` failed: {}", self.command, self.message)
-    }
-}
-
-impl std::error::Error for TransportError {}
-
-/// A scope-note write failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum NoteError {
-    /// The document is empty once Git's note cleanup is applied; Git would
-    /// remove the note instead of writing it.
-    Empty,
-    Write {
-        notes_ref: String,
-        message: String,
-    },
-}
-
-impl fmt::Display for NoteError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            NoteError::Empty => formatter.write_str("the note document is empty"),
-            NoteError::Write { notes_ref, message } => {
-                write!(formatter, "cannot write a note on {notes_ref}: {message}")
-            }
-        }
-    }
-}
-
-impl std::error::Error for NoteError {}
-
-/// Attaches `document` to `target` on `notes_ref`, replacing any note there,
-/// after refreshing `notes_ref` from the remote (`+REF:REF`) so the write
-/// lands on top of what the remote has. A failed refresh is tolerated, as the
-/// shell's `attach_note` tolerated it: the later push then fails instead.
-///
-/// The note is the document after Git's `notes add -F` cleanup (trailing
-/// whitespace and surrounding blank lines removed, blank runs collapsed, one
-/// final newline), so it is byte-identical to the shell hook's note.
-pub fn attach_note(
-    remote: &mut Remote<'_>,
-    notes_ref: &str,
-    document: &[u8],
-    target: ObjectId,
-) -> Result<(), NoteError> {
-    let _ = remote.run(TransportCommand::fetch(
-        &remote.name,
-        &format!("+{notes_ref}:{notes_ref}"),
-    ));
-    let text = String::from_utf8(stripspace(document)).map_err(|_| NoteError::Write {
-        notes_ref: notes_ref.to_owned(),
-        message: "the document is not UTF-8".to_owned(),
-    })?;
-    if text.is_empty() {
-        return Err(NoteError::Empty);
-    }
-    let write_error = |error: git2::Error| NoteError::Write {
-        notes_ref: notes_ref.to_owned(),
-        message: error.message().to_owned(),
-    };
-    // Opened per write so the ref the fetch just moved is read fresh, and
-    // dropped before returning so no handle outlives the call.
-    let repository = git2::Repository::open(remote.repository.root()).map_err(write_error)?;
-    let signature = note_signature(&repository).map_err(write_error)?;
-    let oid = git2::Oid::from_bytes(target.as_bytes()).map_err(write_error)?;
-    repository
-        .note(&signature, &signature, Some(notes_ref), oid, &text, true)
-        .map_err(write_error)?;
-    Ok(())
-}
-
-/// Git's committer identity: `GIT_COMMITTER_NAME`/`GIT_COMMITTER_EMAIL`
-/// override `user.name`/`user.email`, as they do for `git notes`.
-fn note_signature(repository: &git2::Repository) -> Result<git2::Signature<'static>, git2::Error> {
-    let config = repository.config()?;
-    let value = |variable: &str, key: &str| -> Result<String, git2::Error> {
-        match std::env::var(variable) {
-            Ok(value) if !value.is_empty() => Ok(value),
-            _ => config.get_string(key),
-        }
-    };
-    git2::Signature::now(
-        &value("GIT_COMMITTER_NAME", "user.name")?,
-        &value("GIT_COMMITTER_EMAIL", "user.email")?,
-    )
-}
-
-/// Git's `stripspace` without comment stripping, which `git notes add -F`
-/// applies to the file it reads.
-fn stripspace(document: &[u8]) -> Vec<u8> {
-    let mut out = Vec::with_capacity(document.len() + 1);
-    let mut pending_blank = false;
-    for line in document.split(|byte| *byte == b'\n') {
-        let end = line
-            .iter()
-            .rposition(|byte| !byte.is_ascii_whitespace())
-            .map_or(0, |last| last + 1);
-        let line = &line[..end];
-        if line.is_empty() {
-            pending_blank = !out.is_empty();
-            continue;
-        }
-        if pending_blank {
-            out.push(b'\n');
-            pending_blank = false;
-        }
-        out.extend_from_slice(line);
-        out.push(b'\n');
-    }
-    out
 }

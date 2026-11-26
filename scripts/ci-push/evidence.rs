@@ -1,13 +1,16 @@
-//! What a push may publish: HEAD's scope receipt after a successful review,
-//! and a validation receipt after a complete run of the gates on exactly the
-//! outgoing tree.
+//! What a push may publish: HEAD's pristine selection after a successful
+//! review, and a validation receipt after a complete run of the gates on
+//! exactly the outgoing tree.
 //!
-//! The two prove different things. Scope describes the committed tree and
-//! never depends on the checkout or the gates. Validation describes what the
-//! gates ran, so it is withheld (with its reason printed) whenever the run
-//! may not have been the outgoing tree's or may not have finished. Reports
-//! move to their durable home before a receipt names them; publication
-//! failures are advisory, because CI then calculates and executes itself.
+//! The two prove different things. The selection describes the committed tree
+//! and never depends on the checkout, the gates, or evidence: it is the plan
+//! the planner calculated before any reuse or local ban, submitted with its
+//! claim as a selection-only inbox submission that carries no outcome.
+//! Validation describes what the gates ran, so it is withheld (with its
+//! reason printed) whenever the run may not have been the outgoing tree's or
+//! may not have finished. Reports move to their durable home before a
+//! receipt names them; publication failures are advisory, because CI then
+//! calculates and executes itself.
 //!
 //! A reusable run is one the gates ran in a private worktree of HEAD under a
 //! capture bound before launch ([`super::capture`]); that worktree, not the
@@ -18,8 +21,8 @@
 //! (`paused`), or a create-only public Git inbox submission (`r2`). Under
 //! `paused` and `r2` the bundle is staged by `capture::finish`, in the
 //! cell-record generation the push's activation selects; an activation that
-//! refuses writes withholds the receipt instead. Scope receipts stay on their
-//! notes ref in every state.
+//! refuses writes withholds the receipt instead. A selection is submitted
+//! only under `r2` with an activation that writes, before any gate runs.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -38,11 +41,9 @@ use sniff::os::OsType;
 
 use super::bucket::{self, Authority};
 use super::capture::{self, Capture};
-use super::review::{FirstContext, PushReview};
+use super::review::{FirstContext, PushReview, SelectionDraft};
 use super::{Diagnostic, Flow, GateRun, HelperError, WithholdReason};
 
-/// The notes ref HEAD's scope receipt is published on.
-pub const SCOPE_NOTES_REF: &str = "refs/notes/ci-local/scope";
 /// The staging subdirectory the gates write reports into.
 pub(super) const REPORTS_DIRECTORY: &str = "reports";
 /// `BISCUIT_CI_SCOPE_OUT` and `BISCUIT_CI_PLAN_OUT` of the gates.
@@ -59,15 +60,29 @@ const MANIFEST: &str = "manifest.jsonl";
 /// Overrides the durable evidence root (default `<home>/.rusty-biscuit/ci-evidence`).
 pub const EVIDENCE_DIRECTORY_VARIABLE: &str = "BISCUIT_CI_EVIDENCE_DIR";
 
-/// The fate of HEAD's scope receipt.
+/// The fate of HEAD's pristine selection.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ScopePublication {
-    /// No receipt was recorded (no HEAD context, an all-zero base, a refused
-    /// recording, or a blocked review).
+pub enum SelectionPublication {
+    /// No HEAD context was reviewed, or the review was blocked.
     NotRecorded,
-    Published { base: ObjectId },
-    /// Recorded locally but not attached or pushed; CI plans itself.
+    /// Nothing was submitted, and why: an unpublishable planning context, an
+    /// authority or activation that publishes nothing, or a host with no CI
+    /// environment.
+    Withheld(String),
+    /// Submitted to the inbox at `locator` (`ref@commit`).
+    Submitted { base: ObjectId, locator: String },
+    /// The submission failed; CI plans itself.
     Failed { base: ObjectId, message: String },
+}
+
+/// One selection-only inbox submission: the claim, the selection bytes it
+/// names, the source they were planned for, and the host's environment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SelectionSubmission {
+    pub source: evidence_client::pending::SourceContext,
+    pub environment: String,
+    pub claim: evidence_client::plan_contract::transport::SelectionClaim,
+    pub selection: Vec<u8>,
 }
 
 /// The fate of the validation receipt once the gates ran.
@@ -114,33 +129,61 @@ pub fn ci_environment(os: &OsType, kernel: &str) -> Option<&'static str> {
     }
 }
 
-/// Attaches and pushes HEAD's scope receipt, if the review recorded one.
-pub(super) fn publish_scope(flow: &mut Flow<'_, '_>, remote_name: &str, review: &PushReview) {
-    let Some(receipt) = &review.scope_receipt else {
+/// Submits HEAD's pristine selection, if the review drafted one. Every
+/// outcome is narrated; none blocks the push.
+pub(super) fn publish_selection(flow: &mut Flow<'_, '_>, remote_name: &str, review: &PushReview) {
+    let Some(draft) = &review.selection else {
         return;
     };
     let head = short(review.head);
-    let base = short(receipt.base);
-    let published = std::fs::read(&receipt.path)
-        .map_err(|error| format!("cannot read {}: {error}", receipt.path.display()))
-        .and_then(|bytes| flow.session.publish_scope_note(&bytes, review.head));
-    flow.report.outcome.scope = match published {
-        Ok(()) => {
-            flow.info(format!(
-                "Published scope evidence for {head} (base {base}) on {SCOPE_NOTES_REF}."
-            ));
-            ScopePublication::Published { base: receipt.base }
+    let ready = match draft {
+        SelectionDraft::Withheld(reason) => return withhold_selection(flow, &head, reason.clone()),
+        SelectionDraft::Ready(ready) => ready,
+    };
+    let refusal = match flow.bucket.authority() {
+        Authority::Notes => Some("the evidence authority is notes, which ingests no inbox submission".to_owned()),
+        Authority::Paused => Some(format!("evidence publication is paused ({})", flow.bucket.source())),
+        Authority::R2 if !flow.bucket.activation().writes() => Some(
+            "canonical main enables evidence generations this client does not write".to_owned(),
+        ),
+        Authority::R2 => None,
+    };
+    if let Some(reason) = refusal {
+        return withhold_selection(flow, &head, reason);
+    }
+    let Some(environment) = flow.session.environment() else {
+        return withhold_selection(flow, &head, "this host's operating system has no CI environment".to_owned());
+    };
+    let submission = SelectionSubmission {
+        source: evidence_client::pending::SourceContext {
+            repository_id: bucket::context().repository_id,
+            reference: format!("refs/heads/{}", ready.branch),
+            head: evidence_client::git_inputs::ObjectId(review.head.to_string()),
+            tree: ready.tree.clone(),
+        },
+        environment,
+        claim: ready.claim.clone(),
+        selection: ready.selection.clone(),
+    };
+    let base = short(ready.base);
+    flow.report.outcome.selection = match flow.bucket.submit_selection(&mut *flow.session, remote_name, &submission) {
+        Ok(locator) => {
+            flow.info(format!("Submitted the selection of {head} (base {base}) at {locator}."));
+            SelectionPublication::Submitted { base: ready.base, locator }
         }
-        Err(message) => {
+        Err(error) => {
+            let message = error.to_string();
             flow.say(Diagnostic::Advisory(format!(
-                "Scope evidence PUBLICATION failed for {head} (calculated against {base}, not published to {remote_name}); CI will calculate scope itself. {message}"
+                "Selection SUBMISSION failed for {head} (calculated against {base}, not submitted to {remote_name}); CI will calculate scope itself. {message}"
             )));
-            ScopePublication::Failed {
-                base: receipt.base,
-                message,
-            }
+            SelectionPublication::Failed { base: ready.base, message }
         }
     };
+}
+
+fn withhold_selection(flow: &mut Flow<'_, '_>, head: &str, reason: String) {
+    flow.info(format!("No selection is submitted for {head}: {reason}."));
+    flow.report.outcome.selection = SelectionPublication::Withheld(reason);
 }
 
 /// Decides, retains, records, and publishes the validation receipt of a

@@ -21,14 +21,14 @@ Release page containing release notes and access to the source. It does **not** 
 crates.io, npm, or PyPI. A separate workflow attaches prebuilt binaries, installers, and Homebrew
 formulas for approved command-line packages, and can publish them to npm and PyPI (see
 [Binary distribution](#binary-distribution)). Only
-`evidence-client-cli` is approved, for GitHub Release archives alone, and it has not been released
-yet; no package enables npm or PyPI, and the distribution rollout ledger records no verified
+`evidence-client-cli` and `ci-planner-cli` are approved, for GitHub Release archives alone, and
+neither has been released yet; no package enables npm or PyPI, and the distribution rollout ledger records no verified
 release, so binaries and both registries remain **planned** for users. The only binaries built today are
 the archives for three home-automation integrations (see
 [Integration archives](#7-integration-archives)).
 
-> **Current state.** Only `sniff-detection-cli`, `git-wt-cli`, and `evidence-client-cli` are
-> eligible for release ([why](#the-temporary-three-package-restriction)). Publication acts only on
+> **Current state.** Only `sniff-detection-cli`, `git-wt-cli`, `evidence-client-cli`, and
+> `ci-planner-cli` are eligible for release ([why](#the-temporary-four-package-restriction)). Publication acts only on
 > an authorization from the evidence client (see
 > [How publication is authorized](#how-publication-is-authorized)), and it runs only once the
 > repository's evidence authority is `r2` (the evidence bucket). Until then the release job reads
@@ -356,11 +356,11 @@ and opens a new one once the new tip qualifies. A `record-missing` reason
 means the draft's proposal record was never written; see
 [How the draft is kept current](#how-the-draft-is-kept-current).
 
-### The temporary three-package restriction
+### The temporary four-package restriction
 
-Only `sniff-detection-cli`, `git-wt-cli`, and `evidence-client-cli` are eligible right now.
-`release-plz.toml` sets `release = false` for the workspace and `release = true` for those three
-packages. This limits how many permanent tags the first release through this path can create,
+Only `sniff-detection-cli`, `git-wt-cli`, `evidence-client-cli`, and `ci-planner-cli` are eligible
+right now. `release-plz.toml` sets `release = false` for the workspace and `release = true` for
+those four packages. This limits how many permanent tags the first release through this path can create,
 while the path has never yet succeeded end to end.
 
 While the restriction holds:
@@ -541,7 +541,7 @@ checks are disabled here, so the suggested number does not prove that an update 
 ### Example: choose `0.2.0` instead of the calculated `0.1.1`
 
 This example uses the `biscuit-hash` library because it has dependents; while the
-[three-package restriction](#the-temporary-three-package-restriction) holds, apply the same steps to
+[four-package restriction](#the-temporary-four-package-restriction) holds, apply the same steps to
 `git-wt-cli` (`worktree/cli/Cargo.toml` and `worktree/cli/CHANGELOG.md`).
 
 Check out the App draft's existing branch and edit the generated release:
@@ -723,7 +723,7 @@ checks out the authorized head, which has `.gitattributes`.
 
 A failed calculation keeps the job red; the diagnostics and the artifact are still produced. The
 job also fails when the calculation bumps a package outside the
-[eligible set](#the-temporary-three-package-restriction). A summary saying `no package version
+[eligible set](#the-temporary-four-package-restriction). A summary saying `no package version
 changed` means the run succeeded but proves nothing about a release.
 
 ### Why the release tool is a patched build

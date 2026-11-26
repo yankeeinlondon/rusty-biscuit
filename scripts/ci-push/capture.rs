@@ -31,7 +31,7 @@ pub(super) const BUILD_FACTS_FILE: &str = "build-facts.json";
 /// The hook points Cargo's own target outside it, but nextest still writes
 /// its JUnit reports below the workspace's `target`. The `node_modules`
 /// entries are what a pnpm install of the Node companion suites
-/// (`affected_scope.py`'s `"node": True` registry rows) writes into a fresh
+/// (the suite registry's `"node": true` rows) writes into a fresh
 /// private worktree: an install in any member installs the whole
 /// workspace, so the root and every `pnpm-workspace.yaml` member, exactly as
 /// the hosted test and lint captures declare them.

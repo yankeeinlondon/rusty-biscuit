@@ -13,16 +13,23 @@ the Python constraint reader's tests.
 Each is a **control**: a test reads it unchanged for the positive result, and
 derives each negative case from it by changing exactly one field.
 
-`affected_scope_stub.py` is not a control: it is the stand-in planner the
-end-to-end tests (`scripts/ci-push/integration/parity.rs`) commit as
-`scripts/ci/affected_scope.py` in their fixture repositories, beside the real
-evidence helpers; the real planner needs the Cargo workspace it lives in. It
-logs each call to `TEST_PLANNER_LOG`, emits the plan named by
-`TEST_PLANNER_PLAN` with its base and head rewritten (an empty path set yields
-an empty plan), reads `preflight_reason` from its own tree's
-`.github/ci/policy.json`, fails on `TEST_PLANNER_FAIL=1`, and with
-`TEST_PLANNER_HANG=<file>` writes its pid there and waits to be killed. Its
-docstring is the full contract.
+`policy/environments.json` is the frozen environments table. The
+`ci-push` end-to-end tests (`scripts/ci-push/integration/`) commit it in
+each fixture repository with only the environments a test names scheduled
+for a pull request or a push.
+
+`workspace/` is not a control either. The end-to-end tests commit a two-member
+Cargo workspace (`pkg/alpha`, `pkg/beta`) that `ci-push` plans in process,
+and a `cargo` stub answers the planner's `cargo metadata` without Cargo:
+`cargo_metadata.py` respells `metadata.json` (real `cargo metadata --no-deps`
+output for that workspace, with its root written `@ROOT@`) under the
+directory it runs in, with the host's path separators.
+
+`affected_scope_stub.py` is committed as `scripts/ci/affected_scope.py` in
+those repositories only because the real evidence helpers committed beside
+it (`local_evidence.py`) import it. Nothing runs it as a planner: it defines
+the gate-input names those helpers read, each empty. Its docstring is the
+full contract.
 
 ## Constraint parity cases
 

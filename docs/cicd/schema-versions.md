@@ -16,7 +16,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Validation receipt](#validation-receipt) | 2 (reads 1) | `schema.py::RECEIPT_SCHEMA_VERSION`, `LEGACY_RECEIPT_SCHEMA_VERSION` | — |
 | [Observation collection](#observation-collection) | 3 | `schema.py::COLLECTION_SCHEMA_VERSION` | — (its cells are the version-2 receipt cell, so `RECEIPT_SCHEMA_VERSION` does not move) |
 | [Coverage certification](#coverage-certification) | 1 | `schema.py::CERTIFICATION_SCHEMA_VERSION`, `COVERAGE_POLICY_VERSION` | `evidence_client::contracts::anchor_envelope::CERTIFICATION_SCHEMA_VERSION`; notes reader in `reuse_validation.py` |
-| [Scope receipt](#scope-receipt) | 1 | `schema.py::SCOPE_RECEIPT_SCHEMA_VERSION` | — |
+| [Scope receipt](#scope-receipt) | 1 (retired: read only as history) | `schema.py::SCOPE_RECEIPT_SCHEMA_VERSION` | `evidence_client::scope::SCOPE_RECEIPT_SCHEMA_VERSION` |
 | [Expected-test manifest](#expected-test-manifest) | 2 | `schema.py::EXPECTED_MANIFEST_SCHEMA_VERSION` | `ci-rollup.rs::EXPECTED_MANIFEST_SCHEMA_VERSION` stays **1** on purpose (see below) |
 | [Completion record](#completion-record) | 1 | `schema.py::COMPLETION_RECORD_SCHEMA_VERSION` | `ci-rollup.rs::COMPLETION_RECORD_SCHEMA_VERSION` |
 | [Result document](#result-document) (`ci-results.json`) | 5 | `ci-rollup.rs::RESULT_SCHEMA_VERSION` | — |
@@ -46,7 +46,7 @@ or `fixes/`, in whichever lifecycle directory holds them now.
 | [Hosted observation envelope](../../evidence-client/docs/hosted.md#envelope-versions) | 2 (reads 1; `hosted emit` writes 1 unless given `--envelope-version 2`) | `evidence_client::hosted` | `contracts::INTRODUCED` |
 | Inbox ingestion and refusal | 1 | `evidence_client::provenance::{IngestionReceipt, RefusalReceipt}` | `contracts::INTRODUCED` |
 | Hosted run audit | 1 | `evidence_client::hosted::record_audit` | — |
-| [Sweep manifest and pointer](#evidence-store-documents) | 2 (reads 1) | `evidence_client::contracts::{SweepManifest, SweepPointer}` | `contracts::INTRODUCED` |
+| [Sweep manifest and pointer](#evidence-store-documents) | manifest 3 (reads 2 and 1), pointer 2 (reads 1) | `evidence_client::contracts::{SweepManifest, SweepPointer}` | `contracts::INTRODUCED` |
 | [Release manifest and authorization](#evidence-store-documents) | Manifest 2 (reads 1), authorization 1 | `evidence_client::contracts::{ReleaseManifest, ReleaseAuthorization}` | `contracts::INTRODUCED` |
 
 `evidence_client::contracts::EXISTING` (`evidence-client/lib/src/contracts.rs`)
@@ -286,15 +286,22 @@ anchor reasons are in the
 
 ## Scope receipt
 
-What the planner selected for one exact `{base, head, tree}`. The hook publishes
-it under `refs/notes/ci-local/scope`, and CI adopts it as the plan on an exact
-match.
+What the planner selected for one exact `{base, head, tree}`. The hook used to
+publish it under `refs/notes/ci-local/scope`, and CI adopted it as the plan on
+an exact match.
+
+It is **retired as a transport**: the hook no longer writes it, and no workflow
+fetches or adopts it (CI's notes fetch excludes the ref). A selection is now
+shared through the evidence store's planning-context lookup (`ci_planning_context`,
+`plan_context`; see [Evidence store documents](#evidence-store-documents)). The
+readers stay so an existing note can still be read as history.
 
 | Version | Change | Source |
 |---|---|---|
 | 1 | Introduced. It carries the plan it selected, plus that plan's version as `plan_schema_version`, and that inner version is what makes it miss after a plan bump. Keys the plan has since retired (`matrix`, `area_matrix`) are ignored rather than refused, because the check requires keys and ignores extras. | `2026-09-10-local-affected-scope` |
 | 1 (amended) | A receipt may carry a version-8 or -9 plan, and `plan_schema_version` must equal the carried plan's `schema_version`. A reader that needs the reporting facts misses a version-8 receipt as `scope-schema` and plans again from the exact tree; dispatch readers replay either generation. | — |
 | 1 (amended again) | The carried plan is version 10 or 11. A receipt carrying 8 or 9 misses as `scope-schema`, checked before anything else, and CI resolves one fresh plan; no receipt is rewritten in place. A reader that needs the reporting facts misses a version-10 receipt the same way. Validation-receipt versions do not move. | `2026-10-06-archive-guard-full-tree` |
+| 1 (retired) | No longer written or adopted: the Rust planner's shared selection replaces it. The version does not move, and existing notes stay readable. | — |
 
 ## Expected-test manifest
 
@@ -503,6 +510,18 @@ and the [evidence client contracts](../../evidence-client/docs/contracts.md).
 | `sweep_manifest`, `sweep_pointer` | 1 | Introduced. What one complete maintenance sweep found unindexed and unreferenced, named by its digest, and the replaceable pointer to the last complete sweep. A deletion needs two complete sweeps at least 24 hours apart that agree. |
 | `sweep_manifest`, `sweep_pointer` | 2 | A deletion needs two complete version-2 sweeps at least 24 hours apart that agree on the same unreferenced object version. Both inventories stay paginated. The previous version remains readable as historical evidence. |
 | `retention_certificate` | 1 | Introduced. What one retention request consulted, kept, compacted, sealed, and deleted, and why it deleted nothing when it was cancelled. |
+| `retention_certificate` | 2 | A sweep certificate adds `plans`: that `plans/` was covered, why plan deletions were withheld, and how its lookup records, plan bytes, and conflict markers were classified. Version 1 is still read. |
+| `sweep_manifest` | 3 | Adds `plans`: pages of the plan bytes found unreferenced and of the superseded lookup records with their earliest successor's start, so the next sweep pairs plans and keeps the supersession period. Versions 2 and 1 are still read; a version-2 pointer names a version-2 or version-3 manifest. |
+| `plan_supersession_page` | 1 | Introduced. One content-addressed page of `{context, successor, started_at}` entries a sweep manifest names. |
+| `ci_planning_context` | 1 | Introduced. Everything a shared CI selection depends on: repository ID, integration ref, base, head, tree, diff kind, change-inventory digest, event, request mode, overrides, whole-run and post-merge proof digests, planner policy and approval-state digests, and the resolved-plan and build-key versions. The SHA-256 of its canonical text is the lookup key. |
+| `plan_selection_claim` | 1 | Introduced. A producer's claim that a selection answers a planning context: the context, the selection's digest and length, the policy evaluation date, the next policy boundary, and every time-bounded member exclusion. A selection-only inbox submission carries one. |
+| `plan_context` | 1 | Introduced. The lookup record at `rb/plans/context/sha256/<context>.json`: a selection claim and the producer the protected writer verified. Written create-only. |
+| `plan_conflict` | 1 | Introduced. The immutable marker at `rb/plans/conflicts/sha256/<context>.json` recording two disagreeing selections for one context; its presence disables reuse of that context. |
+| `ci_planner_compatibility` | 1 | Introduced. The report `ci-planner compatibility --json` prints: plan generations read and written, the transport document versions, the inbox protocol, the gate-input policy version and digest, the build-key version, and the planner's implementation digest. |
+| `ci_planner_lookup_snapshot` | 1 | Introduced. What a reader collected for one planning-context key, in one file: each candidate's source (the published lookup record's producer, or an open submission's ID), claim, and selection text (or `null` when the bytes are absent), the conflict marker or `null`, and every source it could not read. `evidence-client plan candidates` writes it and `ci-planner resolve --candidates` reads it; it is never stored. |
+| `ci_planner_resolution` | 1 | Introduced. The status file `ci-planner resolve --status-out` writes: `resolution` (`reused` or `calculated`), the `miss` that made it calculate (`{code, detail}` or `null`), the candidate `source` it reused (or `null`), the context and selection digests, and the claim. The CI scope summary reads it; it is never stored. |
+| `ci_planner_pin` | 1 | Introduced. `.github/ci/ci-planner-pin.json`: the one released `ci-planner` asset CI installs (package, command, version, tag, repository, commit, release ID, provenance, the expected `compatibility --json` report, and each target's asset name, size, and SHA-256). Written by `scripts/ci/ci_planner_pin.py generate` from published provenance and checked by `.github/actions/setup-ci-planner/install.py` before anything is extracted. |
+| `inbox_submission` (1 and 2), `inbox_ingestion` 1 | unchanged | Both read an optional `selection` member. In a submission it names a selection claim and the selection bytes among the attachments, and admits a selection-only submission with no cells or collections; in an ingestion receipt it records the published context and selection. The generations do not move, so activation's exact `inbox_submission` 2 requirement still holds; a client that predates the member refuses such a document as having an unknown field. |
 | `evidence_client_config` | 1 | Introduced. The host's bucket endpoint, bucket, and credentials, in a file only its owner can read. |
 | `release_request` | 1 | Introduced. The input of a release check: the head and the package versions its publication inventory reports, sorted by package; an empty list has nothing to release. A caller file, never stored. |
 | `release_manifest`, `pin` | 1 | Introduced. One prepared release batch, created with identical bytes at `rb/releases/<tag>.json` for every tag before any tag exists: the head, the batch, the stored plan, the consulted versions, and the final check that main's tip was still the head. Its pin pages, under the batch's first tag, name each required cell's exact record snapshot (`rb/releases/<lead tag>/<package>/<environment>/<gate>/<inputs>/<sha256>.json`, keyed by the digest of its bytes) and the blobs its pass rests on. |

@@ -21,6 +21,13 @@ python3 scripts/ci/companion_suites.py \
     --gate L1 --out "$RUNNER_TEMP/companions.json"
 ```
 
+A local producer holding the resolved plan (`just ci-local`, a `cross-check`
+leg) adds `--plan PLAN --package PKG`, and runs the records the plan carries on
+that package's cell rather than records rebuilt from the registry; a suite the
+plan does not attach there is refused. The registry is the Rust planner's
+frozen table (`ci-planner/lib/src/tables/suite_registry.json`), read for the
+suite names and their `node` declarations.
+
 A producer that runs in a checkout nobody installed into (the pre-push hook's
 private worktree, a `cross-check` rig's clone) passes `--install-node`: when
 an attached suite declares `node`, `pnpm install --frozen-lockfile` runs once
@@ -53,8 +60,77 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-import affected_scope  # noqa: E402  (needs the path insert above)
-import schema  # noqa: E402
+import schema  # noqa: E402  (needs the path insert above)
+
+#: The declared suite registry: the Rust planner's frozen table, the same
+#: records its plans carry on each cell's `companions`.
+REGISTRY_PATH = HERE.parents[1] / "ci-planner/lib/src/tables/suite_registry.json"
+
+#: Where a registry `counts_args` names the counts document a suite writes.
+COUNTS_OUT_PLACEHOLDER = "{out}"
+
+
+def load_registry(path: Path = REGISTRY_PATH) -> dict[str, dict[str, Any]]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def companion_records(
+    registry: dict[str, dict[str, Any]], names: list[str], environment: str, gate: str
+) -> list[dict[str, Any]]:
+    """The records one `{environment, gate}` cell runs, sorted by name, in the
+    shape the planner carries on the cell's `companions`.
+
+    Must agree with the planner's attachment rule: a suite attaches only to
+    the one environment it declares, and to `lint` only through a
+    `lint_recipe`, whose linter reports no test counts.
+    """
+    command_field = "lint_recipe" if gate == "lint" else "recipe"
+    records: list[dict[str, Any]] = []
+    for name in sorted(set(names)):
+        entry = registry.get(name)
+        if entry is None or entry.get("kind") != "companion":
+            continue
+        if entry.get("environment") != environment or not entry.get(command_field):
+            continue
+        strategy = entry.get("counts") if gate != "lint" else None
+        record: dict[str, Any] = {
+            "name": name,
+            "recipe": entry[command_field],
+            "environment": entry["environment"],
+            "counts": strategy,
+        }
+        if strategy is None:
+            record["counts_reason"] = (
+                "a lint gate reports no test counts" if gate == "lint" else entry.get("counts_reason", "")
+            )
+        else:
+            record["counts_args"] = entry["counts_args"]
+        records.append(record)
+    return records
+
+
+def carried_records(
+    plan_path: Path, package: str, names: list[str], environment: str, gate: str
+) -> list[dict[str, Any]]:
+    """The records the resolved plan carries for `names` on `package`'s
+    `{environment, gate}` cell(s), sorted by name.
+
+    A `ValueError` names a suite the plan does not attach there: running a
+    record the plan never scheduled would prove nothing it can credit.
+    """
+    plan = schema.loads_strict(plan_path.read_text(encoding="utf-8"))
+    carried: dict[str, dict[str, Any]] = {}
+    for cell in plan.get("cells") or ():
+        if (cell.get("package"), cell.get("environment"), cell.get("gate")) != (package, environment, gate):
+            continue
+        for record in cell.get("companions") or ():
+            carried.setdefault(record["name"], record)
+    missing = sorted(set(names) - set(carried))
+    if missing:
+        raise ValueError(
+            f"the plan attaches no companion suite(s) {missing} to {package}/{environment}/{gate}"
+        )
+    return [carried[name] for name in sorted(set(names))]
 
 #: What a counts document is read as, keyed by the registry's strategy name.
 #: Vitest reports pending tests as its skip count and has no separate error
@@ -137,7 +213,7 @@ def run_one(record: dict[str, Any], root: Path, scratch: Path) -> dict[str, Any]
         command = (
             f"{command} "
             + record["counts_args"].replace(
-                affected_scope.COUNTS_OUT_PLACEHOLDER, str(counts_path)
+                COUNTS_OUT_PLACEHOLDER, str(counts_path)
             )
         )
 
@@ -196,6 +272,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out", type=Path, required=True, help="where to write the records")
     parser.add_argument("--root", type=Path, default=Path.cwd(), help="repository root")
     parser.add_argument(
+        "--plan",
+        type=Path,
+        help="resolved plan whose cell records to run (with --package) instead of the registry's",
+    )
+    parser.add_argument("--package", help="the cell's package (with --plan)")
+    parser.add_argument(
         "--install-node",
         action="store_true",
         help="install the pnpm workspace at --root first when an attached suite needs Node",
@@ -211,21 +293,31 @@ def main(argv: list[str] | None = None) -> int:
         print("--suites must be a JSON array of suite names", file=sys.stderr)
         return 2
 
-    unknown = [name for name in names if name not in affected_scope.SUITE_REGISTRY]
+    if (args.plan is None) != (args.package is None):
+        print("--plan and --package are given together or not at all", file=sys.stderr)
+        return 2
+    try:
+        registry = load_registry()
+    except (OSError, ValueError) as error:
+        print(f"the suite registry {REGISTRY_PATH} could not be read: {error}", file=sys.stderr)
+        return 2
+    unknown = [name for name in names if name not in registry]
     if unknown:
         print(
-            f"unregistered companion suite(s) {unknown}; registered: "
-            f"{sorted(affected_scope.SUITE_REGISTRY)}",
+            f"unregistered companion suite(s) {unknown}; registered: {sorted(registry)}",
             file=sys.stderr,
         )
         return 2
 
-    records = affected_scope.companion_records(names, args.environment, args.gate)
-    needs_node = {
-        record["name"]
-        for record in records
-        if affected_scope.SUITE_REGISTRY[record["name"]].get("node")
-    }
+    if args.plan is not None:
+        try:
+            records = carried_records(args.plan, args.package, names, args.environment, args.gate)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            print(f"--plan {args.plan}: {error}", file=sys.stderr)
+            return 2
+    else:
+        records = companion_records(registry, names, args.environment, args.gate)
+    needs_node = {record["name"] for record in records if registry[record["name"]].get("node")}
     unprepared = ""
     if args.install_node and needs_node:
         unprepared = install_node_dependencies(args.root)

@@ -126,6 +126,13 @@ jobs:
           cargo build --locked -p release-guard -p evidence-client-cli
           echo "$PWD/target/debug" >> "$GITHUB_PATH"
 
+      # Readiness, the trusted release comparison, and the draft's release
+      # plan are planned by the planner main pins, never by the candidate
+      # being released; a missing pin fails here, before anything is planned.
+      # `release_path.py` reaches it through `BISCUIT_CI_PLANNER`.
+      - name: Set up the pinned CI planner
+        uses: ./.github/actions/setup-ci-planner
+
       - name: Select the protected release operation
         id: request
         shell: bash
@@ -168,7 +175,7 @@ jobs:
           python3 scripts/ci/release_path.py draft-content --repo "$work/checkout" --head "$HEAD_SHA" \
             --report "$work/calculation.json" --release-guard "$(command -v release-guard)" \
             --output "$work/deterministic.json"
-          python3 scripts/ci/affected_scope.py --release-packages-file "$work/packages.json" \
+          "$BISCUIT_CI_PLANNER" select --release-packages-file "$work/packages.json" \
             --head "$HEAD_SHA" --plan-out "$work/release-plan.json" >/dev/null
 
       # The only step holding the provider key. It never blocks the draft:

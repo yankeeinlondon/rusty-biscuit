@@ -121,7 +121,7 @@ const REPORTING_PLAN_FIELDS: [&str; 3] =
     ["reporting_environments", "reporting_requirements", "fresh_output_guards"];
 
 /// Version of `.github/ci/environments.json`
-/// (`scripts/ci/affected_scope.py::ENVIRONMENTS_SCHEMA_VERSION`). Version 2
+/// (`ci-planner/lib/src/tables.rs::ENVIRONMENTS_SCHEMA_VERSION`). Version 2
 /// added the per-environment build contract; version 3 the `events` that
 /// schedule each environment, which this tool does not read. Every area's
 /// coverage audit refused the shipped table for two runs when the planner
@@ -1143,7 +1143,7 @@ struct ExpectedManifest {
 
 /// One impacted package's resolved CI policy, as emitted by the scope job in
 /// its `ci-scope` artifact. Derived from the package's own
-/// `[package.metadata.ci]` manifest block; `affected_scope.py` owns and
+/// `[package.metadata.ci]` manifest block; the planner (`ci-planner`) owns and
 /// validates that schema.
 #[derive(Clone, Debug, Deserialize)]
 struct PackagePolicy {
@@ -1412,7 +1412,7 @@ struct ReusedResult {
 /// ## Notes
 ///
 /// A policy whose exclusion block is absent still renders (backstop):
-/// `affected_scope.py` validation is supposed to reject that shape, and the
+/// the planner's validation is supposed to reject that shape, and the
 /// rollup must not let a config-side regression vanish a package from the grid.
 /// The resolved plan gives a non-gating package no cells at all, so this stays
 /// keyed off the package policy document under both input paths.
@@ -1532,7 +1532,7 @@ fn expected_cells(
 // Policy: the canonical resolved execution plan
 // ---------------------------------------------------------------------------
 
-/// The resolved execution plan (`scripts/ci/affected_scope.py --plan-out`).
+/// The resolved execution plan (`ci-planner select --plan-out`).
 ///
 /// ## Notes
 ///
@@ -1990,7 +1990,7 @@ fn load_plan(path: &Path) -> Result<ResolvedPlan> {
                     &format!(
                         "is {found}, not the {PLAN_SCHEMA_VERSION} or \
                          {REPORTING_PLAN_SCHEMA_VERSION} this tool reads; regenerate it with \
-                         scripts/ci/affected_scope.py"
+                         ci-planner select --resolved-plan"
                     ),
                 ));
             }
@@ -2028,7 +2028,7 @@ fn plan_expected_cells(plan: &ResolvedPlan) -> Result<Vec<ExpectedCell>> {
         bail!(
             "resolved plan schema_version {} is not the {PLAN_SCHEMA_VERSION} or \
              {REPORTING_PLAN_SCHEMA_VERSION} this tool reads; regenerate it with \
-             scripts/ci/affected_scope.py",
+             ci-planner select --resolved-plan",
             plan.schema_version
         );
     }
@@ -2986,7 +2986,7 @@ fn classify_one(
     } else if matches!(expectation.and_then(|cell| cell.gap.as_ref()), Some(GapStatus::Ungoverned)) {
         // An *ungoverned* gap: the package declares this tier on an environment
         // the capability table records as plainly unable to host it, with no
-        // owner, reason, or expiry. `affected_scope.py` is supposed to keep
+        // owner, reason, or expiry. The planner is supposed to keep
         // such a table from landing; catching it here too means a config-side
         // regression surfaces as a blocking cell rather than a green one.
         policy_gap = true;
@@ -3374,7 +3374,7 @@ fn status_cells(
         let status = find_status(statuses, &expectation.key);
         // A gate the plan reused expects no producer status at all: the
         // pushing host's L1 stood in for its check cell
-        // (`affected_scope.check_evidence`), so no job was scheduled for it and
+        // (`ci-planner`'s `check_evidence`), so no job was scheduled for it and
         // its silence is the plan working, not a job that never reported. As
         // for a JUnit-backed tier, an executed status still outranks the reuse.
         let reused = expectation.reused.as_ref().filter(|_| status.is_none());
@@ -4063,7 +4063,7 @@ fn producer_findings(rollup: &Rollup, producers: Option<&str>) -> Vec<Finding> {
 ///
 /// ## Errors
 ///
-/// The expiry check duplicates `affected_scope.py::validate_expiry` on purpose.
+/// The expiry check duplicates the planner's `validate_expiry` on purpose.
 /// That one fails the scope job at config time with the most actionable
 /// message, and it is the better place to *learn* about a lapsed gap. But it is
 /// not sufficient: every `verdict` invocation — each area's own rollup — runs

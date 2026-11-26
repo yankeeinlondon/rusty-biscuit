@@ -15,7 +15,6 @@ import local_evidence  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 import test_evidence_reuse  # noqa: E402
-from affected_scope import change_inventory, legacy_scope_document
 from local_evidence import (  # noqa: E402
     NOTES_PREFIX,
     gate_global_inputs,
@@ -158,9 +157,13 @@ class ScopeReceiptTests(RepositoryFixture):
             "base": self.base,
             "head": self.head,
             "change_class": "package",
-            # The real producer, so a fixture plan cannot describe a shape the
-            # planner no longer emits.
-            "change_inventory": change_inventory(["alpha/src/lib.rs"], False),
+            # Frozen from `ci-planner select --resolved-plan -- alpha/src/lib.rs`.
+            "change_inventory": {
+                "diff_available": True,
+                "paths": {"configuration": [], "documentation": [], "source": ["alpha/src/lib.rs"], "other": []},
+                "counts": {"configuration": 0, "documentation": 0, "source": 1, "other": 0, "total": 1},
+                "deleted": [],
+            },
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [{"area": "pkg", "selection_reason": "source change", "packages": ["alpha"]}],
@@ -444,7 +447,12 @@ class ScopeReceiptTests(RepositoryFixture):
         hit = run("scope-verify", "--base", self.base, "--head", self.head, *outputs)
         self.assertEqual(0, hit.returncode, hit.stderr)
         self.assertEqual(schema.canonical(self.plan), Path("plan-out.json").read_text(encoding="utf-8"))
-        self.assertEqual(schema.canonical(legacy_scope_document(self.plan)), Path("scope-out.json").read_text(encoding="utf-8"))
+        # `scope-verify` projects through the planner module `local_evidence`
+        # itself imports; the scope-note path and that import retire together.
+        self.assertEqual(
+            schema.canonical(affected_scope.legacy_scope_document(self.plan)),
+            Path("scope-out.json").read_text(encoding="utf-8"),
+        )
         Path("plan-out.json").unlink()
         newer = run("scope-verify", "--base", self.base, "--head", self.head, "--plan-generation", "11", *outputs)
         self.assertEqual(3, newer.returncode, newer.stderr)
@@ -550,8 +558,12 @@ class OrchestrationExclusionTests(unittest.TestCase):
     def test_the_scheduling_workflow_still_forces_workspace_scope(self) -> None:
         # The other half of the pairing, restated here so a reader of this file
         # sees both: excluded from identity, and still global to selection.
-        self.assertIn(self.SCHEDULING, affected_scope.GLOBAL_PATHS_ALL_GATES)
-        self.assertIn(self.SCHEDULING, affected_scope.ORCHESTRATION_PATHS)
+        # The shared gate-input policy, which selection and identity both load.
+        policy = json.loads(
+            (Path(__file__).resolve().parent / "gate-input-policy.json").read_text(encoding="utf-8")
+        )
+        self.assertIn(self.SCHEDULING, policy["global_paths_all_gates"])
+        self.assertIn(self.SCHEDULING, policy["orchestration_paths"])
 
     def test_the_toolchain_and_lockfile_inputs_are_not_swept_away_with_them(
         self,

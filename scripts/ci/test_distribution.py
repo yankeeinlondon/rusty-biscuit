@@ -223,10 +223,11 @@ class PolicyTests(unittest.TestCase):
         self.assertRegex(str(caught.exception), r"^deployment\.yaml:\d+:\d+: ")
         return caught.exception
 
-    def test_the_real_policy_approves_only_the_assets_only_client(self) -> None:
+    def test_the_real_policy_approves_only_the_assets_only_tools(self) -> None:
         loaded = d.load_policy(POLICY_PATH, WORKSPACE)
         self.assertGreater(len(loaded.entries), 60)
-        self.assertEqual([name for name, entry in loaded.entries.items() if entry.approved], ["evidence-client-cli"])
+        self.assertEqual([name for name, entry in loaded.entries.items() if entry.approved],
+                         ["ci-planner-cli", "evidence-client-cli"])
         self.assertEqual([name for name, entry in loaded.entries.items() if entry.channels], [])
         for package in d.ROSTER:
             self.assertIn(package, loaded.entries)
@@ -2374,6 +2375,7 @@ class GitHubPublishForgeTests(unittest.TestCase):
 
 
 CLIENT = "evidence-client-cli"
+PLANNER = "ci-planner-cli"
 BOT = "release-app[bot]"
 BOOT_SHA = "7" * 40
 BOOT_RUN = 5150
@@ -2713,11 +2715,13 @@ class AssetsOnlyClientTests(unittest.TestCase):
             d.select_release(facts(d.BOOTSTRAP_TAG), policies(approve(POLICY_TEXT, CLIENT)),
                              with_package(CLIENT, metadata=ENABLED_BINSTALL))
 
-    def test_only_the_client_is_exempt_from_the_first_chain(self) -> None:
+    def test_only_the_assets_only_tools_are_exempt_from_the_first_chain(self) -> None:
         empty = ledger(ledger_text())
+        self.assertEqual(d.ASSETS_ONLY, {CLIENT, PLANNER})
         self.assertIsNone(d.check_rollout(CLIENT, empty))
+        self.assertIsNone(d.check_rollout(PLANNER, empty))
         for package in d.ROSTER:
-            if package not in (CLIENT, d.FIRST_PACKAGE):
+            if package not in (CLIENT, PLANNER, d.FIRST_PACKAGE):
                 with self.subTest(package=package), self.assertRaisesRegex(d.DistributionError, "cannot be distributed before"):
                     d.check_rollout(package, empty)
 
@@ -2867,7 +2871,7 @@ class ClientApprovalTests(unittest.TestCase):
 
     def test_the_real_policy_still_ignores_every_other_release(self) -> None:
         for package in d.ROSTER:
-            if package != CLIENT:
+            if package not in (CLIENT, PLANNER):
                 with self.subTest(package=package):
                     tag = f"{package}-v{WORKSPACE.packages[package].version}"
                     result = d.select_release(facts(tag), policies(POLICY_TEXT), WORKSPACE)
@@ -2893,6 +2897,72 @@ class ClientApprovalTests(unittest.TestCase):
         self.assertEqual(matrix[-1], {"target": d.MSVC_TARGET, "runner": "windows-2022", "os": "windows"})
         self.assertEqual([entry["target"] for entry in d.build_matrix(selection_for("biscuit-hash-cli"), images, source="images")],
                          list(d.TARGETS))
+
+
+class PlannerRegistrationTests(unittest.TestCase):
+    """The CI planner is registered like the evidence client: approved for
+    GitHub Release assets only, for the four default targets with no Windows
+    asset, and release-eligible, so publication can produce the assets the
+    planner pin names."""
+
+    def planner_facts(self) -> d.ReleaseFacts:
+        return facts(f"{PLANNER}-v{WORKSPACE.packages[PLANNER].version}")
+
+    def test_the_real_policy_selects_the_planner_with_no_channel_and_four_targets(self) -> None:
+        result = d.select_release(self.planner_facts(), policies(POLICY_TEXT), WORKSPACE)
+        self.assertEqual(result.status, d.SELECTED)
+        self.assertEqual((result.record["command"], result.record["channels"], result.record["formula_update"]),
+                         ("ci-planner", {}, False))
+        self.assertEqual(result.record["targets"], list(d.TARGETS))
+        self.assertNotIn(d.MSVC_TARGET, result.record["targets"])
+        selection = d.Selection.from_json(result.as_json(), source="s")
+        self.assertEqual(d.installer_targets(selection), list(d.TARGETS))
+        self.assertFalse(any(name.endswith(".zip") for name in d.expected_release_assets(selection)))
+        self.assertEqual(d.expected_release_assets(selection),
+                         {f"{PLANNER}-installer.sh", "sha256.sum"}
+                         | {f"{PLANNER}-{target}.tar.xz" for target in d.TARGETS}
+                         | {f"{PLANNER}-{target}.tar.xz.sha256" for target in d.TARGETS})
+        with self.assertRaisesRegex(d.DistributionError, "targets: must be"):
+            d.Selection.from_json({**result.as_json(), "targets": [*d.TARGETS, d.MSVC_TARGET]}, source="s")
+        entry = d.rollout_candidate(selection, run_id=LEDGER_RUN_ID, **NO_CHANNELS)
+        self.assertEqual(sorted(entry["targets"]), sorted(d.TARGETS))
+        self.assertEqual((entry["channels"]["brew"], entry["channels"]["binstall"]), ("disabled", "disabled"))
+
+    def test_no_package_manager_channel_is_accepted(self) -> None:
+        for channel in ("brew", "binstall", "npm", "uv"):
+            with self.subTest(channel=channel), self.assertRaisesRegex(d.DistributionError, "GitHub Release assets only"):
+                d.select_release(self.planner_facts(), policies(approve(POLICY_TEXT, PLANNER, **{channel: "true"})),
+                                 WORKSPACE)
+            with self.subTest(verify=channel), self.assertRaisesRegex(d.DistributionError, "GitHub Release assets only"):
+                d.select_verification(PLANNER, WORKSPACE, TAG_SHA, {channel: PLANNER})
+        with self.assertRaisesRegex(d.DistributionError, "package.metadata.binstall: must be absent"):
+            d.select_release(self.planner_facts(), policies(POLICY_TEXT), with_package(PLANNER, metadata=ENABLED_BINSTALL))
+
+    def test_tagged_and_current_policies_must_both_approve(self) -> None:
+        unapproved = edit_entry(POLICY_TEXT, PLANNER, "approved", "false")
+        self.assertEqual(d.select_release(self.planner_facts(), policies(unapproved, current=POLICY_TEXT),
+                                          WORKSPACE).status, d.IGNORED)
+        with self.assertRaisesRegex(d.DistributionError, "approval was revoked"):
+            d.select_release(self.planner_facts(), policies(POLICY_TEXT, current=unapproved), WORKSPACE)
+
+    def test_the_ledger_tracks_the_planner_without_the_first_chain(self) -> None:
+        real = d.load_rollout(REPO / d.ROLLOUT_LEDGER)
+        self.assertIn(("live-release", PLANNER), real.pending)
+        self.assertIsNone(d.check_rollout(PLANNER, real))
+        d.check_policy_rollout(policy(POLICY_TEXT), real)
+
+    def test_the_release_and_distribution_rosters_agree(self) -> None:
+        import release_path
+
+        shipped = release_path.load_release_config((REPO / "release-plz.toml").read_text(encoding="utf-8"))
+        self.assertEqual(shipped.enabled, release_path.APPROVED_RELEASE_SET)
+        approved = {name for name, entry in policy(POLICY_TEXT).entries.items() if entry.approved}
+        # A distribution-approved package that release-plz never tags could
+        # never produce the assets a pin names.
+        self.assertLessEqual(approved, set(release_path.APPROVED_RELEASE_SET))
+        self.assertLessEqual(d.ASSETS_ONLY, approved)
+        self.assertIn(PLANNER, release_path.APPROVED_RELEASE_SET)
+        self.assertEqual(d.ROSTER[PLANNER], "ci-planner")
 
 
 class ClientPlanTests(unittest.TestCase):

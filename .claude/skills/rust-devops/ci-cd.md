@@ -108,8 +108,12 @@ expression text. `preflight` carries the literal `Verify build prerequisites`;
 
 ## Affected scope
 
-`scripts/ci/affected_scope.py` is the canonical deterministic calculator for
-local and hosted runs. Its package policy is deliberately narrow:
+The Rust `ci-planner` (`ci-planner/`) is the canonical deterministic calculator
+for local and hosted runs: the hook links it, local tools run
+`scripts/ci/ci-planner.sh calc|carried`, and hosted jobs install the pinned
+release (`.github/actions/setup-ci-planner`). `scripts/ci/affected_scope.py`
+remains only as the Python reference the corpus replays. Its package policy is
+deliberately narrow:
 
 - **The frozen reference corpus guards its output.**
   `ci-planner/tests/fixtures/reference/` holds real pushes and synthetic
@@ -149,7 +153,7 @@ local and hosted runs. Its package policy is deliberately narrow:
   preplanning ingests the inbox and promotes durable evidence. The canonical
   plan (version 10, or 11 when active) reads independent anchors and carries
   an unresolved verified failure as an omitted `known-failure` cell that
-  still fails its audit; `--apply-to --blocking-evidence` records the typed
+  still fails its audit; `ci-planner apply --blocking-evidence` records the typed
   failure or conflict (`blocking_evidence`) on the cell it governs.
   Missing or unusable anchors widen scope. Historical scheduled jobs can
   explain their audit context and grant no durable coverage. The bootstrap
@@ -215,7 +219,9 @@ local and hosted runs. Its package policy is deliberately narrow:
   says the marker is stale. Never use it to silence a package that has
   tests, and never infer it: only declaring packages are scanned.
 - CI's own inputs are the exception, because CI's own suites now have owners.
-  `SUITE_REGISTRY` in `affected_scope.py` declares every suite's owner,
+  The planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`,
+  kept identical to `SUITE_REGISTRY` in `affected_scope.py` until that file
+  retires) declares every suite's owner,
   canonical recipe, environment, and kind (`cargo` or `companion`);
   `SUITE_OWNER_PREFIXES` / `SUITE_OWNER_PATHS` map the inputs those suites read
   to that owner. `.github/ci/**` and `scripts/Cargo.toml` select `repo-deps`;
@@ -274,9 +280,7 @@ reads `--plan-out`'s plan, and producers read `cell_contract.py`. Do not
 reintroduce a scope-side lookup: `jq` returns `null` for a missing key, which
 iterates to nothing, so the gate loop would run no gate and still report green.
 `no_shipped_reader_consumes_a_retired_environment_list_projection` sweeps for
-that. A scope receipt written before the retirement still validates, because
-the receipt check requires keys and ignores extras, and CI re-projects from
-the carried plan.
+that.
 
 The same work adds **two producer-side documents on their own version lines**,
 so how a job proves its cell never invalidates a resolved plan. The
@@ -466,7 +470,7 @@ changing it:
   `capture::finish` under `paused`/`r2`. The generation is the activation's
   (`evidence_client::activation::github_activation`, read with the authority
   in `Bucket::read`): only `active` stages version-2 records and hands
-  `--plan-generation 11` to the planner and `--apply-to`; `refused` verifies
+  `--plan-generation 11` to the planner and the evidence overlay; `refused` verifies
   nothing and withholds the receipt (`ActivationRefused`). A bare
   `just ci-local` on a clean committed branch with `origin` re-enters this
   path by feeding `.githooks/pre-push` (strict) the update line its push
@@ -544,20 +548,21 @@ Keep two claims distinct:
 When changing the current evidence implementation, preserve these agreed
 semantics:
 
-- A matching local scope receipt is authoritative, except on a `ci:all-os`
-  pull request. CI reuses it; a missing,
-  stale, malformed, or mismatched receipt makes CI calculate scope itself.
-  Live as of 2026-09-11: the hook publishes it on `refs/notes/ci-local/scope`
-  in every mode, before any gate, from the committed `base..head` path set;
-  `ci.yml` runs `local_evidence.py scope-verify` before the planner and
-  reports `scope source` in its summary with the miss code on a fallback;
-  `rustup show` runs only on that miss, right before selection, so a hit
-  sets up no toolchain, and the summary's `validation environments`,
-  `reused passing cells`, and `cells retained (evidence incomplete or
-  rejected)` rows come from the written plan.
-  Validation evidence never reopens selection: on a hit with accepted cells,
-  `affected_scope.py --apply-to` overlays them on the carried plan and
-  re-projects `scope.json` from it, reading nothing from the checkout. The
+- A published selection for the exact planning context is reusable; a
+  missing, invalid, stale, or conflicting candidate makes CI calculate scope
+  itself. The hook plans in process and, after a successful review and
+  before any gate, submits the pristine selection as a selection-only inbox
+  submission (withheld when the context is unpublishable, the authority is
+  not `r2`, or the activation does not write). On an `r2` pull request
+  `ci.yml` runs `ci-planner context`, `evidence-client plan candidates`,
+  `ci-planner resolve` (`rustup show` only when there is no candidate),
+  `evidence-client verify`, then bound `ci-planner apply --verification`;
+  under `notes` it calculates and applies `local_evidence.py verify --cells`
+  output with `ci-planner apply --accepted-cells`. No scope note is read or
+  written; `refs/notes/ci-local/scope` is historical.
+  Validation evidence never reopens selection: accepted cells are overlaid
+  on the carried plan and `scope.json` is re-projected from it, reading
+  nothing from the checkout. The
   plan has been self-contained since schema version 2 so that it can — it carries its `environments`
   table, per-package `l1_include_slow`/`exclusion`, per-cell `reusable`, and
   (since version 3) its `builds[]` records; an older receipt misses as
@@ -1194,10 +1199,12 @@ source-policy scan has no test half, and giving it one would run the same scan
 a second time inside its owner's L1 cell under that package's evidence rules.
 It is also the one suite selected by the source it CHECKS — any changed or
 deleted `.rs` file the scanner would read, a full-scope request, or an
-eight-entry list of its own inputs (`ARCHIVE_GUARD_OWN_INPUTS`) — rather than by its
+nine-entry list of its own inputs (`ARCHIVE_GUARD_OWN_INPUTS` in
+`ci-planner/lib/src/tables.rs`) — rather than by its
 owner's package directory. An input is owned when its configuration has no
 consumer but the guard: the matcher, its fixture corpus, the driver, the
-canonical recipe, `affected_scope.py`, `tools/test-toolkit/Cargo.toml` (the
+canonical recipe, `affected_scope.py`, the planner's registry entry
+(`ci-planner/lib/src/tables/suite_registry.json`), `tools/test-toolkit/Cargo.toml` (the
 `companion-suites` registry binding), `_package-ci.yml` (the companions-only
 fold), and `cell_contract.py`, the conduit that carries `companions_only` to
 the job. `ci.yml`, `environments.json`, `schema.py`, and `just/ci-local.just`
@@ -1501,7 +1508,7 @@ pre-push` (`just ci-local --plan-in`, via `BISCUIT_CI_PLAN_IN`), so the
 planner never selects twice, a cell prior passing evidence covers is skipped,
 a cell whose newest evidence is a failure is rerun, lint always runs, and the
 receipt — recorded against that same plan and base, so its `scope_identity`
-is the scope receipt's plan identity — lists only the cells that ran. A dirty
+is the reviewed plan's identity — lists only the cells that ran. A dirty
 checkout or `RUSTY_BISCUIT_PRE_PUSH_AREAS` keeps the working-tree replan and
 publishes nothing, saying why.
 
@@ -1558,7 +1565,7 @@ Missing qualifying passing evidence schedules required coverage, including WSL.
 
 The planner takes a verified **per-cell** result set (`--accepted-cells`),
 either while selecting or, in `ci.yml` and `just ci-local --plan`, applied
-afterwards to the plan already in hand (`--apply-to`). Both paths decide a
+afterwards to the plan already in hand (`ci-planner apply`). Both paths decide a
 reused cell's shape in one helper and are pinned byte-identical. An accepted
 cell has its execution omitted and stays a cell with local origin, so the
 rollup expects a local-origin result for it instead of reporting `MISSING`;
@@ -1616,10 +1623,10 @@ behavior of the publisher, re-run attempts that repeat an artifact name.
 runs `evidence_client.py activation --authority A [--pin <main's pin>]
 --github-output` once, before planning (off r2 it launches no client and
 answers `legacy`). Its outputs are the only source of `--plan-generation 11`
-(planner, `scope-verify`, `--apply-to`), of `evidence_proof`, and of the
+(planner and evidence overlay), of `evidence_proof`, and of the
 credit guard that skips every verifier; the r2 verifier writes the advisory
 only for a written version 11 plan, uploaded by a separate best-effort step,
-and the overlay takes `evidence_client.py dispatch-acceptances`, never the raw
+and the bound overlay requires one decision per selection cell, never the raw
 `accepted` list. `ci-reporting` passes `--evidence-advisory`,
 `--evidence-authority`, `--evidence-unavailable`, `--pr-admitted-head`, and
 `--pr-live-head` with `contents: read` and `pull-requests: read` only. The
@@ -1692,15 +1699,16 @@ test that relocates it sets both `HOME` and `USERPROFILE`.
 The hook decides them per **branch update**, in the order Git supplies them:
 each pushed revision's committed `base..head` path set, planned by the planner,
 manifests, and policy committed there — in a temporary detached worktree unless
-the revision is the clean checkout — with published evidence applied through
-`--apply-to`. Each update is checked under its own identity: the repository is
+the revision is the clean checkout — with published evidence applied in
+process (`ci_planner::apply_evidence`, or `apply_carried_evidence` under
+`notes`). Each update is checked under its own identity: the repository is
 the remote URL Git hands the hook, the branch is the remote branch the update
 writes, and a renamed refspec (`feature:other`) binds a record under either
 name; the checked-out branch and `origin` are never substituted. Deletions,
 tags, and other non-branch refs trigger no run and are skipped by name; the
 first failing update blocks the push before any note is published. HEAD's
-reviewed plan is also the scope receipt it publishes, so the two cannot
-disagree. `just ci-local --plan` is the
+pristine selection, the plan before evidence and local bans, is what it
+submits, so the two cannot disagree. `just ci-local --plan` is the
 working-tree preview; a committed change masked by an unstaged revert is
 absent there and present in the hook's review, which is why the preview is
 not the decision.
@@ -1718,10 +1726,9 @@ both states — against the target's current tip and against the incoming
 revision; a target the push deletes leaves its pull request no base, and the
 hook blocks that update by name. The pull request opened next — from the web UI, where
 no hook runs — is a trigger the hook cannot see, so the provisional plan is
-constrained too. The scope receipt binds the first context's base and is
-recorded even when that base has advanced beyond HEAD's branch point. An
-all-zero branch-creation base still publishes no scope receipt. The reviewed
-plan feeds clean local validation independently of receipt publication success.
+constrained too. The submitted selection is the first context's, even when
+that base has advanced beyond HEAD's branch point. The reviewed plan feeds
+clean local validation independently of selection submission success.
 
 If prior evidence cannot be reused or CI cannot express the requested
 exclusions, resolve that limitation before pushing. Preserve the restriction
@@ -1845,7 +1852,8 @@ are a coarse filter, not the authority.
    and `evidence-client` from a clone of fetched main in
    `$RUNNER_TEMP/release-trusted`, runs the comparison with `--head` from
    `needs.validation.outputs.head` (a nonzero exit writes an `unavailable`
-   document), and plans with main's `affected_scope.py`. It exposes
+   document), and plans with the pinned `ci-planner` installed by main's
+   `setup-ci-planner` action. It exposes
    `release_classified` (prefilter matched and comparison not `ordinary`),
    set before the planner, so the `release-guard` job (`always()` on that
    flag, `actions: read`, no checkout or build) still runs after a failed

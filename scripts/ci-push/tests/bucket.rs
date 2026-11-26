@@ -20,7 +20,7 @@ use evidence_client::keys::branch_digest;
 use evidence_client::storage::{ETag, ListPage, ObjectBody, ObjectKey, ObjectMeta, ObjectStore, PutOutcome};
 use evidence_client::{EvidenceError, RepositoryContext};
 use rstest::rstest;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::orchestration::{
     BASE_TIP, ELSEWHERE, Fake, HEAD, MAIN_TIP, OTHER, TREE, WSL_EXECUTING, blocked, feature, id, main_push, push,
@@ -28,7 +28,7 @@ use super::orchestration::{
 };
 use crate::ci_push::{BlockReason, Diagnostic, EvidenceStore, Validation, WithholdReason};
 
-const THIS_REPOSITORY: &str = "git@github.com:yankeeinlondon/rusty-biscuit.git";
+pub(super) const THIS_REPOSITORY: &str = "git@github.com:yankeeinlondon/rusty-biscuit.git";
 const REPORT: &str = r#"<testsuites tests="1" failures="0" errors="0"><testsuite name="alpha" tests="1"><testcase name="suite::works"><system-out>credential-shaped-fixture</system-out></testcase></testsuite></testsuites>"#;
 
 // ------------------------------------------------------------- fixtures --
@@ -228,11 +228,6 @@ pub(super) fn bucket_fake(store: &Arc<MemoryStore>) -> Fake {
     fake
 }
 
-/// The JSON `--apply-to` was handed through `flag`.
-pub(super) fn applied(fake: &Fake, flag: &str) -> Value {
-    serde_json::from_slice(&fake.applied[0][flag]).unwrap()
-}
-
 pub(super) fn pending_bundles(fake: &Fake) -> Vec<PathBuf> {
     let directory = fake.evidence_root().join("pending-upload").join("rb");
     let Ok(entries) = std::fs::read_dir(directory) else {
@@ -293,10 +288,9 @@ fn paused_accepts_nothing_and_retains_a_bundle_without_uploading_it(
     assert_eq!(outcome.exit_code, 0, "{:#?}", outcome.diagnostics);
     assert!(advised(&fake, "Evidence reuse and publication are paused"), "{:#?}", fake.emitted);
     assert!(advised(&fake, why), "{:#?}", fake.emitted);
-    // Nothing reused: no verifier ran, and --apply-to saw empty projections.
+    // Nothing reused: no verifier ran, and the reviewed plan carries no evidence.
     assert!(fake.python_args("local_evidence.py verify").is_empty());
-    assert_eq!(applied(&fake, "--accepted-cells"), json!([]));
-    assert_eq!(applied(&fake, "--evidence-rejections"), json!([]));
+    assert_eq!(fake.reviewed_field("accepted_evidence"), json!([]));
     // Recorded locally, never uploaded, and no note was written.
     assert!(fake.python_args("observation_notes.py publish-receipt").is_empty());
     let bundles = pending_bundles(&fake);
@@ -407,7 +401,7 @@ fn an_r2_outage_schedules_every_cell_and_local_constraints_still_refuse() {
     assert_eq!(outcome.exit_code, 1, "{:#?}", outcome.diagnostics);
     assert!(matches!(blocked(&outcome), BlockReason::Constraint { .. }));
     assert!(advised(&fake, "Evidence could not be read"), "{:#?}", fake.emitted);
-    assert_eq!(applied(&fake, "--accepted-cells"), json!([]));
+    assert_eq!(fake.reviewed_field("accepted_evidence"), json!([]));
     assert!(fake.gate_calls().is_empty());
     assert!(store.writes().is_empty());
     assert!(!outcome.diagnostics.iter().any(|diagnostic| matches!(diagnostic, Diagnostic::Blocked(BlockReason::Review { .. }))));

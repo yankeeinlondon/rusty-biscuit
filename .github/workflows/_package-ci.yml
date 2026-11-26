@@ -327,7 +327,7 @@ jobs:
       # Question 1, ruled Option B 2026-09-12). Linux only, and inside THIS
       # package's cell: the consumer's area gets no job, entry, or cell, and a
       # break lands on the area that caused it. The planner spells the same
-      # environment (`DEPENDENTS_ENVIRONMENT` in `affected_scope.py`) when it
+      # environment (`DEPENDENTS_ENVIRONMENT` in `ci-planner/lib/src/tables.rs`) when it
       # gives a package this cell; `ci_workflow_contracts.rs` pins that the two
       # agree. On any other OS, or with nothing attributed, the step skips and
       # its `skipped` outcome folds as a pass below.
@@ -726,7 +726,7 @@ jobs:
       # rollup — which parses Rust JUnit only — rendered the area PASS
       # 222/0/0 on three environments (measured, run 30427703024).
       #
-      # Which cells qualify is DERIVED by `affected_scope.py` from the
+      # Which cells qualify is DERIVED by the Rust planner from the
       # environment capability table crossed with the suites that declare
       # `node`, and carried on the cell as `requires_node`; nothing here
       # decides it, and a package whose companions are Python contract suites
@@ -1131,17 +1131,19 @@ jobs:
       # and its outcome reaches the producer status below, so a green Rust
       # JUnit report can never hide a failed or skipped companion suite.
       #
-      # Which suites run here is the PLAN's answer: `affected_scope.py`'s
-      # `SUITE_REGISTRY` resolved each package's declared names against this
-      # cell's environment at planning time and put the result on the cell. It
-      # records one outcome, one count, and one command duration PER SUITE, so
-      # one suite's success can never stand in for a suite that never ran.
+      # Which suites run here is the PLAN's answer: the Rust planner resolved
+      # each package's declared names against its suite registry for this
+      # cell's environment at planning time and put the whole records on the
+      # cell, and `--plan` runs exactly those records. It records one
+      # outcome, one count, and one command duration PER SUITE, so one
+      # suite's success can never stand in for a suite that never ran.
       - name: Run companion test suites
         id: companion
         if: ${{ !cancelled() && steps.cell.outputs.companion_suites != '[]' }}
         shell: bash
         env:
           COMPANION_SUITES: ${{ steps.cell.outputs.companion_suites }}
+          PACKAGE: ${{ matrix.package }}
           ENVIRONMENT: ${{ matrix.environment }}
           GATE: ${{ matrix.gate }}
           # A PROVISIONED capability hard-fails when missing; an INAPPLICABLE
@@ -1167,6 +1169,8 @@ jobs:
             --suites "$COMPANION_SUITES" \
             --environment "$ENVIRONMENT" \
             --gate "$GATE" \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --package "$PACKAGE" \
             --out "$RUNNER_TEMP/companions.json"
       # Per-package/environment/gate JUnit. The artifact name carries the
       # ENVIRONMENT, not the runner label, so a WSL leg (which runs on
@@ -1734,6 +1738,7 @@ jobs:
         shell: bash
         env:
           COMPANION_SUITES: ${{ steps.cell.outputs.companion_suites }}
+          PACKAGE: ${{ matrix.package }}
           ENVIRONMENT: ${{ matrix.environment }}
           # The lint half of the same capability: `lint-frontend` must fail
           # rather than self-skip on the cell that provisioned pnpm.
@@ -1744,6 +1749,8 @@ jobs:
             --suites "$COMPANION_SUITES" \
             --environment "$ENVIRONMENT" \
             --gate lint \
+            --plan ci-artifacts/ci-resolved-plan/resolved-plan.json \
+            --package "$PACKAGE" \
             --out "$RUNNER_TEMP/companions.json"
       # `lint` emits no JUnit, so this artifact is the sole basis for its
       # rollup cell — and the reason `ci-baseline.toml` can carry

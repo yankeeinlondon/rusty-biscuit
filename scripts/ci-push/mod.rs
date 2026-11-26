@@ -13,21 +13,22 @@
 //! earlier one blocked:
 //!
 //! 1. validate the mode, the selection, and the complete update list;
-//! 2. review every context of every branch update ([`review`]);
-//! 3. publish HEAD's scope receipt (advisory);
+//! 2. review every context of every branch update ([`review`]), each planned
+//!    in process by `ci_planner` ([`PushSession::select_scope`]);
+//! 3. submit HEAD's pristine selection to the evidence inbox (advisory);
 //! 4. resolve `auto`, then run `just pre-push` for `strict`/`warn`: a run of
 //!    the reviewed plan in a private worktree of HEAD, bound by a capture
 //!    before launch ([`capture`]), and any other run as smoke in the checkout;
 //! 5. decide and publish the validation receipt ([`evidence`]).
 //!
 //! The evidence authority (`evidence-client/docs/cutover.md`) is read once,
-//! before the review, and decides how steps 2 and 5 reuse and publish
+//! before the review, and decides how steps 2, 3, and 5 reuse and publish
 //! evidence: through the Git-note helpers (`notes`), not at all (`paused`),
 //! or through the in-process evidence client (`r2`). The activation read
 //! with it from the same main commit selects the plan generation and the
 //! cell-record generation, and refuses credit and new writes when main's pin
-//! enables generations this build does not write. Scope receipts are not
-//! part of the cutover and stay on their notes ref in every state.
+//! enables generations this build does not write. Only `r2` submits a
+//! selection.
 
 mod bucket;
 mod capture;
@@ -39,6 +40,7 @@ pub mod git;
 mod host;
 mod json;
 mod mode;
+mod planner;
 pub mod process;
 pub mod python;
 mod review;
@@ -59,9 +61,10 @@ pub use documents::{
     parse_constraint_plan, parse_constraint_record, parse_pull_requests, parse_resolved_plan,
 };
 pub use bucket::{Authority, EvidenceStore};
-pub use evidence::{ScopePublication, Validation, ci_environment, short};
+pub use evidence::{SelectionPublication, SelectionSubmission, Validation, ci_environment, short};
 pub use host::HostServices;
 pub use mode::{ModeError, ModeSetting, PushMode, SelectionError, parse_selection};
+pub use planner::HookTools;
 pub use review::{ContextReview, ReviewStatus, TreeSource};
 pub use updates::{InputError, RefUpdate, SkipReason, TriggerEvent, parse_updates};
 
@@ -132,6 +135,15 @@ pub trait PushSession {
     fn ensure_commit(&mut self, commit: ObjectId, branch: &str) -> Result<bool, RemoteTipError>;
     /// The planner's `--arguments-file` for the committed `base..head` diff.
     fn arguments_file(&mut self, base: ObjectId, head: ObjectId) -> Result<Vec<u8>, GitError>;
+    /// The root tree of `commit`.
+    fn tree_of(&mut self, commit: ObjectId) -> Result<ObjectId, GitError>;
+    /// The pristine selection of the committed tree at `root`
+    /// (`ci_planner::select` over that tree, its tools run by [`HookTools`]).
+    fn select_scope(
+        &mut self,
+        root: &Path,
+        request: &ci_planner::SelectRequest,
+    ) -> Result<ci_planner::Outcome, ci_planner::PlanError>;
     /// `gh pr list` of the open pull requests from `branch` on `repository`
     /// (`OWNER/REPO`); a `NotFound` error means `gh` is not installed.
     fn list_pull_requests(&mut self, repository: &str, branch: &str) -> Result<Completed, ProcessError>;
@@ -144,8 +156,6 @@ pub trait PushSession {
     fn python(&mut self, cwd: &Path, args: &[OsString]) -> Result<Completed, ProcessError>;
     /// The resolved plan rendered for the terminal; display only.
     fn render_plan(&mut self, plan: &[u8]) -> anyhow::Result<String>;
-    /// Attaches `receipt` to `head` on the scope notes ref and pushes it.
-    fn publish_scope_note(&mut self, receipt: &[u8], head: ObjectId) -> Result<(), String>;
     /// Runs `just pre-push <selection...>` in `cwd` (the checkout, or the
     /// private worktree of a reusable run) with `variables` set, the
     /// selected interpreter handed over through `staging`, and its output
@@ -184,6 +194,11 @@ pub trait PushSession {
         &mut self, runtime: &tokio::runtime::Runtime, remote: &str,
         bundle: &evidence_client::pending::PendingBundle,
     ) -> Result<String, evidence_client::EvidenceError>;
+    /// Submit a selection-only inbox submission through the push's remote;
+    /// returns its `ref@commit`.
+    fn submit_selection(
+        &mut self, runtime: &tokio::runtime::Runtime, remote: &str, submission: &SelectionSubmission,
+    ) -> Result<String, evidence_client::EvidenceError>;
     /// The developer checkout's committed objects, which evidence is
     /// evaluated and recorded against.
     fn evidence_git(&mut self) -> Result<std::sync::Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError>;
@@ -192,6 +207,9 @@ pub trait PushSession {
     fn variable(&self, name: &str) -> Option<OsString>;
     /// Today's local calendar date, which decides constraint expiry.
     fn today(&self) -> NaiveDate;
+    /// Today's UTC date, which the planner judges approvals on: a selection
+    /// claim records it as the trusted policy date CI evaluates in UTC.
+    fn policy_today(&self) -> NaiveDate;
     /// The catchable signal this invocation received, if any.
     fn cancelled(&self) -> Option<CancelSignal>;
     fn emit(&mut self, diagnostic: &Diagnostic);
@@ -408,9 +426,10 @@ pub enum Diagnostic {
     NothingToReview,
     /// Narration of the review and the gates.
     Info(String),
-    /// Output a helper wrote to stderr, relayed after it finished.
+    /// Output a helper wrote to stderr, or the planner's diagnostics, relayed
+    /// after it finished.
     HelperOutput(String),
-    /// A failure that leaves the push's outcome unchanged: scope or
+    /// A failure that leaves the push's outcome unchanged: selection or
     /// validation publication, or cleanup of a temporary tree.
     Advisory(String),
     /// Auto mode found no update that starts a CI run, so no gate runs.
@@ -482,7 +501,7 @@ pub struct PushOutcome {
     pub updates: Vec<RefUpdate>,
     /// Every context reviewed or attempted, in review order.
     pub reviews: Vec<ContextReview>,
-    pub scope: ScopePublication,
+    pub selection: SelectionPublication,
     pub gates: Option<GateRun>,
     /// `None` when no gate ran.
     pub validation: Option<Validation>,
@@ -496,7 +515,7 @@ impl PushOutcome {
             mode: None,
             updates: Vec::new(),
             reviews: Vec::new(),
-            scope: ScopePublication::NotRecorded,
+            selection: SelectionPublication::NotRecorded,
             gates: None,
             validation: None,
             diagnostics: Vec::new(),
@@ -615,7 +634,7 @@ fn reviewed_push(
         }
     };
 
-    evidence::publish_scope(&mut flow, &request.remote_name, &review);
+    evidence::publish_selection(&mut flow, &request.remote_name, &review);
     if let Err(reason) = flow.interruption() {
         flow.block(reason);
         return Ok(());

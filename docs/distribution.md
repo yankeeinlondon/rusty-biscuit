@@ -14,13 +14,14 @@ the Release that already exists. It never creates, edits, or deletes a Release a
 tag.
 
 > **Current state.** The automation is in place, but **no channel is live**. Only
-> `evidence-client-cli` is approved in [`docs/deployment.yaml`](deployment.yaml), for GitHub Release
-> assets alone, and its first release has not been bootstrapped yet (see
-> [Bootstrapping the evidence client](#bootstrapping-the-evidence-client)). Every other entry is
+> `evidence-client-cli` and `ci-planner-cli` are approved in [`docs/deployment.yaml`](deployment.yaml),
+> for GitHub Release assets alone. The evidence client's first release has not been bootstrapped yet
+> (see [Bootstrapping the evidence client](#bootstrapping-the-evidence-client)), and the planner has
+> not been released. Every other entry is
 > disabled, and the first live
 > release (a `bh` release proving the whole chain) has not happened yet; `biscuit-hash-cli` must
 > also become eligible for release first (see
-> [the three-package restriction](releases.md#the-temporary-three-package-restriction)). Every
+> [the four-package restriction](releases.md#the-temporary-four-package-restriction)). Every
 > installation route below is therefore **planned**. The commands show the syntax that the automation tests; do not
 > advertise them until the [rollout ledger](#7-the-rollout-ledger) records a verified release.
 > Publishing to the two package registries, npm and PyPI (the `uv` channel), is implemented the
@@ -33,7 +34,7 @@ tag.
 
 ## 1. What gets distributed
 
-Nine packages can ship a binary. A **package** is a Rust project with its own `Cargo.toml`, name,
+Ten packages can ship a binary. A **package** is a Rust project with its own `Cargo.toml`, name,
 and version; the **command** is the program a user types. They are usually named differently:
 
 | Package (Cargo name)  | Command    |
@@ -47,12 +48,19 @@ and version; the **command** is the program a user types. They are usually named
 | `darkmatter-lsp`      | `dmls`     |
 | `claudine-cli`        | `claudine` |
 | `evidence-client-cli` | `evidence-client` |
+| `ci-planner-cli`      | `ci-planner` |
 
-`evidence-client-cli` is different from the others: it ships **GitHub Release assets only**. It can
-never enable a package-manager channel (Homebrew, cargo-binstall, npm, or PyPI), its `Cargo.toml` carries no
-`[package.metadata.binstall]` table, and it does not wait for the `bh` rollout (see
-[The rollout ledger](#7-the-rollout-ledger)). CI downloads it from its Release, so it must not
-depend on a channel that is proven later.
+`evidence-client-cli` and `ci-planner-cli` are different from the others: they ship **GitHub
+Release assets only**. Neither can ever enable a package-manager channel (Homebrew,
+cargo-binstall, npm, or PyPI), neither `Cargo.toml` carries a `[package.metadata.binstall]` table,
+and neither waits for the `bh` rollout (see [The rollout ledger](#7-the-rollout-ledger)). CI
+downloads each from its Release through a committed pin (the planner's pin is **planned**), so
+neither may depend on a channel that is proven later. Both are also in the release allowlist (`release-plz.toml` and
+`APPROVED_RELEASE_SET` in `scripts/ci/release_path.py`), so a release can produce the assets a
+pin names. The planner ships the four default targets only, with no Windows asset: native Windows
+builds it from source, and WSL2 uses the x86_64 Linux archive. Its first release is an ordinary
+release from `main`; see
+[Installing the planner in CI](../ci-planner/docs/installation.md) for the pin and setup action.
 
 This list says what *can* ship, not what is approved; approval is a separate decision (see
 [Approving a package](#6-approving-a-package)). Libraries and the home-automation integrations are
@@ -429,7 +437,7 @@ message:
 - the Release exists and is published, not a draft;
 - a **publication proof** (below) shows the Release was published through a reviewed path, at the
   tag's commit;
-- for any package other than `biscuit-hash-cli` and `evidence-client-cli`, the
+- for any package other than `biscuit-hash-cli`, `evidence-client-cli`, and `ci-planner-cli`, the
   [rollout ledger](#7-the-rollout-ledger) holds a verified `biscuit-hash-cli` entry that records
   every channel as `pass`.
 
@@ -929,10 +937,11 @@ holds a `biscuit-hash-cli` entry that proves the **complete chain**, meaning all
 holds even when `docs/deployment.yaml` approves the other package. Ledger entries are evidence,
 never approvals: a verified entry does not approve anything by itself.
 
-The one exception is `evidence-client-cli`. It ships Release assets only, so it can never record a
-`brew` or `binstall` result, and CI needs it before the `bh` chain is proven; preflight does not
-consult the ledger for it. Its own verified entries, like every other package's, record all of its
-targets, so they list five.
+The exceptions are `evidence-client-cli` and `ci-planner-cli`. Each ships Release assets only, so
+it can never record a `brew` or `binstall` result, and CI needs both before the `bh` chain is
+proven; preflight does not consult the ledger for either. Their own verified entries, like every
+other package's, record all of their targets, so the evidence client's list five and the planner's
+list four.
 
 So the `bh` release that opens the rollout must have both `brew` and `binstall` turned on. A `bh`
 entry with a `disabled` or `unchanged` channel is still a valid record of that release, but it does

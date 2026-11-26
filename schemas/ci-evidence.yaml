@@ -1476,8 +1476,17 @@ types:
             content_ref ->
             Selected test listing for a hook observation, which cannot cite proof in its original collection.
 
+    inbox_selection_v1:
+        # Both members are listed in the submission's attachments. The claim is a canonical plan_selection_claim naming the submission's repository, head and tree, and this selection's digest and length.
+        claim: |-
+            content_ref(required) ->
+            The producer's plan_selection_claim.
+        selection: |-
+            content_ref(required) ->
+            The canonical bytes of the pristine resolved plan the claim names.
+
     inbox_submission_v1:
-        # Canonical manifest bytes name the create-only ref. Validate members against the tested-head commit and manifest before reading payloads.
+        # Canonical manifest bytes name the create-only ref. Validate members against the tested-head commit and manifest before reading payloads. Without selection, cells and collections each hold at least one entry; with selection, both are empty.
         kind: literal(inbox_submission;required)
         schema_version: literal(1;required)
         repository_id: number(required;integer;min(1))
@@ -1486,8 +1495,11 @@ types:
         tree: git_object(required)
         environment: environment(required)
         collections: content_ref[](required)
-        cells: inbox_manifest_cell_v1[](required;min(1))
+        cells: inbox_manifest_cell_v1[](required)
         attachments: content_ref[](required)
+        selection: |-
+            inbox_selection_v1 ->
+            A selection-only submission's claim and selection. Omitted, never null, from a result submission.
 
     inbox_lifetime_v1:
         # Planned shared identity for immutable ingestion and refusal acknowledgments.
@@ -1506,13 +1518,20 @@ types:
         created_at: string(required;not-empty)
         rules: inbox_rule_fact_v1[](required;min(3))
 
+    inbox_ingested_selection_v1:
+        context_sha256: sha256(required)
+        selection_sha256: sha256(required)
+
     inbox_ingestion_v1:
-        # Persist only after every cited record and its bytes are discoverable.
+        # Persist only after every cited record and its bytes are discoverable, or after the selection is durably published or conflict-marked. cells is empty exactly when selection is present.
         kind: literal(inbox_ingestion;required)
         schema_version: literal(1;required)
         lifetime: inbox_lifetime_v1(required)
         provenance: inbox_attribution_v1(required)
-        cells: inbox_cell_v1[](required;min(1))
+        cells: inbox_cell_v1[](required)
+        selection: |-
+            inbox_ingested_selection_v1 ->
+            The published selection of a selection-only submission. Omitted from a result submission's receipt.
 
     inbox_refusal_v1:
         # Permanent refusal requires a definitive reason and the minimum lifetime.

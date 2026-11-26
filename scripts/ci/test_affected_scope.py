@@ -4738,6 +4738,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "test_build_key.py": "repo-deps",
         "test_build_status.py": "repo-deps",
         "test_ci_local.py": "repo-deps",
+        "test_ci_planner_launcher.py": "repo-deps",
         "test_completion.py": "repo-deps",
         "test_constraints.py": "repo-deps",
         "test_cross_check.py": "repo-deps",
@@ -4756,6 +4757,7 @@ class SuiteOwnershipRegistryTests(unittest.TestCase):
         "test_runner_loss.py": "repo-deps",
         "test_schema.py": "repo-deps",
         "test_seed.py": "repo-deps",
+        "test_setup_ci_planner.py": "repo-deps",
         "test_setup_evidence_client.py": "repo-deps",
         "test_storage_sample.py": "repo-deps",
         "test-audit-typecheck": "test-toolkit",
@@ -6511,8 +6513,8 @@ class CompanionRunnerTests(unittest.TestCase):
     def run_suites(
         self, registry: dict[str, dict[str, object]], names: list[str], gate: str = "L1"
     ) -> tuple[int, dict[str, dict[str, object]]]:
-        with unittest.mock.patch.dict(
-            affected_scope.SUITE_REGISTRY, registry, clear=True
+        with unittest.mock.patch.object(
+            companion_suites, "load_registry", return_value=registry
         ):
             code = companion_suites.main(
                 [

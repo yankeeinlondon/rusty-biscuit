@@ -11,7 +11,8 @@ approved yet.** See [Release Strategy](#release-strategy) for the release proces
 [Binary distribution](../distribution.md) for the distribution workflow.
 
 Package-area gates use the same `just` recipes developers run locally. Scope selection is handled
-by `scripts/ci/affected_scope.py`, which emits **one canonical resolved plan**: the selected
+by the Rust planner `ci-planner` ([how it works](../../ci-planner/docs/overview.md)), which emits
+**one canonical resolved plan**: the selected
 package areas with a reason each, the packages contributing to each area, and one
 `{package, environment, gate}` **cell** per unit of work carrying its execution, origin, state,
 evidence, and governance. A changed source file selects its owning package; an unchanged reverse
@@ -47,7 +48,7 @@ that qualifying prior passing evidence already covers is skipped, a cell whose n
 evidence is a failure is rerun, and lint runs as always; a checkout that is dirty when the push
 starts or just before the gates (or whose HEAD or status cannot then be read), or an
 `RUSTY_BISCUIT_PRE_PUSH_AREAS` override, replans from the working tree for wider feedback and
-publishes no validation outcomes. Committed scope receipts remain independent of that validation.
+publishes no validation outcomes. The committed selection submission stays independent of that validation.
 A docs-only push gates nothing unless a test reads a changed document, in which
 case it runs that test alone ([test inputs](../cicd/test-inputs.md)). Before any gate, the hook reviews every branch update
 the push carries, in order — each revision's COMMITTED tree (its own planner, manifests, and
@@ -59,14 +60,17 @@ prohibited environment would still execute; reused or absent cells satisfy it.
 `just ci-local --plan` is the working-tree preview of that review; the two differ exactly when
 the checkout is dirty.
 
-Before any gate, and in every mode, the hook publishes a **scope receipt** under
-`refs/notes/ci-local/scope`: the resolved plan and `scope.json` projection for the COMMITTED
-`base..head` (never unstaged or untracked files), bound to the exact base, head, and tree. CI's
-scope job takes a matching receipt as its plan without running the planner or setting up a Rust
-toolchain, falls back to its own calculation on any miss (materializing the toolchain only then)
-and says which (`scope-missing`, `scope-base-mismatch`, ...), and ignores it on
-`workflow_dispatch`. Its summary also lists the validation environments consulted and matched, the
-cells reused from passing evidence and the refusals by code. A failing receipt is retained for diagnosis but never suppresses execution. The base is the one the CI event will compare with: the remote's
+After a successful review and before any gate, the hook submits HEAD's **pristine selection**: the
+resolved plan the planner calculated in process for the COMMITTED `base..head` (never unstaged or
+untracked files), before any reuse or local ban, as a selection-only inbox submission bound to the
+exact base, head, and tree. It carries no test outcome. It is submitted only under the `r2`
+evidence authority with an activation that writes, and is withheld, with the reason printed, when
+the planning context is unpublishable. On a pull request, CI's scope job looks up a published
+selection for the same planning context, reuses its exact bytes on a hit, and otherwise calculates
+its own, saying which and why
+([plan reuse](../../ci-planner/docs/plan-reuse.md#running-reuse-across-separate-commands)). Its
+summary also lists the cells reused from passing evidence and the refusals by code. A selection
+never suppresses execution: every reused cell still needs verified evidence. The base is the one the CI event will compare with: the remote's
 current `main` for a push to `main` (`github.event.before`); otherwise — `ci.yml` fires
 `pull_request` for every target branch — the current remote tip of each open pull request's target
 branch (listed with `gh pr list` on a GitHub remote; a missing, unauthenticated, or failing `gh`
@@ -75,14 +79,14 @@ against the remote's `main` when no pull request is open. A target branch the sa
 updates is reviewed in both states its run can see — the current tip and the incoming revision —
 and a target the push deletes leaves the pull request no base, so that update is blocked. A pull
 request opened from the web UI is
-a trigger no hook reviews, which is why the provisional plan is constrained too. The receipt binds
-the first context's base even when that target advanced past the branch point. Other contexts
-calculate their own scope; an all-zero comparison base publishes no scope receipt.
+a trigger no hook reviews, which is why the provisional plan is constrained too. The submitted
+selection is the first context's, even when that target advanced past the branch point. Other
+contexts calculate their own scope.
 
 The hook uses `sniff` to identify macOS, Linux, native Windows, or WSL2 and publishes a
 **validation receipt** — schema version 2, carrying the
-reviewed base (the scope receipt's: a pull request's target tip, never a merge base with
-`origin/main`), head, tree, and the scope receipt's plan identity plus one record per
+reviewed base (the first reviewed context's: a pull request's target tip, never a merge base
+with `origin/main`), head, tree, and the reviewed plan's identity plus one record per
 `{package, gate}` cell that this run executed with its
 outcome, exit code, completion, test counts, duration, gate-input identity, backend proof, and
 bounded failure detail. Those records come from the JUnit report each canonical tier recipe
@@ -158,7 +162,7 @@ while leaving the policy expecting a CI result was the PR #76 seven-cell regress
 The hook is controlled by `RUSTY_BISCUIT_PRE_PUSH`:
 
 - `auto` — `strict` when the push itself starts a CI run (an update of `main`, or of a branch with an open pull request), otherwise `scope-only` (the default)
-- `scope-only` — resolve and print the plan, publish the scope receipt, run no gate, publish no outcomes, exclude no CI cells
+- `scope-only` — resolve and print the plan, submit the selection, run no gate, publish no outcomes, exclude no CI cells
 - `off` — deprecated alias of `scope-only`
 - `warn` — test failures do not block the push; scope-review and execution-constraint errors still do
 - `strict` — run and block the push on failure
@@ -346,13 +350,12 @@ flowchart TD
 | --- | --- | --- | --- |
 | Reuse during the review | `local_evidence.py verify` | none: every planned cell is scheduled, and the hook says why | the evidence client evaluates the plan against `main` plus the pushed branch's scope, in the inbox and the bucket; none when the activation decision is `refused` |
 | Validation receipt | `observation_notes.py publish-receipt` | recorded as a pending bundle, not uploaded | recorded as a pending bundle, then submitted to the public inbox; nothing is staged when the decision is `refused` |
-| Scope receipt | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` | `refs/notes/ci-local/scope` |
+| Selection submission | withheld | withheld | submitted to the public inbox; withheld when the activation does not write |
 | Execution constraints | enforced | enforced | enforced |
 
-Scope receipts are not part of the move and keep their notes ref in every
-state. Under `r2` the hook reads no `refs/notes/ci-local/<environment>` ref,
-and it hands `affected_scope.py --apply-to` the same two files the Python
-verifier wrote: the accepted cells and the rejections.
+The hook writes no scope note in any state; `refs/notes/ci-local/scope` is
+historical. Under `r2` the hook reads no `refs/notes/ci-local/<environment>`
+ref, and it applies the evidence client's decisions to the plan in process.
 
 The hook records branch evidence. The destination is the pushed branch of
 this repository, keyed by its branch digest; a pull-request number is never
@@ -414,7 +417,7 @@ flowchart LR
     Launcher --> CiPush[ci-push]
     CiPush --> Review["review every update<br/>(all modes)"]
     Review -->|blocked| Refuse[push refused]
-    Review --> Scope[publish scope receipt]
+    Review --> Scope[submit selection]
     Scope -->|scope-only, or auto with no CI run| Pass[push continues]
     Scope -->|strict / warn, or auto starting a run| Gates["just pre-push"]
     Gates --> Validation[publish validation receipt]
@@ -678,7 +681,7 @@ just ci-seed --package biscuit-hash --revision <main sha>
 The seed proves **Level 1 only**; a pending cell of any other gate (Level
 2, browser, ...) is reported `unsupported` and left for post-merge CI. It
 pins one revision `origin/main` reaches and plans Windows and WSL2 with an
-explicit selection (`affected_scope.py --all --resolved-plan --environment
+explicit selection (`ci-planner select --all --resolved-plan --environment
 windows-latest --environment wsl2-ubuntu`) rather than an event, so it does
 not depend on which workflow triggers schedule them; the Linux producer of
 the WSL2 archives joins that plan with builds but no cells of its own.
@@ -834,7 +837,7 @@ The step publishes these scope job outputs:
 
 | Output | Values | Used for |
 |---|---|---|
-| `plan_generation` | `10` or `11` | `11` adds `--plan-generation 11` to the planner, the scope-receipt check, and the evidence overlay; `10` passes no flag |
+| `plan_generation` | `10` or `11` | `11` adds `--plan-generation 11` to the planner and the evidence overlay; `10` passes no flag |
 | `evidence_proof` | `legacy` or `attempt-proof` | the `evidence-proof` input of every producer workflow |
 | `evidence_credit` | `true` or `false` | `false` runs no verifier, so every planned cell executes |
 | `evidence_writes` | `true` or `false` | the `evidence-writes` input of every producer workflow, and the refusal marker below; `false` when the decision is `refused` |
@@ -849,19 +852,19 @@ The scope summary shows the decision in one row, for example:
 
 What each decision changes in the scope job:
 
-- **A hook scope receipt of another generation is a miss.** The hook may
-  have planned under a different decision, so `local_evidence.py
-  scope-verify --plan-generation N` refuses a receipt whose plan is not
-  version `N` (`scope-schema`), and the scope is calculated afresh.
+- **A published selection of another generation is a miss.** The hook may
+  have planned under a different decision, and the plan generation is part
+  of the planning context, so `ci-planner resolve` finds no candidate for
+  generation `N` and calculates the scope afresh.
 - **Credit refused.** No verifier runs. The summary's evidence-processing row
   and a warning read `evidence credit refused: <reason>`, and nothing is
   reused, the same path a failed verifier takes. If the activation step
   itself fails, its outputs are empty and the scope job treats that the same
   way.
-- **Only dispatch cells are overlaid.** The verifier's accepted cells pass
-  through `evidence_client.py dispatch-acceptances`, which keeps only cells of
-  the plan's `cells` list, so a requirement the event defers or only reports
-  can never mark a producer as reused.
+- **Only the selection's own cells are overlaid.** Under `r2`,
+  `ci-planner apply --verification` requires one decision per selection cell,
+  in the selection's order, so a requirement the event defers or only
+  reports can never mark a producer as reused.
 - **Writes withheld.** When `evidence_writes` is not `true` (a `refused`
   decision, or an activation step that failed and left it empty), producers
   record no observation and capture no attempt proof, the Git-note publisher
@@ -1117,7 +1120,8 @@ contracts, and `test-toolkit` (`tools/test-toolkit/`) owns `ci_workflow_contract
 `tools/test-audit` typecheck/Vitest pair. Both gate, so a change to CI's own tooling reaches CI as
 an ordinary package job rather than as a job that exists to run suites for everyone.
 
-`SUITE_REGISTRY` in `affected_scope.py` is the one declaration site — suite name → owner, canonical
+`ci-planner/lib/src/tables/suite_registry.json` (kept identical to `SUITE_REGISTRY` in
+`scripts/ci/affected_scope.py` until that file retires) is the one declaration site — suite name → owner, canonical
 recipe, environment, kind (`cargo` or `companion`), and how that suite reports counts — and
 `validate_suite_registry` rejects an unknown, unowned, doubly-owned, recipe-less, or undeclared
 suite. Selection follows ownership: `scripts/**` and `tools/test-toolkit/**` are their owners'
@@ -1435,7 +1439,7 @@ a manifest change that makes the two diverge is found by this command, not by CI
 
 ### What the planner decides
 
-The planner (`scripts/ci/affected_scope.py`) turns one request into the resolved plan: which
+The planner (`ci-planner`) turns one request into the resolved plan: which
 **cells** (one package, one environment, one gate such as `lint`, `check`, or `L1`) must run,
 which may reuse earlier evidence, and how they are dispatched. The hook, `just ci-local`,
 `just ci-seed`, `just cross-check`, the CI scope and promotion jobs, and the release workflow all
@@ -1509,8 +1513,8 @@ how a calculated selection is reused:
   disables reuse for that context.
 - A missing, invalid, stale, or conflicting candidate costs a recalculation; it never removes
   work. An invalid request fails the scope job before dispatch.
-- The scope receipt on `refs/notes/ci-local/scope` stays the reuse path until the change that
-  switches every planner caller at once. After that change nothing reads or writes the note.
+- Nothing reads or writes the old scope receipt, `refs/notes/ci-local/scope`; the ref is
+  historical.
 
 ```mermaid
 flowchart TD

@@ -9,7 +9,7 @@ run. It assumes you know CI and Rust, not this repository.
 
 This is a Rust workspace of several dozen packages, and a full build and test
 of all of them takes hours. So CI does not run everything on every change. A
-planner (`scripts/ci/affected_scope.py`) reads the diff and schedules work per
+planner (`ci-planner`) reads the diff and schedules work per
 package, per operating system, per test tier. Each unit of work is a **cell**,
 identified by `{package, environment, gate}` — for example
 `darkmatter / ubuntu-latest / L1`, where L1 is the fast, in-process test tier.
@@ -69,7 +69,7 @@ Two spellings look like reads but are not counted:
 repository's internal prompts. They are tools, they may be drafts or
 deliberately broken, and CI never tests them. A change under one of them
 schedules nothing, even where a test names the file
-(`INTERNAL_PROMPT_PREFIXES` in `affected_scope.py`).
+(`INTERNAL_PROMPT_PREFIXES` in `ci-planner/lib/src/tables.rs`).
 
 Their tests are opt-in. Each package that has them declares a `prompt-tests`
 feature, which no CI configuration and no `just test` recipe enables, and
@@ -290,9 +290,9 @@ skill.
 
 | Piece | File |
 |---|---|
-| The index | `scripts/ci/test_inputs.py` |
-| Selection | `select_test_inputs`, `test_input_only_cells`, `cell_evidence` in `scripts/ci/affected_scope.py` |
-| Declared source inputs | `source-inputs` in `[package.metadata.ci.tests]`; `validate_source_inputs`, `test_input_references` in `scripts/ci/affected_scope.py` |
+| The index | `ci-planner/lib/src/inputs/scan.rs` (the planner's port of `scripts/ci/test_inputs.py`) |
+| Selection | `select_test_inputs`, `test_input_only_cells`, `cell_evidence` in `ci-planner/lib/src/selection/cells.rs` |
+| Declared source inputs | `source-inputs` in `[package.metadata.ci.tests]`; `validate_source_inputs` in `ci-planner/lib/src/policy/package.rs`, `test_input_references` in `ci-planner/lib/src/inputs.rs` |
 | Rename sources | `scripts/ci/diff_scope.py` (`--renamed-from`) |
 | Narrowing in the test run | `_tier_filter` and `_test` in `just/devops.just` |
 | Completion check | `without_narrowing` in `scripts/ci/completion.py` |

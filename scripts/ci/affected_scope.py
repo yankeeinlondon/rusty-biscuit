@@ -254,6 +254,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_build_key.py",
             "test_build_status.py",
             "test_ci_local.py",
+            "test_ci_planner_launcher.py",
             "test_completion.py",
             "test_constraints.py",
             "test_cross_check.py",
@@ -272,6 +273,7 @@ SUITE_REGISTRY: dict[str, dict[str, Any]] = {
             "test_runner_loss.py",
             "test_schema.py",
             "test_seed.py",
+            "test_setup_ci_planner.py",
             "test_setup_evidence_client.py",
             "test_storage_sample.py",
         )
@@ -390,8 +392,13 @@ SUITE_OWNER_PATHS: dict[str, tuple[str, ...]] = {
 # Suite ownership cannot serve: `SUITE_OWNER_PREFIXES` / `SUITE_OWNER_PATHS`
 # select the package that owns a changed CI input, so a change to sniff's own
 # detection rule would schedule the contracts nowhere.
+#
+# The Rust planner's copy of the rule is `package_area` in
+# `ci-planner/lib/src/policy/toolchain.rs`; the contracts run that planner, so
+# a change to it schedules them too.
 AREA_DRIFT_PREFIXES = ("sniff/",)
 AREA_DRIFT_PATHS = {
+    "ci-planner/lib/src/policy/toolchain.rs",
     "scripts/ci/affected_scope.py",
     "scripts/ci/test_resolved_plan.py",
 }
@@ -444,6 +451,10 @@ ARCHIVE_GUARD_SKIPPED_DIRS = frozenset({
 #   — they must be free to spell the forbidden forms — and are owned here.
 # - `affected_scope.py` needs its own entry because `scripts/` is a skipped
 #   scan directory.
+# - `ci-planner/lib/src/tables/suite_registry.json` is the Rust planner's copy
+#   of the guard's `SUITE_REGISTRY` entry (its recipe and lint recipe). The
+#   planner's `.rs` sources are scanned, and so already select the guard; this
+#   JSON is not.
 # - `tools/test-toolkit/Cargo.toml` is the REGISTRY BINDING: its
 #   `[package.metadata.ci.tests] companion-suites` is the only declaration that
 #   attaches `archive-path-guard` to an owner. Drop the entry and every other
@@ -479,6 +490,7 @@ ARCHIVE_GUARD_SKIPPED_DIRS = frozenset({
 #   `test_ci_local.py` are what cover that path.
 ARCHIVE_GUARD_OWN_INPUTS = frozenset({
     ".github/workflows/_package-ci.yml",
+    "ci-planner/lib/src/tables/suite_registry.json",
     "scripts/ci/affected_scope.py",
     "scripts/ci/cell_contract.py",
     "tools/test-toolkit/Cargo.toml",

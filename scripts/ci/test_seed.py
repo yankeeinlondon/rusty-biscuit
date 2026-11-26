@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -58,6 +59,7 @@ class PlanSelectionTests(unittest.TestCase):
             with unittest.mock.patch.object(seed.subprocess, "run") as planner:
                 self.assertEqual(PLAN, seed.resolve_plan(path))
             args = planner.call_args.args[0]
+            self.assertEqual(["bash", str(seed.PLANNER_LAUNCHER), "calc", "select"], args[:4])
             self.assertEqual(
                 ["windows-latest", "wsl2-ubuntu"],
                 [args[index + 1] for index, flag in enumerate(args) if flag == "--environment"],
@@ -96,6 +98,31 @@ class PlanSelectionTests(unittest.TestCase):
             [calls[0][index + 1] for index, flag in enumerate(calls[0]) if flag == "--environment"],
         )
         self.assertEqual(["beta/wsl2-ubuntu/L1"], [cell.key for cell in built[0].cells])
+
+    @unittest.skipIf(os.name == "nt", "the fake planner is a shell script")
+    def test_the_plan_is_resolved_through_the_launcher_by_the_planner_it_names(self) -> None:
+        """No mock: the launcher runs the `BISCUIT_CI_PLANNER` binary it is
+        handed, here a fake that records its argv and writes the plan."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            argv, path = root / "argv.json", root / "plan.json"
+            fake = root / "ci-planner"
+            fake.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, sys\n"
+                f"json.dump(sys.argv[1:], open({str(argv)!r}, 'w'))\n"
+                "out = sys.argv[sys.argv.index('--plan-out') + 1]\n"
+                f"open(out, 'w').write({json.dumps(json.dumps(PLAN))})\n",
+                encoding="utf-8",
+            )
+            fake.chmod(0o755)
+            with unittest.mock.patch.dict(os.environ, {"BISCUIT_CI_PLANNER": str(fake)}):
+                self.assertEqual(PLAN, seed.resolve_plan(path, generation=REPORTING))
+            self.assertEqual(
+                ["select", "--all", "--environment", "windows-latest", "--environment", "wsl2-ubuntu",
+                 "--resolved-plan", "--plan-generation", str(REPORTING), "--plan-out", str(path)],
+                json.loads(argv.read_text(encoding="utf-8")),
+            )
 
     def test_an_activated_generation_is_handed_to_the_planner(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

@@ -23,44 +23,29 @@ use crate::evidence_fixture::{
     cell_names, receipt_view, relabel, Evidence, Run, TestGate, GATE_PLAN_FILE, GATE_SCOPE_FILE,
     GITHUB_URL, PROHIBITION_REASON, REPORTS_DIRECTORY, ZERO,
 };
-use crate::fixture::install_tool;
 
-/// A publishing fixture (`stage_publishing_tools`): the stub planner emits
-/// `plan`, and the gate stages one passing `alpha` report.
-fn publishing(plan: &str) -> Evidence {
-    let fixture = Evidence::new();
-    fixture.planner_plan(plan);
-    fixture.set_tool("just", fixture.staging_gate(plan, false, 0));
+/// A publishing fixture (`stage_publishing_tools`): the gate stages one
+/// passing `alpha` report against the plan it was fed.
+fn publishing(fixture: Evidence) -> Evidence {
+    fixture.set_tool("just", fixture.staging_gate(false, 0));
     fixture
 }
 
-/// The scope receipt on HEAD binds `base`, HEAD, and HEAD's tree, carries a
-/// plan naming the same pair, and projects `alpha`.
+/// The review compared HEAD with `base`, and its selection went nowhere: the
+/// fixture's remote is not this repository, so the planning context is
+/// anonymous, and no scope note is written.
 #[track_caller]
-fn assert_scope_receipt_base(fixture: &Evidence, base: git2::Oid) {
-    let head = fixture.head();
-    let receipt = fixture
-        .scope_receipt(head)
-        .expect("a scope receipt on HEAD");
-    let tree = fixture.git().find_commit(head).unwrap().tree_id();
-    assert_eq!(receipt["base"], json!(base.to_string()), "{receipt:#}");
-    assert_eq!(receipt["head"], json!(head.to_string()), "{receipt:#}");
-    assert_eq!(receipt["tree"], json!(tree.to_string()), "{receipt:#}");
-    assert_eq!(
-        receipt["plan"]["base"],
-        json!(base.to_string()),
-        "{receipt:#}"
-    );
-    assert_eq!(
-        receipt["plan"]["head"],
-        json!(head.to_string()),
-        "{receipt:#}"
-    );
-    assert_eq!(
-        receipt["scope"]["packages"],
-        json!(["alpha"]),
-        "{receipt:#}"
-    );
+fn assert_reviewed_against(run: &Run, fixture: &Evidence, base: git2::Oid) {
+    let head = short(fixture.head());
+    run.assert_says(&format!("Comparison base for {head}: {}", short(base)));
+    run.assert_says(&format!(
+        "No selection is submitted for {head}: its planning context is unpublishable (anonymous)."
+    ));
+    fixture.assert_no_scope_note();
+}
+
+fn short(commit: git2::Oid) -> String {
+    commit.to_string()[..9].to_owned()
 }
 
 /// The remote's validation note on `head` records one complete `alpha/L1`
@@ -97,20 +82,18 @@ fn assert_no_validation_note(fixture: &Evidence) {
     );
 }
 
-fn planned(fixture: &Evidence, text: &str) -> bool {
-    fixture
-        .planner_calls()
-        .iter()
-        .any(|call| call.contains(text))
-}
-
+/// The plan the gates were fed records `path` among its committed changes.
 #[track_caller]
-fn assert_planned(fixture: &Evidence, text: &str) {
-    assert!(
-        planned(fixture, text),
-        "no planner call contains {text:?}:\n{}",
-        fixture.planner_log()
-    );
+fn assert_fed_change(fixture: &Evidence, path: &str) {
+    let fed = fixture.fed_plan();
+    let paths = &fed["change_inventory"]["paths"];
+    let listed = paths
+        .as_object()
+        .unwrap()
+        .values()
+        .flat_map(|bucket| bucket.as_array().unwrap())
+        .any(|listed| listed == path);
+    assert!(listed, "{path} is not among the fed plan's changes: {:#}", fed["change_inventory"]);
 }
 
 /// Whether both paths exist and are one directory (`/var` is `/private/var`
@@ -334,10 +317,7 @@ fn the_real_recipe_skips_a_cell_its_plan_reuses() {
 #[case::exit_130(TestGate::Exit130)]
 #[case::recorded_143(TestGate::Recorded143)]
 fn a_recipe_interruption_withholds_earlier_reports(#[case] beta: TestGate) {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     let outcome = fixture.recipe_outcome(&[("alpha", TestGate::Pass), ("beta", beta)]);
     fixture.model_gate(&outcome);
 
@@ -357,10 +337,7 @@ fn a_recipe_interruption_withholds_earlier_reports(#[case] beta: TestGate) {
 /// `a_cell_whose_prior_evidence_is_a_failure_is_rerun_and_superseded`).
 #[test]
 fn a_recipe_gate_failure_records_a_complete_failure() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     let outcome = fixture.recipe_outcome(&[("alpha", TestGate::Fail), ("beta", TestGate::Pass)]);
     fixture.model_gate(&outcome);
     let head = fixture.head();
@@ -383,10 +360,7 @@ fn a_recipe_gate_failure_records_a_complete_failure() {
 #[test]
 fn a_stacked_pull_request_records_its_target_tip_as_the_receipt_base() {
     let (fixture, parent, child) = Evidence::stacked(false);
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
-    let outcome = fixture.recipe_outcome(&[("alpha", TestGate::Pass), ("beta", TestGate::Pass)]);
+    let outcome = fixture.recipe_outcome(&[("alpha", TestGate::Pass)]);
     fixture.model_gate(&outcome);
     fixture.open_pull_requests(&[(12, "parent")]);
     let merge_base = fixture.git().merge_base(fixture.main, child).unwrap();
@@ -409,15 +383,14 @@ fn a_stacked_pull_request_records_its_target_tip_as_the_receipt_base() {
             .expect("the child's receipt"),
     );
     assert_eq!(view["base"], json!(parent.to_string()), "{view:#}");
-    assert_eq!(cell_names(&view), ["alpha/L1", "beta/L1"]);
-    let scope = fixture
-        .scope_receipt(child)
-        .expect("the child's scope receipt");
+    assert_eq!(cell_names(&view), ["alpha/L1"]);
+    let plan = fixture.planned("pull_request", parent, child);
     assert_eq!(
         view["scope_identity"],
-        json!(fixture.plan_identity(&scope)),
+        json!(fixture.plan_identity(&plan)),
         "{view:#}"
     );
+    fixture.assert_no_scope_note();
     fixture.assert_retained_reports(child, &outcome);
 }
 
@@ -426,10 +399,7 @@ fn a_stacked_pull_request_records_its_target_tip_as_the_receipt_base() {
 /// byte for byte, and the same retained reports.
 #[test]
 fn seeded_evidence_is_what_a_hook_push_records() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     let outcome = fixture.recipe_outcome(&[("alpha", TestGate::Pass), ("beta", TestGate::Pass)]);
     let head = fixture.head();
     fixture.record_evidence("pull_request", fixture.main, head, &outcome);
@@ -450,17 +420,14 @@ fn seeded_evidence_is_what_a_hook_push_records() {
     fixture.assert_retained_reports(head, &outcome);
 }
 
-/// A documentation-only follow-up is reviewed against the prior evidence:
-/// the gates are fed a plan that reuses the cell the evidence covers and
+/// A documentation-only follow-up is reviewed against the prior evidence
+/// (beta's README is one of beta's gate inputs, not alpha's): the gates are fed a plan that reuses the cell the evidence covers and
 /// reruns the one it cannot vouch for, whose refusal the review shows.
 /// What the recipe then runs is `the_real_recipe_skips_a_cell_its_plan_reuses`;
 /// what is recorded is `a_docs_only_follow_up_records_only_the_cells_that_ran`.
 #[test]
 fn a_docs_only_follow_up_skips_the_cells_prior_evidence_covers() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     let head_a = fixture.head();
     fixture.record_evidence(
         "pull_request",
@@ -468,7 +435,7 @@ fn a_docs_only_follow_up_skips_the_cells_prior_evidence_covers() {
         head_a,
         &fixture.recipe_outcome(&[("alpha", TestGate::Pass), ("beta", TestGate::Pass)]),
     );
-    fixture.follow_up("README.md", "more documentation");
+    fixture.follow_up("pkg/beta/README.md", "more documentation");
     fixture.capture_gate();
 
     let run = fixture.push_feature(Some("strict"));
@@ -506,10 +473,7 @@ fn assert_reuses_alpha_from(fixture: &Evidence, commit: git2::Oid) {
 /// holds only the cell that ran, against main.
 #[test]
 fn a_docs_only_follow_up_records_only_the_cells_that_ran() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     let head_a = fixture.head();
     fixture.record_evidence(
         "pull_request",
@@ -517,7 +481,7 @@ fn a_docs_only_follow_up_records_only_the_cells_that_ran() {
         head_a,
         &fixture.recipe_outcome(&[("alpha", TestGate::Pass), ("beta", TestGate::Pass)]),
     );
-    let head_b = fixture.follow_up("README.md", "more documentation");
+    let head_b = fixture.follow_up("pkg/beta/README.md", "more documentation");
     let plan_b = fixture.planned("pull_request", fixture.main, head_b);
 
     let verified = fixture.verify(&plan_b, fixture.main, head_b);
@@ -551,14 +515,11 @@ fn a_docs_only_follow_up_records_only_the_cells_that_ran() {
 
 /// A follow-up to a pull request whose target advanced on the remote is
 /// reviewed against the advanced tip, and the prior evidence still covers
-/// alpha. What that push publishes is
+/// alpha (the follow-up edits only a file of beta's). What that push publishes is
 /// `an_advanced_non_main_target_publishes_exact_receipts`.
 #[test]
 fn an_advanced_non_main_target_reuses_prior_cells_and_publishes_exact_receipts() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     fixture.push_refs(&["refs/heads/main:refs/heads/parent"]);
     fixture.open_pull_requests(&[(12, "parent")]);
     // What a push of the feature into `parent`, then at main's tip, recorded.
@@ -570,7 +531,7 @@ fn an_advanced_non_main_target_reuses_prior_cells_and_publishes_exact_receipts()
         &fixture.recipe_outcome(&[("alpha", TestGate::Pass), ("beta", TestGate::Pass)]),
     );
     let advanced = fixture.advance_remote("parent", "README.md", "advanced target\n");
-    let head = fixture.follow_up("docs.md", "head documentation");
+    let head = fixture.follow_up("pkg/beta/docs.md", "head documentation");
     fixture.capture_gate();
 
     let run = fixture.push(Some("strict"), GITHUB_URL, &fixture.creating_feature_line());
@@ -589,10 +550,7 @@ fn an_advanced_non_main_target_reuses_prior_cells_and_publishes_exact_receipts()
 /// and on the remote, bind the advanced tip.
 #[test]
 fn an_advanced_non_main_target_publishes_exact_receipts() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = Evidence::new();
     fixture.push_refs(&["refs/heads/main:refs/heads/parent"]);
     fixture.open_pull_requests(&[(12, "parent")]);
     let advanced = fixture.advance_remote("parent", "README.md", "advanced target\n");
@@ -610,10 +568,7 @@ fn an_advanced_non_main_target_publishes_exact_receipts() {
     );
     assert_eq!(local["base"], json!(advanced.to_string()), "{local:#}");
     assert_eq!(cell_names(&local), ["alpha/L1"]);
-    let scope = fixture
-        .remote_scope_receipt(head)
-        .expect("the scope receipt on the remote");
-    assert_eq!(scope["base"], json!(advanced.to_string()), "{scope:#}");
+    assert_reviewed_against(&run, &fixture, advanced);
     let remote = receipt_view(
         &fixture
             .remote_validation(head)
@@ -623,7 +578,7 @@ fn an_advanced_non_main_target_publishes_exact_receipts() {
     assert_eq!(remote["cells"][0]["outcome"], json!("pass"), "{remote:#}");
     assert_eq!(
         remote["scope_identity"],
-        json!(fixture.plan_identity(&scope)),
+        json!(fixture.plan_identity(&fixture.planned("pull_request", advanced, head))),
         "{remote:#}"
     );
     fixture.assert_retained_reports(head, &outcome);
@@ -634,10 +589,7 @@ fn an_advanced_non_main_target_publishes_exact_receipts() {
 
 #[test]
 fn a_follow_up_changing_a_packages_inputs_reruns_its_cell() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     fixture.record_evidence(
         "pull_request",
         fixture.main,
@@ -665,10 +617,7 @@ fn a_follow_up_changing_a_packages_inputs_reruns_its_cell() {
 /// `a_rerun_cells_newest_pass_supersedes_its_prior_failure`.
 #[test]
 fn a_cell_whose_prior_evidence_is_a_failure_is_rerun_and_superseded() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     let head_a = fixture.head();
     fixture.record_evidence(
         "pull_request",
@@ -702,10 +651,7 @@ fn a_cell_whose_prior_evidence_is_a_failure_is_rerun_and_superseded() {
 /// evidence: the follow-up's pass.
 #[test]
 fn a_rerun_cells_newest_pass_supersedes_its_prior_failure() {
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     let head_a = fixture.head();
     let head_b = fixture.follow_up("README.md", "more documentation");
     let failed = fixture.recipe_outcome(&[("alpha", TestGate::Fail), ("beta", TestGate::Pass)]);
@@ -803,7 +749,7 @@ fn a_real_recipe_runs_its_helpers_under_the_selected_fallback_interpreter() {
         .collect();
     for helper in [
         "scripts/ci/constraints.py directory",
-        "scripts/ci/affected_scope.py --apply-to",
+        "scripts/ci/constraints.py check",
     ] {
         assert!(
             helpers.iter().any(|call| call == helper),
@@ -831,10 +777,7 @@ fn fallback_interpreter() -> (&'static str, &'static [&'static str]) {
 #[test]
 fn the_gates_are_started_as_the_direct_recipe_runs_start_them() {
     use repo_deps::ci_push::python::{encode_prefix, PYTHON_VARIABLE};
-    let fixture = Evidence::with_feature("pkg/beta/src/lib.rs", "beta lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-two-packages.json"
-    )));
+    let fixture = Evidence::two_packages();
     fixture.add_stub(
         "python3",
         json!({ "exit": 9, "stderr": "Python was not found\n" }),
@@ -905,9 +848,6 @@ fn the_gates_are_started_as_the_direct_recipe_runs_start_them() {
 #[test]
 fn a_failing_warn_run_reaches_the_publication_block() {
     let fixture = Evidence::new();
-    fixture.planner_plan(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-wsl-executing.json"
-    ));
     fixture.set_tool("just", json!({ "exit": 1 }));
     append(&fixture.repo.join("README.md"), "edited\n");
 
@@ -923,11 +863,8 @@ fn a_failing_warn_run_reaches_the_publication_block() {
 
 #[test]
 fn a_gate_exiting_130_never_publishes_staged_evidence() {
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    ));
-    let fixture = publishing(&plan);
-    fixture.set_tool("just", fixture.staging_gate(&plan, false, 130));
+    let fixture = publishing(Evidence::new());
+    fixture.set_tool("just", fixture.staging_gate(false, 130));
 
     let run = fixture.push_feature(Some("strict"));
 
@@ -942,11 +879,8 @@ fn a_gate_exiting_130_never_publishes_staged_evidence() {
 #[cfg(unix)]
 #[test]
 fn an_interrupted_hook_never_publishes_staged_evidence() {
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    ));
-    let fixture = publishing(&plan);
-    let mut gate = fixture.staging_gate(&plan, false, 0);
+    let fixture = publishing(Evidence::new());
+    let mut gate = fixture.staging_gate(false, 0);
     gate["signal_parent"] = json!(libc::SIGTERM);
     fixture.set_tool("just", gate);
 
@@ -959,9 +893,12 @@ fn an_interrupted_hook_never_publishes_staged_evidence() {
 
 #[test]
 fn publication_requires_a_clean_exact_tree_and_no_override() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = publishing(Evidence::new());
+    // A narrowed run is fed no plan, so the gates have none to copy out;
+    // they still stage the reports a publication would take.
+    let mut gate = fixture.staging_gate(false, 0);
+    gate.as_object_mut().unwrap().remove("copy_files");
+    fixture.set_tool("just", gate);
     let url = fixture.origin_url();
     let line = format!("{}\n", fixture.creating_feature_line());
 
@@ -980,9 +917,7 @@ fn publication_requires_a_clean_exact_tree_and_no_override() {
 
 #[test]
 fn a_published_receipt_names_retained_readable_reports() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = publishing(Evidence::new());
 
     let run = fixture.push_feature(Some("strict"));
 
@@ -1037,9 +972,7 @@ fn a_published_receipt_names_retained_readable_reports() {
 /// where the run says, and the exit status is the gates'.
 #[test]
 fn reports_that_cannot_be_retained_publish_no_receipt() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = publishing(Evidence::new());
     // A regular file where the evidence root's parent must be a directory.
     let blocker = fixture.root().join("blocker");
     std::fs::write(&blocker, "").unwrap();
@@ -1074,12 +1007,8 @@ fn reports_that_cannot_be_retained_publish_no_receipt() {
 /// `ci_reruns_a_cell_whose_published_evidence_is_a_complete_failure`.
 #[test]
 fn a_blocked_strict_failure_publishes_its_note_but_ci_reruns_the_cell() {
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    ));
     let fixture = Evidence::new();
-    fixture.planner_plan(&plan);
-    fixture.set_tool("just", fixture.staging_gate(&plan, true, 1));
+    fixture.set_tool("just", fixture.staging_gate(true, 1));
     let head = fixture.head();
 
     let run = fixture.push_feature(Some("strict"));
@@ -1103,11 +1032,7 @@ fn a_blocked_strict_failure_publishes_its_note_but_ci_reruns_the_cell() {
 /// helpers ([`Evidence::record_evidence`]).
 #[test]
 fn ci_reruns_a_cell_whose_published_evidence_is_a_complete_failure() {
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    ));
     let fixture = Evidence::new();
-    fixture.planner_plan(&plan);
     let head = fixture.head();
     fixture.record_evidence(
         "pull_request",
@@ -1129,8 +1054,7 @@ fn ci_reruns_a_cell_whose_published_evidence_is_a_complete_failure() {
             None,
         )
         .unwrap();
-    let plan_file = fixture.root().join("plan.json");
-    std::fs::write(&plan_file, &plan).unwrap();
+    let plan_file = fixture.planned("pull_request", fixture.main, head);
     let rejections = fixture.root().join("rejections.json");
     let verified = fixture
         .python_command()
@@ -1166,26 +1090,22 @@ fn ci_reruns_a_cell_whose_published_evidence_is_a_complete_failure() {
         refused[0].as_str().unwrap().starts_with(&expected),
         "{refused:#?}"
     );
-    // The real overlay leaves the refused cell assigned to CI.
-    let accepted_file = fixture.root().join("accepted.json");
-    std::fs::write(&accepted_file, &verified.stdout).unwrap();
-    let applied = fixture
-        .python_command()
-        .arg(biscuit_test_harness::manifest_dir!().join("ci/affected_scope.py"))
-        .arg("--apply-to")
-        .arg(&plan_file)
-        .arg("--accepted-cells")
-        .arg(&accepted_file)
-        .arg("--resolved-plan")
-        .output()
-        .unwrap();
-    assert!(
-        applied.status.success(),
-        "{}",
-        String::from_utf8_lossy(&applied.stderr)
-    );
-    let applied: Value = serde_json::from_slice(&applied.stdout).unwrap();
-    let cells = applied["cells"].as_array().unwrap();
+    // The overlay leaves the refused cell assigned to CI.
+    let request = ci_planner::request::ApplyRequest {
+        plan: std::fs::read(&plan_file).unwrap(),
+        accepted_cells: Some(verified.stdout.clone()),
+        resolved_plan: true,
+        today: Some(crate::evidence_fixture::policy_today()),
+        ..ci_planner::request::ApplyRequest::default()
+    };
+    let applied = ci_planner::apply_carried_evidence(&request).expect("the overlay applies");
+    let applied: Value = serde_json::from_str(&evidence_client::plan_contract::canonical_plan(&applied.plan)).unwrap();
+    let cells: Vec<&Value> = applied["cells"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|cell| cell["gate"] == "L1")
+        .collect();
     assert_eq!(cells.len(), 1, "{cells:#?}");
     assert_eq!(cells[0]["execution"], json!("execute"), "{cells:#?}");
     assert_eq!(cells[0]["origin"], json!("ci"), "{cells:#?}");
@@ -1194,12 +1114,8 @@ fn ci_reruns_a_cell_whose_published_evidence_is_a_complete_failure() {
 
 #[test]
 fn a_complete_warn_failure_publishes_its_note() {
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    ));
     let fixture = Evidence::new();
-    fixture.planner_plan(&plan);
-    fixture.set_tool("just", fixture.staging_gate(&plan, true, 1));
+    fixture.set_tool("just", fixture.staging_gate(true, 1));
 
     let run = fixture.push_feature(Some("warn"));
 
@@ -1211,11 +1127,36 @@ fn a_complete_warn_failure_publishes_its_note() {
 
 // ---------- scope evidence (rows 37–43) ----------
 
+/// The plan the gates are fed is the in-process selection the planner
+/// library makes for the same request, with the empty evidence the
+/// verifier accepted for it carried over, byte for byte.
 #[test]
-fn scope_only_publishes_committed_scope_for_a_push_to_main() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+fn the_gates_are_fed_the_plan_the_planner_selects() {
+    let fixture = Evidence::two_packages();
+    fixture.capture_gate();
+
+    let run = fixture.push_feature(Some("strict"));
+
+    run.assert_exit(0);
+    let selected = fixture.select("pull_request", fixture.main, fixture.head());
+    let carried = ci_planner::apply_carried_evidence(&ci_planner::request::ApplyRequest {
+        plan: evidence_client::plan_contract::canonical_plan(&selected.plan).into_bytes(),
+        accepted_cells: Some(b"[]".to_vec()),
+        evidence_rejections: Some(b"[]".to_vec()),
+        resolved_plan: true,
+        today: Some(crate::evidence_fixture::policy_today()),
+        ..ci_planner::request::ApplyRequest::default()
+    })
+    .expect("the overlay applies");
+    let expected: Value =
+        serde_json::from_str(&evidence_client::plan_contract::canonical_plan(&carried.plan)).unwrap();
+    assert_eq!(fixture.fed_plan(), expected);
+    fixture.assert_no_scope_note();
+}
+
+#[test]
+fn scope_only_reviews_a_push_to_main_and_runs_no_gate() {
+    let fixture = publishing(Evidence::new());
     let (main, head) = (fixture.main, fixture.head());
     let url = fixture.origin_url();
 
@@ -1228,82 +1169,15 @@ fn scope_only_publishes_committed_scope_for_a_push_to_main() {
     run.assert_exit(0);
     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
     run.assert_says("the push event's before");
-    run.assert_says("Published scope evidence");
-    assert_scope_receipt_base(&fixture, main);
-    // Options, then `--`, then the committed path set of base..head.
-    assert_planned(
-        &fixture,
-        &format!("--base {main} --head {head} -- work.txt"),
-    );
-    assert!(
-        fixture.remote_has_ref("refs/notes/ci-local/scope"),
-        "the scope ref was not pushed"
-    );
+    assert_reviewed_against(&run, &fixture, main);
 }
 
-#[test]
-fn the_published_scope_receipt_binds_this_plan_generation() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
-    let (main, head) = (fixture.main, fixture.head());
-    let url = fixture.origin_url();
-    fixture
-        .push(
-            Some("scope-only"),
-            &url,
-            &format!("refs/heads/feature {head} refs/heads/main {main}"),
-        )
-        .assert_exit(0);
-    let receipt = fixture
-        .scope_receipt(head)
-        .expect("a scope receipt on HEAD");
-    let file = fixture.root().join("scope-receipt.json");
-    std::fs::write(&file, receipt.to_string()).unwrap();
-
-    // The committed (real) `schema.py` validates the receipt, and refuses each
-    // obsolete plan generation (8 and 9, which carried `archive_guard`) whole,
-    // once, as `scope-schema:`.
-    let check = r#"
-import json, sys
-from pathlib import Path
-sys.path.insert(0, sys.argv[1])
-import schema
-path = Path(sys.argv[2])
-receipt = json.loads(path.read_text(encoding="utf-8"))
-version = schema.RESOLVED_PLAN_SCHEMA_VERSION
-assert receipt["plan_schema_version"] == version, receipt["plan_schema_version"]
-assert receipt["plan"]["schema_version"] == version, receipt["plan"]["schema_version"]
-problems = schema.validate_scope_receipt(receipt)
-assert not problems, problems
-assert version == 10, version
-for obsolete in (8, 9):
-    stale = json.loads(path.read_text(encoding="utf-8"))
-    stale["plan_schema_version"] = obsolete
-    stale["plan"]["schema_version"] = obsolete
-    problems = schema.validate_scope_receipt(stale)
-    assert len(problems) == 1 and problems[0].startswith("scope-schema:"), (obsolete, problems)
-"#;
-    let output = fixture
-        .python_command()
-        .arg("-c")
-        .arg(check)
-        .arg(fixture.repo.join("scripts").join("ci"))
-        .arg(&file)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
-
+/// The committed path set of base..head, as the plan the gates were fed
+/// records it: a deletion is declared, and a rename names only its target.
 #[test]
 fn the_committed_scope_declares_deletions_and_omits_rename_sources() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = Evidence::new();
+    fixture.capture_gate();
     std::fs::remove_file(fixture.repo.join("pkg/alpha/src/lib.rs")).unwrap();
     std::fs::rename(
         fixture.repo.join("README.md"),
@@ -1316,32 +1190,23 @@ fn the_committed_scope_declares_deletions_and_omits_rename_sources() {
     let url = fixture.origin_url();
 
     let run = fixture.push(
-        Some("scope-only"),
+        Some("strict"),
         &url,
         &format!("refs/heads/feature {head} refs/heads/main {main}"),
     );
 
     run.assert_exit(0);
-    assert_planned(&fixture, "--deleted pkg/alpha/src/lib.rs");
-    assert_planned(&fixture, "READING.md");
-    assert_planned(&fixture, "--renamed-from README.md");
-    assert!(
-        !planned(&fixture, "--deleted README.md"),
-        "{}",
-        fixture.planner_log()
-    );
-    for call in fixture.planner_calls() {
-        if let Some((_, paths)) = call.split_once(" -- ") {
-            assert!(!paths.split(' ').any(|path| path == "README.md"), "{call}");
-        }
-    }
+    let fed = fixture.fed_plan();
+    let inventory = &fed["change_inventory"];
+    assert_eq!(inventory["deleted"], json!(["pkg/alpha/src/lib.rs"]), "{inventory:#}");
+    assert_fed_change(&fixture, "READING.md");
+    let text = inventory.to_string();
+    assert!(!text.contains("\"README.md\""), "{inventory:#}");
 }
 
 #[test]
 fn a_feature_branch_push_records_the_pull_request_base_not_its_previous_tip() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = publishing(Evidence::new());
     fixture.push_refs(&["refs/heads/feature:refs/heads/feature"]);
     let previous = fixture.head();
     let head = fixture.follow_up("more.txt", "more");
@@ -1355,41 +1220,40 @@ fn a_feature_branch_push_records_the_pull_request_base_not_its_previous_tip() {
 
     run.assert_exit(0);
     run.assert_says("provisional: no open pull request");
-    assert_scope_receipt_base(&fixture, fixture.main);
+    assert_reviewed_against(&run, &fixture, fixture.main);
 }
 
 #[test]
 fn a_branch_creating_push_records_the_remote_main_tip_and_says_so() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = publishing(Evidence::new());
 
     let run = fixture.push_feature(Some("strict"));
 
     run.assert_exit(0);
     run.assert_says("provisional: no open pull request");
     run.assert_says("a pull request opened against main before main advances will run this plan");
-    assert_scope_receipt_base(&fixture, fixture.main);
-    // Scope goes out before the gates run, whatever they then do.
+    assert_reviewed_against(&run, &fixture, fixture.main);
+    // The selection is decided before the gates run, whatever they then do.
     let scope = run
         .stderr
-        .find("Published scope evidence")
-        .expect("scope published");
+        .find("No selection is submitted for")
+        .expect("the selection's fate is told");
     let validation = run
         .stderr
         .find(&format!("Published 1 {} cell(s)", fixture.environment))
         .expect("validation published");
     assert!(
         scope < validation,
-        "scope evidence was published after the validation receipt:\n{run}"
+        "the selection was decided after the validation receipt:\n{run}"
     );
 }
 
+/// A dirty checkout is planned from its committed tree, in a temporary
+/// worktree; the gates run, and no validation receipt is published.
 #[test]
-fn a_dirty_strict_run_publishes_scope_but_no_validation_receipt() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+fn a_dirty_strict_run_plans_its_committed_tree_and_publishes_no_validation_receipt() {
+    let fixture = Evidence::new();
+    fixture.set_tool("just", json!({ "exit": 0 }));
     append(&fixture.repo.join("README.md"), "edited\n");
     std::fs::write(fixture.repo.join("untracked.txt"), "untracked\n").unwrap();
 
@@ -1397,40 +1261,13 @@ fn a_dirty_strict_run_publishes_scope_but_no_validation_receipt() {
 
     run.assert_exit(0);
     assert!(gate_ran(&fixture), "{:?}", fixture.just_calls());
-    assert_scope_receipt_base(&fixture, fixture.main);
-    // The committed path set, never the working tree's.
-    let calls = fixture.planner_calls().join("\n");
-    assert!(!calls.contains("README.md"), "{calls}");
-    assert!(!calls.contains("untracked.txt"), "{calls}");
-    assert_planned(&fixture, "-- work.txt");
+    assert_reviewed_against(&run, &fixture, fixture.main);
+    assert!(
+        !same_path(&fixture.planner_root(), &fixture.repo),
+        "planned in the dirty checkout"
+    );
     assert_no_validation_note(&fixture);
     run.assert_silent_on(&format!("Published 1 {}", fixture.environment));
-}
-
-#[test]
-fn a_failed_scope_publication_is_named_and_leaves_the_exit_code_alone() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
-    // The remote stays readable and refuses only the scope notes ref.
-    install_tool(
-        &fixture.origin.join("hooks"),
-        "pre-receive",
-        json!({ "pre-receive": {
-            "read_stdin": true,
-            "refuse_stdin_containing": "refs/notes/ci-local/scope",
-        } }),
-    );
-
-    let run = fixture.push_feature(Some("scope-only"));
-
-    run.assert_exit(0);
-    run.assert_says("Scope evidence PUBLICATION failed");
-    run.assert_silent_on("RECORDING failed");
-    run.assert_silent_on("Published scope evidence");
-    // Calculated and recorded locally; only the transfer failed.
-    assert_scope_receipt_base(&fixture, fixture.main);
-    assert!(!fixture.remote_has_ref("refs/notes/ci-local/scope"));
 }
 
 // ---------- the outgoing revision's committed tree (rows 44–46) ----------
@@ -1438,9 +1275,6 @@ fn a_failed_scope_publication_is_named_and_leaves_the_exit_code_alone() {
 #[test]
 fn a_committed_change_masked_by_an_unstaged_revert_is_still_reviewed() {
     let fixture = Evidence::with_feature("pkg/alpha/src/lib.rs", "changed lib");
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
     std::fs::write(fixture.repo.join("pkg/alpha/src/lib.rs"), "base lib\n").unwrap();
     let git = fixture.git();
     let main_tree = git.find_commit(fixture.main).unwrap().tree().unwrap();
@@ -1457,44 +1291,34 @@ fn a_committed_change_masked_by_an_unstaged_revert_is_still_reviewed() {
     run.assert_exit(1);
     run.assert_says(fixture.environment);
     run.assert_says(PROHIBITION_REASON);
-    assert_planned(&fixture, "-- pkg/alpha/src/lib.rs");
     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
-    // Constraints are decided before any receipt is published.
-    assert!(
-        fixture.scope_receipt(fixture.head()).is_none(),
-        "a blocked push left a scope receipt"
-    );
+    // Constraints are decided before the selection's fate.
+    run.assert_silent_on("No selection is submitted");
+    fixture.assert_no_scope_note();
     run.assert_says("temporary worktree");
     fixture.assert_no_leftover_worktree();
 }
 
+/// An unstaged edit of the environments table that would schedule a
+/// prohibited environment never reaches the plan: the committed table is
+/// planned, in a temporary worktree, so nothing is refused.
 #[test]
-fn an_unstaged_policy_edit_never_reaches_the_committed_plan_or_receipt() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+fn an_unstaged_policy_edit_never_reaches_the_committed_plan() {
+    let fixture = publishing(Evidence::new());
+    let other = crate::workspace::other_environment(fixture.environment);
     std::fs::write(
-        fixture.repo.join(".github/ci/policy.json"),
-        "{\"preflight_reason\": \"working-tree policy\"}\n",
+        fixture.repo.join(".github/ci/environments.json"),
+        crate::workspace::environments(&[fixture.environment, other]),
     )
     .unwrap();
+    fixture.prohibit(&fixture.constraints, other);
 
     let run = fixture.push_feature(Some("scope-only"));
 
     run.assert_exit(0);
-    assert_scope_receipt_base(&fixture, fixture.main);
-    let receipt = fixture.scope_receipt(fixture.head()).unwrap();
-    assert_eq!(
-        receipt["plan"]["preflight_reason"],
-        json!("committed policy"),
-        "{receipt:#}"
-    );
-    assert_eq!(
-        receipt["scope"]["preflight_reason"],
-        json!("committed policy"),
-        "{receipt:#}"
-    );
-    // The planner that produced it lived in the committed tree.
+    run.assert_silent_on(PROHIBITION_REASON);
+    assert_reviewed_against(&run, &fixture, fixture.main);
+    // The planner lived in the committed tree.
     assert!(
         !same_path(&fixture.planner_root(), &fixture.repo),
         "planned in the dirty checkout"
@@ -1505,9 +1329,7 @@ fn an_unstaged_policy_edit_never_reaches_the_committed_plan_or_receipt() {
 
 #[test]
 fn a_clean_checkout_is_planned_in_place() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = publishing(Evidence::new());
 
     let run = fixture.push_feature(Some("scope-only"));
 
@@ -1525,12 +1347,10 @@ fn a_clean_checkout_is_planned_in_place() {
 
 #[test]
 fn a_stacked_pull_request_is_planned_against_its_target_branch_tip() {
-    let (fixture, parent, child) = Evidence::stacked(false);
-    fixture.planner_plan(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-wsl-executing.json"
-    ));
+    let (fixture, parent, child) = Evidence::stacked_in(Evidence::scheduling_other(), false);
     fixture.open_pull_requests(&[(12, "parent")]);
-    fixture.prohibit(&fixture.constraints, "wsl2-ubuntu");
+    let other = crate::workspace::other_environment(fixture.environment);
+    fixture.prohibit(&fixture.constraints, other);
 
     let run = fixture.push(
         Some("strict"),
@@ -1538,13 +1358,10 @@ fn a_stacked_pull_request_is_planned_against_its_target_branch_tip() {
         &format!("refs/heads/child {child} refs/heads/child {ZERO}"),
     );
 
-    // CI diffs parent's tip against child, which selects alpha, so the WSL
-    // cell would execute and the prohibition blocks.
+    // CI diffs parent's tip against child, which selects alpha, so the
+    // other environment's cell would execute and the prohibition blocks.
     run.assert_exit(1);
-    assert_planned(
-        &fixture,
-        &format!("--base {parent} --head {child} -- pkg/alpha/src/lib.rs"),
-    );
+    run.assert_says(&format!("Comparison base for {}: {}", short(child), short(parent)));
     run.assert_says("pull request #12 into parent");
     assert!(
         fixture
@@ -1561,17 +1378,14 @@ fn a_stacked_pull_request_is_planned_against_its_target_branch_tip() {
 
 #[test]
 fn a_pull_request_into_main_from_a_restoring_child_selects_nothing() {
-    let (fixture, _parent, child) = Evidence::stacked(false);
-    fixture.planner_plan(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-wsl-executing.json"
-    ));
+    let (fixture, _parent, child) = Evidence::stacked_in(Evidence::scheduling_other(), false);
     // The review's children get null stdin: gh reads end of file at once,
     // while ci-push itself read the whole update list.
     fixture.set_tool(
         "gh",
         json!({ "stdout": "[{\"number\":12,\"baseRefName\":\"main\"}]", "read_stdin": true }),
     );
-    fixture.prohibit(&fixture.constraints, "wsl2-ubuntu");
+    fixture.prohibit(&fixture.constraints, crate::workspace::other_environment(fixture.environment));
 
     let run = fixture.push(
         Some("strict"),
@@ -1579,16 +1393,9 @@ fn a_pull_request_into_main_from_a_restoring_child_selects_nothing() {
         &format!("refs/heads/child {child} refs/heads/child {ZERO}"),
     );
 
+    // Against main the child changes nothing, so nothing executes anywhere.
     run.assert_exit(0);
-    let main = fixture.main;
-    assert!(
-        fixture
-            .planner_calls()
-            .iter()
-            .any(|call| call.ends_with(&format!("--base {main} --head {child} --"))),
-        "expected an empty path set against main:\n{}",
-        fixture.planner_log()
-    );
+    run.assert_says(&format!("Comparison base for {}: {}", short(child), short(fixture.main)));
     run.assert_says("pull request #12 into main");
     run.assert_silent_on("Push blocked");
     assert!(gate_ran(&fixture), "{:?}", fixture.just_calls());
@@ -1603,9 +1410,6 @@ fn a_pull_request_into_main_from_a_restoring_child_selects_nothing() {
 #[test]
 fn an_advanced_target_branch_is_read_from_the_remote_and_records_exact_scope() {
     let fixture = Evidence::new();
-    fixture.planner_plan(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-wsl-executing.json"
-    ));
     fixture.open_pull_requests(&[(7, "main")]);
     let head = fixture.head();
     // main advances on the remote, touching a source file; the checkout's
@@ -1625,28 +1429,20 @@ fn an_advanced_target_branch_is_read_from_the_remote_and_records_exact_scope() {
     );
 
     run.assert_exit(0);
-    // CI's two-dot diff from the advanced tip includes main's own change.
-    assert_planned(
-        &fixture,
-        &format!("--base {new_main} --head {head} -- pkg/alpha/src/lib.rs work.txt"),
-    );
     run.assert_says("pull request #7 into main");
-    let receipt = fixture.scope_receipt(head).expect("a scope receipt");
-    assert_eq!(receipt["base"], json!(new_main.to_string()), "{receipt:#}");
-    run.assert_says("Published scope evidence");
+    assert_eq!(head, fixture.head());
+    assert_reviewed_against(&run, &fixture, new_main);
 }
 
 #[test]
 fn a_record_in_the_default_store_binds_a_fresh_session() {
-    let fixture = Evidence::new();
-    fixture.planner_plan(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-wsl-executing.json"
-    ));
+    let fixture = Evidence::scheduling_other();
+    let other_environment = crate::workspace::other_environment(fixture.environment);
     let store = fixture.home.join(".rusty-biscuit").join("ci-constraints");
     let other = store.join("github.com").join("other").join("repo");
     std::fs::create_dir_all(&other).unwrap();
     let record = json!({
-        "environment": "wsl2-ubuntu",
+        "environment": other_environment,
         "reason": "do not rerun WSL for repository github.com/other/repo",
         "owner": "ken",
         "expiry": "2099-01-01",
@@ -1654,7 +1450,7 @@ fn a_record_in_the_default_store_binds_a_fresh_session() {
     });
     std::fs::write(other.join("other.json"), record.to_string()).unwrap();
     let ours = store.join("github.com").join("acme").join("widgets");
-    fixture.prohibit(&ours, "wsl2-ubuntu");
+    fixture.prohibit(&ours, other_environment);
     let line = format!("{}\n", fixture.creating_feature_line());
     let fresh = |command: &mut std::process::Command| {
         command.env_remove("BISCUIT_CI_CONSTRAINTS_DIR");
@@ -1688,7 +1484,6 @@ fn empty_input_exits_zero_and_launches_nothing() {
     run.assert_exit(0);
     run.assert_says("triggers no run and there is no plan to review");
     assert_eq!(fixture.tools.invocations(), Vec::<Value>::new());
-    assert_eq!(fixture.planner_log(), "");
 }
 
 #[test]
@@ -1706,17 +1501,13 @@ fn a_malformed_line_is_located_and_launches_nothing() {
     run.assert_says("ref update line 2");
     run.assert_says("nothing was reviewed, published, or run");
     assert_eq!(fixture.tools.invocations(), Vec::<Value>::new());
-    assert_eq!(fixture.planner_log(), "");
-    assert!(!fixture.local_has_ref("refs/notes/ci-local/scope"));
+    fixture.assert_no_scope_note();
 }
 
 #[test]
 fn a_broken_python3_hands_the_fallback_to_every_helper_and_the_gates() {
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    ));
-    let fixture = publishing(&plan);
-    let mut gate = fixture.staging_gate(&plan, false, 0);
+    let fixture = publishing(Evidence::new());
+    let mut gate = fixture.staging_gate(false, 0);
     gate["record_env"] = json!(["BISCUIT_CI_PYTHON"]);
     fixture.set_tool("just", gate);
     fixture.add_stub(
@@ -1760,10 +1551,7 @@ fn a_broken_python3_hands_the_fallback_to_every_helper_and_the_gates() {
     assert_eq!(
         helpers,
         [
-            "affected_scope.py --event",
             "local_evidence.py verify",
-            "affected_scope.py --apply-to",
-            "local_evidence.py scope-record",
             "local_evidence.py record-cells",
             "observation_notes.py publish-receipt",
         ]
@@ -1797,7 +1585,6 @@ fn with_no_interpreter_one_error_names_every_candidate_and_nothing_runs() {
     }
     run.assert_says("; python not found on PATH");
     assert_eq!(fixture.tools.invocations(), Vec::<Value>::new());
-    assert_eq!(fixture.planner_log(), "");
 }
 
 /// The plan's publication-failure case: `observation_notes.py` cannot write
@@ -1810,9 +1597,7 @@ fn with_no_interpreter_one_error_names_every_candidate_and_nothing_runs() {
 /// `ci_push::tests::orchestration`'s `recorded_locally` case.
 #[test]
 fn a_failed_validation_note_publication_keeps_the_durable_reports() {
-    let fixture = publishing(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
+    let fixture = publishing(Evidence::new());
     let lock = fixture
         .repo
         .join(".git/refs/notes/ci-local")
@@ -1850,12 +1635,9 @@ fn a_failed_validation_note_publication_keeps_the_durable_reports() {
 fn an_interrupt_during_the_gates_ends_their_tree_and_publishes_nothing() {
     use crate::fixture::{pid_of, process_gone, read_pid, wait_until};
     use std::time::Duration;
-    let plan = relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    ));
-    let fixture = publishing(&plan);
+    let fixture = publishing(Evidence::new());
     let grandchild = fixture.root().join("grandchild.pid");
-    let mut gate = fixture.staging_gate(&plan, false, 0);
+    let mut gate = fixture.staging_gate(false, 0);
     gate["spawn_grandchild"] = json!(grandchild);
     gate["hang"] = json!(true);
     fixture.set_tool("just", gate);
@@ -1894,18 +1676,15 @@ fn an_interrupt_during_the_gates_ends_their_tree_and_publishes_nothing() {
     assert!(staged.is_empty(), "staging outlived the run: {staged:?}");
 }
 
-/// SIGTERM while the planner runs in a temporary worktree: the planner ends,
-/// the worktree and its administrative record are removed, the run exits
-/// 143, and no scope receipt is recorded.
+/// SIGTERM while the planner's `cargo metadata` runs in a temporary
+/// worktree: it ends, the worktree and its administrative record are
+/// removed, the run exits 143, and no selection is decided.
 #[cfg(unix)]
 #[test]
 fn a_termination_during_the_review_removes_its_temporary_worktree() {
     use crate::fixture::{process_gone, read_pid, wait_until};
     use std::time::Duration;
     let fixture = Evidence::new();
-    fixture.planner_plan(&relabel(include_str!(
-        "../../ci/fixtures/pre-push/plans/plan-macos-executing.json"
-    )));
     // Uncommitted changes send the review to a temporary worktree.
     std::fs::write(fixture.repo.join("untracked.txt"), "untracked\n").unwrap();
     let planner = fixture.root().join("planner.pid");
@@ -1931,9 +1710,7 @@ fn a_termination_during_the_review_removes_its_temporary_worktree() {
         process_gone(planner_pid)
     });
     fixture.assert_no_leftover_worktree();
-    assert!(
-        fixture.scope_receipt(fixture.head()).is_none(),
-        "an interrupted review recorded scope"
-    );
+    run.assert_silent_on("No selection is submitted");
+    fixture.assert_no_scope_note();
     assert!(!gate_ran(&fixture), "{:?}", fixture.just_calls());
 }

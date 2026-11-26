@@ -5,7 +5,7 @@ member. Every result identity — artifact name, JUnit manifest record, rollup
 cell — is keyed on `{package, environment, tier}`.
 
 - **Package policy** lives in the package's own manifest, under
-  `[package.metadata.ci]`. `scripts/ci/affected_scope.py` reads and validates
+  `[package.metadata.ci]`. The planner (`ci-planner`) reads and validates
   it.
 - **Environment capabilities** live in `environments.json` (below). One
   versioned, schema-validated table.
@@ -13,7 +13,7 @@ cell — is keyed on `{package, environment, tier}`.
 
 There is no per-directory policy store. **Package is the stored identity** of
 every artifact, JUnit record, baseline entry, and receipt cell. **Area is a
-derived grouping**: `affected_scope.py` computes it from each member's manifest
+derived grouping**: the planner computes it from each member's manifest
 directory using the same rule as `sniff repo package-area`, emits it on every
 matrix and policy record, and a drift contract in
 `scripts/ci/test_resolved_plan.py` compares the two wherever sniff is installed.
@@ -86,8 +86,8 @@ nothing retried it, dispatch a re-check. The walkthrough is in
 [the post-merge queue](../../docs/topics/ci-cd.md#the-post-merge-queue).
 
 No push is excused by its pull request's run as a whole: a receipt planned
-one diff and cannot cover a replaced request's changes. The scope receipt
-(`refs/notes/ci-local/scope`) is consulted for ordinary pull requests only.
+one diff and cannot cover a replaced request's changes. A published
+selection is looked up for ordinary pull requests only.
 
 Validate this boundary with `actionlint .github/workflows/ci.yml` and the
 `ci_workflow_contracts` nextest suite, which `test-toolkit` owns and runs in
@@ -101,7 +101,7 @@ its own cell.
 | job | blocks the merge? | what it is for |
 |---|---|---|
 | `validation` | yes | admits the request (`Admit CI request`): its mode, and on a `main` push or re-check the tested head, `main`'s tip when the run starts; a re-check of another ref, or a retry whose admitted head is no longer `main`'s tip, fails here and nothing is planned |
-| `scope` | yes | sources the resolved plan — a matching scope receipt or one selection run — and publishes it |
+| `scope` | yes | sources the resolved plan — a matching published selection or one selection run — and publishes it |
 | `preflight` | yes | bootstrap prerequisites only, per selected OS. Runs no test suite |
 | `build` | yes | the native build owners; each builds the archives its plan keys name, serially, after running schematic's fresh-output guard when its owner row selects it (an owner may run the guard alone) |
 | `area-ci` | yes | one caller identity per selected package area; every package gate lives under it |
@@ -211,7 +211,7 @@ lookup are keyed by runner OS.
 | `macos-latest` | `macos-latest` | |
 | `wsl2-ubuntu` | `windows-latest` | runs through `wsl-bash`; see `.github/workflows/_wsl-ci.yml` |
 
-`affected_scope.py` resolves each executing cell's runner from the environment
+The planner resolves each executing cell's runner from the environment
 capability table and keeps every `wsl2-ubuntu` cell in its own `wsl` row set
 (see [The area fan-out](#the-area-fan-out)), so the reusable workflow can never
 route `wsl2-ubuntu` into a `runs-on` matrix. No workflow receives a list of
@@ -240,67 +240,51 @@ absent from `gates` schedules no job.
 
 ## Local environment evidence
 
-Two documents ride on `refs/notes/ci-local/*`, and they make different claims.
+Two documents describe a push, and they make different claims.
 
-The **scope receipt** (`refs/notes/ci-local/scope`, one ref for every host,
-schema version 1) is what the planner selected for one committed `base..head`:
-the canonical resolved plan plus the legacy `scope.json` projection `ci.yml`
-fans out from, bound to the exact `{base, head, tree}`. The hook publishes it
-in every mode before any gate runs, from the committed path set and never the
-worktree's, so a dirty tree still publishes scope. Its base is the comparison
-base of the first run the update triggers: the remote's current `main` for a
-push to `main` (`github.event.before`); otherwise the current remote tip of
-the target branch of the first open pull request from that head
-(`pull_request.base.sha`, listed with `gh pr list` on a GitHub remote), or the
-remote's `main` when no pull request is open yet. A target that has advanced
-past the branch point is reviewed for constraints but records no receipt —
-the receipt requires an ancestor base — and CI calculates scope itself. A
+The **selection submission** is what the planner selected for one committed
+`base..head`: the canonical resolved plan the hook calculated in process,
+before any reuse or local ban, with its claim, bound to the exact
+`{base, head, tree}` and sent as a selection-only `evidence/inbox/{id}`
+submission that carries no test outcome. The hook sends it after a
+successful review and before any gate runs, from the committed path set and
+never the worktree's, so a dirty tree still submits it. It is withheld, with
+the reason printed, when the planning context is unpublishable, when the
+evidence authority is not `r2`, or when the activation does not write. Its
+base is the comparison base of the first run the update triggers: the
+remote's current `main` for a push to `main` (`github.event.before`);
+otherwise the current remote tip of the target branch of the first open pull
+request from that head (`pull_request.base.sha`, listed with `gh pr list` on
+a GitHub remote), or the remote's `main` when no pull request is open yet. A
 target branch the same push also updates is reviewed in both states it can
-be in (its current tip and the incoming revision), and the receipt binds the
-current tip; a target the push deletes blocks that update. A pull request
-labeled `ci:all-os` never consults the receipt: it is planned for the
-event's own environments, so it cannot stand in for every environment, and
-the summary's `scope source` reads `CI (ci:all-os plans every environment)`.
-Otherwise CI's scope job runs `local_evidence.py scope-verify`
-first; on an exact match it emits the carried documents as the plan and the
-policy artifact **without running the planner**, and on any miss —
-`scope-missing`, `scope-schema`, `scope-head-mismatch`, `scope-tree-mismatch`,
-`scope-base-mismatch`, `scope-malformed` — it calculates scope exactly as
-before and names the code in the summary's `scope source` row. The job
-materializes the pinned Rust toolchain (`rustup show`) only on that miss,
-immediately before the selection run that reads `cargo metadata --no-deps
---offline` (workspace members only: no registry or git download, so it needs
-the pinned toolchain and the prebuilt helper but no dependency cache); a hit is
-Python and jq end to end and sets up no toolchain (R9). Whichever way the
-scope was sourced, the summary's `validation environments`, `reused passing
-cells`, and `cells retained (evidence incomplete or rejected)` rows report
-which `refs/notes/ci-local/<environment>` refs the verifier consulted and
-which matched, the cells reused from a pass, and the refusals by code — read
-from the written plan, so they
-describe exactly what the fan-out sees. `workflow_dispatch` never consults it. When a matching receipt is combined
-with accepted validation cells, selection still never runs: the accepted set is
-applied to the carried plan (`affected_scope.py --apply-to`, which reads no
-manifest, policy, or environment table) and `scope.json` is re-projected from
-the result. Only a cell's execution, origin, state, and evidence, plus the
+be in (its current tip and the incoming revision); a target the push deletes
+blocks that update. The protected ingestion job publishes an admitted
+selection to `rb/plans/sha256/{digest}`, and a lookup record at
+`rb/plans/context/sha256/{context-digest}.json` names it for one complete
+planning context.
+
+On a pull request under `r2` with evidence credit, CI's scope job prepares
+the planning context (`ci-planner context`), collects published candidates
+(`evidence-client plan candidates`), and runs `ci-planner resolve`, which
+reuses a candidate's exact bytes on a hit and otherwise calculates, naming
+the miss. It materializes the pinned Rust toolchain (`rustup show`) only when
+there is no candidate. Any miss, including a conflict marker at
+`rb/plans/conflicts/sha256/{context-digest}.json`, costs a calculation and
+never removes work. A pull request labeled `ci:all-os` plans every
+environment, so its planning context differs and no hook selection stands in
+for it; `workflow_dispatch` never looks one up. However the scope was
+sourced, `evidence-client verify` checks current evidence for every selected
+cell and `ci-planner apply --verification` applies its decisions to the
+selection. Only a cell's execution, origin, state, and evidence, plus the
 fields derived from them (`accepted_evidence`, `evidence_rejections`,
 `prohibited_cells`, `job_estimate`, `change_class`, `preflight_os`,
-`preflight_reason`), can differ from the receipt; every other execution
-attribute reaches the fan-out as the hook resolved it. The same operation
-applies evidence on a scope miss, after the one selection run.
-
-**Planned: published selections replace the scope receipt.** A single change
-will switch every planner caller to the Rust `ci-planner` and retire the
-receipt. After it, a calculated selection (the plan before evidence and local
-bans) is published by the protected ingestion job to
-`rb/plans/sha256/{digest}`, and a lookup record at
-`rb/plans/context/sha256/{context-digest}.json` names it for one complete
-planning context. A host carries its committed selection in an
-`evidence/inbox/{id}` submission instead of the note. A hit still verifies
-current evidence per cell and re-projects the dispatch outputs. Any miss,
-including a conflict marker at `rb/plans/conflicts/sha256/{context-digest}.json`,
-calculates scope as a receipt miss does today. Until that change lands, the
-receipt described above is the only reuse path. See
-[What the planner decides](../../docs/topics/ci-cd.md#what-the-planner-decides).
+`preflight_reason`), can differ from the selection. Under the `notes`
+authority the scope job calculates, verifies with `local_evidence.py verify
+--cells`, and applies the accepted cells with `ci-planner apply
+--accepted-cells`. Nothing reads or writes the old scope receipt,
+`refs/notes/ci-local/scope`; the ref is historical. See
+[What the planner decides](../../docs/topics/ci-cd.md#what-the-planner-decides)
+and [plan reuse](../../ci-planner/docs/plan-reuse.md).
 
 The **validation receipt** is what a host measured. The pre-push hook runs
 lint plus L1 and hostable L2 for source-changed packages. On a clean outgoing
@@ -313,8 +297,8 @@ always. A dirty checkout or an override replans from the working tree for
 wider feedback and publishes nothing. It uses `sniff os --json` to identify macOS, Linux, native Windows,
 or WSL2. For a clean outgoing `HEAD` it publishes a **validation receipt** under
 `refs/notes/ci-local/<environment>`: schema version 2, carrying the reviewed
-base (the same base as the scope receipt — a pull request's target tip, never
-a merge base with `origin/main`), head, tree, the scope receipt's plan
+base (the same base as the selection submission — a pull request's target
+tip, never a merge base with `origin/main`), head, tree, the reviewed plan's
 identity, and one record per `{package, gate}` cell that this run executed with its
 outcome, exit code, completion, test counts, duration, gate-input identity,
 backend proof, and bounded failure detail. Those records come from the JUnit
@@ -331,7 +315,7 @@ failure is retained for diagnosis and refused with `failed-cell`; a gate that
 produced no report is recorded `partial` and is not reusable, so a compile
 failure cannot pass for a tested cell. An override
 (`RUSTY_BISCUIT_PRE_PUSH_AREAS`) or a dirty tree publishes no validation
-receipt (the scope receipt still goes out), and so does a run in which every
+receipt (the selection submission still goes out), and so does a run in which every
 recordable cell was already covered; every withheld receipt is announced with
 its reason on stderr.
 
@@ -353,8 +337,8 @@ receipt from this push and a prior WSL receipt from `cross-check` therefore
 combine in one run, and so do two receipts on one environment that covered
 different packages on successive commits: each cell goes to the newest note that
 qualifies for it, so an older pass never overrides a newer complete failure and
-a refused newer note never hides an older one that still qualifies. The scope
-calculator applies that set to the plan in hand (`--apply-to` with
+a refused newer note never hides an older one that still qualifies. The
+planner applies that set to the plan in hand (`ci-planner apply` with
 `--accepted-cells`); an accepted cell has its *execution* omitted and stays a
 *cell* with local origin, so the rollup expects a local-origin result for it
 rather than reporting MISSING — the PR #76 regression. A cell records whether
@@ -455,7 +439,7 @@ grow a `wsl2-ubuntu` key.
 Cargo metadata — not this file — remains the source of truth for package
 membership. The scope job reads it with `--no-deps --offline` and derives the
 member-to-member dependency edges itself (`member_dependency_graph` in
-`scripts/ci/affected_scope.py`); nothing in planning reads Cargo's `resolve`
+`ci-planner/lib/src/discovery.rs`); nothing in planning reads Cargo's `resolve`
 section. See `docs/topics/ci-cd.md`, "How the planner reads the workspace".
 
 ## `environments.json`
@@ -658,7 +642,7 @@ would silently exempt a package and miss its first test.
 | `l1-include-slow` | bool | `false` | keep `slow_` tests inside the L1 selection (darkmatter's contract) |
 | `runner-tools` | string[] | `[]` | closed vocabulary of RUNTIME facilities the consumer provisions: `ai-provider-stubs`, `node-22`, `pnpm-10`, `l2-serial`, `neovim`, `zed-extension` |
 | `l2-serial-reason` | string | — | why the L2 tier must run serially; required with the `l2-serial` runner tool and rejected without it |
-| `companion-suites` | string[] | `[]` | non-Cargo suites this package owns; the closed vocabulary is `SUITE_REGISTRY`'s companion half in `affected_scope.py` |
+| `companion-suites` | string[] | `[]` | non-Cargo suites this package owns; the closed vocabulary is the companion half of the planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`) |
 | `archive-includes` | string[] | `[]` | build outputs the producer must add to this package's archive, relative to the profile output directory |
 | `sidecars` | string[] | `[]` | named build sidecars from [`sidecars.json`](sidecars.json) — another package's binaries, compiled by the producer |
 | `source-inputs` | string[] | `[]` | another package's source files this package's tests execute or read, by exact repository path; a change to one adds a narrowed `ubuntu-latest` L1 cell for the tests that spell it. Must exist, be source, and lie outside this package. See [`docs/cicd/test-inputs.md`](../../docs/cicd/test-inputs.md) |
@@ -1155,7 +1139,7 @@ every downloaded status whose binding does not name a job of that attempt's
 GitHub job listing that ran in the attempt that uploaded it, so a stale
 status reads as MISSING rather than filling a rerun job's absent one.
 
-**Every matrix comes from the planner.** `affected_scope.py` emits
+**Every matrix comes from the planner.** `ci-planner` emits
 `scheduled_areas` and `area_slugs`, derived from the plan's gating packages,
 and `area_rows`, derived from its executing cells. Grouping in the planner
 rather than in workflow `jq` is what gives the shape test coverage.
@@ -1480,8 +1464,10 @@ CI's own suites are owned by two ordinary workspace members. `repo-deps`
 `ci_workflow_contracts` and the `tools/test-audit` typecheck/Vitest pair. Both
 gate, so a change to CI's own tooling reaches CI as an ordinary package job.
 
-`SUITE_REGISTRY` in `affected_scope.py` is the one declaration site: suite name
-→ owner, canonical recipe, environment, kind (`cargo` or `companion`), and how
+The planner's suite registry, `ci-planner/lib/src/tables/suite_registry.json`
+(read by `ci-planner` and `companion_suites.py`, and kept identical to
+`SUITE_REGISTRY` in `affected_scope.py` until that file retires), is the one
+declaration site: suite name → owner, canonical recipe, environment, kind (`cargo` or `companion`), and how
 that suite reports counts. `validate_suite_registry` rejects an unknown,
 unowned, doubly-owned, recipe-less, or undeclared suite, and a companion that
 neither reports counts nor says why it cannot. "Recipe-less" means *neither*
@@ -1513,12 +1499,14 @@ pass, and `every_allowlist_entry_still_names_a_live_site` keeps each `ALLOWED`
 exemption pointing at a site that still exists.
 
 Whether the scan runs is the planner's question. Its triggers are two narrow
-rules in `affected_scope.py`, plus a full-scope request:
+rules in the planner's tables (`ci-planner/lib/src/tables.rs`, mirrored in
+`affected_scope.py` while that remains), plus a full-scope request:
 
 | changed input | selects |
 |---|---|
 | any `.rs` file the scanner would read — outside workspace members, rename destinations, and deletions included | the guard |
 | `ARCHIVE_GUARD_OWN_INPUTS`, source half: the matcher, its fixture corpus, the driver, `tools/test-toolkit/justfile`, `scripts/ci/affected_scope.py`, `scripts/ci/cell_contract.py` | the guard |
+| `ARCHIVE_GUARD_OWN_INPUTS`, the planner's registry entry: `ci-planner/lib/src/tables/suite_registry.json` (the planner's `.rs` sources are scanned, so they select the guard already) | the guard |
 | `ARCHIVE_GUARD_OWN_INPUTS`, configuration half: `tools/test-toolkit/Cargo.toml`, `.github/workflows/_package-ci.yml` | the guard |
 | anything else — documentation, lockfiles, and every other manifest or workflow file | nothing |
 

@@ -35,7 +35,6 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
 import cell_contract  # noqa: E402
 import hosted_observations  # noqa: E402
 import local_evidence  # noqa: E402
@@ -223,9 +222,18 @@ class HostedFixture(unittest.TestCase):
             "base": self.first,
             "head": head,
             "change_class": "package",
-            "change_inventory": affected_scope.change_inventory(
-                ["alpha/src/lib.rs", "beta/src/lib.rs"], False
-            ),
+            # The planner's inventory of these two paths, as it writes it.
+            "change_inventory": {
+                "diff_available": True,
+                "paths": {
+                    "configuration": [],
+                    "documentation": [],
+                    "source": ["alpha/src/lib.rs", "beta/src/lib.rs"],
+                    "other": [],
+                },
+                "counts": {"configuration": 0, "documentation": 0, "source": 2, "other": 0, "total": 2},
+                "deleted": [],
+            },
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [

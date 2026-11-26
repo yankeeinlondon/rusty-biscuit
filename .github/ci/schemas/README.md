@@ -6,11 +6,11 @@ is also their validator.
 
 | Document | Version | Written by | Read by |
 |---|---|---|---|
-| Resolved plan | 10 | `scripts/ci/affected_scope.py --resolved-plan` | `ci.yml`, `ci-rollup`, `just ci-local --plan`, the pre-push hook |
+| Resolved plan | 10 | `ci-planner select --resolved-plan` and `ci-planner resolve` (the pinned planner in CI, `scripts/ci/ci-planner.sh` locally) | `ci.yml`, `ci-rollup`, `just ci-local --plan`, the pre-push hook |
 | Validation receipt | 2 | the pre-push hook, `scripts/cross-check.sh` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
 | Observation collection | 3 | the pre-push hook and `scripts/cross-check.sh`, through `scripts/ci/observation_notes.py` | `scripts/ci/local_evidence.py`, the planner, `ci-rollup` |
 | Coverage certification | 1 | protected ingestion: `evidence-ingest.yml`'s `certify` job, through `evidence-client anchors certify` | the anchor store and `evidence-client anchors read`, the planner (`--anchors`) |
-| Scope receipt | 1 | the pre-push hook (`local_evidence.py scope-record`) | `ci.yml` through `local_evidence.py scope-verify` |
+| Scope receipt | 1 (retired) | nothing; the pre-push hook once wrote it (`local_evidence.py scope-record`) | nothing live; the readers remain for existing notes |
 | Expected manifest | 2 | `just _expected_manifest`, on the execution target | `scripts/ci/completion.py` |
 | Completion record | 1 | `scripts/ci/completion.py`, on success only | the area's `ci-rollup verdict` |
 
@@ -28,8 +28,10 @@ observation collections, see [`schemas/ci-evidence.yaml`](../../../schemas/ci-ev
 and its [usage and verification notes](../../../docs/cicd/evidence.md). This
 catalog documents the current format; it does not replace the runtime validator.
 
-> **Status.** `affected_scope.py` emits the resolved plan with
-> `--resolved-plan`, or with `--plan-out` alongside the legacy scope document.
+> **Status.** `ci-planner` emits the resolved plan with `--resolved-plan`, or
+> with `--plan-out` alongside the legacy scope document; `affected_scope.py`
+> still carries the same calculation until it is removed, but no workflow,
+> hook, or recipe runs it.
 > Both receipt producers — the pre-push hook and `scripts/cross-check.sh` —
 > write version 2; version 1 is read-only and never upgraded in place.
 > `ci-rollup rollup --plan` derives its expected cells from `cells[]`, and
@@ -37,7 +39,7 @@ catalog documents the current format; it does not replace the runtime validator.
 > `gates = false` package, which owns no cells at all.
 >
 > **The `scope.json` projection is still live.** `ci.yml` publishes its
-> outputs, and `affected_scope.py::legacy_scope_document` projects it from the
+> outputs, and the planner's `legacy_scope_document` (`ci-planner/lib/src/projection.rs`) projects it from the
 > same plan — a projection, not a second calculation, so the two documents
 > cannot disagree about what CI will run. It carries the area fan-out
 > (`scheduled_areas`, `area_slugs`, `area_rows`) and the build owner fan-out
@@ -226,8 +228,7 @@ ownership. A cell whose `area` disagrees with its package record is invalid.
 ### Plan generations
 
 The planner writes version 10 by default. It writes version 11 only when
-asked explicitly (`affected_scope.py --plan-generation 11`, or
-`plan_generation=11` to `calculate_scope`), and every caller asks only when the
+asked explicitly (`ci-planner select --plan-generation 11`), and every caller asks only when the
 evidence activation (`python3 scripts/ci/evidence_client.py activation`) is
 `active`. Every current reader reads both, so the planner can be switched
 without stranding a pinned reader. The version is read before any other field,
@@ -507,6 +508,12 @@ built from their version-2 receipts; the `rig`, `hosted`, and `seed` kinds
 require proof those producers do not yet write.
 
 ## Scope receipt
+
+> **Retired as a transport.** The pre-push hook no longer publishes a scope
+> receipt and no workflow fetches or adopts one: CI's notes fetch excludes
+> `refs/notes/ci-local/scope`, and a selection is shared through the evidence
+> store's planning-context lookup instead. The format below is kept so an
+> existing note can still be read as history.
 
 What the planner selected for one committed `base..head`, published on
 `refs/notes/ci-local/scope` — one ref for every host, since scope is

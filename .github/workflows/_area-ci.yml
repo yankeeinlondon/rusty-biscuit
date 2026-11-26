@@ -37,7 +37,7 @@ on:
         type: string
         required: true
       rows:
-        description: "This area's dispatch row document, produced by `affected_scope.row_sets`: `{test, check, lint, wsl}` — four disjoint sets that together partition the area's executing cells — plus the scalar `has_*_rows` flags this workflow guards on. A row is `{package, gate, environment, runner}` and nothing else."
+        description: "This area's dispatch row document, produced by the Rust planner's `row_sets` projection (`ci-planner/lib/src/projection/rows.rs`): `{test, check, lint, wsl}` — four disjoint sets that together partition the area's executing cells — plus the scalar `has_*_rows` flags this workflow guards on. A row is `{package, gate, environment, runner}` and nothing else."
         type: string
         required: true
       accepted-gaps:

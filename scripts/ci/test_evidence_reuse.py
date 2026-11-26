@@ -33,15 +33,30 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
 import local_evidence  # noqa: E402
 import observation_notes  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
 import test_completion  # noqa: E402
-from affected_scope import change_inventory  # noqa: E402
+from real_planner import real_planner  # noqa: E402
 from local_evidence import NOTES_PREFIX, verified_environment  # noqa: E402
 from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
+
+
+#: What the planner reports for a two-file source diff, frozen from
+#: `ci-planner select --resolved-plan -- alpha/src/lib.rs beta/src/lib.rs`
+#: (the `change_inventory` member) so the fixture plan has the emitted shape.
+CHANGE_INVENTORY = {
+    "diff_available": True,
+    "paths": {
+        "configuration": [],
+        "documentation": [],
+        "source": ["alpha/src/lib.rs", "beta/src/lib.rs"],
+        "other": [],
+    },
+    "counts": {"configuration": 0, "documentation": 0, "source": 2, "other": 0, "total": 2},
+    "deleted": [],
+}
 
 
 def target(name: str):
@@ -174,11 +189,7 @@ class EvidenceFixture(unittest.TestCase):
             "base": self.base,
             "head": self.head,
             "change_class": "package",
-            # The real producer, so a fixture plan cannot describe a shape the
-            # planner no longer emits.
-            "change_inventory": change_inventory(
-                ["alpha/src/lib.rs", "beta/src/lib.rs"], False
-            ),
+            "change_inventory": CHANGE_INVENTORY,
             "full_scope": False,
             "full_scope_gates": [],
             "areas": [
@@ -396,9 +407,8 @@ class JustRecipeIdentityTests(EvidenceFixture):
 
     The fixture's justfile has one recipe per CI gate, a helper the test gate
     reaches through a `just <name>` call inside a module, and two recipes CI
-    never runs. Every case asserts the identity and the planner's
-    `just_change_gates` answer for the same edit, which is the contract: the
-    two consumers read one classification.
+    never runs. Every case asserts which planner gates (`lint`, `check`,
+    `test`) the identity moves for one edit.
     """
 
     JUSTFILE = (
@@ -456,26 +466,13 @@ class JustRecipeIdentityTests(EvidenceFixture):
             if earlier[gate] != later[gate]
         }
 
-    def selected(self, relative: str, before: str) -> set[str]:
-        """What the planner schedules for the same edit, from the same tree."""
-        gates = affected_scope.just_change_gates(
-            relative,
-            before,
-            self.root,
-            reader=lambda ref, path: self.git("show", f"{ref}:{path}"),
-        )
-        self.assertIsNotNone(gates)
-        return gates
-
     def test_a_recipe_no_gate_reaches_moves_nothing(self) -> None:
         before = self.head
         after = self.edit("just/devops.just", self.DEVOPS.replace("echo {{ message }}", "say {{ message }}"))
         self.assertEqual(set(), self.moved(before, after))
-        self.assertEqual(set(), self.selected("just/devops.just", before))
 
         after_root = self.edit("justfile", self.JUSTFILE.replace("just ci-local --l2", "just ci-local"))
         self.assertEqual(set(), self.moved(before, after_root))
-        self.assertEqual(set(), self.selected("justfile", after))
 
     def test_a_helper_the_test_gate_calls_moves_only_the_test_tiers(self) -> None:
         # `_tier_filter` is reached from `_test` through a `just` call in a
@@ -483,25 +480,21 @@ class JustRecipeIdentityTests(EvidenceFixture):
         before = self.head
         after = self.edit("just/devops.just", self.DEVOPS.replace("level2_", "browser_"))
         self.assertEqual({"test"}, self.moved(before, after))
-        self.assertEqual({"test"}, self.selected("just/devops.just", before))
 
     def test_the_lint_recipe_moves_only_lint(self) -> None:
         before = self.head
         after = self.edit("justfile", self.JUSTFILE.replace("-D warnings", "-W warnings"))
         self.assertEqual({"lint"}, self.moved(before, after))
-        self.assertEqual({"lint"}, self.selected("justfile", before))
 
     def test_text_outside_every_recipe_moves_every_gate(self) -> None:
         before = self.head
         after = self.edit("justfile", self.JUSTFILE.replace("'bash', '-cu'", "'bash', '-eu'"))
-        self.assertEqual(set(affected_scope.GATES), self.moved(before, after))
-        self.assertEqual(set(affected_scope.GATES), self.selected("justfile", before))
+        self.assertEqual({"lint", "check", "test"}, self.moved(before, after))
 
     def test_a_comment_only_edit_moves_nothing(self) -> None:
         before = self.head
         after = self.edit("justfile", self.JUSTFILE.replace("# CI's test gate", "# the L1 gate"))
         self.assertEqual(set(), self.moved(before, after))
-        self.assertEqual(set(), self.selected("justfile", before))
 
     def test_command_order_inside_a_recipe_is_part_of_the_identity(self) -> None:
         before = self.head
@@ -3428,10 +3421,29 @@ class PartialRecoveryTests(ObservationFixture):
             package, kind="rig", report_dir=self.retained_dir(f"rig-{package}-{len(kwargs)}"), **kwargs
         )
 
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        cls.planner = real_planner(enforced_by="the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)")
+
     def overlaid(self, **kwargs) -> dict[str, tuple[str, str]]:
+        """The verifier's decision overlaid by the real `ci-planner apply`,
+        exactly as `just ci-local --plan` overlays it."""
         accepted, rejections = self.verify(report_probe=lambda report, observation: True, **kwargs)
-        plan = json.loads(self.plan_path.read_text(encoding="utf-8"))
-        applied = affected_scope.apply_accepted_cells(plan, accepted, rejections)
+        accepted_file = self.root / "accepted.json"
+        rejected_file = self.root / "rejections.json"
+        accepted_file.write_text(json.dumps(accepted), encoding="utf-8")
+        rejected_file.write_text(json.dumps(rejections), encoding="utf-8")
+        completed = subprocess.run(
+            [
+                str(self.planner), "apply", "--selection", str(self.plan_path),
+                "--accepted-cells", str(accepted_file),
+                "--evidence-rejections", str(rejected_file), "--resolved-plan",
+            ],
+            capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(0, completed.returncode, completed.stderr)
+        applied = json.loads(completed.stdout)
         self.assertEqual([], schema.validate_resolved_plan(applied))
         return {
             f"{c['package']}/{c['environment']}/{c['gate']}": (c["execution"], c["state"])

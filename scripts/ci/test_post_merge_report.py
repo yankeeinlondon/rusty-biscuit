@@ -22,6 +22,7 @@ from pathlib import Path
 import artifact_binding
 import post_merge_report
 import schema
+from real_planner import real_planner
 from post_merge_report import (
     AdmissionError,
     StaleAdmission,
@@ -297,8 +298,8 @@ class RecheckTests(unittest.TestCase):
 # The plans under `fixtures/run-records/` are the real planner's output for a
 # two-area synthetic workspace (`alpha`, `beta`, L1 on all four environments
 # and lint on Linux): `plan-push-full.json` from full-recovery anchors,
-# `plan-push-mixed.json` that plan with `affected_scope.apply_accepted_cells`
-# overlaying one reused pass, one known failure, and one conflict, and
+# `plan-push-mixed.json` that plan with accepted cells applied (`ci-planner
+# apply --selection --accepted-cells`) overlaying one reused pass, one known failure, and one conflict, and
 # `plan-push-inherited.json` from certified anchors covering every cell, so
 # it executes nothing. `slice-mixed-alpha/` is `ci-rollup rollup --area
 # alpha` over the mixed plan with no artifacts. The jobs and run documents
@@ -1377,7 +1378,7 @@ class RecordInputRobustnessTests(unittest.TestCase):
 # suite (`evidence-client/lib/tests/l1/replay.rs`) drives through ingestion,
 # certification, and anchor writes, and that this suite turns into run
 # records. `build_replay` is the generator: it writes every input with the
-# real writers (`affected_scope.py --apply-to`, `build_admission`,
+# real writers (`ci-planner apply --selection`, `build_admission`,
 # `artifact_binding.write_binding`), and `ReplayFixtureTests` proves the
 # committed tree is exactly its output. Regenerate after a contract change
 # with `REPLAY_REGENERATE=1 python3 scripts/ci/test_post_merge_report.py
@@ -1685,11 +1686,11 @@ class ReplayFixtureTests(unittest.TestCase):
 
     def test_the_overlaid_plan_is_the_planners_output(self) -> None:
         import subprocess
-        import sys
 
+        planner = real_planner(enforced_by="the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)")
         out = Path(self.enterContext(tempfile.TemporaryDirectory())) / "plan.json"
         subprocess.run(
-            [sys.executable, str(HERE / "affected_scope.py"), "--apply-to", str(RECORDS / "plan-push-full.json"),
+            [str(planner), "apply", "--selection", str(RECORDS / "plan-push-full.json"),
              "--accepted-cells", str(REPLAY / "accepted-cells.json"), "--resolved-plan", "--plan-out", str(out)],
             check=True, capture_output=True,
         )

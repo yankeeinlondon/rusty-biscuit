@@ -42,12 +42,13 @@ pr_branch_prefix = "release-plz-"
 release_always = false
 
 # TEMPORARY first-release allowlist. Workspace-wide eligibility is off and only
-# `sniff-detection-cli`, `git-wt-cli`, and `evidence-client-cli` (the evidence
-# client, whose own release bootstraps evidence-authorized publication) opt
-# back in below, so the first run of a publication path that has never
-# succeeded can create at most three permanent tags. A calculation that
+# `sniff-detection-cli`, `git-wt-cli`, `evidence-client-cli` (the evidence
+# client, whose own release bootstraps evidence-authorized publication), and
+# `ci-planner-cli` (the CI planner, whose pinned Release assets CI installs)
+# opt back in below, so the first run of a publication path that has never
+# succeeded can create at most four permanent tags. A calculation that
 # proposes any other package is an error, not a reason to widen this list.
-# Restore workspace-wide eligibility (delete this line and the three
+# Restore workspace-wide eligibility (delete this line and the four
 # `release = true` entries) in a separate change once the first release's
 # tags, GitHub Releases, and published-release event are verified.
 release = false
@@ -116,6 +117,10 @@ release = true # temporary first-release allowlist; see [workspace].release
 
 [[package]]
 name = "evidence-client-cli"
+release = true # temporary first-release allowlist; see [workspace].release
+
+[[package]]
+name = "ci-planner-cli"
 release = true # temporary first-release allowlist; see [workspace].release
 
 [[package]]

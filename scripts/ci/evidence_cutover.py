@@ -347,7 +347,7 @@ def operate(args: argparse.Namespace) -> None:
         freeze_notes(refs)
         if op == "inventory":
             plan_path = out / "plan.json"
-            command(sys.executable, "scripts/ci/affected_scope.py", "--all", "--base", ZERO,
+            command("bash", "scripts/ci/ci-planner.sh", "calc", "select", "--all", "--base", ZERO,
                     "--head", head, "--plan-out", str(plan_path))
             receipt.update(plan_sha256=digest(plan_path.read_bytes()), note_refs=refs)
         else:

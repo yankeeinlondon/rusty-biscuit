@@ -485,7 +485,9 @@ except Exception:
     echo "evidence generations: ${ACTIVATION_SUMMARY}"
     # The planner's default generation is passed as no flag at all.
     [[ "${PLAN_GENERATION}" != "10" ]] && generation_args=(--plan-generation "${PLAN_GENERATION}")
-    if ! python3 scripts/ci/affected_scope.py --all --resolved-plan \
+    # Through the local launcher, which builds this checkout's `ci-planner`
+    # first: the plan is calculated on this host only, and no rig needs one.
+    if ! bash scripts/ci/ci-planner.sh calc select --all --resolved-plan \
         "${generation_args[@]+"${generation_args[@]}"}" \
         --base "${base_sha}" --head "${tested_revision}" > "${plan_file}"; then
         echo "cross-check: the resolved plan could not be calculated; nothing can name a build key" >&2
@@ -657,7 +659,8 @@ leg_companions() {
 }
 
 # The remote fragment that runs a leg's companion suites into the staged
-# reports, after the tier and before the after capture. Their outcome never
+# reports, after the tier and before the after capture, from the records the
+# shipped plan carries on the leg's cell. Their outcome never
 # changes the leg's exit status. The prelude's PYTHONDONTWRITEBYTECODE keeps
 # their bytecode out of the checkout.
 unix_run_companions() {
@@ -669,7 +672,7 @@ mkdir -p "\$reports/companions"
 set +e
 BISCUIT_FRONTEND_REQUIRED=1 BISCUIT_REQUIRE_CARGO=1 BISCUIT_REQUIRE_JUST=1 \\
     BISCUIT_REQUIRE_JQ=1 BISCUIT_REQUIRE_BASH=1 python3 scripts/ci/companion_suites.py --suites '${suites}' --environment '${ENVIRONMENT[${os}]}' --gate L1 \\
-    --install-node --out "\$reports/companions/${package}-L1.json"
+    --plan "\$plan" --package '${package}' --install-node --out "\$reports/companions/${package}-L1.json"
 echo "cross-check-companions-exit: \$?"
 set -e
 EOF

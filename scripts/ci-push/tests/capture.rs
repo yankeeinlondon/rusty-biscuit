@@ -340,6 +340,7 @@ fn a_withheld_build_withholds_only_the_attempt_proof_generation() {
 /// executing `alpha` lint on macOS that owes the `frontend` suite.
 fn with_lint() -> &'static str {
     let mut plan: serde_json::Value = serde_json::from_str(super::orchestration::MACOS_EXECUTING).unwrap();
+    plan["packages"][0]["gates"] = serde_json::json!(["L1", "lint"]);
     plan["cells"].as_array_mut().unwrap().push(serde_json::json!({
         "area": "pkg", "compile_coverage_from": "lint", "environment": "macos-latest", "execution": "execute",
         "gate": "lint", "origin": "ci", "package": "alpha", "reusable": false, "state": "pending",
@@ -394,7 +395,7 @@ fn a_hook_lint_cell_stages_a_local_command_observation_with_its_companion() {
 /// than silently stranding the hook's cells as unproved.
 #[test]
 fn every_node_companion_install_is_a_declared_capture_output() {
-    let registry = include_str!("../../ci/affected_scope.py");
+    let registry = include_str!("../../../ci-planner/lib/src/tables/suite_registry.json");
     let workspace = include_str!("../../../pnpm-workspace.yaml");
     let members: Vec<&str> = workspace
         .lines()

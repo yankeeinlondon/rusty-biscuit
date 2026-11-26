@@ -12,7 +12,7 @@ name: Continuous integration
 # validated on their own. Measured on PR #22, which targeted PR #21 and ran
 # nothing but `pr-health` and Socket.
 #
-# This does not multiply work: `affected_scope.py` computes scope from the
+# This does not multiply work: the planner (`ci-planner`) computes scope from the
 # event's own base and head, so a stacked PR validates only its delta, and the
 # concurrency group cancels superseded runs. `pr-health.yml` mirrors this
 # applicability rule and a workflow-contract test keeps the two from drifting.
@@ -320,6 +320,11 @@ jobs:
           persist-credentials: false
       - name: Set up the evidence client
         uses: ./.github/actions/setup-evidence-client
+      # The promotion plan's planner: the asset main's pin names (this job
+      # checks out the admitted `main` tip, so its pin is main's). A missing
+      # pin fails here, before anything is promoted.
+      - name: Set up the pinned CI planner
+        uses: ./.github/actions/setup-ci-planner
       # The same decision the scope job makes, so the promotion plan has the
       # generation every other plan of this run has, and read before anything
       # here writes: every write below requires `evidence_writes == 'true'`,
@@ -400,7 +405,7 @@ jobs:
           if [[ "${PLAN_GENERATION:-}" == "11" ]]; then
             generation_args=(--plan-generation "$PLAN_GENERATION")
           fi
-          python3 scripts/ci/affected_scope.py --all --resolved-plan "${generation_args[@]}" \
+          "$BISCUIT_CI_PLANNER" select --all --resolved-plan "${generation_args[@]}" \
             --base 0000000000000000000000000000000000000000 --head "$HEAD" \
             --plan-out promotion-plan.json > /dev/null
           evidence-client promote --head "$HEAD" --plan promotion-plan.json --repo .
@@ -503,18 +508,14 @@ jobs:
               echo "attempt_bound=false"
             } >>"$GITHUB_OUTPUT"
           fi
-      # On the R2 path only the scope receipts still live in notes.
+      # The Git-note path's evidence: every environment's notes ref. The
+      # retired scope-receipt ref is excluded; no plan is read from notes.
+      # The R2 path reads no notes at all.
       - name: Fetch local test evidence
+        if: needs.validation.outputs.authority == 'notes'
         continue-on-error: true
         shell: bash
-        env:
-          AUTHORITY: ${{ needs.validation.outputs.authority }}
-        run: |
-          if [[ "$AUTHORITY" == "r2" ]]; then
-            git fetch origin '+refs/notes/ci-local/scope:refs/notes/ci-local/scope'
-          else
-            git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*'
-          fi
+        run: git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*' '^refs/notes/ci-local/scope'
       # The pinned client, on the R2 path only; nothing on the Git-note path
       # needs it. The action and its pin are provisioned with the bucket.
       - name: Set up the evidence client
@@ -626,9 +627,26 @@ jobs:
           ordinary="$(jq -r --arg head "$HEAD_SHA" '.head == $head and .outcome == "ordinary"' "$document" 2>/dev/null || echo false)"
           echo "ordinary=$ordinary" >>"$GITHUB_OUTPUT"
 
-      # No toolchain step here on purpose: the receipt path is Python and jq
-      # end to end, and the calculate step materializes the pinned toolchain
-      # itself, only when selection (and so `cargo metadata`) is about to run.
+      # The planner every plan of this run comes from: the asset main's pin
+      # names, installed by main's own action, so a candidate cannot choose
+      # the planner that schedules it (the trusted release comparison above
+      # is planned by it too). A missing or unverifiable pin fails this job
+      # here, before any plan exists; there is no fallback build. It runs
+      # after the release steps, so a failure here still runs the Release
+      # guard, which then fails on the missing plan.
+      - name: Checkout the trusted planner pin
+        uses: actions/checkout@v5
+        with:
+          ref: refs/heads/main
+          path: planner-trusted
+          persist-credentials: false
+      - name: Set up the pinned CI planner
+        uses: ./planner-trusted/.github/actions/setup-ci-planner
+
+      # No toolchain step here on purpose: context, lookup, reuse, evidence
+      # verification, and the bound overlay need no Rust. The calculate step
+      # materializes the pinned toolchain itself, only when selection (and so
+      # `cargo metadata`) is about to run.
       - name: Calculate package and area scope
         id: scope
         shell: bash
@@ -643,9 +661,14 @@ jobs:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          # The branch the change integrates into, part of the planning
+          # context: a pull request's base branch, and the default branch
+          # for every post-merge and manual request.
+          INTEGRATION_REF: ${{ github.event_name == 'pull_request' && format('refs/heads/{0}', github.base_ref) || format('refs/heads/{0}', github.event.repository.default_branch) }}
           AUTHORITY: ${{ needs.validation.outputs.authority }}
           PLAN_GENERATION: ${{ steps.activation.outputs.plan_generation }}
           EVIDENCE_CREDIT: ${{ steps.activation.outputs.evidence_credit }}
+          EVIDENCE_WRITES: ${{ steps.activation.outputs.evidence_writes }}
           ACTIVATION_STATE: ${{ steps.activation.outputs.activation_state }}
           ACTIVATION_REASON: ${{ steps.activation.outputs.activation_reason }}
           ACTIVATION_DETAIL: ${{ steps.activation.outputs.activation_detail }}
@@ -657,7 +680,8 @@ jobs:
           # request. Read from the event payload, so it takes effect on the
           # next push after it is applied.
           ALL_ENVIRONMENTS: ${{ contains(github.event.pull_request.labels.*.name, 'ci:all-os') }}
-          # For the hosted-artifact probe behind evidence verification.
+          # For the hosted-artifact probe behind evidence verification and
+          # the inbox reader behind the shared-selection lookup.
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
         run: |
@@ -669,10 +693,9 @@ jobs:
             notes|paused|r2) ;;
             *) AUTHORITY=paused ;;
           esac
-          # Generation 11 is asked of the planner, the receipt check, and the
-          # overlay only when the activation decision is `active`. Otherwise
-          # nothing is passed: generation 10 is every tool's default, and a
-          # trusted release planner that predates the flag still plans.
+          # Generation 11 is asked of the planner and the overlay only when
+          # the activation decision is `active`. Otherwise nothing is passed:
+          # generation 10 is the planner's default.
           generation_args=()
           if [[ "${PLAN_GENERATION:-}" == "11" ]]; then
             generation_args=(--plan-generation "$PLAN_GENERATION")
@@ -681,14 +704,19 @@ jobs:
           planner_event="$EVENT_NAME"
           scoped=0
           anchors_reason=""
+          # The trusted inputs of the planning context beyond the request:
+          # GitHub's repository ID, the integration branch, and an admitted
+          # manual request's mode.
+          context_args=(--repository-id "$GITHUB_REPOSITORY_ID" --integration-ref "$INTEGRATION_REF")
           if [[ "$MODE" == "full" ]]; then
             # A manual full run has no diff range. Its plan records the
             # all-zero "no such object" ID as the base, the same identity a
             # branch-creating push carries in `github.event.before`, and the
-            # tested head; no receipt is verified against that pair.
+            # tested head; such a request never shares its selection.
             base="0000000000000000000000000000000000000000"
             head="$PUSH_HEAD"
             scope_args=(--all)
+            context_args+=(--request-mode full)
           elif [[ "$MODE" == "push" || "$MODE" == "recheck" ]]; then
             # THE SCOPED POST-MERGE PLAN, for a push and a main re-check
             # alike, both planned as the `push` event (all four
@@ -709,6 +737,9 @@ jobs:
             planner_event=push
             base="0000000000000000000000000000000000000000"
             head="$PUSH_HEAD"
+            if [[ "$MODE" == "recheck" ]]; then
+              context_args+=(--request-mode recheck)
+            fi
             if [[ "$AUTHORITY" == "r2" ]]; then
               if evidence-client anchors read --event push > coverage-anchors.json; then
                 scope_args=(--anchors coverage-anchors.json)
@@ -740,42 +771,116 @@ jobs:
           fi
 
           # The event decides which environments are planned
-          # (`environments.json` `events`); a scope receipt planned for
-          # another event is refused below for the same reason.
+          # (`environments.json` `events`).
           event_args=(--event "$planner_event")
           if [[ "$EVENT_NAME" == "pull_request" && "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             event_args+=(--all-environments)
           fi
-          # Ahead of the file list: after its `--` argparse reads everything,
-          # options included, as a path. (A scoped plan's anchors are the
-          # whole selection input: it carries no file list.)
-          planner=scripts/ci/affected_scope.py
+          # Main's pinned planner, installed above. Nothing below runs a
+          # planner from this checkout.
+          planner="${BISCUIT_CI_PLANNER:-}"
+          if [[ -z "$planner" || ! -x "$planner" ]]; then
+            echo "::error title=CI scope::the pinned ci-planner is not installed (BISCUIT_CI_PLANNER is unset); no plan is emitted"
+            exit 1
+          fi
           release_args=()
           if [[ -f "$RUNNER_TEMP/release-comparison.json" ]]; then
-            planner="$RUNNER_TEMP/release-trusted/scripts/ci/affected_scope.py"
             release_args=(--release-comparison "$RUNNER_TEMP/release-comparison.json" --release-guard "$RUNNER_TEMP/release-trusted/target/debug/release-guard")
           fi
-          scope_args=(--repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}" --plan-out resolved-plan.json --base "$base" --head "$head" "${event_args[@]}" "${scope_args[@]}")
+          # The request every planner command below shares. `scope_args` is
+          # last: after a diff tail's `--` the planner reads everything,
+          # options included, as a path, so each command puts its own options
+          # ahead of these. (A scoped plan's anchors are the whole selection
+          # input: it carries no file list.)
+          request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}" --base "$base" --head "$head" "${event_args[@]}" "${scope_args[@]}")
+          # Only an anchored plan reads evidence while it plans: its
+          # inherited-cell probe reopens a cell whose current evidence
+          # failed or conflicts. Every other planner command reads no
+          # credential.
+          credential_free=(env -u GH_TOKEN -u GITHUB_TOKEN -u EVIDENCE_R2_READ_ENDPOINT -u EVIDENCE_R2_READ_BUCKET
+            -u EVIDENCE_R2_READ_ACCESS_KEY_ID -u EVIDENCE_R2_READ_SECRET_ACCESS_KEY)
 
-          # A scope receipt on refs/notes/ci-local/scope that binds this pull
-          # request's exact {base, head, tree} IS the plan: selection never
-          # runs again for it, with or without validation evidence. Any miss
-          # — no note, another schema, head, tree, base, or event, or a
-          # malformed document — calculates scope exactly as before. Only an
-          # ordinary pull request consults the note: a scoped request plans
-          # from its anchors (a receipt planned one push's diff and cannot
-          # cover a replaced request's changes), and a full run has no
-          # comparison base. A receipt is planned for the event's own
-          # environments, so a `ci:all-os` pull request never takes one: the
-          # hook publishes a receipt on every push, and taking it silently
-          # dropped the label. A receipt whose plan is not the generation
-          # this run plans misses too.
-          local_scope=0
+          # THE PLANNING CONTEXT: everything the selection depends on, and
+          # its lookup key when it may be shared (`ci-planner/docs/plan-reuse.md`).
+          context_report="$("${credential_free[@]}" "$planner" context --context-out context.json "${request_args[@]}")"
+          context_key="$(jq -r '.context_sha256 // empty' <<<"$context_report")"
+
+          # A SHARED SELECTION. Only a pull request looks one up: a post-merge
+          # selection is always recalculated (`post-merge-fresh`), and a full
+          # or release request never shares. The lookup is the pinned
+          # client's, on the R2 path with credit, with the read-only
+          # credential. A lookup that fails is recorded in the snapshot as a
+          # source that could not be read, so the planner calculates and the
+          # summary says why.
+          candidate_args=()
+          if [[ -n "$context_key" && "$EVENT_NAME" == "pull_request" && "$AUTHORITY" == "r2" && "${EVIDENCE_CREDIT:-}" == "true" ]]; then
+            lookup_status=0
+            evidence-client plan candidates --context context.json --snapshot-out lookup-snapshot.json \
+              --repo "$GITHUB_WORKSPACE" --output json > lookup-candidates.json || lookup_status=$?
+            if (( lookup_status != 0 )); then
+              echo "::warning title=CI scope::the shared-selection lookup failed (exit ${lookup_status}); the selection is calculated"
+              jq -cnS --arg key "$context_key" --arg why "evidence-client plan candidates exited ${lookup_status}" \
+                '{kind: "ci_planner_lookup_snapshot", schema_version: 1, context_sha256: $key,
+                  candidates: [], conflict: null, unavailable: [$why]}' > lookup-snapshot.json
+            fi
+            candidate_args=(--candidates lookup-snapshot.json)
+          fi
+
+          # THE SELECTION: an admitted candidate, or a calculation. Selection
+          # reads `cargo metadata`, so a calculation is the one place the
+          # scope job needs Rust: the pinned toolchain is installed when no
+          # candidate could be admitted, and nowhere else. A reuse needs no
+          # toolchain (R9); a candidate the planner refuses makes it
+          # calculate instead, so a failed attempt without the toolchain
+          # installs it and resolves once more.
+          resolve_args=(--context context.json "${candidate_args[@]}" --plan-out resolved-plan.json
+            --claim-out selection-claim.json --status-out resolution.json "${request_args[@]}")
+          resolve_selection() {
+            if [[ -f coverage-anchors.json ]]; then
+              BISCUIT_CI_EVIDENCE_AUTHORITY="$AUTHORITY" "$planner" resolve "${resolve_args[@]}"
+            else
+              "${credential_free[@]}" "$planner" resolve "${resolve_args[@]}"
+            fi
+          }
+          toolchain=0
+          if ! jq -e '.candidates | length > 0' lookup-snapshot.json >/dev/null 2>&1; then
+            rustup show
+            toolchain=1
+          fi
+          if ! scope_json="$(resolve_selection)"; then
+            if (( toolchain )); then
+              exit 1
+            fi
+            rustup show
+            scope_json="$(resolve_selection)"
+          fi
+          selection_row="$(jq -r '
+            if .resolution == "reused" then
+              "reused from " + (if .source.kind == "published"
+                then "\(.source.producer.kind) \(.source.producer.id)"
+                else "open submission \(.source.submission_id)" end)
+            else "calculated (\(.miss.detail // "no lookup"))" end' resolution.json)"
+
+          # The trusted run's selection handoff: a push run on the R2 path
+          # whose writes are allowed hands its pristine selection (before any
+          # evidence) and claim to protected ingestion, which verifies the
+          # run and publishes it (`evidence-client/docs/hosted.md`). A
+          # re-check plans as `push` but runs as a dispatch, which ingestion
+          # does not admit as that claim's run, so it hands nothing over.
+          pristine_selection=false
+          if [[ "$MODE" == "push" && "$AUTHORITY" == "r2" && "${EVIDENCE_WRITES:-}" == "true" && -s selection-claim.json ]]; then
+            mkdir -p pristine-selection
+            cp selection-claim.json pristine-selection/selection-claim.json
+            cp resolved-plan.json pristine-selection/selection.json
+            pristine_selection=true
+          fi
+          echo "pristine_selection=${pristine_selection}" >>"$GITHUB_OUTPUT"
+
           scope_source="CI (no comparison base)"
           if (( ${#release_args[@]} )); then
             scope_source="CI (trusted release comparison)"
           elif [[ "$MODE" == "full" ]]; then
-            scope_source="CI (a full dispatch ignores local scope)"
+            scope_source="CI (full dispatch)"
           elif (( scoped )) && [[ -n "$anchors_reason" ]]; then
             scope_source="CI (post-merge plan, every environment in full: ${anchors_reason})"
           elif (( scoped )); then
@@ -783,55 +888,27 @@ jobs:
           elif [[ "${ALL_ENVIRONMENTS:-}" == "true" ]]; then
             scope_source="CI (ci:all-os plans every environment)"
           elif [[ -n "$base" && ! "$base" =~ ^0+$ ]]; then
-            if python3 scripts/ci/local_evidence.py scope-verify \
-                --base "$base" --head "$head" --event "$EVENT_NAME" "${generation_args[@]}" \
-                --plan-out resolved-plan.json --scope-out scope.json \
-                --reason-out scope-reason.txt; then
-              local_scope=1
-              scope_source="local (refs/notes/ci-local/scope @ ${head:0:9})"
-            else
-              reason="$(cat scope-reason.txt 2>/dev/null || true)"
-              scope_source="CI fallback (${reason:-scope-verify failed})"
-            fi
+            scope_source="CI (pull request diff)"
           fi
-          if (( local_scope )); then
-            scope_json="$(cat scope.json)"
-          else
-            # Selection reads `cargo metadata`, so this is the one place the
-            # scope job needs Rust: a runner without the pinned toolchain
-            # installs it here and nowhere else. A receipt hit never reaches
-            # this branch — scope-verify, verify --cells, --apply-to, jq, and
-            # the summary need no toolchain (R9: the valid-receipt path pays
-            # for no Rust it does not use).
-            rustup show
-            # Only an anchored plan reads evidence while it plans: its
-            # inherited-cell probe reopens a cell whose current evidence
-            # failed or conflicts. Every other plan reads no credential.
-            if [[ -f coverage-anchors.json ]]; then
-              scope_json="$(BISCUIT_CI_EVIDENCE_AUTHORITY="$AUTHORITY" python3 "$planner" "${scope_args[@]}")"
-            else
-              scope_json="$(env -u GH_TOKEN -u GITHUB_TOKEN -u EVIDENCE_R2_READ_ENDPOINT -u EVIDENCE_R2_READ_BUCKET \
-                -u EVIDENCE_R2_READ_ACCESS_KEY_ID -u EVIDENCE_R2_READ_SECRET_ACCESS_KEY \
-                python3 "$planner" "${scope_args[@]}")"
-            fi
-          fi
+          scope_source="${scope_source}; selection ${selection_row}"
+
           evidence_failure=""
           verifier_status=0
-          blocking_overlay=()
+          notes_blocking=()
+          overlay=()
           advisory_args=()
           if [[ "$MODE" != "full" ]]; then
-            # Per CELL, across every environment's notes ref at once: a macOS
-            # receipt and a prior WSL cross-check receipt both contribute.
+            # Per CELL, across every environment's evidence at once: a macOS
+            # result and a prior WSL cross-check result both contribute.
             # Each accepted cell has its EXECUTION omitted while staying a
             # cell, so the rollup expects a local-origin result for it rather
             # than reporting MISSING (the PR #76 regression). Every refusal
             # carries a coded reason and is published with the plan.
             #
             # Evidence PROCESSING adds work, never removes it (R8): a verifier
-            # that crashes or prints anything but a JSON list, or an overlay
-            # that fails, leaves the plan in hand — the receipt's on a hit,
-            # this run's calculation on a miss — exactly as it was, reuses no
-            # cell, and says so in the summary and a warning annotation. The
+            # that fails or an overlay that refuses its inputs leaves the
+            # pristine selection in hand exactly as it was, reuses no cell,
+            # and says so in the summary and a warning annotation. The
             # overlay writes its result beside the plan and replaces it only
             # on success, so a crash mid-write cannot leave a half-written
             # resolved-plan.json for the fan-out.
@@ -841,20 +918,24 @@ jobs:
             # activation decision that refuses credit (or could not be read)
             # runs none either, so every planned cell executes.
             #
-            # A scoped request also overlays the verifier's typed blocking
-            # evidence: a cell with a conclusive qualifying failure at the
-            # same inputs becomes `known-failure` and is not run again (it
-            # stays visible, and its environment cannot certify), and a
-            # conflict rides on the cell that still executes. The list is
-            # always passed on a scoped request, empty included, so the
-            # overlay always runs there. Pull requests keep executing every
-            # unproved cell.
+            # On `r2` the overlay is BOUND: the planner itself checks that the
+            # client's decision is for this selection's bytes, this context's
+            # head and tree, and the scope it was read at before it reuses a
+            # cell. A scoped request also applies the decision's known
+            # failures and blocking dispositions (`--overlay-failures`): a
+            # cell with a conclusive qualifying failure at the same inputs
+            # becomes `known-failure` and is not run again (it stays visible,
+            # and its environment cannot certify), and a conflict rides on
+            # the cell that still executes. Pull requests keep executing
+            # every unproved cell.
             if [[ "${EVIDENCE_CREDIT:-}" != "true" ]]; then
               :
             elif [[ "$AUTHORITY" == "r2" ]]; then
               scope_flags=()
+              scope_label=main
               if [[ "$EVENT_NAME" == "pull_request" ]]; then
                 scope_flags=(--pull-request "$PR_NUMBER")
+                scope_label="prs/${PR_NUMBER}"
               fi
               # The advisory comes from the same evaluation. It is asked for
               # only when the written plan is generation 11, the one plan
@@ -868,36 +949,17 @@ jobs:
                 --base "$base" \
                 --head "$head" \
                 "${scope_flags[@]}" \
-                --rejections evidence-rejections.json \
                 "${advisory_args[@]}" \
                 --output json > evidence-decision.json \
                 || verifier_status=$?
-              if (( verifier_status == 0 )); then
-                # Only the plan's dispatch cells may be overlaid; the
-                # advisory's reporting-only requirements never reach it.
-                python3 scripts/ci/evidence_client.py dispatch-acceptances \
-                  --decision evidence-decision.json --plan resolved-plan.json \
-                  > accepted-cells.json || verifier_status=$?
-                if (( verifier_status == 0 && scoped )); then
-                  # A pinned client older than the typed output reports no
-                  # `blocking_evidence` at all: its failures simply execute
-                  # again. A present value that is not a list is a verifier
-                  # failure like any other malformed output.
-                  if jq -e 'has("blocking_evidence")' evidence-decision.json >/dev/null; then
-                    jq -e '.blocking_evidence | arrays' evidence-decision.json > blocking-evidence.json \
-                      || verifier_status=$?
-                  else
-                    echo "::warning title=CI scope::the pinned evidence client reports no typed blocking evidence; a known failure executes again"
-                    printf '[]' > blocking-evidence.json
-                  fi
-                  blocking_overlay=(--blocking-evidence blocking-evidence.json)
-                fi
+              overlay=(apply --selection resolved-plan.json --context context.json
+                --verification evidence-decision.json --scope "$scope_label")
+              if (( scoped )); then
+                overlay+=(--overlay-failures)
               fi
             elif [[ "$AUTHORITY" == "notes" ]]; then
-              notes_blocking=()
               if (( scoped )); then
                 notes_blocking=(--blocking-evidence blocking-evidence.json)
-                blocking_overlay=(--blocking-evidence blocking-evidence.json)
               fi
               python3 scripts/ci/local_evidence.py verify --cells \
                 --plan resolved-plan.json \
@@ -907,6 +969,8 @@ jobs:
                 "${notes_blocking[@]}" \
                 --rejections evidence-rejections.json > accepted-cells.json \
                 || verifier_status=$?
+              overlay=(apply --selection resolved-plan.json --accepted-cells accepted-cells.json
+                "${notes_blocking[@]}" --evidence-rejections evidence-rejections.json)
             fi
             if [[ "${EVIDENCE_CREDIT:-}" != "true" ]]; then
               evidence_failure="evidence credit refused: ${ACTIVATION_REASON:-activation-unread}"
@@ -914,28 +978,24 @@ jobs:
               evidence_failure="not consulted: the evidence authority is paused"
             elif (( verifier_status != 0 )); then
               evidence_failure="verifier failed (exit ${verifier_status})"
-            elif ! jq -e 'type == "array"' accepted-cells.json >/dev/null 2>&1; then
+            elif [[ "$AUTHORITY" == "notes" ]] && ! jq -e 'type == "array"' accepted-cells.json >/dev/null 2>&1; then
               evidence_failure="verifier output is not a JSON list"
-            elif (( ${#blocking_overlay[@]} )) || [[ "$(jq -r 'length' accepted-cells.json)" != "0" ]] \
+            elif [[ "$AUTHORITY" == "r2" ]] || (( ${#notes_blocking[@]} )) || [[ "$(jq -r 'length' accepted-cells.json)" != "0" ]] \
                 || jq -e 'type == "array" and length > 0' evidence-rejections.json >/dev/null 2>&1; then
-              # One evidence path for both scope sources: the accepted set is
-              # overlaid on the plan already in hand and the projection is
-              # re-derived from the result. `--apply-to` performs no
-              # selection and reads nothing from the checkout, so a receipt's
-              # areas, packages, gates, targets, features, and environment
-              # policy reach the fan-out exactly as the hook resolved them.
-              # A refusal with nothing accepted takes the same path, so an
-              # all-rejected verification still publishes its coded reasons
-              # as `evidence_rejections`; only a verification that saw no
-              # evidence at all leaves the plan, and the planner, untouched.
+              # One evidence path for every scope source: the verified result
+              # is overlaid on the selection already in hand and the
+              # projection is re-derived from the result. `apply` performs no
+              # selection and reads nothing from the checkout, so a reused
+              # selection's areas, packages, gates, targets, features, and
+              # environment policy reach the fan-out exactly as they were
+              # resolved. On `notes` a refusal with nothing accepted takes
+              # the same path, so an all-rejected verification still
+              # publishes its coded reasons as `evidence_rejections`; only a
+              # verification that saw no evidence at all leaves the plan
+              # untouched.
               overlay_status=0
-              overlaid_json="$(
-                python3 "$planner" \
-                  --apply-to resolved-plan.json "${generation_args[@]}" \
-                  --accepted-cells accepted-cells.json "${blocking_overlay[@]}" \
-                  --evidence-rejections evidence-rejections.json \
-                  --plan-out applied-plan.json
-              )" || overlay_status=$?
+              overlaid_json="$("$planner" "${overlay[@]}" "${generation_args[@]}" --plan-out applied-plan.json)" \
+                || overlay_status=$?
               if (( overlay_status == 0 )); then
                 mv applied-plan.json resolved-plan.json
                 scope_json="$overlaid_json"
@@ -994,7 +1054,7 @@ jobs:
             echo "area_rows=$(jq -c '.area_rows' <<<"$scope_json")"
             echo "area_slugs=$(jq -c '.area_slugs' <<<"$scope_json")"
             # The areas carrying an accepted policy gap, read from the PLAN
-            # (the authority on cell state, receipt-carried or calculated)
+            # (the authority on cell state, reused or calculated)
             # so each area can decide whether to spend a runner on its gap
             # publisher. A skip hint only: the publisher reselects the cells
             # from the same plan, so a wrong `true` publishes nothing.
@@ -1057,7 +1117,7 @@ jobs:
             validation_environments="evidence authority ${AUTHORITY}; matched: ${matched:-none}"
           else
             consulted="$(git for-each-ref --format='%(refname:strip=3)' 'refs/notes/ci-local/' \
-              | jq -Rrs '[split("\n")[] | select(length > 0 and . != "scope")] | join(", ")')"
+              | jq -Rrs '[split("\n")[] | select(length > 0)] | join(", ")')"
             matched="$(jq -r '[.cells[] | select(.execution == "reuse") | .environment] | unique | join(", ")' resolved-plan.json)"
             if [[ -z "$consulted" ]]; then
               validation_environments="none"
@@ -1077,7 +1137,7 @@ jobs:
             echo "| field | value |"
             echo "|---|---|"
             echo "| event | ${EVENT_NAME} |"
-            echo "| scope source | ${scope_source} |"
+            echo "| scope source | ${scope_source//|/\\|} |"
             echo "| evidence activation | ${ACTIVATION_STATE:-unread} (${ACTIVATION_REASON:-activation-unread}), plan generation ${PLAN_GENERATION:-10}: ${ACTIVATION_DETAIL//|/\\|} |"
             echo "| evidence advisory | ${advisory_row} |"
             if [[ -n "$evidence_failure" ]]; then
@@ -1142,8 +1202,8 @@ jobs:
           if-no-files-found: error
 
       # The canonical plan, beside the legacy projection derived from it.
-      # `ci-rollup` reads it: it is the only document that says which cells a
-      # receipt already satisfied, and expecting a CI result for one of those
+      # `ci-rollup` reads it: it is the only document that says which cells
+      # evidence already satisfied, and expecting a CI result for one of those
       # is the PR #76 seven-cell MISSING regression. The projection still
       # carries the area fan-out this workflow consumes, so it stays until
       # those consumers read `cells[]` directly.
@@ -1153,6 +1213,20 @@ jobs:
           name: ${{ steps.names.outputs.plan_artifact }}
           path: resolved-plan.json
           retention-days: 3
+          if-no-files-found: error
+
+      # The trusted run's selection handoff (`evidence-client/docs/hosted.md`):
+      # the pristine selection and its claim, for protected ingestion to
+      # verify against this run and publish. Publication never gates, so a
+      # failed upload loses only the shared selection, never the plan.
+      - name: Upload the pristine selection
+        if: steps.scope.outputs.pristine_selection == 'true'
+        continue-on-error: true
+        uses: actions/upload-artifact@v6
+        with:
+          name: ci-pristine-selection-${{ github.run_attempt }}
+          path: pristine-selection
+          retention-days: 90
           if-no-files-found: error
 
       # Reporting only, so a separate best-effort step: a failed upload loses
@@ -1696,8 +1770,8 @@ jobs:
       attempt-bound: ${{ needs.scope.outputs.attempt_bound == 'true' }}
     secrets: inherit
 
-  # AC15 makes `sniff` the authority on package areas: `affected_scope.py`
-  # replicates sniff's rule and owns no mapping of its own. Nothing but this
+  # AC15 makes `sniff` the authority on package areas: the planner
+  # (`ci-planner`) replicates sniff's rule and owns no mapping of its own. Nothing but this
   # contract notices when the two diverge — a stale rule fans work out to the
   # wrong area and every other check stays green — and no fixture can stand in
   # for it, because asking the other tool is the whole point.
@@ -1738,20 +1812,26 @@ jobs:
         with:
           workspaces: ". -> target"
           shared-key: area-drift
-      - name: Build the area authority
-        run: cargo build -p sniff-detection-cli --release
-      # The class holds the three sniff contracts plus the four pure-planner
-      # area fixtures; running the class rather than the file keeps this job's
-      # red confined to area derivation. `BISCUIT_REQUIRE_SNIFF` is what makes
-      # the run honest: with it set, an absent binary fails `require_sniff()`
-      # instead of skipping three tests green.
+      # Both sides of the comparison, built from the head under test: the
+      # area authority and the candidate's own planner (not the pinned one
+      # `scope` ran), so a change to either rule is checked before it merges.
+      - name: Build the area authority and the planner
+        run: cargo build --locked --release -p sniff-detection-cli -p ci-planner-cli
+      # The class holds the three sniff contracts plus the pure-planner area
+      # fixtures; running the class rather than the file keeps this job's red
+      # confined to area derivation. `BISCUIT_REQUIRE_SNIFF` is what makes the
+      # run honest: with it set, an absent binary fails `require_sniff()`
+      # instead of skipping three tests green. `BISCUIT_CI_PLANNER` hands the
+      # class the planner built above, so it compiles nothing itself.
       - name: Enforce the planner's area mapping against sniff
         env:
           BISCUIT_REQUIRE_SNIFF: "1"
         run: |
           set -euo pipefail
           export PATH="${GITHUB_WORKSPACE}/target/release:${PATH}"
+          export BISCUIT_CI_PLANNER="${GITHUB_WORKSPACE}/target/release/ci-planner"
           sniff --version
+          "$BISCUIT_CI_PLANNER" --version
           python3 scripts/ci/test_resolved_plan.py AreaGroupingTests
 
   # The cloned-repository risk (`darkmatter/docs/topics/configuration.md`):

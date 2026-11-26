@@ -35,15 +35,19 @@ from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
+import companion_suites  # noqa: E402
 import evidence_client  # noqa: E402
 import plan_fixtures  # noqa: E402
 import schema  # noqa: E402
+from real_planner import real_planner  # noqa: E402
 from row_tests import assert_rows_have_tests, stamp_row_tests  # noqa: E402
+from tool_guard import require_tools  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = ROOT / "scripts" / "cross-check.sh"
 HOSTS_SCRIPT = ROOT / "scripts" / "cross-check-hosts.sh"
+LAUNCHER = ROOT / "scripts" / "ci" / "ci-planner.sh"
+GATE_INPUT_STUB = ROOT / "scripts" / "ci" / "fixtures" / "pre-push" / "affected_scope_stub.py"
 PACKAGE = "alpha"
 
 #: What the stub planner writes wherever the real planner would write the head
@@ -191,17 +195,18 @@ for path in files:
 """
 
 
-def planner_stub(
-    package: str, delegate: bool = False, companions: tuple[str, ...] = ()
-) -> str:
-    """A planner that answers one `--all --resolved-plan` call with a fixed plan.
+def planner_stub(package: str, companions: tuple[str, ...] = ()) -> str:
+    """A `ci-planner` (named by `BISCUIT_CI_PLANNER`) that answers one
+    `select --all --resolved-plan` call with a fixed plan, and
+    `compatibility --json` with the plan generations it reads.
 
-    The real planner needs `cargo metadata` over this repository; what the
-    script consumes from it is `builds[]`, and `plan_fixtures` derives those
-    exactly as `affected_scope` does. `companions` are registry suite names
-    attached to each L1 cell exactly as the planner attaches them (only the
-    environment a suite declares gets it).
+    The real planner needs `cargo metadata` over a workspace; what the script
+    consumes from it is `builds[]`, and `plan_fixtures` derives those as the
+    planner does (`CrossCheckRealPlannerTests` runs the real one).
+    `companions` are registry suite names attached to each L1 cell by the
+    planner's rule (only the environment a suite declares gets it).
     """
+    registry = companion_suites.load_registry()
     cells = [
         {
             "package": package,
@@ -219,7 +224,7 @@ def planner_stub(
         for environment in schema.ENVIRONMENTS
     ]
     for cell in cells:
-        attached = affected_scope.companion_records(companions, cell["environment"], "L1")
+        attached = companion_suites.companion_records(registry, list(companions), cell["environment"], "L1")
         if attached:
             cell["companions"] = attached
     plan = plan_fixtures.finalize_plan(
@@ -228,11 +233,20 @@ def planner_stub(
             "base": "a" * 40,
             "head": HEAD_PLACEHOLDER,
             "change_class": "full",
-            # The real producers, so the plan stays valid for the publisher that
-            # reads it back (`schema.validate_resolved_plan`).
-            "change_inventory": affected_scope.change_inventory(
-                [f"{package}/src/lib.rs"], False
-            ),
+            # As the planner classifies the one source path, so the plan stays
+            # valid for the publisher that reads it back
+            # (`schema.validate_resolved_plan`).
+            "change_inventory": {
+                "diff_available": True,
+                "paths": {
+                    "configuration": [],
+                    "documentation": [],
+                    "source": [f"{package}/src/lib.rs"],
+                    "other": [],
+                },
+                "counts": {"configuration": 0, "documentation": 0, "source": 1, "other": 0, "total": 1},
+                "deleted": [],
+            },
             "full_scope": True,
             "full_scope_gates": [],
             "areas": [
@@ -287,31 +301,38 @@ def planner_stub(
     # The stub answers with the head it was ASKED for. `ci-build` binds every
     # archive to `plan.head`, so a fixture whose plan named a fixed revision
     # could not tell a correct orchestration from a broken one.
-    body = (
+    return (
+        "#!/usr/bin/env python3\n"
         "import json, os, sys\n"
         "argv = sys.argv[1:]\n"
+        "if argv[:2] == ['compatibility', '--json']:\n"
+        "    print(json.dumps({'kind': 'ci_planner_compatibility', 'plan_read': [10, 11]}))\n"
+        "    raise SystemExit(0)\n"
         "if os.environ.get('CROSS_CHECK_PLANNER_LOG'):\n"
         "    with open(os.environ['CROSS_CHECK_PLANNER_LOG'], 'a', encoding='utf-8') as log:\n"
         "        log.write(json.dumps(argv) + '\\n')\n"
         f"head = argv[argv.index('--head') + 1] if '--head' in argv else {HEAD_PLACEHOLDER!r}\n"
         f"print({schema.canonical(plan)!r}.replace({HEAD_PLACEHOLDER!r}, head))\n"
     )
-    if not delegate:
-        return body
-    # The publisher imports the real module by this name. Run as a script this
-    # file is the planner stub; imported, it hands over to the real planner so
-    # the stub and the real publisher can share one `scripts/ci` directory.
-    return (
-        "import sys\n"
-        "if __name__ != '__main__':\n"
-        "    import importlib.util\n"
-        f"    spec = importlib.util.spec_from_file_location('affected_scope', {str(ROOT / 'scripts' / 'ci' / 'affected_scope.py')!r})\n"
-        "    module = importlib.util.module_from_spec(spec)\n"
-        "    sys.modules['affected_scope'] = module\n"
-        "    spec.loader.exec_module(module)\n"
-        "else:\n"
-        + "".join(f"    {line}\n" for line in body.splitlines())
-    )
+
+
+#: The smallest workspace the real planner plans: one member, `alpha`, its
+#: lockfile, the toolchain file, and the frozen environments table the
+#: `ci-push` fixture repositories also commit.
+REAL_WORKSPACE = {
+    "Cargo.toml": '[workspace]\nresolver = "3"\nmembers = ["alpha"]\n',
+    "Cargo.lock": (
+        "# This file is automatically @generated by Cargo.\n"
+        "# It is not intended for manual editing.\n"
+        'version = 4\n\n[[package]]\nname = "alpha"\nversion = "0.1.0"\n'
+    ),
+    "alpha/Cargo.toml": '[package]\nname = "alpha"\nversion = "0.1.0"\nedition = "2024"\n',
+    "alpha/src/lib.rs": "pub fn alpha() {}\n",
+    "rust-toolchain.toml": (ROOT / "rust-toolchain.toml").read_text(encoding="utf-8"),
+    ".github/ci/environments.json": (
+        ROOT / "scripts" / "ci" / "fixtures" / "pre-push" / "policy" / "environments.json"
+    ).read_text(encoding="utf-8"),
+}
 
 
 class CrossCheckHarness(unittest.TestCase):
@@ -336,6 +357,7 @@ class CrossCheckHarness(unittest.TestCase):
         client: dict | None = None,
         env: dict[str, str] | None = None,
         companions: tuple[str, ...] = (),
+        real_planner: Path | None = None,
     ) -> dict:
         """Run the script for one OS and return everything it shipped.
 
@@ -360,6 +382,8 @@ class CrossCheckHarness(unittest.TestCase):
         it every storage variable is removed, so the authority is `notes`.
         `env` adds the caller's own variables, such as `BISCUIT_TEST_NARROW`.
         `companions` names the registry suites the stub plan attaches.
+        `real_planner` replaces the stub with that `ci-planner` binary and
+        commits `REAL_WORKSPACE` (one member, `alpha`) for it to plan.
         """
         with tempfile.TemporaryDirectory(prefix="cross-check-") as temporary:
             root = Path(temporary)
@@ -371,14 +395,21 @@ class CrossCheckHarness(unittest.TestCase):
             shutil.copyfile(SCRIPT, repo / "scripts" / "cross-check.sh")
             # The script sources its clone-layout and pruning rules.
             shutil.copyfile(HOSTS_SCRIPT, repo / "scripts" / "cross-check-hosts.sh")
+            shutil.copyfile(LAUNCHER, repo / "scripts" / "ci" / "ci-planner.sh")
             if publisher:
+                # The real evidence tooling. `local_evidence.py` still imports
+                # `affected_scope` for its gate-input tables, so the module the
+                # `ci-push` fixture repositories commit stands in for it: those
+                # names, each empty. Nothing here runs a Python planner.
                 for module in (ROOT / "scripts" / "ci").glob("*.py"):
                     if module.name != "affected_scope.py" and not module.name.startswith("test_"):
                         shutil.copyfile(module, repo / "scripts" / "ci" / module.name)
-            (repo / "scripts" / "ci" / "affected_scope.py").write_text(
-                planner_stub(PACKAGE, delegate=publisher, companions=companions), encoding="utf-8"
-            )
+                shutil.copyfile(GATE_INPUT_STUB, repo / "scripts" / "ci" / "affected_scope.py")
             (repo / "README.md").write_text("fixture\n", encoding="utf-8")
+            if real_planner is not None:
+                for relative, content in REAL_WORKSPACE.items():
+                    (repo / relative).parent.mkdir(parents=True, exist_ok=True)
+                    (repo / relative).write_text(content, encoding="utf-8")
 
             def git(*args: str, cwd: Path = repo) -> str:
                 return subprocess.run(
@@ -419,6 +450,10 @@ class CrossCheckHarness(unittest.TestCase):
                 remote_coding.mkdir(parents=True, exist_ok=True)
                 remote_setup(remote_coding)
 
+            planner = root / "planner" / "ci-planner"
+            planner.parent.mkdir()
+            planner.write_text(planner_stub(PACKAGE, companions=companions), encoding="utf-8")
+            planner.chmod(0o755)
             for name, body in (("ssh", SSH_STUB), ("scp", SCP_STUB)):
                 path = bin_dir / name
                 path.write_text(body, encoding="utf-8")
@@ -461,6 +496,7 @@ class CrossCheckHarness(unittest.TestCase):
                 "CROSS_CHECK_CLIENT": json.dumps(client if client is not None else {"authority": "notes"}),
                 "CROSS_CHECK_CLIENT_LOG": str(client_log),
                 "CROSS_CHECK_PLANNER_LOG": str(planner_log),
+                "BISCUIT_CI_PLANNER": str(real_planner or planner),
             })
             environment.pop("BISCUIT_TEST_NARROW", None)
             environment.update(env or {})
@@ -936,7 +972,11 @@ class CrossCheckShipTests(CrossCheckHarness):
                     "--environment 'ubuntu-latest' --gate L1"
                 )
                 self.assertEqual(1, remote.count(invocation), remote)
-                self.assertIn('--install-node --out "$reports/companions/alpha-L1.json"', remote)
+                # The suites run the records the shipped plan carries on the cell.
+                self.assertIn(
+                    '--plan "$plan" --package \'alpha\' --install-node --out "$reports/companions/alpha-L1.json"',
+                    remote,
+                )
                 # A missing tool fails rather than skips.
                 self.assertIn("BISCUIT_FRONTEND_REQUIRED=1", remote)
                 runs = remote.index(invocation)
@@ -1101,6 +1141,34 @@ class CrossCheckShipTests(CrossCheckHarness):
             "consumed as wsl2-ubuntu",
             run["stdout"],
         )
+
+
+class CrossCheckRealPlannerTests(CrossCheckHarness):
+    """The plan step end to end: `scripts/ci/ci-planner.sh calc select`
+    running the real `ci-planner` over a committed one-member workspace."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        enforced_by = "the repo-deps companion suites (BISCUIT_REQUIRE_CARGO)"
+        cls.planner = real_planner(enforced_by=enforced_by)
+        # The planner asks `cargo metadata` for the members even when injected.
+        require_tools("cargo", enforced_by=enforced_by)
+
+    def test_the_shipped_plan_is_the_real_planners_for_the_tested_revision(self) -> None:
+        run = self.ship("linux", real_planner=self.planner)
+        self.assertEqual(0, run["returncode"], run["stdout"] + run["stderr"])
+        plan = json.loads(run["plan"])
+        self.assertEqual([], schema.validate_resolved_plan(plan))
+        self.assertEqual(schema.RESOLVED_PLAN_SCHEMA_VERSION, plan["schema_version"])
+        self.assertTrue(plan["full_scope"])
+        self.assertIn(("alpha", "ubuntu-latest", "L1"),
+                      {(c["package"], c["environment"], c["gate"]) for c in plan["cells"]})
+        # Every host lands on `plan.head`, and the key announced for the leg
+        # is the one the real planner derived for it.
+        self.assertIn(plan["head"][:9], run["stdout"])
+        (key,) = [b["key"] for b in plan["builds"] if b["producer"] == "ubuntu-latest"]
+        self.assertIn(f"linux    {key} produced on ubuntu-latest", run["stdout"])
+        self.assertEqual([], run["planner_calls"], "the stub planner must not have run")
 
 
 class CrossCheckSourceIdentityTests(CrossCheckHarness):

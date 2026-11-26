@@ -813,12 +813,13 @@ fn unchanged_dependents_are_compiled_inside_the_changed_packages_linux_check() {
     );
     // The ubuntu-only rule is spelled twice — once by the planner, once here —
     // and both spellings must be the same literal.
-    let planner = read("scripts/ci/affected_scope.py");
+    let planner = planner_tables();
     let constant = planner
         .lines()
-        .find_map(|line| line.strip_prefix("DEPENDENTS_ENVIRONMENT = "))
+        .find_map(|line| line.strip_prefix("pub const DEPENDENTS_ENVIRONMENT: &str = "))
         .expect("the planner must define DEPENDENTS_ENVIRONMENT")
         .trim()
+        .trim_end_matches(';')
         .trim_matches('"');
     assert_eq!(constant, "ubuntu-latest");
     assert!(
@@ -1975,10 +1976,10 @@ fn tag_only_recovery_relies_on_the_release_plz_version_it_was_verified_against()
 }
 
 /// The first release through a never-proven publication path may create tags
-/// for exactly three packages. Everything else that shapes those tags and
-/// Releases is unchanged.
+/// only for the approved packages (`release_path.APPROVED_RELEASE_SET`).
+/// Everything else that shapes those tags and Releases is unchanged.
 #[test]
-fn release_eligibility_is_the_temporary_three_package_allowlist() {
+fn release_eligibility_is_the_temporary_approved_allowlist() {
     let config: toml::Table = read("release-plz.toml").parse().expect("release-plz.toml parses");
     let workspace = config["workspace"].as_table().expect("[workspace]");
     for (key, expected) in [
@@ -2015,7 +2016,7 @@ fn release_eligibility_is_the_temporary_three_package_allowlist() {
             changelogs.insert(name, path.as_str().expect("changelog_path string").to_string());
         }
     }
-    assert_eq!(enabled, ["sniff-detection-cli", "git-wt-cli", "evidence-client-cli"]);
+    assert_eq!(enabled, ["sniff-detection-cli", "git-wt-cli", "evidence-client-cli", "ci-planner-cli"]);
     assert_eq!(excluded, ["biscuit-tui", "biscuit-tui-cli", "tabby", "ui"]);
     assert_eq!(changelogs["sniff-detection-cli"], "sniff/cli/CHANGELOG.md");
     assert_eq!(changelogs["git-wt-cli"], "worktree/cli/CHANGELOG.md");
@@ -2735,7 +2736,7 @@ const RELEASE_SELECTION_CASES: &[&str] = &[
     "unrelated_pull_requests_are_no_ops",
     "a_plausible_proposal_failing_identity_is_refused",
     "the_strict_json_loader_refuses_ambiguous_documents",
-    "the_shipped_configuration_is_the_three_package_allowlist",
+    "the_shipped_configuration_is_the_approved_allowlist",
     "per_package_configuration_keeps_settings_and_disables_tags_only_on_recovery",
     "remote_tags_are_peeled_to_their_commit",
     "automation_env_scopes_the_token_and_identity_to_one_process",
@@ -3670,9 +3671,9 @@ fn l2_runs_on_every_environment_with_a_provisioned_backend() {
 /// `cargo_toolchain`.
 #[test]
 fn a_declared_toolchain_requirement_is_provisioned_once_before_the_suite_runs() {
-    let policy = read("scripts/ci/affected_scope.py");
+    let policy = read("ci-planner/lib/src/policy/package.rs");
     assert!(
-        policy.contains(r#""requires_toolchain": tests.get("requires-toolchain", False)"#),
+        policy.contains(r#"record.insert("requires_toolchain", field("requires-toolchain", Json::Bool(false)));"#),
         "the plan's package record must carry the `requires-toolchain` declaration"
     );
 
@@ -3729,10 +3730,10 @@ fn a_declared_node_capability_is_provisioned_verified_and_hard_required() {
         "environments.json must record a node-pnpm-capable environment"
     );
 
-    let policy = read("scripts/ci/affected_scope.py");
+    let policy = read("ci-planner/lib/src/selection/cells.rs");
     assert!(
-        policy.contains("node_pnpm"),
-        "affected_scope.py must derive node environments from the capability table"
+        policy.contains(r#"capability(entry, "node_pnpm")"#),
+        "the planner must derive node environments from the capability table"
     );
 
     assert!(
@@ -3814,10 +3815,10 @@ fn a_declared_node_capability_is_provisioned_verified_and_hard_required() {
 fn exclusions_are_owned_and_time_bounded() {
     // A non-gating package is never inferred from zero observed tests; it is
     // always an explicit, owned, dated record in its manifest (AC15).
-    let policy = read("scripts/ci/affected_scope.py");
+    let policy = read("ci-planner/lib/src/policy.rs");
     assert!(
-        policy.contains("def validate_expiry") && policy.contains("expired on"),
-        "affected_scope.py must reject a lapsed exclusion or policy gap"
+        policy.contains("pub fn validate_expiry(") && policy.contains("expired on"),
+        "the planner must reject a lapsed exclusion or policy gap"
     );
     let policies = package_policies();
     let excluded: Vec<&serde_json::Value> = policies
@@ -4746,8 +4747,9 @@ fn scope_step(name: &str) -> String {
         .clone()
 }
 
-/// The comparison client, the guard, and the planner on the classified path
-/// are built from a clone of fetched `main`, never from the candidate's
+/// The comparison client and the guard on the classified path are built from
+/// a clone of fetched `main`, and the planner is the asset `main`'s pin names,
+/// installed by `main`'s own setup action; none comes from the candidate's
 /// workspace, and the Python comparison no longer exists.
 #[test]
 fn release_comparison_tools_come_from_the_trusted_main_build() {
@@ -4768,7 +4770,14 @@ fn release_comparison_tools_come_from_the_trusted_main_build() {
     assert!(!compare.contains("release_path.py"), "the comparison is the Rust command");
 
     let plan = executable_lines(&scope_step("Calculate package and area scope"));
-    assert!(plan.contains(&format!(r#"planner="{RELEASE_TRUSTED}/scripts/ci/affected_scope.py""#)));
+    assert!(plan.contains(r#"planner="${BISCUIT_CI_PLANNER:-}""#), "the classified path plans with the pinned planner");
+    assert!(!plan.contains("affected_scope.py"), "no Python planner runs on the classified path");
+    let pin = scope_step("Checkout the trusted planner pin");
+    assert!(pin.contains("ref: refs/heads/main") && pin.contains("path: planner-trusted"));
+    assert!(
+        scope_step("Set up the pinned CI planner").contains("uses: ./planner-trusted/.github/actions/setup-ci-planner"),
+        "the planner is installed by main's action from main's pin"
+    );
     assert!(plan.contains(&format!(r#"--release-guard "{RELEASE_TRUSTED}/target/debug/release-guard""#)));
     assert!(workflow("ci.yml").contains(r#"scope_source="CI (trusted release comparison)""#));
     let scope = executable_lines(&named_job("ci.yml", "scope"));
@@ -5001,7 +5010,8 @@ fn release_guard_verdict_and_summary_follow_the_projection() {
 /// pull request's run as a whole, waits for it, or narrows the plan by the
 /// environments it proved: a replaced request's changes lie between the
 /// coverage anchor and the admitted head, which one pull request's run never
-/// covered. Only an ordinary pull request consults its scope receipt.
+/// covered. Only an ordinary pull request looks up a shared selection; the
+/// scope receipt it once consulted is retired.
 #[test]
 fn no_scoped_request_is_excused_by_a_pull_requests_validation() {
     let ci = executable_lines(&workflow("ci.yml"));
@@ -5037,20 +5047,25 @@ fn no_scoped_request_is_excused_by_a_pull_requests_validation() {
             && scope.contains("if: ${{ !cancelled() && needs.validation.outputs.head != '' }}"),
         "scope plans whenever admission resolved a head"
     );
-    // The receipt is reached only past the full and scoped branches of one
-    // `if`/`elif` chain, so neither a full dispatch nor a scoped request
-    // takes it.
-    let full = scope
-        .find(r#"elif [[ "$MODE" == "full" ]]; then"#)
-        .expect("a full dispatch ignores local scope");
-    let scoped = scope
-        .find("elif (( scoped )); then")
-        .expect("a scoped request plans from its anchors");
-    let receipt = scope
-        .find("local_evidence.py scope-verify")
-        .expect("an ordinary pull request consults its scope receipt");
-    assert!(full < scoped && scoped < receipt);
-    assert_eq!(1, scope.matches("local_evidence.py scope-verify").count());
+    // The retired scope receipt is read nowhere.
+    for workflow_file in workflow_files() {
+        assert!(
+            !executable_lines(&workflow(&workflow_file)).contains("local_evidence.py scope-verify"),
+            "{workflow_file} must not consult the retired scope receipt"
+        );
+    }
+    // A shared selection is looked up once, for a pull request alone: a
+    // scoped request (planned as `push`) and a full dispatch always
+    // calculate their own.
+    let command = "evidence-client plan candidates --context";
+    assert_eq!(1, scope.matches(command).count());
+    let lookup = scope.find(command).expect("the shared-selection lookup");
+    let guard_start = scope[..lookup].rfind("\n          if ").expect("the lookup is guarded");
+    let guard = &scope[guard_start..lookup];
+    assert!(
+        guard.contains(r#""$EVENT_NAME" == "pull_request""#) && guard.contains(r#""$AUTHORITY" == "r2""#),
+        "only a pull request on r2 looks up a shared selection: {guard}"
+    );
 
     let gate = job_block("ci.yml", "  ci-gate:");
     assert!(
@@ -5059,9 +5074,8 @@ fn no_scoped_request_is_excused_by_a_pull_requests_validation() {
     );
     // The historical reuse tooling stays for its frozen tests, owned by a
     // package like every other suite; no workflow job runs a CI suite.
-    let policy = read("scripts/ci/affected_scope.py");
     assert!(
-        policy.contains(r#""test_reuse_validation.py","#),
+        suite_registry().contains_key("test_reuse_validation.py"),
         "the retained reuse suite must stay registered to an owning package"
     );
     for job in ["  preflight:", "  ci-gate:"] {
@@ -6590,20 +6604,19 @@ fn the_fan_out_gate_derives_from_the_scheduled_areas_not_the_impacted_list() {
 /// only consumer was a job outside the scheduling model.
 #[test]
 fn tooling_inputs_select_their_registered_suite_owner() {
-    let policy = read("scripts/ci/affected_scope.py");
+    let policy = planner_tables();
     let declared = policy
-        .split_once("SUITE_OWNER_PREFIXES: tuple[tuple[str, tuple[str, ...]], ...] = (")
-        .and_then(|(_, rest)| rest.split_once("\n)"))
-        .map(|(block, _)| block)
-        .expect("affected_scope.py must declare SUITE_OWNER_PREFIXES");
+        .lines()
+        .find(|line| line.starts_with("pub const SUITE_OWNER_PREFIXES: "))
+        .expect("ci-planner/lib/src/tables.rs must declare SUITE_OWNER_PREFIXES");
     for (prefix, owner) in [
         (".github/ci/", "repo-deps"),
         (".github/workflows/", "test-toolkit"),
         ("tools/test-audit/", "test-toolkit"),
     ] {
         assert!(
-            declared.contains(&format!(r#"("{prefix}", ("{owner}",))"#)),
-            "affected_scope.py must select {owner} for a change under {prefix}"
+            declared.contains(&format!(r#"("{prefix}", &["{owner}"])"#)),
+            "the planner must select {owner} for a change under {prefix}"
         );
     }
     // R13.4: `scripts/` is `repo-deps`'s own package directory, so ordinary
@@ -6632,14 +6645,10 @@ fn tooling_inputs_select_their_registered_suite_owner() {
 /// therefore has to gate.
 #[test]
 fn the_workflow_contract_suite_is_owned_by_test_toolkit() {
-    let policy = read("scripts/ci/affected_scope.py");
-    let registry = policy
-        .split_once("SUITE_REGISTRY: dict[str, dict[str, Any]] = {")
-        .and_then(|(_, rest)| rest.split_once("\n}"))
-        .map(|(block, _)| block)
-        .expect("affected_scope.py must declare SUITE_REGISTRY");
-    assert!(
-        registry.contains(r#""test-toolkit-l1": {"#) && registry.contains(r#""test-toolkit","#),
+    let registry = suite_registry();
+    assert_eq!(
+        registry.get("test-toolkit-l1").and_then(|suite| suite.get("owner")).and_then(serde_json::Value::as_str),
+        Some("test-toolkit"),
         "the registry must name this package's Cargo suite and its owner"
     );
 
@@ -6658,26 +6667,23 @@ fn the_workflow_contract_suite_is_owned_by_test_toolkit() {
 ///
 /// The two are compared as source text, the way
 /// `tooling_inputs_select_their_registered_suite_owner` compares the ownership
-/// table: this crate cannot import Python, and a test that re-stated either list
-/// would be a third copy to keep in step.
+/// table: the planner's tables are another package's source, and a test that
+/// re-stated either list would be a third copy to keep in step.
 #[test]
 fn the_guards_eligibility_policy_agrees_across_the_language_boundary() {
-    let policy = read("scripts/ci/affected_scope.py");
+    let policy = planner_tables();
 
-    let skipped = policy
-        .split_once("ARCHIVE_GUARD_SKIPPED_DIRS = frozenset({")
-        .and_then(|(_, rest)| rest.split_once("})"))
-        .map(|(block, _)| block)
-        .expect("affected_scope.py must declare ARCHIVE_GUARD_SKIPPED_DIRS");
+    let skipped = rust_str_list(&policy, "ARCHIVE_GUARD_SKIPPED_DIRS");
     for (directory, _) in test_toolkit::archive_guard::SKIPPED_DIRS {
         assert!(
-            skipped.contains(&format!("\"{directory}\"")),
+            skipped.iter().any(|entry| entry == directory),
             "the scanner skips `{directory}` and the planner does not, so a change \
              under it would select a scan that then refuses every file it was given; \
-             add it to ARCHIVE_GUARD_SKIPPED_DIRS in scripts/ci/affected_scope.py"
+             add it to ARCHIVE_GUARD_SKIPPED_DIRS in ci-planner/lib/src/tables.rs \
+             (and scripts/ci/affected_scope.py while it remains)"
         );
     }
-    let declared = skipped.matches('"').count() / 2;
+    let declared = skipped.len();
     assert_eq!(
         declared,
         test_toolkit::archive_guard::SKIPPED_DIRS.len(),
@@ -6686,58 +6692,52 @@ fn the_guards_eligibility_policy_agrees_across_the_language_boundary() {
         test_toolkit::archive_guard::SKIPPED_DIRS.len()
     );
 
-    let owned = policy
-        .split_once("ARCHIVE_GUARD_OWN_INPUTS = frozenset({")
-        .and_then(|(_, rest)| rest.split_once("})"))
-        .map(|(block, _)| block)
-        .expect("affected_scope.py must declare ARCHIVE_GUARD_OWN_INPUTS");
+    let owned = rust_str_list(&policy, "ARCHIVE_GUARD_OWN_INPUTS");
     for (source, _) in test_toolkit::archive_guard::GUARD_OWN_SOURCES {
         assert!(
-            owned.contains(&format!("\"{source}\"")),
+            owned.iter().any(|entry| entry == source),
             "`{source}` is excluded from the scan as one of the guard's own \
              sources, so editing it would select the guard nowhere; add it to \
-             ARCHIVE_GUARD_OWN_INPUTS in scripts/ci/affected_scope.py"
+             ARCHIVE_GUARD_OWN_INPUTS in ci-planner/lib/src/tables.rs"
         );
     }
-    // The recipe, the selection rule, the registry binding, the workflow
-    // holding the guard's execution controls, and the cell contract that
-    // carries `companions_only` are owned inputs the scanner has no opinion
-    // about, so they are named here rather than derived.
+    // The recipe, the selection rule, both registry bindings (the owner's
+    // manifest and the planner's registry entry), the workflow holding the
+    // guard's execution controls, and the cell contract that carries
+    // `companions_only` are owned inputs the scanner has no opinion about, so
+    // they are named here rather than derived. The planner's `.rs` sources
+    // need no entry: the guard scans them, so they select it already.
     for extra in [
         "tools/test-toolkit/justfile",
         "scripts/ci/affected_scope.py",
+        "ci-planner/lib/src/tables/suite_registry.json",
         "tools/test-toolkit/Cargo.toml",
         ".github/workflows/_package-ci.yml",
         "scripts/ci/cell_contract.py",
     ] {
         assert!(
-            owned.contains(&format!("\"{extra}\"")),
+            owned.iter().any(|entry| entry == extra),
             "changing `{extra}` changes what the guard runs or what selects it, \
              and must therefore select it"
         );
     }
 
     // Every entry names a file that is still there. An owned input is a path
-    // literal on the Python side and nothing on that side resolves it, so a
+    // literal in the planner's table and nothing there resolves it, so a
     // rename turns the entry into a rule that matches no change — the guard
     // stops being selected by the very input it is supposed to watch, and no
     // gate goes red. The count is compared too, so an entry added to the
-    // frozenset and not to this test's reasoning cannot pass unexamined.
+    // table and not to this test's reasoning cannot pass unexamined.
     let root = repo_root();
-    let entries: Vec<&str> = owned
-        .split('"')
-        .skip(1)
-        .step_by(2)
-        .filter(|entry| !entry.trim().is_empty())
-        .collect();
+    let entries = owned;
     assert_eq!(
-        8,
+        9,
         entries.len(),
         "ARCHIVE_GUARD_OWN_INPUTS declares {} entr(ies); update this contract \
          and `.github/ci/README.md` alongside the policy: {entries:?}",
         entries.len()
     );
-    for entry in entries {
+    for entry in &entries {
         assert!(
             root.join(entry).exists(),
             "ARCHIVE_GUARD_OWN_INPUTS names `{entry}`, which no longer exists; a \
@@ -6761,14 +6761,38 @@ fn python_interpreter() -> Option<&'static str> {
     })
 }
 
-/// The `archive-path-guard` block of `SUITE_REGISTRY`, as source text.
-fn archive_guard_registry_entry() -> String {
-    let policy = read("scripts/ci/affected_scope.py");
-    policy
-        .split_once("\n    \"archive-path-guard\": {")
-        .and_then(|(_, rest)| rest.split_once("\n    },"))
-        .map(|(block, _)| block.to_owned())
-        .expect("affected_scope.py must register the archive-path-guard suite")
+/// The Rust planner's module tables (`ci-planner/lib/src/tables.rs`), the
+/// planning constants every production caller runs.
+fn planner_tables() -> String {
+    read("ci-planner/lib/src/tables.rs")
+}
+
+/// The entries of the one-line `pub const NAME: &[&str] = &[...];` in `tables`.
+fn rust_str_list(tables: &str, name: &str) -> Vec<String> {
+    let line = tables
+        .lines()
+        .find(|line| line.starts_with(&format!("pub const {name}: &[&str] = &[")))
+        .unwrap_or_else(|| panic!("ci-planner/lib/src/tables.rs must declare `{name}`"));
+    let list = line.split_once("= &[").and_then(|(_, rest)| rest.rsplit_once("];")).expect("a list").0;
+    list.split('"').skip(1).step_by(2).map(str::to_owned).collect()
+}
+
+/// The planner's suite registry (`ci-planner/lib/src/tables/suite_registry.json`),
+/// keyed by suite name.
+fn suite_registry() -> serde_json::Map<String, serde_json::Value> {
+    let text = read("ci-planner/lib/src/tables/suite_registry.json");
+    match serde_json::from_str(&text).expect("the suite registry is JSON") {
+        serde_json::Value::Object(registry) => registry,
+        other => panic!("the suite registry must be an object, found {other}"),
+    }
+}
+
+/// The `archive-path-guard` entry of the planner's suite registry.
+fn archive_guard_registry_entry() -> serde_json::Map<String, serde_json::Value> {
+    match suite_registry().remove("archive-path-guard") {
+        Some(serde_json::Value::Object(entry)) => entry,
+        other => panic!("the suite registry must register the archive-path-guard suite, found {other:?}"),
+    }
 }
 
 /// The archive-path companion reaches the required check through its lint
@@ -6823,14 +6847,15 @@ fn a_guard_only_selection_runs_the_guard_and_nothing_else() {
     // cell as well, which would run the same scan twice on Linux under two
     // different sets of evidence rules.
     let entry = archive_guard_registry_entry();
-    assert!(
-        entry.contains(r#""lint_recipe": "cd tools/test-toolkit && just archive-path-guard","#),
-        "the guard's lint half must name the canonical recipe: {entry}"
+    assert_eq!(
+        entry.get("lint_recipe").and_then(serde_json::Value::as_str),
+        Some("cd tools/test-toolkit && just archive-path-guard"),
+        "the guard's lint half must name the canonical recipe: {entry:?}"
     );
     assert!(
-        !entry.contains(r#""recipe":"#),
+        !entry.contains_key("recipe"),
         "the guard must declare NO test half; with one it would also run as an \
-         L1 companion: {entry}"
+         L1 companion: {entry:?}"
     );
 
     // The workflow half. Clippy is `if`-gated rather than deleted, so an
@@ -7045,14 +7070,16 @@ fn every_selection_boundary_declares_its_deletions_to_the_planner() {
 #[test]
 fn the_guards_lint_recipe_and_its_just_tuple_name_the_same_recipe() {
     let entry = archive_guard_registry_entry();
-    assert!(
-        entry.contains(r#""just": (("tools/test-toolkit", "archive-path-guard"),),"#),
-        "the registry must declare the guard's recipe as a `just` tuple so \
-         `validate_package_ci` checks it exists: {entry}"
+    assert_eq!(
+        entry.get("just"),
+        Some(&serde_json::json!([["tools/test-toolkit", "archive-path-guard"]])),
+        "the registry must declare the guard's recipe as a `just` pair so \
+         `validate_package_ci` checks it exists: {entry:?}"
     );
-    assert!(
-        entry.contains(r#""lint_recipe": "cd tools/test-toolkit && just archive-path-guard","#),
-        "the lint recipe must be the same directory and recipe as that tuple: {entry}"
+    assert_eq!(
+        entry.get("lint_recipe").and_then(serde_json::Value::as_str),
+        Some("cd tools/test-toolkit && just archive-path-guard"),
+        "the lint recipe must be the same directory and recipe as that pair: {entry:?}"
     );
     // And the definition itself, because a contract that only compared the two
     // strings would stay green while both named a recipe nobody defines.
@@ -7071,16 +7098,26 @@ fn the_guards_lint_recipe_and_its_just_tuple_name_the_same_recipe() {
 /// nightly backstop, because a planner defect could skip the gate job itself.
 #[test]
 fn the_area_drift_contract_is_enforced_on_the_merge_path() {
-    let policy = read("scripts/ci/affected_scope.py");
-    for source in [r#"AREA_DRIFT_PREFIXES = ("sniff/",)"#, r#"AREA_DRIFT_MANIFEST = "Cargo.toml""#] {
+    let tables = planner_tables();
+    for source in [
+        r#"pub const AREA_DRIFT_PREFIXES: &[&str] = &["sniff/"];"#,
+        r#"pub const AREA_DRIFT_MANIFEST: &str = "Cargo.toml";"#,
+    ] {
         assert!(
-            policy.contains(source),
-            "affected_scope.py must declare `{source}` — sniff and every package \
-             manifest are the inputs ordinary package selection cannot see"
+            tables.contains(source),
+            "ci-planner/lib/src/tables.rs must declare `{source}` — sniff and every \
+             package manifest are the inputs ordinary package selection cannot see"
         );
     }
+    // The planner's own copy of sniff's rule moves one side of the equivalence.
+    let rule = "ci-planner/lib/src/policy/toolchain.rs";
+    assert!(read(rule).contains("pub fn package_area("), "{rule} holds the planner's area rule");
     assert!(
-        policy.contains(r#"flags["area_drift"] = any("#),
+        rust_str_list(&tables, "AREA_DRIFT_PATHS").contains(&rule.to_owned()),
+        "a change to the planner's area rule must schedule the area-drift job"
+    );
+    assert!(
+        read("ci-planner/lib/src/selection/scope.rs").contains(r#"flags.insert("area_drift", area_drift);"#),
         "the resolved plan must carry the area_drift flag"
     );
 
@@ -7095,10 +7132,20 @@ fn the_area_drift_contract_is_enforced_on_the_merge_path() {
         leg.contains("needs.scope.outputs.area_drift == 'true'"),
         "the area-drift job must be gated on the scope-derived flag"
     );
-    assert!(
-        leg.contains("cargo build -p sniff-detection-cli --release"),
-        "the area-drift job must build the area authority it compares against"
-    );
+    // Both sides come from the tree under test, and the class is handed the
+    // planner it built rather than the pinned one scope ran.
+    let backstop_source = workflow("area-drift.yml");
+    for backstop_or_leg in [leg.as_str(), backstop_source.as_str()] {
+        assert!(
+            backstop_or_leg.contains("cargo build --locked --release -p sniff-detection-cli -p ci-planner-cli"),
+            "the area-drift job must build the area authority and the planner it compares"
+        );
+        assert!(
+            backstop_or_leg.contains(r#"export BISCUIT_CI_PLANNER="${GITHUB_WORKSPACE}/target/release/ci-planner""#),
+            "the area-drift contracts must run the planner built from this tree"
+        );
+        assert!(!executable_lines(backstop_or_leg).contains("affected_scope.py"));
+    }
     // The guard turns an unprovisioned binary into a failure. Without it the
     // job would report three green tests having run nothing — the exact shape
     // this contract exists to prevent.
@@ -7270,7 +7317,7 @@ fn no_ci_python_suite_gates_a_host_tool_outside_the_shared_guard() {
 /// companions runs nowhere, which is the silent gap this whole family closes.
 #[test]
 fn the_owner_measurement_publisher_suite_is_scheduled_by_the_registry() {
-    let registry = read("scripts/ci/affected_scope.py");
+    let registry = serde_json::Value::Object(suite_registry()).to_string();
     assert!(
         registry.contains("scripts/ci/artifacts/*.test.cjs"),
         "SUITE_REGISTRY must schedule the artifact publisher's Node suite; \
@@ -7869,9 +7916,9 @@ fn a_reused_cell_reaches_its_area_summary_without_being_re_executed() {
         call.contains("fromJSON(inputs.rows).has_test_rows"),
         "the call is guarded by the planner's scalar row flags"
     );
-    let adapter = read("scripts/ci/affected_scope.py");
+    let adapter = read("ci-planner/lib/src/projection/rows.rs");
     assert!(
-        adapter.contains(r#"if cell["execution"] != "execute":"#),
+        adapter.contains(r#"if field(cell, "execution")?.as_str() != Some("execute") {"#),
         "the row adapter emits a row for an executing cell and nothing else"
     );
 }
@@ -7933,7 +7980,7 @@ fn the_worker_policy_survives_the_area_restructure() {
     // The declared suites come from the plan now, so the vocabulary they are
     // drawn from is the registry's — which is where the name lives.
     assert!(
-        read("scripts/ci/affected_scope.py").contains("homelab-frontend"),
+        suite_registry().contains_key("homelab-frontend"),
         "declared companion suites must survive the restructure"
     );
     assert!(
@@ -8813,6 +8860,18 @@ fn every_ci_checkout_pins_the_one_revision_the_plan_names() {
                     && writer.contains("if: steps.request.outputs.scoped == 'true'"),
                 "{writer}"
             );
+            continue;
+        }
+        // The planner pin: `main`'s pin and setup action, read so a candidate
+        // cannot choose the planner that schedules it. Nothing is built from
+        // it, so it is never the tree under test.
+        if *file == "ci.yml" && header == "scope:" && pinned == "refs/heads/main" {
+            let job_steps = steps(&named_job("ci.yml", "scope"));
+            let trusted = step_named(&job_steps, "Checkout the trusted planner pin").unwrap();
+            assert!(trusted.contains("path: planner-trusted") && trusted.contains("persist-credentials: false"));
+            let readers: Vec<&String> = job_steps.iter().filter(|step| step.contains("planner-trusted")).collect();
+            assert_eq!(readers.len(), 2, "only the checkout and the setup action read `planner-trusted/`: {readers:?}");
+            assert!(readers[1].contains("uses: ./planner-trusted/.github/actions/setup-ci-planner"), "{}", readers[1]);
             continue;
         }
         let allowed: &[&str] = match (*file, header.as_str()) {
@@ -10335,7 +10394,7 @@ fn the_windows_captured_stdout_workflow_is_absent() {
          consumer is gone"
     );
     assert!(
-        !read("scripts/ci/affected_scope.py").contains("\"biscuit-tui\""),
+        !read("ci-planner/lib/src/selection/scope.rs").contains("\"biscuit-tui\""),
         "the `biscuit-tui` area flag must be absent from the planner"
     );
 }
@@ -11133,8 +11192,10 @@ fn the_scoped_request_plans_from_per_environment_anchors_and_never_a_single_base
 }
 
 /// The evidence verifier runs for every request but a full dispatch. A scoped
-/// request always overlays the verifier's typed blocking evidence (an empty
-/// list included), on either evidence path; a pull request passes none.
+/// request always overlays the verifier's failures and blocking dispositions
+/// (none included): on r2 through the bound `apply --overlay-failures`, on
+/// notes through the note verifier's typed blocking list. A pull request
+/// passes neither.
 #[test]
 fn the_evidence_verifier_runs_for_scoped_requests_and_skips_full_dispatch() {
     let scope = executable_lines(&named_job("ci.yml", "scope"));
@@ -11147,22 +11208,22 @@ fn the_evidence_verifier_runs_for_scoped_requests_and_skips_full_dispatch() {
         "no schedule exclusion, and the typed overlay replaced the failure decision"
     );
     assert!(
-        scope.contains("if (( verifier_status == 0 && scoped )); then")
-            && scope.contains(r#"printf '[]' > blocking-evidence.json"#),
-        "on r2 a scoped request always has a blocking-evidence list, empty for an older client"
+        scope.contains(
+            "overlay=(apply --selection resolved-plan.json --context context.json\n                \
+             --verification evidence-decision.json --scope \"$scope_label\")\n              \
+             if (( scoped )); then\n                overlay+=(--overlay-failures)"
+        ),
+        "on r2 the bound overlay carries the decision's failures for a scoped request alone"
     );
     assert!(
         scope.contains("if (( scoped )); then\n                notes_blocking=(--blocking-evidence blocking-evidence.json)"),
         "on notes a scoped request asks the note verifier for the same list"
     );
-    assert_eq!(
-        2,
-        scope.matches("blocking_overlay=(--blocking-evidence blocking-evidence.json)").count(),
-        "both evidence paths arm the overlay, and only for a scoped request"
-    );
+    assert_eq!(1, scope.matches("--overlay-failures").count(), "only the scoped r2 overlay applies failures");
     assert!(
-        scope.contains(r#"elif (( ${#blocking_overlay[@]} )) || "#)
-            && scope.contains(r#"--accepted-cells accepted-cells.json "${blocking_overlay[@]}""#),
+        scope.contains(r#"elif [[ "$AUTHORITY" == "r2" ]] || (( ${#notes_blocking[@]} )) || "#)
+            && scope.contains(r#"--accepted-cells accepted-cells.json
+                "${notes_blocking[@]}""#),
         "an armed overlay always runs, even with nothing accepted"
     );
 }
@@ -13066,16 +13127,19 @@ fn distribution_suites_run_through_the_registered_companion_recipe() {
         "distribution-check runs the suites and these contracts"
     );
 
-    let registry = read("scripts/ci/affected_scope.py");
-    let entry = registry.split_once("\n    \"distribution\": {\n").expect("SUITE_REGISTRY registers `distribution`").1;
-    let entry = entry.split_once("\n    },").expect("entry ends").0;
-    for field in [
-        "\"owner\": \"repo-deps\"",
-        "\"kind\": \"companion\"",
-        "\"recipe\": \"just distribution-test\"",
-        "\"counts\": \"json\"",
+    let registry = suite_registry();
+    let entry = registry.get("distribution").expect("the suite registry registers `distribution`");
+    for (field, value) in [
+        ("owner", "repo-deps"),
+        ("kind", "companion"),
+        ("recipe", "just distribution-test"),
+        ("counts", "json"),
     ] {
-        assert!(entry.contains(field), "the `distribution` registry entry must declare {field}:\n{entry}");
+        assert_eq!(
+            entry.get(field).and_then(serde_json::Value::as_str),
+            Some(value),
+            "the `distribution` registry entry must declare {field} = {value}:\n{entry}"
+        );
     }
     assert!(read("scripts/Cargo.toml").contains("\n    \"distribution\",\n"), "repo-deps declares the `distribution` companion suite");
 }
@@ -13174,7 +13238,8 @@ fn the_client_bootstrap_is_a_default_branch_dispatch_on_the_shared_publication_g
 }
 
 /// The bootstrap proves the client from Git notes with the Python verifier
-/// against the canonical planner's frozen plan, stores its certificate before
+/// against the frozen plan the canonical planner (`ci-planner`, built from this
+/// revision by `scripts/ci/ci-planner.sh`) resolves, stores its certificate before
 /// the job that writes the tag can start, and never runs the evidence client
 /// it is bootstrapping.
 #[test]
@@ -13197,7 +13262,8 @@ fn the_client_bootstrap_certifies_from_notes_before_any_tag_is_written() {
         "the first release requires the pre-pin notes path"
     );
     let check = position("release_path.py bootstrap-check");
-    let plan = position("affected_scope.py");
+    let plan = position("bash scripts/ci/ci-planner.sh calc select");
+    assert!(!source.contains("affected_scope.py"), "{BOOTSTRAP} runs no Python planner");
     let notes = position("local_evidence.py verify --cells");
     let certificate = position("distribution.py bootstrap-certificate");
     let stored = position("name: client-bootstrap-certificate\n");
@@ -13756,10 +13822,16 @@ fn the_scoped_lane_admits_then_promotes_then_reads_anchors_then_plans() {
     let anchors = scope
         .find("evidence-client anchors read --event push > coverage-anchors.json")
         .expect("the R2 plan reads the push anchors");
+    let context = scope
+        .find(r#""$planner" context --context-out context.json"#)
+        .expect("the scope job builds the planning context");
     let plan = scope
-        .find(r#"python3 "$planner" "${scope_args[@]}""#)
+        .find(r#""$planner" resolve "${resolve_args[@]}""#)
         .expect("the scope job plans");
-    assert!(branch < anchors && anchors < plan, "anchors are read before the planner runs");
+    assert!(
+        branch < anchors && anchors < context && context < plan,
+        "anchors are read before the planner builds its context and resolves"
+    );
     assert!(!scope.contains("--event \"$EVENT_NAME\" > coverage-anchors.json"));
 }
 
@@ -14107,8 +14179,9 @@ fn the_scope_job_decides_activation_once_before_planning() {
     );
 }
 
-/// Generation 11 reaches the planner, the receipt check, and the overlay only
-/// through the activation output; otherwise no flag is passed at all.
+/// Generation 11 reaches every planner command (context, resolve, and the
+/// overlay) only through the activation output; otherwise no flag is passed
+/// at all.
 #[test]
 fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
     let (scope, _, plan) = scope_steps();
@@ -14123,17 +14196,18 @@ fn the_plan_generation_reaches_every_scope_tool_only_through_activation() {
         "if [[ \"${PLAN_GENERATION:-}\" == \"11\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
     ));
     for reader in [
-        r#"scope_args=(--repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
-        r#"--event "$EVENT_NAME" "${generation_args[@]}""#,
-        r#"--apply-to resolved-plan.json "${generation_args[@]}""#,
+        r#"request_args=("${context_args[@]}" --repo "$GITHUB_WORKSPACE" "${release_args[@]}" "${generation_args[@]}""#,
+        r#"overlaid_json="$("$planner" "${overlay[@]}" "${generation_args[@]}" --plan-out applied-plan.json)""#,
     ] {
         assert!(calculate.contains(reader), "`{reader}` must take the activation's generation");
     }
-    let receipt = calculate.find("local_evidence.py scope-verify").expect("the receipt check");
-    assert!(
-        calculate[receipt..].find(r#""${generation_args[@]}""#).unwrap() < calculate[receipt..].find("--plan-out").unwrap(),
-        "scope-verify is told the generation"
-    );
+    // Context and resolve both read the shared request, so the context the
+    // lookup is keyed on and the selection resolved against it name one
+    // generation.
+    for command in [r#""$planner" context --context-out context.json "${request_args[@]}""#, r#"--status-out resolution.json "${request_args[@]}")"#] {
+        assert!(calculate.contains(command), "`{command}` must read the shared request");
+    }
+    assert!(!calculate.contains("local_evidence.py scope-verify"), "the retired receipt check is gone");
 }
 
 /// The promotion plan is resolved before the scope job runs, so `promote`
@@ -14163,7 +14237,10 @@ fn the_promotion_plan_takes_its_generation_from_the_activation() {
     assert!(promotion.contains(
         "if [[ \"${PLAN_GENERATION:-}\" == \"11\" ]]; then\n            generation_args=(--plan-generation \"$PLAN_GENERATION\")\n          fi"
     ));
-    assert!(promotion.contains(r#"python3 scripts/ci/affected_scope.py --all --resolved-plan "${generation_args[@]}""#));
+    assert!(promotion.contains(r#""$BISCUIT_CI_PLANNER" select --all --resolved-plan "${generation_args[@]}""#));
+    assert!(!promotion.contains("affected_scope.py"), "the promotion plan comes from the pinned planner");
+    let setup = position("Set up the pinned CI planner");
+    assert!(setup < plan && promote[setup].contains("uses: ./.github/actions/setup-ci-planner"));
 }
 
 /// A refused activation credits nothing: no verifier runs, and the existing
@@ -14183,8 +14260,9 @@ fn refused_evidence_credit_runs_no_verifier() {
 }
 
 /// The advisory rides on the r2 verification of a generation 11 plan, is
-/// uploaded by its own best-effort step, and only dispatch cells of the plan
-/// can reach the overlay.
+/// uploaded by its own best-effort step, and the overlay takes the client's
+/// whole decision, which the planner binds to the selection, never a raw
+/// accepted list.
 #[test]
 fn the_evidence_advisory_is_a_separate_best_effort_upload() {
     let (scope, _, plan) = scope_steps();
@@ -14193,9 +14271,10 @@ fn the_evidence_advisory_is_a_separate_best_effort_upload() {
         "if jq -e '.schema_version == 11' resolved-plan.json >/dev/null 2>&1; then\n                advisory_args=(--advisory evidence-advisory.json)"
     ));
     assert!(
-        calculate.contains("dispatch-acceptances \\\n                  --decision evidence-decision.json --plan resolved-plan.json")
-            && !calculate.contains("jq '.accepted'"),
-        "the overlay takes the plan's dispatch cells, never the raw accepted list"
+        calculate.contains("--verification evidence-decision.json --scope \"$scope_label\")")
+            && !calculate.contains("jq '.accepted'")
+            && !calculate.contains("dispatch-acceptances"),
+        "the overlay takes the client's bound decision, never the raw accepted list"
     );
     assert!(calculate.contains(r#"echo "advisory_unavailable=${advisory_unavailable}""#));
     for code in ["authority-${AUTHORITY}", "full-run", "credit-refused", "plan-generation-", "verifier-failed"] {
@@ -15427,5 +15506,187 @@ fn os_failure_reports_mints_the_app_token_only_after_check_publication() {
         r#">>"$GITHUB_STEP_SUMMARY""#,
     ] {
         assert!(publishing.contains(required), "the publish step must contain `{required}`:\n{publishing}");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The planner cutover: one Rust planner, no scope-note transport
+// ---------------------------------------------------------------------------
+
+/// The value of a job's own `runs-on:` key.
+fn job_runs_on(block: &str) -> Option<String> {
+    block
+        .lines()
+        .find_map(|line| line.strip_prefix("    runs-on: "))
+        .map(|value| value.trim().to_owned())
+}
+
+/// No workflow or composite action runs the Python planner, and none reads
+/// the retired scope receipt: the only spelling of `refs/notes/ci-local/scope`
+/// left is the exclusion that keeps a wildcard notes fetch from carrying it.
+#[test]
+fn no_workflow_runs_the_python_planner_or_the_scope_note_transport() {
+    let mut sources: Vec<(String, String)> =
+        workflow_files().into_iter().map(|file| (file.clone(), workflow(&file))).collect();
+    for entry in fs::read_dir(repo_root().join(".github/actions")).expect("the actions directory is readable") {
+        let action = entry.expect("an action entry").path().join("action.yml");
+        if action.is_file() {
+            let relative = action.strip_prefix(repo_root()).unwrap().to_string_lossy().replace('\\', "/");
+            sources.push((relative.clone(), read(&relative)));
+        }
+    }
+    assert!(sources.len() > 20, "every workflow and action is read, got {}", sources.len());
+    for (file, source) in &sources {
+        let executable = executable_lines(source);
+        assert!(!executable.contains("affected_scope.py"), "{file} must not run the Python planner");
+        for (index, _) in executable.match_indices("refs/notes/ci-local/scope") {
+            assert!(
+                index > 0 && &executable[index - 1..index] == "^",
+                "{file} names the retired scope-receipt ref other than as a fetch exclusion"
+            );
+        }
+        assert!(!executable.contains("scope-verify"), "{file} must not verify a scope receipt");
+    }
+    // The run's own notes fetch is a wildcard, so it states the exclusion.
+    let fetch = scope_step("Fetch local test evidence");
+    assert!(
+        fetch.contains(r#"git fetch origin '+refs/notes/ci-local/*:refs/notes/ci-local/*' '^refs/notes/ci-local/scope'"#),
+        "the scope job's notes fetch must exclude the retired scope receipt:\n{fetch}"
+    );
+}
+
+/// Every job that runs `ci-planner` gets it from one of three places, and a
+/// candidate can choose none of them: the asset `main`'s pin names, installed
+/// by `setup-ci-planner` from a checkout of `main`; `scripts/ci/ci-planner.sh`,
+/// which builds this revision's own planner; or, for the area-drift contract
+/// alone, the planner the job builds from the tree it checks. No job runs a
+/// `ci-planner` it found on `PATH`.
+#[test]
+fn every_planner_run_installs_a_trusted_planner_or_uses_the_launcher() {
+    let mut planner_jobs = Vec::new();
+    for file in workflow_files() {
+        for job in jobs(&workflow(&file)) {
+            let executable = executable_lines(&job);
+            let runs_planner = executable.contains("BISCUIT_CI_PLANNER")
+                || executable.contains("ci-planner.sh")
+                || executable.contains("setup-ci-planner");
+            if !runs_planner {
+                continue;
+            }
+            let id = job_id(&job);
+            planner_jobs.push(format!("{file}:{id}"));
+            assert!(
+                !executable.lines().any(|line| line.trim_start().starts_with("ci-planner ")),
+                "{file} `{id}` must not run a `ci-planner` from PATH"
+            );
+            let job_steps = steps(&job);
+            if executable.contains("uses: ./planner-trusted/.github/actions/setup-ci-planner") {
+                let checkout = job_steps
+                    .iter()
+                    .find(|step| step.contains("path: planner-trusted"))
+                    .unwrap_or_else(|| panic!("{file} `{id}` installs from a `planner-trusted` checkout it never makes"));
+                assert!(
+                    checkout.contains("ref: refs/heads/main") && checkout.contains("persist-credentials: false"),
+                    "{file} `{id}`: the planner's pin and action come from `main`:\n{checkout}"
+                );
+            } else if executable.contains("uses: ./.github/actions/setup-ci-planner") {
+                // The job's own checkout is `main`: the protected release job
+                // checks out the default branch, and `promote` runs only on the
+                // scoped modes, whose admitted head is `main`'s tip.
+                match (file.as_str(), id.as_str()) {
+                    ("release-publication.yml", "publish") => assert!(
+                        executable.contains("ref: ${{ github.event.repository.default_branch }}"),
+                        "the release job installs the planner from its default-branch checkout"
+                    ),
+                    ("ci.yml", "promote") => assert!(
+                        job_condition(&job).contains("needs.validation.outputs.mode == 'push' || needs.validation.outputs.mode == 'recheck'"),
+                        "promote installs from its checkout only on the modes that admit main's tip"
+                    ),
+                    _ => panic!(
+                        "{file} `{id}` installs the planner from its own checkout; install it from a \
+                         `refs/heads/main` checkout (`planner-trusted`) instead"
+                    ),
+                }
+            } else if executable.contains("bash scripts/ci/ci-planner.sh ") {
+                assert!(
+                    !executable.contains("\"$BISCUIT_CI_PLANNER\""),
+                    "{file} `{id}` runs the launcher, never a planner the job did not install"
+                );
+            } else {
+                assert!(
+                    executable.contains("cargo build --locked --release -p sniff-detection-cli -p ci-planner-cli")
+                        && executable.contains(r#"export BISCUIT_CI_PLANNER="${GITHUB_WORKSPACE}/target/release/ci-planner""#)
+                        && executable.contains("test_resolved_plan.py AreaGroupingTests"),
+                    "{file} `{id}` runs a planner it neither installed from main's pin nor launched \
+                     through scripts/ci/ci-planner.sh"
+                );
+            }
+        }
+    }
+    planner_jobs.sort();
+    assert_eq!(
+        planner_jobs,
+        [
+            "area-drift.yml:sniff-area-drift",
+            "ci.yml:area-drift",
+            "ci.yml:promote",
+            "ci.yml:scope",
+            "evidence-client-bootstrap.yml:verify",
+            "release-publication.yml:publish",
+        ],
+        "a new planner caller must be classified here"
+    );
+}
+
+/// The prebuilt planner has no Windows asset and its setup action refuses a
+/// Windows runner, so it is installed only on a job whose runner is a literal
+/// Linux or macOS label: never a matrix expression that could resolve to a
+/// native Windows runner.
+#[test]
+fn no_native_windows_job_installs_the_prebuilt_planner() {
+    let mut installs = 0;
+    for file in workflow_files() {
+        for job in jobs(&workflow(&file)) {
+            if !executable_lines(&job).contains("/.github/actions/setup-ci-planner") {
+                continue;
+            }
+            installs += 1;
+            let id = job_id(&job);
+            let runner = job_runs_on(&job).unwrap_or_else(|| panic!("{file} `{id}` names its runner"));
+            assert!(
+                runner.starts_with("ubuntu-") || runner.starts_with("macos-"),
+                "{file} `{id}` installs the prebuilt planner on `{runner}`; only a literal Linux \
+                 or macOS runner may"
+            );
+        }
+    }
+    assert_eq!(installs, 3, "the scope, promote, and release jobs install the pinned planner");
+    let action = read(".github/actions/setup-ci-planner/action.yml");
+    assert!(!action.contains("windows-latest"), "the setup action declares no Windows asset");
+}
+
+/// The trusted run's selection handoff leaves only a `push` run on r2 whose
+/// writes are allowed: a re-check, a pull request, and a full dispatch upload
+/// no `ci-pristine-selection-` artifact.
+#[test]
+fn the_scope_job_hands_over_its_pristine_selection_only_on_push() {
+    let calculate = executable_lines(&scope_step("Calculate package and area scope"));
+    let handoff = calculate.find("pristine_selection=true").expect("the handoff decision");
+    let guard = calculate[..handoff].rfind("\n          if ").expect("the handoff is guarded");
+    assert_eq!(
+        calculate[guard..].lines().nth(1).map(str::trim),
+        Some(
+            r#"if [[ "$MODE" == "push" && "$AUTHORITY" == "r2" && "${EVIDENCE_WRITES:-}" == "true" && -s selection-claim.json ]]; then"#
+        ),
+        "only a push on r2 with writes hands over its selection"
+    );
+    assert_eq!(1, calculate.matches("pristine_selection=true").count());
+    let upload = scope_step("Upload the pristine selection");
+    assert_eq!(step_condition(&upload), "steps.scope.outputs.pristine_selection == 'true'");
+    assert!(upload.contains("name: ci-pristine-selection-${{ github.run_attempt }}"));
+    assert!(upload.contains("continue-on-error: true"), "a failed handoff never fails the plan");
+    for file in workflow_files() {
+        let uploads = executable_lines(&workflow(&file)).matches("name: ci-pristine-selection-").count();
+        assert_eq!(uploads, usize::from(file == "ci.yml"), "{file}: the scope job is the one uploader");
     }
 }

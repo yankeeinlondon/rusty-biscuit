@@ -2831,13 +2831,7 @@ fn a_combined_invocation_unifies_the_feature_graphs_the_producer_keeps_apart() {
 fn every_build_record_the_shipped_planner_writes_round_trips_through_this_reader() {
     let dir = Scratch::new("planner-corpus");
     let plan_path = dir.path().join("resolved-plan.json");
-    let output = Command::new(python())
-        .arg(repo_root().join("scripts/ci/affected_scope.py"))
-        .arg("--all")
-        .arg("--resolved-plan")
-        .current_dir(repo_root())
-        .output()
-        .expect("running the shipped planner");
+    let output = shipped_planner_plan();
     assert!(
         output.status.success(),
         "the planner must resolve a plan: {}",
@@ -2887,20 +2881,61 @@ fn every_build_record_the_shipped_planner_writes_round_trips_through_this_reader
     }
 }
 
-/// `python3` where it exists, `python` where only that name is installed.
+/// The shipped planner's whole-workspace resolved plan, from `ci-planner`
+/// run through `scripts/ci/ci-planner.sh`, the launcher every local caller
+/// uses.
 ///
-/// The Windows runners and `build-win-native` ship the launcher as `python`.
-fn python() -> String {
-    for candidate in ["python3", "python"] {
-        if Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|output| output.status.success())
-        {
-            return candidate.to_owned();
+/// The launcher builds this checkout's planner with Cargo, or runs the one
+/// `BISCUIT_CI_PLANNER` names, so an archived run never depends on a path
+/// fixed at compile time.
+fn shipped_planner_plan() -> std::process::Output {
+    without_crate_variables(&mut Command::new(launcher_bash()))
+        .arg("scripts/ci/ci-planner.sh")
+        .args(["calc", "select", "--all", "--resolved-plan"])
+        .current_dir(repo_root())
+        .output()
+        .expect("running the shipped planner through its launcher")
+}
+
+/// Removes the variables Cargo sets for the crate under test (`CARGO`,
+/// `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, …) from a child that runs Cargo.
+///
+/// `ring`'s build script reruns when `CARGO_MANIFEST_DIR` changes, so a
+/// launcher build that inherited them would recompile the planner's TLS stack
+/// on every test run, and again on the next build from a shell.
+fn without_crate_variables(command: &mut std::process::Command) -> &mut std::process::Command {
+    for (name, _) in std::env::vars_os() {
+        let Some(text) = name.to_str() else { continue };
+        let set_by_cargo = text == "CARGO"
+            || text == "OUT_DIR"
+            || ["CARGO_MANIFEST_", "CARGO_PKG_", "CARGO_BIN_", "CARGO_CRATE_", "CARGO_PRIMARY_PACKAGE", "CARGO_TARGET_TMPDIR", "CARGO_RUSTC_CURRENT_DIR"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix));
+        if set_by_cargo {
+            command.env_remove(&name);
         }
     }
-    panic!("python3 is required: it runs `scripts/ci/affected_scope.py`, the scheduling authority");
+    command
+}
+
+/// The Bash the planner's launcher runs under. On Windows that is Git for
+/// Windows' `bin\bash.exe` above the `git` on `PATH`, never
+/// `System32\bash.exe`: that one is WSL's, and would run the launcher under
+/// Linux.
+fn launcher_bash() -> PathBuf {
+    if !cfg!(windows) {
+        return PathBuf::from("bash");
+    }
+    std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+        .map(|directory| directory.join("git.exe"))
+        .find(|candidate| candidate.is_file())
+        .and_then(|git| {
+            git.ancestors()
+                .skip(1)
+                .flat_map(|top| [top.join("bin").join("bash.exe"), top.join("usr").join("bin").join("bash.exe")])
+                .find(|bash| bash.is_file())
+        })
+        .expect("Git for Windows' Bash is required: it runs `scripts/ci/ci-planner.sh`, the scheduling authority")
 }
 
 // ---------------------------------------------------------------------------
@@ -2969,13 +3004,7 @@ impl WorkspaceManifest {
 fn every_real_build_record_declares_only_payloads_the_producer_can_emit() {
     let dir = Scratch::new("inventory-corpus");
     let plan_path = dir.path().join("resolved-plan.json");
-    let output = Command::new(python())
-        .arg(repo_root().join("scripts/ci/affected_scope.py"))
-        .arg("--all")
-        .arg("--resolved-plan")
-        .current_dir(repo_root())
-        .output()
-        .expect("running the shipped planner");
+    let output = shipped_planner_plan();
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     fs::write(&plan_path, &output.stdout).expect("writing the resolved plan");
     let plan = read_plan(&plan_path).expect("the planner's own document");

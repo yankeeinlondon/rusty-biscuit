@@ -120,9 +120,13 @@ TARGETS = (
 )
 MSVC_TARGET = "x86_64-pc-windows-msvc"
 # A package's own target list. Only the evidence client adds a Windows
-# archive (a ZIP); no other package gains a Windows target.
+# archive (a ZIP); no other package gains a Windows target. The planner is
+# named to pin its four targets explicitly: it ships no Windows asset (native
+# Windows builds it from source; WSL2 uses the x86_64 GNU asset), and its
+# setup action's `TARGETS` is checked against this entry.
 PACKAGE_TARGETS: Mapping[str, tuple[str, ...]] = {
     "evidence-client-cli": (*TARGETS, MSVC_TARGET),
+    "ci-planner-cli": TARGETS,
 }
 
 # Packages able to ship a binary, and the one command each ships. This is a
@@ -137,12 +141,13 @@ ROSTER: Mapping[str, str] = {
     "darkmatter-lsp": "dmls",
     "claudine-cli": "claudine",
     "evidence-client-cli": "evidence-client",
+    "ci-planner-cli": "ci-planner",
 }
 # Packages whose only route is assets on their GitHub Release: no package
 # manager channel may be enabled, the manifest carries no binstall block, and
 # the `bh` first-chain rollout prerequisite does not apply, because such a
 # package can never record brew or binstall installation success.
-ASSETS_ONLY = frozenset({"evidence-client-cli"})
+ASSETS_ONLY = frozenset({"evidence-client-cli", "ci-planner-cli"})
 
 # The one release a protected bootstrap run may publish before evidence-client
 # authorization exists: the client's own first release (`BOOTSTRAP_TAG`, shared

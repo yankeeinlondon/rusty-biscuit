@@ -122,13 +122,16 @@ jobs:
             --packages-out "${RUNNER_TEMP}/bootstrap/packages.json"
 
       # The frozen release-readiness plan: the canonical planner's cells for
-      # the client on all four environments at this commit.
+      # the client on all four environments at this commit. No planner pin
+      # can exist before the evidence client's own first release, so the
+      # launcher builds this commit's `ci-planner` from source (`calc` mode;
+      # `BISCUIT_CI_PLANNER` is unset here).
       - name: Resolve the frozen plan
         shell: bash
         run: |
           set -euo pipefail
           rustup show > /dev/null
-          python3 scripts/ci/affected_scope.py \
+          bash scripts/ci/ci-planner.sh calc select \
             --release-packages-file "${RUNNER_TEMP}/bootstrap/packages.json" \
             --base 0000000000000000000000000000000000000000 --head "${GITHUB_SHA}" \
             --plan-out "${RUNNER_TEMP}/bootstrap/plan.json" > /dev/null

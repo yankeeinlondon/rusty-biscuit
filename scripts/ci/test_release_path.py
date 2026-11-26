@@ -101,5 +101,28 @@ class TrustedPlannerTests(unittest.TestCase):
         self.assertEqual([REPORTING, None], [call.kwargs["generation"] for call in planner.call_args_list])
 
 
+class ReleaseRosterTests(unittest.TestCase):
+    """The shipped `release-plz.toml` opts in exactly `APPROVED_RELEASE_SET`,
+    which now names the CI planner beside the evidence client. The rest of
+    the loader's cases run in `tools/test-toolkit`'s driver."""
+
+    SHIPPED = (Path(__file__).resolve().parents[2] / "release-plz.toml").read_text(encoding="utf-8")
+    PLANNER_OPT_IN = 'name = "ci-planner-cli"\nrelease = true'
+
+    def test_the_shipped_configuration_enables_the_four_package_allowlist(self) -> None:
+        config = rp.load_release_config(self.SHIPPED)
+        self.assertEqual(config.enabled, rp.APPROVED_RELEASE_SET)
+        self.assertEqual(rp.APPROVED_RELEASE_SET,
+                         {"git-wt-cli", "sniff-detection-cli", "evidence-client-cli", "ci-planner-cli"})
+
+    def test_a_configuration_without_the_planner_opt_in_is_refused(self) -> None:
+        self.assertIn(self.PLANNER_OPT_IN, self.SHIPPED)
+        narrowed = self.SHIPPED.replace(self.PLANNER_OPT_IN, 'name = "ci-planner-cli"\nrelease = false')
+        with self.assertRaises(rp.ReleasePathError) as raised:
+            rp.load_release_config(narrowed)
+        self.assertIn("release-eligible packages must be exactly", str(raised.exception))
+        self.assertIn("'ci-planner-cli'", str(raised.exception))
+
+
 if __name__ == "__main__":
     unittest.main()

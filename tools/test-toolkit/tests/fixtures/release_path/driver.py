@@ -179,9 +179,10 @@ def the_strict_json_loader_refuses_ambiguous_documents():
 
 
 @case
-def the_shipped_configuration_is_the_three_package_allowlist():
+def the_shipped_configuration_is_the_approved_allowlist():
     config = rp.load_release_config(SHIPPED_CONFIG)
-    assert config.enabled == rp.APPROVED_RELEASE_SET == {"git-wt-cli", "sniff-detection-cli", "evidence-client-cli"}
+    assert config.enabled == rp.APPROVED_RELEASE_SET == {"git-wt-cli", "sniff-detection-cli", "evidence-client-cli",
+                                                         "ci-planner-cli"}
     widened = SHIPPED_CONFIG.replace('name = "darkmatter"\n', 'name = "darkmatter"\nrelease = true\n')
     expect_error("package", rp.load_release_config, widened)
     expect_error("workspace.git_only", rp.load_release_config, SHIPPED_CONFIG.replace("git_only = true", "git_only = false"))
@@ -229,7 +230,7 @@ def manifest(name: str, version: str) -> str:
 
 # Where each release-enabled package's manifest lives in the fixture.
 PACKAGE_DIRS = {"sniff-detection-cli": "sniff/cli", "git-wt-cli": "worktree/cli",
-                "evidence-client-cli": "evidence-client/cli"}
+                "evidence-client-cli": "evidence-client/cli", "ci-planner-cli": "ci-planner/cli"}
 _TEMPLATES: dict[str, dict] = {}
 
 
@@ -256,11 +257,12 @@ def _build_release_repository(name: str) -> dict:
     repo.mkdir()
     git(repo, "init", "--quiet", "--template=", "--initial-branch=main")
     a_files = {
-        "Cargo.toml": '[workspace]\nmembers = ["sniff/cli", "worktree/cli", "evidence-client/cli", "other"]\n'
+        "Cargo.toml": '[workspace]\nmembers = ["sniff/cli", "worktree/cli", "evidence-client/cli", "ci-planner/cli", "other"]\n'
                       '[workspace.package]\nversion = "0.1.0"\n',
         "sniff/cli/Cargo.toml": manifest("sniff-detection-cli", '"0.1.0"'),
         "worktree/cli/Cargo.toml": manifest("git-wt-cli", "{ workspace = true }"),
         "evidence-client/cli/Cargo.toml": manifest("evidence-client-cli", '"0.1.0"'),
+        "ci-planner/cli/Cargo.toml": manifest("ci-planner-cli", '"0.1.0"'),
         "other/Cargo.toml": manifest("other", '"0.1.0"'),
         # A fixture outside the workspace that is not valid TOML is never read.
         "fixtures/broken/Cargo.toml": "this is [not toml\n",
@@ -1113,7 +1115,8 @@ _WORKSPACE_CELLS = {
 }
 _PACKAGES = ('[[package]]\nname = "git-wt-cli"\nrelease = true\n\n'
              '[[package]]\nname = "sniff-detection-cli"\nrelease = true\nchangelog_path = "sniff/cli/CHANGELOG.md"\n\n'
-             '[[package]]\nname = "evidence-client-cli"\nrelease = true\n')
+             '[[package]]\nname = "evidence-client-cli"\nrelease = true\n\n'
+             '[[package]]\nname = "ci-planner-cli"\nrelease = true\n')
 
 
 def config_text(packages: str = _PACKAGES, **cells) -> str:
@@ -1135,6 +1138,7 @@ def the_toml_loader_accepts_equivalent_syntax_and_refuses_ambiguity():
         "[[package]]\nname = 'git-wt-cli'\nrelease = true\n"
         '[[package]]\n"name" = "sniff-detection-cli"\nrelease = true\nchangelog_path = """sniff/cli/CHANGELOG.md"""\n'
         "[[package]]\nname = 'evidence-client-cli' # the client\nrelease = true\n"
+        "[[package]]\nname = 'ci-planner-cli'\nrelease = true\n"
     )
     dotted_and_inline = (
         "workspace.release = false\nworkspace.git_only = true\nworkspace.publish = false\n"
@@ -1142,7 +1146,8 @@ def the_toml_loader_accepts_equivalent_syntax_and_refuses_ambiguity():
         "workspace.git_tag_name = \"{{ package }}-v{{ version }}\"\n"
         'package = [\n  { name = "git-wt-cli", release = true },\n'
         '  { name = "sniff-detection-cli", release = true, changelog_path = "sniff/cli/CHANGELOG.md" },\n'
-        '  { name = "evidence-client-cli", release = true },\n]\n'
+        '  { name = "evidence-client-cli", release = true },\n'
+        '  { name = "ci-planner-cli", release = true },\n]\n'
     )
     for text in (literal_and_comments, dotted_and_inline):
         config = rp.load_release_config(text)
@@ -1166,7 +1171,7 @@ def the_toml_loader_accepts_equivalent_syntax_and_refuses_ambiguity():
         ('package = ["git-wt-cli"]\n', "release-plz.toml:package[0]", "must be a table"),
         ("[[package]]\nrelease = true\n", "release-plz.toml:package[0].name", "is absent"),
         ("[[package]]\nname = 7\n", "release-plz.toml:package[0].name", "must be a string"),
-        (_PACKAGES + '[[package]]\nname = "git-wt-cli"\n', "release-plz.toml:package[3].name", "duplicate"),
+        (_PACKAGES + '[[package]]\nname = "git-wt-cli"\n', "release-plz.toml:package[4].name", "duplicate"),
         (_PACKAGES.replace('"sniff/cli/CHANGELOG.md"', "7"), "release-plz.toml:package[1].changelog_path",
          "must be a string"),
         (_PACKAGES.replace('"sniff/cli/CHANGELOG.md"', '""'), "release-plz.toml:package[1].changelog_path",
@@ -1519,12 +1524,14 @@ def calculation_report_lists_the_approved_bumps_and_every_change():
     graph = release_repository("calculation-report")
     repo = graph["repo"]
     git(repo, "checkout", "--quiet", "main")
-    # What `release-plz update` leaves: the three CLIs bumped from main's
-    # 9.9.9, 0.1.1, and 0.1.0, a tracked edit sorted first, and a new changelog.
+    # What `release-plz update` leaves: the approved CLIs bumped from main's
+    # 9.9.9, 0.1.1, 0.1.0, and 0.1.0, a tracked edit sorted first, and a new
+    # changelog.
     write(repo, "README.md", "edited\n")
     write(repo, "sniff/cli/Cargo.toml", manifest("sniff-detection-cli", '"9.9.10"'))
     write(repo, "worktree/cli/Cargo.toml", manifest("git-wt-cli", '"0.1.2"'))
     write(repo, "evidence-client/cli/Cargo.toml", manifest("evidence-client-cli", '"0.1.1"'))
+    write(repo, "ci-planner/cli/Cargo.toml", manifest("ci-planner-cli", '"0.1.1"'))
     write(repo, "worktree/cli/CHANGELOG.md", "## [0.1.2]\n")
     output = SCRATCH / "calculation-report" / "report.json"
     argv = ["calculation-report", "--repo", str(repo), "--output", str(output)]
@@ -1532,11 +1539,13 @@ def calculation_report_lists_the_approved_bumps_and_every_change():
     assert code == 0, text
     report = json.loads(output.read_text(encoding="utf-8"))
     assert report["version_changes"] == {
+        "ci-planner-cli": {"from": "0.1.0", "to": "0.1.1", "manifest": "ci-planner/cli/Cargo.toml"},
         "evidence-client-cli": {"from": "0.1.0", "to": "0.1.1", "manifest": "evidence-client/cli/Cargo.toml"},
         "git-wt-cli": {"from": "0.1.1", "to": "0.1.2", "manifest": "worktree/cli/Cargo.toml"},
         "sniff-detection-cli": {"from": "9.9.9", "to": "9.9.10", "manifest": "sniff/cli/Cargo.toml"},
     }, report
-    assert report["tracked_changes"] == [" M README.md", " M evidence-client/cli/Cargo.toml", " M sniff/cli/Cargo.toml",
+    assert report["tracked_changes"] == [" M README.md", " M ci-planner/cli/Cargo.toml",
+                                         " M evidence-client/cli/Cargo.toml", " M sniff/cli/Cargo.toml",
                                          " M worktree/cli/Cargo.toml"]
     assert report["untracked_not_ignored"] == ["worktree/cli/CHANGELOG.md"]
     assert report["proves_initial_release"] is True and report["unexpected_packages"] == []

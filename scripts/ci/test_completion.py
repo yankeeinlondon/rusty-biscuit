@@ -74,12 +74,10 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import affected_scope  # noqa: E402
 import cell_contract  # noqa: E402
 import completion  # noqa: E402
 import schema  # noqa: E402
@@ -87,6 +85,9 @@ import tool_guard  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 COMPLETION = ROOT / "scripts" / "ci" / "completion.py"
+#: Plans and row sets the planner wrote once, committed so these suites never
+#: run a planner (`scripts/ci/fixtures/frozen_plans/README.md`).
+FROZEN_PLANS = ROOT / "scripts" / "ci" / "fixtures" / "frozen_plans" / "completion"
 
 VALIDATOR_ORACLE = "the completion validator is not implemented"
 
@@ -1534,8 +1535,9 @@ class CompletionRecordContractTests(ValidatorHarness):
     detail="The canonical tier expressions come from `just _tier_filter`.",
 )
 class WorkflowBoundaryTests(ValidatorHarness):
-    """A real mixed-backend L2 row, resolved by the real planner, through the
-    real row reader and the real validator (review-1 finding #1).
+    """A real mixed-backend L2 row, resolved by the real planner (a frozen
+    plan), through the real row reader and the real validator (review-1
+    finding #1).
 
     `biscuit-terminal-cli` declares tmux plus three GUI backends. On
     `ubuntu-latest` only tmux is hostable, so the plan's cell requires exactly
@@ -1550,19 +1552,10 @@ class WorkflowBoundaryTests(ValidatorHarness):
 
     @classmethod
     def setUpClass(cls) -> None:
-        today = date.today()
-        metadata = affected_scope.load_metadata(ROOT)
-        environments = affected_scope.load_environments(
-            affected_scope.ENVIRONMENTS_CONFIG, today=today
-        )
-        policy = affected_scope.package_ci_policy(
-            affected_scope.workspace_packages(metadata),
-            runner_labels={environment["runner"] for environment in environments},
-            root=ROOT,
-            today=today,
-        )
-        cls.plan = affected_scope.calculate_scope(
-            ["biscuit-terminal/cli/src/main.rs"], ROOT, metadata, environments, policy
+        # `ci-planner select --resolved-plan -- biscuit-terminal/cli/src/main.rs`,
+        # frozen: the live answer moves with the workspace and the date.
+        cls.plan = json.loads(
+            (FROZEN_PLANS / "biscuit-terminal-cli-l2.json").read_text(encoding="utf-8")
         )
 
     def l2_cell(self) -> dict:
@@ -1578,7 +1571,7 @@ class WorkflowBoundaryTests(ValidatorHarness):
     def row_contract(self) -> dict[str, str]:
         rows = [
             row
-            for row in affected_scope.row_sets(self.plan)["biscuit-terminal"]["test"]
+            for row in self.plan["rows"]["biscuit-terminal"]["test"]
             if (row["package"], row["environment"], row["gate"])
             == (self.PACKAGE, self.ENVIRONMENT, "L2")
         ]
@@ -2071,8 +2064,10 @@ class ShippedRecipeEndToEndTests(unittest.TestCase):
 class AuditEndToEndTests(unittest.TestCase):
     """plan → rows → producer artifacts → `ci-rollup rollup --area` → `verdict --area`.
 
-    Nothing between the plan and the verdict is hand-written: the rows come from
-    `affected_scope.row_sets`, each row's artifact names from the shipped
+    Nothing between the verdict and the rows is hand-written: the rows are the
+    planner's own row sets for each fixture shape, frozen in
+    `frozen_plans/completion/audit-rows.json` and carried in the plan's `rows`
+    as a resolved plan carries them, each row's artifact names from the shipped
     `cell_contract.py`, each record from the shipped `completion.py`, and the
     judgement from the real `ci-rollup` binary through its normal CLI. One
     fixture per area shape the audit must judge (plan Phase 6, AC3, AC6): all
@@ -2164,10 +2159,13 @@ class AuditEndToEndTests(unittest.TestCase):
     def check_cell(self) -> dict:
         return cell_record(gate="check", target_kinds=["lib", "test"], compile_coverage_from="check")
 
-    def write_plan(self, cells: list[dict]) -> Path:
+    def write_plan(self, shape: str, cells: list[dict]) -> Path:
+        """`shape` names the frozen row sets the planner wrote for these cells."""
+        rows = json.loads((FROZEN_PLANS / "audit-rows.json").read_text(encoding="utf-8"))
         plan = plan_document(
             cells=cells,
             packages=[package_record(gates=["lint", "check", "L1", "L2"], tiers=["L1", "L2"])],
+            rows=rows[shape],
         )
         path = self.root / "resolved-plan.json"
         path.write_text(json.dumps(plan), encoding="utf-8")
@@ -2178,7 +2176,7 @@ class AuditEndToEndTests(unittest.TestCase):
     # -- the producers -----------------------------------------------------
 
     def rows(self) -> list[dict]:
-        document = affected_scope.row_sets(self.plan)[self.AREA]
+        document = self.plan["rows"][self.AREA]
         return [row for name in schema.ROW_SET_NAMES for row in document[name]]
 
     def contract(self, row: dict) -> dict[str, str]:
@@ -2286,7 +2284,7 @@ class AuditEndToEndTests(unittest.TestCase):
     # -- the four shapes -----------------------------------------------------
 
     def test_an_all_reused_area_dispatches_nothing_and_is_still_judged(self) -> None:
-        self.write_plan([self.reused_cell()])
+        self.write_plan("reused", [self.reused_cell()])
         self.assertEqual([], self.rows(), "a reused cell creates no execution row")
         rollup, verdict, output = self.audit("skipped")
         self.assertEqual((0, 0), (rollup, verdict), output)
@@ -2294,26 +2292,26 @@ class AuditEndToEndTests(unittest.TestCase):
         # Judged, not waved through: a reused FAILURE blocks with no producer.
         cell = self.reused_cell()
         cell["evidence"]["outcome"] = "fail"
-        self.write_plan([cell])
+        self.write_plan("reused", [cell])
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, output)
         self.assertIn("cell-failed", output)
 
     def test_a_gap_only_area_dispatches_nothing_and_is_still_judged(self) -> None:
-        self.write_plan([self.gap_cell()])
+        self.write_plan("gap", [self.gap_cell()])
         self.assertEqual([], self.rows(), "an accepted gap creates no execution row")
         rollup, verdict, output = self.audit("skipped")
         self.assertEqual((0, 0), (rollup, verdict), output)
         self.assertIn("policy-gap-accepted", output)
         self.assertIn("ACCEPTED GAP", (self.root / "summary.md").read_text(encoding="utf-8"))
 
-        self.write_plan([self.gap_cell(expiry="2020-01-01")])
+        self.write_plan("gap", [self.gap_cell(expiry="2020-01-01")])
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, "an expired gap blocks an area nothing executed in")
         self.assertIn("policy-gap-expired", output)
 
     def test_a_mixed_area_passes_only_with_every_executing_cell_certified(self) -> None:
-        self.write_plan([cell_record(), self.check_cell(), self.reused_cell(), self.gap_cell()])
+        self.write_plan("mixed", [cell_record(), self.check_cell(), self.reused_cell(), self.gap_cell()])
         rows = self.rows()
         self.assertEqual(
             {("L1", "ubuntu-latest"), ("check", "ubuntu-latest")},
@@ -2337,7 +2335,7 @@ class AuditEndToEndTests(unittest.TestCase):
         self.assertIn("claudine/ubuntu-latest/check", output)
 
     def test_a_failing_executing_cell_leaves_no_record_and_blocks_once(self) -> None:
-        self.write_plan([cell_record(), self.reused_cell()])
+        self.write_plan("executing-and-reused", [cell_record(), self.reused_cell()])
         (row,) = self.rows()
         self.assertEqual(1, self.produce(row, failing=True), "a failed test is not certified")
         self.assertFalse((self.artifacts / "completion-claudine-L1-ubuntu-latest").exists())
@@ -2350,7 +2348,7 @@ class AuditEndToEndTests(unittest.TestCase):
         )
 
     def test_a_skipped_producer_over_executing_cells_is_missing_coverage(self) -> None:
-        self.write_plan([cell_record(), self.check_cell(), self.reused_cell()])
+        self.write_plan("executing-check-and-reused", [cell_record(), self.check_cell(), self.reused_cell()])
         self.assertTrue(self.rows(), "the plan executes work in this area")
         _, verdict, output = self.audit("skipped")
         self.assertEqual(2, verdict, output)

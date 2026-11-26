@@ -3117,7 +3117,7 @@ fn a_version_one_receipt_renders_its_measurements_as_unrecorded() {
 
 #[test]
 fn a_check_reused_through_its_l1_receipt_reports_no_test_counts() {
-    // `affected_scope.check_evidence`: a check cell has no receipt of its own,
+    // The planner's `check_evidence`: a check cell has no receipt of its own,
     // so it links the package's L1 receipt without carrying its counts.
     let mut cell = plan_cell_json("claudine", "macos-latest", "check", true);
     cell["evidence"] = serde_json::json!({
@@ -3595,7 +3595,7 @@ fn a_scheduled_gate_that_uploaded_no_status_is_missing_not_absent() {
     assert_eq!(cells[0].origin, Origin::Unproduced);
 }
 
-/// The archive-path guard's cell as `affected_scope.archive_guard_only_selection`
+/// The archive-path guard's cell as the planner's `archive_guard_only_selection`
 /// emits it: one Linux lint cell whose required work is the guard companion and
 /// whose producer skips clippy entirely.
 fn companions_only_lint_cell_json() -> serde_json::Value {
@@ -3732,7 +3732,7 @@ fn a_guard_only_lint_cell_passes_on_its_companion_alone() {
 #[test]
 fn a_check_the_plan_reused_through_its_l1_receipt_expects_no_producer_status() {
     // PR #84: the pushing host's L1 satisfied both areas' macOS check cells
-    // (`affected_scope.check_evidence`), so CI scheduled no macOS job and no
+    // (the planner's `check_evidence`), so CI scheduled no macOS job and no
     // status was uploaded. `status_cells` read that silence as MISSING and
     // blocked the area, while the same reuse on a JUnit-backed tier passed.
     let mut cell = plan_cell_json("claudine", "macos-latest", "check", true);
@@ -4890,47 +4890,76 @@ fn the_shipped_capability_table_names_what_closes_its_l2_gaps() {
     }
 }
 
-/// The first Python interpreter on `PATH` that actually runs.
+/// Removes the variables Cargo sets for the crate under test (`CARGO`,
+/// `CARGO_MANIFEST_DIR`, `CARGO_PKG_*`, …) from a child that runs Cargo.
 ///
-/// Windows ships an App Execution Alias for `python3` that spawns successfully
-/// and then exits non-zero telling the caller to install from the Microsoft
-/// Store, so a `Command::output()` that returns `Ok` is not evidence an
-/// interpreter exists. Only a successful `--version` is.
-fn python_interpreter() -> Option<&'static str> {
-    ["python3", "python"].into_iter().find(|candidate| {
-        std::process::Command::new(candidate)
-            .arg("--version")
-            .output()
-            .is_ok_and(|probe| probe.status.success())
-    })
+/// `ring`'s build script reruns when `CARGO_MANIFEST_DIR` changes, so a
+/// launcher build that inherited them would recompile the planner's TLS stack
+/// on every test run, and again on the next build from a shell.
+fn without_crate_variables(command: &mut std::process::Command) -> &mut std::process::Command {
+    for (name, _) in std::env::vars_os() {
+        let Some(text) = name.to_str() else { continue };
+        let set_by_cargo = text == "CARGO"
+            || text == "OUT_DIR"
+            || ["CARGO_MANIFEST_", "CARGO_PKG_", "CARGO_BIN_", "CARGO_CRATE_", "CARGO_PRIMARY_PACKAGE", "CARGO_TARGET_TMPDIR", "CARGO_RUSTC_CURRENT_DIR"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix));
+        if set_by_cargo {
+            command.env_remove(&name);
+        }
+    }
+    command
 }
 
-/// End to end over the real planner: the shipped `affected_scope.py` writes a
-/// plan and this tool reads it, through the normal invocation path.
+/// The Bash `scripts/ci/ci-planner.sh` runs under, when this host has one.
+///
+/// On Windows that is Git for Windows' `bin\bash.exe` above the `git` on
+/// `PATH`, never `System32\bash.exe`: that one is WSL's, and would run the
+/// launcher under Linux.
+fn launcher_bash() -> Option<PathBuf> {
+    if !cfg!(windows) {
+        return Some(PathBuf::from("bash"));
+    }
+    let git = env::split_paths(&env::var_os("PATH")?)
+        .map(|directory| directory.join("git.exe"))
+        .find(|candidate| candidate.is_file())?;
+    git.ancestors()
+        .skip(1)
+        .flat_map(|top| [top.join("bin").join("bash.exe"), top.join("usr").join("bin").join("bash.exe")])
+        .find(|bash| bash.is_file())
+}
+
+/// End to end over the real planner: `ci-planner`, run through the launcher
+/// every local caller uses, writes a plan and this tool reads it, through the
+/// normal invocation path.
 ///
 /// The unit fixtures build plan JSON by hand, which cannot catch the planner
-/// emitting a shape the reader rejects. Skipped where python3 is unavailable
-/// rather than failing: the Rust suite must still run on a host without it.
+/// emitting a shape the reader rejects. The launcher builds this checkout's
+/// planner with Cargo, or runs the one `BISCUIT_CI_PLANNER` names, so an
+/// archived run never depends on a path fixed at compile time. Skipped on a
+/// Windows host without Git for Windows rather than failing.
 #[test]
 fn the_real_planners_plan_rolls_up() {
-    let Some(python) = python_interpreter() else {
-        eprintln!("no Python interpreter is available; skipping the end-to-end plan fixture");
+    let Some(bash) = launcher_bash() else {
+        eprintln!("no Bash is available to run the planner's launcher; skipping the end-to-end plan fixture");
         return;
     };
     let Some(root) = checkout_root() else {
         eprintln!("the checkout is not present; skipping the end-to-end plan fixture");
         return;
     };
-    let output = std::process::Command::new(python)
+    let output = without_crate_variables(&mut std::process::Command::new(bash))
         .current_dir(&root)
         .args([
-            "scripts/ci/affected_scope.py",
+            "scripts/ci/ci-planner.sh",
+            "calc",
+            "select",
             "--resolved-plan",
             "--",
             "claudine/lib/src/lib.rs",
         ])
         .output()
-        .expect("the probed interpreter must still be runnable");
+        .expect("the planner's launcher must be runnable");
     assert!(
         output.status.success(),
         "the planner failed: {}",
@@ -7499,7 +7528,7 @@ fn a_plan_from_another_schema_generation_is_refused_rather_than_audited() {
         );
         assert!(
             error.contains(&format!("schema_version {version}"))
-                && error.contains("affected_scope.py"),
+                && error.contains("ci-planner select"),
             "{error}"
         );
     }
@@ -7911,7 +7940,7 @@ fn an_old_plan_generation_is_refused_before_its_shape_is_read() {
         let error = format!("{:#}", loaded.expect_err("an old generation is refused"));
         assert!(
             error.contains(&format!("{}: schema_version is {version},", path.display()))
-                && error.contains("affected_scope.py")
+                && error.contains("ci-planner select")
                 && !error.contains("invalid type"),
             "{error}"
         );

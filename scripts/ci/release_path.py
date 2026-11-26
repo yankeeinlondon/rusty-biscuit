@@ -268,7 +268,7 @@ TAG_TEMPLATE = "{{ package }}-v{{ version }}"
 # The temporary first-release allowlist `release-plz.toml` declares. A
 # calculation that names any other package is an error, never a reason to
 # release it. Restoring workspace-wide eligibility edits both.
-APPROVED_RELEASE_SET = frozenset({"git-wt-cli", "sniff-detection-cli", "evidence-client-cli"})
+APPROVED_RELEASE_SET = frozenset({"git-wt-cli", "sniff-detection-cli", "evidence-client-cli", "ci-planner-cli"})
 # GitHub's numeric ID for `CANONICAL_REPOSITORY`, which every evidence-client
 # release document carries (`RepositoryContext::rusty_biscuit`).
 CANONICAL_REPOSITORY_ID = 1131837348
@@ -2536,21 +2536,24 @@ def _recovery_request(runner: Runner, repo: Path, forge: GitHubForge,
 
 def _run_planner(runner: Runner, source: Path, checkout: Path, *argv: str,
                  generation: int | None = None) -> dict[str, Any]:
-    """Main's trusted planner over `checkout`, at the plan `generation` the
-    activation selects; the planner's default (`None`, or
-    `schema.RESOLVED_PLAN_SCHEMA_VERSION` itself) is passed as no flag at all."""
+    """Main's trusted planner (`ci-planner select`) over `checkout`, at the
+    plan `generation` the activation selects; the planner's default (`None`,
+    or `schema.RESOLVED_PLAN_SCHEMA_VERSION` itself) is passed as no flag at
+    all. It runs through main's launcher, which executes the pinned binary
+    `BISCUIT_CI_PLANNER` names (the release workflow installs it) and builds
+    `source`'s planner only on a host that names none."""
     import schema
     clean = {key: value for key, value in _git_env().items() if not (
         key.startswith(("EVIDENCE_R2_", "GIT_CONFIG_", "RELEASE_APP_"))
         or key in {"GITHUB_TOKEN", "GH_TOKEN", "GIT_TOKEN", "ZAI_API_KEY"})}
     default = generation is None or generation == schema.RESOLVED_PLAN_SCHEMA_VERSION
     selected = [] if default else ["--plan-generation", str(generation)]
-    command = [sys.executable, str(source / "scripts/ci/affected_scope.py"), "--repo", str(checkout),
+    command = ["bash", str(source / "scripts/ci/ci-planner.sh"), "calc", "select", "--repo", str(checkout),
                "--resolved-plan", *selected, *argv]
     result = runner.run(command, cwd=source, env=clean)
     if result.returncode != 0:
-        raise ReleasePathError("affected scope", result.stderr.strip() or f"exit {result.returncode}")
-    return load_json(result.stdout, source="affected scope")
+        raise ReleasePathError("ci planner", result.stderr.strip() or f"exit {result.returncode}")
+    return load_json(result.stdout, source="ci planner")
 
 
 def _compare_plan(runner: Runner, repo: Path, client: EvidenceClientRunner, head: str, guard: str,

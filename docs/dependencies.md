@@ -7,6 +7,20 @@
 
 ## Recent Dependency Notes
 
+- `ci-planner/lib` (`ci-planner`) and `ci-planner/cli` (`ci-planner-cli`)
+  are new workspace crates (2026-11-25), the Rust port of
+  `scripts/ci/affected_scope.py`. The library uses `evidence-client`,
+  `biscuit-hash` (`xx_hash` and `sha256`; also its build-dependency, for the
+  embedded implementation digest), `sniff`, `gix` `=0.90.0` (default features off),
+  `toml` 1, `regex` 1, `tempfile` 3, and `thiserror` 2; the CLI adds `clap`
+  and `biscuit-file` (default features off). No new crate enters the
+  workspace graph. See [`ci-planner/docs/overview.md`](../ci-planner/docs/overview.md).
+- `repo-deps` (`scripts/`) adds `ci-planner` and `biscuit-file`
+  (`default-features = false`) to its `local-tools` feature (2026-11-25):
+  the pre-push hook (`ci-push`) plans each reviewed push in process, and
+  `biscuit-file` spells the planned tree's root as Cargo does. Both were
+  already in the workspace graph; `ci-rollup` and the `build-tools` binaries
+  link neither.
 - `release` uses isolated `gix` 0.90, `globset`, `toml` 1,
   `semver`, `pulldown-cmark`, and `serde` to verify a committed release
   edit. `release-guard` serializes its verdict with `serde_json`.

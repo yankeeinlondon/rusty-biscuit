@@ -373,7 +373,7 @@ PY
 
 cmd_smoke() {
     [ $# -eq 5 ] || usage
-    local source=$1 package=$2 target=$3 command=$4 out scratch="" dir binary flag status
+    local source=$1 package=$2 target=$3 command=$4 out scratch="" dir binary flag status compatibility
     mkdir -p "$5"
     out=$(absolute_dir "$5")
     if [ -d "$source" ]; then
@@ -419,9 +419,15 @@ PY
         [ "$status" -eq 0 ] || die "$command $flag exited $status (see $report)"
         [ -n "$output" ] || die "$command $flag printed nothing"
     done
-    if [ "$package" = evidence-client-cli ]; then
-        bounded "$SMOKE_TIMEOUT" "$binary" compatibility </dev/null >"$out/compatibility.json"
-        [ -s "$out/compatibility.json" ] || die "$command compatibility printed nothing"
+    # The pinned tools' compatibility reports, kept for their pin generators.
+    case "$package" in
+        evidence-client-cli) compatibility=(compatibility) ;;
+        ci-planner-cli) compatibility=(compatibility --json) ;;
+        *) compatibility=() ;;
+    esac
+    if [ "${#compatibility[@]}" -gt 0 ]; then
+        bounded "$SMOKE_TIMEOUT" "$binary" "${compatibility[@]}" </dev/null >"$out/compatibility.json"
+        [ -s "$out/compatibility.json" ] || die "$command ${compatibility[*]} printed nothing"
     fi
     if [ "$(uname -s)" = Linux ]; then
         ldd "$binary" >"$out/ldd-$package-$target.txt" 2>&1 || die "ldd failed on $binary"

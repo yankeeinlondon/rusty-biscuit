@@ -402,6 +402,24 @@ packages:
             install: false,
             snap: false,
         }
+    ci-planner-cli:
+        {
+            crate: ci-planner-cli,
+            approved: true,
+            brew: false,
+            uv: false,
+            apt: false,
+            nixpkgs: false,
+            winget: false,
+            chocolatey: false,
+            npm: false,
+            dnf: false,
+            scoop: false,
+            aur: false,
+            binstall: false,
+            install: false,
+            snap: false,
+        }
     claudine:
         {
             crate: claudine,

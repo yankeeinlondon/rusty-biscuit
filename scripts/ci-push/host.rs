@@ -11,16 +11,17 @@ use chrono::NaiveDate;
 use evidence_client::recording::capture::{CheckoutInspector, GitCheckout, HostFacts, HostPlatform};
 use gix::ObjectId;
 
-use super::evidence::{SCOPE_NOTES_REF, ci_environment};
+use super::evidence::ci_environment;
 use super::git::{
     CommandOutput, CommandRunner, GitError, HeadIdentity, Remote, RemoteTipError, Repository,
-    TransportCommand, attach_note,
+    TransportCommand,
 };
 use super::process::{CancelSignal, Cancellation, ChildCommand, Completed, ProcessError, Termination};
 use super::python::PythonSelectionError;
 use super::worktree::{CleanupFailure, CreateError, RuntimeWorktree};
 use super::{
-    BlockReason, Diagnostic, EvidenceStore, PushRequest, PushServices, PushSession, PythonCommand,
+    BlockReason, Diagnostic, EvidenceStore, HookTools, PushRequest, PushServices, PushSession, PythonCommand,
+    SelectionSubmission,
 };
 
 /// Services that read the host `ci-push` runs on. Diagnostics go to stderr
@@ -156,6 +157,18 @@ impl PushSession for HostSession<'_> {
         Ok(self.repository.changed_paths(base, head)?.arguments_file())
     }
 
+    fn tree_of(&mut self, commit: ObjectId) -> Result<ObjectId, GitError> {
+        self.repository.tree(commit)
+    }
+
+    fn select_scope(
+        &mut self,
+        root: &Path,
+        request: &ci_planner::SelectRequest,
+    ) -> Result<ci_planner::Outcome, ci_planner::PlanError> {
+        ci_planner::select(request, &ci_planner::host::FsWorkspace::new(root), &HookTools)
+    }
+
     fn list_pull_requests(&mut self, repository: &str, branch: &str) -> Result<Completed, ProcessError> {
         ChildCommand::new("gh")
             .args([
@@ -211,11 +224,6 @@ impl PushSession for HostSession<'_> {
     fn render_plan(&mut self, plan: &[u8]) -> Result<String> {
         let terminal = self.terminal.get_or_insert_with(Terminal::new);
         crate::ci_plan_render::render_document(plan, terminal)
-    }
-
-    fn publish_scope_note(&mut self, receipt: &[u8], head: ObjectId) -> Result<(), String> {
-        attach_note(&mut self.remote, SCOPE_NOTES_REF, receipt, head).map_err(|error| error.to_string())?;
-        self.remote.push_ref(SCOPE_NOTES_REF).map_err(|error| error.to_string())
     }
 
     fn run_gates(
@@ -335,6 +343,24 @@ impl PushSession for HostSession<'_> {
         Ok(format!("{}@{}", receipt.reference, receipt.commit.0))
     }
 
+    fn submit_selection(
+        &mut self, runtime: &tokio::runtime::Runtime, remote: &str, submission: &SelectionSubmission,
+    ) -> Result<String, evidence_client::EvidenceError> {
+        use evidence_client::inbox;
+        let remote = self.url.as_deref().unwrap_or(remote);
+        let root = self.repository.root();
+        runtime.block_on(async {
+            let git = evidence_client::git_inputs::GixObjects::open(root)?;
+            let prepared = inbox::prepare_selection(
+                &git, &submission.source, &submission.environment, &submission.claim, &submission.selection,
+            )
+            .await?;
+            let transport = evidence_client::inbox_transport::GitInboxTransport::new(root, remote)?;
+            let commit = inbox::submit(&transport, &git, &prepared).await?;
+            Ok(format!("{}@{}", prepared.reference(), commit.0))
+        })
+    }
+
     fn evidence_git(&mut self) -> Result<Arc<dyn evidence_client::GitObjects>, evidence_client::EvidenceError> {
         Ok(Arc::new(evidence_client::git_inputs::GixObjects::open(self.repository.root())?))
     }
@@ -353,6 +379,10 @@ impl PushSession for HostSession<'_> {
 
     fn today(&self) -> NaiveDate {
         chrono::Local::now().date_naive()
+    }
+
+    fn policy_today(&self) -> NaiveDate {
+        chrono::Utc::now().date_naive()
     }
 
     fn cancelled(&self) -> Option<CancelSignal> {

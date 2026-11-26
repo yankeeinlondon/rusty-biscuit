@@ -9,8 +9,9 @@ hosted runners.
 
 The pass is resumable by construction rather than by bookkeeping:
 
-1. One plan is resolved: `affected_scope.py --all --environment
-   windows-latest --environment wsl2-ubuntu` at the pinned revision, which
+1. One plan is resolved: `ci-planner select --all --environment
+   windows-latest --environment wsl2-ubuntu` (through the local launcher,
+   `scripts/ci/ci-planner.sh calc`) at the pinned revision, which
    must be the clean checkout and reachable from `origin/main`. The
    selection is explicit rather than an event's, so it does not follow the
    workflow's triggers; the Linux producer of the WSL2 archives joins the
@@ -109,6 +110,9 @@ EXIT_UNREACHABLE = 255
 EXIT_LOCKED = 75
 
 ROOT = Path(__file__).resolve().parents[2]
+#: Builds this checkout's `ci-planner` (or runs `BISCUIT_CI_PLANNER`) and
+#: passes its arguments through.
+PLANNER_LAUNCHER = ROOT / "scripts/ci/ci-planner.sh"
 
 
 class SeedError(RuntimeError):
@@ -189,7 +193,7 @@ def resolve_plan(
     selected = [] if generation == schema.RESOLVED_PLAN_SCHEMA_VERSION else ["--plan-generation", str(generation)]
     environments = [flag for name in SEED_ENVIRONMENTS.values() for flag in ("--environment", name)]
     subprocess.run(
-        [sys.executable, str(ROOT / "scripts/ci/affected_scope.py"), "--all", *environments,
+        ["bash", str(PLANNER_LAUNCHER), "calc", "select", "--all", *environments,
          "--resolved-plan", *selected, "--plan-out", str(path)],
         cwd=cwd, check=True, stdout=subprocess.DEVNULL, timeout=600,
     )

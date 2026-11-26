@@ -71,7 +71,7 @@ class Refused(Exception):
 def capability(environment: dict[str, Any], name: str) -> bool:
     """Whether an environment can host a capability, boolean or governed object.
 
-    The same rule `affected_scope.capability` applies, restated here because a
+    The same rule `ci_planner::policy::capability` applies, restated here because a
     producer must not import the planner: the planner reads a checkout, and the
     whole point of the plan artifact is that a producer does not.
     """

@@ -111,6 +111,21 @@ jobs:
       - name: Set up the evidence client
         id: setup
         uses: ./.github/actions/setup-evidence-client
+      # The sweep classifies `plans/` (selection bytes, lookup records, and
+      # conflict markers) only in a plan-aware client; one that predates plan
+      # transport cannot tell a cited selection from an unreferenced object,
+      # so it never sweeps. Certification reads no plans and still runs.
+      - name: Require a plan-aware evidence client for the sweep
+        id: plan_aware
+        if: steps.setup.outcome == 'success'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! evidence-client compatibility \
+              | jq -e '.introduced.plan_context == 1 and .introduced.plan_supersession_page == 1 and .introduced.sweep_manifest >= 3' >/dev/null; then
+            echo "::error title=evidence retention::the pinned evidence-client does not classify plans/ (plan_context 1, plan_supersession_page 1, sweep_manifest 3); pin a plan-aware client before sweeping"
+            exit 1
+          fi
       # Every closed pull request, across every page, is certified on each
       # dispatch: maintenance runs only when dispatched, so a recent-window
       # sample would strand a pull request closed before a missed dispatch.
@@ -142,7 +157,7 @@ jobs:
           fi
       # A sweep that cannot read every listing deletes nothing.
       - name: Sweep released revisions and unreferenced blobs
-        if: ${{ !cancelled() && steps.setup.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.setup.outcome == 'success' && steps.plan_aware.outcome == 'success' }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

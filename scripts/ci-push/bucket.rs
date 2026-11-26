@@ -141,6 +141,13 @@ impl Bucket {
         session.submit_evidence(self.runtime()?, remote, bundle)
     }
 
+    /// Submit a selection-only inbox submission.
+    pub(super) fn submit_selection(
+        &self, session: &mut dyn PushSession, remote: &str, submission: &super::SelectionSubmission,
+    ) -> Result<String, EvidenceError> {
+        session.submit_selection(self.runtime()?, remote, submission)
+    }
+
     fn runtime(&self) -> Result<&tokio::runtime::Runtime, EvidenceError> {
         self.runtime
             .as_ref()
