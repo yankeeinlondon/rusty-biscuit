@@ -2,7 +2,7 @@
 kind: feature
 name: blast-radius
 date: 2026-11-26
-status: human-in-the-loop
+status: finalized-spec
 area: tree-hugger
 packages:
   - tree-hugger
@@ -37,9 +37,7 @@ reviewed_by: "codex/gpt-6.2-sol"
 reviewed_on: "2026-11-26"
 review_iterations: 0
 implemented: false
-needs_rulings: true
-required_rulings:
-  - Decide how far to trace references to removed symbols through old import paths.
+needs_rulings: false
 ---
 
 # Spec: Symbol Blast Radius and `hug blast-radius`
@@ -351,8 +349,20 @@ runs at runtime.
   identifies a removed declaration and proves the current lookup has no
   target. For this flag, the evidence tier distinguishes a same-file or
   cross-file binding to the base declaration. A surviving binding to a
-  replacement rules out a dangling result. The amount of old import
-  resolution needed is an [open question](#open-questions).
+  replacement rules out a dangling result.
+- **Removed declarations are traced through the base package, not only the
+  current one.** When a comparison has removals, reconstruct the base
+  package from the pinned base tree (its files, modules, configuration and
+  re-exports) and run the same resolver over it. A surviving use is
+  `dangling` when its written import or path uniquely bound to the removed
+  declaration in the base package and has no binding in the current one.
+  This holds when the declaring file, a module on the route, or a
+  forwarding re-export was itself deleted or moved. A use in a new or edited
+  file is looked up from its module's position in the base package; if that
+  module did not exist there, the use is not dangling. Base analyses come
+  from the same content-addressed store, so the added work is listing the
+  base tree and resolving over it, and it runs only when something was
+  removed.
 - `--depth N` follows dependents up to `N` steps, starting at one by
   default. Traverse only proven edges, and expand each declaration at its
   shortest distance to keep cycles finite. For several shortest paths, use
@@ -749,7 +759,8 @@ file errors retain the available results. Exit `2` for invalid arguments.
    dependents from the index tables.
 5. **Resolution, first pass.** Rust, TypeScript/JavaScript, Python: import
    resolution, field-use occurrences and member access from declared types;
-   `resolved` and `dangling` dependents within the approved removal scope,
+   `resolved` dependents, and `dangling` dependents resolved against the
+   base package,
    `--depth`, and adoption by `hug refs`.
 6. **Resolution, second pass.** Publish a support table for each remaining
    language, then apply the same evidence rules to the forms in its table.
@@ -1038,7 +1049,11 @@ reads are not occurrences, so field dependents were not measured.
   focus-safe spawns.
 - **Reference evidence.** In each first-pass language, fixtures prove a
   direct import, an alias or re-export, local shadowing, and a dangling use
-  from the approved scope. Include a surviving replacement that rules out
+  of a removed declaration, of a declaration whose whole file was deleted,
+  of one whose file was moved, and of one reached through a removed
+  re-export. A use in a file added since the base, in a module the base did
+  not have, is not dangling. A comparison with no removals reads no base
+  package inventory. Include a surviving replacement that rules out
   a dangling match. `hug refs` reports a proven cross-file caller and
   identifies its target in `--callees`. In Rust, include cyclic globs,
   `Type::f` with a separate implementation file, a path inside a macro,
@@ -1087,38 +1102,6 @@ Use the existing measurements to justify the storage and resolver choices.
 
 ## Open Questions
 
-### How far should the report trace a removed symbol's import path?
-
-A caller may still use `read` through an alias after the declaration, its
-file, or a forwarding file disappears. A failed current import proves
-something is missing, but can have several possible historical targets.
-This decision determines when the report can name the removed declaration
-as the cause and how much of the base package it must analyze.
-
-1. **Prove a missing declaration through a surviving module (recommended).**
-   Mark a use `dangling` when the current import or written path still
-   reaches a unique module, the current lookup has no binding, and the
-   corresponding base module uniquely supplied the removed declaration.
-   Follow aliases while the route can still be established. If the route
-   itself disappeared, report limited coverage. **Pros.** Gives direct,
-   actionable evidence using the current inventory and targeted base reads.
-   **Cons.** Can miss real breakages after deleting or moving an entire
-   file or removing an intermediary re-export. Recommend this for the
-   first release because it gives a concrete guarantee without requiring a
-   second package-wide resolver run for every comparison with removals.
-2. **Resolve surviving callers against both package trees.** Reconstruct
-   the base package's modules, configuration, and re-exports. For each
-   surviving use, require a unique old binding and a demonstrably missing
-   current binding. **Pros.** Can prove breakage across removed files,
-   moved modules, and vanished forwarding chains. **Cons.** Adds historical
-   package discovery and analysis. It must also establish when an edited
-   or newly added caller can meaningfully be compared with the old tree.
-
-> **Author's note.** The drafting position favors option 2. Deleting or
-> moving a whole file is the most common way a symbol is removed, and it is
-> exactly the case option 1 reports as limited coverage. The base side's
-> analyses are addressed by content, so most are already stored; the added
-> work is listing the base tree's package and running the resolver over it.
-> A caller that is new or edited is still well defined against the base
-> tree: its written path is looked up from its module's position there, and
-> a module that did not exist in the base gives no dangling result.
+None. Decisions taken while drafting and in review are stated where they
+apply; the measurements behind them are in
+[Spike findings](#spike-findings).
