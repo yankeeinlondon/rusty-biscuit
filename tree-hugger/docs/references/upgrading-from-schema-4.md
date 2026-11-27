@@ -33,8 +33,8 @@ current version, adds an occurrence's optional `import_span` (see
 [Selected import provenance](identity-and-written-names.md#selected-import-provenance)).
 The `--json` envelopes report `schema_version` `{"major":5,"minor":1}`.
 
-Nothing has to be migrated by hand. The persistent cache serves an entry
-only when it and every record in it are exactly the current version, 5.1, so
-an entry written by an earlier version, 5.0 included, is analyzed again on
-first use and rewritten (see
-[Cache Design](../cache-design/robustness.md#schema-versions)).
+Nothing has to be migrated by hand. The schema version is part of the
+persistent cache's key, so an analysis stored by an earlier version, 5.0
+included, is never read: the file is analyzed again on first use and stored
+under the current version (see
+[Cache Design](../cache-design/robustness.md#schema-versions-and-extractor-revisions)).

@@ -57,7 +57,8 @@ The same facts are available as JSON (`hug --json …`) and from Rust
   of a package, filtered by kind, visibility, container or name.
 - **Tooling and scripts**: export declarations as JSON, JSON Lines, TSV,
   Markdown or a ctags file, with stable IDs.
-- **Review and maintenance**: report only the files changed since a branch,
+- **Review and maintenance**: report only the files, or only the
+  declarations, changed since a branch,
   find undocumented or deprecated declarations, measure cyclomatic
   complexity, and find files that have grown too large.
 - **Diagnostics**: lint and syntax checks across all supported languages.
@@ -143,10 +144,13 @@ list is only a negative when the report says it is complete. See
 
 ### The cache
 
-`hug` keeps one cache entry per source file, keyed by the file's path and
+`hug` stores each file's analysis in one SQLite database
+(`~/.tree-hugger.db`, or the path in `TREE_HUGGER_DB`), keyed by the file's
 contents and by the analyzer version, so results are reused only when nothing
-that affects them has changed. A damaged entry is recomputed, never served.
-See [The Persistent Symbol Cache](./cache-design.md).
+that affects them has changed. Because the path is not part of the key, the
+same file in another scan root or checkout reuses the same analysis. A
+damaged analysis is recomputed, never served, and `hug cache` shows, clears
+or dumps the database. See [The Persistent Symbol Cache](./cache-design.md).
 
 ## Where to go next
 
@@ -161,7 +165,7 @@ See [The Persistent Symbol Cache](./cache-design.md).
 | Understand base-type lists | [Declared Type Relations](./type-relations.md) |
 | Find what a file re-exports, in any language | [Re-exports](./reexports.md) |
 | Use complexity metrics | [Cyclomatic Complexity](./cyclomatic-complexity.md) |
-| Understand or clear the cache | [The Persistent Symbol Cache](./cache-design.md) |
+| Understand, locate or clear the cache | [The Persistent Symbol Cache](./cache-design.md) |
 | Change or add a language's queries | [Tree-sitter Queries](./queries.md) |
 | Run or write tests | [Testing](./testing.md) |
 | See what changed between versions | [Release Notes](./release-notes.md) |

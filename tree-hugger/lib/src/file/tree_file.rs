@@ -1895,6 +1895,7 @@ impl TreeFile {
                         && is_in_rust_cfg_test(declaration, &self.source, &mut inner_cfg_test));
                 (is_test, is_deprecated)
             });
+            let symbol_kind = symbol.kind;
             let name_span = text_span_from_code_range(&symbol.range);
             let name_bytes = symbol.range.start_byte..symbol.range.end_byte;
 
@@ -1908,7 +1909,7 @@ impl TreeFile {
             let stable_key = stable_key_with_path(symbol.language, &key_path, kind, qualified_name, sibling_ordinal);
             let mut record = SymbolRecord::with_stable_key(symbol, stable_key);
 
-            record.source.declaration_span = text_span_for_node(anchor);
+            record.source.declaration_span = text_span_for_node(member_declaration(symbol_kind, anchor, name, declaration));
             record.source.name_span = Some(name_span);
             record.source.body_span = body_span;
             record.visibility.is_exported = is_exported;
@@ -2049,6 +2050,30 @@ impl TreeFile {
     /// Returns an error if any planned pass fails.
     pub fn query(&self, query: &SymbolQuery) -> Result<SymbolQueryResult, TreeHuggerError> {
         Ok(crate::analysis::run_query(self, query)?.finish(query))
+    }
+}
+
+/// The node a record's declaration span covers: `anchor`, except for a field
+/// or enum variant captured by its name alone, which covers its whole member
+/// declaration (`name: Type`, `Io(std::io::Error)`, `A = 1`) so an edit to
+/// its type or payload moves the span. A declaration of several names
+/// (`int a, b;`, Go `A, B int`, Swift `case a(Int), b`) is shared by each of
+/// them, as its signature text is: the type they share is written on it.
+fn member_declaration<'tree>(
+    kind: SymbolKind,
+    anchor: Node<'tree>,
+    name: Node<'tree>,
+    declaration: Node<'tree>,
+) -> Node<'tree> {
+    let is_member = matches!(kind, SymbolKind::Field | SymbolKind::EnumVariant);
+    if is_member
+        && anchor.id() == name.id()
+        && declaration.start_byte() <= name.start_byte()
+        && declaration.end_byte() >= name.end_byte()
+    {
+        declaration
+    } else {
+        anchor
     }
 }
 

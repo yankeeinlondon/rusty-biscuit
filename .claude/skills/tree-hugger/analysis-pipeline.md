@@ -10,7 +10,7 @@ post-lookup predicates.
   `SymbolRecord` and staged `FileSymbolIndex`; records, file indexes, CLI
   envelopes and analyzer fingerprints emit `SchemaVersion::CURRENT` (the module
   keeps its historical `v2` name). Records carry no timestamps, so output and
-  cache entries are byte-identical across runs; the container is
+  stored sections are byte-identical across runs; the container is
   `identity.container_name`
 
 ## Pipeline
@@ -86,6 +86,53 @@ post-lookup predicates.
   directories are never opened, so they no longer fail the scan. Tests compare
   each literal with the same pattern bracketed (`src/lib.r[s]`, forces the
   walk): `filters::literal_positional_paths_select_what_the_walker_selects`.
+- **Comparison facts** (`change/facts.rs`, re-exported from `change`):
+  `Capability::Comparison` (prerequisite `Declarations`) sets
+  `FileSymbolIndex::comparison` (`#[serde(skip)]`; `None` = not computed;
+  `coverage::project` clears it; `record_passes_suffice` never widens it
+  without a parse). `run_indexed` builds it before `records_from` consumes the
+  definitions: `facts::from_definitions` reuses the run when the query
+  selects every kind (`MetadataSelection::ALL`, so every doc comment is
+  read), else `facts::extract` runs its own definitions pass. One
+  `DeclarationFacts` per extracted symbol in record order, with the record's
+  ordinal rule. The owned node is the larger of anchor/declaration, climbed
+  through Python `decorated_definition`, ECMAScript `export_statement` and
+  C++ `template_declaration`, plus a Rust item's outer attribute run. The
+  walk frames node kinds and length-prefixed leaf kind+text; it skips
+  comments (`kind` contains `comment`), zero-width leaves and ECMAScript `;`,
+  leaves the name out of the header, switches to the body stream inside the
+  body range (`callable_body`, an initializer's `value`/`right`, else
+  `body_node_for_declaration`; none for enum variants), and drops every
+  nested item/member range with its doc ranges; a node that lost a child
+  drops its anonymous `,`/`;` children and, if nothing else remains, its own
+  frame. Doc ranges come from `extract::doc_comment_nodes` (the comments
+  `extract_doc_comment` reads, or the Python docstring statement) and Rust
+  `#[doc]` attributes. Rust impl members fold `impl_trait` (trait tokens) and
+  `context` (impl header minus trait and body) into the header. Any
+  `ERROR`/`MISSING` node gives `Unanalyzable` with its byte.
+  `comparison_facts` (L1) pins the fingerprint invariants.
+- **Symbol comparison** (`change/matching.rs`, `change/compare.rs`):
+  `compare_changes` preflights with `StatusPolicy::Symbols`, captures both
+  sides, and pairs exact moves (a unique delete/add pair with the same language
+  and BLAKE3 of the bytes) before analysis. Base blobs and current bytes both
+  become `SourceFile::from_historical_bytes`. Current bytes first pass
+  through Sniff's `EolReader::to_git`. When it converts them, the facts come
+  from a separate Git-form `SourceFile`, which has its own cache key, and
+  `CrMap` maps offsets back to raw: a start lands after a removed CR, an end
+  before it. Records always come from the raw bytes. Matching runs per tier
+  (`Primary` items and members; `Local` only when `may_select_scope` admits
+  locals). Within each (kind, qualified_name, impl_trait) group it pairs in
+  this order:
+  1. equal header+body, ties broken by docs+text, then docs, then text, then
+     source order;
+  2. equal header;
+  3. the rest in source order.
+
+  Classes are ordered signature, body, docs, and `formatting` appears alone.
+  A rename hint needs a unique removed/added pair with the same kind,
+  matched parent, impl trait, context and a significant body fingerprint.
+  File-level hunks are the Histogram diff of `file_atoms`. An `Unanalyzable`
+  side is a `ChangeFileError` with no symbol changes for that file.
 - **Re-exports** (`analysis/reexports/`, types in
   `shared/schema_v2/reexports.rs`): `Capability::Reexports` (prerequisite
   `Declarations`; `Diagnostics` requires it) makes `run_indexed` call
@@ -173,9 +220,9 @@ post-lookup predicates.
   undefined for repeats), makes `constructor_fields` return `Err(field)`, reported as `rebound_binding` only when that table
   is returned. Tests: `tests/l1/symbols_reexports_<lang>.rs` plus the
   16-language guard in `symbols_reexports.rs`. `work_counters().reexport_extractions` proves
-  one extraction per analysis and none without the capability. The cache entry
-  writes a required, nullable `reexports` key and `imports[].reexported`;
-  `StoredEntry::validate` refuses a report without the capability (or the
+  one extraction per analysis and none without the capability. The cache's
+  Imports section stores the optional report and `imports[].reexported`;
+  `symbol_cache::assemble` refuses a report without the capability (or the
   reverse) and a marker without it, and `cache/stored_reexports.rs`
   (`validate_reexports`) refuses state/limits/language disagreement, spans
   outside the file, out-of-order entries or limits, form-vs-name
@@ -212,8 +259,8 @@ post-lookup predicates.
   shared with diagnostics through `references_from_captures`), builds
   `OccurrenceSyntax` from the definitions' nodes **before** `records_from`
   consumes them (records align 1:1 with definitions, so index = record), then
-  `resolve(&index.symbols)` before unselected records are dropped. The cache
-  entry stores both lists (required keys; non-empty only under `occurrences`).
+  `resolve(&index.symbols)` before unselected records are dropped. The cache's
+  Occurrences section stores both lists, and exists only under `occurrences`.
   `LanguageRules::for_language` resolves only Rust and TS/JS (`Ecma { typed }`);
   other languages get `NameOnly`/`Unresolved` over every same-named record and
   every region `Limited(unsupported_language)`; their declaration tokens are

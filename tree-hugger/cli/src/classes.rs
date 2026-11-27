@@ -108,6 +108,9 @@ pub(crate) struct ClassSummary {
     /// Constant records were not selected.
     pub(crate) static_fields: Vec<FieldData>,
     pub(crate) instance_fields: Vec<FieldData>,
+    /// `--changed`: the container did not change and is shown only for a
+    /// changed member. It has no change metadata and is not counted.
+    pub(crate) context_only: bool,
 }
 
 impl ClassSummary {
@@ -187,9 +190,27 @@ pub(crate) fn summarize(records: &[SymbolRecord], selection: &ClassSelection) ->
             instance_methods,
             static_fields,
             instance_fields,
+            context_only: false,
         });
     }
     summaries
+}
+
+/// Keeps, under `--changed`, the summaries whose container or a displayed
+/// member `changed`: only changed members stay displayed, and an unchanged
+/// container stays as context for them, without its field lists.
+pub(crate) fn retain_changed(summaries: &mut Vec<ClassSummary>, changed: impl Fn(&SymbolRecord) -> bool) {
+    summaries.retain_mut(|summary| {
+        summary.static_methods.retain(&changed);
+        summary.instance_methods.retain(&changed);
+        if changed(&summary.container) {
+            return true;
+        }
+        summary.context_only = true;
+        summary.static_fields.clear();
+        summary.instance_fields.clear();
+        !summary.static_methods.is_empty() || !summary.instance_methods.is_empty()
+    });
 }
 
 /// A member without an instance (`SymbolInfo::is_static` in the v1 view).

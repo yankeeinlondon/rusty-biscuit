@@ -659,7 +659,7 @@ fn selectors_never_reach_the_cache_entry() {
         assert_eq!(root_id, sub_id, "same ID for {root_name}");
         assert_eq!(root_name.strip_prefix("sub/"), Some(sub_name.as_str()), "only the prefix differs");
     }
-    assert_eq!(crate::cache_entries(scratch.temp.path()).len(), 1, "one entry");
+    assert_eq!(crate::stored_analyses(scratch.temp.path()).len(), 1, "one analysis");
 }
 
 /// Parameters bound by a pattern (Rust tuple and `_`, TypeScript and

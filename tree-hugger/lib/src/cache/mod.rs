@@ -6,10 +6,18 @@ use std::time::Duration;
 use biscuit_hash::blake3_hash;
 use serde::{Deserialize, Serialize};
 
+pub mod database;
+mod sections;
+mod storage;
+mod store;
 mod stored_evidence;
 mod stored_reexports;
 mod symbol_cache;
+#[doc(hidden)]
+pub mod testing;
 
+pub use storage::EncodeError;
+pub use store::{SectionKind, StoreError};
 pub use symbol_cache::{
     CacheLookup, CacheMiss, CachedQueryResult, FingerprintInputs, SymbolCache,
 };
@@ -422,120 +430,23 @@ impl InProcessCache {
     }
 }
 
-/// Distinguishes the temporary files of concurrent writers in one process
-/// (the process ID distinguishes processes).
-static NEXT_TEMPORARY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Persistent on-disk cache for cross-invocation caching.
-///
-/// Stores serialized cache entries under a tool-owned user cache directory.
-/// Entries are keyed by project identity and file fingerprint. Any mismatch
-/// in the fingerprint causes recomputation.
-#[derive(Debug)]
-pub struct PersistentCache {
-    cache_dir: PathBuf,
-    enabled: bool,
-}
-
-impl PersistentCache {
-    /// Opens or creates the persistent cache at the given directory.
-    pub fn open(cache_dir: PathBuf, enabled: bool) -> Self {
-        if enabled && !cache_dir.exists() {
-            let _ = std::fs::create_dir_all(&cache_dir);
-        }
-        Self { cache_dir, enabled }
-    }
-
-    /// Opens the default user cache directory for tree-hugger.
-    pub fn default_cache(project_id: &str, enabled: bool) -> Self {
-        let cache_dir = std::env::temp_dir()
-            .join("tree-hugger")
-            .join("cache")
-            .join(project_id);
-        Self::open(cache_dir, enabled)
-    }
-
-    /// Reads a cached entry by key; a missing, unreadable or undecodable
-    /// entry is `None`.
-    pub fn get<T: for<'de> Deserialize<'de>>(&self, key: &str) -> Option<T> {
-        let bytes = self.get_bytes(key).ok()??;
-        serde_json::from_slice(&bytes).ok()
-    }
-
-    /// Reads the raw bytes of the entry for `key`: `Ok(None)` when there is
-    /// no entry or the cache is disabled.
-    ///
-    /// ## Errors
-    ///
-    /// Returns any I/O error other than a missing file.
-    pub fn get_bytes(&self, key: &str) -> std::io::Result<Option<Vec<u8>>> {
-        if !self.enabled {
-            return Ok(None);
-        }
-        match std::fs::read(self.entry_path(key)) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error),
-        }
-    }
-
-    /// Writes a cache entry atomically: the bytes go to a temporary file in
-    /// the entry's directory, which is then renamed over the entry.
-    ///
-    /// A reader sees either the previous entry or the complete new one, never
-    /// a partial write. When several writers race, the last rename wins.
-    ///
-    /// ## Errors
-    ///
-    /// Returns an error when the directory, the temporary file or the rename
-    /// fails; the temporary file is removed and the previous entry is left as
-    /// it was.
-    pub fn put<T: Serialize>(&self, key: &str, value: &T) -> Result<(), CacheError> {
-        if !self.enabled {
-            return Ok(());
-        }
-        let bytes = serde_json::to_vec(value)?;
-        let path = self.entry_path(key);
-        let directory = path.parent().unwrap_or(&self.cache_dir);
-        std::fs::create_dir_all(directory)?;
-        let temporary = directory.join(format!(
-            "{key}.{}.{}.tmp",
-            std::process::id(),
-            NEXT_TEMPORARY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-        let written = std::fs::write(&temporary, bytes).and_then(|()| std::fs::rename(&temporary, &path));
-        if let Err(error) = written {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(error.into());
-        }
-        Ok(())
-    }
-
-    /// Invalidates a specific entry.
-    pub fn invalidate(&self, key: &str) {
-        let path = self.entry_path(key);
-        let _ = std::fs::remove_file(&path);
-    }
-
-    /// Invalidates all entries.
-    pub fn invalidate_all(&self) {
-        let _ = std::fs::remove_dir_all(&self.cache_dir);
-    }
-
-    fn entry_path(&self, key: &str) -> PathBuf {
-        // Shard by first two chars of key to avoid too many files in one dir
-        let shard = if key.len() >= 2 { &key[..2] } else { "00" };
-        self.cache_dir.join(shard).join(format!("{key}.json"))
-    }
-}
-
-/// Errors that can occur when interacting with the persistent cache.
+/// Why the persistent cache could not store an analysis, or has no
+/// database path. The analysis itself is complete either way.
 #[derive(Debug, thiserror::Error)]
 pub enum CacheError {
-    #[error("IO error: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("Serialization error: {0}")]
-    Serialization(#[from] serde_json::Error),
+    /// No usable database path ([`database::configured_db_path`]).
+    #[error("database path: {0}")]
+    Path(String),
+    /// The database could not be opened, read or written.
+    #[error("{0}")]
+    Store(#[from] StoreError),
+    /// The analysis has no path-free stored form.
+    #[error("encoding the analysis: {0}")]
+    Encode(#[from] EncodeError),
+    /// Concurrent writers kept storing coverage incomparable with this
+    /// one's after this many attempts; the stored analysis is theirs.
+    #[error("write contended after {0} attempts")]
+    Contended(u32),
 }
 
 /// Cached file-level snapshot (L2 foundation, backward-compatible).
@@ -593,6 +504,7 @@ impl From<SymbolSnapshot> for FileSymbolIndex {
             occurrences: Vec::new(),
             reference_coverage: Vec::new(),
             reexports: None,
+            comparison: None,
         }
     }
 }
@@ -833,12 +745,6 @@ mod tests {
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("\"hit\":true"));
         assert!(json.contains("\"pass\":\"Parse\""));
-    }
-
-    #[test]
-    fn persistent_cache_disabled_returns_none() {
-        let cache = PersistentCache::open(PathBuf::from("/tmp/test-cache-5"), false);
-        assert!(cache.get::<SymbolSnapshot>("key").is_none());
     }
 
     #[test]

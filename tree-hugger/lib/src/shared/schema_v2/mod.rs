@@ -111,6 +111,11 @@ pub struct FileSymbolIndex {
     /// report with no entries.
     #[serde(default, deserialize_with = "facets::present", skip_serializing_if = "Option::is_none")]
     pub reexports: Option<ReexportReport>,
+    /// The file's comparison facts, over the whole file whatever kinds are
+    /// selected; present exactly when `Capability::Comparison` was computed.
+    /// Never serialized, so the index JSON is the same with or without it.
+    #[serde(skip)]
+    pub comparison: Option<crate::change::ComparisonFacts>,
 }
 
 /// Deterministic stable symbol key used to derive `SymbolId`.

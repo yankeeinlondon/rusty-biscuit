@@ -141,7 +141,9 @@ The `.context` capture provides the full AST node for extracting:
 - Function signatures (parameters, return type)
 - Type metadata (fields, variants, generics)
 - Doc comments
-- The record's `declaration_span`
+- The record's `declaration_span` (a `Field` or `EnumVariant` captured
+  without one spans its declaration node instead of the name:
+  `member_declaration` in `file/tree_file.rs`)
 
 Without a context capture, the declaration is found by walking up from the
 name (`resolve_declaration_node`, `file/extract/declaration.rs`) to the

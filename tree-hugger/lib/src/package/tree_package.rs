@@ -187,7 +187,7 @@ pub fn find_package_root(start: &Path, git_root: &Path) -> PathBuf {
 }
 
 /// Package manifest file names to check for.
-const MANIFESTS: &[&str] = &[
+pub(crate) const MANIFESTS: &[&str] = &[
     "Cargo.toml",
     "package.json",
     "go.mod",

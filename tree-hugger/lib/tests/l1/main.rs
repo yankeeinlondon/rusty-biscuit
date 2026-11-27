@@ -7,11 +7,16 @@
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
 mod adapter_tests;
+mod cache_store;
 mod cache_tests;
+mod change_compare;
+mod changed_capture;
+mod comparison_facts;
 mod corpus_tests;
 mod file_identity;
 mod lint_diagnostics;
 mod lint_severity_registry;
+mod manifest_loaders;
 mod phase1_diagnostics;
 mod phase6_neovim_query_reuse;
 mod query_compile;
@@ -40,6 +45,7 @@ mod symbols_occurrences;
 mod symbols_header;
 mod symbols_kind_coverage;
 mod symbols_kinds;
+mod symbols_member_spans;
 mod symbols_member_wrappers;
 mod symbols_metrics;
 mod symbols_owner_identity;

@@ -23,6 +23,11 @@ use biscuit_test_harness::{TerminalHarness, strip_ansi};
 /// command line (`HUG-BEGIN <id>`) never reads as the printed marker
 /// (`HUG-BEGIN-<id>`). The id carries the process id and a per-process
 /// counter, so no other report on a shared pane prints the same marker.
+///
+/// The begin marker follows an empty line. A typed line that exactly fills
+/// the pane is soft-wrapped, and tmux's joined capture (`-J`) appends the
+/// next printed row to it; the empty row absorbs that join, so the marker
+/// stays a row of its own whatever the paths in the command add up to.
 pub struct ReportMarkers {
     id: String,
 }
@@ -51,7 +56,7 @@ impl ReportMarkers {
     /// `command` wrapped in the shell commands that print the markers.
     pub fn wrap(&self, command: &str) -> String {
         format!(
-            "printf '%s-%s\\n' HUG-BEGIN {id}; {command}; printf '%s-%s\\n' HUG-END {id}\n",
+            "printf '\\n%s-%s\\n' HUG-BEGIN {id}; {command}; printf '%s-%s\\n' HUG-END {id}\n",
             id = self.id,
         )
     }

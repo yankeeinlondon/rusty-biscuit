@@ -963,8 +963,8 @@ fn optional_and_tagged_eval_keep_established_callers() {
 fn a_stored_written_path_the_source_does_not_write_is_recomputed() {
     let scratch = Scratch::new(&[("paths.rs", "struct S;\nimpl S {\n    fn h() {}\n    fn f() { Self::h(); }\n}\n")]);
     let id = declaration_id(&refs_json(&scratch, &["paths.rs#S::f", "paths.rs"]));
-    let entry = crate::cache_upgrade::only_entry(scratch.temp.path());
-    let written = crate::cache_upgrade::read_json(&entry);
+    let entry = scratch.db();
+    let written = tree_hugger::cache::testing::read_entry(&entry);
     let mut edited = written.clone();
     let occurrence = edited["occurrences"]
         .as_array_mut()
@@ -974,16 +974,15 @@ fn a_stored_written_path_the_source_does_not_write_is_recomputed() {
         .expect("the `h` call");
     assert_eq!(occurrence["target"]["qualified_name"], "Self::h");
     occurrence["target"]["qualified_name"] = Value::String("Other::h".into());
-    let edited = serde_json::to_string(&edited).expect("serialize");
 
     for format in [None, Some("--json")] {
-        std::fs::write(&entry, &edited).expect("write the edited entry");
+        tree_hugger::cache::testing::write_entry(&entry, &edited);
         let mut args: Vec<&str> = format.into_iter().collect();
         args.extend(["--verbose", "refs", "--id", &id, "--callees", "paths.rs"]);
         let output = scratch.hug(&args);
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains("inconsistent entry: an occurrence whose written path is not the source text ending at its name"),
+            stderr.contains("inconsistent stored analysis: an occurrence whose written path is not the source text ending at its name"),
             "{format:?}: {stderr}"
         );
         assert!(stderr.contains("cache: 0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{format:?}: {stderr}");
@@ -1010,8 +1009,8 @@ fn a_stored_written_path_the_source_does_not_write_is_recomputed() {
 fn a_deleted_written_path_is_recomputed_for_callees() {
     let scratch = Scratch::new(&[("lost.rs", "fn g() { other::external(); }\n")]);
     refs_json(&scratch, &["g", "lost.rs"]);
-    let entry = crate::cache_upgrade::only_entry(scratch.temp.path());
-    let mut edited = crate::cache_upgrade::read_json(&entry);
+    let entry = scratch.db();
+    let mut edited = tree_hugger::cache::testing::read_entry(&entry);
     let occurrence = edited["occurrences"]
         .as_array_mut()
         .expect("occurrences")
@@ -1020,16 +1019,15 @@ fn a_deleted_written_path_is_recomputed_for_callees() {
         .expect("the `external` call");
     assert_eq!(occurrence["target"]["qualified_name"], "other::external");
     occurrence["target"]["qualified_name"] = Value::Null;
-    let edited = serde_json::to_string(&edited).expect("serialize");
 
     for format in [None, Some("--json")] {
-        std::fs::write(&entry, &edited).expect("write the edited entry");
+        tree_hugger::cache::testing::write_entry(&entry, &edited);
         let mut args: Vec<&str> = format.into_iter().collect();
         args.extend(["--verbose", "refs", "g", "--callees", "lost.rs"]);
         let output = scratch.hug(&args);
         let stderr = stderr_of(&output);
         assert!(
-            stderr.contains("inconsistent entry: an occurrence whose written path disagrees with its stored start"),
+            stderr.contains("inconsistent stored analysis: an occurrence whose written path disagrees with its stored start"),
             "{format:?}: {stderr}"
         );
         assert!(stderr.contains("cache: 0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{format:?}: {stderr}");
@@ -1408,9 +1406,7 @@ fn null_assertion_invocations_are_callees_and_callers() {
         args.push(file);
         // The selector lookup above wrote the entries; remove them so this
         // run is cold.
-        for entry in crate::cache_entries(scratch.temp.path()) {
-            std::fs::remove_file(entry).expect("remove an entry");
-        }
+        crate::clear_cache(&scratch);
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
@@ -1767,9 +1763,7 @@ fn unreported_and_compound_declaration_names_are_never_references() {
     for (file, incoming, suggestions, declared) in &expected {
         let id = declaration_id(&refs_json(&scratch, &["A", file, "--no-cache"]));
         let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
-        for entry in crate::cache_entries(scratch.temp.path()) {
-            std::fs::remove_file(entry).expect("remove an entry");
-        }
+        crate::clear_cache(&scratch);
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
@@ -1863,9 +1857,7 @@ fn check_contextual_syntax_marker(key: &str) {
     for (file, name, suggestions, markers) in expected.iter().filter(|(file, name, _, _)| format!("{file}:{name}") == key) {
         let id = declaration_id(&refs_json(&scratch, &[name, file, "--no-cache"]));
         let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
-        for entry in crate::cache_entries(scratch.temp.path()) {
-            std::fs::remove_file(entry).expect("remove an entry");
-        }
+        crate::clear_cache(&scratch);
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
@@ -1938,9 +1930,7 @@ fn qualified_java_annotations_and_services_are_suggestions_not_imports() {
     for (file, name, suggestions) in &expected {
         let id = declaration_id(&refs_json(&scratch, &[name, file, "--no-cache"]));
         let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
-        for entry in crate::cache_entries(scratch.temp.path()) {
-            std::fs::remove_file(entry).expect("remove an entry");
-        }
+        crate::clear_cache(&scratch);
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
@@ -2054,9 +2044,7 @@ fn bare_initializers_are_suggestions_and_shell_declaration_operands_are_not() {
     for (file, name, suggestions, absent) in &expected {
         let id = declaration_id(&refs_json(&scratch, &[name, file, "--no-cache"]));
         let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
-        for entry in crate::cache_entries(scratch.temp.path()) {
-            std::fs::remove_file(entry).expect("remove an entry");
-        }
+        crate::clear_cache(&scratch);
         let cold = scratch.hug(&args);
         assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
         let cold = json_of(&stdout_of(cold, &args));
@@ -2134,9 +2122,7 @@ fn commented_defaults_show_their_real_values_in_the_reference_header() {
         let args = ["--verbose", "--plain", "refs", "--id", id.as_str(), file];
         // An earlier callable's run wrote this file's entry; remove it so
         // this run is cold.
-        for entry in crate::cache_entries(scratch.temp.path()) {
-            std::fs::remove_file(entry).expect("remove an entry");
-        }
+        crate::clear_cache(&scratch);
         for (run, served) in [("cold", "0 hits, 0 partial hits, 1 misses"), ("warm", "1 hits, 0 partial hits, 0 misses")] {
             let output = scratch.hug(&args);
             assert!(stderr_of(&output).contains(served), "{file} `{name}` {run}: {}", stderr_of(&output));
@@ -2272,9 +2258,7 @@ fn export_clause_names_are_never_references() {
         for (name, established, absent) in &expected {
             let id = declaration_id(&refs_json(&scratch, &[name, file, "--no-cache"]));
             let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
-            for entry in crate::cache_entries(scratch.temp.path()) {
-                std::fs::remove_file(entry).expect("remove an entry");
-            }
+            crate::clear_cache(&scratch);
             let cold = scratch.hug(&args);
             assert!(stderr_of(&cold).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{file}: {}", stderr_of(&cold));
             let cold = json_of(&stdout_of(cold, &args));
@@ -2381,9 +2365,7 @@ fn commented_imports_keep_their_bindings_in_every_report() {
     ];
     for pass in ["cold", "warm"] {
         if pass == "cold" {
-            for entry in crate::cache_entries(scratch.temp.path()) {
-                std::fs::remove_file(entry).expect("remove an entry");
-            }
+            crate::clear_cache(&scratch);
         }
         for (file, entries) in &expected_imports {
             let json = json_of(&scratch.stdout(&["--json", "imports", file]));
@@ -2434,9 +2416,7 @@ fn commented_imports_keep_their_bindings_in_every_report() {
             let id = declaration_id(&refs_json(&scratch, &[method, file]));
             let args = ["--verbose", "--json", "refs", "--id", id.as_str(), file];
             if pass == "cold" {
-                for entry in crate::cache_entries(scratch.temp.path()) {
-                    std::fs::remove_file(entry).expect("remove an entry");
-                }
+                crate::clear_cache(&scratch);
             }
             let output = scratch.hug(&args);
             let stderr = stderr_of(&output);
@@ -2520,7 +2500,7 @@ fn commented_swift_generic_calls_survive_id_selected_reports() {
             let selected = if direction == "--callees" { "generic.swift#run" } else { "generic.swift#C" };
             let discovered = refs_json(&scratch, &[selected, "generic.swift"]);
             let id = declaration_id(&discovered);
-            for entry in crate::cache_entries(scratch.temp.path()) { std::fs::remove_file(entry).expect("clear discovery cache"); }
+            crate::clear_cache(&scratch);
             for warm in [false, true] {
                 let mut args = vec!["--verbose"];
                 if json { args.push("--json"); }
@@ -2567,7 +2547,7 @@ fn check_type_only_import_reports(selected: &str) {
         let discovered = refs_json(&scratch, &[name, "imports.ts"]);
         let id = declaration_id(&discovered);
         for direction in ["all", "--callers", "--callees"] {
-            for entry in crate::cache_entries(scratch.temp.path()) { std::fs::remove_file(entry).expect("clear discovery cache"); }
+            crate::clear_cache(&scratch);
             for warm in [false, true] {
                 let mut args = vec!["--verbose", "--json", "refs", "--id", id.as_str()];
                 if direction != "all" { args.push(direction); }
@@ -2611,7 +2591,7 @@ fn check_type_only_import_callers_text(selected: &str) {
         let scratch = Scratch::new(&[("imports.ts", &source)]);
         let id = declaration_id(&refs_json(&scratch, &[name, "imports.ts"]));
         for direction in ["--callers", "--callees"] {
-            for entry in crate::cache_entries(scratch.temp.path()) { std::fs::remove_file(entry).expect("clear cache"); }
+            crate::clear_cache(&scratch);
             for warm in [false, true] {
                 let args = ["--verbose", "--plain", "refs", "--id", id.as_str(), direction, "imports.ts"];
                 let output = scratch.hug(&args);
@@ -2645,9 +2625,7 @@ fn check_semantic_name_reports(selected: &str) {
             .find(|symbol| symbol["identity"]["name"] == declaration && symbol["kind"] == "Function")
             .expect("declared function")["id"].as_str().expect("ID").to_string();
         for direction in ["all", "--callers", "--callees"] {
-            for entry in crate::cache_entries(scratch.temp.path()) {
-                std::fs::remove_file(entry).expect("clear discovery cache");
-            }
+            crate::clear_cache(&scratch);
             for warm in [false, true] {
                 let mut args = vec!["--verbose", "--json", "refs", "--id", id.as_str()];
                 if direction != "all" { args.push(direction); }
@@ -2689,7 +2667,7 @@ fn outgoing_import_and_local_provenance_keeps_cold_warm_reports_distinct() {
         let id = declaration_id(&refs_json(&scratch, &["run", file]));
         for direction in ["all", "--callers", "--callees"] {
             for json in [false, true] {
-                for entry in crate::cache_entries(scratch.temp.path()) { std::fs::remove_file(entry).expect("clear cache"); }
+                crate::clear_cache(&scratch);
                 for warm in [false, true] {
                     let mut args = vec!["--verbose", if json { "--json" } else { "--plain" }, "refs", "--id", id.as_str()];
                     if direction != "all" { args.push(direction); }
@@ -2737,8 +2715,8 @@ fn check_corrupted_import_consumers(file: &str, source: &str) {
         .find(|symbol| symbol["identity"]["name"] == "f").expect("function");
     let id = function["id"].as_str().expect("ID");
     assert_eq!(function["semantics"]["is_recursive"], "Unknown");
-    let entry = crate::cache_upgrade::only_entry(scratch.temp.path());
-    let written = crate::cache_upgrade::read_json(&entry);
+    let entry = scratch.db();
+    let written = tree_hugger::cache::testing::read_entry(&entry);
     for edit in ["deleted imports", "lost original", "changed module"] {
         let mut changed = written.clone();
         match edit {
@@ -2748,7 +2726,7 @@ fn check_corrupted_import_consumers(file: &str, source: &str) {
             _ => unreachable!(),
         }
         for report in ["imports JSON", "imports text", "full index", "refs JSON", "refs text"] {
-            std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("restore and edit");
+            tree_hugger::cache::testing::write_entry(&entry, &changed);
             let args = match report {
                 "imports JSON" => vec!["--verbose", "--json", "imports", file],
                 "imports text" => vec!["--verbose", "--plain", "imports", file],
@@ -2839,8 +2817,8 @@ fn check_producer_import_inventory_consumers(case: InventoryCliCase, edit: &str)
         assert_eq!(imports.iter().map(|i| i["source"].as_str().expect("module")).collect::<Vec<_>>(), modules);
         let id = full["indexes"][0]["symbols"].as_array().expect("symbols").iter()
             .find(|s| s["identity"]["name"] == "f").expect("function")["id"].as_str().expect("ID");
-        let entry = crate::cache_upgrade::only_entry(scratch.temp.path());
-        let saved = crate::cache_upgrade::read_json(&entry);
+        let entry = scratch.db();
+        let saved = tree_hugger::cache::testing::read_entry(&entry);
         let point = |byte: usize| { let before = &source[..byte]; serde_json::json!({"line":before.matches('\n').count()+1,"column":byte-before.rfind('\n').map_or(0, |at| at+1)+1}) };
             let mut changed = saved.clone();
             match edit {
@@ -2849,7 +2827,7 @@ fn check_producer_import_inventory_consumers(case: InventoryCliCase, edit: &str)
                 "boundary" => { changed["imports"][0]["statement_span"]["end_byte"] = serde_json::json!(source.len()); changed["imports"][0]["statement_span"]["end"] = point(source.len()); }
                 "role" => {
                     let start = source.rfind("f(").expect("function"); let span = serde_json::json!({"start_byte":start,"end_byte":start+1,"start":point(start),"end":point(start+1)});
-                    changed["imports"].as_array_mut().expect("imports").push(serde_json::json!({"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null}}));
+                    changed["imports"].as_array_mut().expect("imports").push(serde_json::json!({"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null},"reexported":false}));
                 }
                 _ => unreachable!(),
             }
@@ -2862,7 +2840,7 @@ fn check_producer_import_inventory_consumers(case: InventoryCliCase, edit: &str)
             for report in reports {
                 let mut uncached = report.clone(); uncached.insert(2, "--no-cache");
                 let expected = scratch.stdout(&uncached);
-                std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+                tree_hugger::cache::testing::write_entry(&entry, &changed);
                 let mut args = vec!["--verbose"]; args.extend_from_slice(&report);
                 for warm in [false, true] {
                     let output = scratch.hug(&args);
@@ -2911,7 +2889,7 @@ fn check_java_single_segment_import(prefix: &str) {
     let source = format!("{prefix}\nclass p {{ void f() {{ p x; }} }}"); let scratch = Scratch::new(&[("single.java", &source)]);
     let discovery = refs_json(&scratch, &["p", "single.java", "--no-cache"]); let id = declaration_id(&discovery);
     for format in ["--json", "--plain"] {
-        for entry in crate::cache_entries(scratch.temp.path()) { std::fs::remove_file(entry).expect("clear cache"); }
+        crate::clear_cache(&scratch);
         let args = ["--verbose", format, "imports", "single.java"];
         for warm in [false, true] {
             let output = scratch.hug(&args); let stderr = stderr_of(&output); let text = stdout_of(output, &args);
@@ -2923,7 +2901,7 @@ fn check_java_single_segment_import(prefix: &str) {
     }
     for direction in [None, Some("--callers"), Some("--callees")] {
         for format in ["--json", "--plain"] {
-            for entry in crate::cache_entries(scratch.temp.path()) { std::fs::remove_file(entry).expect("clear cache"); }
+            crate::clear_cache(&scratch);
             let mut args = vec!["--verbose", format, "refs", "--id", id.as_str()]; if let Some(direction) = direction { args.push(direction); } args.push("single.java");
             for warm in [false, true] {
                 let output = scratch.hug(&args); let stderr = stderr_of(&output); let text = stdout_of(output, &args);
@@ -2949,9 +2927,7 @@ fn a_multi_file_scan_analyzes_evidence_only_in_the_declaring_file() {
     let scratch = scratch();
     let single = scratch.hug(&["--json", "refs", "parse", "app.ts"]);
     let single = stdout_of(single, &[]);
-    for entry in crate::cache_entries(scratch.temp.path()) {
-        std::fs::remove_file(entry).expect("clear cache");
-    }
+    crate::clear_cache(&scratch);
 
     for (warm, counts) in [
         (false, "cache: 0 hits, 1 partial hits, 3 misses; parsed 4 files"),
@@ -2963,19 +2939,19 @@ fn a_multi_file_scan_analyzes_evidence_only_in_the_declaring_file() {
         assert_eq!(stdout_of(output, &[]), single, "warm={warm}: the declaring file's report");
     }
 
-    let mut evidence: Vec<(String, bool)> = crate::cache_entries(scratch.temp.path())
-        .iter()
-        .map(|entry| {
-            let entry = crate::cache_upgrade::read_json(entry);
-            let file = entry["file"].as_str().expect("entry file").replace('\\', "/");
-            let name = file.rsplit('/').next().expect("file name").to_string();
-            let occurrences = entry["completed_capabilities"]
+    // The analyses are content-addressed, so each file's is found by dumping it.
+    let mut evidence: Vec<(String, bool)> = ["app.ts", "other.ts", "tools.rs"]
+        .into_iter()
+        .map(|name| {
+            let dump = json_of(&stdout_of(scratch.hug(&["cache", "dump", name]), &["cache", "dump", name]));
+            let occurrences = dump["coverage"]["capabilities"]
                 .as_array()
                 .expect("capabilities")
                 .contains(&Value::from("occurrences"));
-            (name, occurrences)
+            (name.to_string(), occurrences)
         })
         .collect();
+    assert_eq!(crate::stored_analyses(scratch.temp.path()).len(), 3, "one analysis per file");
     evidence.sort();
     assert_eq!(
         evidence,

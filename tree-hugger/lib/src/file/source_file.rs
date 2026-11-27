@@ -97,6 +97,34 @@ impl SourceFile {
         Self::from_identity(identity.to_path_buf(), identity, language, source)
     }
 
+    /// A file from `bytes` captured elsewhere (a committed Git blob, for
+    /// example) under `path`, which is used verbatim: it is never looked up
+    /// on disk, resolved or canonicalized, so a path that does not exist (a
+    /// deleted file) works. Give an absolute, lexical path; records, IDs and
+    /// cache entries are keyed under it exactly as a read of the same text at
+    /// that [`file_identity`] would be.
+    ///
+    /// ## Errors
+    ///
+    /// Returns [`TreeHuggerError::Io`] (an [`InvalidData`] error naming
+    /// `path`) when `bytes` are not UTF-8, and
+    /// [`TreeHuggerError::UnsupportedLanguage`] when `language` is `None` and
+    /// no language matches `path`.
+    ///
+    /// [`InvalidData`]: std::io::ErrorKind::InvalidData
+    pub fn from_historical_bytes(
+        path: PathBuf,
+        bytes: Vec<u8>,
+        language: Option<ProgrammingLanguage>,
+    ) -> Result<Self, TreeHuggerError> {
+        let source = String::from_utf8(bytes).map_err(|error| TreeHuggerError::Io {
+            path: path.clone(),
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error.utf8_error()),
+        })?;
+        let supplied = path.clone();
+        Self::from_identity(path, &supplied, language, source)
+    }
+
     /// The file [`read_with_language`](Self::read_with_language) builds from
     /// `source`, text the caller already read from `supplied`.
     pub(crate) fn from_read(
@@ -239,10 +267,20 @@ impl SourceFile {
         self.run_retaining(|file| crate::analysis::run_query(file, query))
     }
 
-    fn run_retaining(
+    /// As [`analyze_retaining`](Self::analyze_retaining), also giving back
+    /// the records of kinds `query` does not select, which the result links
+    /// to.
+    pub(crate) fn analyze_keeping_unselected(
         self,
-        run: impl FnOnce(&TreeFile) -> Result<SymbolQueryResult, TreeHuggerError>,
-    ) -> Result<(SymbolQueryResult, SourceFile), TreeHuggerError> {
+        query: &SymbolQuery,
+    ) -> Result<((SymbolQueryResult, Vec<crate::shared::SymbolRecord>), SourceFile), TreeHuggerError> {
+        self.run_retaining(|file| crate::analysis::run_query_keeping_unselected(file, query))
+    }
+
+    fn run_retaining<T>(
+        self,
+        run: impl FnOnce(&TreeFile) -> Result<T, TreeHuggerError>,
+    ) -> Result<(T, SourceFile), TreeHuggerError> {
         let (language, forced_language, experimental_semantics) =
             (self.language, self.forced_language, self.experimental_semantics);
         let file = self.parse()?;

@@ -69,8 +69,10 @@ hug refs parse --callers 'src/**'   # who calls `parse`
 hug lint 'src/**/*.rs'              # lint and syntax diagnostics
 ```
 
-[Using the `hug` CLI](./docs/cli.md) is the reference for every command and
-option.
+Repeat runs reuse each file's stored analysis from one SQLite database
+(`~/.tree-hugger.db`, or `TREE_HUGGER_DB`), so a warm scan parses only what
+changed. [Using the `hug` CLI](./docs/cli.md) is the reference for every
+command and option.
 
 ## Documentation
 

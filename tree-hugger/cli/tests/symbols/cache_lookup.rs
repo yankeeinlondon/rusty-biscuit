@@ -1,5 +1,5 @@
-//! The persistent cache across `hug` processes: concurrent runs over one file
-//! leave one readable entry, cache use and cache failures print nothing
+//! The Tree Hugger database across `hug` processes: concurrent runs over one
+//! file leave one readable analysis, cache use and cache failures print nothing
 //! unless `--verbose` asks, and the work each command does (parses,
 //! definition captures, diagnostics runs) as `--verbose` reports it.
 
@@ -7,36 +7,17 @@ use std::sync::{Arc, Barrier};
 
 use serde_json::Value;
 
-use crate::cache_upgrade::read_json;
+use tree_hugger::cache::testing::{only_analysis_key, raw_section, read_entry, set_raw_section};
+
 use crate::golden::MULTI_FIXTURES;
-use crate::{PYTHON_FIXTURE, Scratch, cache_entries, json_of, stdout_of};
+use crate::{PYTHON_FIXTURE, Scratch, db_in, json_of, stdout_of, stored_analyses};
 
 const FILE: &str = "python.py";
 
-/// Every file under `root` whose name ends in `.tmp`.
-fn temporary_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {
-    fn walk(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, found);
-            } else if path.extension().is_some_and(|ext| ext == "tmp") {
-                found.push(path);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(root, &mut found);
-    found
-}
-
-/// Processes writing the same entry at once (with different diagnostics
-/// settings, so their entries differ): the last rename wins, the survivor is
-/// a complete entry whose coverage matches its contents, and the next run is
-/// served from it with the uncached result.
+/// Processes writing the same analysis at once (with different diagnostics
+/// settings, so what they store differs): one analysis survives, its
+/// coverage matches its contents, and the next run is served from it with
+/// the uncached result.
 #[test]
 fn concurrent_processes_leave_one_readable_entry() {
     let scratch = Scratch::new(&[(FILE, PYTHON_FIXTURE)]);
@@ -64,12 +45,11 @@ fn concurrent_processes_leave_one_readable_entry() {
         }
     });
 
-    assert!(temporary_files(scratch.temp.path()).is_empty(), "a temporary file was left");
-    let entries = cache_entries(scratch.temp.path());
-    assert_eq!(entries.len(), 1, "one entry per file: {entries:#?}");
+    let keys = stored_analyses(scratch.temp.path());
+    assert_eq!(keys.len(), 1, "one analysis per file: {keys:#?}");
     // Each command writes the coverage it computed, so the survivor may be a
-    // narrow entry; whichever it is, its records are of the kinds it covers.
-    let entry = read_json(&entries[0]);
+    // narrow analysis; whichever it is, its records are of the kinds it covers.
+    let entry = read_entry(&scratch.db());
     let covered = &entry["covered_kinds"];
     for record in entry["records"].as_array().expect("records") {
         assert!(
@@ -97,21 +77,41 @@ fn cache_hits_and_cache_failures_print_nothing() {
     let scratch = Scratch::new(&[(FILE, PYTHON_FIXTURE)]);
     let args = ["--json", "symbols", FILE];
     let uncached = json_of(&scratch.stdout(&["--json", "symbols", "--no-cache", FILE]));
-    assert!(cache_entries(scratch.temp.path()).is_empty(), "--no-cache wrote an entry");
+    assert!(!scratch.db().exists(), "--no-cache created the database");
 
     for run in ["cold", "warm"] {
         let output = scratch.hug(&args);
         assert_eq!(String::from_utf8_lossy(&output.stderr), "", "{run} run stderr");
         assert_eq!(json_of(&stdout_of(output, &args)), uncached, "{run} run");
     }
-    assert_eq!(cache_entries(scratch.temp.path()).len(), 1);
+    assert_eq!(stored_analyses(scratch.temp.path()).len(), 1);
 
-    // A file where the cache directory belongs: nothing can be read or written.
+    // A directory where the database belongs: it cannot be opened.
     let blocked = tempfile::TempDir::new().expect("blocked temp");
-    std::fs::write(blocked.path().join("tree-hugger"), "not a directory").expect("block cache");
+    std::fs::create_dir(db_in(blocked.path())).expect("block the database");
     let output = scratch.hug_with_temp(blocked.path(), &args);
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "", "unopenable-database run stderr");
+    assert_eq!(json_of(&stdout_of(output, &args)), uncached, "unopenable-database run");
+
+    // A database that refuses writes: the analysis is computed regardless.
+    let output = scratch.hug_with_temp(refusing_writes(&scratch).path(), &args);
     assert_eq!(String::from_utf8_lossy(&output.stderr), "", "failed-write run stderr");
     assert_eq!(json_of(&stdout_of(output, &args)), uncached, "failed-write run");
+}
+
+/// A temp directory whose database is valid and empty but aborts every
+/// analysis insert, so a run reads nothing and its write fails.
+fn refusing_writes(scratch: &Scratch) -> tempfile::TempDir {
+    let temp = tempfile::TempDir::new().expect("refusing temp");
+    let output = scratch.hug_with_temp(temp.path(), &["--json", "symbols", FILE]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let db = db_in(temp.path());
+    tree_hugger::cache::database::clear(&db).expect("clear");
+    tree_hugger::cache::testing::execute(
+        &db,
+        "CREATE TRIGGER refuse BEFORE INSERT ON analysis BEGIN SELECT RAISE(ABORT, 'refused by the test'); END;",
+    );
+    temp
 }
 
 /// Runs `hug` and returns its stderr, failing when it exits non-zero.
@@ -135,16 +135,25 @@ fn verbose_reports_cache_use_and_cache_failures() {
     let warm = stderr_of_success(&scratch, temp, &args);
     assert!(warm.starts_with("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"), "{warm}");
 
-    // A corrupt entry is a miss, named with its reason.
-    std::fs::write(&cache_entries(temp)[0], "{ not json").expect("corrupt the entry");
+    // A section whose bytes no longer match their checksum is a miss, named
+    // with its reason.
+    let (db, key) = (scratch.db(), only_analysis_key(&scratch.db()));
+    let mut items = raw_section(&db, &key, "items").expect("an items section");
+    let last = items.payload.len() - 1;
+    items.payload[last] ^= 0xff;
+    set_raw_section(&db, &key, "items", &items);
     let corrupt = stderr_of_success(&scratch, temp, &args);
-    assert!(corrupt.contains(&format!("cache: {FILE}: malformed entry")), "{corrupt}");
+    assert!(corrupt.contains(&format!("cache: {FILE}: malformed stored analysis")), "{corrupt}");
     assert!(corrupt.contains("1 misses"), "{corrupt}");
 
-    // A cache that cannot be written reports the failed write.
+    // A database that cannot be opened is reported once, as the fallback.
     let blocked = tempfile::TempDir::new().expect("blocked temp");
-    std::fs::write(blocked.path().join("tree-hugger"), "not a directory").expect("block cache");
-    let failed = stderr_of_success(&scratch, blocked.path(), &args);
+    std::fs::create_dir(db_in(blocked.path())).expect("block the database");
+    let unopenable = stderr_of_success(&scratch, blocked.path(), &args);
+    assert!(unopenable.starts_with("cache: uncached fallback: "), "{unopenable}");
+
+    // A database that refuses writes reports the failed write.
+    let failed = stderr_of_success(&scratch, refusing_writes(&scratch).path(), &args);
     assert!(failed.contains(&format!("cache: {FILE}: write failed")), "{failed}");
 
     // `--no-cache` reports the cache as disabled.
@@ -263,7 +272,7 @@ fn a_run_from_another_scan_root_hits_the_same_entry_with_the_same_ids() {
     assert!(cold_stats.starts_with("cache: 0 hits, 0 partial hits, 1 misses"), "{cold_stats}");
     let (warm_stats, from_sub) = run(&scratch.repo.path().join("sub"), "python.py");
     assert!(warm_stats.starts_with("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"), "{warm_stats}");
-    assert_eq!(cache_entries(scratch.temp.path()).len(), 1, "one entry for one file");
+    assert_eq!(stored_analyses(scratch.temp.path()).len(), 1, "one analysis for one file");
 
     let (root_facts, sub_facts) = (facts(&from_root), facts(&from_sub));
     assert!(!root_facts.is_empty());
@@ -291,7 +300,7 @@ fn a_json_run_after_a_listing_widens_the_entry_by_the_flags() {
     assert!(cold.starts_with("cache: 0 hits, 0 partial hits, 1 misses; parsed 1 files"), "{cold}");
     let widened = stderr_of_success(&scratch, temp, &json);
     assert!(widened.starts_with("cache: 0 hits, 1 partial hits, 0 misses; parsed 1 files"), "{widened}");
-    let entry = read_json(&cache_entries(temp)[0]);
+    let entry = read_entry(&scratch.db());
     assert_eq!(entry["completed_capabilities"], serde_json::json!(["declarations", "flags"]));
     for args in [&listing, &json] {
         let warm = stderr_of_success(&scratch, temp, args);

@@ -67,6 +67,12 @@ impl Analyzer {
         self.cache.is_some()
     }
 
+    /// The persistent cache, when enabled, for library requests of the same
+    /// run (a `--changed` comparison).
+    pub(crate) fn cache(&self) -> Option<&SymbolCache> {
+        self.cache.as_ref()
+    }
+
     /// Runs `query` over `file`, a file identity (see [`read`](Self::read)).
     /// The file is read and hashed once; it is
     /// parsed only when the cache cannot answer. A cache that cannot be read
@@ -298,6 +304,9 @@ pub(crate) struct CacheStats {
     partial_hits: usize,
     misses: usize,
     reused: usize,
+    /// Whether the database's unavailability was already reported; it is the
+    /// same for every file of a run.
+    reported_unavailable: bool,
     started: WorkCounters,
 }
 
@@ -328,8 +337,18 @@ impl CacheStats {
                     }
                     CacheLookup::Miss(miss) => {
                         self.misses += 1;
-                        if verbose && *miss != CacheMiss::Absent {
-                            let _ = writeln!(err, "{}", neutralized(&format!("cache: {display}: {miss}")));
+                        match miss {
+                            CacheMiss::Absent => {}
+                            CacheMiss::Unavailable(_) => {
+                                if verbose && !self.reported_unavailable {
+                                    self.reported_unavailable = true;
+                                    let _ = writeln!(err, "{}", neutralized(&format!("cache: {miss}")));
+                                }
+                            }
+                            _ if verbose => {
+                                let _ = writeln!(err, "{}", neutralized(&format!("cache: {display}: {miss}")));
+                            }
+                            _ => {}
                         }
                     }
                 }

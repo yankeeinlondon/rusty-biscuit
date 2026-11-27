@@ -90,14 +90,25 @@ pub(crate) fn run_query(
     tree_file: &TreeFile,
     query: &SymbolQuery,
 ) -> Result<SymbolQueryResult, TreeHuggerError> {
+    run_query_keeping_unselected(tree_file, query).map(|(result, _)| result)
+}
+
+/// [`run_query`], also giving back the records of kinds `query` does not
+/// select. The result still links to them (owners, containers, reference and
+/// relation targets), so a store that keeps links path-free needs their
+/// identities.
+pub(crate) fn run_query_keeping_unselected(
+    tree_file: &TreeFile,
+    query: &SymbolQuery,
+) -> Result<(SymbolQueryResult, Vec<SymbolRecord>), TreeHuggerError> {
     tree_file.with_parent_index(|| run_indexed(tree_file, query))
 }
 
-/// [`run_query`] with the file's parent index installed.
+/// [`run_query_keeping_unselected`] with the file's parent index installed.
 fn run_indexed(
     tree_file: &TreeFile,
     query: &SymbolQuery,
-) -> Result<SymbolQueryResult, TreeHuggerError> {
+) -> Result<(SymbolQueryResult, Vec<SymbolRecord>), TreeHuggerError> {
     let plan = PassPlan::for_query(query);
     let selection = MetadataSelection::for_kinds(query.selected_kinds());
 
@@ -143,6 +154,15 @@ fn run_indexed(
         .exports_from(&definitions)
         .map(export_record)
         .collect();
+    // Comparison facts cover every declaration: a run over every kind is
+    // reused, a narrower one cannot supply every doc comment.
+    let comparison = if !query.requires(Capability::Comparison) {
+        None
+    } else if query.selected_kinds().is_none() {
+        Some(crate::change::facts::from_definitions(tree_file, &definitions))
+    } else {
+        Some(crate::change::facts::extract(tree_file)?)
+    };
     let facts = RecordFacts {
         flags: query.requires(Capability::Flags),
         metrics: query.requires(Capability::Metrics),
@@ -165,6 +185,7 @@ fn run_indexed(
         occurrences: Vec::new(),
         reference_coverage: Vec::new(),
         reexports,
+        comparison,
     };
 
     let names = NameIndex::new(&index.symbols);
@@ -182,7 +203,9 @@ fn run_indexed(
 
     // Unselected records were needed only as owners, containers and
     // reference targets.
-    index.symbols.retain(|symbol| query.selects(symbol.kind));
+    let (selected, unselected) =
+        std::mem::take(&mut index.symbols).into_iter().partition(|symbol| query.selects(symbol.kind));
+    index.symbols = selected;
 
     if plan.semantic {
         semantic_pass(&mut index);
@@ -195,10 +218,9 @@ fn run_indexed(
         docs_pass(&mut index);
     }
 
-    Ok(SymbolQueryResult::unfinished(
-        index,
-        query.required_capabilities(),
-        query.selected_kinds(),
+    Ok((
+        SymbolQueryResult::unfinished(index, query.required_capabilities(), query.selected_kinds()),
+        unselected,
     ))
 }
 

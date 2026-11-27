@@ -13,6 +13,7 @@
 
 mod bases;
 mod cache;
+mod declarations;
 mod empty;
 mod failure;
 mod index_corruption;
@@ -70,8 +71,8 @@ impl Repo {
         self.hug_in(self.dir.path(), args)
     }
 
-    /// Runs `hug` with the persistent cache under a different temp
-    /// directory, keeping this fixture's other isolation.
+    /// Runs `hug` with its temp directory and database ([`db_in`]) under a
+    /// different directory, keeping this fixture's other isolation.
     pub fn hug_with_temp(&self, temp: &Path, args: &[&str]) -> Output {
         run_hug(temp, self.dir.path(), args)
     }
@@ -108,9 +109,16 @@ impl Repo {
     }
 }
 
+/// The Tree Hugger database of a run whose temp directory is `temp`. Set
+/// explicitly: the default under the home directory is not isolated by `HOME`
+/// on every platform.
+pub fn db_in(temp: &Path) -> std::path::PathBuf {
+    temp.join("tree-hugger.db")
+}
+
 /// One `hug` process with full environment isolation: test-owned `HOME`
-/// and config roots (gix reads user configuration), the persistent cache
-/// under `temp`, plain output, and no prompts.
+/// and config roots (gix reads user configuration), the database under
+/// `temp`, plain output, and no prompts.
 fn run_hug(temp: &Path, current_dir: &Path, args: &[&str]) -> Output {
     let config = temp.join("isolation-config");
     let mut command = Command::new(biscuit_test_harness::bin_exe!("hug"));
@@ -127,6 +135,7 @@ fn run_hug(temp: &Path, current_dir: &Path, args: &[&str]) -> Output {
         .env("TMPDIR", temp)
         .env("TMP", temp)
         .env("TEMP", temp)
+        .env("TREE_HUGGER_DB", db_in(temp))
         .env("NO_COLOR", "1")
         .env_remove("CLICOLOR_FORCE")
         .env("RAYON_NUM_THREADS", "2");

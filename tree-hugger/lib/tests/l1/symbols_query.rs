@@ -226,7 +226,10 @@ fn passes_run_once_after_their_prerequisites() {
             .required_capabilities(),
         [Capability::Declarations, Capability::StructuredDocs]
     );
-    assert_eq!(SymbolQuery::complete_index().required_capabilities(), Capability::ALL);
+    // Everything the index serializes; comparison facts never are.
+    let serialized: Vec<Capability> =
+        Capability::ALL.into_iter().filter(|capability| *capability != Capability::Comparison).collect();
+    assert_eq!(SymbolQuery::complete_index().required_capabilities(), serialized);
 }
 
 /// Flags and metrics come with the declarations: no reference binding,

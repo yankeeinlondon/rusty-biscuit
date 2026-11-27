@@ -1,23 +1,25 @@
-//! Test 8: a persistent cache entry written under an earlier extractor
-//! fingerprint (the schema-2 literal key, a schema-3 key at extractor
-//! revisions 1 to 4, or the computed key of revision 6) is not served after
-//! the upgrade, and the entry written by the
-//! upgraded run is served on the next run; records of another schema version
-//! are recomputed even under the current key. Works on the cache files directly,
-//! with `TMPDIR` (`TMP`/`TEMP` on Windows) pointed at a test-owned directory,
-//! so a stale entry can be seeded under its historical key.
+//! Test 8: an analysis stored under an earlier extractor fingerprint (the
+//! schema-2 literal key, a schema-3 key at extractor revisions 1 to 4, or the
+//! computed key of revision 6 on) is not served after the upgrade, and the
+//! analysis the upgraded run stores is served on the next run. Works on the
+//! Tree Hugger database directly (`TREE_HUGGER_DB` in a test-owned temp
+//! directory) through `tree_hugger::cache::testing`, so a stale analysis can
+//! be seeded under its historical key.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use biscuit_hash::{blake3_hash, xx_hash};
 use serde_json::Value;
 use tempfile::TempDir;
-use tree_hugger::cache::{FingerprintInputs, canonical_digest};
+use tree_hugger::cache::testing::{
+    analysis_keys, execute, only_analysis_key, raw_section, read_entry_at, set_raw_section, write_entry_at,
+};
+use tree_hugger::cache::{FingerprintInputs, PassFingerprint, canonical_digest};
 use tree_hugger::{
-    EXTRACTOR_REVISION, ProgrammingLanguage, SourceFile, SymbolKindV2, stable_symbol_key, symbol_id_from_stable_key,
+    EXTRACTOR_REVISION, ProgrammingLanguage, SchemaVersion, SourceFile, SymbolKindV2, stable_symbol_key,
 };
 
-use crate::{PYTHON_FIXTURE, RUST_FIXTURE, Scratch, TYPESCRIPT_FIXTURE, cache_entries, json_of, stdout_of};
+use crate::{PYTHON_FIXTURE, RUST_FIXTURE, Scratch, TYPESCRIPT_FIXTURE, db_in, json_of, stdout_of};
 
 const FILE: &str = "typescript.ts";
 const ARGS: [&str; 3] = ["--json-full", "symbols", FILE];
@@ -28,7 +30,8 @@ const RENAMED_NAME: &str = "renamedInWarmEntry";
 /// computed by the code under test: `FileCacheKey::stable_key` over an
 /// `AnalyzerFingerprint` of schema `2.0`, the crate version, the grammar name,
 /// the literal `locals+imports+references` and the options fingerprint the
-/// CLI formats for a `symbols` run.
+/// CLI formats for a `symbols` run. The database never held such a key; an
+/// analysis seeded under it stands for one an old `hug` left.
 fn historical_key(file_path: &str, source: &str) -> String {
     let options = "experimental_semantics=false;deny=;warn=;allow=;strict=false;external_adapters=false";
     let analyzer = blake3_hash(&format!(
@@ -42,18 +45,40 @@ fn historical_key(file_path: &str, source: &str) -> String {
     ))
 }
 
-/// The cache entry path for `key` under `project_dir` (two-character shard).
-fn entry_path(project_dir: &Path, key: &str) -> PathBuf {
-    project_dir.join(&key[..2]).join(format!("{key}.json"))
+fn hex(key: &str) -> String {
+    assert!(key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()), "not an analysis key: {key}");
+    format!("x'{key}'")
 }
 
-pub(crate) fn read_json(path: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(path).expect("read cache entry")).expect("cache JSON")
+/// Stores `entry` (as `read_entry` gives it) as analysis `to`, copying the
+/// row and sections of analysis `from` first so every column is valid. With
+/// `move_from`, analysis `from` and the paths mapped to it are deleted, so
+/// only `to` is stored.
+fn seed_analysis(db: &Path, from: &str, to: &str, entry: &Value, move_from: bool) {
+    let (from_x, to_x) = (hex(from), hex(to));
+    execute(
+        db,
+        &format!(
+            "INSERT INTO analysis (key, language, generation, coverage, last_used) \
+             SELECT {to_x}, language, generation, coverage, last_used FROM analysis WHERE key = {from_x}; \
+             INSERT INTO section (analysis_key, kind, wire_version, generation, length, checksum, payload) \
+             SELECT {to_x}, kind, wire_version, generation, length, checksum, payload FROM section WHERE analysis_key = {from_x};"
+        ),
+    );
+    if move_from {
+        execute(db, &format!("DELETE FROM file WHERE analysis_key = {from_x}; DELETE FROM analysis WHERE key = {from_x};"));
+    }
+    write_entry_at(db, to, entry);
 }
 
-fn write_json(path: &Path, value: &Value) {
-    std::fs::create_dir_all(path.parent().expect("entry parent")).expect("create shard");
-    std::fs::write(path, serde_json::to_vec(value).expect("serialize")).expect("write entry");
+/// The stored locator of `record` (a `read_entry` record): the link every
+/// reference to it carries.
+pub(crate) fn locator(record: &Value) -> Value {
+    serde_json::json!({
+        "kind": record["kind"],
+        "ordinal": record["ordinal"],
+        "qualified_name": record["identity"]["qualified_name"],
+    })
 }
 
 /// Renames the record called `from` (name and display name) in a snapshot,
@@ -70,7 +95,7 @@ pub(crate) fn rename_record(snapshot: &mut Value, from: &str, to: &str) {
         .unwrap_or_else(|| panic!("snapshot has no `{from}` record"));
     record["identity"]["name"] = Value::from(to);
     record["identity"]["display_name"] = Value::from(to);
-    let id = record["id"].clone();
+    let id = locator(record);
     let written = snapshot["occurrences"].as_array().into_iter().flatten().any(|occurrence| occurrence["target"]["name"] == from);
     assert!(!written, "`{from}` is written at an occurrence; pick a sentinel no occurrence names");
     set_evidence_references(snapshot, &id, "name", Value::from(to));
@@ -119,24 +144,38 @@ fn set_evidence_references(snapshot: &mut Value, id: &Value, field: &str, value:
 }
 
 /// Sets the in-file qualified name of the record called `name`, and of the
-/// evidence references naming it.
+/// evidence references naming it. The qualified name is part of the
+/// record's locator, so every link to the record is moved to the new one.
 fn set_qualified_name(snapshot: &mut Value, name: &str, qualified_name: &str) {
     let record = record_named(snapshot, name);
+    let old = locator(record);
     record["identity"]["qualified_name"] = Value::from(qualified_name);
-    let id = record["id"].clone();
-    set_evidence_references(snapshot, &id, "qualified_name", Value::from(qualified_name));
+    let new = locator(record);
+    replace_everywhere(snapshot, &old, &new);
+    set_evidence_references(snapshot, &new, "qualified_name", Value::from(qualified_name));
 }
 
-/// An entry whose records are recognizably stale: every access Unknown, no
-/// `static` modifier, and one record renamed. The entry and its records keep
-/// the current `schema_version`, so the payload stays servable.
+/// Replaces every value equal to `old` anywhere in `value` with `new`.
+fn replace_everywhere(value: &mut Value, old: &Value, new: &Value) {
+    if value == old {
+        *value = new.clone();
+        return;
+    }
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(|item| replace_everywhere(item, old, new)),
+        Value::Object(fields) => fields.values_mut().for_each(|field| replace_everywhere(field, old, new)),
+        _ => {}
+    }
+}
+
+/// An analysis whose records are recognizably stale: every access Unknown,
+/// no `static` modifier, and one record renamed. It stays well formed, so
+/// the payload stays servable.
 fn stale_snapshot(current: &Value) -> Value {
     let mut snapshot = current.clone();
     for record in snapshot["records"].as_array_mut().expect("entry records") {
         record["visibility"]["level"] = Value::from("Unknown");
-        if let Some(object) = record.as_object_mut() {
-            object.remove("modifiers");
-        }
+        record["modifiers"] = Value::Array(Vec::new());
     }
     rename_record(&mut snapshot, "exportedFunction", STALE_NAME);
     snapshot
@@ -170,48 +209,26 @@ fn names(json: &Value) -> Vec<String> {
     symbol_facts(json).into_iter().map(|fact| fact.0).collect()
 }
 
-/// The single entry a run left under `temp`.
-pub(crate) fn only_entry(temp: &Path) -> PathBuf {
-    let entries = cache_entries(temp);
-    assert_eq!(entries.len(), 1, "expected one cache entry, found {entries:#?}");
-    entries.into_iter().next().expect("one entry")
-}
-
 #[test]
 fn warm_entry_from_the_previous_extractor_is_not_served_after_the_upgrade() {
     let scratch = Scratch::new(&[(FILE, TYPESCRIPT_FIXTURE)]);
+    let path = scratch.repo.path().join(FILE);
 
-    // Discovery run in a separate temp directory: learn the path spelling `hug`
-    // keys on (canonical, OS-specific) and its project directory, and the
-    // current snapshot shape to derive the stale seed from.
+    // Discovery run in a separate temp directory: the current key and the
+    // current snapshot to derive the stale seed from.
     let discovery = TempDir::new().expect("discovery temp");
     let fresh = json_of(&stdout_of(scratch.hug_with_temp(discovery.path(), &ARGS), &ARGS));
-    let discovered_entry = only_entry(discovery.path());
-    let current_snapshot = read_json(&discovered_entry);
-    let file_path = current_snapshot["file"]
-        .as_str()
-        .expect("entry file")
-        .to_string();
-    let relative_project = discovered_entry
-        .parent()
-        .and_then(Path::parent)
-        .and_then(|dir| dir.strip_prefix(discovery.path()).ok())
-        .expect("entry under <temp>/tree-hugger/cache/<project_id>/<shard>/")
-        .to_path_buf();
-
-    let new_key = discovered_entry
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .expect("entry key")
-        .to_string();
-    let old_key = historical_key(&file_path, TYPESCRIPT_FIXTURE);
+    let new_key = only_analysis_key(&db_in(discovery.path()));
+    let current_snapshot = read_entry_at(&db_in(discovery.path()), &new_key);
+    let old_key = historical_key(&path.to_string_lossy(), TYPESCRIPT_FIXTURE);
 
     let stale = stale_snapshot(&current_snapshot);
 
-    // Control: the stale payload is a servable entry. Placed under the
+    // Control: the stale payload is a servable analysis. Stored under the
     // current key, `hug` serves it, so run 1's miss below is due to the key.
     let control = TempDir::new().expect("control temp");
-    write_json(&entry_path(&control.path().join(&relative_project), &new_key), &stale);
+    json_of(&stdout_of(scratch.hug_with_temp(control.path(), &ARGS), &ARGS));
+    write_entry_at(&db_in(control.path()), &new_key, &stale);
     let served = json_of(&stdout_of(scratch.hug_with_temp(control.path(), &ARGS), &ARGS));
     assert!(
         names(&served).iter().any(|name| name == STALE_NAME),
@@ -219,38 +236,27 @@ fn warm_entry_from_the_previous_extractor_is_not_served_after_the_upgrade() {
         names(&served)
     );
 
-    // The same payload with records of an earlier or later schema is not
-    // served even under the current key: the records are recomputed.
-    for version in [
-        serde_json::json!({ "major": 2, "minor": 0 }),
-        serde_json::json!({ "major": 3, "minor": 0 }),
-        serde_json::json!({ "major": 4, "minor": 0 }),
-        serde_json::json!({ "major": 4, "minor": 3 }),
-        serde_json::json!({ "major": 6, "minor": 0 }),
-    ] {
-        let mut incompatible = stale.clone();
-        for record in incompatible["records"].as_array_mut().expect("entry records") {
-            record["schema_version"] = version.clone();
-        }
-        let temp = TempDir::new().expect("incompatible temp");
-        write_json(&entry_path(&temp.path().join(&relative_project), &new_key), &incompatible);
-        let recomputed = json_of(&stdout_of(scratch.hug_with_temp(temp.path(), &ARGS), &ARGS));
-        assert_eq!(
-            recomputed, fresh,
-            "records of schema {version} under the current key must be recomputed"
-        );
-    }
+    // The same payload in a section of another wire version is not served
+    // even under the current key: it is recomputed.
+    let db = db_in(control.path());
+    let mut items = raw_section(&db, &new_key, "items").expect("items");
+    items.wire_version += 1;
+    set_raw_section(&db, &new_key, "items", &items);
+    let recomputed = json_of(&stdout_of(scratch.hug_with_temp(control.path(), &ARGS), &ARGS));
+    assert_eq!(recomputed, fresh, "a section of another wire version must be recomputed");
 
-    // Seed the old-format entry where a pre-upgrade `hug` would have left it.
-    let project_dir = scratch.temp.path().join(&relative_project);
-    let old_entry = entry_path(&project_dir, &old_key);
-    write_json(&old_entry, &stale);
+    // Seed the old-format analysis where a pre-upgrade `hug` would have left
+    // it: under its own key, with nothing under the current one.
+    let db = scratch.db();
+    json_of(&scratch.stdout(&ARGS));
+    seed_analysis(&db, &new_key, &old_key, &stale, true);
+    assert_eq!(analysis_keys(&db), std::slice::from_ref(&old_key));
 
     // Run 1 misses: corrected records, not the seeded ones.
     let run1 = json_of(&scratch.stdout(&ARGS));
     assert!(
         !names(&run1).iter().any(|name| name == STALE_NAME),
-        "TypeScript: run 1 served the seeded old-format entry"
+        "TypeScript: run 1 served the seeded old-format analysis"
     );
     assert_eq!(
         symbol_facts(&run1),
@@ -266,21 +272,21 @@ fn warm_entry_from_the_previous_extractor_is_not_served_after_the_upgrade() {
         (&Value::from("Private"), &Value::Bool(true)),
         "TypeScript `privateStaticMethod`: visibility and is_static after the upgrade"
     );
-    let new_entry = entry_path(&project_dir, &new_key);
-    assert!(new_entry.is_file(), "run 1 must write the entry under the new key");
-    assert!(old_entry.is_file(), "the old entry is left alone, only never read");
+    let keys = analysis_keys(&db);
+    assert!(keys.contains(&new_key), "run 1 must store the analysis under the new key");
+    assert!(keys.contains(&old_key), "the old analysis is left alone, only never read");
 
-    // Run 2 hits: alter run 1's entry and observe the alteration.
-    let mut written = read_json(&new_entry);
+    // Run 2 hits: alter run 1's analysis and observe the alteration.
+    let mut written = read_entry_at(&db, &new_key);
     rename_record(&mut written, "exportedFunction", RENAMED_NAME);
-    write_json(&new_entry, &written);
+    write_entry_at(&db, &new_key, &written);
 
     let run2 = json_of(&scratch.stdout(&ARGS));
     let run2_names = names(&run2);
     assert!(
         run2_names.iter().any(|name| name == RENAMED_NAME)
             && !run2_names.iter().any(|name| name == "exportedFunction"),
-        "TypeScript: run 2 did not read the persistent entry (names: {run2_names:?})"
+        "TypeScript: run 2 did not read the stored analysis (names: {run2_names:?})"
     );
     let unchanged = |json: &Value| {
         symbol_facts(json)
@@ -291,7 +297,7 @@ fn warm_entry_from_the_previous_extractor_is_not_served_after_the_upgrade() {
     assert_eq!(
         unchanged(&run2),
         unchanged(&run1),
-        "TypeScript: records served from the warm entry must keep run 1's kind, visibility, is_static and container_kind"
+        "TypeScript: records served from the warm analysis must keep run 1's kind, visibility, is_static and container_kind"
     );
 }
 
@@ -332,21 +338,35 @@ enum OldKey {
     Computed,
 }
 
-/// The `SymbolCache` key of `file_path` (as an entry records it) when the
-/// extractor revision is `revision`; every other input is the shipped one.
-fn computed_revision_key(revision: &str, file_path: &str) -> String {
-    let source = SourceFile::read(Path::new(file_path)).expect("read scanned file");
-    let language = ProgrammingLanguage::from_path(Path::new(file_path)).expect("language");
+/// The analysis key of the file at `path` when the extractor revision is
+/// `revision`; every other input is the shipped one.
+fn computed_revision_key(revision: &str, path: &Path) -> String {
+    computed_key(path, |fingerprint| {
+        fingerprint.tree_hugger_version = format!("{}+rev.{revision}", env!("CARGO_PKG_VERSION"));
+    })
+}
+
+/// The analysis key of the file at `path`, with the records fingerprint as
+/// `edit` leaves it: the content-addressed formula of `SymbolCache::key`
+/// (bytes, language, no forced language, fingerprint, module extension).
+fn computed_key(path: &Path, edit: impl FnOnce(&mut PassFingerprint)) -> String {
+    let source = SourceFile::read(path).expect("read scanned file");
+    let language = ProgrammingLanguage::from_path(path).expect("language");
     let mut fingerprint = FingerprintInputs::shipped(language, source.path())
         .expect("fingerprint inputs")
         .records_fingerprint();
-    fingerprint.tree_hugger_version = format!("{}+rev.{revision}", env!("CARGO_PKG_VERSION"));
+    edit(&mut fingerprint);
+    let module_extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "mjs" | "cjs" | "mts" | "cts"));
     canonical_digest(&[
-        "symbols",
-        &file_path.replace('\\', "/"),
-        source.hash(),
+        "analysis",
+        &blake3_hash(source.source()),
+        language.query_name(),
         "detected",
         &fingerprint.digest(),
+        if module_extension { "module-extension" } else { "no-module-extension" },
     ])
 }
 
@@ -374,6 +394,39 @@ fn revision_key(
     ))
 }
 
+/// The payload of a stored record's `kind_data`, whatever its kind: the
+/// typed section stores it as a map of one variant to its fields.
+fn kind_data(record: &mut Value) -> &mut Value {
+    record["kind_data"]
+        .as_object_mut()
+        .and_then(|variants| variants.values_mut().next())
+        .expect("a kind data variant")
+}
+
+/// Puts back, as empty, every list `stale` omits where `template` has one.
+/// An earlier revision omitted an empty list; the typed sections store it.
+fn fill_omitted_lists(stale: &mut Value, template: &Value) {
+    match (stale, template) {
+        (Value::Object(fields), Value::Object(expected)) => {
+            for (key, value) in expected {
+                match fields.get_mut(key) {
+                    Some(present) => fill_omitted_lists(present, value),
+                    None if value.is_array() => {
+                        fields.insert(key.clone(), Value::Array(Vec::new()));
+                    }
+                    None => {}
+                }
+            }
+        }
+        (Value::Array(items), Value::Array(expected)) => {
+            for (item, value) in items.iter_mut().zip(expected) {
+                fill_omitted_lists(item, value);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The record called `name` in a snapshot; panics unless there is exactly one.
 fn record_named<'a>(snapshot: &'a mut Value, name: &str) -> &'a mut Value {
     let mut matches: Vec<_> = snapshot["records"]
@@ -388,55 +441,42 @@ fn record_named<'a>(snapshot: &'a mut Value, name: &str) -> &'a mut Value {
 
 /// Seeds `case`'s pre-repair snapshot under its revision's key and asserts it
 /// is not served. A current-key control distinguishes revision invalidation
-/// from independent content rejection; the rewritten entry is served on run 2.
+/// from independent content rejection; the rewritten analysis is served on
+/// run 2.
 fn assert_stale_revision_is_not_served(case: &StaleRevision) {
     let args = ["--json-full", "symbols", case.file];
     let label = format!("revision {} `{}`", case.revision, case.file);
     let scratch = Scratch::new(&[(case.file, case.source.as_str())]);
+    let path = scratch.repo.path().join(case.file);
 
     let discovery = TempDir::new().expect("discovery temp");
     let fresh = json_of(&stdout_of(scratch.hug_with_temp(discovery.path(), &args), &args));
     assert_eq!((case.probe)(&fresh), case.repaired, "{label}: an uncached run reports the repaired value");
-    let discovered_entry = only_entry(discovery.path());
-    let current_snapshot = read_json(&discovered_entry);
-    let file_path = current_snapshot["file"]
-        .as_str()
-        .expect("entry file")
-        .to_string();
-    let relative_project = discovered_entry
-        .parent()
-        .and_then(Path::parent)
-        .and_then(|dir| dir.strip_prefix(discovery.path()).ok())
-        .expect("entry under <temp>/tree-hugger/cache/<project_id>/<shard>/")
-        .to_path_buf();
-    let current_key = discovered_entry
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .expect("entry key")
-        .to_string();
+    let current_key = only_analysis_key(&db_in(discovery.path()));
+    let current_snapshot = read_entry_at(&db_in(discovery.path()), &current_key);
     let old_key = match case.key {
-        OldKey::Analyzer { schema } => revision_key(schema, case.revision, &file_path, &case.source, case.language),
+        OldKey::Analyzer { schema } => {
+            revision_key(schema, case.revision, &path.to_string_lossy(), &case.source, case.language)
+        }
         OldKey::Computed => {
             // The formula must rebuild the key run 1 wrote before it can
             // stand for an earlier revision's.
-            assert_eq!(
-                computed_revision_key(EXTRACTOR_REVISION, &file_path),
-                current_key,
-                "{label}: computed key formula"
-            );
-            computed_revision_key(case.revision, &file_path)
+            assert_eq!(computed_revision_key(EXTRACTOR_REVISION, &path), current_key, "{label}: computed key formula");
+            computed_revision_key(case.revision, &path)
         }
     };
     assert_ne!(old_key, current_key, "{label}: the revision must differ from the current one");
 
     let mut stale = current_snapshot.clone();
     (case.revert)(&mut stale);
+    fill_omitted_lists(&mut stale, &current_snapshot);
 
     // Control: the stale payload is servable; under the current key the
     // pre-repair value reaches the output. A payload the reader now refuses
     // on content is recomputed there instead.
     let control = TempDir::new().expect("control temp");
-    write_json(&entry_path(&control.path().join(&relative_project), &current_key), &stale);
+    json_of(&stdout_of(scratch.hug_with_temp(control.path(), &args), &args));
+    write_entry_at(&db_in(control.path()), &current_key, &stale);
     let served = json_of(&stdout_of(scratch.hug_with_temp(control.path(), &args), &args));
     let control_value = if CONTENT_REJECTED.contains(&case.revision) { &case.repaired } else { &case.stale };
     assert_eq!(
@@ -445,32 +485,32 @@ fn assert_stale_revision_is_not_served(case: &StaleRevision) {
         "control: {label} payload under the current key must be served unless refused on content"
     );
 
-    let project_dir = scratch.temp.path().join(&relative_project);
-    write_json(&entry_path(&project_dir, &old_key), &stale);
+    let db = scratch.db();
+    json_of(&scratch.stdout(&args));
+    seed_analysis(&db, &current_key, &old_key, &stale, true);
 
-    // Run 1 misses the stale entry and reports the repaired value.
+    // Run 1 misses the stale analysis and reports the repaired value.
     let run1 = json_of(&scratch.stdout(&args));
-    assert_eq!((case.probe)(&run1), case.repaired, "{label}: run 1 served the stale entry");
+    assert_eq!((case.probe)(&run1), case.repaired, "{label}: run 1 served the stale analysis");
     assert_eq!(
         symbol_facts(&run1),
         symbol_facts(&fresh),
         "{label}: run 1 must match an uncached run (kind, visibility, is_static, container_kind)"
     );
-    let new_entry = entry_path(&project_dir, &current_key);
-    assert!(new_entry.is_file(), "{label}: run 1 must write the entry under the current key");
+    assert!(analysis_keys(&db).contains(&current_key), "{label}: run 1 must store the analysis under the current key");
 
-    // Run 2 hits the entry run 1 wrote: a renamed record proves it was read.
-    let mut written = read_json(&new_entry);
+    // Run 2 hits the analysis run 1 wrote: a renamed record proves it was read.
+    let mut written = read_entry_at(&db, &current_key);
     rename_record(&mut written, case.sentinel, RENAMED_NAME);
-    write_json(&new_entry, &written);
+    write_entry_at(&db, &current_key, &written);
     let run2 = json_of(&scratch.stdout(&args));
     let run2_names = names(&run2);
     assert!(
         run2_names.iter().any(|name| name == RENAMED_NAME)
             && !run2_names.iter().any(|name| name == case.sentinel),
-        "{label}: run 2 did not read the current-key entry (names: {run2_names:?})"
+        "{label}: run 2 did not read the current-key analysis (names: {run2_names:?})"
     );
-    assert_eq!((case.probe)(&run2), case.repaired, "{label}: the warm entry keeps run 1's value");
+    assert_eq!((case.probe)(&run2), case.repaired, "{label}: the warm analysis keeps run 1's value");
 }
 
 const DECOY_METHOD: &str = "decoy_decorated_method";
@@ -502,7 +542,7 @@ fn entry_from_extractor_revision_one_is_not_served_after_the_repairs() {
         repaired: Value::Bool(false),
         stale: Value::Bool(true),
         revert: |snapshot| {
-            record_named(snapshot, DECOY_METHOD)["modifiers"] = serde_json::json!([{ "type": "Static" }]);
+            record_named(snapshot, DECOY_METHOD)["modifiers"] = serde_json::json!(["Static"]);
         },
     });
 }
@@ -776,7 +816,7 @@ fn entry_from_extractor_revision_eight_is_not_served_after_the_repairs() {
         repaired: Value::Null,
         stale: Value::from("()"),
         revert: |snapshot| {
-            record_named(snapshot, "documented_pair")["kind_data"]["data"]["return_info"]["type_text"] =
+            kind_data(record_named(snapshot, "documented_pair"))["return_info"]["type_text"] =
                 Value::from("()");
         },
     });
@@ -818,7 +858,7 @@ fn entry_from_extractor_revision_nine_is_not_served_after_the_repairs() {
         repaired: Value::from(vec!["(a, b)", "_"]),
         stale: Value::from(Vec::<Value>::new()),
         revert: |snapshot| {
-            record_named(snapshot, "patterned")["kind_data"]["data"]["parameters"] = Value::from(Vec::<Value>::new());
+            kind_data(record_named(snapshot, "patterned"))["parameters"] = Value::from(Vec::<Value>::new());
         },
     });
 }
@@ -858,7 +898,7 @@ fn entry_from_extractor_revision_ten_is_not_served_after_the_repairs() {
         revert: |snapshot| {
             let owner = record_named(snapshot, "ForeignProbeOwner");
             let owner_ref = serde_json::json!({
-                "id": owner["id"].clone(),
+                "id": locator(owner),
                 "name": "ForeignProbeOwner",
                 "qualified_name": "ForeignProbeOwner",
             });
@@ -1036,7 +1076,7 @@ fn entry_from_extractor_revision_fifteen_is_not_served_after_the_repairs() {
         repaired: serde_json::json!([["x", "Int"], ["y", "String"]]),
         stale: serde_json::json!([]),
         revert: |snapshot| {
-            let variants = record_named(snapshot, "UpgradeShape")["kind_data"]["data"]["variants"]
+            let variants = kind_data(record_named(snapshot, "UpgradeShape"))["variants"]
                 .as_array_mut()
                 .expect("entry variants");
             for variant in variants.iter_mut().filter(|variant| variant["name"] == "Point") {
@@ -1306,7 +1346,7 @@ fn entry_from_extractor_revision_twenty_three_is_not_served_after_path_meaning()
         stale: serde_json::json!([["Outer.Base", true]]),
         revert: |snapshot| {
             let base = record_named(snapshot, "Base");
-            let (id, qualified_name) = (base["id"].clone(), base["identity"]["qualified_name"].clone());
+            let (id, qualified_name) = (locator(base), base["identity"]["qualified_name"].clone());
             let child = record_named(snapshot, "UpgradeChild");
             let target = &mut child["relations"]["extends"][0];
             target["id"] = id;
@@ -1329,7 +1369,7 @@ fn entry_from_extractor_revision_twenty_four_is_not_served_after_python_scope_re
         stale: Value::from("Outer.Base"),
         revert: |snapshot| {
             let wrong_id = snapshot["records"].as_array().expect("records").iter()
-                .find(|record| record["identity"]["qualified_name"] == "Outer.Base").expect("outer base")["id"].clone();
+                .find(|record| record["identity"]["qualified_name"] == "Outer.Base").map(locator).expect("outer base");
             let target = &mut record_named(snapshot, "Leaf")["relations"]["extends"][0];
             target["id"] = wrong_id;
             target["qualified_name"] = Value::from("Outer.Base");
@@ -1397,15 +1437,13 @@ fn entry_from_extractor_revision_thirteen_is_not_served_after_the_repairs() {
             let probe = records
                 .iter_mut()
                 .find(|record| record["identity"]["qualified_name"] == "UpgradeProbe.__init__")
-                .expect("the entry holds `UpgradeProbe.__init__`");
-            let current_id = probe["id"].as_str().expect("id").to_string();
-            let stale_key = upgrade_probe_key(SymbolKindV2::Method);
+                .expect("the analysis holds `UpgradeProbe.__init__`");
+            // The kind is part of the locator, so every link moves with it;
+            // the ID and stable key are derived from the kind on read.
+            let current = locator(probe);
             probe["kind"] = Value::from("Method");
-            probe["identity"]["stable_key"] = Value::from(stale_key.as_str());
-            let text = serde_json::to_string(snapshot)
-                .expect("serialize snapshot")
-                .replace(&current_id, &symbol_id_from_stable_key(&stale_key).0);
-            *snapshot = serde_json::from_str(&text).expect("snapshot JSON");
+            let stale = locator(probe);
+            replace_everywhere(snapshot, &current, &stale);
         },
     });
 }
@@ -1416,9 +1454,8 @@ fn entry_from_extractor_revision_thirteen_is_not_served_after_the_repairs() {
 fn entry_from_extractor_revision_seventeen_is_not_served_after_the_schema_bump() {
     assert_schema_bump_entry_is_not_served(&SchemaBump {
         revision: "17",
-        schema: serde_json::json!({ "major": 4, "minor": 0 }),
+        schema: SchemaVersion { major: 4, minor: 0 },
         lacks: "`metrics.lines`",
-        revert: |entry| remove_metric(entry, "lines"),
         is_current: |entry| every_record_has_metric(entry, "lines"),
     });
 }
@@ -1429,9 +1466,8 @@ fn entry_from_extractor_revision_seventeen_is_not_served_after_the_schema_bump()
 fn entry_from_extractor_revision_twenty_six_is_not_served_after_the_schema_bump() {
     assert_schema_bump_entry_is_not_served(&SchemaBump {
         revision: "26",
-        schema: serde_json::json!({ "major": 4, "minor": 2 }),
+        schema: SchemaVersion { major: 4, minor: 2 },
         lacks: "`metrics.cyclomatic`",
-        revert: |entry| remove_metric(entry, "cyclomatic"),
         is_current: |entry| every_record_has_metric(entry, "cyclomatic"),
     });
 }
@@ -1444,13 +1480,8 @@ fn entry_from_extractor_revision_twenty_six_is_not_served_after_the_schema_bump(
 fn entry_from_extractor_revision_thirty_is_not_served_after_the_scoped_references_bump() {
     assert_schema_bump_entry_is_not_served(&SchemaBump {
         revision: "30",
-        schema: serde_json::json!({ "major": 4, "minor": 3 }),
+        schema: SchemaVersion { major: 4, minor: 3 },
         lacks: "`occurrences` and `reference_coverage`",
-        revert: |entry| {
-            let entry = entry.as_object_mut().expect("entry object");
-            entry.remove("occurrences");
-            entry.remove("reference_coverage");
-        },
         is_current: |entry| {
             entry["occurrences"].as_array().is_some_and(|list| !list.is_empty())
                 && entry["reference_coverage"].as_array().is_some_and(|list| !list.is_empty())
@@ -1532,7 +1563,7 @@ fn entry_from_extractor_revision_twenty_nine_is_not_served_after_the_binding_evi
         stale: Value::from("ReviewBase"),
         revert: |snapshot| {
             let base = record_named(snapshot, "ReviewBase");
-            let (id, qualified_name) = (base["id"].clone(), base["identity"]["qualified_name"].clone());
+            let (id, qualified_name) = (locator(base), base["identity"]["qualified_name"].clone());
             let relations = &mut record_named(snapshot, "ReviewChild")["relations"];
             let mut target = relations["unclassified_bases"][0].clone();
             target["id"] = id;
@@ -1640,7 +1671,7 @@ fn entry_from_extractor_revision_thirty_one_is_not_served_after_the_lexical_bind
                 .expect("the block's trait")
                 .clone();
             let target = &mut record_named(snapshot, "ReviewChild")["relations"]["extends"][0];
-            target["id"] = inner["id"].clone();
+            target["id"] = locator(&inner);
             target["qualified_name"] = inner["identity"]["qualified_name"].clone();
         },
     });
@@ -1675,7 +1706,7 @@ fn entry_from_extractor_revision_thirty_two_is_not_served_after_the_owner_identi
                 .expect("the finished block's member")
                 .clone();
             let target = &mut record_named(snapshot, "ReviewChild")["relations"]["extends"][0];
-            target["id"] = sibling["id"].clone();
+            target["id"] = locator(&sibling);
             target["qualified_name"] = sibling["identity"]["qualified_name"].clone();
         },
     });
@@ -1711,7 +1742,7 @@ fn entry_from_extractor_revision_thirty_three_is_not_served_after_the_member_bin
                 .expect("the rebound nested class")
                 .clone();
             let target = &mut record_named(snapshot, "ReviewChild")["relations"]["extends"][0];
-            target["id"] = member["id"].clone();
+            target["id"] = locator(&member);
             target["qualified_name"] = member["identity"]["qualified_name"].clone();
         },
     });
@@ -1730,7 +1761,7 @@ fn entry_from_extractor_revision_thirty_four_is_not_served_after_nested_swift_ge
             let base = record_named(snapshot, "ReviewBase").clone();
             let relations = &mut record_named(snapshot, "ReviewChild")["relations"];
             let mut target = relations["unclassified_bases"][0].clone();
-            target["id"] = base["id"].clone();
+            target["id"] = locator(&base);
             target["qualified_name"] = Value::from("ReviewBase");
             relations.as_object_mut().expect("relations").remove("unclassified_bases");
             relations["extends"] = Value::Array(vec![target]);
@@ -1763,7 +1794,7 @@ struct Sentinel;
         revert: |snapshot| {
             let base = record_named(snapshot, "ReviewBase").clone();
             let target = &mut record_named(snapshot, "ReviewChild")["relations"]["extends"][0];
-            target["id"] = base["id"].clone();
+            target["id"] = locator(&base);
             target["qualified_name"] = base["identity"]["qualified_name"].clone();
         },
     });
@@ -1814,7 +1845,7 @@ fn entry_from_extractor_revision_thirty_seven_is_not_served_after_the_lexical_bo
         revert: |snapshot| {
             let f = record_named(snapshot, "f");
             let reference = serde_json::json!({
-                "id": f["id"].clone(),
+                "id": locator(f),
                 "name": "f",
                 "qualified_name": f["identity"]["qualified_name"].clone(),
             });
@@ -1854,7 +1885,7 @@ fn entry_from_extractor_revision_thirty_eight_is_not_served_after_the_partial_id
         stale: Value::from("ReviewHolder.ReviewBase"),
         revert: |snapshot| {
             let base = record_named(snapshot, "ReviewBase");
-            let (id, qualified_name) = (base["id"].clone(), base["identity"]["qualified_name"].clone());
+            let (id, qualified_name) = (locator(base), base["identity"]["qualified_name"].clone());
             let relations = &mut record_named(snapshot, "ReviewChild")["relations"];
             let mut target = relations["unclassified_bases"][0].clone();
             target["id"] = id;
@@ -1913,7 +1944,7 @@ fn entry_from_extractor_revision_forty_is_not_served_after_the_parameter_environ
             let records = snapshot["records"].as_array_mut().expect("entry records");
             let reference = |record: &Value| {
                 serde_json::json!({
-                    "id": record["id"].clone(),
+                    "id": locator(record),
                     "name": record["identity"]["name"].clone(),
                     "qualified_name": record["identity"]["qualified_name"].clone(),
                 })
@@ -2204,7 +2235,9 @@ fn entry_from_extractor_revision_forty_eight_is_not_served_after_import_inventor
         revert: |snapshot| {
             assert_eq!(snapshot["imports"].as_array().expect("imports").len(), 2);
             snapshot["imports"].as_array_mut().expect("imports").pop();
-            snapshot.as_object_mut().expect("entry").remove("import_inventory");
+            // Revision 48 stored no inventory witness; the typed section's
+            // nearest is a witness that matches no producer inventory.
+            snapshot["import_inventory"] = Value::from("");
         },
     });
 }
@@ -2234,20 +2267,8 @@ fn entry_from_extractor_revision_fifty_is_not_served_after_the_registry_severity
 fn entry_from_extractor_revision_fifty_one_is_not_served_after_the_reexports_bump() {
     assert_schema_bump_entry_is_not_served(&SchemaBump {
         revision: "51",
-        schema: serde_json::json!({ "major": 5, "minor": 1 }),
+        schema: SchemaVersion { major: 5, minor: 1 },
         lacks: "`reexports`, `imports[].reexported` and the `reexports` capability",
-        revert: |entry| {
-            let entry = entry.as_object_mut().expect("entry object");
-            entry.remove("reexports");
-            entry
-                .get_mut("completed_capabilities")
-                .and_then(Value::as_array_mut)
-                .expect("capabilities")
-                .retain(|capability| capability != "reexports");
-            for import in entry.get_mut("imports").and_then(Value::as_array_mut).expect("imports") {
-                import.as_object_mut().expect("import").remove("reexported");
-            }
-        },
         is_current: |entry| {
             entry["reexports"].is_object()
                 && entry["completed_capabilities"]
@@ -2325,25 +2346,66 @@ fn entry_from_extractor_revision_fifty_four_is_not_served_after_conditional_list
     });
 }
 
-/// An earlier revision that wrote another schema, and what its entries
+/// Revision 55 marked a local declaration inside an exported callable (a
+/// `let` in a `pub fn`) exported along with the callable; revision 56 marks
+/// only the callable.
+#[test]
+fn entry_from_extractor_revision_fifty_five_is_not_served_after_the_local_export_repair() {
+    fn local_exported(output: &Value) -> Value {
+        let symbols = output["indexes"][0]["symbols"].as_array().expect("indexes[0].symbols");
+        let local = symbols
+            .iter()
+            .find(|record| record["identity"]["name"] == "inner_local")
+            .expect("the complete index holds the local");
+        local["visibility"]["is_exported"].clone()
+    }
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "55", key: OldKey::Computed, file: "local_export.rs", language: "rust",
+        source: "pub fn exported_outer() -> u32 {\n    let inner_local = 1;\n    inner_local\n}\n\npub fn Sentinel() {}\n"
+            .to_string(),
+        sentinel: "Sentinel",
+        probe: local_exported,
+        repaired: Value::Bool(false), stale: Value::Bool(true),
+        revert: |snapshot| {
+            record_named(snapshot, "inner_local")["visibility"]["is_exported"] = Value::Bool(true);
+        },
+    });
+}
+
+/// Revision 56 recorded a field's or enum variant's declaration span as its
+/// name token; revision 57 covers the whole member (`payload: Vec<u8>`), so
+/// an edit to the type lands inside it.
+#[test]
+fn entry_from_extractor_revision_fifty_six_is_not_served_after_member_spans_cover_the_member() {
+    fn field_span_is_its_name(output: &Value) -> Value {
+        let symbols = output["indexes"][0]["symbols"].as_array().expect("indexes[0].symbols");
+        let field = symbols
+            .iter()
+            .find(|record| record["identity"]["name"] == "payload")
+            .expect("the complete index holds the field");
+        Value::Bool(field["source"]["declaration_span"] == field["source"]["name_span"])
+    }
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "56", key: OldKey::Computed, file: "member_span.rs", language: "rust",
+        source: "pub struct Holder {\n    pub payload: Vec<u8>,\n}\n\npub fn Sentinel() {}\n".to_string(),
+        sentinel: "Sentinel",
+        probe: field_span_is_its_name,
+        repaired: Value::Bool(false), stale: Value::Bool(true),
+        revert: |snapshot| {
+            let field = record_named(snapshot, "payload");
+            field["source"]["declaration_span"] = field["source"]["name_span"].clone();
+        },
+    });
+}
+
+/// An earlier revision that wrote another schema, and what its analyses
 /// lacked.
 struct SchemaBump {
     revision: &'static str,
-    schema: Value,
+    schema: SchemaVersion,
     lacks: &'static str,
-    /// Removes from a current entry what `revision` did not write.
-    revert: fn(&mut Value),
-    /// Whether an entry holds what the bump added.
+    /// Whether an analysis holds what the bump added.
     is_current: fn(&Value) -> bool,
-}
-
-fn remove_metric(entry: &mut Value, metric: &str) {
-    for record in entry["records"].as_array_mut().expect("entry records") {
-        record["metrics"]
-            .as_object_mut()
-            .expect("a complete index stores metrics on every record")
-            .remove(metric);
-    }
 }
 
 fn every_record_has_metric(entry: &Value, metric: &str) -> bool {
@@ -2352,76 +2414,45 @@ fn every_record_has_metric(entry: &Value, metric: &str) -> bool {
     })
 }
 
-/// An entry an earlier revision wrote in its schema, without what the bump
-/// added. Unlike the repairs above, the old payload is not readable even
-/// under the current key (its versions and shape are rejected), so it is
-/// recomputed both there and under its own key, and the rewritten entry
-/// holds current records and what the bump added.
+/// An analysis an earlier revision stored under its schema. The typed
+/// sections cannot hold the old shape (what the bump added is not optional
+/// in them), so only the key separates it: seeded under the key its schema
+/// and revision give, it is never read, and the rewritten analysis holds
+/// what the bump added.
 fn assert_schema_bump_entry_is_not_served(bump: &SchemaBump) {
     const PROBE: &str = "python.py";
-    let (revision, schema, lacks) = (bump.revision, &bump.schema, bump.lacks);
+    let (revision, lacks) = (bump.revision, bump.lacks);
     let label = format!("revision {revision}");
     let args = ["--json-full", "symbols", PROBE];
     let scratch = Scratch::new(&[(PROBE, PYTHON_FIXTURE)]);
+    let path = scratch.repo.path().join(PROBE);
+    let db = scratch.db();
 
-    let discovery = TempDir::new().expect("discovery temp");
-    let fresh = json_of(&stdout_of(scratch.hug_with_temp(discovery.path(), &args), &args));
-    let discovered_entry = only_entry(discovery.path());
-    let current = read_json(&discovered_entry);
-    let file_path = current["file"].as_str().expect("entry file").to_string();
-    let relative_project = discovered_entry
-        .parent()
-        .and_then(Path::parent)
-        .and_then(|dir| dir.strip_prefix(discovery.path()).ok())
-        .expect("entry under <temp>/tree-hugger/cache/<project_id>/<shard>/")
-        .to_path_buf();
-    let current_key = discovered_entry
-        .file_stem()
-        .and_then(|stem| stem.to_str())
-        .expect("entry key")
-        .to_string();
-    assert_eq!(computed_revision_key(EXTRACTOR_REVISION, &file_path), current_key, "computed key formula");
-    let old_key = computed_revision_key(revision, &file_path);
+    let fresh = json_of(&scratch.stdout(&["--json-full", "symbols", "--no-cache", PROBE]));
+    json_of(&scratch.stdout(&args));
+    let current_key = only_analysis_key(&db);
+    assert_eq!(computed_revision_key(EXTRACTOR_REVISION, &path), current_key, "computed key formula");
+    let old_key = computed_key(&path, |fingerprint| {
+        fingerprint.schema_version = bump.schema;
+        fingerprint.tree_hugger_version = format!("{}+rev.{revision}", env!("CARGO_PKG_VERSION"));
+    });
     assert_ne!(old_key, current_key, "{label} has its own key");
 
-    let mut stale = current.clone();
-    stale["schema_version"] = schema.clone();
-    for record in stale["records"].as_array_mut().expect("entry records") {
-        record["schema_version"] = schema.clone();
-    }
-    (bump.revert)(&mut stale);
+    let mut stale = read_entry_at(&db, &current_key);
     rename_record(&mut stale, "module_function", STALE_NAME);
+    seed_analysis(&db, &current_key, &old_key, &stale, true);
 
-    // Under the current key: rejected, recomputed.
-    let control = TempDir::new().expect("control temp");
-    write_json(&entry_path(&control.path().join(&relative_project), &current_key), &stale);
-    let recomputed = json_of(&stdout_of(scratch.hug_with_temp(control.path(), &args), &args));
-    assert_eq!(recomputed, fresh, "a {label} payload under the current key is recomputed");
-
-    // Under its own key: never read; run 1 writes the current entry.
-    let project_dir = scratch.temp.path().join(&relative_project);
-    write_json(&entry_path(&project_dir, &old_key), &stale);
+    // Under its own key: never read; run 1 stores the current analysis.
     let run1 = json_of(&scratch.stdout(&args));
-    assert!(!names(&run1).iter().any(|name| name == STALE_NAME), "run 1 served the {label} entry");
+    assert!(!names(&run1).iter().any(|name| name == STALE_NAME), "run 1 served the {label} analysis");
     assert_eq!(run1, fresh, "run 1 matches an uncached run");
-    let new_entry = entry_path(&project_dir, &current_key);
-    let written = read_json(&new_entry);
-    let current_schema = serde_json::to_value(tree_hugger::SchemaVersion::CURRENT).expect("schema");
-    assert_eq!(written["schema_version"], current_schema, "the rewritten entry is current");
-    assert!(
-        written["records"]
-            .as_array()
-            .expect("records")
-            .iter()
-            .all(|record| record["schema_version"] == current_schema),
-        "every rewritten record is current"
-    );
-    assert!((bump.is_current)(&written), "the rewritten entry holds {lacks}");
+    let written = read_entry_at(&db, &current_key);
+    assert!((bump.is_current)(&written), "the rewritten analysis holds {lacks}");
 
-    // Run 2 hits the rewritten entry.
+    // Run 2 hits the rewritten analysis.
     let mut renamed = written.clone();
     rename_record(&mut renamed, "module_function", RENAMED_NAME);
-    write_json(&new_entry, &renamed);
+    write_entry_at(&db, &current_key, &renamed);
     let run2 = json_of(&scratch.stdout(&args));
-    assert!(names(&run2).iter().any(|name| name == RENAMED_NAME), "run 2 reads the rewritten entry");
+    assert!(names(&run2).iter().any(|name| name == RENAMED_NAME), "run 2 reads the rewritten analysis");
 }

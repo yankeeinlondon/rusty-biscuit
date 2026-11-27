@@ -306,7 +306,7 @@ for occurrence in &evidence.occurrences {
 }
 ```
 
-The persistent cache stores the evidence with each file's entry and checks
+The persistent cache stores the evidence with each file's analysis and checks
 it against the source before serving it; damaged or contradictory evidence
 is recomputed, never read as "no references" (see
 [Cache Design](./cache-design/robustness.md#reference-evidence)). These fields are part

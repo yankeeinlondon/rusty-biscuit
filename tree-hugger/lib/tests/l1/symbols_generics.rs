@@ -9,7 +9,7 @@
 
 use std::io::Write;
 
-use tree_hugger::cache::{CacheLookup, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, SymbolCache};
 use tree_hugger::{
     FileSymbolIndex, SourceFile, GenericParamKind, ProgrammingLanguage, SymbolKindV2, SymbolQuery, SymbolRecord,
     TreeFile, TreeHuggerError,
@@ -635,7 +635,7 @@ fn check_generics_matrix_holds_on_warm_cache_hits_and_projections(language: Prog
         let path = sources.path().join(format!("row_{row_index}.{}", row.extension));
         std::fs::write(&path, row.source).expect("write row source");
         let dir = tempfile::TempDir::new().expect("cache dir");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let read = || SourceFile::read(&path).expect("read row source");
         let query = |query: &SymbolQuery| {
             let outcome = cache.query(read(), query).expect("cached query");

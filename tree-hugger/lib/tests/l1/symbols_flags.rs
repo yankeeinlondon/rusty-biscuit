@@ -9,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use tempfile::TempDir;
-use tree_hugger::cache::{CacheLookup, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, SymbolCache};
 use tree_hugger::{
     Capability, ProgrammingLanguage, SourceFile, SymbolQuery, SymbolRecord, TreeFile,
 };
@@ -356,7 +356,7 @@ fn cached_test_flags_follow_the_package_layout() {
     let file = dir.path().join("tests").join("sample.rs");
     std::fs::create_dir_all(file.parent().expect("parent")).expect("tests dir");
     std::fs::write(&file, "pub fn helper() {}\n#[test]\nfn checks() {}\n").expect("write source");
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+    let cache = SymbolCache::open(dir.path().join("cache.db"));
     let outer = dir.path().join("Cargo.toml");
     let nearer = dir.path().join("tests").join("Cargo.toml");
     let manifest = "[package]\nname = \"sample\"\n";
@@ -586,7 +586,7 @@ fn chained_narrowing_tracks_every_layout_change() {
 #[test]
 fn cached_test_file_name_rules_hold_on_a_hit() {
     let dir = TempDir::new().expect("temp dir");
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+    let cache = SymbolCache::open(dir.path().join("cache.db"));
     for (name, source) in [
         ("point_test.go", "package point\n\nfunc helper() {}\n"),
         ("test_point.py", "def helper():\n    pass\n"),

@@ -1,10 +1,19 @@
-//! Restored tool-written JSON import evidence, exercised through public cache
-//! queries. Each fixture independently states its binding and metadata.
+//! Stored import evidence, edited behind the cache and exercised through
+//! public cache queries: every edit that changes a stored fact is refused and
+//! recomputed, and every edit that keeps it is still a hit. Each fixture
+//! independently states its binding and metadata.
+//!
+//! Edits go through `cache::testing`, which frames an edited value validly,
+//! so each reaches the reader's semantic checks. A shape the stored types
+//! cannot hold at all (a string where a number is stored, a missing required
+//! field) cannot be written as a value; its stored-form counterpart is
+//! undecodable section bytes, exercised by [`FRAMING_DAMAGE`].
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tree_hugger::cache::{CacheLookup, CacheMiss, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, CacheMiss, SymbolCache, testing};
 use tree_hugger::{Capability, SourceFile, SymbolQuery, SymbolQueryResult, SymbolKindV2, TriState, work_counters};
 
 type ImportCase = (&'static str, &'static str, &'static str, Option<&'static str>, Option<&'static str>, Option<&'static str>);
@@ -40,16 +49,37 @@ fn query(cache: &SymbolCache, path: &Path, request: &SymbolQuery) -> (CacheLooku
     assert!(outcome.write_error.is_none());
     (outcome.lookup, outcome.result)
 }
+/// The database of `dir`, which must hold exactly one stored analysis.
 fn entry(dir: &TempDir) -> PathBuf {
-    fn walk(path: &Path, found: &mut Vec<PathBuf>) {
-        for item in std::fs::read_dir(path).expect("cache directory") {
-            let path = item.expect("entry").path();
-            if path.is_dir() { walk(&path, found); }
-            else if path.extension().is_some_and(|ext| ext == "json") { found.push(path); }
-        }
+    let db = dir.path().join("cache.db");
+    testing::only_analysis_key(&db);
+    db
+}
+fn load(db: &Path) -> Value { testing::read_entry(db) }
+fn store(db: &Path, value: &Value) { testing::write_entry(db, value) }
+/// Stores `value` when the stored types can hold it; `false` (and nothing
+/// written) when one of its fields is not a value of its stored type.
+fn try_store(db: &Path, value: &Value) -> bool {
+    catch_unwind(AssertUnwindSafe(|| testing::write_entry(db, value))).is_ok()
+}
+/// Damage to the imports section's postcard bytes, each with the reason it
+/// must be refused for.
+const FRAMING_DAMAGE: &[(&str, &str)] = &[
+    ("trailing", "trailing bytes after the section value"),
+    ("truncated", "undecodable section"),
+];
+fn damage_imports(db: &Path, damage: &str) {
+    let key = testing::only_analysis_key(db);
+    let mut bytes = testing::section_bytes(db, &key, "imports").expect("an imports section");
+    match damage {
+        "trailing" => bytes.push(0),
+        "truncated" => { bytes.pop(); }
+        _ => unreachable!(),
     }
-    let mut found = Vec::new(); walk(&dir.path().join("cache"), &mut found);
-    assert_eq!(found.len(), 1); found.remove(0)
+    testing::set_section_bytes(db, &key, "imports", &bytes);
+}
+fn assert_malformed(lookup: &CacheLookup, reason: &str, label: &str) {
+    assert!(matches!(lookup, CacheLookup::Miss(CacheMiss::Malformed(text)) if text.starts_with(reason)), "{label}: {lookup:?}");
 }
 fn assert_facts(result: &SymbolQueryResult, case: ImportCase) { assert_facts_for_source(result, case, case.1); }
 fn assert_facts_for_source(result: &SymbolQueryResult, case: ImportCase, written: &str) {
@@ -83,21 +113,34 @@ fn assert_facts_for_source(result: &SymbolQueryResult, case: ImportCase, written
 fn run_matrix(case: ImportCase) {
     let dir = TempDir::new().expect("temp");
     let path = dir.path().join(format!("source.{}", case.0)); std::fs::write(&path, case.1).expect("fixture");
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+    let cache = SymbolCache::open(dir.path().join("cache.db"));
     let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
     let (lookup, control) = query(&cache, &path, &request);
     assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Absent)); assert_facts(&control, case);
-    let entry = entry(&dir); let bytes = std::fs::read_to_string(&entry).expect("written entry");
-    let written: Value = serde_json::from_str(&bytes).expect("JSON");
+    let entry = entry(&dir); let written = load(&entry);
+    let check = |label: &str, expected: &dyn Fn(&CacheLookup) -> bool| {
+        let (lookup, repaired) = query(&cache, &path, &request);
+        assert!(expected(&lookup), "{label}: {lookup:?}");
+        assert_facts(&repaired, case);
+        let before = work_counters(); let (lookup, warm) = query(&cache, &path, &request);
+        assert_eq!(lookup, CacheLookup::Hit); assert_eq!(work_counters().since(before).parser_constructions, 0);
+        assert_facts(&warm, case);
+        let semantic = SymbolQuery::new().capabilities([Capability::Semantics]);
+        let before = work_counters(); let (lookup, wide) = query(&cache, &path, &semantic);
+        assert_eq!(lookup, CacheLookup::WidenedCapabilities { parsed: false });
+        assert_eq!(work_counters().since(before).parser_constructions, 0);
+        assert_facts(&wide, case);
+        let owner = wide.index.symbols.iter().find(|record| record.identity.name == "f").expect("independently named owner");
+        assert_eq!(owner.semantics.is_recursive, Some(TriState::Unknown));
+    };
     for field in std::iter::once("imports").chain(FIELDS.iter().copied()) {
         let pointer = if field == "imports" { "/imports".to_string() } else { format!("/imports/0/{field}") };
         let value = written.pointer(&pointer).expect("written field").clone();
-        for shape in ["control", "absent", "null", "wrong", "wrong object", "wrong list", "empty", "zero", "huge", "contradiction", "duplicate key", "trailing", "bad element", "all bad elements", "duplicate record"] {
+        for shape in ["control", "absent", "null", "wrong", "wrong object", "wrong list", "empty", "zero", "huge", "contradiction", "bad element", "all bad elements", "duplicate record"] {
             if matches!(shape, "bad element" | "all bad elements" | "duplicate record") && field != "imports" { continue; }
             if matches!(shape, "zero" | "huge") && !value.is_number() { continue; }
             let mut changed = written.clone();
             let (parent, key) = pointer.rsplit_once('/').expect("path");
-            let mut malformed = None;
             match shape {
                 "control" => {}
                 "absent" => { changed.pointer_mut(parent).expect("parent").as_object_mut().expect("object").remove(key); }
@@ -108,47 +151,37 @@ fn run_matrix(case: ImportCase) {
                 "empty" => *changed.pointer_mut(&pointer).expect("field") = if field == "imports" { json!([]) } else if value.is_number() { json!(0) } else if value.is_object() { json!({}) } else { json!("") },
                 "zero" => *changed.pointer_mut(&pointer).expect("field") = json!(0),
                 "huge" => *changed.pointer_mut(&pointer).expect("field") = json!(999999999),
-                "contradiction" => *changed.pointer_mut(&pointer).expect("field") = if field == "symbol/source_span" { written["imports"][0]["span"].clone() } else if field == "symbol/id" { json!("0".repeat(64)) } else if value.is_number() { json!(999999999) } else { json!("contradictory") },
-                "duplicate key" => {
-                    let object = serde_json::to_string(changed.pointer(parent).expect("parent")).expect("JSON");
-                    let duplicate = format!("{{\"{key}\":{},{}", serde_json::to_string(&value).expect("value"), &object[1..]);
-                    malformed = Some(serde_json::to_string(&changed).expect("JSON").replacen(&object, &duplicate, 1));
-                }
-                "trailing" => malformed = Some(format!("{bytes} garbage")),
+                "contradiction" => *changed.pointer_mut(&pointer).expect("field") = if field == "symbol/source_span" { written["imports"][0]["span"].clone() } else if field == "symbol/id" { json!({"kind": "Function", "qualified_name": "contradictory", "ordinal": 0}) } else if value.is_number() { json!(999999999) } else { json!("contradictory") },
                 "bad element" => changed["imports"] = json!([written["imports"][0].clone(), 123]),
                 "all bad elements" => changed["imports"] = json!([123]),
                 "duplicate record" => changed["imports"] = json!([written["imports"][0].clone(), written["imports"][0].clone()]),
                 _ => unreachable!(),
             }
-            std::fs::write(&entry, malformed.unwrap_or_else(|| serde_json::to_string(&changed).expect("JSON"))).expect("restore and edit");
             let unchanged = shape == "control" || matches!(shape, "empty" | "zero") && value == json!(0)
                 || matches!(shape, "absent" | "null") && value.is_null();
-            let (lookup, repaired) = query(&cache, &path, &request);
-            if unchanged { assert_eq!(lookup, CacheLookup::Hit, "{} {field} {shape}", case.0); }
-            else { assert!(matches!(lookup, CacheLookup::Miss(_)), "{} {field} {shape}: {lookup:?}", case.0); }
-            assert_facts(&repaired, case);
-            let before = work_counters(); let (lookup, warm) = query(&cache, &path, &request);
-            assert_eq!(lookup, CacheLookup::Hit); assert_eq!(work_counters().since(before).parser_constructions, 0);
-            assert_facts(&warm, case);
-            let semantic = SymbolQuery::new().capabilities([Capability::Semantics]);
-            let before = work_counters(); let (lookup, wide) = query(&cache, &path, &semantic);
-            assert_eq!(lookup, CacheLookup::WidenedCapabilities { parsed: false });
-            assert_eq!(work_counters().since(before).parser_constructions, 0);
-            assert_facts(&wide, case);
-            let owner = wide.index.symbols.iter().find(|record| record.identity.name == "f").expect("independently named owner");
-            assert_eq!(owner.semantics.is_recursive, Some(TriState::Unknown));
+            if !try_store(&entry, &changed) {
+                assert!(!unchanged, "{} {field} {shape}: an unchanged value must be storable", case.0);
+                continue;
+            }
+            let label = format!("{} {field} {shape}", case.0);
+            if unchanged { check(&label, &|lookup| *lookup == CacheLookup::Hit); }
+            else { check(&label, &|lookup| matches!(lookup, CacheLookup::Miss(_))); }
         }
+    }
+    for (damage, reason) in FRAMING_DAMAGE {
+        store(&entry, &written); damage_imports(&entry, damage);
+        check(&format!("{} {damage}", case.0), &|lookup| matches!(lookup, CacheLookup::Miss(CacheMiss::Malformed(text)) if text.starts_with(reason)));
     }
 }
 macro_rules! corpus_tests {
     ($($name:ident => $index:expr),+ $(,)?) => { const REGISTERED_CASES: &[usize] = &[$($index),+]; $(#[test] fn $name() { run_matrix(CASES[$index]); })+ };
 }
-corpus_tests! { imports_json_rs => 0, imports_json_ts => 1, imports_json_js => 2, imports_json_java => 3,
-    imports_json_cs => 4, imports_json_php => 5, imports_json_py => 6, imports_json_go => 7,
-    imports_json_scala => 8, imports_json_swift => 9,
-    imports_json_rust_group => 10, imports_json_scala_group => 11, imports_json_php_group => 12, imports_json_cs_generic => 13, imports_json_java_shallow => 14, imports_json_java_static => 15 }
+corpus_tests! { stored_imports_rs => 0, stored_imports_ts => 1, stored_imports_js => 2, stored_imports_java => 3,
+    stored_imports_cs => 4, stored_imports_php => 5, stored_imports_py => 6, stored_imports_go => 7,
+    stored_imports_scala => 8, stored_imports_swift => 9,
+    stored_imports_rust_group => 10, stored_imports_scala_group => 11, stored_imports_php_group => 12, stored_imports_cs_generic => 13, stored_imports_java_shallow => 14, stored_imports_java_static => 15 }
 #[test]
-fn imports_json_corpus_has_every_producer_and_geometry_leaf() {
+fn stored_imports_corpus_has_every_producer_and_geometry_leaf() {
     assert_eq!(CASES.iter().map(|case| case.0).collect::<std::collections::BTreeSet<_>>().len(), 10);
     assert_eq!(FIELDS.len(), 26);
     assert_eq!(REGISTERED_CASES, (0..CASES.len()).collect::<Vec<_>>());
@@ -160,45 +193,45 @@ fn imports_json_corpus_has_every_producer_and_geometry_leaf() {
 }
 
 #[test]
-fn imports_json_empty_producers_reject_invented_records_and_keep_empty_hits() {
+fn stored_imports_empty_producers_reject_invented_records_and_keep_empty_hits() {
     let seed = TempDir::new().expect("temp"); let seed_path = seed.path().join("seed.rs");
     std::fs::write(&seed_path, CASES[0].1).expect("seed");
-    let seed_cache = SymbolCache::new(PersistentCache::open(seed.path().join("cache"), true));
+    let seed_cache = SymbolCache::open(seed.path().join("cache.db"));
     let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
     query(&seed_cache, &seed_path, &request);
-    let seed_json: Value = serde_json::from_slice(&std::fs::read(entry(&seed)).expect("seed entry")).expect("JSON");
+    let seed_json = load(&entry(&seed));
     for (extension, written) in [("c", "void f(){}"), ("cpp", "void f(){}"), ("lua", "function f() end"),
         ("pl", "sub f {}"), ("sh", "f(){ :; }"), ("zsh", "f(){ :; }")] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("empty.{extension}"));
         std::fs::write(&path, written).expect("fixture");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let (_, control) = query(&cache, &path, &request); assert!(control.index.imports.is_empty());
         assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
-        let path_to_entry = entry(&dir); let mut changed: Value = serde_json::from_slice(&std::fs::read(&path_to_entry).expect("entry")).expect("JSON");
+        let path_to_entry = entry(&dir); let mut changed = load(&path_to_entry);
         changed["imports"] = json!([seed_json["imports"][0].clone()]);
-        std::fs::write(&path_to_entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+        store(&path_to_entry, &changed);
         let (lookup, repaired) = query(&cache, &path, &request); assert!(matches!(lookup, CacheLookup::Miss(_)), "{extension}");
         assert!(repaired.index.imports.is_empty()); assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
     }
 }
 
 #[test]
-fn imports_json_metadata_validation_precedes_every_capability_and_kind_projection() {
+fn stored_imports_metadata_validation_precedes_every_capability_and_kind_projection() {
     for capability in [Capability::Declarations, Capability::References, Capability::Occurrences, Capability::Semantics] {
         for kinds in [None, Some([SymbolKindV2::Function]), Some([SymbolKindV2::Type])] {
             let dir = TempDir::new().expect("temp"); let path = dir.path().join("case.ts");
             std::fs::write(&path, "namespace N { export function S(){D();} }\nimport D /*c*/ = N. /*c*/ S;\nclass C{}\n").expect("source");
-            let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+            let cache = SymbolCache::open(dir.path().join("cache.db"));
             let mut request = SymbolQuery::new().capabilities([capability]); if let Some(kinds) = kinds { request = request.kinds(kinds); }
             let (_, control) = query(&cache, &path, &request);
             assert_eq!(control.index.imports[0].symbol.qualified_name.as_deref(), Some("N.S"));
             assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
-            let entry = entry(&dir); let written: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+            let entry = entry(&dir); let written = load(&entry);
             for field in ["imports", "alias", "source", "symbol/qualified_name"] {
                 let mut changed = written.clone();
                 if field == "imports" { changed["imports"] = json!([]); }
                 else { *changed.pointer_mut(&format!("/imports/0/{field}")).expect("field") = if field == "source" { json!("invented") } else { Value::Null }; }
-                std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+                store(&entry, &changed);
                 let (lookup, repaired) = query(&cache, &path, &request); assert!(matches!(lookup, CacheLookup::Miss(_)), "{capability:?} {kinds:?} {field}: {lookup:?}");
                 assert_eq!(repaired.index.imports[0].symbol.qualified_name.as_deref(), Some("N.S"));
                 assert_eq!(repaired.index.imports[0].alias.as_deref(), Some("D")); assert!(repaired.index.imports[0].source.is_none());
@@ -214,7 +247,7 @@ fn imports_json_metadata_validation_precedes_every_capability_and_kind_projectio
 }
 
 #[test]
-fn imports_json_legitimate_nullable_and_empty_controls_are_actual_hits() {
+fn stored_imports_legitimate_nullable_and_empty_controls_are_actual_hits() {
     for (file, written, expected) in [
         ("lifetime.rs", "fn f<'a>() {}\nextern /*one*/ crate\n x /*two*/ as y;\n", 1),
         ("static.rs", "const X: &'static str = \"s\";\nextern crate x as y;\n", 1),
@@ -248,7 +281,7 @@ fn imports_json_legitimate_nullable_and_empty_controls_are_actual_hits() {
         ("macro_brackets.rs", "m![use a::f;]; fn f(){}", 0),
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(file); std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
         let (_, control) = query(&cache, &path, &request); assert_eq!(control.index.imports.len(), expected, "{file}");
         let before = work_counters(); let (lookup, warm) = query(&cache, &path, &request);
@@ -258,7 +291,7 @@ fn imports_json_legitimate_nullable_and_empty_controls_are_actual_hits() {
 }
 
 #[test]
-fn imports_json_nullable_statement_producers_still_validate_metadata() {
+fn stored_imports_nullable_statement_producers_still_validate_metadata() {
     for (file, written, name, alias, original, module) in [
         ("extern.rs", "fn f<'a>(){}\nextern /*c*/ crate\n x /*c*/ as y;\n", "y", Some("y"), Some("x"), None),
         ("future.py", "from __future__ import (\n annotations, # comment\n)\n", "annotations", None, None, Some("__future__")),
@@ -271,17 +304,17 @@ fn imports_json_nullable_statement_producers_still_validate_metadata() {
         ("plain.ts", "import D from 'm';\n", "D", None, None, Some("m")),
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(file); std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let request = SymbolQuery::new().capabilities([Capability::Declarations]);
         let (_, control) = query(&cache, &path, &request); let import = &control.index.imports[0];
         assert_eq!(import.name, name); assert_eq!(import.alias.as_deref(), alias);
         assert_eq!(import.source.as_deref(), module); assert_eq!(import.symbol.qualified_name.as_deref(), original);
-        let entry = entry(&dir); let bytes = std::fs::read(&entry).expect("entry"); let saved: Value = serde_json::from_slice(&bytes).expect("JSON");
+        let entry = entry(&dir); let saved = load(&entry);
         for field in ["alias", "source", "symbol/qualified_name"] {
             for replacement in [Value::Null, json!(""), json!("contradictory"), json!(name)] {
                 let pointer = format!("/imports/0/{field}"); let saved_value = saved.pointer(&pointer).expect("field");
                 let mut changed = saved.clone(); *changed.pointer_mut(&pointer).expect("field") = replacement.clone();
-                std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+                store(&entry, &changed);
                 let (lookup, repaired) = query(&cache, &path, &request);
                 if replacement == *saved_value { assert_eq!(lookup, CacheLookup::Hit, "{file} {field}"); }
                 else { assert!(matches!(lookup, CacheLookup::Miss(_)), "{file} {field} {replacement}: {lookup:?}"); }
@@ -295,19 +328,19 @@ fn imports_json_nullable_statement_producers_still_validate_metadata() {
 }
 
 #[test]
-fn imports_json_division_before_later_import_does_not_hide_deleted_evidence() {
+fn stored_imports_division_before_later_import_does_not_hide_deleted_evidence() {
     let dir = TempDir::new().expect("temp"); let path = dir.path().join("division.ts");
     std::fs::write(&path, "const a=4,b=2; const x=a/b; import {f as D} from 'a/b'; function f(){D();}").expect("source");
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true)); let request = SymbolQuery::new();
+    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
     let (_, control) = query(&cache, &path, &request); assert_eq!(control.index.imports[0].source.as_deref(), Some("a/b"));
-    let entry = entry(&dir); let mut changed: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
-    changed["imports"] = json!([]); std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+    let entry = entry(&dir); let mut changed = load(&entry);
+    changed["imports"] = json!([]); store(&entry, &changed);
     let (lookup, repaired) = query(&cache, &path, &request); assert!(matches!(lookup, CacheLookup::Miss(_)));
     assert_eq!(repaired.index.imports[0].source.as_deref(), Some("a/b")); assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
 }
 
 #[test]
-fn imports_json_absolute_paths_and_encoded_originals_keep_hits_and_repair_fact_loss() {
+fn stored_imports_absolute_paths_and_encoded_originals_keep_hits_and_repair_fact_loss() {
     for (file, written, module, original) in [
         ("absolute.rs", "use ::a::f as D; fn f(){D();}", "::a", "f"),
         ("absolute.php", "<?php use \\A\\B as D; function f(){}", "\\A\\B", "B"),
@@ -316,16 +349,16 @@ fn imports_json_absolute_paths_and_encoded_originals_keep_hits_and_repair_fact_l
         ("codepoint.ts", r"import { \u{66} as D } from 'm'; function f(){D();}", "m", r"\u{66}"),
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(file); std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true)); let request = SymbolQuery::new();
+        let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
         let (_, control) = query(&cache, &path, &request); assert_eq!(control.index.imports.len(), 1);
         assert_eq!(control.index.imports[0].source.as_deref(), Some(module));
         assert_eq!(control.index.imports[0].symbol.qualified_name.as_deref(), Some(original));
         assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit, "{file}");
-        let entry = entry(&dir); let saved: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+        let entry = entry(&dir); let saved = load(&entry);
         for field in ["imports", "source", "symbol/qualified_name"] {
             let mut changed = saved.clone(); if field == "imports" { changed["imports"] = json!([]); }
             else { *changed.pointer_mut(&format!("/imports/0/{field}")).expect("field") = Value::Null; }
-            std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+            store(&entry, &changed);
             let (lookup, repaired) = query(&cache, &path, &request); assert!(matches!(lookup, CacheLookup::Miss(_)), "{file} {field}: {lookup:?}");
             assert_eq!(repaired.index.imports[0].source.as_deref(), Some(module)); assert_eq!(repaired.index.imports[0].symbol.qualified_name.as_deref(), Some(original));
             assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
@@ -334,22 +367,22 @@ fn imports_json_absolute_paths_and_encoded_originals_keep_hits_and_repair_fact_l
 }
 
 #[test]
-fn imports_json_missing_separate_statement_is_recomputed() {
+fn stored_imports_missing_separate_statement_is_recomputed() {
     let written = "import { f as D } from 'a'; import { g as E } from 'b'; function f(){}";
     let dir = TempDir::new().expect("temp"); let path = dir.path().join("separate.ts"); std::fs::write(&path, written).expect("source");
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true)); let request = SymbolQuery::new();
+    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
     let (_, control) = query(&cache, &path, &request);
     assert_eq!(control.index.imports.iter().map(|import| (import.name.as_str(), import.source.as_deref(), import.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), [("D", Some("a"), Some("f")), ("E", Some("b"), Some("g"))]);
-    let entry = entry(&dir); let mut changed: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+    let entry = entry(&dir); let mut changed = load(&entry);
     changed["imports"].as_array_mut().expect("imports").remove(1);
-    std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+    store(&entry, &changed);
     let (lookup, repaired) = query(&cache, &path, &request); assert!(matches!(lookup, CacheLookup::Miss(_)));
     assert_eq!(repaired.index.imports.iter().map(|import| (import.name.as_str(), import.source.as_deref(), import.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), [("D", Some("a"), Some("f")), ("E", Some("b"), Some("g"))]);
     assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
 }
 
 #[test]
-fn imports_json_missing_grouped_binding_is_recomputed() {
+fn stored_imports_missing_grouped_binding_is_recomputed() {
     for (extension, written, modules, originals) in [
         ("rs", "use a::{f as D, g as E}; fn f(){}", ["a", "a"], ["f", "g"]),
         ("ts", "import { f as D, g as E } from 'a'; function f(){}", ["a", "a"], ["f", "g"]),
@@ -361,23 +394,23 @@ fn imports_json_missing_grouped_binding_is_recomputed() {
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("grouped.{extension}"));
         std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true)); let request = SymbolQuery::new();
+        let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
         let (_, control) = query(&cache, &path, &request);
         assert_eq!(control.index.imports.iter().map(|import| (import.name.as_str(), import.source.as_deref(), import.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), [("D", Some(modules[0]), Some(originals[0])), ("E", Some(modules[1]), Some(originals[1]))], "{extension}");
         assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit, "valid {extension}");
-        let entry = entry(&dir); let mut changed: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+        let entry = entry(&dir); let mut changed = load(&entry);
         changed["imports"].as_array_mut().expect("imports").remove(1);
-        std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+        store(&entry, &changed);
         let (lookup, repaired) = query(&cache, &path, &request);
         assert!(matches!(lookup, CacheLookup::Miss(_)), "{extension}");
         assert_eq!(repaired.index.imports.iter().map(|import| (import.name.as_str(), import.source.as_deref(), import.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), [("D", Some(modules[0]), Some(originals[0])), ("E", Some(modules[1]), Some(originals[1]))]);
         assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
-        let saved: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+        let saved = load(&entry);
         for replacement in [None, Some(Value::Null), Some(json!("")), Some(json!("changed"))] {
             let mut changed = saved.clone();
             if let Some(value) = replacement { changed["imports"][1]["source"] = value; }
             else { changed["imports"][1].as_object_mut().expect("import").remove("source"); }
-            std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+            store(&entry, &changed);
             let (lookup, repaired) = query(&cache, &path, &request); assert!(matches!(lookup, CacheLookup::Miss(_)), "source {extension}");
             assert_eq!(repaired.index.imports.iter().map(|import| (import.name.as_str(), import.source.as_deref(), import.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), [("D", Some(modules[0]), Some(originals[0])), ("E", Some(modules[1]), Some(originals[1]))]);
             assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
@@ -386,16 +419,16 @@ fn imports_json_missing_grouped_binding_is_recomputed() {
 }
 
 #[test]
-fn imports_json_source_consistent_statement_extension_is_recomputed() {
+fn stored_imports_source_consistent_statement_extension_is_recomputed() {
     let written = "import { f as D } from 'a'; function f(){}";
     let dir = TempDir::new().expect("temp"); let path = dir.path().join("extended.ts"); std::fs::write(&path, written).expect("source");
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true)); let request = SymbolQuery::new();
+    let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::new();
     let (_, control) = query(&cache, &path, &request);
     assert_eq!(control.index.imports[0].statement_span.as_ref().expect("statement").end_byte as usize, written.find(';').expect("end") + 1);
-    let entry = entry(&dir); let mut changed: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+    let entry = entry(&dir); let mut changed = load(&entry);
     changed["imports"][0]["statement_span"]["end_byte"] = json!(written.len());
     changed["imports"][0]["statement_span"]["end"] = json!({"line":1,"column":written.len()+1});
-    std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+    store(&entry, &changed);
     let (lookup, repaired) = query(&cache, &path, &request);
     assert!(matches!(lookup, CacheLookup::Miss(_)));
     assert_eq!(repaired.index.imports[0].statement_span.as_ref().expect("statement").end_byte as usize, written.find(';').expect("end") + 1);
@@ -403,16 +436,16 @@ fn imports_json_source_consistent_statement_extension_is_recomputed() {
 }
 
 #[test]
-fn imports_json_producer_inventory_witness_is_required_and_strict() {
+fn stored_imports_producer_inventory_witness_is_required_and_strict() {
     for case in CASES.iter().copied() {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("witness.{}", case.0));
         std::fs::write(&path, case.1).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
         let (_, control) = query(&cache, &path, &request); assert_facts(&control, case);
-        let entry = entry(&dir); let saved: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
-        for shape in ["control", "absent", "null", "number", "object", "list", "empty", "changed", "duplicate", "trailing"] {
-            let mut changed = saved.clone(); let mut malformed = None;
+        let entry = entry(&dir); let saved = load(&entry);
+        for shape in ["control", "absent", "null", "number", "object", "list", "empty", "changed", "trailing", "truncated"] {
+            let mut changed = saved.clone();
             match shape {
                 "control" => {}
                 "absent" => { changed.as_object_mut().expect("object").remove("import_inventory"); }
@@ -422,14 +455,18 @@ fn imports_json_producer_inventory_witness_is_required_and_strict() {
                 "list" => changed["import_inventory"] = json!([123]),
                 "empty" => changed["import_inventory"] = json!(""),
                 "changed" => changed["import_inventory"] = json!("0".repeat(64)),
-                "duplicate" => malformed = Some(format!("{{\"import_inventory\":{},{}", saved["import_inventory"], &serde_json::to_string(&saved).expect("JSON")[1..])),
-                "trailing" => malformed = Some(format!("{} garbage", serde_json::to_string(&saved).expect("JSON"))),
+                "trailing" | "truncated" => {}
                 _ => unreachable!(),
             }
-            std::fs::write(&entry, malformed.unwrap_or_else(|| serde_json::to_string(&changed).expect("JSON"))).expect("edit");
+            if !try_store(&entry, &changed) {
+                assert!(matches!(shape, "absent" | "null" | "number" | "object" | "list"), "{} {shape}: storable", case.0);
+                continue;
+            }
+            if matches!(shape, "trailing" | "truncated") { damage_imports(&entry, shape); }
             let (lookup, repaired) = query(&cache, &path, &request);
             if shape == "control" { assert_eq!(lookup, CacheLookup::Hit); }
-            else { assert!(matches!(lookup, CacheLookup::Miss(_)), "{} {shape}", case.0); }
+            else if let Some((_, reason)) = FRAMING_DAMAGE.iter().find(|(damage, _)| *damage == shape) { assert_malformed(&lookup, reason, shape); }
+            else { assert!(matches!(lookup, CacheLookup::Miss(CacheMiss::Inconsistent(_))), "{} {shape}: {lookup:?}", case.0); }
             assert_facts(&repaired, case);
             let before = work_counters(); assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
             assert_eq!(work_counters().since(before).parser_constructions, 0);
@@ -438,7 +475,7 @@ fn imports_json_producer_inventory_witness_is_required_and_strict() {
 }
 
 #[test]
-fn imports_json_mixed_and_type_only_inventories_restore_every_binding() {
+fn stored_imports_mixed_and_type_only_inventories_restore_every_binding() {
     for (file, written, expected) in [
         ("mixed.ts", "import D,{g as E} from 'a'; function f(){}", vec![("D", None, Some("a"), None), ("E", Some("E"), Some("a"), Some("g"))]),
         ("mixed.js", "import D,* as E from 'a'; function f(){}", vec![("D", None, Some("a"), None), ("E", Some("E"), Some("a"), Some("*"))]),
@@ -453,7 +490,7 @@ fn imports_json_mixed_and_type_only_inventories_restore_every_binding() {
         ("require.ts", "import type F = require('a'); function f(){}", vec![("F", None, Some("a"), None)]),
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(file); std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let request = SymbolQuery::new().capabilities([Capability::Occurrences]).kinds([SymbolKindV2::Function]);
         let facts = |result: &SymbolQueryResult| {
             assert_eq!(result.index.imports.iter().map(|i| (i.name.as_str(), i.alias.as_deref(), i.source.as_deref(), i.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), expected, "{file}");
@@ -463,11 +500,11 @@ fn imports_json_mixed_and_type_only_inventories_restore_every_binding() {
             }
         };
         let (_, control) = query(&cache, &path, &request); facts(&control);
-        let entry = entry(&dir); let saved: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+        let entry = entry(&dir); let saved = load(&entry);
         for remove_all in [false, true] {
             let mut changed = saved.clone(); if remove_all { changed["imports"] = json!([]); }
             else { changed["imports"].as_array_mut().expect("imports").pop(); }
-            std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+            store(&entry, &changed);
             let (lookup, repaired) = query(&cache, &path, &request); assert!(matches!(lookup, CacheLookup::Miss(_)), "{file}"); facts(&repaired);
             assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
             let before = work_counters(); let (lookup, semantic) = query(&cache, &path, &SymbolQuery::new().capabilities([Capability::Semantics]).kinds([SymbolKindV2::Function]));
@@ -481,11 +518,11 @@ fn imports_json_mixed_and_type_only_inventories_restore_every_binding() {
 }
 
 #[test]
-fn imports_json_actual_statement_boundaries_and_roles_survive_every_projection() {
+fn stored_imports_actual_statement_boundaries_and_roles_survive_every_projection() {
     for case in CASES[..10].iter().copied() {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("boundary.{}", case.0));
         let written = format!("\n{}", case.1); std::fs::write(&path, &written).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
         let (_, control) = query(&cache, &path, &request);
         assert_facts_for_source(&control, case, &written);
@@ -493,7 +530,7 @@ fn imports_json_actual_statement_boundaries_and_roles_survive_every_projection()
         let keyword = match case.0 { "rs" | "php" => "use ", "cs" => "using ", "py" => "from ", _ => "import " };
         assert_eq!(statement.start_byte as usize, written.find(keyword).expect("keyword"));
         let point = |byte: usize| { let before = &written[..byte]; json!({"line":before.matches('\n').count()+1,"column":byte-before.rfind('\n').map_or(0, |at| at+1)+1}) };
-        let entry = entry(&dir); let saved: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
+        let entry = entry(&dir); let saved = load(&entry);
         for capability in [Capability::Declarations, Capability::References, Capability::Occurrences, Capability::Semantics] {
             for kind in [SymbolKindV2::Function, SymbolKindV2::Class] {
                 for mutation in ["start", "end", "role"] {
@@ -503,11 +540,11 @@ fn imports_json_actual_statement_boundaries_and_roles_survive_every_projection()
                         "end" => { changed["imports"][0]["statement_span"]["end_byte"] = json!(written.len()); changed["imports"][0]["statement_span"]["end"] = point(written.len()); }
                         "role" => {
                             let name_start = written.rfind("f(").expect("function"); let span = json!({"start_byte":name_start,"end_byte":name_start+1,"start":point(name_start),"end":point(name_start+1)});
-                            changed["imports"].as_array_mut().expect("imports").push(json!({"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null}}));
+                            changed["imports"].as_array_mut().expect("imports").push(json!({"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null},"reexported":false}));
                         }
                         _ => unreachable!(),
                     }
-                    std::fs::write(&entry, serde_json::to_vec(&changed).expect("JSON")).expect("edit");
+                    store(&entry, &changed);
                     let narrowed = SymbolQuery::new().capabilities([capability]).kinds([kind]);
                     let (lookup, repaired) = query(&cache, &path, &narrowed); assert!(matches!(lookup, CacheLookup::Miss(_)), "{} {mutation} {capability:?} {kind:?}", case.0);
                     assert_facts_for_source(&repaired, case, &written);
@@ -519,22 +556,22 @@ fn imports_json_actual_statement_boundaries_and_roles_survive_every_projection()
 }
 
 #[test]
-fn imports_json_later_php_sources_walk_the_complete_metadata_shape_matrix() {
+fn stored_imports_later_php_sources_walk_the_complete_metadata_shape_matrix() {
     for (written, expected) in [
         ("<?php use A\\F as D,B\\G as E; function f(){}", vec![("D", Some("D"), "A\\F", Some("F")), ("E", Some("E"), "B\\G", Some("G"))]),
         ("<?php use A\\F,B\\G; function f(){}", vec![("F", None, "A\\F", None), ("G", None, "B\\G", None)]),
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join("later.php"); std::fs::write(&path, written).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let request = SymbolQuery::new().capabilities([Capability::Occurrences]);
         let facts = |result: &SymbolQueryResult| {
             assert_eq!(result.index.imports.iter().map(|i| (i.name.as_str(), i.alias.as_deref(), i.source.as_deref().expect("module"), i.symbol.qualified_name.as_deref())).collect::<Vec<_>>(), expected);
             assert_eq!(result.index.imports[1].span.start_byte as usize, written.find(expected[1].0).expect("later token"));
         };
         let (_, control) = query(&cache, &path, &request); facts(&control);
-        let entry = entry(&dir); let saved: Value = serde_json::from_slice(&std::fs::read(&entry).expect("entry")).expect("JSON");
-        for shape in ["control", "absent", "null", "wrong", "object", "list", "empty", "changed", "duplicate", "trailing"] {
-            let mut changed = saved.clone(); let mut malformed = None;
+        let entry = entry(&dir); let saved = load(&entry);
+        for shape in ["control", "absent", "null", "wrong", "object", "list", "empty", "changed", "trailing", "truncated"] {
+            let mut changed = saved.clone();
             match shape {
                 "control" => {}
                 "absent" => { changed["imports"][1].as_object_mut().expect("import").remove("source"); }
@@ -544,18 +581,18 @@ fn imports_json_later_php_sources_walk_the_complete_metadata_shape_matrix() {
                 "list" => changed["imports"][1]["source"] = json!([123]),
                 "empty" => changed["imports"][1]["source"] = json!(""),
                 "changed" => changed["imports"][1]["source"] = json!("invented"),
-                "duplicate" => {
-                    let old = serde_json::to_string(&saved["imports"][1]).expect("JSON");
-                    let new = format!("{{\"source\":\"B\\\\G\",{}", &old[1..]);
-                    malformed = Some(serde_json::to_string(&saved).expect("JSON").replacen(&old, &new, 1));
-                }
-                "trailing" => malformed = Some(format!("{} garbage", serde_json::to_string(&saved).expect("JSON"))),
+                "trailing" | "truncated" => {}
                 _ => unreachable!(),
             }
-            std::fs::write(&entry, malformed.unwrap_or_else(|| serde_json::to_string(&changed).expect("JSON"))).expect("edit");
+            if !try_store(&entry, &changed) {
+                assert!(matches!(shape, "wrong" | "object" | "list"), "{shape}: storable");
+                continue;
+            }
+            if matches!(shape, "trailing" | "truncated") { damage_imports(&entry, shape); }
             let (lookup, repaired) = query(&cache, &path, &request);
             if shape == "control" { assert_eq!(lookup, CacheLookup::Hit); }
-            else { assert!(matches!(lookup, CacheLookup::Miss(_)), "{shape}"); }
+            else if let Some((_, reason)) = FRAMING_DAMAGE.iter().find(|(damage, _)| *damage == shape) { assert_malformed(&lookup, reason, shape); }
+            else { assert!(matches!(lookup, CacheLookup::Miss(_)), "{shape}: {lookup:?}"); }
             facts(&repaired); assert_eq!(query(&cache, &path, &request).0, CacheLookup::Hit);
             let before = work_counters(); let (lookup, semantic) = query(&cache, &path, &SymbolQuery::new().capabilities([Capability::Semantics]));
             assert_eq!(lookup, CacheLookup::WidenedCapabilities { parsed: false }); assert_eq!(work_counters().since(before).parser_constructions, 0); facts(&semantic);
@@ -584,7 +621,7 @@ fn java_single_segment_on_demand_imports_keep_public_facts_and_six_cache_stages(
         let reads = tree.referenced_symbols().expect("references");
         assert_eq!(reads.iter().filter(|r| r.name == name).count(), 1, "body read only: {prefix}");
         if name != "p" { assert!(reads.iter().any(|r| r.name == "p"), "qualifier survives: {prefix}"); }
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true));
+        let cache = SymbolCache::open(dir.path().join("cache.db"));
         let narrow = SymbolQuery::new().kinds([SymbolKindV2::Method]).capabilities([Capability::Occurrences]);
         let semantic = SymbolQuery::new().kinds([SymbolKindV2::Method]).capabilities([Capability::Semantics]); let full = SymbolQuery::complete_index();
         for (stage, request, expected, parses) in [
@@ -622,7 +659,7 @@ fn on_demand_and_single_name_import_producers_preserve_parity() {
         ("cs", "using static C; class W { void f(){} }", "C", None, Some("C"), None), ("php", "<?php use A; function f(){}", "A", None, Some("A"), None), ("swift", "import A\nfunc f(){}\n", "A", None, Some("A"), None),
     ] {
         let dir = TempDir::new().expect("temp"); let path = dir.path().join(format!("parity.{}", case.0)); std::fs::write(&path, case.1).expect("source");
-        let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true)); let request = SymbolQuery::complete_index();
+        let cache = SymbolCache::open(dir.path().join("cache.db")); let request = SymbolQuery::complete_index();
         let (lookup, result) = query(&cache, &path, &request); assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Absent)); assert_eq!(result.index.imports.len(), 1, "{case:?}"); let import = &result.index.imports[0];
         assert_eq!((import.name.as_str(), import.alias.as_deref(), import.source.as_deref(), import.symbol.qualified_name.as_deref()), (case.2, case.3, case.4, case.5), "{case:?}");
         let before = work_counters(); let (lookup, warm) = query(&cache, &path, &request); assert_eq!(lookup, CacheLookup::Hit); assert_eq!(work_counters().since(before).parser_constructions, 0); assert_eq!(serde_json::to_value(&warm.index.imports).expect("imports"), serde_json::to_value(&result.index.imports).expect("imports"));
@@ -630,16 +667,16 @@ fn on_demand_and_single_name_import_producers_preserve_parity() {
 }
 
 #[test]
-fn java_single_segment_on_demand_imports_keep_the_strict_json_shape_matrix() {
+fn java_single_segment_on_demand_imports_keep_the_strict_stored_shape_matrix() {
     run_matrix(("java", "import p.*; class W { void f(){} }", "p", Some("p"), Some("p"), Some("*")));
 }
 
 #[test]
-fn java_static_single_segment_on_demand_imports_keep_the_strict_json_shape_matrix() {
+fn java_static_single_segment_on_demand_imports_keep_the_strict_stored_shape_matrix() {
     run_matrix(("java", "import static p.*; class W { void f(){} }", "p", Some("p"), Some("p"), Some("*")));
 }
 
 #[test]
-fn java_commented_single_segment_on_demand_imports_keep_the_strict_json_shape_matrix() {
+fn java_commented_single_segment_on_demand_imports_keep_the_strict_stored_shape_matrix() {
     run_matrix(("java", "import p /*c*/ . /*d*/ *; class W { void f(){} }", "p", Some("p"), Some("p"), Some("*")));
 }

@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use tree_hugger::adapter::{
     AdapterConfig, AdapterMetadata, ExternalDiagnosticAdapter, OxlintAdapter,
 };
-use tree_hugger::cache::{PersistentCache, SymbolCache};
+use tree_hugger::cache::SymbolCache;
 use tree_hugger::{
     Capability, CodeRange, Diagnostic, DiagnosticKind, DiagnosticSeverity, FileSummary,
     FileSymbolIndex, ImportSymbol, LintDiagnostic, ProgrammingLanguage, RuleRegistry,
@@ -25,6 +25,8 @@ use tree_hugger::{
 };
 use tree_hugger::god_files::{GodAnalysis, GodFiles, RefactorHint, RiskBand, SymbolBlock};
 use url::Url;
+mod cache_command;
+mod change_selection;
 mod changed;
 mod classes;
 mod declarations;
@@ -149,16 +151,18 @@ struct SortArgs {
 }
 
 /// `--changed` and `--changed-files`: the declaration commands' Git-changed
-/// file selectors, narrowing the ordinary selection to the files Git reports
-/// as changed in the repository containing the invocation.
+/// selectors. `--changed-files` narrows the ordinary selection to the files
+/// Git reports as changed; `--changed` further to the declarations added or
+/// modified against the base.
 #[derive(clap::Args, Debug, Clone, Default)]
 struct ChangedArgs {
-    /// Select only files Git reports as changed against BASE (currently the
-    /// same selection as --changed-files)
+    /// Select only declarations added or modified against BASE
     ///
-    /// BASE uses the equals form (`--changed=main`); a bare `--changed main`
-    /// leaves `main` as a positional FILTER. Cannot be combined with
-    /// --changed-files or --prelude.
+    /// Each changed file is compared with its committed version at BASE
+    /// (the same bases as --changed-files); formatting-only edits are not
+    /// changes. BASE uses the equals form (`--changed=main`); a bare
+    /// `--changed main` leaves `main` as a positional FILTER. Cannot be
+    /// combined with --changed-files, --prelude or --json-full.
     #[arg(
         long,
         value_name = "BASE",
@@ -556,6 +560,18 @@ Examples:
     Completions(CompletionsArgs),
     /// Identify oversized source files that are strong candidates for refactoring
     GodFiles(GodFilesArgs),
+    /// Show, clear or dump the Tree Hugger database
+    ///
+    /// The database is `TREE_HUGGER_DB` when set (an OS path, relative to the
+    /// current directory when relative), otherwise `.tree-hugger.db` in the
+    /// home directory.
+    #[command(after_help = "\
+Examples:
+  hug cache path
+  hug cache clear
+  hug cache dump src/lib.rs
+")]
+    Cache(cache_command::CacheArgs),
 }
 
 impl Command {
@@ -566,7 +582,7 @@ impl Command {
             Self::Imports(args) => &args.filters,
             Self::Lint(args) => &args.filters,
             Self::Classes(args) => &args.filters,
-            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => &[],
+            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => &[],
         }
     }
 
@@ -575,7 +591,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.common.exported,
             Self::Classes(args) => args.exported,
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => false,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => false,
         }
     }
 
@@ -584,7 +600,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.common.prelude,
             Self::Classes(args) => args.prelude,
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => false,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => false,
         }
     }
 
@@ -594,7 +610,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.changed.request(),
             Self::Classes(args) => args.changed.request(),
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -605,7 +621,7 @@ impl Command {
             Self::Imports(args) => Some(&args.scan),
             Self::Classes(args) => Some(&args.scan),
             Self::Lint(args) => Some(&args.scan),
-            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -614,7 +630,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.order.sort,
             Self::Classes(args) => args.order.sort,
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -623,7 +639,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => Some(&args.report),
             Self::Classes(args) => Some(&args.report),
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -632,7 +648,7 @@ impl Command {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => Some(&args.common.selection),
             Self::Classes(args) => Some(&args.selection),
-            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Imports(_) | Self::Lint(_) | Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 
@@ -654,6 +670,9 @@ impl Command {
         }
         if self.prelude() {
             flags.push("--prelude");
+        }
+        if self.changed().is_some_and(|request| request.selects_declarations()) {
+            flags.push("--changed");
         }
         if self.scan_options().is_some_and(|scan| !scan.exclude_symbols.is_empty()) {
             flags.push("--exclude-symbols");
@@ -693,7 +712,7 @@ impl Command {
                 static_only: args.static_only,
                 instance_only: args.instance_only,
             }),
-            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) => None,
+            Self::Refs(_) | Self::Completions(_) | Self::GodFiles(_) | Self::Cache(_) => None,
         }
     }
 }
@@ -963,6 +982,14 @@ fn run() -> Result<(), TreeHuggerError> {
         return Ok(());
     }
 
+    if let Command::Cache(args) = &cli.command {
+        let status = cache_command::run(args, &mut io::stdout().lock(), &mut io::stderr().lock());
+        if status != 0 {
+            std::process::exit(status);
+        }
+        return Ok(());
+    }
+
     let output_format = cli.output_format();
 
     let root_dir = current_dir()?;
@@ -1075,7 +1102,7 @@ fn run() -> Result<(), TreeHuggerError> {
     // they never become explicit selectors, so fixtures and ignored files
     // are not re-included.
     let changed_request = cli.command.changed();
-    let changed_set = changed_request.as_ref().map(|request| {
+    let changed_set = changed_request.as_ref().filter(|request| !request.selects_declarations()).map(|request| {
         changed::resolve(request, &root_dir).unwrap_or_else(|message| {
             eprintln!("error: {}", render::neutralized(&message));
             std::process::exit(1);
@@ -1112,11 +1139,11 @@ fn run() -> Result<(), TreeHuggerError> {
             .into_iter()
             .filter(|file| changed.contains_identity(file))
             .collect(),
-        (Some(_), Err(TreeHuggerError::NoSourceFiles { .. })) => Vec::new(),
+        (_, Err(TreeHuggerError::NoSourceFiles { .. })) if changed_request.is_some() => Vec::new(),
         (_, result) => result?,
     };
 
-    let analyzer = Analyzer::new(symbol_cache(&scan.discovery), language, analysis_options.experimental_semantics);
+    let analyzer = Analyzer::new(symbol_cache(&scan.discovery, cli.verbose), language, analysis_options.experimental_semantics);
 
     let selection = cli.command.selection_args().map(|args| {
         Selection::new(args, &scan_filters.symbol_names, &scan.exclude_symbols, cli.command.exported())
@@ -1161,6 +1188,30 @@ fn run() -> Result<(), TreeHuggerError> {
                 tree: cli.command.report_args().is_some_and(|args| args.tree),
             },
         };
+        // `--changed`: Git is pinned and every eligible changed source is
+        // compared before anything is written; a request failure exits 1
+        // with an empty stdout.
+        let changes = changed_request.as_ref().filter(|request| request.selects_declarations()).map(|request| {
+            let query = command.query(format, selection.as_ref().expect("declaration commands carry selectors"));
+            let source_selection = tree_hugger::scanner::SourceSelection {
+                root: pkg_root.clone(),
+                inputs: file_filters.clone(),
+                explicit_files: explicit_files.clone(),
+                excluded_files: scan.discovery.exclude_files.clone(),
+                language,
+            };
+            let include_locals = query.may_select_scope(tree_hugger::SymbolScope::Local);
+            let report = changed::compare(request, &root_dir, source_selection, analyzer.cache(), include_locals)
+                .unwrap_or_else(|message| {
+                    eprintln!("error: {}", render::neutralized(&message));
+                    std::process::exit(1);
+                });
+            change_selection::ChangeSelection::new(report, &pkg_root)
+        });
+        let files = match &changes {
+            Some(changes) => files.into_iter().filter(|file| changes.contains_file(file)).collect(),
+            None => files,
+        };
         let status = declarations::run(
             DeclarationScan {
                 command,
@@ -1176,6 +1227,7 @@ fn run() -> Result<(), TreeHuggerError> {
                 },
                 format,
                 verbose: cli.verbose,
+                changes,
             },
             &analyzer,
         )?;
@@ -1347,11 +1399,23 @@ fn run() -> Result<(), TreeHuggerError> {
     Ok(())
 }
 
-/// The persistent cache, unless `--no-cache`. One cache directory serves
-/// every scan: the entry key names the file by its identity, so a file
-/// reached from two scan roots shares one entry.
-fn symbol_cache(discovery: &DiscoveryArgs) -> Option<SymbolCache> {
-    (!discovery.no_cache).then(|| SymbolCache::new(PersistentCache::default_cache(CACHE_PROJECT_ID, true)))
+/// The persistent cache, unless `--no-cache`. One database serves every
+/// scan: analyses are addressed by content, so a file reached from two scan
+/// roots, or a copy in another checkout, shares one analysis. Without a
+/// usable database path the scan runs uncached, and `verbose` says why.
+fn symbol_cache(discovery: &DiscoveryArgs, verbose: bool) -> Option<SymbolCache> {
+    if discovery.no_cache {
+        return None;
+    }
+    match SymbolCache::configured() {
+        Ok(cache) => Some(cache),
+        Err(error) => {
+            if verbose {
+                eprintln!("{}", render::neutralized(&format!("cache: uncached fallback: {error}")));
+            }
+            None
+        }
+    }
 }
 
 /// `hug refs`: exits with the report's status. Only text and `--json` are
@@ -1377,7 +1441,7 @@ fn run_refs(
     });
     let language = args.discovery.language.map(ProgrammingLanguage::from);
     let files = collect_selected_files(&pkg_root, &filters, &[], &args.discovery.exclude_files, language)?;
-    let analyzer = Analyzer::new(symbol_cache(&args.discovery), language, false);
+    let analyzer = Analyzer::new(symbol_cache(&args.discovery, cli.verbose), language, false);
     let format = if cli.json {
         refs::RefsFormat::Json
     } else {
@@ -1464,10 +1528,6 @@ fn current_dir() -> Result<PathBuf, TreeHuggerError> {
             source,
         })
 }
-
-/// The persistent-cache directory `hug` uses under
-/// `<temp>/tree-hugger/cache/`, the same for every scan root.
-const CACHE_PROJECT_ID: &str = "hug";
 
 /// Directory names skipped when completing filter paths (build/dep output).
 const COMPLETION_SKIPPED_DIRS: &[&str] =

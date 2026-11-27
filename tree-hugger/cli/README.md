@@ -19,10 +19,12 @@ cargo install --path tree-hugger/cli
 hug symbols                                   # every declaration in the nearest package
 hug functions --in Widget --undocumented      # undocumented members of Widget
 hug types --changed-files=main --json               # types in files changed since main, as JSON
+hug functions --changed=main                  # functions added or modified since main
 hug symbols --format ctags > tags             # a tags file for your editor
 hug refs parse --callers 'src/**'             # who calls `parse`
 hug lint 'src/**/*.rs'                        # lint and syntax diagnostics
 hug god-files --high-risk                     # files that most need splitting
+hug cache path                                # where the persistent cache lives
 ```
 
 | Command | What it does |
@@ -32,6 +34,7 @@ hug god-files --high-risk                     # files that most need splitting
 | `imports` | Imported symbols |
 | `lint` | Lint and syntax diagnostics |
 | `god-files` | Oversized files that are refactoring candidates |
+| `cache` | Show, clear or dump the persistent cache database |
 | `completions` | Shell completions |
 
 ## Learn more

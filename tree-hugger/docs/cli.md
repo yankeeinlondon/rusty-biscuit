@@ -33,6 +33,7 @@ Then enable shell completions (see [completions](#completions)).
 | `imports` | List imported symbols |
 | `lint` | Run lint and syntax diagnostics |
 | `god-files` | Identify oversized source files that are strong candidates for refactoring |
+| `cache` | Show, clear or dump the Tree Hugger database (the persistent symbol cache) |
 | `completions` | Generate a shell-completion script |
 
 `functions`, `types`, `symbols` and `classes` are the **declaration
@@ -46,11 +47,11 @@ These may appear before or after the command name:
 - `--json` - Output as JSON
 - `--json-full` - Output every scanned file's complete index as JSON, diagnostics included (`functions`, `types`, `symbols` and `classes` only; symbol selectors such as name filters, `--exported`, `--prelude` or `--static-only` are rejected)
 - `--plain` - Disable colors and hyperlinks
-- `--verbose` - Print the cache stats line (persistent-cache hits, partial hits and misses, plus files parsed, definition captures and diagnostics runs) and any recoverable cache failure to stderr
+- `--verbose` - Print the cache stats line (persistent-cache hits, partial hits and misses, plus files parsed, definition captures and diagnostics runs) and any recoverable cache failure to stderr, including one `cache: uncached fallback: <reason>` line when the database cannot be used
 
 ## Choosing files
 
-Every command except `completions` and `god-files` takes file filters as
+Every command except `cache`, `completions` and `god-files` takes file filters as
 positional path or glob arguments. The declaration commands and `imports`
 also accept `--file`:
 
@@ -60,7 +61,7 @@ These work on every command that takes file filters:
 
 - `--language <LANG>` - Override language detection (`js`/`javascript`, `ts`/`typescript`, `cpp`/`c++`, `c-sharp`/`c#`); directory scans are restricted to that language's extensions
 - `--exclude-files <GLOB>` - Exclude files matching glob patterns (in addition to the defaults below)
-- `--no-cache` - Neither read nor write the persistent symbol cache; the output is the same as a cached run's
+- `--no-cache` - Neither read nor write the persistent symbol cache (the [Tree Hugger database](#cache)); the output is the same as a cached run's
 
 Filters are globs, so a bare directory selects nothing: write `'src/**'`,
 not `src/`.
@@ -260,11 +261,25 @@ The base is `head` when omitted (uncommitted changes only); `upstream` and
 commit compared directly. A base needs `=` (`--changed-files main` leaves
 `main` as a positional filter). The changed set intersects the ordinary file
 selection, an empty result exits `0`, and Git failures exit `1` before any
-report. `--changed[=<BASE>]` currently selects the same files; the two flags
-conflict with each other and with `--prelude`.
-[Changed Files](./symbol-reports/changed-files.md) has the base table,
-selection rules, symlink and nested-repository handling, and every error
-case.
+report.
+
+`--changed[=<BASE>]` takes the same bases but compares each changed source
+with its committed version and selects only the declarations that were
+added or modified (formatting-only edits excluded). `--json` adds a
+`changes_by_id` map and `--jsonl` a `change` object with the change kind,
+classes (`signature`, `body`, `docs`) and both sides. A source that cannot be
+parsed cleanly is a file error (exit `1`) and the other files still report.
+`--changed` rejects `--json-full`; the two flags conflict with each other and
+with `--prelude`.
+
+```bash
+hug functions --changed                    # only the functions added or edited since HEAD
+hug --json symbols --changed=upstream      # this branch's changed declarations, with metadata
+```
+
+[Changed Files and Changed Declarations](./symbol-reports/changed-files.md)
+has the base table, selection rules, matching rules, symlink and
+nested-repository handling, and every error case.
 
 ## classes
 
@@ -348,7 +363,7 @@ hug refs --id <ID> --callees 'src/**'                     # calls its body makes
 - Text and `--json` only; `--exclude-files`, `--language` and `--no-cache`
   work as for the other commands.
 - Only the declaring file's occurrences are analyzed: the other files are
-  read for their declarations alone, so their cache entries stay small.
+  read for their declarations alone, so their stored analyses stay small.
 
 `hug refs --id` matches equivalent Rust raw/NFC and TypeScript/JavaScript
 escaped identifier spellings while displaying the token as written. Imported
@@ -469,6 +484,128 @@ High risk
 `god-files` takes an optional directory, not file filters, and accepts only
 `--high-risk` and the [options for every command](#options-for-every-command).
 
+## cache
+
+`hug cache` maintains the Tree Hugger database, the single SQLite file that
+holds the persistent symbol cache. None of its subcommands scans, parses or
+discovers source files; `dump` reads one file you name.
+
+```text
+hug cache path
+hug cache clear
+hug cache dump <FILE> [--language <LANG>]
+```
+
+### Which database
+
+Every command uses the same database:
+
+| `TREE_HUGGER_DB` | Database |
+|---|---|
+| unset | `.tree-hugger.db` in your home directory |
+| an absolute path | that path |
+| a relative path | that path, relative to the current directory |
+| set but empty | none: `hug cache` fails, and scans run uncached |
+
+The variable is an operating-system path, written as your platform writes
+paths. SQLite keeps `-wal` and `-shm` companion files next to the database
+while it is in use. Set the variable to a fresh path to give a run, a test or
+a CI job a private cache:
+
+```bash
+TREE_HUGGER_DB="$PWD/target/hug.db" hug symbols
+```
+
+### `hug cache path`
+
+Prints the configured database path and a newline. It never opens, creates
+or checks the file, so it also works when no database exists yet.
+
+```console
+$ hug cache path
+/home/me/.tree-hugger.db
+```
+
+### `hug cache clear`
+
+Deletes every stored analysis (and the rows derived from them) in one
+transaction. The file, its layout and its identity remain, so a scan that
+has it open keeps working and repopulates it. It prints nothing.
+
+- No database at the path: nothing is created, and the command succeeds.
+- A file that is not a Tree Hugger database (another application's SQLite
+  file, a newer layout, a corrupt file) or that stays locked past a short
+  timeout is an error, and the file is left exactly as it was. Set
+  `TREE_HUGGER_DB` to a new path to start over.
+
+```console
+$ hug cache clear
+$ TREE_HUGGER_DB=other-app.db hug cache clear
+error: cache clear: other-app.db: not a Tree Hugger database (foreign application id)
+```
+
+### `hug cache dump`
+
+Prints, as pretty JSON, what the database stores for `<FILE>`'s **current
+bytes**: the key they address, the coverage (kinds, capabilities and
+diagnostics fingerprint), the generation, and each stored section with its
+compressed and uncompressed size and its decoded contents, with paths and IDs
+rebuilt for `<FILE>`. It is read-only: nothing is created, written, parsed or
+scanned, and the analysis's last-use time is not updated.
+
+- `<FILE>` - The source file, a single path (not a glob)
+- `--language <LANG>` - Read the file as this language instead of detecting
+  it, as `--language` does for a scan. A forced language addresses a
+  different stored analysis than a detected one
+
+```bash
+hug cache dump src/lib.rs
+hug cache dump --language ts scripts/build
+hug cache dump src/lib.rs | jq '.sections[].kind'
+```
+
+```json
+{
+  "database": "/home/me/.tree-hugger.db",
+  "source": "/repo/src/lib.rs",
+  "analysis_key": "abbe6729…63b6",
+  "language": "Rust",
+  "generation": 1,
+  "coverage": { "kinds": ["Function", "Method", "Constructor"], "capabilities": ["declarations"], "diagnostics_fingerprint": null },
+  "sections": [
+    { "kind": "items", "compressed_bytes": 225, "uncompressed_bytes": 441, "contents": { "items": { "records": [ … ] } } },
+    { "kind": "locals", "compressed_bytes": 12, "uncompressed_bytes": 3, "contents": { "locals": { "records": [] } } },
+    { "kind": "imports", "compressed_bytes": 107, "uncompressed_bytes": 114, "contents": { "imports": { "imports": [], "exports": [ … ], "reexports": null } } }
+  ]
+}
+```
+
+`coverage.kinds` is `null` when every kind is covered. `sections` lists only
+the sections present, in the order `items`, `locals`, `imports`,
+`occurrences`, `diagnostics`; [Stored Analyses and Their
+Key](./cache-design/entry-format.md#sections) says what each one holds.
+
+`dump` exits `1` with one `error: cache dump: <FILE>: <reason>` line when:
+
+- nothing is stored for these bytes (`no stored analysis for this file's
+  current bytes`), including when no database exists; edit a file and its
+  old analysis no longer matches;
+- an analysis is stored but cannot be served (`the stored analysis cannot be
+  read: <reason>`, the reason a scan would report under `--verbose`);
+- the database is refused or locked, or `<FILE>` cannot be read or its
+  language detected.
+
+### Exit status
+
+| Status | Meaning |
+|--------|---------|
+| `0` | The path was printed, the database was cleared (or did not exist), or the dump was printed |
+| `1` | No usable database path (`TREE_HUGGER_DB` empty, or no home directory), a refused or locked database, a `dump` miss or damaged analysis, an unreadable `<FILE>`, or stdout could not be written |
+| `2` | Invalid usage, such as a missing subcommand or `<FILE>` |
+
+[Tree Hugger's Persistent Symbol Cache](./cache-design.md) explains what the
+database stores and when it is used.
+
 ## completions
 
 `hug completions <SHELL>` prints a registration script for `bash`, `zsh`,
@@ -489,7 +626,7 @@ hug completions powershell >> $PROFILE                      # PowerShell
 | Status | Meaning |
 |--------|---------|
 | `0` | Success, including an empty selection and a reader that closed early (`hug … \| head`) |
-| `1` | A file could not be analyzed, `lint` found an error-severity diagnostic, `refs` matched several declarations, a ctags record was skipped, Git or package discovery failed, or stdout could not be written (`error: cannot write output`) |
+| `1` | A file could not be analyzed, `lint` found an error-severity diagnostic, a `hug cache` subcommand failed, `refs` matched several declarations, a ctags record was skipped, Git or package discovery failed, or stdout could not be written (`error: cannot write output`) |
 | `2` | Invalid usage, such as conflicting options |
 
 A command that fails prints one `error: <message>` line on stderr, with any
@@ -511,4 +648,4 @@ exact rules for the declaration commands.
 - [Scope-Aware References](./references.md): occurrences, confidence and `hug refs`
 - [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md): per-language kinds and visibility
 - [Symbol Records](./symbol-records.md): the JSON record fields
-- [Cache Design](./cache-design.md): the persistent symbol cache
+- [Tree Hugger's Persistent Symbol Cache](./cache-design.md): the database behind `--no-cache` and `hug cache`

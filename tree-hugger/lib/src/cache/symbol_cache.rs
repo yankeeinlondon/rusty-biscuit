@@ -1,37 +1,39 @@
-//! The persistent symbol cache: one entry per file, keyed by the file and the
-//! inputs that decide its records, recording which kinds and capabilities it
-//! holds. `docs/cache-design.md` describes the entry and the lookup outcomes.
+//! The persistent symbol cache: content-addressed analyses in the Tree
+//! Hugger database, read section by section and rebound to the caller's
+//! path. `docs/cache-design.md` describes the design and the lookup outcomes.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
-use serde::ser::Serializer;
-use serde::{Deserialize, Serialize};
 use tree_sitter::Language;
 
+use super::sections::{self, DecodedSections, implied_sections};
+use super::storage::{Binding, LinkTable, Locator, SECTION_WIRE_VERSION, comparison, record_locator};
+use super::store::{AnalysisKey, Coverage, ReadAnalysis, SectionKind, Store, StoreError, WriteBundle, WriteOutcome};
+use super::stored_evidence::{LineStarts, StoredEvidence, validate_evidence, validate_imports};
 use super::stored_reexports::validate_reexports;
-use super::stored_evidence::{
-    LineStarts, ReadOccurrences, StoredEvidence, import_inventory, nullable, read_coverage, read_imports, read_occurrences, validate_evidence, validate_imports, write_coverage, write_imports, write_occurrences,
-};
-use super::{CacheError, PassFingerprint, PersistentCache, canonical_digest};
+use super::{CacheError, PassFingerprint, canonical_digest};
 use crate::analysis::coverage::{add_record_passes, project, record_passes_suffice};
 use crate::error::TreeHuggerError;
 use crate::file::query::{Capability, SymbolQuery, SymbolQueryResult};
 use crate::file::source_file::SourceFile;
 use crate::queries::{QueryKind, resolve_query_text};
 use crate::rule_registry::RuleRegistry;
-use crate::shared::{
-    Diagnostic, ExportRecord, FileSymbolIndex, ImportRecord, Occurrence, ProgrammingLanguage,
-    ReexportReport, ReferenceCoverage, SchemaVersion, SymbolKindV2, SymbolRecord,
-};
+use crate::shared::{FileSymbolIndex, ProgrammingLanguage, SchemaVersion, SymbolId, SymbolRecord, SymbolScope};
 
 /// The queries whose text decides a file's records, imports and references.
 const RECORD_QUERIES: [QueryKind; 3] = [QueryKind::Locals, QueryKind::Imports, QueryKind::References];
 /// The queries whose text decides only its diagnostics.
 const DIAGNOSTIC_QUERIES: [QueryKind; 2] = [QueryKind::Lint, QueryKind::Comments];
+
+/// How many writes a query attempts when concurrent writers keep the stored
+/// coverage incomparable with its own.
+const WRITE_ATTEMPTS: u32 = 3;
+
+/// Reused analyses whose last use is recorded in one batch.
+const TOUCH_BATCH: usize = 256;
 
 /// Everything besides a file's text that decides its cached analysis: the
 /// language, the grammar's identity and the effective text of each query.
@@ -182,53 +184,54 @@ fn rule_metadata_digest() -> &'static str {
     })
 }
 
-/// How a [`SymbolCache::query`] used the file's entry.
+/// How a [`SymbolCache::query`] used the stored analysis.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheLookup {
-    /// The entry held every requested kind and capability: nothing was parsed
-    /// or analyzed.
+    /// The stored analysis held every requested kind and capability: nothing
+    /// was parsed or analyzed.
     Hit,
-    /// The entry held every requested kind but not every capability; the
-    /// missing ones were computed and the entry rewritten to hold both.
-    /// `parsed` is whether that needed the file to be parsed (only the docs
-    /// pass, semantics over stored occurrences and, for an entry of every
-    /// kind outside Rust and Swift, containment work from the stored entry
-    /// alone).
+    /// The stored analysis held every requested kind but not every
+    /// capability; the missing ones were computed and the analysis stored
+    /// again with both. `parsed` is whether that needed the file to be parsed
+    /// (only the docs pass, semantics over stored occurrences and, for an
+    /// analysis of every kind outside Rust and Swift, containment work from
+    /// the stored records alone).
     WidenedCapabilities { parsed: bool },
-    /// The entry lacked a requested kind; the file was analyzed once for the
-    /// union of stored and requested kinds and capabilities, and the entry
-    /// rewritten.
+    /// The stored analysis lacked a requested kind; the file was analyzed
+    /// once for the union of stored and requested kinds and capabilities, and
+    /// the analysis stored again.
     WidenedKinds,
-    /// No usable entry; the query was computed and its result stored.
+    /// No usable stored analysis; the query was computed and its result
+    /// stored.
     Miss(CacheMiss),
 }
 
-/// Why a file's entry could not be used. Never an empty result.
+/// Why the stored analysis could not be used. Never an empty result.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CacheMiss {
-    /// There is no entry (or the cache is disabled).
+    /// No analysis is stored for these bytes and inputs.
     Absent,
-    /// The entry exists but could not be read.
-    Unreadable(String),
-    /// The entry is not a well-formed entry: invalid JSON, trailing content,
-    /// a duplicate key, or a field absent, null or of the wrong shape. The
-    /// text is the decoder's, naming the field.
+    /// The database cannot serve (unopenable, foreign, of an unknown layout,
+    /// corrupt or locked past its timeout); analysis runs in memory.
+    Unavailable(String),
+    /// A section is damaged: a checksum or length mismatch, a value that
+    /// does not decode, or trailing bytes. The text names the failure.
     Malformed(String),
-    /// A well-formed entry made for other inputs (the entry's or any record's
-    /// schema version, fingerprint, file, language or source hash).
+    /// A well-formed section made for other inputs (a section wire version).
     Mismatched(&'static str),
-    /// A well-formed entry whose contents do not match its recorded coverage.
+    /// Well-formed sections whose contents disagree with their coverage,
+    /// their source or each other.
     Inconsistent(&'static str),
 }
 
 impl fmt::Display for CacheMiss {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Absent => formatter.write_str("no entry"),
-            Self::Unreadable(error) => write!(formatter, "unreadable entry: {error}"),
-            Self::Malformed(error) => write!(formatter, "malformed entry: {error}"),
-            Self::Mismatched(field) => write!(formatter, "entry for a different {field}"),
-            Self::Inconsistent(what) => write!(formatter, "inconsistent entry: {what}"),
+            Self::Absent => formatter.write_str("no stored analysis"),
+            Self::Unavailable(reason) => write!(formatter, "uncached fallback: {reason}"),
+            Self::Malformed(error) => write!(formatter, "malformed stored analysis: {error}"),
+            Self::Mismatched(field) => write!(formatter, "stored analysis for a different {field}"),
+            Self::Inconsistent(what) => write!(formatter, "inconsistent stored analysis: {what}"),
         }
     }
 }
@@ -239,35 +242,44 @@ pub struct CachedQueryResult {
     /// Exactly what an uncached [`SourceFile::query`] returns.
     pub result: SymbolQueryResult,
     pub lookup: CacheLookup,
-    /// Why writing the entry back failed, if it did. The result is complete
+    /// Why storing the analysis failed, if it did. The result is complete
     /// either way.
     pub write_error: Option<CacheError>,
 }
 
-/// One persistent entry per file, shared by every query of that file.
+/// Optional reuse of analyses across runs, backed by the Tree Hugger
+/// database.
 ///
-/// The key is the file's path (separators normalized), its source hash, any
-/// forced language and the [records fingerprint](FingerprintInputs::records_fingerprint);
-/// the kinds and capabilities a query asks for are not part of it. The entry
-/// records the kinds and capabilities it holds, so a narrower query is served
-/// from a wider entry and a wider query widens the entry in place.
+/// An analysis is addressed by content: the source bytes, the language and
+/// whether it was forced, the [records fingerprint](FingerprintInputs::records_fingerprint)
+/// and the path facts extraction reads (an ECMAScript module extension). The
+/// path itself is not an input: the same bytes at another path or in another
+/// checkout reuse one analysis, rebound to the caller's path on read. The
+/// stored coverage records the kinds and capabilities it holds, so a narrower
+/// query is served from a wider analysis and a wider query widens it.
+///
+/// The database opens on first use. A database that cannot serve makes every
+/// query an in-memory analysis ([`CacheMiss::Unavailable`]), never an error.
 ///
 /// ## Examples
 ///
 /// ```no_run
-/// use tree_hugger::cache::{PersistentCache, SymbolCache};
+/// use tree_hugger::cache::SymbolCache;
 /// use tree_hugger::{SourceFile, SymbolQuery};
 ///
-/// let cache = SymbolCache::new(PersistentCache::default_cache("my-project", true));
+/// let cache = SymbolCache::configured()?;
 /// let cached = cache.query(SourceFile::read("src/lib.rs")?, &SymbolQuery::new())?;
 /// println!("{} records ({:?})", cached.result.index.symbols.len(), cached.lookup);
-/// # Ok::<(), tree_hugger::TreeHuggerError>(())
+/// # Ok::<(), Box<dyn std::error::Error>>(())
 /// ```
 #[derive(Debug)]
 pub struct SymbolCache {
-    store: PersistentCache,
+    path: PathBuf,
+    store: OnceLock<Result<Store, StoreError>>,
     query_text_overrides: Vec<(ProgrammingLanguage, QueryKind, String)>,
     fingerprints: Mutex<HashMap<(ProgrammingLanguage, &'static str), Arc<Fingerprints>>>,
+    /// Reused analyses whose last use is not yet recorded.
+    touches: Mutex<Vec<AnalysisKey>>,
 }
 
 #[derive(Debug)]
@@ -278,12 +290,30 @@ struct Fingerprints {
 }
 
 impl SymbolCache {
-    pub fn new(store: PersistentCache) -> Self {
+    /// A cache backed by the database at `path`, opened (and created when
+    /// absent) on first use.
+    pub fn open(path: PathBuf) -> Self {
         Self {
-            store,
+            path,
+            store: OnceLock::new(),
             query_text_overrides: Vec::new(),
             fingerprints: Mutex::new(HashMap::new()),
+            touches: Mutex::new(Vec::new()),
         }
+    }
+
+    /// A cache backed by the [configured database](super::database::configured_db_path).
+    ///
+    /// ## Errors
+    ///
+    /// As [`configured_db_path`](super::database::configured_db_path).
+    pub fn configured() -> Result<Self, CacheError> {
+        Ok(Self::open(super::database::configured_db_path()?))
+    }
+
+    /// The database path this cache uses.
+    pub fn path(&self) -> &Path {
+        &self.path
     }
 
     /// Fingerprints `language`'s `kind` query as `text` instead of the
@@ -298,26 +328,30 @@ impl SymbolCache {
         self
     }
 
-    /// The key of `source`'s entry.
+    /// The analysis key of `source`, as lowercase hex.
     ///
     /// ## Errors
     ///
     /// As [`FingerprintInputs::shipped`].
     pub fn key(&self, source: &SourceFile) -> Result<String, TreeHuggerError> {
-        Ok(entry_key(source, &self.fingerprints(source)?.records))
+        Ok(self.analysis_key(source)?.to_hex())
     }
 
-    /// Runs `query` over `source`, from its entry when the entry covers the
-    /// query, and stores what was computed.
+    pub(crate) fn analysis_key(&self, source: &SourceFile) -> Result<AnalysisKey, TreeHuggerError> {
+        Ok(analysis_key(source, &self.fingerprints(source)?.records))
+    }
+
+    /// Runs `query` over `source`, from the stored analysis when it covers
+    /// the query, and stores what was computed.
     ///
-    /// The file is parsed only when the entry lacks a requested kind, or a
-    /// requested capability that needs the syntax tree; the bytes parsed are
-    /// the bytes `source` hashed for the key.
+    /// The file is parsed only when the stored analysis lacks a requested
+    /// kind, or a requested capability that needs the syntax tree; the bytes
+    /// parsed are the bytes `source` hashed for the key.
     ///
     /// ## Errors
     ///
     /// Returns the errors of [`SourceFile::query`]. Cache failures are not
-    /// errors: an unusable entry is a [`CacheLookup::Miss`] and a failed
+    /// errors: an unusable analysis is a [`CacheLookup::Miss`] and a failed
     /// write is [`CachedQueryResult::write_error`].
     pub fn query(
         &self,
@@ -340,35 +374,50 @@ impl SymbolCache {
         query: &SymbolQuery,
     ) -> Result<(CachedQueryResult, SourceFile), TreeHuggerError> {
         let fingerprints = self.fingerprints(&source)?;
-        let key = entry_key(&source, &fingerprints.records);
+        let key = analysis_key(&source, &fingerprints.records);
         let diagnostics_fingerprint =
             fingerprints.diagnostics[usize::from(source.uses_experimental_semantics())].as_str();
-        let entry_file = entry_file(source.path());
 
-        let (lookup, coverage, index, source) = match self.read(&key, &source, &fingerprints.records) {
-            Err(miss) => {
+        let store = match self.store() {
+            Ok(store) => store,
+            Err(error) => {
                 let (analyzed, source) = source.analyze_retaining(query)?;
-                (CacheLookup::Miss(miss), query.clone(), analyzed.index, source)
+                let result = CachedQueryResult {
+                    result: project(analyzed.index, query).finish(query),
+                    lookup: CacheLookup::Miss(CacheMiss::Unavailable(error.to_string())),
+                    write_error: None,
+                };
+                return Ok((result, source));
             }
-            Ok(stored) => {
-                let (mut coverage, stored_diagnostics_fingerprint, mut index) =
-                    stored.into_parts(&source);
+        };
+
+        let stored = read_stored(store, key, &source, &sections_for(query));
+        let mut replaces_invalid = None;
+        let (lookup, coverage, index, others, source) = match stored {
+            Err((miss, invalid)) => {
+                replaces_invalid = invalid;
+                let ((analyzed, unselected), source) = source.analyze_keeping_unselected(query)?;
+                (CacheLookup::Miss(miss), query.clone(), analyzed.index, unselected_links(&unselected), source)
+            }
+            Ok(mut stored) => {
+                let mut coverage = stored.coverage_query();
                 // Diagnostics made under other rules or settings are missing,
-                // not wrong: the rest of the entry still serves.
+                // not wrong: the rest of the analysis still serves.
                 if coverage.requires(Capability::Diagnostics)
-                    && stored_diagnostics_fingerprint.as_deref() != Some(diagnostics_fingerprint)
+                    && stored.coverage.diagnostics_fingerprint.as_deref() != Some(diagnostics_fingerprint)
                 {
                     coverage = coverage.without(Capability::Diagnostics);
-                    index.diagnostics.clear();
+                    stored.index.diagnostics.clear();
                 }
                 let missing = coverage.capabilities_missing_for(query);
                 if !coverage.selects_all_of(query) {
                     let wider = coverage.union(query);
-                    let (analyzed, source) = source.analyze_retaining(&wider)?;
-                    (CacheLookup::WidenedKinds, wider, analyzed.index, source)
+                    let ((analyzed, unselected), source) = source.analyze_keeping_unselected(&wider)?;
+                    (CacheLookup::WidenedKinds, wider, analyzed.index, unselected_links(&unselected), source)
                 } else if missing.is_empty() {
+                    self.touch(key);
                     let hit = CachedQueryResult {
-                        result: project(index, query).finish(query),
+                        result: project(stored.index, query).finish(query),
                         lookup: CacheLookup::Hit,
                         write_error: None,
                     };
@@ -377,36 +426,110 @@ impl SymbolCache {
                     &missing,
                     coverage.capability_set(),
                     coverage.kind_set(),
-                    index.language,
-                ) {
-                    add_record_passes(&mut index, coverage.capability_set(), &missing);
+                    stored.index.language,
+                ) && let Some(mut complete) = stored.complete(store, key, &source)
+                {
+                    add_record_passes(&mut complete.index, coverage.capability_set(), &missing);
                     let lookup = CacheLookup::WidenedCapabilities { parsed: false };
-                    (lookup, coverage.union(query), index, source)
+                    (lookup, coverage.union(query), complete.index, complete.links, source)
                 } else {
                     let wider = coverage.union(query);
-                    let (analyzed, source) = source.analyze_retaining(&wider)?;
+                    let ((analyzed, unselected), source) = source.analyze_keeping_unselected(&wider)?;
                     let lookup = CacheLookup::WidenedCapabilities { parsed: true };
-                    (lookup, wider, analyzed.index, source)
+                    (lookup, wider, analyzed.index, unselected_links(&unselected), source)
                 }
             }
         };
 
-        let write_error = self
-            .write(
-                &key,
-                &entry_file,
-                &fingerprints.records,
-                &coverage,
-                diagnostics_fingerprint,
-                &index,
-            )
-            .err();
+        let (write_error, source) = self.publish(
+            store,
+            Publication { key, coverage, diagnostics_fingerprint, replaces_invalid },
+            &index,
+            others,
+            source,
+        )?;
         let result = CachedQueryResult {
             result: project(index, query).finish(query),
             lookup,
             write_error,
         };
         Ok((result, source))
+    }
+
+    /// Stores `index`, a result of `publication.coverage`. When a concurrent
+    /// writer stored an incomparable coverage, the union is analyzed from
+    /// `source` and written instead, up to [`WRITE_ATTEMPTS`] times; the
+    /// caller's result is `index` either way.
+    ///
+    /// ## Errors
+    ///
+    /// Only analyzing the union can fail, as [`SourceFile::query`] does over
+    /// bytes already analyzed once.
+    fn publish(
+        &self,
+        store: &Store,
+        publication: Publication<'_>,
+        index: &FileSymbolIndex,
+        others: Vec<(SymbolId, Locator)>,
+        source: SourceFile,
+    ) -> Result<(Option<CacheError>, SourceFile), TreeHuggerError> {
+        let Publication { key, mut coverage, diagnostics_fingerprint, mut replaces_invalid } = publication;
+        // A query selecting no kind has nothing worth storing.
+        if coverage.kind_set().is_some_and(BTreeSet::is_empty) {
+            return Ok((None, source));
+        }
+        let mut wider: Option<FileSymbolIndex> = None;
+        let mut others = others;
+        let mut source = source;
+        for attempt in 1..=WRITE_ATTEMPTS {
+            let written = wider.as_ref().unwrap_or(index);
+            let bundle = match bundle(key, written, &coverage, diagnostics_fingerprint, others.clone(), replaces_invalid) {
+                Ok(bundle) => bundle,
+                Err(error) => return Ok((Some(error), source)),
+            };
+            let stored = match store.write(bundle) {
+                Ok(WriteOutcome::Written { .. } | WriteOutcome::KeptStored) => return Ok((None, source)),
+                Ok(WriteOutcome::NeedsUnion { stored, .. }) => stored,
+                Err(error) => return Ok((Some(CacheError::Store(error)), source)),
+            };
+            if attempt == WRITE_ATTEMPTS {
+                break;
+            }
+            coverage = coverage.union(&coverage_query(&stored, diagnostics_fingerprint));
+            replaces_invalid = None;
+            let ((analyzed, unselected), retained) = source.analyze_keeping_unselected(&coverage)?;
+            source = retained;
+            others = unselected_links(&unselected);
+            wider = Some(analyzed.index);
+        }
+        Ok((Some(CacheError::Contended(WRITE_ATTEMPTS)), source))
+    }
+
+    fn store(&self) -> Result<&Store, &StoreError> {
+        self.store.get_or_init(|| Store::open(&self.path)).as_ref()
+    }
+
+    fn touch(&self, key: AnalysisKey) {
+        let batch = {
+            let mut touches = self.touches.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            touches.push(key);
+            if touches.len() < TOUCH_BATCH {
+                return;
+            }
+            std::mem::take(&mut *touches)
+        };
+        self.flush(&batch);
+    }
+
+    fn flush(&self, keys: &[AnalysisKey]) {
+        if keys.is_empty() {
+            return;
+        }
+        if let Some(Ok(store)) = self.store.get() {
+            // A failed touch only lets collection see the analysis as idle
+            // sooner; the result is unaffected.
+            let _ = store.touch(keys);
+        }
     }
 
     fn fingerprints(&self, source: &SourceFile) -> Result<Arc<Fingerprints>, TreeHuggerError> {
@@ -446,371 +569,325 @@ impl SymbolCache {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
+}
 
-    fn read(
-        &self,
-        key: &str,
-        source: &SourceFile,
-        fingerprint: &str,
-    ) -> Result<StoredEntry, CacheMiss> {
-        let bytes = match self.store.get_bytes(key) {
-            Ok(Some(bytes)) => bytes,
-            Ok(None) => return Err(CacheMiss::Absent),
-            Err(error) => return Err(CacheMiss::Unreadable(error.to_string())),
-        };
-        let entry: StoredEntry = serde_json::from_slice(&bytes)
-            .map_err(|error| CacheMiss::Malformed(error.to_string()))?;
-        entry.validate(source, fingerprint)?;
-        Ok(entry)
-    }
-
-    fn write(
-        &self,
-        key: &str,
-        file: &str,
-        fingerprint: &str,
-        coverage: &SymbolQuery,
-        diagnostics_fingerprint: &str,
-        index: &FileSymbolIndex,
-    ) -> Result<(), CacheError> {
-        // An entry must name at least one kind; a query selecting none has
-        // nothing worth storing.
-        if coverage.kind_set().is_some_and(BTreeSet::is_empty) {
-            return Ok(());
-        }
-        let has_diagnostics = coverage.requires(Capability::Diagnostics);
-        self.store.put(
-            key,
-            &WrittenEntry {
-                schema_version: SchemaVersion::CURRENT,
-                fingerprint,
-                file,
-                language: index.language,
-                source_hash: &index.file_hash,
-                covered_kinds: coverage.kind_set(),
-                completed_capabilities: coverage.capability_set(),
-                diagnostics_fingerprint: has_diagnostics.then_some(diagnostics_fingerprint),
-                records: &index.symbols,
-                imports: &index.imports,
-                import_inventory: import_inventory(&index.imports),
-                exports: &index.exports,
-                diagnostics: &index.diagnostics,
-                occurrences: &index.occurrences,
-                reference_coverage: &index.reference_coverage,
-                reexports: index.reexports.as_ref(),
-            },
-        )
+impl Drop for SymbolCache {
+    fn drop(&mut self) {
+        let keys = std::mem::take(self.touches.get_mut().unwrap_or_else(std::sync::PoisonError::into_inner));
+        self.flush(&keys);
     }
 }
 
-/// The file as the entry names it: the path exactly as analyzed (the file's
-/// identity, see [`crate::file_identity`]), since the records repeat it.
-fn entry_file(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
+struct Publication<'a> {
+    key: AnalysisKey,
+    coverage: SymbolQuery,
+    diagnostics_fingerprint: &'a str,
+    replaces_invalid: Option<i64>,
 }
 
-fn entry_key(source: &SourceFile, records_fingerprint: &str) -> String {
-    let file = entry_file(source.path()).replace('\\', "/");
-    let language = source
-        .forced_language()
-        .map_or("detected", |language| language.query_name());
-    canonical_digest(&[
-        "symbols",
-        &file,
-        source.hash(),
-        language,
+/// The key of `source`'s analysis. The path is not an input: only the path
+/// facts extraction reads are (an ECMAScript module extension; the grammar
+/// a path selects is in the fingerprint).
+fn analysis_key(source: &SourceFile, records_fingerprint: &str) -> AnalysisKey {
+    let content = biscuit_hash::blake3_hash_bytes(source.source().as_bytes());
+    let content: String = content.iter().map(|byte| format!("{byte:02x}")).collect();
+    let forced = source.forced_language().map_or("detected", |language| language.query_name());
+    let module_extension = ecma_module_extension(source.path());
+    let digest = canonical_digest(&[
+        "analysis",
+        &content,
+        source.language().query_name(),
+        forced,
         records_fingerprint,
-    ])
+        if module_extension { "module-extension" } else { "no-module-extension" },
+    ]);
+    AnalysisKey::from_hex(&digest).expect("a BLAKE3 hex digest")
 }
 
-/// The entry as written; [`StoredEntry`] reads the same fields.
-#[derive(Serialize)]
-struct WrittenEntry<'a> {
-    schema_version: SchemaVersion,
-    fingerprint: &'a str,
-    file: &'a str,
-    language: ProgrammingLanguage,
-    source_hash: &'a str,
-    #[serde(serialize_with = "serialize_covered_kinds")]
-    covered_kinds: Option<&'a BTreeSet<SymbolKindV2>>,
-    completed_capabilities: &'a BTreeSet<Capability>,
-    diagnostics_fingerprint: Option<&'a str>,
-    records: &'a [SymbolRecord],
-    #[serde(serialize_with = "write_imports")]
-    imports: &'a [ImportRecord],
-    import_inventory: String,
-    exports: &'a [ExportRecord],
-    diagnostics: &'a [Diagnostic],
-    /// Every key written, `null` and empty lists included
-    /// (`stored_evidence`).
-    #[serde(serialize_with = "write_occurrences")]
-    occurrences: &'a [Occurrence],
-    #[serde(serialize_with = "write_coverage")]
-    reference_coverage: &'a [ReferenceCoverage],
-    /// `null` exactly when `reexports` is not a completed capability.
-    reexports: Option<&'a ReexportReport>,
+/// Whether `path` has an extension that makes a JavaScript or TypeScript file
+/// a module, as extraction decides it.
+fn ecma_module_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| matches!(extension, "mjs" | "cjs" | "mts" | "cts"))
 }
 
-/// Every kind is the string `"all"`, never an empty list.
-fn serialize_covered_kinds<S: Serializer>(
-    kinds: &Option<&BTreeSet<SymbolKindV2>>,
-    serializer: S,
-) -> Result<S::Ok, S::Error> {
-    match kinds {
-        None => serializer.serialize_str(ALL_KINDS),
-        Some(kinds) => serializer.collect_seq(kinds.iter()),
+/// The sections a query needs. Locals are skipped when its scope predicate
+/// excludes them and it reads no reference evidence (whose owners and
+/// targets may be locals); occurrences are read only for reference edges,
+/// comparison facts only when required.
+fn sections_for(query: &SymbolQuery) -> Vec<SectionKind> {
+    let references = query.requires(Capability::References);
+    let mut sections = vec![SectionKind::Items, SectionKind::Imports];
+    if references || query.may_select_scope(SymbolScope::Local) {
+        sections.push(SectionKind::Locals);
+    }
+    if references {
+        sections.push(SectionKind::Occurrences);
+    }
+    if query.requires(Capability::Diagnostics) {
+        sections.push(SectionKind::Diagnostics);
+    }
+    if query.requires(Capability::Comparison) {
+        sections.push(SectionKind::Comparison);
+    }
+    sections
+}
+
+fn unselected_links(unselected: &[SymbolRecord]) -> Vec<(SymbolId, Locator)> {
+    unselected
+        .iter()
+        .filter_map(|record| record_locator(record).ok().map(|locator| (record.id.clone(), locator)))
+        .collect()
+}
+
+fn bundle(
+    key: AnalysisKey,
+    index: &FileSymbolIndex,
+    coverage: &SymbolQuery,
+    diagnostics_fingerprint: &str,
+    others: Vec<(SymbolId, Locator)>,
+    replaces_invalid: Option<i64>,
+) -> Result<WriteBundle, CacheError> {
+    let coverage = Coverage {
+        kinds: coverage.kind_set().cloned(),
+        capabilities: coverage.capability_set().clone(),
+        diagnostics_fingerprint: coverage
+            .requires(Capability::Diagnostics)
+            .then(|| diagnostics_fingerprint.to_string()),
+    };
+    let links = LinkTable::new(&index.symbols, others)?;
+    Ok(WriteBundle {
+        key,
+        language: index.language,
+        sections: sections::encode_sections(index, &coverage, &links)?,
+        projections: sections::projections(index, &coverage),
+        coverage,
+        replaces_invalid,
+    })
+}
+
+/// `coverage` as the query that computes it.
+fn coverage_query(coverage: &Coverage, diagnostics_fingerprint: &str) -> SymbolQuery {
+    let mut capabilities = coverage.capabilities.clone();
+    if coverage.diagnostics_fingerprint.as_deref() != Some(diagnostics_fingerprint) {
+        capabilities.remove(&Capability::Diagnostics);
+    }
+    let query = SymbolQuery::new().capabilities(capabilities);
+    match &coverage.kinds {
+        Some(kinds) => query.kinds(kinds.iter().copied()),
+        None => query,
     }
 }
 
-const ALL_KINDS: &str = "all";
-
-/// An entry as read. Every field is required and none has a default: a
-/// field absent, null where a value is required, of the wrong type, or
-/// repeated makes the entry malformed.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StoredEntry {
-    schema_version: SchemaVersion,
-    fingerprint: String,
-    file: String,
-    language: ProgrammingLanguage,
-    source_hash: String,
-    covered_kinds: CoveredKinds,
-    completed_capabilities: CompletedCapabilities,
-    /// Required but nullable: `null` when the entry holds no diagnostics.
-    #[serde(deserialize_with = "nullable")]
-    diagnostics_fingerprint: Option<String>,
-    records: Vec<SymbolRecord>,
-    #[serde(deserialize_with = "read_imports")]
-    imports: Vec<ImportRecord>,
-    import_inventory: String,
-    exports: Vec<ExportRecord>,
-    diagnostics: Vec<Diagnostic>,
-    /// Required (an empty list is a file with none), in the strict form
-    /// `stored_evidence` reads; non-empty only under the occurrences
-    /// capability.
-    #[serde(deserialize_with = "read_occurrences")]
-    occurrences: ReadOccurrences,
-    #[serde(deserialize_with = "read_coverage")]
-    reference_coverage: Vec<ReferenceCoverage>,
-    /// Required but nullable: `null` when the entry did not compute
-    /// re-exports.
-    #[serde(deserialize_with = "nullable")]
-    reexports: Option<ReexportReport>,
+/// A stored analysis as read, decoded, validated and rebound.
+pub(super) struct Stored {
+    pub(super) generation: i64,
+    pub(super) coverage: Coverage,
+    /// The sections read.
+    pub(super) loaded: BTreeSet<SectionKind>,
+    pub(super) index: FileSymbolIndex,
+    /// Every locator the read rebound, for storing the analysis again.
+    pub(super) links: Vec<(SymbolId, Locator)>,
 }
 
-impl StoredEntry {
-    fn validate(&self, source: &SourceFile, fingerprint: &str) -> Result<(), CacheMiss> {
-        if self.schema_version != SchemaVersion::CURRENT {
-            return Err(CacheMiss::Mismatched("schema version"));
+impl Stored {
+    fn coverage_query(&self) -> SymbolQuery {
+        let query = SymbolQuery::new().capabilities(self.coverage.capabilities.iter().copied());
+        match &self.coverage.kinds {
+            Some(kinds) => query.kinds(kinds.iter().copied()),
+            None => query,
         }
-        // Records are served as they are stored, inside a current-version
-        // index, so each must be exactly the current version too; the cache
-        // never translates between versions, minor ones included.
-        if self
-            .records
-            .iter()
-            .any(|record| record.schema_version != SchemaVersion::CURRENT)
-        {
-            return Err(CacheMiss::Mismatched("record schema version"));
+    }
+
+    /// This analysis with every section its coverage implies, reading the
+    /// ones not read yet; `None` when they cannot be read at this
+    /// generation.
+    fn complete(self, store: &Store, key: AnalysisKey, source: &SourceFile) -> Option<Stored> {
+        let implied = implied_sections(&self.coverage);
+        if self.loaded == implied {
+            return Some(self);
         }
-        if self.fingerprint != fingerprint {
-            return Err(CacheMiss::Mismatched("fingerprint"));
-        }
-        if self.file != entry_file(source.path()) {
-            return Err(CacheMiss::Mismatched("file"));
-        }
-        if self.language != source.language() {
-            return Err(CacheMiss::Mismatched("language"));
-        }
-        if self.source_hash != source.hash() {
-            return Err(CacheMiss::Mismatched("source hash"));
-        }
-        let has_diagnostics = self.completed_capabilities.0.contains(&Capability::Diagnostics);
-        if has_diagnostics != self.diagnostics_fingerprint.is_some() {
-            return Err(CacheMiss::Inconsistent(
-                "diagnostics fingerprint without the diagnostics capability, or the reverse",
-            ));
-        }
-        if !has_diagnostics && !self.diagnostics.is_empty() {
-            return Err(CacheMiss::Inconsistent(
-                "diagnostics stored without the diagnostics capability",
-            ));
-        }
-        // Without its capability a record holds no metrics facet and no set
-        // flag; a stored one would be served as computed when it was not.
-        let capabilities = &self.completed_capabilities.0;
-        if !capabilities.contains(&Capability::Metrics)
-            && self.records.iter().any(|record| record.metrics.is_some())
-        {
-            return Err(CacheMiss::Inconsistent("metrics stored without the metrics capability"));
-        }
-        if !capabilities.contains(&Capability::Flags)
-            && self
-                .records
-                .iter()
-                .any(|record| record.visibility.is_test || record.visibility.is_deprecated)
-        {
-            return Err(CacheMiss::Inconsistent("a flag set without the flags capability"));
-        }
-        if capabilities.contains(&Capability::Metrics)
-            && self.records.iter().any(|record| record.metrics.is_none())
-        {
-            return Err(CacheMiss::Inconsistent("a record without metrics under the metrics capability"));
-        }
-        let has_reexports = capabilities.contains(&Capability::Reexports);
-        if has_reexports != self.reexports.is_some() {
-            return Err(CacheMiss::Inconsistent(
-                "a re-export report without the reexports capability, or the reverse",
-            ));
-        }
-        if !has_reexports && self.imports.iter().any(|import| import.reexported) {
-            return Err(CacheMiss::Inconsistent("a reexported marker without the reexports capability"));
-        }
-        let lines = LineStarts::new(source.source());
-        validate_imports(&lines, self.language, &self.imports, &self.import_inventory).map_err(CacheMiss::Inconsistent)?;
-        if let Some(report) = &self.reexports {
-            validate_reexports(&lines, self.language, &self.imports, report).map_err(CacheMiss::Inconsistent)?;
-        }
-        validate_evidence(&StoredEvidence {
-            lines: &lines,
-            language: self.language,
-            capabilities,
-            covered_kinds: self.covered_kinds.0.as_ref(),
-            occurrences: &self.occurrences.occurrences,
-            path_starts: &self.occurrences.path_starts,
-            import_starts: &self.occurrences.import_starts,
-            coverage: &self.reference_coverage,
-            records: &self.records,
-            imports: &self.imports,
+        let all: Vec<SectionKind> = implied.into_iter().collect();
+        let mut complete = read_stored(store, key, source, &all).ok()?;
+        (complete.generation == self.generation).then(|| {
+            // Diagnostics were cleared for a fingerprint mismatch; keep that.
+            if self.index.diagnostics.is_empty() {
+                complete.index.diagnostics.clear();
+            }
+            complete
         })
+    }
+}
+
+/// Reads `sections` of `key` and decodes, validates and rebinds them for
+/// `source`. A miss carries the generation it found unusable, which a write
+/// may then replace whatever its coverage.
+pub(super) fn read_stored(
+    store: &Store,
+    key: AnalysisKey,
+    source: &SourceFile,
+    sections: &[SectionKind],
+) -> Result<Stored, (CacheMiss, Option<i64>)> {
+    match store.read(key, sections) {
+        Err(error) => Err((CacheMiss::Unavailable(error.to_string()), None)),
+        Ok(None) => Err((CacheMiss::Absent, None)),
+        Ok(Some(read)) => {
+            let generation = read.generation;
+            decode_stored(read, source, sections).map_err(|miss| (miss, Some(generation)))
+        }
+    }
+}
+
+/// Decodes and validates one read analysis for `source`.
+pub(super) fn decode_stored(
+    read: ReadAnalysis,
+    source: &SourceFile,
+    requested: &[SectionKind],
+) -> Result<Stored, CacheMiss> {
+    let coverage = read.coverage.map_err(|error| CacheMiss::Malformed(format!("coverage: {error}")))?;
+    let implied = implied_sections(&coverage);
+    let mut binding = Binding::new(source.language(), source.path());
+    let mut decoded = DecodedSections::default();
+    let mut loaded = BTreeSet::new();
+    for (kind, wire_version, frame) in &read.sections {
+        if *wire_version != SECTION_WIRE_VERSION {
+            return Err(CacheMiss::Mismatched("section wire version"));
+        }
+        if !implied.contains(kind) {
+            return Err(CacheMiss::Inconsistent("a section its coverage does not imply"));
+        }
+        sections::decode_section(*kind, frame, &mut binding, &mut decoded)
+            .map_err(|error| CacheMiss::Malformed(error.0))?;
+        loaded.insert(*kind);
+    }
+    if requested.iter().any(|kind| implied.contains(kind) && !loaded.contains(kind)) {
+        return Err(CacheMiss::Inconsistent("a section its coverage implies is missing"));
+    }
+    let index = assemble(&coverage, decoded, source)?;
+    Ok(Stored {
+        generation: read.generation,
+        coverage,
+        loaded,
+        index,
+        links: binding.into_links().collect(),
+    })
+}
+
+/// The index of `source` the decoded sections hold, after every check a
+/// stored analysis must pass.
+fn assemble(coverage: &Coverage, decoded: DecodedSections, source: &SourceFile) -> Result<FileSymbolIndex, CacheMiss> {
+    let DecodedSections { items, locals, imports, evidence, diagnostics, comparison } = decoded;
+    let (items, slots) = items.ok_or(CacheMiss::Inconsistent("no items section"))?;
+    let imports = imports.ok_or(CacheMiss::Inconsistent("no imports section"))?;
+    let full_records = locals.is_some();
+    let records = sections::merge_records(items, &slots, locals).map_err(CacheMiss::Inconsistent)?;
+    let capabilities = &coverage.capabilities;
+    let language = source.language();
+
+    let diagnostics = match diagnostics {
+        Some((fingerprint, diagnostics)) => {
+            if coverage.diagnostics_fingerprint.as_deref() != Some(fingerprint.as_str()) {
+                return Err(CacheMiss::Inconsistent("a diagnostics fingerprint that disagrees with the coverage"));
+            }
+            diagnostics
+        }
+        None => Vec::new(),
+    };
+    // Without its capability a record holds no metrics facet and no set
+    // flag; a stored one would be served as computed when it was not.
+    if !capabilities.contains(&Capability::Metrics) && records.iter().any(|record| record.metrics.is_some()) {
+        return Err(CacheMiss::Inconsistent("metrics stored without the metrics capability"));
+    }
+    if !capabilities.contains(&Capability::Flags)
+        && records.iter().any(|record| record.visibility.is_test || record.visibility.is_deprecated)
+    {
+        return Err(CacheMiss::Inconsistent("a flag set without the flags capability"));
+    }
+    if capabilities.contains(&Capability::Metrics) && records.iter().any(|record| record.metrics.is_none()) {
+        return Err(CacheMiss::Inconsistent("a record without metrics under the metrics capability"));
+    }
+    if let Some(kinds) = &coverage.kinds
+        && records.iter().any(|record| !kinds.contains(&record.kind))
+    {
+        return Err(CacheMiss::Inconsistent("a record of a kind the analysis does not cover"));
+    }
+    let has_reexports = capabilities.contains(&Capability::Reexports);
+    if has_reexports != imports.reexports.is_some() {
+        return Err(CacheMiss::Inconsistent(
+            "a re-export report without the reexports capability, or the reverse",
+        ));
+    }
+    if !has_reexports && imports.imports.iter().any(|import| import.reexported) {
+        return Err(CacheMiss::Inconsistent("a reexported marker without the reexports capability"));
+    }
+    if comparison.is_some() && !capabilities.contains(&Capability::Comparison) {
+        return Err(CacheMiss::Inconsistent("comparison facts without the comparison capability"));
+    }
+    if let Some(facts) = &comparison {
+        comparison::validate(facts, source.source().len(), &records, coverage.kinds.as_ref(), full_records)
+            .map_err(CacheMiss::Inconsistent)?;
+    }
+    let lines = LineStarts::new(source.source());
+    validate_imports(&lines, language, &imports.imports, &imports.import_inventory)
         .map_err(CacheMiss::Inconsistent)?;
-        if let Some(kinds) = &self.covered_kinds.0
-            && self.records.iter().any(|record| !kinds.contains(&record.kind))
-        {
-            return Err(CacheMiss::Inconsistent("a record of a kind the entry does not cover"));
-        }
-        Ok(())
+    if let Some(report) = &imports.reexports {
+        validate_reexports(&lines, language, &imports.imports, report).map_err(CacheMiss::Inconsistent)?;
     }
-
-    /// The entry's coverage as a query, its diagnostics fingerprint and its
-    /// contents as an index of `source`.
-    fn into_parts(self, source: &SourceFile) -> (SymbolQuery, Option<String>, FileSymbolIndex) {
-        let mut coverage = SymbolQuery::new().capabilities(self.completed_capabilities.0);
-        if let Some(kinds) = self.covered_kinds.0 {
-            coverage = coverage.kinds(kinds);
-        }
-        let index = FileSymbolIndex {
-            schema_version: SchemaVersion::CURRENT,
-            file: source.path().to_path_buf(),
-            language: source.language(),
-            file_hash: source.hash().to_string(),
-            completed_passes: Vec::new(),
-            symbols: self.records,
-            imports: self.imports,
-            exports: self.exports,
-            diagnostics: self.diagnostics,
-            occurrences: self.occurrences.occurrences,
-            reference_coverage: self.reference_coverage,
-            reexports: self.reexports,
-        };
-        (coverage, self.diagnostics_fingerprint, index)
-    }
-}
-
-/// `None` = every kind (written `"all"`); otherwise a non-empty, strictly
-/// ascending list.
-struct CoveredKinds(Option<BTreeSet<SymbolKindV2>>);
-
-impl<'de> Deserialize<'de> for CoveredKinds {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct KindsVisitor;
-
-        impl<'de> Visitor<'de> for KindsVisitor {
-            type Value = CoveredKinds;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("\"all\" or a non-empty, ascending list of symbol kinds")
+    // Reference evidence is checked against every record of the covered
+    // kinds, so only when the locals were read too, and against all of it.
+    let full_evidence = evidence.is_some() || !capabilities.contains(&Capability::Occurrences);
+    let (occurrences, reference_coverage) = match evidence {
+        Some(evidence) => {
+            if full_records {
+                validate_evidence(&StoredEvidence {
+                    lines: &lines,
+                    language,
+                    capabilities,
+                    covered_kinds: coverage.kinds.as_ref(),
+                    occurrences: &evidence.occurrences,
+                    path_starts: &evidence.path_starts,
+                    import_starts: &evidence.import_starts,
+                    coverage: &evidence.reference_coverage,
+                    records: &records,
+                    imports: &imports.imports,
+                })
+                .map_err(CacheMiss::Inconsistent)?;
             }
-
-            fn visit_str<E: de::Error>(self, value: &str) -> Result<CoveredKinds, E> {
-                if value == ALL_KINDS {
-                    Ok(CoveredKinds(None))
-                } else {
-                    Err(E::invalid_value(de::Unexpected::Str(value), &self))
-                }
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, sequence: A) -> Result<CoveredKinds, A::Error> {
-                Ok(CoveredKinds(Some(strictly_ascending_set(sequence, &self)?)))
-            }
+            (evidence.occurrences, evidence.reference_coverage)
         }
-
-        deserializer.deserialize_any(KindsVisitor)
-    }
-}
-
-/// A non-empty, strictly ascending capability list, closed under
-/// prerequisites (so it always holds `declarations`).
-struct CompletedCapabilities(BTreeSet<Capability>);
-
-impl<'de> Deserialize<'de> for CompletedCapabilities {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct CapabilitiesVisitor;
-
-        impl<'de> Visitor<'de> for CapabilitiesVisitor {
-            type Value = CompletedCapabilities;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str(
-                    "a non-empty, ascending list of capabilities closed under prerequisites",
-                )
+        None => {
+            if full_records && full_evidence {
+                validate_evidence(&StoredEvidence {
+                    lines: &lines,
+                    language,
+                    capabilities,
+                    covered_kinds: coverage.kinds.as_ref(),
+                    occurrences: &[],
+                    path_starts: &[],
+                    import_starts: &[],
+                    coverage: &[],
+                    records: &records,
+                    imports: &imports.imports,
+                })
+                .map_err(CacheMiss::Inconsistent)?;
             }
-
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                sequence: A,
-            ) -> Result<CompletedCapabilities, A::Error> {
-                let capabilities = strictly_ascending_set(sequence, &self)?;
-                let closed = SymbolQuery::new().capabilities(capabilities.iter().copied());
-                if *closed.capability_set() != capabilities {
-                    return Err(de::Error::invalid_value(
-                        de::Unexpected::Other("capabilities missing a prerequisite"),
-                        &self,
-                    ));
-                }
-                Ok(CompletedCapabilities(capabilities))
-            }
+            (Vec::new(), Vec::new())
         }
-
-        deserializer.deserialize_seq(CapabilitiesVisitor)
-    }
-}
-
-/// Reads a sequence that must be non-empty and strictly ascending, so a
-/// duplicate or a reordered list is rejected rather than normalized.
-fn strictly_ascending_set<'de, T, A>(
-    mut sequence: A,
-    expected: &dyn de::Expected,
-) -> Result<BTreeSet<T>, A::Error>
-where
-    T: Deserialize<'de> + Ord,
-    A: SeqAccess<'de>,
-{
-    let mut items = BTreeSet::new();
-    let mut count = 0usize;
-    while let Some(item) = sequence.next_element::<T>()? {
-        if items.last().is_some_and(|last| *last >= item) {
-            return Err(de::Error::invalid_value(
-                de::Unexpected::Other("an unordered or repeated element"),
-                expected,
-            ));
-        }
-        items.insert(item);
-        count += 1;
-    }
-    if count == 0 {
-        return Err(de::Error::invalid_length(0, expected));
-    }
-    Ok(items)
+    };
+    Ok(FileSymbolIndex {
+        schema_version: SchemaVersion::CURRENT,
+        file: source.path().to_path_buf(),
+        language,
+        file_hash: source.hash().to_string(),
+        completed_passes: Vec::new(),
+        symbols: records,
+        imports: imports.imports,
+        exports: imports.exports,
+        diagnostics,
+        occurrences,
+        reference_coverage,
+        reexports: imports.reexports,
+        comparison,
+    })
 }

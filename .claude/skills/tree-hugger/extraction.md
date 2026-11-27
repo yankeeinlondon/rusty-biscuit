@@ -318,6 +318,16 @@ pins both.
   `symbols_shared_context::shape_tests!`
   (`symbols_shared_context::every_linear_work_shape_has_its_own_test` fails on
   an unstamped label).
+- **A field's or enum variant's declaration span is its whole member.**
+  `records_from` passes `anchor` through `member_declaration`: a `Field` or
+  `EnumVariant` whose anchor is its bare name spans its `declaration` node
+  (Rust `field_declaration`/`enum_variant`, Java/C/C# `field_declaration`,
+  Python `assignment`, the Swift declaration or `case` entry, …), which a
+  multi-name declaration shares; `name_span` stays the token. Members that
+  already had a context capture or a whole-member name node (TS/C#
+  `Property`, Go fields, Java/C/TS/Scala/PHP variants) are unchanged.
+  Occurrence owners are callable body regions, so a member span never owns
+  an occurrence (`docs/symbol-records/fields.md#member-spans-fields-and-enum-variants`).
 - **A callable's body span is its own body, and `metrics.lines` and
   `metrics.cyclomatic` measure it** (`classify.rs::callable_body`,
   `metrics.rs::body_lines`, `extract/complexity/`): `records_from` reads the
@@ -808,7 +818,9 @@ pins reports.
   `C::C() {}` is a container-less `Function`
 - **Go**: Struct and interface both captured as `SymbolKind::Type`
 - **Go**: embedded fields and fields of anonymous struct types are not reported;
-  grouped `X, Y int` fields share one span, so `hug` orders them by record ID
+  grouped `X, Y int` fields share one span (as do the names of every
+  multi-name member declaration: Java/C/C# `int a, b;`, PHP, Swift), so
+  `hug` orders them by name start (`cli/src/order.rs`)
 - **Scala**: `private enum E { … }` does not parse (grammar limit G1 in
   `docs/symbol-kinds-and-visibility/limitations.md#grammar-limits`)
 - **Python / JavaScript**: instance attributes assigned only through `self.x` /

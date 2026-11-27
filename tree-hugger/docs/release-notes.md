@@ -4,6 +4,44 @@ Changes to Tree Hugger that alter what it reports or how its output looks,
 newest first. Each note shows the change with a before/after example where
 the output changed; the linked pages describe the current behavior.
 
+## `--changed` selects changed declarations
+
+- **`--changed[=BASE]` lists only the declarations added or modified
+  against BASE**; it used to list every declaration of a changed file,
+  which `--changed-files` still does. With only `area`'s body edited:
+
+  ```text
+  $ hug functions --changed-files
+    - public method create(size: number): Shape [in class Shape] geometry.ts:14:3
+    - public method area(scale: number): Area [in class Shape] geometry.ts:18:3
+    - public function buildShape(): Shape geometry.ts:23:8
+  $ hug functions --changed
+    - public method area(scale: number): Area [in class Shape] geometry.ts:18:3
+  ```
+
+  Comment- and layout-only edits are not changes. `--json` adds
+  `changes_by_id`, `--jsonl` adds `change`, and `--json-full` now rejects
+  `--changed`. See
+  [Changed declarations](./symbol-reports/changed-files.md#changed-declarations).
+
+## Whole-member spans for fields and enum variants
+
+- **A field's or enum variant's `source.declaration_span` covers the whole
+  member**, so an edit to its type or payload lands inside it; `name_span`
+  is still the name token. For `pub size: u32` in a struct body:
+
+  ```text
+  before: declaration_span = `size`               listed at rust.rs:5:9
+  after:  declaration_span = `pub size: u32`      listed at rust.rs:5:5
+  ```
+
+  Listings, ctags and Markdown locations of such members move to the
+  member's start. A consumer that highlights members by `declaration_span`
+  should highlight `name_span` to mark the name alone. Names declared
+  together (`int a, b;`) share one span and are listed in written order.
+  Extractor revision 57 re-analyzes cached files once. See
+  [Fields](./symbol-records/fields.md#member-spans-fields-and-enum-variants).
+
 ## Query licenses, readable command errors, unknown rule warnings
 
 - **Tree Hugger's own queries are labeled `AGPL-3.0-only`**, the

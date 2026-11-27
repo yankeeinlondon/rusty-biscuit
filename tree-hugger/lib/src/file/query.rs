@@ -76,11 +76,16 @@ pub enum Capability {
     /// and import captures and a same-file binding scan, over the whole file
     /// whatever kinds are selected; it needs no reference captures.
     Reexports,
+    /// The file's comparison facts (`FileSymbolIndex::comparison`):
+    /// fingerprints and source ranges of every declaration and of the
+    /// file-level syntax, over the whole file whatever kinds are selected,
+    /// for comparing two versions of it.
+    Comparison,
 }
 
 impl Capability {
     /// Every capability, in canonical order.
-    pub const ALL: [Capability; 10] = [
+    pub const ALL: [Capability; 11] = [
         Capability::Declarations,
         Capability::Containment,
         Capability::References,
@@ -91,6 +96,7 @@ impl Capability {
         Capability::Flags,
         Capability::Metrics,
         Capability::Reexports,
+        Capability::Comparison,
     ];
 
     fn prerequisites(self) -> &'static [Capability] {
@@ -104,7 +110,8 @@ impl Capability {
             Capability::StructuredDocs
             | Capability::Flags
             | Capability::Metrics
-            | Capability::Reexports => &[Capability::Declarations],
+            | Capability::Reexports
+            | Capability::Comparison => &[Capability::Declarations],
         }
     }
 }
@@ -181,10 +188,13 @@ impl SymbolQuery {
         }
     }
 
-    /// Every kind and every capability: the complete index
+    /// Every kind and every capability whose result the index serializes:
+    /// the complete index
     /// [`TreeFile::symbol_index_v2`](crate::TreeFile::symbol_index_v2) returns.
+    /// [`Capability::Comparison`] is left out; its facts are never part of
+    /// a serialized index, so a complete index does not pay for them.
     pub fn complete_index() -> Self {
-        Self::new().capabilities(Capability::ALL)
+        Self::new().capabilities(Capability::ALL.into_iter().filter(|capability| *capability != Capability::Comparison))
     }
 
     /// Every kind, with the capabilities that produce `passes`.
@@ -382,6 +392,11 @@ impl SymbolQuery {
                 .chain(self.filter.capabilities()),
         );
         self
+    }
+
+    /// Whether the scope predicate can keep a record in `scope`.
+    pub fn may_select_scope(&self, scope: SymbolScope) -> bool {
+        self.filter.scopes.as_ref().is_none_or(|scopes| scopes.contains(&scope))
     }
 
     pub(crate) fn kind_set(&self) -> Option<&BTreeSet<SymbolKindV2>> {

@@ -4,7 +4,9 @@
 //! no DEL. Hostile file names are Unix-only (Windows rejects LF and ESC in a
 //! name); hostile file contents run everywhere.
 
-use pulldown_cmark::{Event, Parser, Tag, TagEnd};
+#[cfg(unix)]
+use pulldown_cmark::TagEnd;
+use pulldown_cmark::{Event, Parser, Tag};
 
 use super::*;
 

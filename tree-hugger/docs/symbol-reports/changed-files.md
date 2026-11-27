@@ -1,4 +1,4 @@
-# Changed Files
+# Changed Files and Changed Declarations
 
 Part of [Symbol Reports](../symbol-reports.md).
 
@@ -27,10 +27,9 @@ hug --json-full symbols --changed-files      # complete indexes for selected cha
 hug functions --changed-files --count        # 0 when no eligible changed files remain
 ```
 
-`--changed` takes the same bases and, for now, selects exactly the same
-files. **Planned:** `--changed` will select only the declarations that were
-added or modified against the base, while `--changed-files` keeps the
-whole-file selection described here. The two flags cannot be combined.
+`--changed` takes the same bases but selects **declarations**, not files:
+only those that were added or modified against the base. The two flags
+cannot be combined. See [Changed declarations](#changed-declarations).
 
 ```mermaid
 flowchart TD
@@ -140,9 +139,121 @@ coverage `n/a` (`ratio: null` in JSON); JSON has empty `files` (or `indexes`
 for `--json-full`) and `errors: []`. Without `--changed-files`, a scan with no
 source files keeps its normal error behavior.
 
+## Changed declarations
+
+`--changed` compares each changed source with its committed version at the
+base and lists only the current declarations that were **added** or
+**modified**. One edited method lists that method, not every declaration in
+its file:
+
+```text
+$ hug --plain functions --changed
+  - public method scale(self, by: f64) -> Point [in type Point] src/lib.rs:12:5
+```
+
+```bash
+hug functions --changed                       # functions added or edited since HEAD
+hug symbols --changed=upstream --json         # with change metadata, this branch's work
+hug symbols --changed --scope local           # changed locals too
+hug classes --changed --count                 # changed containers and members
+```
+
+```mermaid
+flowchart TD
+    G[Pin repository and base commit] --> E[Git failure: stderr, exit 1, empty stdout]
+    G --> P[Eligible changed paths: same file, language and exclusion rules]
+    P --> R[Read each on-disk file once; read its committed blob]
+    R --> M[Match declarations by kind, qualified name and impl trait]
+    M --> C[Added and modified declarations]
+    R --> X[A side that cannot be read or parsed cleanly: file error, exit 1]
+    C --> S[Apply declaration selectors and render, from the same bytes]
+```
+
+### What counts as a change
+
+A declaration in the base is paired with the current one of the same kind
+and qualified name (and, for a Rust `impl` member, the same written trait).
+When several share that key (`#[cfg(unix)]`/`#[cfg(windows)]` twins, C++
+overloads), identical declarations pair first, so inserting a twin reports
+one addition. A paired declaration is modified when its header, its body or
+its attached documentation changed:
+
+| Class | The edit |
+| --- | --- |
+| `signature` | parameters, return type, generics, modifiers, visibility, declared relations, a field's type or a variant's payload |
+| `body` | the declaration's own implementation |
+| `docs` | the attached documentation (doc comments, Rust `#[doc]`) |
+
+Whitespace, line breaks and ordinary comments are not changes, unless they
+change the syntax (Python indentation, a JavaScript line break that ends a
+statement). String and other literal contents are compared exactly.
+
+- **Containers** compare only their own code. Editing, adding, removing or
+  reordering a method leaves its class, struct or `impl` unchanged; changing
+  the container's header (for example `class Service(Base)`) changes it.
+- **Nested declarations** are compared too when the command lists them:
+  `hug functions --changed` reports an edited nested function, and its
+  enclosing function is reported as well because its body changed.
+- **Removed declarations** have no current declaration and are not listed.
+- **Renamed files.** A deleted file whose exact bytes reappear at one new
+  path is a move and changes no declaration. An edited move is a removal and
+  an addition, so every declaration of the new file is listed as added.
+- **Line endings.** When Git converts line endings for a path
+  (`core.autocrlf`, the `text` and `eol` attributes), the on-disk bytes are
+  converted the same way before comparing, so a CRLF checkout of an LF
+  commit is unchanged. Reported spans stay in the on-disk bytes. No other
+  Git filter (for example a `filter=` driver) runs.
+- **A staged edit undone on disk** is not a change: the on-disk bytes are
+  compared.
+
+### Output
+
+Every report mode lists the same selection: listings, tables, outlines,
+`--count`, `--stats` and the exports. An unchanged parent of a changed
+member is shown as an `[in …]` context line and is not counted. In an
+outline it heads the member. In `classes` it heads the member's section and
+its field lists are left out:
+
+```text
+geometry.ts (TypeScript)
+  [in class Shape]
+    Instance Methods (1)
+      - public area(scale: number): Area [in class Shape] [18:3]
+```
+
+`--json` adds a `changes_by_id` map to each file entry, and `--jsonl` adds a
+`change` object to each line. The record itself is unchanged:
+
+```json
+"changes_by_id": {
+  "8f3c…": {
+    "kind": "modified",
+    "classes": ["body"],
+    "base": {"path": "src/lib.rs", "id": "8f3c…", "span": {"start": {"line": 12, "column": 5}, "...": "..."}},
+    "current": {"path": "src/lib.rs", "id": "8f3c…", "span": {"...": "..."}}
+  }
+}
+```
+
+`kind` is `added` or `modified`; `classes` lists `signature`, `body` and
+`docs` in that order (empty for an addition); `base` is `null` for an
+addition. The two IDs can differ when the declaration moved to another
+file. A context-only container has no entry. `--json-full` promises complete
+indexes, so it rejects `--changed` (exit `2`); use `--changed-files` with it.
+
+### Sources that cannot be compared
+
+A changed source that cannot be read, is not UTF-8, or does not parse
+cleanly on either side (a syntax error that Tree-sitter recovered from) is a
+file error: the report lists the other files, names the failing file on
+stderr and in `--json`'s `errors` (kind `current_unanalyzable` or
+`base_unanalyzable`), and exits `1`. Recovery could hide declarations and
+invent removals, so no change is reported for that file. Ordinary
+declaration and lint commands keep their usual recovery.
+
 ## Errors and limits
 
-`--changed-files` cannot be combined with `--prelude` (exit `2`), because prelude
+`--changed-files` and `--changed` cannot be combined with `--prelude` (exit `2`), because prelude
 exports can refer to declarations in other files. The flag is unavailable
 on `imports`, `lint`, `god-files`, and `completions`. Missing or bare
 repositories, unresolved or non-commit references, a base keyword that

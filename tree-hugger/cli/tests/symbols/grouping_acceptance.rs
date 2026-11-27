@@ -3,7 +3,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::{Scratch, cache_entries, json_of, stdout_of};
+use crate::{Scratch, json_of, stdout_of, stored_analyses};
 
 fn assert_sums(report: &Value) {
     let groups = report["groups"].as_array().expect("groups");
@@ -368,9 +368,9 @@ fn manifest_renames_refresh_groups_on_actual_cache_hits() {
     let cold = scratch.hug(&args);
     assert!(String::from_utf8_lossy(&cold.stderr).contains("0 hits, 0 partial hits, 1 misses; parsed 1 files"));
     let cold = json_of(&stdout_of(cold, &args));
-    let entries = cache_entries(scratch.temp.path());
-    assert_eq!(entries.len(), 1);
-    let entry = std::fs::read(&entries[0]).unwrap();
+    let keys = stored_analyses(scratch.temp.path());
+    assert_eq!(keys.len(), 1);
+    let stored = tree_hugger::cache::testing::read_analysis(&scratch.db(), &keys[0]);
     for name in ["after", "another name", "before"] {
         std::fs::write(scratch.repo.path().join("Cargo.toml"), format!("[package]\nname = '{name}'\nversion = '0.1.0'\n")).unwrap();
         for _ in 0..2 {
@@ -382,8 +382,8 @@ fn manifest_renames_refresh_groups_on_actual_cache_hits() {
             assert_eq!(warm["stats"], cold["stats"]);
             assert_eq!(warm["groups"][0]["stats"], cold["groups"][0]["stats"]);
             assert_eq!(warm["errors"], json!([]));
-            assert_eq!(cache_entries(scratch.temp.path()), entries);
-            assert_eq!(std::fs::read(&entries[0]).unwrap(), entry);
+            assert_eq!(stored_analyses(scratch.temp.path()), keys);
+            assert_eq!(tree_hugger::cache::testing::read_analysis(&scratch.db(), &keys[0]), stored);
         }
     }
 }

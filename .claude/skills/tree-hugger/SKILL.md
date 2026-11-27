@@ -18,9 +18,9 @@ Swift, Scala, PHP, Perl, Bash, Zsh, Lua.
 |------|------|
 | Change how kinds, visibility, `static`, headers, modifiers, generics, relations or metrics are extracted | [extraction.md](./extraction.md) |
 | Change the query planner, `SymbolQuery`, scanner identity, parent index, occurrences or name matching | [analysis-pipeline.md](./analysis-pipeline.md) |
-| Change the persistent cache, its key, or its validation | [cache.md](./cache.md) |
+| Change the persistent cache (SQLite store, key, sections, validation, `hug cache`) | [cache.md](./cache.md) |
 | Change a `hug` command, flag, output mode, `--changed-files`/`--changed` or `--stats` grouping | [cli-architecture.md](./cli-architecture.md) |
-| Write or fix tests: fixtures, goldens, cache-upgrade rows, L2 terminal checks | [testing.md](./testing.md) |
+| Write or fix tests: fixtures, goldens, cache tests and stored-data damage, L2 terminal checks | [testing.md](./testing.md) |
 | Look up a type or method signature | [api-reference.md](./api-reference.md) |
 | Edit `.scm` queries, add a language, Neovim query reuse | [query-system.md](./query-system.md) |
 | Lint rules, policy flags, ignore directives, external adapters, corpus gates | [diagnostics.md](./diagnostics.md) |
@@ -37,7 +37,7 @@ describe implementation. When they disagree, the code wins and both get fixed.
 - [Declared Type Relations](../../../tree-hugger/docs/type-relations.md): `extends`/`implements`/`unclassified_bases` per language
 - [Scope-Aware References](../../../tree-hugger/docs/references.md): occurrences, confidence, coverage reasons, recursion, `hug refs`
 - [Cyclomatic Complexity](../../../tree-hugger/docs/cyclomatic-complexity.md): counting rules, when the value is `null`
-- [Cache Design](../../../tree-hugger/docs/cache-design.md): how the cache is used, with detail pages for the entry format and damaged-entry tables
+- [Cache Design](../../../tree-hugger/docs/cache-design.md): how the cache is used and maintained, with detail pages for the key and database layout, the lookup, and damaged stored data
 - [Using the Library](../../../tree-hugger/docs/library.md): the Rust API guide (canonical; `lib/README.md` is only an overview)
 - [Symbol Records](../../../tree-hugger/docs/symbol-records.md): the record format, field by field
 - [Tree-sitter Queries](../../../tree-hugger/docs/queries.md) and [Testing](../../../tree-hugger/docs/testing.md)
@@ -51,11 +51,12 @@ describe implementation. When they disagree, the code wins and both get fixed.
 | `imports` | Imported symbols |
 | `lint` | Lint and syntax diagnostics (`--deny`/`--warn`/`--allow <rule>`, `--strict`, `--experimental-semantics`) |
 | `god-files [DIR]` | Oversized files ripe for refactoring (`--high-risk`) |
+| `cache path\|clear\|dump <file>` | Locate, empty or inspect the cache database (`TREE_HUGGER_DB`, else `~/.tree-hugger.db`) |
 | `completions` | Shell completions |
 
 Declaration commands share:
 
-- **Selectors** (AND across, OR within, smart-case names): `--file`, `--name`, `--exact`, `--kind`, `--scope`/`--all-scopes`, `--visibility`, `--exported`, `--in`, `--exclude-tests`/`--tests-only`, `--undocumented`, `--deprecated`, `--async`, `--returns`, `--param-type`, `--min-params`, `--changed-files[=<base>]` (and `--changed[=<base>]`, currently the same selection)
+- **Selectors** (AND across, OR within, smart-case names): `--file`, `--name`, `--exact`, `--kind`, `--scope`/`--all-scopes`, `--visibility`, `--exported`, `--in`, `--exclude-tests`/`--tests-only`, `--undocumented`, `--deprecated`, `--async`, `--returns`, `--param-type`, `--min-params`, `--changed-files[=<base>]` (changed files) and `--changed[=<base>]` (only declarations added or modified against the base)
 - **Exactly one output mode**: default listing, `--json`, `--json-full`, `--jsonl`, `--count`, `--stats` (grouped by package), `--tree`, `--format plain|table|tsv|markdown|prose|ctags`
 - **Ordering and detail**: `--sort file|name|kind`, `--signatures full|short|none`
 - **Discovery**: `--exclude-files`, `--language`, `--no-cache`
@@ -94,14 +95,15 @@ Field, Property, Macro, Constant, Unknown.
 - **Records**: facet-based `SymbolRecord` in `shared/schema_v2`, at `SchemaVersion::CURRENT` (see [analysis-pipeline.md](./analysis-pipeline.md#schema))
 - **Extraction** (`lib/src/file/extract/`): kinds, containers, visibility and `static` flags are decided once, from each declaration node
 - **Analysis** (`lib/src/analysis/`, `lib/src/file/query.rs`): one planner runs only the passes a `SymbolQuery` needs
-- **Cache** (`lib/src/cache/`): one strictly validated entry per file, shared by every scan root
+- **Cache** (`lib/src/cache/`): one SQLite database of content-addressed, sectioned, strictly validated analyses, shared by every scan root and checkout
 - **CLI** (`cli/src/`): parallel scan with an ordered sliding window; workers analyze and render, one thread writes
 
 ## Rules that are easy to miss
 
-- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`) with any change to extracted records, including repairs on an unreleased branch, and add the matching cache-upgrade row ([testing.md](./testing.md)).
-- **A cache result must equal the uncached result.** Every wider entry is narrowed by `analysis::coverage::project`; a damaged entry is refused and recomputed, never served as empty ([cache.md](./cache.md)).
-- **Nothing scan-root-dependent** may enter a stored record or a cache key, and display paths are never inputs to identity.
+- **Bump `EXTRACTOR_REVISION`** (`lib/src/file/mod.rs`) with any change to extracted records, including repairs on an unreleased branch, and add the matching stale-revision test ([testing.md](./testing.md#cache-tests)).
+- **A cache result must equal the uncached result.** Every wider stored analysis is narrowed by `analysis::coverage::project`; a damaged one is refused and recomputed, never served as empty ([cache.md](./cache.md)).
+- **Nothing path-dependent** may enter a stored section or the cache key (links are locators, rebound on read), and display paths are never inputs to identity.
+- **CLI tests set `TREE_HUGGER_DB`** to a test-owned path; otherwise `hug` uses the developer's `~/.tree-hugger.db`.
 - **`hug` will not scan the repo's `fixtures/` directories**, so CLI tests copy fixtures into a scratch Git repo (`Scratch`).
 - **Every styled view needs an L2 check** in the real-terminal targets, called from all three backends ([testing.md](./testing.md#real-terminal-l2-tests)).
 - **Run checks from `tree-hugger/`**: `just test`, `just test-l2`, `just lint`.

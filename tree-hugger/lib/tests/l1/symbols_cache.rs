@@ -14,8 +14,8 @@ use std::sync::{Arc, Barrier};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tree_hugger::cache::{
-    CacheLookup, CacheMiss, FingerprintInputs, PersistentCache, SymbolCache,
+use tree_hugger::cache::{testing, 
+    CacheLookup, CacheMiss, FingerprintInputs, SymbolCache,
 };
 use tree_hugger::queries::QueryKind;
 use tree_hugger::{
@@ -48,7 +48,7 @@ fn counted<T>(work: impl FnOnce() -> T) -> (T, WorkCounters) {
 }
 
 fn cache_in(dir: &TempDir) -> SymbolCache {
-    SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true))
+    SymbolCache::open(dir.path().join("cache.db"))
 }
 
 fn read(path: &Path) -> SourceFile {
@@ -79,39 +79,19 @@ fn cached(
     (outcome.lookup, as_value(&outcome.result), work)
 }
 
-/// Every file under `dir` with `extension`.
-fn files_with_extension(dir: &Path, extension: &str) -> Vec<PathBuf> {
-    fn walk(dir: &Path, extension: &str, found: &mut Vec<PathBuf>) {
-        let Ok(entries) = std::fs::read_dir(dir) else {
-            return;
-        };
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, extension, found);
-            } else if path.extension().is_some_and(|ext| ext == extension) {
-                found.push(path);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(dir, extension, &mut found);
-    found.sort();
-    found
-}
-
+/// The database of `dir`, which must hold exactly one stored analysis.
 fn only_entry(dir: &TempDir) -> PathBuf {
-    let entries = files_with_extension(dir.path(), "json");
-    assert_eq!(entries.len(), 1, "expected one entry, found {entries:#?}");
-    entries.into_iter().next().expect("one entry")
+    let db = dir.path().join("cache.db");
+    testing::only_analysis_key(&db);
+    db
 }
 
-fn read_entry(path: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(path).expect("read entry")).expect("entry JSON")
+fn read_entry(db: &Path) -> Value {
+    testing::read_entry(db)
 }
 
-fn write_entry(path: &Path, entry: &Value) {
-    std::fs::write(path, serde_json::to_vec(entry).expect("serialize entry")).expect("write entry");
+fn write_entry(db: &Path, entry: &Value) {
+    testing::write_entry(db, entry);
 }
 
 /// The query an entry's recorded coverage describes.
@@ -155,12 +135,7 @@ fn check_every_fixture_is_a_complete_warm_hit_equal_to_an_uncached_run(language:
         assert_eq!(warm, expected, "{label}: warm result");
         assert_eq!(work, WorkCounters::default(), "{label}: a complete hit did work");
     }
-    assert_eq!(
-        files_with_extension(dir.path(), "json").len(),
-        fixtures.len(),
-        "one entry per file"
-    );
-    assert!(files_with_extension(dir.path(), "tmp").is_empty(), "no temporary file left");
+    assert_eq!(testing::analysis_keys(&dir.path().join("cache.db")).len(), fixtures.len(), "one analysis per file");
 }
 
 crate::language_cases::language_tests!(stored_reference_evidence_round_trips_through_rewrites => check_stored_reference_evidence_round_trips_through_rewrites);
@@ -298,7 +273,9 @@ fn assert_projections_equal_uncached_queries(fixtures: Vec<PathBuf>, require_pop
     let fixture_count = fixtures.len();
     for path in fixtures {
         let label = display_name(&path);
-        let complete = SymbolQuery::complete_index();
+        // Every capability, comparison facts included, so every cell
+        // (`Capability::ALL` too) is a projection of this one analysis.
+        let complete = SymbolQuery::new().capabilities(Capability::ALL);
         let (lookup, full, _) = cached(&cache, read(&path), &complete);
         assert!(matches!(lookup, CacheLookup::Miss(_)), "{label}: first run");
         let tree_file = TreeFile::new(&path).expect("parse fixture");
@@ -538,7 +515,7 @@ fn each_key_input_and_stored_identity_decides_a_miss() {
     cached(&cache, read(&path), &query);
     let key = cache.key(&read(&path)).expect("key");
 
-    // Edited locals query text: another key, so no entry.
+    // Edited locals query text: another key, so no stored analysis.
     let locals = FingerprintInputs::shipped(ProgrammingLanguage::Rust, &path)
         .expect("inputs")
         .records_fingerprint();
@@ -591,27 +568,32 @@ fn each_key_input_and_stored_identity_decides_a_miss() {
     assert_eq!(lookup, CacheLookup::WidenedCapabilities { parsed: true }, "experimental semantics");
     assert_eq!(served, expected, "experimental semantics");
 
-    // Stored schema, fingerprint and source hash must match the request.
-    let entry_path = files_with_extension(dir.path(), "json")
-        .into_iter()
-        .find(|entry| entry.file_stem().is_some_and(|stem| stem == key.as_str()))
-        .expect("the detected-language entry");
-    let original = read_entry(&entry_path);
-    for (field, value, reason) in [
-        ("schema_version", json!({ "major": 3, "minor": 0 }), "schema version"),
-        ("schema_version", json!({ "major": 4, "minor": 0 }), "schema version"),
-        ("schema_version", json!({ "major": 4, "minor": 3 }), "schema version"),
-        ("fingerprint", json!("0000"), "fingerprint"),
-        ("source_hash", json!("0000"), "source hash"),
-        ("file", json!("elsewhere.rs"), "file"),
-        ("language", json!("Python"), "language"),
-    ] {
-        let mut edited = original.clone();
-        edited[field] = value;
-        write_entry(&entry_path, &edited);
-        let (lookup, served, _) = cached(&cache, read(&path), &complete);
-        assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Mismatched(reason)), "{field}");
-        assert_eq!(served, uncached(&path, &complete), "{field}");
+    // The schema, fingerprints, source hash and language are key inputs, so
+    // only what a section row records about itself can still disagree: a
+    // section of another wire version is mismatched, and one of another
+    // generation than its analysis is not read at all.
+    let db = dir.path().join("cache.db");
+    assert!(testing::analysis_keys(&db).contains(&key), "the detected-language analysis");
+    type RawEdit = fn(&mut testing::RawSection);
+    let edits: [(&str, RawEdit, CacheMiss); 3] = [
+        ("older wire version", |raw| raw.wire_version -= 1, CacheMiss::Mismatched("section wire version")),
+        ("newer wire version", |raw| raw.wire_version += 1, CacheMiss::Mismatched("section wire version")),
+        (
+            "another generation",
+            |raw| raw.generation -= 1,
+            CacheMiss::Inconsistent("a section its coverage implies is missing"),
+        ),
+    ];
+    for section in ["items", "locals", "imports", "occurrences", "diagnostics"] {
+        for (label, edit, reason) in &edits {
+            let mut raw = testing::raw_section(&db, &key, section).expect("a section of the complete analysis");
+            edit(&mut raw);
+            testing::set_raw_section(&db, &key, section, &raw);
+            let (lookup, served, _) = cached(&cache, read(&path), &complete);
+            assert_eq!(lookup, CacheLookup::Miss(reason.clone()), "{section}: {label}");
+            assert_eq!(served, uncached(&path, &complete), "{section}: {label}");
+            assert_eq!(cached(&cache, read(&path), &complete).0, CacheLookup::Hit, "{section}: {label}: rewritten");
+        }
     }
 
     // An edited source has a new hash, so a new key.
@@ -619,142 +601,215 @@ fn each_key_input_and_stored_identity_decides_a_miss() {
     assert_eq!(cached(&cache, read(&path), &query).0, CacheLookup::Miss(CacheMiss::Absent));
 }
 
-/// A record whose `schema_version` is not exactly the current one makes the
-/// whole entry a miss, for the same request and for a wider one (never
-/// widened), whichever record carries it; the rewritten entry holds only
-/// current records and is a hit next time.
+/// A section whose wire version is not exactly the current one makes the
+/// whole analysis a miss, for the same request and for a wider one (never
+/// widened), whichever section carries it; the rewritten analysis holds only
+/// current sections and is a hit next time.
 #[test]
-fn incompatible_record_schema_versions_are_misses_never_served_or_widened() {
+fn sections_of_another_wire_version_are_misses_never_served_or_widened() {
     let path = fixture(ProgrammingLanguage::Python);
     let narrow = SymbolQuery::new().kinds(FUNCTION_KINDS);
     let complete = SymbolQuery::complete_index();
-    let current = json!({ "major": 5, "minor": 2 });
-    for version in [
-        json!({ "major": 2, "minor": 0 }),
-        json!({ "major": 3, "minor": 0 }),
-        json!({ "major": 4, "minor": 0 }),
-        json!({ "major": 4, "minor": 1 }),
-        json!({ "major": 4, "minor": 2 }),
-        json!({ "major": 4, "minor": 3 }),
-        json!({ "major": 5, "minor": 0 }),
-        json!({ "major": 5, "minor": 1 }),
-        json!({ "major": 6, "minor": 0 }),
-    ] {
-        for (position, request) in [("first", &narrow), ("last", &narrow), ("first", &complete)] {
-            let label = format!("record {version} on the {position} record, request {request:?}");
-            let dir = TempDir::new().expect("temp");
-            let cache = cache_in(&dir);
-            cached(&cache, read(&path), &narrow);
-            let entry_path = only_entry(&dir);
-            let mut entry = read_entry(&entry_path);
-            let records = entry["records"].as_array_mut().expect("entry records");
-            assert!(records.len() > 1, "{label}: the fixture stores several records");
-            let record = if position == "first" {
-                records.first_mut()
-            } else {
-                records.last_mut()
-            };
-            record.expect("a record")["schema_version"] = version.clone();
-            write_entry(&entry_path, &entry);
+    let dir = TempDir::new().expect("temp");
+    let cache = cache_in(&dir);
+    cached(&cache, read(&path), &narrow);
+    let db = only_entry(&dir);
+    let key = testing::only_analysis_key(&db);
+    let current = testing::raw_section(&db, &key, "items").expect("items").wire_version;
+    for version in [current - 1, current + 1, i64::from(u32::MAX)] {
+        for section in ["items", "locals", "imports"] {
+            for request in [&narrow, &complete] {
+                let label = format!("wire version {version} on {section}, request {request:?}");
+                let key = testing::only_analysis_key(&db);
+                let mut raw = testing::raw_section(&db, &key, section).expect("a stored section");
+                raw.wire_version = version;
+                testing::set_raw_section(&db, &key, section, &raw);
 
-            let (lookup, served, _) = cached(&cache, read(&path), request);
-            assert_eq!(
-                lookup,
-                CacheLookup::Miss(CacheMiss::Mismatched("record schema version")),
-                "{label}"
-            );
-            assert_eq!(served, uncached(&path, request), "{label}");
+                let (lookup, served, _) = cached(&cache, read(&path), request);
+                assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Mismatched("section wire version")), "{label}");
+                assert_eq!(served, uncached(&path, request), "{label}");
 
-            let rewritten = read_entry(&entry_path);
-            assert!(
-                rewritten["records"]
-                    .as_array()
-                    .expect("rewritten records")
-                    .iter()
-                    .all(|record| record["schema_version"] == current),
-                "{label}: the rewritten entry holds only current records"
-            );
-            assert_eq!(cached(&cache, read(&path), request).0, CacheLookup::Hit, "{label}");
+                for rewritten in ["items", "locals", "imports"] {
+                    let raw = testing::raw_section(&db, &key, rewritten).expect("a rewritten section");
+                    assert_eq!(raw.wire_version, current, "{label}: {rewritten} is rewritten at the current version");
+                }
+                assert_eq!(cached(&cache, read(&path), request).0, CacheLookup::Hit, "{label}");
+            }
         }
     }
 }
 
+/// One damage to a stored section row and the start of the `Malformed`
+/// reason it must report.
+type SectionDamage = (&'static str, fn(&Path, &str, &str), &'static str);
+
+/// Every damaged part of a section (its framing, its compressed bytes, its
+/// postcard value) and of the coverage blob is a malformed miss whose result
+/// is complete, and the rewritten analysis is a hit.
 #[test]
-fn a_corrupt_entry_is_a_miss_and_is_replaced() {
+fn a_damaged_section_or_coverage_is_a_miss_and_is_replaced() {
     let path = fixture(ProgrammingLanguage::Python);
     let query = SymbolQuery::complete_index();
     let expected = uncached(&path, &query);
-    for (label, corrupt) in [
-        ("truncated", None),
-        ("empty", Some(Vec::new())),
-        ("not JSON", Some(b"not json".to_vec())),
-    ] {
-        let dir = TempDir::new().expect("temp");
-        let cache = cache_in(&dir);
-        cached(&cache, read(&path), &query);
-        let entry = only_entry(&dir);
-        let bytes = std::fs::read(&entry).expect("read entry");
-        let corrupt = corrupt.unwrap_or_else(|| bytes[..bytes.len() / 2].to_vec());
-        std::fs::write(&entry, corrupt).expect("corrupt entry");
-
-        let (lookup, served, _) = cached(&cache, read(&path), &query);
-        assert!(matches!(lookup, CacheLookup::Miss(CacheMiss::Malformed(_))), "{label}: {lookup:?}");
-        assert_eq!(served, expected, "{label}: never an empty result");
-        let (lookup, served, _) = cached(&cache, read(&path), &query);
-        assert_eq!(lookup, CacheLookup::Hit, "{label}: the entry was replaced");
-        assert_eq!(served, expected, "{label}");
-    }
-}
-
-/// The reported reason names the field and tells an absent field from an
-/// explicit `null`.
-#[test]
-fn absent_and_null_entry_fields_report_different_reasons() {
-    let path = fixture(ProgrammingLanguage::Python);
-    let query = SymbolQuery::complete_index();
     let dir = TempDir::new().expect("temp");
     let cache = cache_in(&dir);
     cached(&cache, read(&path), &query);
-    let entry_path = only_entry(&dir);
-    let original = read_entry(&entry_path);
+    let db = only_entry(&dir);
+    let key = testing::only_analysis_key(&db);
 
-    for field in [
-        "schema_version",
-        "fingerprint",
-        "source_hash",
-        "covered_kinds",
-        "completed_capabilities",
-        "diagnostics_fingerprint",
-        "records",
+    fn raw_edit(db: &Path, key: &str, section: &str, edit: impl FnOnce(&mut testing::RawSection)) {
+        let mut raw = testing::raw_section(db, key, section).expect("a stored section");
+        edit(&mut raw);
+        testing::set_raw_section(db, key, section, &raw);
+    }
+    fn bytes_edit(db: &Path, key: &str, section: &str, edit: impl FnOnce(&mut Vec<u8>)) {
+        let mut bytes = testing::section_bytes(db, key, section).expect("a stored section");
+        edit(&mut bytes);
+        testing::set_section_bytes(db, key, section, &bytes);
+    }
+    let damages: [SectionDamage; 9] = [
+        (
+            "truncated payload",
+            |db, key, section| raw_edit(db, key, section, |raw| raw.payload.truncate(raw.payload.len() / 2)),
+            "section checksum mismatch",
+        ),
+        ("empty payload", |db, key, section| raw_edit(db, key, section, |raw| raw.payload.clear()), "section checksum mismatch"),
+        (
+            "flipped payload byte",
+            |db, key, section| raw_edit(db, key, section, |raw| raw.payload[0] ^= 1),
+            "section checksum mismatch",
+        ),
+        (
+            "flipped checksum byte",
+            |db, key, section| raw_edit(db, key, section, |raw| raw.checksum[0] ^= 1),
+            "section checksum mismatch",
+        ),
+        ("longer length", |db, key, section| raw_edit(db, key, section, |raw| raw.length += 1), "section length mismatch"),
+        (
+            "oversized length",
+            |db, key, section| raw_edit(db, key, section, |raw| raw.length = i64::MAX),
+            "section length over the limit",
+        ),
+        (
+            "undecodable value",
+            |db, key, section| bytes_edit(db, key, section, |bytes| *bytes = vec![0xff; 16]),
+            "undecodable section",
+        ),
+        (
+            "truncated value",
+            |db, key, section| bytes_edit(db, key, section, |bytes| bytes.truncate(bytes.len() / 2)),
+            "undecodable section",
+        ),
+        (
+            "trailing bytes",
+            |db, key, section| bytes_edit(db, key, section, |bytes| bytes.push(0)),
+            "trailing bytes after the section value",
+        ),
+    ];
+    let check = |label: &str, reason: &str| {
+        let (lookup, served, _) = cached(&cache, read(&path), &query);
+        let CacheLookup::Miss(CacheMiss::Malformed(found)) = &lookup else {
+            panic!("{label}: expected a malformed miss, got {lookup:?}");
+        };
+        assert!(found.starts_with(reason), "{label}: {found}");
+        assert_eq!(served, expected, "{label}: never an empty result");
+        let (lookup, served, _) = cached(&cache, read(&path), &query);
+        assert_eq!(lookup, CacheLookup::Hit, "{label}: the analysis was replaced");
+        assert_eq!(served, expected, "{label}");
+    };
+    for section in ["items", "locals", "imports", "occurrences", "diagnostics"] {
+        for (label, damage, reason) in damages {
+            damage(&db, &key, section);
+            check(&format!("{section}: {label}"), reason);
+        }
+    }
+    let coverage = testing::coverage_bytes(&db, &key);
+    for (label, bytes, reason) in [
+        ("coverage: empty", Vec::new(), "coverage: undecodable coverage"),
+        ("coverage: truncated", coverage[..coverage.len() / 2].to_vec(), "coverage: undecodable coverage"),
+        ("coverage: trailing bytes", [coverage.as_slice(), &[0]].concat(), "coverage: trailing bytes after the coverage"),
     ] {
-        let mut absent = original.clone();
-        absent.as_object_mut().expect("entry object").remove(field);
-        write_entry(&entry_path, &absent);
-        let (lookup, ..) = cached(&cache, read(&path), &query);
-        let CacheLookup::Miss(CacheMiss::Malformed(absent_reason)) = lookup else {
-            panic!("{field} absent: {lookup:?}");
-        };
-        assert!(absent_reason.contains(&format!("missing field `{field}`")), "{field}: {absent_reason}");
-
-        let mut null = original.clone();
-        null[field] = Value::Null;
-        write_entry(&entry_path, &null);
-        let (lookup, ..) = cached(&cache, read(&path), &query);
-        let null_reason = match lookup {
-            CacheLookup::Miss(CacheMiss::Malformed(reason)) => reason,
-            // `null` is the encoding of "no diagnostics", which contradicts
-            // the stored diagnostics capability.
-            CacheLookup::Miss(CacheMiss::Inconsistent(reason)) if field == "diagnostics_fingerprint" => {
-                reason.to_string()
-            }
-            other => panic!("{field} null: {other:?}"),
-        };
-        assert!(!null_reason.contains("missing field"), "{field}: {null_reason}");
-        assert_ne!(absent_reason, null_reason, "{field}");
+        testing::set_coverage_bytes(&db, &key, &bytes);
+        check(label, reason);
     }
 }
 
-/// The list form of `covered_kinds`, from a narrow entry the cache wrote.
+/// The reported reason tells a missing section (deleted, or of another
+/// generation than its analysis) from one the coverage does not imply, from
+/// sections that disagree with the coverage, and from a coverage no writer
+/// stores.
+#[test]
+fn missing_unimplied_and_contradicting_sections_report_different_reasons() {
+    let path = fixture(ProgrammingLanguage::Python);
+    let query = SymbolQuery::complete_index();
+    let expected = uncached(&path, &query);
+    let dir = TempDir::new().expect("temp");
+    let cache = cache_in(&dir);
+    cached(&cache, read(&path), &query);
+    let db = only_entry(&dir);
+    let key = testing::only_analysis_key(&db);
+
+    const MISSING: &str = "a section its coverage implies is missing";
+    type AnalysisEdit = (&'static str, fn(&mut Value), CacheMiss);
+    let analysis_edits: [AnalysisEdit; 7] = [
+        ("items deleted", |analysis| drop(analysis.as_object_mut().expect("analysis").remove("items")), CacheMiss::Inconsistent(MISSING)),
+        ("locals deleted", |analysis| drop(analysis.as_object_mut().expect("analysis").remove("locals")), CacheMiss::Inconsistent(MISSING)),
+        (
+            "occurrences deleted",
+            |analysis| drop(analysis.as_object_mut().expect("analysis").remove("occurrences")),
+            CacheMiss::Inconsistent(MISSING),
+        ),
+        (
+            "coverage narrowed below its sections",
+            |analysis| {
+                analysis["coverage"]["capabilities"] = json!(["declarations"]);
+                analysis["coverage"]["diagnostics_fingerprint"] = Value::Null;
+            },
+            CacheMiss::Inconsistent("a section its coverage does not imply"),
+        ),
+        (
+            "diagnostics of another fingerprint",
+            |analysis| analysis["diagnostics"]["fingerprint"] = json!("0000"),
+            CacheMiss::Inconsistent("a diagnostics fingerprint that disagrees with the coverage"),
+        ),
+        (
+            "coverage capabilities unordered",
+            |analysis| analysis["coverage"]["capabilities"].as_array_mut().expect("capabilities").reverse(),
+            CacheMiss::Malformed("coverage: capabilities are not in strictly ascending order".to_string()),
+        ),
+        (
+            "coverage fingerprint without diagnostics",
+            |analysis| {
+                analysis["coverage"]["capabilities"] = json!(["declarations"]);
+                analysis.as_object_mut().expect("analysis").remove("diagnostics");
+                analysis.as_object_mut().expect("analysis").remove("occurrences");
+            },
+            CacheMiss::Malformed(
+                "coverage: a diagnostics fingerprint must accompany exactly the diagnostics capability".to_string(),
+            ),
+        ),
+    ];
+    for (label, edit, reason) in analysis_edits {
+        let mut analysis = testing::read_analysis(&db, &key);
+        edit(&mut analysis);
+        testing::write_analysis(&db, &key, &analysis);
+        let (lookup, served, _) = cached(&cache, read(&path), &query);
+        assert_eq!(lookup, CacheLookup::Miss(reason), "{label}");
+        assert_eq!(served, expected, "{label}");
+        assert_eq!(cached(&cache, read(&path), &query).0, CacheLookup::Hit, "{label}: rewritten");
+    }
+
+    let mut stale = testing::raw_section(&db, &key, "items").expect("items");
+    stale.generation += 1;
+    testing::set_raw_section(&db, &key, "items", &stale);
+    let (lookup, served, _) = cached(&cache, read(&path), &query);
+    assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Inconsistent(MISSING)), "items of a later generation");
+    assert_eq!(served, expected, "items of a later generation");
+}
+
+/// The kind list of a narrow analysis's coverage, as the cache wrote it, is
+/// served only in canonical form: strictly ascending, without repeats, not
+/// empty, and of known kinds.
 #[test]
 fn covered_kind_lists_are_served_only_in_canonical_form() {
     let path = fixture(ProgrammingLanguage::Rust);
@@ -768,15 +823,9 @@ fn covered_kind_lists_are_served_only_in_canonical_form() {
 
     for (label, value, served) in [
         ("control", json!(["Function", "Method"]), true),
-        ("one wrong element", json!(["Function", "Method", 123]), false),
-        ("every element wrong", json!([123, 456]), false),
-        ("unknown kind", json!(["Function", "Methods"]), false),
         ("empty", json!([]), false),
         ("unordered", json!(["Method", "Function"]), false),
         ("repeated", json!(["Function", "Function", "Method"]), false),
-        ("other string", json!("every"), false),
-        ("wrong type", json!(123), false),
-        ("object", json!({}), false),
     ] {
         let mut edited = original.clone();
         edited["covered_kinds"] = value;
@@ -790,16 +839,27 @@ fn covered_kind_lists_are_served_only_in_canonical_form() {
         assert_eq!(result, uncached(&path, &query), "{label}");
     }
 
-    // A record of a kind the entry does not cover contradicts its coverage.
+    // A kind no variant has: the list is `Some`, two kinds long, and its
+    // second element is replaced by an index past every kind.
+    let key = testing::only_analysis_key(&entry_path);
+    let mut coverage = testing::coverage_bytes(&entry_path, &key);
+    assert_eq!(coverage[..2], [1, 2], "a two-kind list leads the stored coverage");
+    coverage[3] = 0x7f;
+    testing::set_coverage_bytes(&entry_path, &key, &coverage);
+    let (lookup, result, _) = cached(&cache, read(&path), &query);
+    assert!(matches!(&lookup, CacheLookup::Miss(CacheMiss::Malformed(reason)) if reason.starts_with("coverage: undecodable")), "unknown kind: {lookup:?}");
+    assert_eq!(result, uncached(&path, &query), "unknown kind");
+
+    // A record of a kind the analysis does not cover contradicts its coverage.
     let mut edited = original.clone();
     edited["records"][0]["kind"] = json!("Variable");
     write_entry(&entry_path, &edited);
     assert_eq!(
         cached(&cache, read(&path), &query).0,
-        CacheLookup::Miss(CacheMiss::Inconsistent("a record of a kind the entry does not cover"))
+        CacheLookup::Miss(CacheMiss::Inconsistent("a record of a kind the analysis does not cover"))
     );
 
-    // So do a metrics facet and a set flag that no capability of the entry
+    // So do a metrics facet and a set flag that no capability of the analysis
     // computed; the result is recomputed, without them.
     for (label, pointer, value, reason) in [
         (
@@ -916,29 +976,12 @@ fn concurrent_writers_leave_a_readable_entry_whose_coverage_matches() {
         }
     });
 
-    assert!(files_with_extension(dir.path(), "tmp").is_empty(), "no temporary file left");
     let entry = read_entry(&only_entry(&dir));
     let coverage = coverage_query(&entry);
     let (lookup, served, work) = cached(&cache_in(&dir), read(&path), &coverage);
     assert_eq!(lookup, CacheLookup::Hit, "the surviving entry serves its coverage");
     assert_eq!(work, WorkCounters::default());
     assert_eq!(served, uncached(&path, &coverage), "its contents match its coverage");
-}
-
-/// `--no-cache` in the library: a disabled store never reads or writes.
-#[test]
-fn a_disabled_store_neither_reads_nor_writes() {
-    let path = fixture(ProgrammingLanguage::Go);
-    let dir = TempDir::new().expect("temp");
-    let cache = SymbolCache::new(PersistentCache::open(dir.path().join("cache"), false));
-    let query = SymbolQuery::new();
-    for _ in 0..2 {
-        let (lookup, served, work) = cached(&cache, read(&path), &query);
-        assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Absent));
-        assert_eq!(work.parser_constructions, 1);
-        assert_eq!(served, uncached(&path, &query));
-    }
-    assert!(files_with_extension(dir.path(), "json").is_empty());
 }
 
 /// The kinds the deferred declarations report.
@@ -958,6 +1001,25 @@ fn record_ids(result: &Value) -> Vec<Value> {
         .iter()
         .map(|record| record["id"].clone())
         .collect()
+}
+
+/// The locator (`kind`, `qualified_name`, `ordinal`) a stored record is
+/// addressed by.
+fn stored_locator(record: &Value) -> Value {
+    json!({
+        "kind": record["kind"],
+        "qualified_name": record["identity"]["qualified_name"],
+        "ordinal": record["ordinal"],
+    })
+}
+
+/// The ID a stored record has when its analysis is read for `path`.
+fn stored_record_id(language: ProgrammingLanguage, path: &Path, record: &Value) -> Value {
+    let kind: SymbolKindV2 = serde_json::from_value(record["kind"].clone()).expect("a stored kind");
+    let qualified_name = record["identity"]["qualified_name"].as_str().expect("a stored qualified name");
+    let ordinal = record["ordinal"].as_u64().and_then(|ordinal| u32::try_from(ordinal).ok()).expect("a stored ordinal");
+    let key = stable_symbol_key(language, path, kind, qualified_name, ordinal);
+    serde_json::to_value(symbol_id_from_stable_key(&key)).expect("an ID value")
 }
 
 crate::language_cases::language_tests!(deferred_kind_entries_never_claim_complete_coverage_and_warm_hits_do_no_work => check_deferred_kind_entries_never_claim_complete_coverage_and_warm_hits_do_no_work);
@@ -989,8 +1051,9 @@ fn check_deferred_kind_entries_never_claim_complete_coverage_and_warm_hits_do_no
         assert_eq!(served, uncached(&path, &filtered), "{label}: filtered");
         assert_eq!(served["index"]["symbols"], json!([]), "{label}: the name filter keeps nothing");
         let entry = read_entry(&only_entry(&dir));
-        assert_eq!(entry["covered_kinds"], json!(sorted_kinds), "{label}: the entry covers the deferred kinds only");
-        let stored: Vec<Value> = entry["records"].as_array().expect("records").iter().map(|record| record["id"].clone()).collect();
+        assert_eq!(entry["covered_kinds"], json!(sorted_kinds), "{label}: the analysis covers the deferred kinds only");
+        let stored: Vec<Value> =
+            entry["records"].as_array().expect("records").iter().map(|record| stored_record_id(language, &path, record)).collect();
         assert_eq!(stored, record_ids(&uncached(&path, &deferred)), "{label}: every deferred-kind record is stored");
         stored_records += stored.len();
 
@@ -1001,7 +1064,7 @@ fn check_deferred_kind_entries_never_claim_complete_coverage_and_warm_hits_do_no
 
         let every_kind = SymbolQuery::new();
         let (lookup, served, work) = cached(&cache, read(&path), &every_kind);
-        assert_eq!(lookup, CacheLookup::WidenedKinds, "{label}: a narrow entry cannot answer every kind");
+        assert_eq!(lookup, CacheLookup::WidenedKinds, "{label}: a narrow analysis cannot answer every kind");
         assert_eq!(served, uncached(&path, &every_kind), "{label}: every kind");
         assert_eq!(
             (work.parser_constructions, work.definition_captures, work.diagnostics_runs),
@@ -1283,10 +1346,11 @@ fn entries_widen_by_containment_and_metrics(group: usize) {
     }
 }
 
-/// An entry of the Rust impl source whose records carry the previous schema
-/// version (4.0, without `metrics.lines`) is never served or widened.
+/// A declarations-only analysis of the Rust impl source whose records
+/// section has the previous wire version is never served or widened to
+/// containment.
 #[test]
-fn a_declaration_fact_entry_of_an_older_record_schema_is_a_miss() {
+fn a_declaration_fact_analysis_of_an_older_wire_version_is_a_miss() {
     let sources = TempDir::new().expect("sources");
     let (label, path) =
         crate::symbols_relations::write_declaration_fact_group(sources.path(), crate::symbols_relations::RUST_FACT_GROUP)
@@ -1296,15 +1360,14 @@ fn a_declaration_fact_entry_of_an_older_record_schema_is_a_miss() {
     let dir = TempDir::new().expect("temp");
     let cache = cache_in(&dir);
     cached(&cache, read(&path), &SymbolQuery::new());
-    let entry_path = only_entry(&dir);
-    let mut entry = read_entry(&entry_path);
-    for record in entry["records"].as_array_mut().expect("records") {
-        record["schema_version"] = json!({ "major": 4, "minor": 0 });
-    }
-    write_entry(&entry_path, &entry);
+    let db = only_entry(&dir);
+    let key = testing::only_analysis_key(&db);
+    let mut items = testing::raw_section(&db, &key, "items").expect("items");
+    items.wire_version -= 1;
+    testing::set_raw_section(&db, &key, "items", &items);
     let query = SymbolQuery::new().capabilities([Capability::Containment]);
     let (lookup, served, _) = cached(&cache, read(&path), &query);
-    assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Mismatched("record schema version")), "{label}");
+    assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Mismatched("section wire version")), "{label}");
     assert_eq!(served, uncached(&path, &query), "{label}");
 }
 
@@ -1643,7 +1706,7 @@ fn swift_nested_generic_extensions_hold_through_widening_and_warm_hits() {
     }
 }
 
-/// One edit to a written entry and the lookup it must get: `None` = `Hit`,
+/// One edit to a written analysis and the lookup it must get: `None` = `Hit`,
 /// `Some(what)` = `Miss(Inconsistent(what))`.
 struct EvidenceEdit {
     label: &'static str,
@@ -1660,23 +1723,25 @@ fn first_occurrence_of<'a>(entry: &'a mut Value, name: &str) -> &'a mut Value {
         .unwrap_or_else(|| panic!("no occurrence of `{name}`"))
 }
 
+/// The stored link to the record named `name`: its locator.
 fn entry_record_id(entry: &Value, name: &str) -> Value {
-    entry["records"]
-        .as_array()
-        .expect("records")
-        .iter()
-        .find(|record| record["identity"]["name"] == name)
-        .unwrap_or_else(|| panic!("no `{name}` record"))["id"]
-        .clone()
+    stored_locator(
+        entry["records"]
+            .as_array()
+            .expect("records")
+            .iter()
+            .find(|record| record["identity"]["name"] == name)
+            .unwrap_or_else(|| panic!("no `{name}` record")),
+    )
 }
 
 const NAME_MISMATCH: &str = "an occurrence whose target ID and candidates contradict its confidence";
 const REGION_MISMATCH: &str = "a callable whose coverage region does not match its body";
 const OWNER_MISMATCH: &str = "a region owner that does not name its record";
 
-/// A well-formed ID no declaration has.
+/// A well-formed link to a declaration the file does not have.
 fn phantom_id() -> Value {
-    json!("0".repeat(64))
+    json!({ "kind": "Function", "qualified_name": "phantom", "ordinal": 0 })
 }
 
 /// Adds, right after the region owned by `name`, a copy of it owned by a
@@ -1695,11 +1760,10 @@ fn remove_region_of(entry: &mut Value, name: &str) {
     regions.retain(|region| region["owner"]["name"] != name);
     assert_eq!(regions.len(), before - 1, "one region owned by `{name}`");
 }
-const MALFORMED_ID: &str = "an ID that is not a generated declaration ID";
 
-/// Writes `source` with `query`, then serves each edit of the written entry
-/// (restored before every edit) and checks the lookup it gets; a refused or
-/// unedited entry's result equals an uncached run.
+/// Writes `source` with `query`, then serves each edit of the written
+/// analysis (restored before every edit) and checks the lookup it gets; a
+/// refused or unedited analysis's result equals an uncached run.
 fn assert_evidence_edits(file: &str, source: &str, query: &SymbolQuery, edits: &[EvidenceEdit]) {
     let sources = TempDir::new().expect("sources");
     let path = sources.path().join(file);
@@ -1725,14 +1789,14 @@ fn assert_evidence_edits(file: &str, source: &str, query: &SymbolQuery, edits: &
     }
 }
 
-/// The reader validates what an entry can prove and nothing more. A
-/// kind-narrowed entry keeps evidence naming declarations it omits, so an ID
-/// naming no retained record passes only when the entry omits a kind that
-/// record could have (an owner is a callable), and every ID is checked for
-/// the generated form; a retained callable has its region exactly when it
-/// has a body. A language without binding rules resolves by name over every
-/// record, so its name-only evidence holds every retained record of the
-/// name, and in an every-kind entry nothing else.
+/// The reader validates what an analysis can prove and nothing more. A
+/// kind-narrowed analysis keeps evidence linking to declarations it omits,
+/// so a link naming no retained record passes only when the analysis omits
+/// a kind that record could have (an owner is a callable); a retained
+/// callable has its region exactly when it has a body. A language without
+/// binding rules resolves by name over every record, so its name-only
+/// evidence holds every retained record of the name, and in an every-kind
+/// analysis nothing else.
 #[test]
 fn stored_evidence_is_checked_against_what_the_entry_retains() {
     const NARROW_TS: &str = "class C {}\nfunction f() { return new C(); }\nfunction g() {}\nf();\nnew C();\n";
@@ -1756,19 +1820,9 @@ fn stored_evidence_is_checked_against_what_the_entry_retains() {
                 refused: Some(NAME_MISMATCH),
             },
             EvidenceEdit {
-                label: "an ownerless target with a malformed ID",
-                edit: |entry| first_occurrence_of(entry, "f")["target"]["id"] = json!("bogus"),
-                refused: Some(MALFORMED_ID),
-            },
-            EvidenceEdit {
                 label: "an ownerless target that lost its ID",
                 edit: |entry| first_occurrence_of(entry, "f")["target"]["id"] = Value::Null,
                 refused: Some("a scoped occurrence with no target ID and no binding of its name"),
-            },
-            EvidenceEdit {
-                label: "an omitted class's target with a malformed ID",
-                edit: |entry| first_occurrence_of(entry, "C")["target"]["id"] = json!("bogus"),
-                refused: Some(MALFORMED_ID),
             },
             EvidenceEdit {
                 label: "a retained callable's region removed",
@@ -2234,11 +2288,11 @@ fn stored_evidence_geometry_paths_and_order_are_checked() {
     );
 }
 
-/// An entry written before occurrences stored `path_start_byte` (extractor
-/// revision 42 and earlier, already refused by key) is malformed even under
-/// the current key: the key is required, never read as `null`.
+/// An occurrence whose stored `path_start_byte` was lost while its written
+/// path remains is refused: the start is required with the path, never
+/// read as absent.
 #[test]
-fn an_occurrence_without_a_stored_path_start_is_malformed() {
+fn an_occurrence_without_a_stored_path_start_is_refused() {
     let sources = TempDir::new().expect("sources");
     let path = sources.path().join("lost.rs");
     std::fs::write(&path, LOST_PATH_RS).expect("write source");
@@ -2248,15 +2302,17 @@ fn an_occurrence_without_a_stored_path_start_is_malformed() {
     cached(&cache, read(&path), &query);
     let entry = only_entry(&dir);
     let mut edited = read_entry(&entry);
+    let mut lost = 0;
     for occurrence in edited["occurrences"].as_array_mut().expect("occurrences") {
-        occurrence.as_object_mut().expect("occurrence").remove("path_start_byte").expect("a stored start");
+        if !occurrence["path_start_byte"].is_null() {
+            occurrence["path_start_byte"] = Value::Null;
+            lost += 1;
+        }
     }
+    assert!(lost > 0, "the source has written paths");
     write_entry(&entry, &edited);
     let (lookup, served, _) = cached(&cache, read(&path), &query);
-    let CacheLookup::Miss(CacheMiss::Malformed(reason)) = lookup else {
-        panic!("expected a malformed entry, got {lookup:?}");
-    };
-    assert!(reason.contains("missing field `path_start_byte`"), "{reason}");
+    assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Inconsistent(PATH_START)));
     assert_eq!(served, uncached(&path, &query));
 }
 
@@ -3923,10 +3979,10 @@ fn encoded_binding_sources_preserve_lost_id_rejection() {
         assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Absent));
         let entry_path = only_entry(&dir);
         let mut entry = read_entry(&entry_path);
-        let call = entry["occurrences"].as_array_mut().expect("occurrences").iter_mut()
-            .find(|o| o["target"]["name"] == "g" || o["target"]["name"] == "f").expect("retained target call");
-        let expected_id = call["target"]["id"].clone();
-        assert!(expected_id.is_string());
+        let at = entry["occurrences"].as_array().expect("occurrences").iter()
+            .position(|o| o["target"]["name"] == "g" || o["target"]["name"] == "f").expect("retained target call");
+        let call = &mut entry["occurrences"][at];
+        assert!(call["target"]["id"].is_object(), "{file}: the call links its target");
         call["target"]["id"] = Value::Null;
         for record in entry["records"].as_array_mut().expect("records") {
             record["relations"]["references"] = json!([]);
@@ -3936,7 +3992,9 @@ fn encoded_binding_sources_preserve_lost_id_rejection() {
         let (lookup, repaired, _) = cached(&cache, read(&path), &query);
         assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Inconsistent("a scoped occurrence with no target ID and no binding of its name")), "{file}");
         assert_eq!(repaired, control);
-        assert_eq!(repaired["index"]["occurrences"][0]["target"]["id"], expected_id);
+        let restored = &repaired["index"]["occurrences"][at]["target"];
+        assert!(restored["name"] == "g" || restored["name"] == "f", "{file}: {restored}");
+        assert!(restored["id"].is_string(), "{file}: the lost target ID is recomputed");
     }
 }
 
@@ -4001,6 +4059,21 @@ stored_import_cases! {
     row_12 => 12 => "R9-F4.05.js.unique",
 }
 
+/// A stored value of `field` (a span or one of its points) with every
+/// number zero.
+fn zeroed(field: &str) -> Value {
+    let point = json!({ "line": 0, "column": 0 });
+    if field == "import_span" {
+        json!({ "start": point, "end": point, "start_byte": 0, "end_byte": 0 })
+    } else {
+        point
+    }
+}
+
+/// Each typed edit of one import-provenance field of a stored occurrence (a
+/// lost optional value, a zeroed span or point, an offset past the source)
+/// and a section that no longer decodes is a miss whose result equals the
+/// cold run; an edit that leaves the stored value unchanged is a hit.
 fn check_stored_import_provenance(row: usize) {
     use crate::symbols_occurrences::{IMPORT_PROVENANCE_MATRIX, check_import_provenance};
     let query = SymbolQuery::new().kinds(FUNCTION_KINDS).capabilities([Capability::Occurrences]);
@@ -4022,35 +4095,27 @@ fn check_stored_import_provenance(row: usize) {
         for field in fields {
             if field.starts_with("import_span/") && occurrences[at]["import_span"].is_null() { continue; }
             let pointer = format!("/occurrences/{at}/{field}");
-            let (parent_pointer, key) = pointer.rsplit_once('/').expect("field");
-            for shape in ["control", "absent", "null", "wrong type", "empty object", "empty list", "empty string", "zero", "out-of-source number", "duplicate key", "invalid content"] {
+            let object = matches!(field, "import_span" | "import_span/start" | "import_span/end");
+            for shape in ["control", "absent", "zero", "out-of-source number"] {
                 let mut edited = written.clone();
-                let value = edited.pointer(&pointer).expect("field").clone();
-                let mut bytes = None;
                 match shape {
                     "control" => {}
-                    "absent" => { edited.pointer_mut(parent_pointer).expect("parent").as_object_mut().expect("object").remove(key); }
-                    "null" => *edited.pointer_mut(&pointer).expect("field") = Value::Null,
-                    "wrong type" => *edited.pointer_mut(&pointer).expect("field") = json!(true),
-                    "empty object" => *edited.pointer_mut(&pointer).expect("field") = json!({}),
-                    "empty list" => *edited.pointer_mut(&pointer).expect("field") = json!([]),
-                    "empty string" => *edited.pointer_mut(&pointer).expect("field") = json!(""),
-                    "zero" => *edited.pointer_mut(&pointer).expect("field") = json!(0),
-                    "out-of-source number" => *edited.pointer_mut(&pointer).expect("field") = json!(999999999),
-                    "duplicate key" => {
-                        let parent = serde_json::to_string(edited.pointer(parent_pointer).expect("parent")).expect("parent JSON");
-                        let duplicate = format!("{{\"{key}\":{},{}", serde_json::to_string(&value).expect("value JSON"), &parent[1..]);
-                        let occurrence_json = serde_json::to_string(&edited["occurrences"][at]).expect("occurrence JSON");
-                        let duplicate_occurrence = occurrence_json.replacen(&parent, &duplicate, 1);
-                        bytes = Some(serde_json::to_string(&edited).expect("JSON").replacen(&occurrence_json, &duplicate_occurrence, 1));
+                    // Only the two optional fields can be absent; a point or
+                    // offset of a stored span always has a value.
+                    "absent" if field == "import_span" || field == "import_start_byte" => {
+                        *edited.pointer_mut(&pointer).expect("field") = Value::Null;
                     }
-                    "invalid content" => bytes = Some(format!("{} garbage", serde_json::to_string(&edited).expect("JSON"))),
+                    "absent" => continue,
+                    "zero" if object => *edited.pointer_mut(&pointer).expect("field") = zeroed(field),
+                    "zero" => *edited.pointer_mut(&pointer).expect("field") = json!(0),
+                    "out-of-source number" if object => continue,
+                    "out-of-source number" => *edited.pointer_mut(&pointer).expect("field") = json!(999_999_999),
                     _ => unreachable!(),
                 }
-                if let Some(bytes) = bytes { std::fs::write(&entry_path, bytes).expect("write malformed JSON"); }
-                else { write_entry(&entry_path, &edited); }
+                write_entry(&entry_path, &edited);
+                let unchanged = edited == written;
                 let (lookup, served, _) = cached(&cache, read(&path), &query);
-                if shape == "control" || shape == "zero" && value == json!(0) || shape == "null" && value.is_null() {
+                if unchanged {
                     assert_eq!(lookup, CacheLookup::Hit, "{label} {field} {shape}");
                 } else { assert!(matches!(lookup, CacheLookup::Miss(_)), "{label} {field} {shape}: {lookup:?}"); }
                 assert_eq!(served, expected, "{label} {field} {shape}: recomputed control");
@@ -4058,6 +4123,20 @@ fn check_stored_import_provenance(row: usize) {
                 check_import_provenance(&index, label, owner, name, shadow, false);
             }
         }
+        }
+        // Damage below the value level: the evidence section no longer
+        // decodes, whatever its occurrences held.
+        let key = testing::only_analysis_key(&entry_path);
+        for (shape, edit) in [
+            ("truncated", (|bytes: &mut Vec<u8>| bytes.truncate(bytes.len() / 2)) as fn(&mut Vec<u8>)),
+            ("trailing bytes", |bytes| bytes.push(0)),
+        ] {
+            let mut bytes = testing::section_bytes(&entry_path, &key, "occurrences").expect("occurrences");
+            edit(&mut bytes);
+            testing::set_section_bytes(&entry_path, &key, "occurrences", &bytes);
+            let (lookup, served, _) = cached(&cache, read(&path), &query);
+            assert!(matches!(lookup, CacheLookup::Miss(CacheMiss::Malformed(_))), "{label} {shape}: {lookup:?}");
+            assert_eq!(served, expected, "{label} {shape}: recomputed control");
         }
         if label == "R9-F4.01.rs" || label == "R9-F4.02.ts" {
             let mut edited = written.clone();
@@ -4163,10 +4242,7 @@ fn a_warm_hit_replays_the_stored_diagnostic_severity() {
     let computed = undefined_symbol_severities(&cold["index"]);
     assert_eq!(computed, vec![json!("Warning"); 2], "`compute_total` and `items` carry the registry severity");
 
-    let entry_path = files_with_extension(&dir.path().join("cache"), "json")
-        .into_iter()
-        .next()
-        .expect("one stored entry");
+    let entry_path = only_entry(&dir);
     let mut entry = read_entry(&entry_path);
     assert_eq!(undefined_symbol_severities(&entry), computed, "the entry stores the computed severity");
 
@@ -4190,13 +4266,16 @@ fn a_warm_hit_replays_the_stored_diagnostic_severity() {
     );
 }
 
-/// An entry written at extractor revision 50, which stamped `undefined-symbol`
-/// `Error`, is refused even under the current key: it is recomputed with the
-/// registry's `Warning`, and the rewritten entry is then a hit equal to an
-/// uncached run. A control proves the same `Error` payload under current
+/// Diagnostics written at extractor revision 50, which stamped
+/// `undefined-symbol` `Error`, are never replayed: the revision's records
+/// fingerprint is a key input, so its records are another analysis, and its
+/// diagnostics fingerprint stored in the current analysis's coverage makes
+/// the diagnostics missing. They are recomputed with the registry's
+/// `Warning`, and the rewritten analysis is then a hit equal to an uncached
+/// run. A control proves the same `Error` payload under current
 /// fingerprints would be served.
 #[test]
-fn a_revision_fifty_entry_never_replays_its_error_severity() {
+fn revision_fifty_diagnostics_never_replay_their_error_severity() {
     let dir = TempDir::new().expect("temp");
     let path = dir.path().join("undefined.py");
     std::fs::write(&path, "total = compute_total(items)\n").expect("write source");
@@ -4207,10 +4286,7 @@ fn a_revision_fifty_entry_never_replays_its_error_severity() {
     assert_eq!(undefined_symbol_severities(&uncached["index"]), vec![json!("Warning"); 2]);
 
     cached(&cache, source(), &query);
-    let entry_path = files_with_extension(&dir.path().join("cache"), "json")
-        .into_iter()
-        .next()
-        .expect("one stored entry");
+    let entry_path = only_entry(&dir);
     let mut entry = read_entry(&entry_path);
     for diagnostic in entry["diagnostics"].as_array_mut().expect("diagnostics") {
         if diagnostic["rule"] == "undefined-symbol" {
@@ -4230,18 +4306,24 @@ fn a_revision_fifty_entry_never_replays_its_error_severity() {
         fingerprint.tree_hugger_version = format!("{}+rev.50", env!("CARGO_PKG_VERSION"));
         fingerprint.digest()
     };
-    entry["fingerprint"] = json!(at_revision_fifty(inputs.records_fingerprint()));
-    entry["diagnostics_fingerprint"] = json!(at_revision_fifty(inputs.diagnostics_fingerprint(true)));
+    assert_ne!(
+        at_revision_fifty(inputs.records_fingerprint()),
+        inputs.records_fingerprint().digest(),
+        "revision 50's records are keyed apart"
+    );
+    let revision_fifty = json!(at_revision_fifty(inputs.diagnostics_fingerprint(true)));
+    entry["diagnostics_fingerprint"] = revision_fifty.clone();
+    entry["diagnostics_section_fingerprint"] = revision_fifty;
     write_entry(&entry_path, &entry);
 
     let (lookup, recomputed, _) = cached(&cache, source(), &query);
-    assert_eq!(lookup, CacheLookup::Miss(CacheMiss::Mismatched("fingerprint")));
-    assert_eq!(recomputed, uncached, "the revision-50 entry is recomputed, not served");
+    assert_eq!(lookup, CacheLookup::WidenedCapabilities { parsed: true });
+    assert_eq!(recomputed, uncached, "the revision-50 diagnostics are recomputed, not served");
     assert_eq!(undefined_symbol_severities(&read_entry(&entry_path)), vec![json!("Warning"); 2]);
 
     let (lookup, warm, _) = cached(&cache, source(), &query);
     assert_eq!(lookup, CacheLookup::Hit);
-    assert_eq!(warm, uncached, "the rewritten entry is a hit equal to an uncached run");
+    assert_eq!(warm, uncached, "the rewritten analysis is a hit equal to an uncached run");
 }
 
 mod commented_imports_hold_through_the_cache {

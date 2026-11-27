@@ -1,25 +1,50 @@
 # Dependencies
 
+The persistent symbol cache is one SQLite database. The `tree-hugger` library
+uses `rusqlite` 0.31 with the `bundled` feature, so the same SQLite version is
+compiled into every build on macOS, Linux and Windows and no system library is
+needed; `biscuit-icon` and DMLS already use it the same way, so it adds no
+package. Each stored section is encoded with `postcard` 1.1
+(`default-features = false`, `alloc`), a compact positional serde format that
+needs no field names and was already in the workspace graph, and compressed
+with `zstd` 0.13 at level 3. `zstd` is new to the lockfile (with
+`zstd-safe` and `zstd-sys`, which builds the bundled C library). Measured over
+a cache of this whole repository, compressing each file's analysis cut the
+database to about a tenth of its uncompressed size (131 MB against 1,362 MB)
+and made reading every analysis back faster (1.1–1.2 s against 1.7–2.1 s),
+because there are fewer bytes to read.
+
 `unicode-normalization` 0.1 supplies Rust identifier NFC comparison. Its pure
 Rust implementation works across supported platforms, and it was already in
 the workspace dependency graph. ECMAScript identifiers use a separate escape
 decoder because literal composed and decomposed Unicode identifiers are distinct.
 
-`tree-hugger-cli` depends on `sniff` via `../../sniff/lib` with
-`default-features = false` for `GitRepo::discover` and
-`GitRepo::changed_paths(ChangedBase)`, plus stats-only
-`detect_repo_structure_or_root_package`, `PackageNameSource`, and the reusable
-`PackageOwnershipLookup`. Stats captures one catalog and lookup; it requests
-no inventory or lockfile enrichment. No `network`, `remote`, or `metrics`
-feature is requested. The focused API uses sniff's existing pinned gix
-backend for local status and direct commit-tip comparison; it adds no Git
-subprocess or new gix feature. The tree-hugger library has no sniff edge.
+The `tree-hugger` library depends on `sniff` via `../../sniff/lib` with
+`default-features = false` for the changed-file checkout
+(`package::checkout`): `GitRepo::discover`, `GitRepo::changed_paths` and
+`observe_changed_paths(ChangedBase)`, `committed_tree_at`, and the
+`GitPath`/`CommittedTreeSnapshot` byte-native reads the changed-source capture
+uses. No `network`, `remote`, or `metrics` feature is requested; the API uses
+sniff's existing pinned gix backend for local status, direct commit-tip
+comparison and object reads, and adds no Git subprocess or new gix feature.
 
-CLI changed-file fixtures use `git2` 0.20.3 with default features off as a
-dev-dependency for commits, branch checkout, and linked worktrees without
-host signing or credentials. The `libgit2-sys >=0.18.3, <0.18.6` constraint
-matches sniff's Windows MSVC compatibility pin. Neither is a production
-Git backend.
+`tree-hugger-cli` keeps its own `sniff` edge (same features) only for the
+stats-only `detect_repo_structure_or_root_package`, `PackageNameSource` and
+`PackageOwnershipLookup`. Stats captures one catalog and lookup; it requests no
+inventory or lockfile enrichment. Its changed-file selection goes through the
+library and no longer names sniff.
+
+The library's strict `package.json` loader (`package::manifest`) uses
+`jsonc-parser` 0.33 for its ranged AST, with every parser extension
+(comments, trailing commas, loose keys) disabled so only standard JSON loads,
+and duplicate keys rejected with their location. It was already in the
+workspace graph through sniff, so it adds no package.
+
+Changed-file fixtures in both the CLI and the library use `git2` 0.20.3 with
+default features off as a dev-dependency for commits, gitlinks, branch
+checkout, and linked worktrees without host signing or credentials. The
+`libgit2-sys >=0.18.3, <0.18.6` constraint matches sniff's Windows MSVC
+compatibility pin. Neither is a production Git backend.
 
 The CLI uses `pulldown-cmark` 0.13 as a dev-dependency to parse Markdown export
 output in integration tests. Runtime Markdown writing uses the CLI's escaping

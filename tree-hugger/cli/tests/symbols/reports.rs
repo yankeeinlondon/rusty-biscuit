@@ -494,7 +494,7 @@ fn tree_nests_members_under_their_container() {
         "    package method print(value: String) -> void [4:5]",
         "lib.rs",
         "  public struct Widget { size: u32 } [2:1]",
-        "    public field size [3:9]",
+        "    public field size [3:5]",
         // Two `impl` blocks, grouped under the type by container ID.
         "    public method new(size: u32) -> Self [7:5]",
         "    public method grow(self, by: u32) [13:5]",
@@ -623,7 +623,7 @@ fn tree_combines_with_sort_grouping_and_formats() {
         .collect();
     assert_eq!(
         widget_members,
-        ["public method grow(self, by: u32) [13:5]", "public method new(size: u32) -> Self [7:5]", "public field size [3:9]"],
+        ["public method grow(self, by: u32) [13:5]", "public method new(size: u32) -> Self [7:5]", "public field size [3:5]"],
         "{sorted}"
     );
 

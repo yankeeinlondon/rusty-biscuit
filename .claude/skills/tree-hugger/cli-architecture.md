@@ -26,11 +26,12 @@ command or flag updates `docs/cli.md`, not the README.
 | `lint --experimental-semantics` | Enable experimental semantic rules |
 | `god-files [DIR]` | Identify oversized source files ripe for refactoring |
 | `god-files --high-risk` | Show only high-risk files |
+| `cache path\|clear\|dump <file> [--language L]` | Database maintenance (`cli/src/cache_command.rs`, routed early in `main::run` before any discovery): print the path without opening, delete every row keeping the file, or print the stored analysis of the file's current bytes as JSON (read-only); failures print one located `error: cache …: <reason>` line (`cache clear: <db>`, `cache dump: <file>`, or `cache` for a path error) and exit 1 |
 | `completions` | Generate shell completions (Bash, Zsh, Fish, PowerShell) |
 | `<declaration cmd> --sort file\|name\|kind` | Order (default `file`: path, then position); only `functions`/`types`/`symbols`/`classes` accept it |
 | `--json-full` | Complete per-file indexes (declaration commands only; symbol selectors rejected) |
 | `<declaration cmd> --changed-files[=<base>]` | Narrow the file selection to Git-reported changed files (staged, unstaged, nonignored untracked, plus base vs `HEAD` differences; base is `head` (bare flag), `upstream`/`default` (merge base) or a ref compared tip to tip; conflicts with `--changed` and `--prelude`; an empty selection reports empty rather than `NoSourceFiles`; the flag and base never enter the cache key) |
-| `<declaration cmd> --changed[=<base>]` | Same file selection as `--changed-files` until the declaration-level selector lands; same bases and conflicts |
+| `<declaration cmd> --changed[=<base>]` | Select only declarations added or modified against the base (`change::compare_changes`); same bases; conflicts with `--changed-files`, `--prelude` and `--json-full`; context parents are shown, not counted; JSON adds `changes_by_id`, JSONL `change`; a side that cannot be compared is a per-file error |
 | `--verbose` | Cache stats line (hits / partial / misses, parses, captures, diagnostics runs) and cache failures on stderr |
 | `<declaration cmd> --jsonl` | One self-describing JSON envelope per selected record (`classes` lines add a `members` list) |
 | `<declaration cmd> --count` / `--stats` | One integer line / counts by kind, visibility, language + doc coverage (`--stats --json` for the envelope) |
@@ -157,7 +158,7 @@ command or flag updates `docs/cli.md`, not the README.
   `SourceFile` back, its text moved, never copied), so only a matching file
   keeps its bytes (`refs::Phased::Read`); then only the one declaring file gets
   `Capability::Occurrences`, from those same bytes (resolution is file-local, so
-  only the match's file can hold its evidence; the other files' cache entries
+  only the match's file can hold its evidence; the other files' stored analyses
   stay declarations-only). A one-file scan asks for Occurrences in phase 1 and
   reuses that result (`refs::Phased::Analyzed`), so its cost and `--verbose`
   counts match a single analysis. `refs::Selection` holds one `MatchedFile`
@@ -275,8 +276,13 @@ retain their normal symlink resolution. Keep the bare flag (`base: None` →
 `ChangedBase::Omitted`) and `head` distinct from explicit `HEAD`: only they
 tolerate unborn HEAD (empty base) without resolving a ref.
 
-`cli/src/changed.rs` discovers from the invocation directory through sniff,
-uses the active worktree root, drops absent candidates, and matches native
+`cli/src/changed.rs` delegates to the library:
+`tree_hugger::package::checkout::ChangedCheckout::preflight(cwd, base,
+StatusPolicy::FileOnly)` discovers through Sniff from the invocation directory
+and uses the active worktree root, and `present_owned_files()` drops absent
+candidates and runs the ownership walk below (moved intact into
+`lib/src/package/checkout.rs`). The CLI only rebuilds its flag-spelled messages
+from the typed `ChangeRequestError` (`failure`), and matches native
 `file_identity` values (`ChangedFiles::contains_identity`: scanner output
 is already an identity, so membership resolves no path). `main.rs` validates Git
 before ordinary file
@@ -310,6 +316,27 @@ selection, errors, empty output, public help and repeated warm cache hits;
 use `just test --test changed`. User-facing details and the flow diagram
 live in [Symbol
 Reports](../../../tree-hugger/docs/symbol-reports/changed-files.md).
+
+### `--changed` (declaration selection)
+
+`ChangedRequest::selects_declarations()` routes the request. `main.rs` builds
+`changed_set` only in file mode. Under `--changed`, the declarations branch
+calls `changed::compare(request, cwd, selection, cache, include_locals)`
+(→ `tree_hugger::change::compare_changes`, errors through `failure()`,
+exit 1). It then keeps only `files` that `ChangeSelection::contains_file`
+names. `change_selection.rs` indexes the `ChangeReport` by scan-root-relative
+current path. It keeps Added and Modified changes as `ChangeMeta`
+(`kind`, `classes`, base/current `SideMeta`). It turns `ChangeFileError`s
+into `base_unanalyzable`/`current_unanalyzable` report errors, which go to
+stderr first. It also retains each compared current `SourceFile`, so the
+worker analyzes exactly the bytes that were compared
+(`Analyzer::analyze_source`) and does not read the file again.
+`DeclarationScan::prepare` filters records to changed IDs.
+`classes::retain_changed` keeps containers of changed members as
+`context_only` (field lists dropped). Tallies count changed declarations and
+non-context containers. JSON adds `FileEntry.changes_by_id`; JSONL adds
+`JsonLine.change`. `--json-full` rejects `--changed` through
+`record_selector_flags`. Tests: `cli/tests/changed/declarations.rs`.
 
 ## Package identity for reports
 

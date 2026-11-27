@@ -69,10 +69,10 @@ fn an_empty_value_is_an_argument_error_for_either_flag() {
     }
 }
 
-/// Until the declaration-level selector lands, the original spelling is
-/// the same file selection, bare and with every base form.
+/// On a file that did not exist at the base every declaration is added, so
+/// both flags select the same records, bare and with every base form.
 #[test]
-fn the_original_flag_still_selects_files() {
+fn both_flags_agree_on_a_new_file() {
     let repo = Repo::committed(&[("clean.rs", "fn clean() {}\n")]);
     repo.write("staged.rs", "fn staged() {}\n");
     repo.stage("staged.rs");
@@ -185,7 +185,8 @@ fn declaration_help_explains_changed_selection() {
             "compared directly",
             "current on-disk",
             "Cannot be combined with --changed or --prelude",
-            "Cannot be combined with --changed-files or --prelude",
+            "Cannot be combined with --changed-files, --prelude or --json-full",
+            "Select only declarations added or modified against BASE",
         ] {
             assert!(words.contains(phrase), "hug {command} --help lacks {phrase}: {help}");
         }

@@ -14,7 +14,9 @@
 //! constructors from those occurrences; the docs pass sets `docs.parsed`. The
 //! re-export report and the imports' `reexported` markers describe the whole
 //! file and exist only under `Reexports`, so projection drops both together
-//! and adding the capability needs a parse. Flags and
+//! and adding the capability needs a parse. The comparison facts describe
+//! the whole file and exist only under `Comparison`; adding them needs a
+//! parse. Flags and
 //! metrics are read from the syntax tree while records are built, so adding
 //! either needs a parse; without them a record's `is_test` and
 //! `is_deprecated` are `false` and it has no `metrics` facet. Generic
@@ -46,7 +48,7 @@ use crate::shared::{AnalysisPass, FileSymbolIndex, ProgrammingLanguage, Semantic
 /// retains;
 /// semantics needs the stored occurrences and coverage (the reference edges
 /// alone cannot tell a proven self-call from a same-named one); occurrences,
-/// flags and metrics need the syntax tree.
+/// flags, metrics and comparison facts need the syntax tree.
 pub(crate) fn record_passes_suffice(
     missing: &BTreeSet<Capability>,
     completed: &BTreeSet<Capability>,
@@ -65,7 +67,8 @@ pub(crate) fn record_passes_suffice(
         | Capability::Diagnostics
         | Capability::Flags
         | Capability::Metrics
-        | Capability::Reexports => false,
+        | Capability::Reexports
+        | Capability::Comparison => false,
     })
 }
 
@@ -136,6 +139,9 @@ pub(crate) fn project(mut index: FileSymbolIndex, query: &SymbolQuery) -> Symbol
     }
     if !query.requires(Capability::Diagnostics) {
         index.diagnostics.clear();
+    }
+    if !query.requires(Capability::Comparison) {
+        index.comparison = None;
     }
     if !query.requires(Capability::Reexports) {
         index.reexports = None;

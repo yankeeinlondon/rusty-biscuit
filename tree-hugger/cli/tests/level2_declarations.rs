@@ -21,8 +21,8 @@
 //! styling checks pin a wide `COLUMNS`; `check_wrapping` and `check_table`
 //! check `hug`'s own wrapping at the pane width and at an injected one.
 //!
-//! The report views (`--tree`, `--stats`, `--signatures full|none`, and
-//! `classes --format table`) are compared row for row, indentation included,
+//! The report views (`--tree`, `--stats`, `--signatures full|none`,
+//! `classes --format table`, and `--changed` context) are compared row for row, indentation included,
 //! so those checks need a pane at least 80 columns wide. Each view is a
 //! separate nextest case on every backend; the broker shares the pane without
 //! bundling the views into one long-running test.
@@ -103,6 +103,29 @@ impl Fixture {
         );
         fixture
     }
+
+    /// Commits every file as the base `--changed` compares against.
+    fn commit(&self) {
+        for args in [&["add", "-A"][..], &["-c", "user.name=fixture", "-c", "user.email=fixture@example.com",
+            "-c", "commit.gpgsign=false", "commit", "-q", "-m", "base"]]
+        {
+            let status = std::process::Command::new("git")
+                .args(args)
+                .current_dir(self.repo.path())
+                .env("GIT_TERMINAL_PROMPT", "0")
+                .env("HOME", self.home.path())
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .status()
+                .expect("run git in the scratch repository");
+            assert!(status.success(), "git {args:?} failed in the scratch repository");
+        }
+    }
+
+    /// The test-owned database; `HOME` alone does not isolate the default
+    /// one on every platform.
+    fn db(&self) -> PathBuf {
+        self.temp.path().join("tree-hugger.db")
+    }
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -142,11 +165,12 @@ fn run_hug<H: TerminalHarness>(
     let config = fixture.home.path().join(".config");
     let command = format!(
         "(cd {repo} && env -u CLICOLOR_FORCE -u NO_COLOR -u COLUMNS HOME={home} XDG_CONFIG_HOME={config} \
-         TMPDIR={temp} TMP={temp} TEMP={temp} RAYON_NUM_THREADS=2 {env} {hug} {args})",
+         TMPDIR={temp} TMP={temp} TEMP={temp} TREE_HUGGER_DB={db} RAYON_NUM_THREADS=2 {env} {hug} {args})",
         repo = shell_word(fixture.repo.path()),
         home = shell_word(fixture.home.path()),
         config = shell_word(&config),
         temp = shell_word(fixture.temp.path()),
+        db = shell_word(&fixture.db()),
         hug = shell_word(&hug()),
     );
     run_scoped(harness, &command, Duration::from_secs(20), pane.capture)
@@ -923,6 +947,42 @@ fn check_classes_table<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     }
 }
 
+/// `--changed`: with only `area`'s body edited, the unchanged `Shape` is a
+/// dim `[in class Shape]` context line, never a styled declaration, in both
+/// the outline and `classes`; `classes` drops its field lists.
+fn check_changed<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
+    let fixture = Fixture::new();
+    fixture.commit();
+    let path = fixture.repo.path().join("geometry.ts");
+    let source = std::fs::read_to_string(&path).expect("read geometry.ts");
+    std::fs::write(&path, source.replace("this.size * scale", "this.size * scale * 2")).expect("edit geometry.ts");
+    assert_pane_fits(harness, pane, 80);
+    const CONTEXT: &str = "[in class Shape]";
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "symbols --changed --tree geometry.ts");
+    assert_eq!(
+        shown_rows(&report),
+        ["geometry.ts", "  [in class Shape]", "    public method area(scale: number): Area [18:3]"],
+        "report:\n{}",
+        report.plain(),
+    );
+    assert_style(&report, CONTEXT, CONTEXT, &["2"], &["1", "35"], "a dim, unlabeled contextual heading");
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "classes --changed geometry.ts");
+    assert_eq!(
+        shown_rows(&report),
+        [
+            "geometry.ts (TypeScript)",
+            "  [in class Shape]",
+            "    Instance Methods (1)",
+            "      - public area(scale: number): Area [in class Shape] [18:3]",
+        ],
+        "report:\n{}",
+        report.plain(),
+    );
+    assert_style(&report, CONTEXT, CONTEXT, &["2"], &["1", "35"], "a dim context line, not a magenta class row");
+}
+
 /// The boundary every `refs` report states.
 const REFS_BOUNDARY: &str = "References are resolved within one file: only the declaration's own file is \
 searched, so a caller in another file is never listed, even when it uses the same name.";
@@ -1031,6 +1091,9 @@ macro_rules! declaration_view_tests {
             #[test]
             #[serial(level2_terminal)]
             fn refs() { $run(check_refs); }
+            #[test]
+            #[serial(level2_terminal)]
+            fn changed() { $run(check_changed); }
         }
     };
 }
@@ -1346,7 +1409,8 @@ fn ctags_header() -> &'static str {
     "!_TAG_FILE_FORMAT\t2\t/extended format/\n!_TAG_FILE_SORTED\t0\t/0=unsorted/\n"
 }
 
-/// Runs `hug` in `root` with the fixture's isolated home, config and temp.
+/// Runs `hug` in `root` with the fixture's isolated home, config, temp and
+/// database.
 fn run_hug_tags(fixture: &Fixture, root: &Path, args: &[String]) -> std::process::Output {
     std::process::Command::new(hug())
         .args(args)
@@ -1357,6 +1421,7 @@ fn run_hug_tags(fixture: &Fixture, root: &Path, args: &[String]) -> std::process
         .env("TMPDIR", fixture.temp.path())
         .env("TMP", fixture.temp.path())
         .env("TEMP", fixture.temp.path())
+        .env("TREE_HUGGER_DB", fixture.db())
         .env("NO_COLOR", "1")
         .output()
         .unwrap()

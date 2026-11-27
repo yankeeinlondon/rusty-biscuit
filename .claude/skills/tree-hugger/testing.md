@@ -1,6 +1,6 @@
 # Testing Tree Hugger
 
-Fixture layout, cache-upgrade rules, goldens and the real-terminal (L2)
+Fixture layout, cache-test rules, goldens and the real-terminal (L2)
 harness for `tree-hugger` and `tree-hugger-cli`. Run `just test` and
 `just test-l2` from `tree-hugger/`.
 
@@ -21,60 +21,13 @@ When modifying queries or symbol extraction:
    `tree-hugger`, not `tree-hugger-lib`)
 6. CLI rendering checks over those fixtures live in the `cli/tests/symbols/`
    binary: `Scratch` (in its `main.rs`) copies fixtures (`include_str!`) into a
-   scratch Git repo and runs `hug` with isolated `HOME`/config and
-   `TMPDIR`/`TMP`/`TEMP`, which is where the persistent cache lives. `hug`
-   will not scan files under the repo's own `fixtures/` directories, so CLI
-   checks always need that copy. The cache-upgrade tests hard-code the
-   schema-2 literal key and the analyzer key formula for each earlier
-   extractor revision (`revision_key`, with that revision's record
-   schema: `3.0` through revision 4, `4.0` from revision 5); keep them
-   unchanged. That formula was retired with revision 6 by the computed
-   `SymbolCache` key, which cannot be hard-coded (it digests the grammar and
-   query text): a later bump adds a `StaleRevision` with `OldKey::Computed`,
-   whose `computed_revision_key` rebuilds the key from the public
-   `FingerprintInputs` with only `tree_hugger_version` changed, after
-   asserting the same formula reproduces the current key (one `StaleRevision`
-   row per earlier revision in
-   `cli/tests/symbols/cache_upgrade.rs`; the current value is
-   `EXTRACTOR_REVISION` in `lib/src/file/mod.rs`). Revisions 17 (schema 4.0, no
-   `metrics.lines`), 26 (schema 4.2, no `metrics.cyclomatic`) and 30 (schema
-   4.3, no `occurrences`/`reference_coverage` keys) cannot be servable stale
-   payloads, so `assert_schema_bump_entry_is_not_served` checks each by hand (a
-   `SchemaBump` row: what the old shape lacked and how to recognize the current
-   one): rejected under both keys; a later schema bump adds a row there
-   (revision 51, schema 5.1, lacks `reexports`, `imports[].reexported` and the
-   `reexports` capability). Revision 52 stored the placeholder report; its row
-   is a `StaleRevision` (Python `from m import a`, probe: entry count).
-   Revision 53 forwarded both of two sequential Python imports of one name;
-   its row is a `StaleRevision` (probe: the entries' sources). Revision 54
-   folded a guarded `__all__.remove` into the list as definite; its row is a
-   `StaleRevision` (probe: coverage state, `complete` vs `limited`). An edited
-   import marker cannot stand for a stale revision: the import-inventory
-   digest covers markers, so such a payload is refused on content.
-   The re-export report's matrix lives in `cache_robustness`: shared tables
-   (`reexport_columns`, `limited_reexport_columns` and the three
-   `*_reexport_inconsistencies` case lists; JSON paths under
-   `reexports.entries[n]`) with one generated `#[test]` per row
-   (`matrix_row_tests!`, modules `complete_reexport_report_fields`,
-   `limited_reexport_report_fields`, `*_inconsistencies_are_refused`,
-   `not_applicable_language_is_complete_only_as_not_applicable`), so nextest
-   schedules the rows; never fan a table out over threads or loop it in one
-   test (L1 5 s budget). Add a row to the table and a line to its
-   `matrix_row_tests!` list together:
-   `every_reexport_matrix_row_has_a_generated_test` fails otherwise. The
-   widening, nullable-name and duplicate-key tests are separate. The consumers in `tests/l1/reexports_consumers.rs`. Public-surface equivalence
-   (direct = complete index = selective = cache cold/hit/narrowed/widened for all
-   16 fixtures; extraction reads no forwarding target; one shared definitions pass;
-   widening extracts once, a hit extracts nothing) is `tests/l1/reexports_equivalence.rs`,
-   and the other-scan-root hit is `cache_lookup::json_full_reexports_agree_fresh_hit_and_from_another_scan_root`.
-   Behavior docs: `docs/reexports.md`.
-   `cache_robustness` pins which malformed
-   shapes of the entry fields and record columns (including nested generics,
-   relation targets and attribute/modifier members) are served or
-   recomputed (its `WrongType` cell writes `"123"` for a numeric field) (tables
-   in `docs/cache-design/robustness.md`); a schema change that adds a default or makes a
-   field optional must update that row. The cache tests probe through
-   `hug --json-full` (the complete index), since `--json` reports only the
+   scratch Git repo and runs `hug` with isolated `HOME`/config,
+   `TMPDIR`/`TMP`/`TEMP`, and `TREE_HUGGER_DB` pointed at a database inside
+   the scratch directory. `hug` will not scan files under the repo's own
+   `fixtures/` directories, so CLI checks always need that copy. The cache
+   rules for these suites are in [Cache tests](#cache-tests). The cache tests
+   probe through `hug --json-full` (the complete index), since `--json`
+   reports only the
    command's records. `Scratch` pins `RAYON_NUM_THREADS=2` so concurrent
    test processes do not each start a worker per core (tests that compare
    thread counts set it explicitly); `Scratch::process` gives a raw
@@ -117,6 +70,71 @@ When modifying queries or symbol extraction:
    `symbols_kind_coverage`, `symbols_selection_filters`) and
    `symbols_coverage::every_language_has_one_row_in_each_report_matrix`
    requires one row per language in each
+
+## Cache tests
+
+The behavior these tests pin is in
+`tree-hugger/docs/cache-design.md` and its pages; the implementation map is
+[cache.md](./cache.md).
+
+- **Isolate the database.** A library test opens
+  `SymbolCache::open(dir.path().join("cache.db"))` on a `TempDir`
+  (`symbols_cache::cache_in`), never `SymbolCache::configured()`. Every
+  `hug` invocation (`Scratch` in `cli/tests/symbols/main.rs`,
+  `cli/tests/changed/main.rs`, `cli.rs`, `command_feedback.rs`,
+  `lint_severity_agreement.rs`, `level2_*.rs`) must set `TREE_HUGGER_DB`
+  to a test-owned path: `TMPDIR`/`HOME` no longer locate the cache, and an
+  unset variable means the developer's `~/.tree-hugger.db`. Use one database
+  per test unless the test is about sharing (two scratch checkouts on one
+  database prove content-addressed reuse with each checkout's own paths and
+  IDs).
+- **Damage stored data through `tree_hugger::cache::testing`**, never by
+  hand-built SQL against the layout: `read_entry`/`write_entry` (one flat
+  JSON value of the only analysis: `covered_kinds`, `completed_capabilities`,
+  `diagnostics_fingerprint`, `records` in analysis order with locals at their
+  slots, `imports`/`exports`/`reexports`/`import_inventory`, and
+  `occurrences`/`reference_coverage`, `diagnostics` or `comparison` only when
+  that section exists), `read_entry_at`/`write_entry_at` for several analyses,
+  `read_analysis`/`write_analysis` per section, and
+  `raw_section`/`set_raw_section`, `section_bytes`/`set_section_bytes`,
+  `coverage_bytes`/`set_coverage_bytes`, `execute`, `query_i64` below the
+  value level. `write_*` re-frames validly, so an edit reaches the semantic
+  checks; use the raw helpers to test checksums, lengths, wire versions and
+  generations. A value that does not deserialize into the stored type panics
+  in the helper: the positional stored form has no "absent key", "`null`" or
+  "duplicate key" shapes, so test undecodable data with `set_section_bytes`
+  instead. Links in these values are locators, never IDs.
+- **Assert the lookup**, not only equal output: a warm run must be
+  `CacheLookup::Hit` (library) or `1 hits … parsed 0 files` (CLI
+  `--verbose`); a damaged one a `Miss` with the expected `CacheMiss` text,
+  then a hit on the next run (the miss replaced it).
+- **Revision bumps.** Bumping `EXTRACTOR_REVISION` changes every analysis
+  key, so a stale-revision test stores an analysis under the key the old
+  revision computes (build it from the public `FingerprintInputs`, changing
+  only the implementation version, after asserting the same formula
+  reproduces `SymbolCache::key` for the current revision) and checks it is
+  never served. Revision 56 (locals of an exported callable no longer
+  exported) is the current value.
+- **Store-level behavior** (identity refusals leave files byte-identical,
+  generations, merge outcomes, projection markers, batches, busy timeout,
+  `clear`/`probe`, collection with an injected clock) is unit-tested in
+  `lib/src/cache/store/tests.rs` with `Store::open_unshared` /
+  `open_with_clock`, which act like a second process.
+- Old JSON cache files must stay byte-identical through scans and `hug cache`
+  maintenance; nothing reads them.
+- The re-export report's matrix lives in `cache_robustness`: shared tables
+  (`reexport_columns`, `limited_reexport_columns` and the three
+  `*_reexport_inconsistencies` case lists) with one generated `#[test]` per
+  row (`matrix_row_tests!`), so nextest schedules the rows; never fan a table
+  out over threads or loop it in one test (L1 5 s budget). Add a row to the
+  table and a line to its `matrix_row_tests!` list together:
+  `every_reexport_matrix_row_has_a_generated_test` fails otherwise.
+  Public-surface equivalence (direct = complete index = selective = cache
+  cold/hit/narrowed/widened for all 16 fixtures; extraction reads no
+  forwarding target; one shared definitions pass; widening extracts once, a
+  hit extracts nothing) is `tests/l1/reexports_equivalence.rs`; the consumers
+  are in `tests/l1/reexports_consumers.rs`. Behavior docs:
+  `docs/reexports.md`.
 
 ## Real-terminal (L2) tests
 

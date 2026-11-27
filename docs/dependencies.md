@@ -215,6 +215,15 @@
   `renderable`, so this adds no new package. See
   [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
 
+- `tree-hugger` adds a local `sniff` edge with `default-features = false`
+  (2026-11-26) for the changed-file checkout and changed-source capture, and
+  a direct `jsonc-parser` 0.33 edge for its strict `package.json` loader
+  (already in the graph through sniff, so no new package). Library fixtures
+  add the same dev-only `git2`/`libgit2-sys` pins as the CLI.
+  `tree-hugger-cli`'s changed-file selection now goes through the library; its
+  own `sniff` edge remains for stats package discovery. See
+  [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
+
 - `tree-hugger-cli` adds a local `sniff` edge with `default-features = false`
   for path-only Git changed-file selection. It requests no `network`,
   `remote`, or `metrics` feature and reuses sniff's pinned gix backend without
@@ -222,6 +231,14 @@
   features off), with `libgit2-sys >=0.18.3, <0.18.6` matching sniff's MSVC
   pin. See [tree-hugger dependencies](../tree-hugger/docs/dependencies.md)
   and [sniff dependencies](../sniff/docs/dependencies.md).
+
+- `tree-hugger` adds `rusqlite` 0.31 (`bundled`), `postcard` 1.1
+  (`default-features = false`, `alloc`) and `zstd` 0.13 (2026-11-26) for the
+  persistent symbol cache, now one SQLite database of postcard-encoded,
+  zstd-compressed sections. `rusqlite` and `postcard` were already in the
+  lockfile; `zstd` adds `zstd`, `zstd-safe` and `zstd-sys` (bundled C
+  library). See
+  [tree-hugger dependencies](../tree-hugger/docs/dependencies.md).
 
 - `tree-hugger` adds a direct `unicode-normalization = "0.1"` edge for Rust
   identifier NFC comparison. It was already present in the workspace graph;
@@ -1681,7 +1698,7 @@ This is a Rust workspace with the following modules:
 
 - [rusqlite](https://github.com/rusqlite/rusqlite) _v0.31_ [📄](https://docs.rs/rusqlite)
 
-    _Ergonomic SQLite bindings for Rust used by Claudine's local reporting index, biscuit-icon's icon cache, and DMLS's per-file facts store._
+    _Ergonomic SQLite bindings for Rust used by Claudine's local reporting index, biscuit-icon's icon cache, DMLS's per-file facts store, and Tree Hugger's persistent symbol cache._
 
     _Tags: database, sqlite, embedded_
 

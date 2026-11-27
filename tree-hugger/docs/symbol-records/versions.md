@@ -25,9 +25,10 @@ It moves the extractor revision instead, which appears in each record's
 `provenance.extractor_version` (`0.1.0+rev.50`) and is part of the cache key,
 so the symbol cache never serves records made under older rules.
 
-The symbol cache applies a stricter rule of its own: it serves an entry only
-when the entry and every record in it are exactly the current version, minor
-included, and recomputes anything else. Cache entries are never migrated (see
+The schema version is part of the cache key too, minor included, so the
+symbol cache only ever reads analyses stored by the current version; an
+analysis stored under another version is never read and the file is analyzed
+again. Stored analyses are never migrated (see
 [Cache Design](../cache-design.md)).
 
 Neither the schema version nor the extractor revision is part of a record's

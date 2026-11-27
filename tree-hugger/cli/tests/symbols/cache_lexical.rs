@@ -12,15 +12,15 @@ fn run(extension: &'static str, partition: usize, report_index: usize) {
         assert_eq!(index["imports"].as_array().expect("imports").len(), usize::from(case.import.is_some()), "{extension} {}", case.label);
         if let Some((name, module)) = case.import { assert_eq!(index["imports"][0]["name"], name); assert_eq!(index["imports"][0]["source"], module); }
         let id = index["symbols"].as_array().expect("symbols").iter().find(|s| s["identity"]["name"] == "f").expect("function")["id"].as_str().expect("ID");
-        let entry = crate::cache_upgrade::only_entry(scratch.temp.path());
-        let saved = crate::cache_upgrade::read_json(&entry);
+        let db = scratch.db();
+        let saved = tree_hugger::cache::testing::read_entry(&db);
         let mut changed = saved.clone();
         if case.import.is_some() { changed["imports"] = json!([]); }
         else {
             let start = case.source.rfind('f').expect("token");
             let point = |byte: usize| { let before = &case.source[..byte]; json!({"line":before.matches('\n').count()+1,"column":byte-before.rfind('\n').map_or(0, |at| at+1)+1}) };
             let span = json!({"start_byte":start,"end_byte":start+1,"start":point(start),"end":point(start+1)});
-            changed["imports"] = json!([{"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null}}]);
+            changed["imports"] = json!([{"name":"f","alias":null,"source":null,"span":span,"statement_span":span,"symbol":{"name":"f","qualified_name":null,"id":null,"source_span":null},"reexported":false}]);
         }
         let mut reports = vec![vec!["--json", "imports", &file], vec!["--plain", "imports", &file], vec!["--json-full", "symbols", &file], vec!["--plain", "symbols", &file]];
         for format in ["--json", "--plain"] {
@@ -39,7 +39,7 @@ fn run(extension: &'static str, partition: usize, report_index: usize) {
                 }
             }
             for edited in [false, true] {
-                std::fs::write(&entry, serde_json::to_vec(if edited { &changed } else { &saved }).expect("JSON")).expect("restore entry");
+                tree_hugger::cache::testing::write_entry(&db, if edited { &changed } else { &saved });
                 let mut args = vec!["--verbose"]; args.extend_from_slice(&report);
                 for warm in [false, true] {
                     let output = scratch.hug(&args);

@@ -2,6 +2,7 @@ pub mod adapter;
 pub mod analysis;
 pub mod builtins;
 pub mod cache;
+pub mod change;
 pub mod corpus;
 pub mod dead_code;
 pub mod error;

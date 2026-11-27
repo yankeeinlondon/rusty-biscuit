@@ -4,11 +4,11 @@
 //! Language extractors land one at a time behind this seam; until a language
 //! has one, its report must say `limited`, never a `complete` negative.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
-use tree_hugger::cache::{CacheLookup, CacheMiss, PersistentCache, SymbolCache};
+use tree_hugger::cache::{CacheLookup, CacheMiss, SymbolCache, testing};
 use tree_hugger::{
     Capability, ProgrammingLanguage, ReexportCoverageState, SourceFile,
     SymbolKindV2, SymbolQuery, TreeFile, work_counters,
@@ -33,37 +33,20 @@ fn only_reexports() -> SymbolQuery {
 }
 
 fn cache_in(dir: &TempDir) -> SymbolCache {
-    SymbolCache::new(PersistentCache::open(dir.path().join("cache"), true))
+    SymbolCache::open(dir.path().join("cache.db"))
 }
 
-fn entry_path(dir: &TempDir) -> PathBuf {
-    fn walk(dir: &Path, found: &mut Vec<PathBuf>) {
-        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-            let path = entry.path();
-            if path.is_dir() {
-                walk(&path, found);
-            } else if path.extension().is_some_and(|extension| extension == "json") {
-                found.push(path);
-            }
-        }
-    }
-    let mut found = Vec::new();
-    walk(dir.path(), &mut found);
-    assert_eq!(found.len(), 1, "expected one entry, found {found:#?}");
-    found.remove(0)
-}
-
-fn read_entry(path: &Path) -> Value {
-    serde_json::from_slice(&std::fs::read(path).expect("read entry")).expect("entry JSON")
-}
-
-fn write_entry(path: &Path, entry: &Value) {
-    std::fs::write(path, serde_json::to_vec(entry).expect("serialize entry")).expect("write entry");
+/// The database of `dir`, which must hold exactly one stored analysis.
+fn only_entry(dir: &TempDir) -> PathBuf {
+    let db = dir.path().join("cache.db");
+    testing::only_analysis_key(&db);
+    db
 }
 
 #[test]
 fn capability_closure_and_order_are_pinned() {
-    assert_eq!(Capability::ALL.last(), Some(&Capability::Reexports));
+    // Appended after the earlier capabilities; only `Comparison` follows.
+    assert_eq!(Capability::ALL[Capability::ALL.len() - 2..], [Capability::Reexports, Capability::Comparison]);
     assert_eq!(serde_json::to_value(Capability::Reexports).unwrap(), json!("reexports"));
 
     let reexports = SymbolQuery::new().capabilities([Capability::Reexports]);
@@ -266,17 +249,16 @@ fn an_entry_whose_report_and_capability_disagree_is_recomputed() {
                 import["reexported"] = json!(true);
             }
         }),
-        ("key absent", |entry: &mut Value| {
-            entry.as_object_mut().unwrap().remove("reexports");
-        }),
     ] {
         let dir = TempDir::new().expect("temp");
         let cache = cache_in(&dir);
         cache.query(SourceFile::read(&path).unwrap(), &wanted).unwrap();
-        let entry_file = entry_path(&dir);
-        let mut entry = read_entry(&entry_file);
+        let db = only_entry(&dir);
+        let mut entry = testing::read_entry(&db);
+        let stored_report = entry["reexports"].clone();
+        assert!(!stored_report.is_null(), "{label}: the cold write stores the report");
         edit(&mut entry);
-        write_entry(&entry_file, &entry);
+        testing::write_entry(&db, &entry);
 
         let outcome = cache.query(SourceFile::read(&path).unwrap(), &wanted).unwrap();
         assert!(
@@ -285,6 +267,9 @@ fn an_entry_whose_report_and_capability_disagree_is_recomputed() {
             outcome.lookup
         );
         assert_eq!(outcome.result.index.reexports, uncached.index.reexports, "{label}");
-        assert_eq!(read_entry(&entry_file)["reexports"], serde_json::to_value(&uncached.index.reexports).unwrap(), "{label}: rewritten");
+        assert_eq!(testing::read_entry(&db)["reexports"], stored_report, "{label}: rewritten");
+        let warm = cache.query(SourceFile::read(&path).unwrap(), &wanted).unwrap();
+        assert_eq!(warm.lookup, CacheLookup::Hit, "{label}: the rewritten analysis serves");
+        assert_eq!(warm.result.index.reexports, uncached.index.reexports, "{label}: warm");
     }
 }

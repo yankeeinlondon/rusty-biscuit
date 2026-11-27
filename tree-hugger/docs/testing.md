@@ -75,12 +75,15 @@ debug profile. Measure with the canonical recipes so these settings apply
 consistently.
 
 Cache corruption tests schedule each field or language/edit pair as its own
-nextest test. Each field case still checks every malformed shape, and each language
+nextest test. Each field case checks every shape the stored type can hold (a shape it
+cannot hold, such as a string where a number is stored, is refused when the
+test writes it and never reaches a reader), and each language
 case still compares recomputed output with uncached output. Row guards check
 that generated tests cover the source tables. Add a table row and its named
 test together. For example, a new persisted field needs a row in `columns()`,
 a generated test in `persisted_symbol_fields_are_served_or_recomputed_per_shape`,
-and an expectation in `docs/cache-design/robustness.md`.
+and, when the field is checked on read, an expectation in
+`docs/cache-design/robustness.md`.
 The lexical import corpus schedules each source/consumer pair separately;
 its registration guard requires all ten report variants for every source.
 
@@ -143,8 +146,9 @@ parsing cleanly.
 
 `hug` never scans files under a `fixtures/` directory, so CLI tests copy the
 fixtures they need into a scratch Git repository first and run `hug` there
-with an isolated home and temporary directory (which is where the persistent
-cache lives).
+with an isolated home and temporary directory, and with `TREE_HUGGER_DB`
+pointed at a database inside the test's own directory, so no test reads or
+writes your persistent cache.
 
 ### Golden files
 

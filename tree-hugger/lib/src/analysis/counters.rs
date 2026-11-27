@@ -17,6 +17,9 @@ static COMPLEXITY_WALKS: AtomicU64 = AtomicU64::new(0);
 static REFERENCE_CAPTURES: AtomicU64 = AtomicU64::new(0);
 static OCCURRENCE_RESOLUTIONS: AtomicU64 = AtomicU64::new(0);
 static REEXPORT_EXTRACTIONS: AtomicU64 = AtomicU64::new(0);
+static BASE_SOURCE_READS: AtomicU64 = AtomicU64::new(0);
+static BASE_INVENTORY_WALKS: AtomicU64 = AtomicU64::new(0);
+static CURRENT_COMPARISON_CAPTURES: AtomicU64 = AtomicU64::new(0);
 
 /// A snapshot of the process-wide work counts.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -63,6 +66,16 @@ pub struct WorkCounters {
     /// Extractions of a file's re-export report: one per analysis that
     /// requires `Capability::Reexports`, none otherwise.
     pub reexport_extractions: u64,
+    /// Source entries read from a changed request's pinned base commit: one
+    /// per candidate path whose committed entry was loaded. Ignore files read
+    /// to decide a deleted path's eligibility are not counted.
+    pub base_source_reads: u64,
+    /// Metadata walks over a base commit's tree to inventory a package
+    /// scope. Changed-source capture never walks one.
+    pub base_inventory_walks: u64,
+    /// On-disk source files read for a changed comparison: one per distinct
+    /// file identity, however many changed paths alias it.
+    pub current_comparison_captures: u64,
 }
 
 impl WorkCounters {
@@ -78,6 +91,10 @@ impl WorkCounters {
             reference_captures: self.reference_captures - earlier.reference_captures,
             occurrence_resolutions: self.occurrence_resolutions - earlier.occurrence_resolutions,
             reexport_extractions: self.reexport_extractions - earlier.reexport_extractions,
+            base_source_reads: self.base_source_reads - earlier.base_source_reads,
+            base_inventory_walks: self.base_inventory_walks - earlier.base_inventory_walks,
+            current_comparison_captures: self.current_comparison_captures
+                - earlier.current_comparison_captures,
         }
     }
 }
@@ -100,6 +117,9 @@ pub fn work_counters() -> WorkCounters {
         reference_captures: REFERENCE_CAPTURES.load(Ordering::Relaxed),
         occurrence_resolutions: OCCURRENCE_RESOLUTIONS.load(Ordering::Relaxed),
         reexport_extractions: REEXPORT_EXTRACTIONS.load(Ordering::Relaxed),
+        base_source_reads: BASE_SOURCE_READS.load(Ordering::Relaxed),
+        base_inventory_walks: BASE_INVENTORY_WALKS.load(Ordering::Relaxed),
+        current_comparison_captures: CURRENT_COMPARISON_CAPTURES.load(Ordering::Relaxed),
     }
 }
 
@@ -137,4 +157,18 @@ pub(crate) fn count_occurrence_resolution() {
 
 pub(crate) fn count_reexport_extraction() {
     REEXPORT_EXTRACTIONS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn count_base_source_read() {
+    BASE_SOURCE_READS.fetch_add(1, Ordering::Relaxed);
+}
+
+// No base inventory walk exists yet; the package inventory that needs one counts it here.
+#[allow(dead_code)]
+pub(crate) fn count_base_inventory_walk() {
+    BASE_INVENTORY_WALKS.fetch_add(1, Ordering::Relaxed);
+}
+
+pub(crate) fn count_current_comparison_capture() {
+    CURRENT_COMPARISON_CAPTURES.fetch_add(1, Ordering::Relaxed);
 }

@@ -100,7 +100,7 @@ The library describes a symbol in one of two shapes:
 
 Use `SymbolInfo` for a quick listing. Use `SymbolRecord` for anything else:
 it is what `hug --json` prints, it carries every fact Tree Hugger extracts,
-and it is the shape the [cache](#the-persistent-cache) stores. Records are
+and it is what the [cache](#the-persistent-cache) gives back. Records are
 described field by field in [Symbol Records](./symbol-records.md); the
 `SymbolInfo` fields and the conversion between the two are in
 [The `SymbolInfo` Model](./library/symbol-info.md).
@@ -140,6 +140,22 @@ A file's path is its **identity**: the absolute path with `.`, `..` and
 symlinks resolved. Every spelling of one file (`src/lib.rs`,
 `./src/../src/lib.rs`, a symlink to it) gives the same `path()`, the same
 records and the same symbol IDs. Errors still name the path you passed.
+
+Source that is not on disk, such as a file as it was committed, comes in
+through `SourceFile::from_historical_bytes(path, bytes, language)`. The path
+is used exactly as given and never looked up, so it may name a file that has
+since been deleted; give it the absolute path the file had. The records and
+IDs are those a read of the same text at that path gives. Bytes that are not
+UTF-8 are an `Io` error (kind `InvalidData`) naming the path.
+
+```rust
+use std::path::PathBuf;
+use tree_hugger::SourceFile;
+
+let committed: Vec<u8> = b"pub fn removed() {}\n".to_vec();
+let path = PathBuf::from("/repo/src/old.rs"); // no longer exists
+let source = SourceFile::from_historical_bytes(path, committed, None)?;
+```
 
 Methods on `TreeFile`:
 
@@ -190,9 +206,10 @@ parse that every query includes. Adding a capability adds its prerequisites:
 flowchart LR
     D[Declarations] --> C[Containment] --> R[References] --> O[Occurrences] --> S[Semantics]
     D --> SD[StructuredDocs]
-    D --> DG[Diagnostics]
     D --> F[Flags]
     D --> M[Metrics]
+    D --> RX[Reexports] --> DG[Diagnostics]
+    D --> CMP[Comparison]
 ```
 
 The query can also filter and name the records it returns. These
@@ -235,18 +252,68 @@ is the complete reference for queries: every capability and the pass it
 runs, kind selection, every predicate, name patterns, naming contexts and
 result reuse.
 
-## The persistent cache
+## Comparing two versions of a file
 
-`SymbolCache` keeps one entry per file on disk and answers a query from it
-without parsing when the entry already holds the requested kinds and
-capabilities. A narrower query is served from a wider entry, and a wider
-query widens the entry in place. It is the cache `hug` uses.
+`Capability::Comparison` fills `index.comparison` with the file's
+**comparison facts**: what comparing this version of the file with another
+needs, reduced to fingerprints so neither syntax tree has to be kept. The
+facts cover every declaration of the file, whatever kinds the query
+selects, and are never part of the serialized index.
 
 ```rust
-use tree_hugger::cache::{CacheLookup, PersistentCache, SymbolCache};
+use tree_hugger::change::ComparisonFacts;
+use tree_hugger::{Capability, SourceFile, SymbolQuery};
+
+let query = SymbolQuery::new().capabilities([Capability::Comparison]);
+let index = SourceFile::read("src/shapes.rs")?.query(&query)?.index;
+match index.comparison.expect("computed under the capability") {
+    ComparisonFacts::Analyzable(facts) => {
+        for declaration in &facts.declarations {
+            println!("{} {:?}", declaration.qualified_name, declaration.header);
+        }
+    }
+    // A parse with any syntax error is never compared.
+    ComparisonFacts::Unanalyzable { reason, byte } => eprintln!("{reason} at byte {byte}"),
+}
+```
+
+Each `DeclarationFacts` matches the record at the same position (kind,
+scope, in-file qualified name and ordinal) and holds four fingerprints.
+Comparing them between two versions tells which part changed:
+
+| Fingerprint | Changes when | Does not change when |
+|---|---|---|
+| `header` | parameters, return or field type, generics, modifiers, attributes, declared relations, an enum variant's payload or discriminant | the name alone is edited, or the body |
+| `body` | a callable's body (nested closures and functions included), a field's or variable's initializer | comments or layout change, members of the type are edited, added, removed or reordered |
+| `docs` | the attached documentation, Rust `#[doc = …]` included | ordinary comments change |
+| `text` | anything in the declaration's own text, comments and layout included | members of a type change |
+
+A type, enum, module or class owns only its own syntax: its members are
+separate declarations, so a member edit leaves the container's fingerprints
+unchanged. A Rust impl member also has `impl_trait` (the written trait,
+`fmt::Display`) and `context` (a fingerprint of the rest of the impl
+header), and both are part of its `header`, so `fmt` in `impl Display for
+A` and in `impl Display for B` differ. Layout counts only where it changes
+the parse: moving a Python statement out of a block, or a line break after
+`return` in JavaScript, changes the body; reformatting an argument list
+does not. Outside every item and member, `file_atoms` (one per significant
+token) and `file_text` describe imports and other file-level code.
+
+The persistent cache stores the facts as their own section, read only by a
+query that asks for them.
+
+## The persistent cache
+
+`SymbolCache` stores each file's analysis in the Tree Hugger database and
+answers a query from it without parsing when the stored analysis already
+holds the requested kinds and capabilities. A narrower query is served from
+a wider analysis, and a wider query widens it. It is the cache `hug` uses.
+
+```rust
+use tree_hugger::cache::{CacheLookup, SymbolCache};
 use tree_hugger::{SourceFile, SymbolQuery};
 
-let cache = SymbolCache::new(PersistentCache::default_cache("my-project", true));
+let cache = SymbolCache::configured()?;
 let cached = cache.query(SourceFile::read("src/lib.rs")?, &SymbolQuery::new())?;
 if cached.lookup == CacheLookup::Hit {
     // nothing was parsed or analyzed
@@ -254,15 +321,44 @@ if cached.lookup == CacheLookup::Hit {
 let records = cached.result.index.symbols;
 ```
 
+`SymbolCache::configured()` uses the database `hug` uses: the path in
+`TREE_HUGGER_DB` (relative to the current directory when relative), or
+`.tree-hugger.db` in the home directory. It fails with `CacheError::Path`
+only when there is no usable path (the variable is empty, or there is no home
+directory). `SymbolCache::open(path)` uses a database at a path you choose,
+which is how tests isolate it. Either way the database is opened, and
+created when absent, on first use.
+
 `cached.result` is exactly what `SourceFile::query` returns for the same
 query, so the cache never changes an answer. Cache trouble is never an
-error: an unusable entry is a `CacheLookup::Miss` with its reason, and a
-failed write is reported in `cached.write_error` while the result is still
-complete. `default_cache(project_id, enabled)` stores entries under the
-system temporary directory (`<temp>/tree-hugger/cache/<project_id>`);
-`PersistentCache::open(dir, enabled)` picks another directory, and
-`enabled = false` turns the cache off. Keys, invalidation and the entry
-format are in [Tree Hugger's Persistent Symbol Cache](./cache-design.md).
+error: an unusable stored analysis is a `CacheLookup::Miss` with its
+`CacheMiss` reason, a database that cannot be used at all makes every query
+a `Miss(CacheMiss::Unavailable(reason))` analyzed in memory, and a failed
+write is reported in `cached.write_error` while the result is still
+complete. Analyses are addressed by content, so the same bytes in another
+checkout reuse one analysis, with paths and IDs rebuilt for the file you
+passed.
+
+`tree_hugger::cache::database` holds the maintenance API behind
+`hug cache`:
+
+```rust
+use tree_hugger::SourceFile;
+use tree_hugger::cache::database::{self, Cleared};
+
+let path = database::configured_db_path()?;            // never opens the file
+let dump = database::dump(&path, &SourceFile::read("src/lib.rs")?)?; // read-only
+println!("{} sections", dump.sections.len());           // CacheDump is Serialize
+match database::clear(&path)? {
+    Cleared::Absent => {}  // no database: nothing created
+    Cleared::Cleared => {} // every row deleted, the file kept
+}
+```
+
+`dump` returns a `DumpError` (`Miss`, `Damaged`, `Store` or `Source`) when
+there is nothing to show, and `clear` a `CacheError::Store` for a database it
+refuses. Keys, invalidation and the database layout are in
+[Tree Hugger's Persistent Symbol Cache](./cache-design.md).
 
 ## Imports, exports and references
 
@@ -385,6 +481,158 @@ override the package is polyglot and `language` is the most common one;
 `TreePackageConfig { language, ignores }` with `TreePackage::with_config`
 restricts it to one language or adds exclusion globs.
 
+### Changed files in a Git checkout
+
+`tree_hugger::package::checkout::ChangedCheckout` pins one Git observation
+of the checkout containing a directory: the repository (a linked worktree
+uses its own root and index), the base commit, and every path Git reports
+as changed against it (staged, unstaged, nonignored untracked, and base
+versus `HEAD` differences). `preflight` runs before anything is scanned, so
+a missing repository, a bare repository, an unresolved base or index
+conflicts fail early.
+
+```rust
+use std::path::Path;
+use tree_hugger::package::capture::capture_changed_sources;
+use tree_hugger::package::checkout::{ChangedBase, ChangedCheckout, StatusPolicy};
+use tree_hugger::scanner::SourceSelection;
+
+// File selection: today's on-disk changed files this checkout owns.
+let checkout = ChangedCheckout::preflight(Path::new("."), ChangedBase::Omitted, StatusPolicy::FileOnly)?;
+let changed = checkout.present_owned_files()?; // file_identity keys
+
+// Both sides of each eligible changed source, against `main`.
+let base = ChangedBase::from_token("main");
+let checkout = ChangedCheckout::preflight(Path::new("."), base, StatusPolicy::Symbols)?;
+let selection = SourceSelection { root: ".".into(), ..SourceSelection::default() };
+for source in capture_changed_sources(&checkout, &selection)? {
+    println!("{}: {:?} / {:?}", source.git_path, source.current, source.base);
+}
+```
+
+The two policies differ in one way that matters to a caller:
+
+| Policy | Content filters | `base()` | Use |
+|---|---|---|---|
+| `StatusPolicy::FileOnly` | run, as `git status` does | `None` | narrowing a file selection |
+| `StatusPolicy::Symbols` | disabled; no repository command runs | the pinned `ResolvedChangedBase` | reading both sides |
+
+`capture_changed_sources` decides eligibility with the same rules a scan
+uses, so a changed path is captured only when the scan would list it:
+
+- a path present on disk is captured when `SourceSelection::collect` lists
+  it today; an excluded present file (a fixture, an ignored file) is
+  dropped, never reported as a deletion;
+- a path deleted from disk is judged by
+  `SourceSelection::admits_deleted`: the same default exclusions, inputs,
+  excludes and language rules, with the base commit's own `.gitignore` and
+  `.ignore` files (read from the commit, not from disk) plus the
+  repository's `info/exclude` and the global excludes file. An explicit file
+  naming the deleted path is admitted;
+- a path inside a nested repository, and a submodule (gitlink), are out of
+  scope and dropped.
+
+Each entry carries `current` and `base` sides. A side is `Absent` when it
+holds no file, the raw bytes when it holds a regular file, or a located
+`Error` when it should have supplied source and could not: an unreadable
+file, an explicit link that resolves outside the checkout, a symbolic link
+replacing a source file (or committed in its place), or a name this host
+cannot spell. Only candidate blobs are read from the base, and each on-disk
+file once, however many changed paths name it (the `base_source_reads` and
+`current_comparison_captures` work counters). A failure to read a base
+object is fatal (`ChangeRequestError::BaseRead`). Bytes are returned as
+stored; deciding what malformed UTF-8 means is the caller's job.
+
+`ChangeRequestError` is the typed failure of both calls. Its variants carry
+what a caller needs to word its own message, such as
+`BaseSuggestion::DefaultBranch` when the branch has no upstream.
+
+### Changed declarations
+
+`tree_hugger::change::compare_changes` goes one step further. It captures
+both sides of every eligible changed source, as above, and compares their
+declarations. The result says which declarations were added, removed or
+modified against the base, and how each modified one changed.
+
+```rust
+use std::path::Path;
+use tree_hugger::change::{CachePolicy, ChangeKind, ChangeRequest, compare_changes};
+use tree_hugger::package::checkout::ChangedBase;
+use tree_hugger::scanner::SourceSelection;
+
+let report = compare_changes(ChangeRequest {
+    start: Path::new("."),
+    base: ChangedBase::from_token("main"),
+    selection: SourceSelection { root: ".".into(), ..SourceSelection::default() },
+    cache: CachePolicy::Disabled,
+    include_formatting: false, // report comment- or layout-only edits too?
+    include_locals: false,     // compare nested functions and local variables?
+})?;
+for change in report.changes() {
+    // e.g. `Modified scale [Body]`
+    println!("{:?} {} {:?}", change.kind, change.qualified_name, change.classes);
+}
+for error in &report.errors {
+    eprintln!("{}: {}", error.path.display(), error.message);
+}
+```
+
+The current side is the file's bytes on disk. Staged edits that were later
+undone on disk therefore report nothing.
+
+Declarations are paired by kind, in-file qualified name and, for a Rust
+impl member, the written trait. Several candidates can share those keys,
+such as overloads, `#[cfg]` twins, or `fmt` in two impls of one trait. They
+are paired by equal fingerprints first and by source order last, so
+inserting a same-named twin is one addition, not a cascade of
+modifications. Each `SymbolChange` carries:
+
+| Field | Meaning |
+|---|---|
+| `kind` | `Added`, `Removed` or `Modified` |
+| `classes` | for a modification, the parts that changed, in the order `Signature`, `Body`, `Docs`; `Formatting` (alone) when only comments or layout changed, reported only under `include_formatting` |
+| `base`, `current` | path, symbol ID and span on each side that has the declaration |
+| `record` | the current record, or the base record for a removal |
+| `likely_rename` | on a removal and an addition that share kind, parent, trait and a significant body, each other's ID; still reported as a removal and an addition |
+
+A container never changes because of its members. Editing, adding,
+removing or reordering a field leaves its struct unchanged and reports the
+field. Changes are ordered by position: the current position for additions
+and modifications, the base position for removals.
+
+Each `FileComparison` also has `file_level`, the line ranges of changes
+outside every declaration, such as imports or top-level statements. A
+deleted file and an added file whose bytes are identical are one exact
+move: a single `file_level` entry with `moved: true` and no symbol changes.
+A move with edits, or bytes that match several candidates, is reported as
+removals and additions.
+
+A side that cannot be compared becomes a `ChangeFileError` naming the path
+and side, and that file reports no symbol changes. This covers any syntax
+error, malformed UTF-8 and an unreadable file. Other files are unaffected.
+
+Before comparing, the current bytes are converted the way Git would store
+them (`core.autocrlf`, `text`, `eol`), so a checkout with CRLF line endings
+does not report every declaration as changed. Reported spans are still
+offsets into the bytes on disk.
+
+`CachePolicy::Use(&cache)` reads and stores both sides' analyses in the
+persistent cache; the report is identical to `CachePolicy::Disabled`.
+
+### Package manifests
+
+`tree_hugger::package::manifest::classify_package_root(dir)` says whether a
+directory is a package root, a workspace-only root, or neither, and fails
+with a located `ManifestError` (path, JSON Pointer, line and column) when
+the deciding manifest is malformed. `has_package_manifest` and
+`find_package_root` keep treating a malformed manifest as "not a package".
+`load_cargo_manifest` and `load_node_manifest` read the facts a
+package-scoped resolver needs (Cargo targets and `auto*` flags; Node
+`name`, `workspaces` and `exports`). The Node loader accepts standard JSON
+only: comments, trailing commas, duplicate keys and trailing text are
+errors. **Planned:** `hug blast-radius` package scope and its import
+resolvers are the first consumers; nothing in the CLI reads these yet.
+
 ## Error handling
 
 Every fallible call returns `Result<_, TreeHuggerError>`. The variants a
@@ -412,5 +660,5 @@ diagnostic. `TreeHuggerError` implements `std::error::Error` (via
 - [Symbol Records](./symbol-records.md): every field of a `SymbolRecord`
 - [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md): per-language rules
 - [Scope-Aware References](./references.md): occurrences and confidence
-- [Tree Hugger's Persistent Symbol Cache](./cache-design.md): keys, entries and invalidation
+- [Tree Hugger's Persistent Symbol Cache](./cache-design.md): the database, keys and invalidation
 - [Using the `hug` CLI](./cli.md): the command-line interface built on this library

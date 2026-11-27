@@ -145,6 +145,7 @@ resolution. Asking for a capability adds its prerequisites:
 | `Flags` | Declarations | `visibility.is_test` and `is_deprecated`, read while records are built (no extra pass) |
 | `Metrics` | Declarations | the `metrics` facet, read while records are built (no extra pass) |
 | `Reexports` | Declarations | `reexports` and the imports' `reexported` markers, over the whole file; no reference captures |
+| `Comparison` | Declarations | `comparison`: the file's comparison facts, over the whole file; never serialized |
 
 In JSON, capabilities are written in lowercase (`"declarations"`,
 `"flags"`). `hug --json` lists the ones it computed in
@@ -174,12 +175,13 @@ let result = SourceFile::read("src/lib.rs")?.query(&query)?;
 // result.selected_kinds:         Some([Function, Method])
 ```
 
-`SymbolQuery::complete_index()` asks for every capability, and
+`SymbolQuery::complete_index()` asks for every capability but `Comparison`
+(whose facts an index never serializes), and
 `SymbolQuery::for_passes(&[…])` for the capabilities that make up those
 passes. The persistent cache answers the same query:
 `SymbolCache::query(SourceFile::read(path)?, &query)` returns exactly this
-result, reading the file's cache entry when it covers the query's kinds and
-capabilities and widening the entry when it does not (see
+result, reading the file's stored analysis when it covers the query's kinds
+and capabilities and widening it when it does not (see
 [Cache Design](../cache-design.md)).
 
 ### Kind selection
@@ -203,7 +205,7 @@ of a complete index.
 ### Predicates
 
 Predicates select records within the selected kinds. Each is applied to the
-result after analysis and cache lookup, so it never changes a cache entry or
+result after analysis and cache lookup, so it never changes a stored analysis or
 an ID. A list predicate matches when any of its values does, and every
 predicate must match:
 
@@ -258,7 +260,7 @@ segments:
 let query = SymbolQuery::new()
     .naming_context(NamingContext::new("crate/src", "crate"));
 let result = cache.query(SourceFile::read("crate/src/shapes.rs")?, &query)?.result;
-// stored in the cache entry: Point::norm
+// stored in the cache:     Point::norm
 // in the result:             crate::shapes::Point::norm
 // result.name_prefix():      "crate::shapes::"
 ```

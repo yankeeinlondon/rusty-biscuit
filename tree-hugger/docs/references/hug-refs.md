@@ -103,9 +103,10 @@ three files, with `parse` declared in one, reports
 cache: 0 hits, 1 partial hits, 3 misses; parsed 4 files, 4 definition captures, 0 diagnostics runs
 ```
 
-(three declaration lookups, then the declaring file's entry widened to its
-occurrences), and the same run warm reports `4 hits` and `parsed 0 files`.
-The other files' cache entries keep only their declarations.
+(three declaration lookups, then the declaring file's stored analysis
+widened to its occurrences), and the same run warm reports `4 hits` and
+`parsed 0 files`. The other files' stored analyses keep only their
+declarations.
 
 ## What is listed
 
