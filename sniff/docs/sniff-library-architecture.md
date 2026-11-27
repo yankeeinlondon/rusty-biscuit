@@ -603,6 +603,58 @@ immediately, as in Git); reads count toward `filesystem.io.file_opens` and
 `SniffError::BareRepository`, like `changed_paths`. Unlike `changed_paths`, a conflict elsewhere
 in the repository does not fail the call; only the conflicted path itself reports `Conflicted`.
 
+### End-of-Line Conversion
+
+`GitRepo::eol_reader()` tells you what Git would store for a working-tree file once its line
+endings are converted, and nothing else. Use it when you compare bytes on disk with committed
+bytes (from a `CommittedTreeSnapshot`, which never converts) and want a checkout whose only
+difference is CRLF line endings to compare equal, as `git status` would.
+
+```rust
+use sniff::filesystem::git::{EolConversion, GitPath, GitRepo};
+
+let repo = GitRepo::discover(std::path::Path::new("."))?.unwrap();
+let reader = repo.eol_reader()?;
+let path = GitPath::new("src/lib.rs")?;
+let on_disk = std::fs::read(repo.repo_root().join("src/lib.rs"))?;
+let as_git_stores_it = match reader.to_git(&path, &on_disk)? {
+    EolConversion::Converted(bytes) => bytes,
+    EolConversion::Unchanged => on_disk,
+    _ => unreachable!("EolConversion is non_exhaustive"),
+};
+```
+
+- **What decides the conversion.** The same settings Git uses, with Git's precedence: the `text`
+  attribute, then the older `crlf` attribute when `text` is not set, then the `eol` attribute
+  (which implies `text` unless the file is binary), and finally `core.autocrlf` for a path with
+  none of those attributes. Converting to Git's form always means CRLF becomes LF; a lone CR is
+  kept. For example, with `core.autocrlf=true` and no attributes, `one\r\ntwo\r\n` becomes
+  `one\ntwo\n`, while a path with `-text` is `Unchanged`.
+- **Automatic text detection.** Under `text=auto` (which `core.autocrlf` means for a path with no
+  attribute) binary-looking content is left alone, and so is a file whose index blob already
+  contains CRLF: Git does not rewrite line endings that were committed on purpose. The index blob
+  is read only when the bytes contain a CRLF.
+- **Only line endings.** No `filter` driver (for example Git LFS) ever runs, and `ident`
+  (`$Id$`) and `working-tree-encoding` are not applied. Git's `core.safecrlf` round-trip check is
+  skipped too: the reader writes nothing into Git.
+- **Untracked paths.** A path need not be in the index; attributes and configuration still
+  apply.
+- **Captured once.** The reader captures configuration, attribute sources, and the index when it
+  is created. Working-tree `.gitattributes` files are read as their directories are first visited;
+  a `.gitattributes` that exists only in the index is used too. A missing index or attributes
+  file is Git's empty default.
+- **Errors.** `core.autocrlf` must be `input` or a Git boolean (`[core] autocrlf` with no value
+  is true), and `core.eol` must be `lf`, `crlf`, or `native` in any case; anything else fails
+  `eol_reader()` with `SniffError::InvalidGitConfig`, which names the key, the value, and the
+  repository. (Git ignores a bad `core.eol`; it never changes what Git stores, but the reader
+  refuses it rather than guess.) A repeated key takes its last value, as in Git. A bare repository
+  fails with `SniffError::BareRepository`.
+- **Threads.** The reader is `Send + Sync`; calls from several threads take turns on one lock.
+
+Cost: creation reads the configuration, global attribute files, and the index once. Each
+`to_git` call is one attribute lookup, plus one index blob read (counted as `git.blob_loads`)
+only under automatic text detection when the bytes contain a CRLF.
+
 ### Committed Tree Snapshot
 
 `GitRepo::committed_tree()` captures the tree committed at `HEAD` and lets you read files from it

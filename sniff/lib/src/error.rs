@@ -50,6 +50,22 @@ pub enum SniffError {
         path: PathBuf,
     },
 
+    /// A Git configuration value that decides how data is converted cannot
+    /// be interpreted, so no conversion is guessed.
+    #[error(
+        "invalid value {value} for '{key}' in the configuration of {}",
+        path.display()
+    )]
+    InvalidGitConfig {
+        /// The configuration key, for example `core.autocrlf`.
+        key: &'static str,
+        /// The value Git configuration resolved to, quoted, or `(no value)`
+        /// for a key written without `=`.
+        value: String,
+        /// Repository root whose configuration holds the value.
+        path: PathBuf,
+    },
+
     /// The repository is bare, so it has no working tree or index to inspect.
     #[error("bare repository has no working tree: {}", path.display())]
     BareRepository {

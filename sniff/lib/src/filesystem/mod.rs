@@ -33,7 +33,8 @@ pub use file_types::{
 pub use formatting::{EditorConfigSection, FormattingConfig, detect_formatting};
 pub use git::{
     BehindStatus, ChangedBase, ChangedContent, ChangedPaths, CommitInfo, CommitLink,
-    CommittedEntry, CommittedEntryKind, CommittedTreeEntry, CommittedTreeSnapshot, GitPath,
+    CommittedEntry, CommittedEntryKind, CommittedTreeEntry, CommittedTreeSnapshot, EolConversion,
+    EolReader, GitPath,
     ResolvedChangedBase, DEFAULT_PATH_HISTORY_SCAN_LIMIT,
     DEFAULT_RECENT_COMMIT_COUNT, DeltaKind, FileChange, GitHostingProvider, GitInfo, GitRepo,
     LocalBranchInfo, NamedDate, PathHistoryOptions, PathHistoryResult,

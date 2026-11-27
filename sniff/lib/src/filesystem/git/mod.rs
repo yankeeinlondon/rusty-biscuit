@@ -5,6 +5,9 @@ mod changed_paths_tests;
 pub mod commit_links;
 pub mod committed_tree;
 pub mod discovery;
+pub mod eol_reader;
+#[cfg(test)]
+mod eol_reader_tests;
 pub mod git_path;
 mod merge_conflicts;
 pub mod open;
@@ -50,6 +53,7 @@ pub use changed_paths::{ChangedPaths, ResolvedChangedBase};
 pub use committed_tree::{
     CommittedEntry, CommittedEntryKind, CommittedTreeEntry, CommittedTreeSnapshot,
 };
+pub use eol_reader::{EolConversion, EolReader};
 pub use git_path::GitPath;
 pub use status::detect_merge_conflicts;
 pub use types::{

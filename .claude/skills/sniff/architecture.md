@@ -125,6 +125,18 @@ status walk.
   from `config_snapshot_mut` before the walk. Never route `working_state` or
   `changed_paths` through it: they promise `git status` semantics.
 
+`git/eol_reader.rs` (`GitRepo::eol_reader`) is the comparison-side EOL rule for
+changed-symbol work. It deliberately does not use `gix::filter::Pipeline`: it
+reads `text`/`eol`/`crlf` through an `attributes_only(WorktreeThenIdMapping)`
+stack, computes the digest itself (a copy of gix-filter's private
+`Configuration::at_path` precedence, pinned to gix 0.90), and calls
+`gix::filter::plumbing::eol::convert_to_git` with `round_trip_check: None` and
+`tracked_state::load_index_blob` as the lazy index-blob callback. Config is
+parsed strictly at capture (`core.autocrlf` via gix's `try_into_autocrlf`,
+implicit value = true; `core.eol` case-insensitive like Git but bad values are
+refused, unlike Git). Unset `core.autocrlf` is tested only as a pure function:
+fixture repos inherit Git for Windows' system `core.autocrlf=true`.
+
 `GitPath` (`git/git_path.rs`) is the byte-native path type for these results and
 for `CommittedTreeSnapshot::{read_git_path, entries_under}`. Its Windows rules
 live in `windows_component_problem`, compiled under `cfg(any(not(unix), test))`

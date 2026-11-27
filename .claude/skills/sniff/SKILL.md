@@ -140,6 +140,15 @@ Tests: `filesystem/git/working_state_tests.rs`.
 "is this one file clean and committed?" without a status walk; see
 "Per-path tracked state" in [remote-and-repository.md](remote-and-repository.md).
 
+`GitRepo::eol_reader()` captures config, attributes and the guarded index once;
+`EolReader::to_git(&GitPath, bytes)` returns `EolConversion::{Unchanged, Converted}`
+with only Git's end-of-line rule applied (`text` > legacy `crlf`, `eol`, then
+`core.autocrlf`; `text=auto` keeps CRLF already in the index blob). It never builds
+a filter pipeline, so no driver, `ident` or encoding runs. Bad `core.autocrlf` or
+`core.eol` is `SniffError::InvalidGitConfig`. `Send + Sync` behind a `Mutex`. Tree
+Hugger's changed-symbol comparison is the consumer. Code `filesystem/git/eol_reader.rs`;
+tests `eol_reader_tests.rs` (`-E 'test(eol)'`).
+
 `GitRepo::committed_tree()` pins `HEAD`'s tree in a `Send + Sync` snapshot
 for reading committed bytes (`read_file`, `paths`; byte-native
 `read_git_path(&GitPath)` and metadata-only `entries_under(prefix)`) after refs move; errors are
