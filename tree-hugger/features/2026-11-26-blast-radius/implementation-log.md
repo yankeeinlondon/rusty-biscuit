@@ -49,21 +49,123 @@ skills_files_updated_during_phase_1:
   - .claude/skills/tree-hugger/SKILL.md
   - .claude/skills/tree-hugger/cli-architecture.md
   - .claude/skills/os/windows-paths.md
+source_files_during_phase_2:
+  - Cargo.lock
+  - tree-hugger/cli/src/main.rs
+  - tree-hugger/cli/src/scan.rs
+  - tree-hugger/cli/tests/changed/cache.rs
+  - tree-hugger/cli/tests/changed/main.rs
+  - tree-hugger/cli/tests/cli.rs
+  - tree-hugger/cli/tests/command_feedback.rs
+  - tree-hugger/cli/tests/fixtures/golden/symbols.json
+  - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+  - tree-hugger/cli/tests/level2_declarations.rs
+  - tree-hugger/cli/tests/level2_god_files.rs
+  - tree-hugger/cli/tests/lint_severity_agreement.rs
+  - tree-hugger/cli/tests/symbols/cache_lexical.rs
+  - tree-hugger/cli/tests/symbols/cache_lookup.rs
+  - tree-hugger/cli/tests/symbols/cache_robustness.rs
+  - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+  - tree-hugger/cli/tests/symbols/filters.rs
+  - tree-hugger/cli/tests/symbols/grouping_acceptance.rs
+  - tree-hugger/cli/tests/symbols/main.rs
+  - tree-hugger/cli/tests/symbols/refs.rs
+  - tree-hugger/cli/tests/symbols/spelling.rs
+  - tree-hugger/lib/Cargo.toml
+  - tree-hugger/lib/src/analysis/mod.rs
+  - tree-hugger/lib/src/cache/mod.rs
+  - tree-hugger/lib/src/cache/stored_evidence.rs
+  - tree-hugger/lib/src/cache/symbol_cache.rs
+  - tree-hugger/lib/src/file/mod.rs
+  - tree-hugger/lib/src/file/query.rs
+  - tree-hugger/lib/src/file/source_file.rs
+  - tree-hugger/lib/src/file/tree_file/definitions.rs
+  - tree-hugger/lib/tests/l1/cache_tests.rs
+  - tree-hugger/lib/tests/l1/file_identity.rs
+  - tree-hugger/lib/tests/l1/main.rs
+  - tree-hugger/lib/tests/l1/reexports_equivalence.rs
+  - tree-hugger/lib/tests/l1/symbols_cache.rs
+  - tree-hugger/lib/tests/l1/symbols_cache_imports.rs
+  - tree-hugger/lib/tests/l1/symbols_cache_lexical.rs
+  - tree-hugger/lib/tests/l1/symbols_flags.rs
+  - tree-hugger/lib/tests/l1/symbols_generics.rs
+  - tree-hugger/lib/tests/l1/symbols_name_identity.rs
+  - tree-hugger/lib/tests/l1/symbols_query_filters.rs
+  - tree-hugger/lib/tests/l1/symbols_reexports.rs
+  - tree-hugger/lib/tests/l1/symbols_reexports_go_lua.rs
+  - tree-hugger/cli/src/cache_command.rs
+  - tree-hugger/cli/tests/symbols/cache_command.rs
+  - tree-hugger/lib/src/cache/database.rs
+  - tree-hugger/lib/src/cache/sections.rs
+  - tree-hugger/lib/src/cache/storage/evidence.rs
+  - tree-hugger/lib/src/cache/storage/mod.rs
+  - tree-hugger/lib/src/cache/storage/records.rs
+  - tree-hugger/lib/src/cache/store/mod.rs
+  - tree-hugger/lib/src/cache/store/reader.rs
+  - tree-hugger/lib/src/cache/store/schema.rs
+  - tree-hugger/lib/src/cache/store/tests.rs
+  - tree-hugger/lib/src/cache/store/writer.rs
+  - tree-hugger/lib/src/cache/testing.rs
+  - tree-hugger/lib/tests/l1/cache_store.rs
+docs_updated_during_phase_2:
+  - docs/dependencies.md
+  - tree-hugger/README.md
+  - tree-hugger/cli/README.md
+  - tree-hugger/docs/cache-design.md
+  - tree-hugger/docs/cache-design/entry-format.md
+  - tree-hugger/docs/cache-design/lookup.md
+  - tree-hugger/docs/cache-design/robustness.md
+  - tree-hugger/docs/cli.md
+  - tree-hugger/docs/dependencies.md
+  - tree-hugger/docs/library.md
+  - tree-hugger/docs/overview.md
+  - tree-hugger/docs/reexports.md
+  - tree-hugger/docs/references.md
+  - tree-hugger/docs/references/hug-refs.md
+  - tree-hugger/docs/references/identity-and-written-names.md
+  - tree-hugger/docs/references/upgrading-from-schema-4.md
+  - tree-hugger/docs/symbol-kinds-and-visibility/scope-and-qualified-names.md
+  - tree-hugger/docs/symbol-records/file-index.md
+  - tree-hugger/docs/symbol-records/versions.md
+  - tree-hugger/docs/symbol-reports.md
+  - tree-hugger/docs/symbol-reports/json-reports.md
+  - tree-hugger/docs/symbol-reports/selectors.md
+  - tree-hugger/docs/testing.md
+  - tree-hugger/lib/README.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+  - .claude/skills/tree-hugger/SKILL.md
+  - .claude/skills/tree-hugger/analysis-pipeline.md
+  - .claude/skills/tree-hugger/api-reference.md
+  - .claude/skills/tree-hugger/cache.md
+  - .claude/skills/tree-hugger/cli-architecture.md
+  - .claude/skills/tree-hugger/testing.md
 packages:
   - sniff
   - tree-hugger-cli
+  - tree-hugger
 message_to_agent: |-
-  Phase 1 landed the Sniff base API that later phases build on. `GitRepo::observe_changed_paths(base)`
-  (sniff/lib/src/filesystem/git/changed_paths.rs) returns `ChangedPaths { base: ResolvedChangedBase,
-  paths: Vec<GitPath> }` and runs its status walk with filter drivers disabled. Use it for symbol mode.
-  Open the base with `committed_tree_at(commit_id)`; a `None` commit_id is the empty tree, so there is
-  nothing to read. `changed_paths` is the file-only projection with `git status` filter behavior, and
-  `hug`'s `--changed`/`--changed-files` still use it through `cli/src/changed.rs::resolve`.
-  `CommittedTreeSnapshot::{read_git_path, entries_under}` read byte-native paths and list metadata
-  without loading blobs. `GitPath::to_native_path` keeps Git's `/` on Windows on purpose
-  (`working_state` ids depend on it). The EOL reader (plan rule 5) is still Phase 3 work. The CLI's
-  `ChangedRequest { flag: ChangedFlag, base }` already tells the two flags apart, which Phase 3
-  needs when `--changed` becomes declaration-level. Use `failure()`'s per-flag hints as the pattern.
+  Phase 3 added `tree_hugger::change` (`lib/src/change/`): `facts.rs` (per-declaration fingerprints,
+  `Capability::Comparison`, its own `SectionKind::Comparison` cache section with `COMPARISON_REVISION`),
+  `matching.rs` (pairing, classes, rename hints, Histogram file hunks) and `compare.rs`
+  (`compare_changes(ChangeRequest) -> ChangeReport`). For Phase 4, `ChangeReport` already has what the
+  blast report lists: per file `changes` (Added/Removed/Modified, `classes`, both `ChangeSide`s with ID
+  and raw span, the record, `likely_rename`), `file_level` (uncovered ranges; `moved: true` for an exact
+  move), `errors` (`ChangeFileError` per side), the pinned `ResolvedChangedBase`, and the retained
+  current `SourceFile` (`FileComparison::current_source`) so a references query on the same run does
+  not reread the file. The CLI's `--changed` path is `cli/src/changed.rs::compare` ->
+  `change_selection.rs`; reuse that, not a second capture. Open items handed to you:
+  (1) `cli/src/grouping.rs` still imports Sniff (`GitRepo::discover`, `detect_repo_structure_or_root_package`)
+  for `--stats` package attribution, so `sniff` is still in `cli/Cargo.toml [dependencies]`; port it
+  onto the package inventory you build in "Index package evidence" and drop the dependency then.
+  (2) `admits_deleted` does not check package or workspace boundaries yet (plan rule 7); add it with
+  the inventory. (3) `analysis::counters::count_base_inventory_walk` has no caller
+  (`#[allow(dead_code)]`); call it at the inventory walk and remove the attribute. (4) The strict
+  manifest loaders (`package/manifest.rs`) have no production caller; the old lenient
+  `has_package_manifest`/`find_package_root` are unchanged. `EXTRACTOR_REVISION` is 57 (whole-member
+  field/variant spans); bump it with any record change and add a `cache_upgrade.rs` row. Every CLI test
+  sets `TREE_HUGGER_DB`. L2 declaration views live in `cli/tests/level2_declarations.rs`
+  (`declaration_view_tests!` runs each on tmux, WezTerm and Kitty).
 decisions_for_review:
   - |-
     The base metadata field `merge_base` is a yes/no flag saying whether `commit_id` is a merge base
@@ -105,6 +207,252 @@ decisions_for_review:
     base that cannot be resolved, the base error is reported instead of the conflict error (previously
     the conflict error came first). This avoids a status walk that cannot be used. Restoring the old
     order means moving the status walk above `resolve_base` in `GitRepo::observe`.
+  - |-
+    `docs`/`metrics` are stored inside the item and local record sections, not as a separate
+    docs/metrics section as plan rule 11 lists. Every command that reads records needs them, so a
+    separate section would cost a second read on every warm hit without ever being skipped. Splitting it
+    out later is a new section kind and a wire change, with no change to callers.
+  - |-
+    Test-file classification is not part of the analysis key, although plan rule 10 lists it. It is
+    applied to records after lookup, and the Rust rule reads the filesystem (an ancestor `tests/`
+    directory or a `#[cfg(test)]` parent module), so putting it in the key would make byte-identical files
+    in different places stop sharing an analysis. Identical `helper.go` and `helper_test.go` therefore
+    share one stored analysis, and each is classified on read. The alternative is to add the
+    classification to `FingerprintInputs`. That also needs a filesystem probe before every lookup.
+  - |-
+    The storage DTOs reuse the public unit enums (`SymbolKindV2`, `SymbolScope`, `Capability`,
+    `VisibilityLevel`, …) instead of mirroring each as a storage enum. Wire-pin tests in
+    `storage/records.rs` fail when a variant is reordered or inserted, which would otherwise silently
+    change stored codes. A full mirror would remove that coupling at the cost of about 30 duplicated
+    enums and their conversions.
+  - |-
+    `tree_hugger::cache::testing` is a `#[doc(hidden)] pub` module compiled in every build, not a
+    `cfg(test)` or feature-gated one, because the integration suites in `lib/tests` and `cli/tests` are
+    separate crates and need it. It exposes the storage layout and is documented as unstable. The
+    alternative is a `testing` cargo feature that the test targets enable.
+  - |-
+    A query reads the `Locals` section only when it needs references or its scope filter could select
+    a local (`SymbolQuery::may_select_scope`). A declarations query limited to items and members decodes
+    neither the locals nor the occurrences. Evidence validation therefore runs only when the locals were
+    read, since it needs the full record set.
+  - |-
+    A database that cannot be opened is reported through a new `CacheMiss::Unavailable(reason)`
+    lookup, with the correct uncached result and no write. `hug --verbose` prints it once per run
+    (`cache: uncached fallback: …`) rather than once per file. The never-constructed `CacheMiss::Unreadable`
+    variant was removed.
+  - |-
+    When a stored analysis is refused (damaged, missing a section), it is replaced by the refusing
+    query's own result, which can cover less than the refused analysis claimed. For example, a complete
+    analysis missing its `Occurrences` row becomes a references-only one, so the next complete query
+    parses again. Results stay correct. The alternative is widening the replacing analysis to the refused
+    one's coverage, at the cost of extra passes on the query that found the damage.
+  - |-
+    A stale or invalidated projection is rebuilt only when its analysis is rewritten. A hit, or a
+    publish whose coverage the stored analysis already covers (`KeptStored`), leaves the projection
+    alone, so a name lookup reports `NameMatch::Unknown` for that analysis until then. Plan rule 12 says
+    "rebuild it atomically" without saying when. The alternative is for the writer to rebuild the
+    projections on `KeptStored`, which needs the decoded index in the write path.
+  - |-
+    Failures that only JSON text could express (an absent versus a `null` field, a duplicate key,
+    trailing text, a string where a number is stored) were dropped from the ported cache-robustness
+    suites, because the positional postcard form cannot hold them. Their place is taken by
+    damaged-frame cases (checksum, length, truncation, trailing bytes, wire version, generation, a
+    column of the wrong SQLite type) and by asserting that the test helper refuses to store such a
+    shape.
+  - |-
+    If recomputing the union for an incomparable write fails, `SymbolCache::query` returns that
+    analysis error as the query's error. The retry re-analyzes the retained source, so a failure there
+    is the same failure an uncached query would report. Keeping the already-computed narrower result and
+    reporting the error as a write error would be the alternative.
+  - |-
+    Phase 3: Git EOL treatment is applied by converting the current bytes with Sniff's `EolReader`
+    before comparison, and the converted bytes are analyzed as their own `SourceFile`, so they have
+    their own content key and comparison row; `CrMap` maps the facts' offsets back to the raw bytes
+    (starts after a removed CR, ends before it). The plan asked that a change in EOL treatment select
+    its own comparison row without invalidating other sections. This does that through the content
+    key rather than an EOL field in section identity, at the cost of a second analysis for a converted
+    file (records still come from the raw bytes). The alternative stores the EOL mode in the comparison
+    section's identity and analyzes once; that is a `compare.rs::analyze_side` and storage change.
+  - |-
+    Phase 3: `sniff` stays in `tree-hugger/cli/Cargo.toml [dependencies]`. The plan assumed the only
+    direct Sniff use left in the CLI was `changed.rs` (now library-only), but `cli/src/grouping.rs` uses
+    Sniff's repository and package discovery for `--stats` grouping. Wrapping those calls in the library
+    now would be a pass-through with no other caller; Phase 4's package inventory is the natural boundary,
+    so the port and the dependency removal are handed to Phase 4 in `message_to_agent`.
+  - |-
+    Phase 3: Exact-move pairing searches only the captured eligible set: a deleted and an added file with
+    the same language and identical bytes, each unique. Candidates outside the scan's file filters are
+    not considered, so with `--file` narrowing, a move whose other side is filtered out is reported as a
+    removal or addition. Widening it would need a capture over unfiltered paths.
+  - |-
+    Phase 3: Under `--changed`, `classes` shows an unchanged container of a changed member as a dim
+    `[in class Shape]` context line, the form `--tree` already uses, and drops its field lists; it has no
+    `changes_by_id` entry and is not counted. The spec says to show it "as context" without saying how.
+    The alternative keeps the ordinary class row and marks it only in JSON; that is one branch in
+    `render.rs::classes`.
+  - |-
+    Phase 3: Changes at the same position sort by change kind, so an in-place rename lists the addition
+    before the removal. Ordering is current position for additions and modifications and base position
+    for removals, then kind, then ID (`compare.rs::change_order`).
+  - |-
+    Phase 3: Pre-existing test defects fixed while gating. (a) The L2 marker scoping failed in this
+    worktree because a typed command line exactly filled the tmux pane and `capture-pane -J` joined the
+    begin marker onto it; `ReportMarkers::wrap` now prints an empty line before the begin marker.
+    (b) Sniff's EOL reader test fixtures now pin `core.autocrlf=false` in `init_repo`, since Git for
+    Windows sets it to true system-wide (it failed on the Windows rig). (c) An unused `TagEnd` import on
+    Windows in `cli/tests/symbols/export_controls.rs` is now `cfg(unix)`.
+  - |-
+    Phase 3 (Sniff EOL reader): a bad `core.eol` value is a typed `InvalidGitConfig` error, while Git
+    silently ignores it; `core.eol` accepts any case, as Git does; `[core] eol` without a value is refused
+    where Git treats it as unset. A bad `core.autocrlf` is an error in Git too. The alternative is
+    treating a bad or valueless `core.eol` as unset, which matches Git exactly.
+  - |-
+    Phase 3 (Sniff EOL reader): attribute precedence (`text`, `eol`, legacy `crlf`) is a copy of
+    gix-filter's private logic, pinned to gix 0.90, because a drivers-cleared `gix::filter::Pipeline`
+    would also apply `ident` and `working-tree-encoding`, which the spec forbids. Calls share one
+    `Mutex` around a cloned repository; the alternative (a `ThreadSafeRepository` with an attribute stack
+    per call) rereads the global attribute files on every call. `EolConversion` is `#[non_exhaustive]`.
+  - |-
+    Phase 3 (comparison facts): `complete_index()` leaves `Capability::Comparison` out, so `--json-full`
+    and `symbol_index_v2` do not compute facts they never serialize. `COMPARISON_REVISION` is stored in
+    the section and a mismatch is a miss, because the analysis key does not cover the fact code; bump it
+    with any change to how facts are computed. Facts reuse the query's own definitions run when it
+    selects every kind; a narrower query runs a second definitions pass.
+  - |-
+    Phase 3 (comparison facts): a declaration owns the larger of its anchor and declaration nodes, climbed
+    through Python `decorated_definition`, ECMAScript `export_statement`, C++ `template_declaration` and
+    a Rust item's outer attribute run. A node that lost a nested member drops its anonymous `,`/`;`
+    children, and in `text` each run of dropped syntax plus its layout becomes one marker byte, so member
+    insertion is not a formatting change of the container. `doc_span` is the hull of the doc nodes; Go
+    docs supplied by a later equal-priority capture are hashed but not located as nodes.
+  - |-
+    Phase 3 (capture): present changed paths are admitted by membership in today's full scan of the scan
+    root (exact, one walk per capture) rather than a per-path rule check that would have to copy every
+    walker rule. Symbolic links are dropped unless they replace a regular file or an explicit alias names
+    them (then a side error). A name this host cannot spell gets `current: Absent` and `base: Error` with
+    no blob read. Base ignore-file errors are fatal; an unreadable global excludes file is ignored, as in
+    the scanner. `ChangedCheckout::base()` returns an `Option` (`None` under `StatusPolicy::FileOnly`).
+  - |-
+    Phase 3 (capture and manifests): deleted-path eligibility does not yet check package boundaries (plan
+    rule 7), and the strict Cargo/Node manifest loaders have no production caller; the lenient
+    `has_package_manifest`/`find_package_root` keep their JSON5 behavior. Both belong with Phase 4's
+    package inventory. A Node `exports` array or an unknown condition makes the whole field `Unsupported`;
+    a Cargo manifest with neither `[package]` nor `[workspace]` is a located error.
+  - |-
+    Phase 3 (member spans, `EXTRACTOR_REVISION` 57): a field's or variant's `declaration_span` is the
+    grammar node of the whole member (Java/C# annotations included, Rust outer attributes excluded).
+    Several names in one declaration (`int a, b;`, Swift `case a(Int), b`) share the statement's span and
+    are told apart by `name_span`, so an edit to one such name's payload or initializer also marks the
+    others as `signature` changes. Listings break equal-span ties by name start, which makes the record-ID
+    tie-break effectively unreachable. Occurrence ownership is unchanged: a reference in a field's type
+    is owned by the enclosing callable or the file.
+source_files_during_phase_3:
+  - sniff/lib/src/error.rs
+  - sniff/lib/src/filesystem/mod.rs
+  - sniff/lib/src/filesystem/git/mod.rs
+  - sniff/lib/src/filesystem/git/tracked_state.rs
+  - sniff/lib/src/filesystem/git/eol_reader.rs
+  - sniff/lib/src/filesystem/git/eol_reader_tests.rs
+  - Cargo.lock
+  - tree-hugger/lib/Cargo.toml
+  - tree-hugger/lib/src/lib.rs
+  - tree-hugger/lib/src/change/mod.rs
+  - tree-hugger/lib/src/change/facts.rs
+  - tree-hugger/lib/src/change/matching.rs
+  - tree-hugger/lib/src/change/compare.rs
+  - tree-hugger/lib/src/cache/mod.rs
+  - tree-hugger/lib/src/cache/database.rs
+  - tree-hugger/lib/src/cache/sections.rs
+  - tree-hugger/lib/src/cache/symbol_cache.rs
+  - tree-hugger/lib/src/cache/testing.rs
+  - tree-hugger/lib/src/cache/storage/mod.rs
+  - tree-hugger/lib/src/cache/storage/records.rs
+  - tree-hugger/lib/src/cache/storage/comparison.rs
+  - tree-hugger/lib/src/analysis/mod.rs
+  - tree-hugger/lib/src/analysis/coverage.rs
+  - tree-hugger/lib/src/analysis/counters.rs
+  - tree-hugger/lib/src/shared/schema_v2/mod.rs
+  - tree-hugger/lib/src/file/mod.rs
+  - tree-hugger/lib/src/file/query.rs
+  - tree-hugger/lib/src/file/source_file.rs
+  - tree-hugger/lib/src/file/tree_file.rs
+  - tree-hugger/lib/src/file/extract/doc_comments.rs
+  - tree-hugger/lib/src/package/mod.rs
+  - tree-hugger/lib/src/package/checkout.rs
+  - tree-hugger/lib/src/package/capture.rs
+  - tree-hugger/lib/src/package/manifest.rs
+  - tree-hugger/lib/src/package/tree_package.rs
+  - tree-hugger/lib/src/scanner.rs
+  - tree-hugger/lib/tests/l1/main.rs
+  - tree-hugger/lib/tests/l1/change_compare.rs
+  - tree-hugger/lib/tests/l1/changed_capture.rs
+  - tree-hugger/lib/tests/l1/manifest_loaders.rs
+  - tree-hugger/lib/tests/l1/comparison_facts.rs
+  - tree-hugger/lib/tests/l1/symbols_member_spans.rs
+  - tree-hugger/lib/tests/l1/cache_store.rs
+  - tree-hugger/lib/tests/l1/cache_tests.rs
+  - tree-hugger/lib/tests/l1/symbols_cache.rs
+  - tree-hugger/lib/tests/l1/symbols_query.rs
+  - tree-hugger/lib/tests/l1/symbols_reexports.rs
+  - tree-hugger/cli/Cargo.toml
+  - tree-hugger/cli/src/main.rs
+  - tree-hugger/cli/src/changed.rs
+  - tree-hugger/cli/src/change_selection.rs
+  - tree-hugger/cli/src/declarations.rs
+  - tree-hugger/cli/src/declarations_grouping_tests.rs
+  - tree-hugger/cli/src/classes.rs
+  - tree-hugger/cli/src/render.rs
+  - tree-hugger/cli/src/report.rs
+  - tree-hugger/cli/src/scan.rs
+  - tree-hugger/cli/src/order.rs
+  - tree-hugger/cli/tests/changed/main.rs
+  - tree-hugger/cli/tests/changed/declarations.rs
+  - tree-hugger/cli/tests/changed/parser.rs
+  - tree-hugger/cli/tests/level2_declarations.rs
+  - tree-hugger/cli/tests/support/terminal_report.rs
+  - tree-hugger/cli/tests/symbols/terminal_scope.rs
+  - tree-hugger/cli/tests/symbols/export_controls.rs
+  - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+  - tree-hugger/cli/tests/symbols/order.rs
+  - tree-hugger/cli/tests/symbols/reports.rs
+  - tree-hugger/cli/tests/symbols/export_prose_markdown.rs
+  - tree-hugger/cli/tests/fixtures/golden/symbols.json
+  - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+  - tree-hugger/cli/tests/fixtures/golden/symbols.plain
+  - tree-hugger/cli/tests/fixtures/golden/symbols.markdown
+  - tree-hugger/cli/tests/fixtures/golden/symbols.prose
+  - tree-hugger/cli/tests/fixtures/golden/symbols.tree
+  - tree-hugger/cli/tests/fixtures/golden/symbols.tsv
+  - tree-hugger/cli/tests/fixtures/golden/symbols-signatures-full.plain
+docs_updated_during_phase_3:
+  - docs/dependencies.md
+  - sniff/docs/sniff-library-architecture.md
+  - tree-hugger/cli/README.md
+  - tree-hugger/docs/cli.md
+  - tree-hugger/docs/dependencies.md
+  - tree-hugger/docs/library.md
+  - tree-hugger/docs/overview.md
+  - tree-hugger/docs/release-notes.md
+  - tree-hugger/docs/cache-design/entry-format.md
+  - tree-hugger/docs/cache-design/lookup.md
+  - tree-hugger/docs/cache-design/robustness.md
+  - tree-hugger/docs/symbol-records/fields.md
+  - tree-hugger/docs/symbol-records/file-index.md
+  - tree-hugger/docs/symbol-reports.md
+  - tree-hugger/docs/symbol-reports/changed-files.md
+  - tree-hugger/docs/symbol-reports/json-reports.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+  - .claude/skills/sniff/SKILL.md
+  - .claude/skills/sniff/architecture.md
+  - .claude/skills/tree-hugger/SKILL.md
+  - .claude/skills/tree-hugger/analysis-pipeline.md
+  - .claude/skills/tree-hugger/api-reference.md
+  - .claude/skills/tree-hugger/cache.md
+  - .claude/skills/tree-hugger/cli-architecture.md
+  - .claude/skills/tree-hugger/extraction.md
+  - .claude/skills/tree-hugger/query-system.md
+  - .claude/skills/tree-hugger/testing.md
 ---
 
 # Implementation Log for 2026-11-26-blast-radius (6 phases)
@@ -228,3 +576,135 @@ The Windows branch of `GitPath::to_native_path` never compiles on Linux, so both
   path. `os_failing` is not set.
 
 Phase 1 complete: both plan tasks are checked off, gates are green, and no test is slow.
+
+## Phase 2
+
+- Started Phase 2 (sectioned SQLite store). Work split: storage DTOs (`cache/storage/`) and the
+  database layer (`cache/store/`) were built by two parallel sub-agents against skeleton
+  contracts; `SymbolCache`, the section codec (`cache/sections.rs`), the maintenance API
+  (`cache/database.rs`), the hidden test API (`cache/testing.rs`), the analysis changes and the
+  `hug cache` command were written alongside.
+- Analysis now hands back the records of unselected kinds (`analysis::run_query_keeping_unselected`,
+  `SourceFile::analyze_keeping_unselected`): stored links are locators (kind, in-file qualified
+  name, ordinal), and a kind-narrowed result still links to records it does not keep.
+- Export correction: `definitions.rs` decides `is_exported` once; a local is never exported now, so
+  `TreeFile::{exports_from, exported_symbols}`, the complete index's export list and each local
+  record's `visibility.is_exported` all drop the Rust locals of a `pub fn`. `EXTRACTOR_REVISION`
+  bumped 55 → 56.
+- Ported every cache suite to the database through the new `cache::testing` API: in `lib/tests/l1`
+  `symbols_cache`, `symbols_cache_imports`, `symbols_cache_lexical`, `symbols_reexports`,
+  `file_identity`, `symbols_query_filters` and the rest of the old `PersistentCache` callers; in
+  `cli/tests` `symbols/{cache_robustness,cache_lookup,cache_upgrade,cache_lexical}` and
+  `changed/cache`. `symbols/cache_package_boundaries` needed no change once its database was
+  isolated. Cases that only JSON text can express were replaced by damaged-frame cases (see the
+  decisions). Three parallel sub-agents did the porting, each verifying only its own slice.
+- New `lib/tests/l1/cache_store.rs` covers:
+  - cross-checkout sharing, with each checkout's own paths and IDs
+  - locals of exported callables that never appear as exports
+  - missing, other-generation, damaged and computed-empty sections
+  - narrow-to-wide widening and projection-marker repair
+  - the locked-database and non-database fallbacks
+  - concurrent writers with incomparable coverage
+  
+  New `cli/tests/symbols/cache_command.rs` covers `hug cache path|clear|dump`, plus old JSON cache
+  files staying byte-identical. `cache_upgrade` gained the revision-55 → 56 row.
+- Every `hug` started by `cli/tests` sets `TREE_HUGGER_DB`. HOME isolation alone missed `cli.rs`,
+  and an early unisolated run created `~/.tree-hugger.db` on this host. That run held only test data,
+  and the file was deleted.
+- Fixed a robustness bug the docs work found: a section or coverage column holding a value of
+  another SQLite type (for example a TEXT payload) failed every read as "database unavailable", so
+  the damaged row was never replaced. Reading the same column through rusqlite's owned `Value`
+  panicked the reader thread on non-UTF-8 text. `store/reader.rs` and `store/writer.rs` now read
+  those columns with `get_ref`, and treat a mistyped column like a missing row or an undecodable
+  coverage. Test: `cache_store::a_column_of_another_type_is_refused_and_replaced`.
+- Docs rewritten (`docs/cache-design.md` and its three detail pages, the `hug cache` section in
+  `docs/cli.md`, the library, overview and dependency pages, and the READMEs), plus the
+  `.claude/skills/tree-hugger` files. Collection and path inventory are described as **planned** from a
+  user's point of view, because no command calls them before the blast-radius report. There is no
+  `tree-hugger/docs/use-skills/`, so `just publish-skills` is not needed.
+- Verification, run by me with no sub-agents running:
+  - `just test` in `tree-hugger/`: 5896 passed, no slow tests; locally the slowest is about 2.2 s.
+  - `just test-l2`: 31 passed.
+  - `just lint`: clean, after fixing seven clippy findings in `cache_upgrade.rs`.
+  - `just check-tier-coverage tree-hugger`: nothing stranded.
+  - Nothing outside the area depends on `tree-hugger`.
+  - `just cross-check --os windows`: `tree-hugger` 3136 passed and `tree-hugger-cli` 2738 passed.
+    The rig reported tests at or above 5 s on Windows: 4 in the library and 60 in the CLI, most of
+    them process-spawning CLI tests.
+
+## Phase 3
+
+- Started Phase 3 (changed symbols and declaration selection). Added the library dependencies first
+  (`sniff` with default features off, `jsonc-parser` 0.33, `gix-imara-diff` 0.3, all already in the
+  lockfile) so parallel work does not collide on `lib/Cargo.toml`.
+- Work split across parallel sub-agents by file ownership: the Sniff end-of-line reader; the
+  field/variant span correction and its revision bump; checkout ownership, changed-source capture,
+  the CLI's move to the library boundary and the strict manifest loaders; comparison facts and the
+  `Comparison` capability and stored section. Matching, `compare_changes` and the declaration
+  `--changed` selector were written afterwards against their interfaces.
+- **Capture comparison inputs.** Sniff gained `GitRepo::eol_reader()` → `EolReader::to_git`, which
+  applies Git's EOL rules (`core.autocrlf`, `core.eol`, `text`/`eol`/legacy `crlf`, the indexed-CRLF
+  check through the extracted `tracked_state::load_index_blob`) and runs no filter driver, plus the
+  typed `SniffError::InvalidGitConfig`. In Tree Hugger, `package/checkout.rs` (`ChangedCheckout`,
+  `StatusPolicy::{FileOnly, Symbols}`, the ownership walk moved from the CLI and the typed
+  `ChangeRequestError`), `package/capture.rs` (`capture_changed_sources`, both sides per eligible
+  path), `scanner.rs` (`SourceSelection` with `collect`/`admits_deleted` and the base commit's own
+  ignore files) and `package/manifest.rs` (strict Cargo/Node loaders and the boundary classifier)
+  were added. `SourceFile::from_historical_bytes` reads no disk. Work counters: `base_source_reads`,
+  `base_inventory_walks`, `current_comparison_captures`.
+- **Extract comparison facts.** `change/facts.rs` builds path-free `DeclarationFacts` (header, body,
+  docs and text fingerprints, impl trait and context, parent, ranges) and file atoms;
+  `Capability::Comparison` stores them as their own section (`SectionKind::Comparison`,
+  `COMPARISON_REVISION`). A field's or variant's declaration span now covers the whole member
+  (`EXTRACTOR_REVISION` 57), with goldens, a cache-upgrade row and a name-start listing tie-break.
+- **Implement symbol comparison.** `change/matching.rs` pairs declarations per kind, qualified name
+  and impl trait (equal header+body, then equal header, then source order), classifies them
+  (signature, body, docs; formatting alone), finds rename hints and computes Histogram file hunks
+  (`gix-imara-diff`). `change/compare.rs::compare_changes` preflights, captures, pairs exact moves,
+  converts current bytes to their Git form (offsets mapped back with `CrMap`), analyzes both sides in
+  parallel through the cache, and reports per-file changes, file-level ranges and per-side errors.
+- **Select changed declarations.** `hug <declaration cmd> --changed[=BASE]` now selects only added
+  or modified declarations (`cli/src/changed.rs::compare` → `cli/src/change_selection.rs`). The
+  worker analyzes the retained compared bytes. JSON gains `changes_by_id`, JSONL `change`;
+  `--json-full` rejects `--changed`; context parents are shown as `[in …]` lines and not counted
+  (`classes` renders them the way `--tree` does). `--changed-files` is unchanged.
+- **Departures from the plan** (also in `decisions_for_review`): the CLI keeps its `sniff`
+  dependency for `grouping.rs` (handed to Phase 4); deleted-path package-boundary checks and the
+  manifest loaders' production use wait for Phase 4's inventory; EOL treatment selects a comparison
+  row through the converted bytes' content key, not an EOL field in section identity.
+- **Pre-existing defects fixed while gating:** the L2 marker scoping (a typed line exactly as wide as
+  the pane got the begin marker joined onto it by `capture-pane -J`; a blank line now precedes the
+  marker), Sniff EOL fixtures inheriting Git for Windows' `core.autocrlf=true` (now pinned in
+  `init_repo`), and a Windows-only unused import in `cli/tests/symbols/export_controls.rs`.
+
+### Requirement → test mapping
+
+| Requirement | Tests |
+|---|---|
+| EOL rules, no filter drivers, typed config errors | `sniff` `filesystem::git::eol_reader_tests::*` (22) |
+| Capture: deleted paths, historical ignores, unreadable/unsupported sides, unrepresentable names, linked worktrees, nested repos, gitlinks, aliases, scanner parity | `tree-hugger` `l1::changed_capture::*` |
+| Manifest loaders (Input Robustness Matrix cells) | `l1::manifest_loaders::*` (89 generated cells + guards) |
+| Fingerprint invariants (doc attributes, cfg twins, same-trait impls, overloads, member punctuation/reordering, closures, raw literals, ASI, Python indentation, recovered errors) | `l1::comparison_facts::*` |
+| Comparison section stored, narrowed, refused when damaged | `l1::cache_store::comparison_facts_are_their_own_section_…`, `…a_damaged_comparison_section_is_refused…` |
+| Whole-member spans, shared spans, revision 57 upgrade | `l1::symbols_member_spans::*`, `cache_upgrade::entry_from_extractor_revision_fifty_six_…`, `order::equal_declaration_spans_list_in_written_order` |
+| Matching order, classes, rename hints, file hunks | `change::matching::tests::*` (7), `change::compare::tests::*` (2) |
+| Staged-but-restored bytes, add/remove/modify, rename hints, exact/edited/ambiguous moves, method-only edits, nested declarations, member additions/reordering, file-level imports, multiple classes, formatting-only, recovered parse failure, cached = uncached | `l1::change_compare::*` (13) |
+| `--changed` selection, metadata, every report mode, `--json-full` rejection, file errors, moves, CRLF raw offsets, context parents | `cli` `changed::declarations::*` (10); bases and fatal Git cases loop both flags in `changed::bases` |
+| Context parent rendering in a real terminal | `level2_declarations_in_{tmux,wezterm,kitty}::changed` |
+
+### Verification (run by me, no sub-agents running)
+
+- `tree-hugger/`: `just test` 6065 passed, none at or above 5 s (`target/slow-tests/current.md`:
+  `slow: 0`); `just lint` clean; `just test-l2` 34 passed; `just check-tier-coverage tree-hugger`
+  nothing stranded.
+- `sniff/`: `just test` 3859 passed, 33 skipped, none slow; `just lint` clean.
+- Dependents: nothing outside the area depends on `tree-hugger`. Sniff's change is additive (a new
+  module, a new error variant, one extracted helper), so `cargo check --all-targets` over its 24
+  reverse dependencies answered the question: all compile.
+- `just cross-check --os windows`: `tree-hugger` 3290 passed; `tree-hugger-cli` 2749 passed (after
+  the import fix); `sniff` failed one EOL test on the first run (inherited `core.autocrlf=true`), then
+  2758 passed after one fix. The Windows rig again reports tests at or above 5 s (4 in the library,
+  30–37 in the CLI, the process-spawning `changed::index_corruption` and `ownership` suites), all
+  pre-existing and fewer than Phase 2's 60.
+- Phase 3 complete: all four plan tasks are checked off and the gates are green. Implementation
+  complete, ready for review.

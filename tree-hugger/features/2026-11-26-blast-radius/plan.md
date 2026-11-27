@@ -4,7 +4,7 @@ feature: 2026-11-26-blast-radius
 total_phases: 6
 created: 2026-11-26
 status: planned
-phase: 2
+phase: 4
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -53,9 +53,208 @@ skills_files_updated_during_phase_1:
     - .claude/skills/tree-hugger/SKILL.md
     - .claude/skills/tree-hugger/cli-architecture.md
     - .claude/skills/os/windows-paths.md
+source_files_during_phase_2:
+    - Cargo.lock
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/scan.rs
+    - tree-hugger/cli/tests/changed/cache.rs
+    - tree-hugger/cli/tests/changed/main.rs
+    - tree-hugger/cli/tests/cli.rs
+    - tree-hugger/cli/tests/command_feedback.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/level2_god_files.rs
+    - tree-hugger/cli/tests/lint_severity_agreement.rs
+    - tree-hugger/cli/tests/symbols/cache_lexical.rs
+    - tree-hugger/cli/tests/symbols/cache_lookup.rs
+    - tree-hugger/cli/tests/symbols/cache_robustness.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/filters.rs
+    - tree-hugger/cli/tests/symbols/grouping_acceptance.rs
+    - tree-hugger/cli/tests/symbols/main.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/cli/tests/symbols/spelling.rs
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/lib/src/analysis/mod.rs
+    - tree-hugger/lib/src/cache/mod.rs
+    - tree-hugger/lib/src/cache/stored_evidence.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/file/query.rs
+    - tree-hugger/lib/src/file/source_file.rs
+    - tree-hugger/lib/src/file/tree_file/definitions.rs
+    - tree-hugger/lib/tests/l1/cache_tests.rs
+    - tree-hugger/lib/tests/l1/file_identity.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/reexports_equivalence.rs
+    - tree-hugger/lib/tests/l1/symbols_cache.rs
+    - tree-hugger/lib/tests/l1/symbols_cache_imports.rs
+    - tree-hugger/lib/tests/l1/symbols_cache_lexical.rs
+    - tree-hugger/lib/tests/l1/symbols_flags.rs
+    - tree-hugger/lib/tests/l1/symbols_generics.rs
+    - tree-hugger/lib/tests/l1/symbols_name_identity.rs
+    - tree-hugger/lib/tests/l1/symbols_query_filters.rs
+    - tree-hugger/lib/tests/l1/symbols_reexports.rs
+    - tree-hugger/lib/tests/l1/symbols_reexports_go_lua.rs
+    - tree-hugger/cli/src/cache_command.rs
+    - tree-hugger/cli/tests/symbols/cache_command.rs
+    - tree-hugger/lib/src/cache/database.rs
+    - tree-hugger/lib/src/cache/sections.rs
+    - tree-hugger/lib/src/cache/storage/evidence.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/store/reader.rs
+    - tree-hugger/lib/src/cache/store/schema.rs
+    - tree-hugger/lib/src/cache/store/tests.rs
+    - tree-hugger/lib/src/cache/store/writer.rs
+    - tree-hugger/lib/src/cache/testing.rs
+    - tree-hugger/lib/tests/l1/cache_store.rs
+docs_updated_during_phase_2:
+    - docs/dependencies.md
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/docs/cache-design.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/cache-design/lookup.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/reexports.md
+    - tree-hugger/docs/references.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/references/identity-and-written-names.md
+    - tree-hugger/docs/references/upgrading-from-schema-4.md
+    - tree-hugger/docs/symbol-kinds-and-visibility/scope-and-qualified-names.md
+    - tree-hugger/docs/symbol-records/file-index.md
+    - tree-hugger/docs/symbol-records/versions.md
+    - tree-hugger/docs/symbol-reports.md
+    - tree-hugger/docs/symbol-reports/json-reports.md
+    - tree-hugger/docs/symbol-reports/selectors.md
+    - tree-hugger/docs/testing.md
+    - tree-hugger/lib/README.md
+docs_created_during_phase_2: []
+skills_files_updated_during_phase_2:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/testing.md
 packages:
     - sniff
     - tree-hugger-cli
+    - tree-hugger
+source_files_during_phase_3:
+    - sniff/lib/src/error.rs
+    - sniff/lib/src/filesystem/mod.rs
+    - sniff/lib/src/filesystem/git/mod.rs
+    - sniff/lib/src/filesystem/git/tracked_state.rs
+    - sniff/lib/src/filesystem/git/eol_reader.rs
+    - sniff/lib/src/filesystem/git/eol_reader_tests.rs
+    - Cargo.lock
+    - tree-hugger/lib/Cargo.toml
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/src/change/mod.rs
+    - tree-hugger/lib/src/change/facts.rs
+    - tree-hugger/lib/src/change/matching.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/cache/mod.rs
+    - tree-hugger/lib/src/cache/database.rs
+    - tree-hugger/lib/src/cache/sections.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/cache/testing.rs
+    - tree-hugger/lib/src/cache/storage/mod.rs
+    - tree-hugger/lib/src/cache/storage/records.rs
+    - tree-hugger/lib/src/cache/storage/comparison.rs
+    - tree-hugger/lib/src/analysis/mod.rs
+    - tree-hugger/lib/src/analysis/coverage.rs
+    - tree-hugger/lib/src/analysis/counters.rs
+    - tree-hugger/lib/src/shared/schema_v2/mod.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/file/query.rs
+    - tree-hugger/lib/src/file/source_file.rs
+    - tree-hugger/lib/src/file/tree_file.rs
+    - tree-hugger/lib/src/file/extract/doc_comments.rs
+    - tree-hugger/lib/src/package/mod.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/package/capture.rs
+    - tree-hugger/lib/src/package/manifest.rs
+    - tree-hugger/lib/src/package/tree_package.rs
+    - tree-hugger/lib/src/scanner.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/change_compare.rs
+    - tree-hugger/lib/tests/l1/changed_capture.rs
+    - tree-hugger/lib/tests/l1/manifest_loaders.rs
+    - tree-hugger/lib/tests/l1/comparison_facts.rs
+    - tree-hugger/lib/tests/l1/symbols_member_spans.rs
+    - tree-hugger/lib/tests/l1/cache_store.rs
+    - tree-hugger/lib/tests/l1/cache_tests.rs
+    - tree-hugger/lib/tests/l1/symbols_cache.rs
+    - tree-hugger/lib/tests/l1/symbols_query.rs
+    - tree-hugger/lib/tests/l1/symbols_reexports.rs
+    - tree-hugger/cli/Cargo.toml
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/changed.rs
+    - tree-hugger/cli/src/change_selection.rs
+    - tree-hugger/cli/src/declarations.rs
+    - tree-hugger/cli/src/declarations_grouping_tests.rs
+    - tree-hugger/cli/src/classes.rs
+    - tree-hugger/cli/src/render.rs
+    - tree-hugger/cli/src/report.rs
+    - tree-hugger/cli/src/scan.rs
+    - tree-hugger/cli/src/order.rs
+    - tree-hugger/cli/tests/changed/main.rs
+    - tree-hugger/cli/tests/changed/declarations.rs
+    - tree-hugger/cli/tests/changed/parser.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/support/terminal_report.rs
+    - tree-hugger/cli/tests/symbols/terminal_scope.rs
+    - tree-hugger/cli/tests/symbols/export_controls.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/order.rs
+    - tree-hugger/cli/tests/symbols/reports.rs
+    - tree-hugger/cli/tests/symbols/export_prose_markdown.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+    - tree-hugger/cli/tests/fixtures/golden/symbols.plain
+    - tree-hugger/cli/tests/fixtures/golden/symbols.markdown
+    - tree-hugger/cli/tests/fixtures/golden/symbols.prose
+    - tree-hugger/cli/tests/fixtures/golden/symbols.tree
+    - tree-hugger/cli/tests/fixtures/golden/symbols.tsv
+    - tree-hugger/cli/tests/fixtures/golden/symbols-signatures-full.plain
+docs_updated_during_phase_3:
+    - docs/dependencies.md
+    - sniff/docs/sniff-library-architecture.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/docs/cache-design/entry-format.md
+    - tree-hugger/docs/cache-design/lookup.md
+    - tree-hugger/docs/cache-design/robustness.md
+    - tree-hugger/docs/symbol-records/fields.md
+    - tree-hugger/docs/symbol-records/file-index.md
+    - tree-hugger/docs/symbol-reports.md
+    - tree-hugger/docs/symbol-reports/changed-files.md
+    - tree-hugger/docs/symbol-reports/json-reports.md
+docs_created_during_phase_3: []
+skills_files_updated_during_phase_3:
+    - .claude/skills/sniff/SKILL.md
+    - .claude/skills/sniff/architecture.md
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/analysis-pipeline.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cache.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/extraction.md
+    - .claude/skills/tree-hugger/query-system.md
+    - .claude/skills/tree-hugger/testing.md
 ---
 
 # Symbol Blast Radius Implementation Plan
@@ -596,7 +795,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Storage foundation
 
-- [ ] Build SQLite store
+- [x] Build SQLite store
   - Run this task in Wave 1. Implement Rules 8–13 in `tree-hugger/lib/src/cache/`. Own the SQLite schema,
     path-free DTOs, key/section codec, reader and writer, maintenance API, projection validation, and
     coverage integration. Add the storage components alongside the existing backing during the wave. Keep
@@ -619,7 +818,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Store integration and validation
 
-- [ ] Switch cache callers
+- [x] Switch cache callers
   - After the storage foundation and Phase 1 CLI work, replace the old backing cache at
     `main.rs::symbol_cache` and `scan.rs::Analyzer`. Add `Command::Cache` as an early route with `path`,
     `clear`, and `dump <file>`. Take a single native `PathBuf` and use `SourceFile::read_with_language`
@@ -652,7 +851,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Wave 2 — Comparison inputs and extraction
 
-- [ ] Capture comparison inputs
+- [x] Capture comparison inputs
   - Implement Rules 4–7 and 14 across Sniff's committed-tree/EOL reader and Tree Hugger's
     `package/{checkout,tree_package}.rs`, `scanner.rs`, and `file/source_file.rs`. Add the historical
     scanner view with lazy ancestor metadata reads. Extract shared scanner matching/classification so
@@ -669,7 +868,7 @@ fixes cover the affected validator row and loader column before closing the find
     independent/owned aliases, and current scanner exclusion behavior. Include CRLF literals with
     `core.autocrlf`, `text/eol`, `-text`, and indexed CRLF protection. Assert raw report offsets and no
     filter command execution.
-- [ ] Extract comparison facts
+- [x] Extract comparison facts
   - Implement Rule 15 in the analyzer/extraction code and reserve shared file/capability edits for the
     integration task. The parser-stage fact builder returns plain path-free facts keyed by the declaration
     locators introduced in Phase 2. Use declaration ranges from the owning syntax nodes and the dedicated
@@ -685,7 +884,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Comparison and declaration integration
 
-- [ ] Implement symbol comparison
+- [x] Implement symbol comparison
   - After Wave 2, wire `Capability::Comparison` through `file/query.rs`, `analysis/{mod,coverage}.rs` and
     the store's comparison row. Add `lib/src/change/{mod,matching}.rs` for Rules 15–18. Produce both-sided
     records/spans and class sequences, file-level uncovered ranges, exact move records, and rename hints.
@@ -699,7 +898,7 @@ fixes cover the affected validator row and loader column before closing the find
     hints, exact/edited/ambiguous moves, method-only edits, nested declarations, additions and reordering
     of members, file-level import changes, multiple classes, formatting-only changes, and recovered parse
     failures producing a single-side error with no fabricated symbol changes.
-- [ ] Select changed declarations
+- [x] Select changed declarations
   - Move CLI changed-file preflight and ownership calls to `ChangedCheckout` and update
     `main.rs::{run,Command::record_selector_flags,reject_json_full_misuse}`. Make `--changed` select
     current comparison IDs and reject full indexes/prelude. Keep file-only behavior and full-index
