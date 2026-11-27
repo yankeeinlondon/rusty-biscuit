@@ -3389,6 +3389,25 @@ fn rust_imports_report_only_their_bound_names() {
     );
 }
 
+/// A glob whose path ends in a keyword is an on-demand import like any other,
+/// with the whole module path as its source: the package resolver follows
+/// `use super::super::*;` from it.
+#[test]
+fn rust_keyword_globs_keep_their_whole_module_path() {
+    assert_import_entries(
+        "g.rs",
+        "use super::*;\nuse super::super::*;\nuse super::{*};\nuse self::super::*;\nuse crate::{*};\nuse super::super::{*};\n",
+        &[
+            ("super", Some("*"), Some("super"), Some("super"), 1, 5),
+            ("super", Some("*"), Some("super"), Some("super::super"), 2, 12),
+            ("super", Some("*"), Some("super"), Some("super"), 3, 5),
+            ("super", Some("*"), Some("super"), Some("self::super"), 4, 11),
+            ("crate", Some("*"), Some("crate"), Some("crate"), 5, 5),
+            ("super", Some("*"), Some("super"), Some("super::super"), 6, 12),
+        ],
+    );
+}
+
 /// Re-exports are detected for Rust `pub use` only: `is_reexport` is set on
 /// the name a `pub use` binds and on no plain `use`.
 #[test]

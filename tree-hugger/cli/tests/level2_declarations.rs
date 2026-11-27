@@ -952,6 +952,7 @@ fn check_classes_table<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
 /// the outline and `classes`; `classes` drops its field lists.
 fn check_changed<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     let fixture = Fixture::new();
+    std::fs::write(fixture.repo.path().join("uses.ts"), USES_TS).expect("write uses.ts");
     fixture.commit();
     let path = fixture.repo.path().join("geometry.ts");
     let source = std::fs::read_to_string(&path).expect("read geometry.ts");
@@ -984,8 +985,17 @@ fn check_changed<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
 }
 
 /// The boundary every `refs` report states.
-const REFS_BOUNDARY: &str = "References are resolved within one file: only the declaration's own file is \
-searched, so a caller in another file is never listed, even when it uses the same name.";
+const REFS_BOUNDARY: &str = "References are resolved within the declaration's package: its own file by \
+file-local lookup, and the package's other files by import and path resolution for Rust, TypeScript, \
+JavaScript and Python. A same-named use another file does not prove is never listed.";
+
+/// A second file of the fixture's directory scope that imports from
+/// `geometry.ts`: `make` uses `Shape`, `outer` calls `buildShape`, and
+/// `outermost` calls `outer` and an unbound `log`.
+const USES_TS: &str = "import { Shape, buildShape } from \"./geometry\";\n\n\
+export function make(): Shape {\n  return Shape.create(1);\n}\n\n\
+export function outer() {\n  return buildShape();\n}\n\n\
+export function outermost() {\n  return outer() + log();\n}\n";
 
 /// Whether `text` is one logical row of `report`, rejoining the rows a
 /// backend's capture split at the pane edge.
@@ -996,12 +1006,14 @@ fn has_logical<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>, report: &Rep
     }
 }
 
-/// `refs`: the heading, the boundary (also on an empty report), established
-/// rows grouped under their owners with bold names, dim locations linked to
-/// their lines, the callees view's dim explanations, and `hug`'s own
-/// wrapping of the boundary at an injected width.
+/// `refs`: the heading, the boundary (also on an empty report) and scope
+/// line, established and resolved rows grouped under their owners with bold
+/// names, dim locations linked to their lines, the callees view's dim
+/// explanations and package targets, and `hug`'s own wrapping of the
+/// boundary at an injected width.
 fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     let fixture = Fixture::new();
+    std::fs::write(fixture.repo.path().join("uses.ts"), USES_TS).expect("write uses.ts");
 
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs Shape geometry.ts");
     const CALL: &str = "- Call Shape 15:16";
@@ -1013,10 +1025,15 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
         "geometry.ts#buildShape 23:8",
         "- Usage Shape 23:31",
         "- Usage Shape 24:10",
+        "Resolved (proven from other files of the package)",
+        "uses.ts#make 3:8",
+        "- Usage Shape 3:25",
+        "- Usage Shape 4:10",
     ]);
     for row in [
         "References to public class Shape { count: number, size: number } geometry.ts:10:8",
         REFS_BOUNDARY,
+        "Directory searched: . (no enclosing package).",
     ] {
         assert!(has_logical(harness, pane, &report, row), "expected the row {row:?}.\nreport:\n{}", report.plain());
     }
@@ -1034,10 +1051,33 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
         );
     }
 
+    report.assert_styled("Resolved (proven from other files of the package)", "Resolved", &["1"], "a bold group heading");
+    report.assert_styled("uses.ts#make 3:8", "uses.ts#make", &["1"], "a bold owner in another file");
+    report.assert_styled("- Usage Shape 4:10", "4:10", &["2"], "a dim location");
+    if pane.osc8 {
+        let row = report.row("- Usage Shape 4:10");
+        assert!(
+            has_hyperlink(&row.raw, "/uses.ts#L4", "4:10"),
+            "expected the location linked to uses.ts#L4.\nrow:\n{:?}",
+            row.raw,
+        );
+    }
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs outer --callees uses.ts");
+    const RESOLVED_CALLEE: &str = "- Call buildShape 8:10 → geometry.ts#buildShape";
+    assert!(report.has_row(RESOLVED_CALLEE), "report:\n{}", report.plain());
+    report.assert_styled(RESOLVED_CALLEE, "→", &["2"], "a dim arrow before the package target");
+
+    // The file-local lookup leaves `Shape.create` name-only; the package
+    // resolver proves the static method, so the row names it instead.
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs buildShape --callees geometry.ts");
-    const CALLEE: &str = "- Call Shape.create 24:16";
+    const CALLEE: &str = "- Call Shape.create 24:16 → geometry.ts#Shape.create";
     report.assert_rows_in_order(&["coverage: limited (indirect_dispatch)", CALLEE]);
-    report.assert_styled(CALLEE, "— NameOnly", &["2"], "a dim explanation");
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs outermost --callees uses.ts");
+    const UNBOUND: &str = "- Call log 12:20 — Unresolved (no binding or same-named declaration in this file)";
+    assert!(report.has_row(UNBOUND), "report:\n{}", report.plain());
+    report.assert_styled(UNBOUND, "— Unresolved", &["2"], "a dim explanation");
 
     let report = run_hug(harness, pane, &fixture, UNWRAPPED, "refs nowhere geometry.ts");
     assert!(report.has_row("No declaration named nowhere in the scanned files."), "report:\n{}", report.plain());
@@ -1054,6 +1094,68 @@ fn check_refs<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
     assert!(rows.iter().all(|row| row.chars().count() <= 60), "no row past 60 columns: {rows:?}");
     let joined = rows[1..].iter().map(|row| row.trim()).collect::<Vec<_>>().join(" ");
     assert_eq!(joined, REFS_BOUNDARY);
+}
+
+/// `blast-radius`: the base and scope lines, the change heading, the
+/// declaration with its linked location, bold tier headings and owners, dim
+/// evidence locations linked to their lines, `hug`'s own wrapping, and a
+/// removal's italic dangling marker and dim distance under `--depth`.
+fn check_blast_radius<H: TerminalHarness>(harness: &mut H, pane: &Pane<H>) {
+    let fixture = Fixture::new();
+    std::fs::write(fixture.repo.path().join("uses.ts"), USES_TS).expect("write uses.ts");
+    fixture.commit();
+    let path = fixture.repo.path().join("geometry.ts");
+    let source = std::fs::read_to_string(&path).expect("read geometry.ts");
+    std::fs::write(&path, source.replace("export class Shape", "/** A shape. */\nexport class Shape"))
+        .expect("edit geometry.ts");
+
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "blast-radius");
+    const OWNER: &str = "- geometry.ts#Shape.create 15:3 — Usage Shape 15:32, Call Shape 16:16";
+    report.assert_rows_in_order(&[
+        "Modified (docs)",
+        "public class Shape { count: number, size: number }  geometry.ts:11:8",
+        "established",
+        OWNER,
+        "- geometry.ts#buildShape 24:8 — Usage Shape 24:31, Usage Shape 25:10",
+        "resolved",
+        "- uses.ts#make 3:8 — Usage Shape 3:25, Usage Shape 4:10",
+        "1 change (1 declaration, 0 file-level); 3 dependents listed, 3 files searched.",
+    ]);
+    // The nested `widgets` package is outside the directory scope.
+    assert!(
+        has_logical(harness, pane, &report, "Scope: directory . (no enclosing package); references from outside it are not searched."),
+        "report:\n{}",
+        report.plain()
+    );
+    report.assert_styled("Modified (docs)", "Modified (docs)", &["1"], "a bold change heading");
+    report.assert_styled("established", "established", &["1"], "a bold tier heading");
+    report.assert_styled(OWNER, "geometry.ts#Shape.create", &["1"], "a bold owner");
+    report.assert_styled(OWNER, "16:16", &["2"], "a dim evidence location");
+    if pane.osc8 {
+        let row = report.row(OWNER);
+        assert!(
+            has_hyperlink(&row.raw, "/geometry.ts#L16", "16:16"),
+            "expected the evidence linked to geometry.ts#L16.\nrow:\n{:?}",
+            row.raw,
+        );
+    }
+
+    let report = run_hug(harness, pane, &fixture, "COLUMNS=50", "blast-radius");
+    let rows = shown_rows(&report);
+    assert!(rows.iter().all(|row| row.chars().count() <= 50), "no row past 50 columns: {rows:?}");
+    assert!(rows.iter().any(|row| row.trim_start().starts_with("- geometry.ts#Shape.create")), "{rows:?}");
+
+    // Removing `buildShape`, which `uses.ts` still imports: a dangling
+    // dependent, and its caller two steps away.
+    let source = std::fs::read_to_string(&path).expect("read geometry.ts");
+    let cut = source.find("export function buildShape").expect("buildShape in the fixture");
+    std::fs::write(&path, &source[..cut]).expect("remove buildShape");
+    let report = run_hug(harness, pane, &fixture, UNWRAPPED, "blast-radius --depth 2");
+    const DANGLING: &str = "- uses.ts#outer 7:8 dangling — Call buildShape 8:10";
+    const DEEPER: &str = "- uses.ts#outermost 11:8 (2 steps) — Call outer 12:10";
+    report.assert_rows_in_order(&["Removed", "public function buildShape(): Shape  geometry.ts (base 23:8)", "resolved", DANGLING, DEEPER]);
+    report.assert_styled(DANGLING, "dangling", &["3"], "an italic dangling marker");
+    report.assert_styled(DEEPER, "(2 steps)", &["2"], "a dim distance");
 }
 
 // ------------------------------------------------------------------
@@ -1094,6 +1196,9 @@ macro_rules! declaration_view_tests {
             #[test]
             #[serial(level2_terminal)]
             fn changed() { $run(check_changed); }
+            #[test]
+            #[serial(level2_terminal)]
+            fn blast_radius() { $run(check_blast_radius); }
         }
     };
 }

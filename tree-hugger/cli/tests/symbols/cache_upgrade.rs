@@ -2398,6 +2398,26 @@ fn entry_from_extractor_revision_fifty_six_is_not_served_after_member_spans_cove
     });
 }
 
+/// Revision 57 recorded no import for a glob whose path ends in a keyword
+/// (`use super::super::*;`, `use super::{*};`); revision 58 records it with
+/// the whole module path as its source.
+#[test]
+fn entry_from_extractor_revision_fifty_seven_is_not_served_after_keyword_glob_imports_are_recorded() {
+    assert_stale_revision_is_not_served(&StaleRevision {
+        revision: "57", key: OldKey::Computed, file: "glob.rs", language: "rust",
+        source: "use super::super::*;\n\npub fn Sentinel() {}\n".to_string(),
+        sentinel: "Sentinel",
+        probe: |out| out["indexes"][0]["imports"][0]["source"].clone(),
+        repaired: Value::from("super::super"), stale: Value::Null,
+        revert: |snapshot| {
+            snapshot["imports"].as_array_mut().expect("imports").clear();
+            // The witness of an empty producer inventory, as revision 57
+            // stored it.
+            snapshot["import_inventory"] = Value::from("d53d18c23212ea7b6300594bb89bce60218f6eff2b9d628b8cc42d3e79bbd5ab");
+        },
+    });
+}
+
 /// An earlier revision that wrote another schema, and what its analyses
 /// lacked.
 struct SchemaBump {

@@ -19,7 +19,7 @@ use crate::cache::SymbolCache;
 use crate::error::TreeHuggerError;
 use crate::file::query::{Capability, SymbolQuery};
 use crate::file::source_file::SourceFile;
-use crate::package::capture::{BaseSide, ChangedSource, CurrentSide, capture_changed_sources};
+use crate::package::capture::{BaseSide, BaseTree, ChangedSource, CurrentSide, capture_with_tree};
 use crate::package::checkout::{ChangeRequestError, ChangedBase, ChangedCheckout, ResolvedChangedBase, StatusPolicy};
 use crate::scanner::SourceSelection;
 use sniff::filesystem::git::{EolConversion, EolReader};
@@ -125,6 +125,9 @@ pub struct FileComparison {
     /// The current bytes exactly as compared, for any later query of the
     /// same run.
     pub current_source: Option<SourceFile>,
+    /// The base bytes exactly as compared; `None` for an exact move, which
+    /// compares no declarations.
+    pub base_source: Option<SourceFile>,
 }
 
 /// Which side of a comparison failed.
@@ -152,6 +155,9 @@ pub struct ChangeReport {
     /// In path order.
     pub files: Vec<FileComparison>,
     pub errors: Vec<ChangeFileError>,
+    /// The pinned base tree the comparison read, kept open for a later
+    /// base-package inventory; `None` for an unborn base.
+    pub base_tree: Option<BaseTree>,
 }
 
 impl ChangeReport {
@@ -171,7 +177,8 @@ impl ChangeReport {
 /// sources are [`ChangeReport::errors`] instead.
 pub fn compare_changes(request: ChangeRequest<'_>) -> Result<ChangeReport, ChangeRequestError> {
     let checkout = ChangedCheckout::preflight(request.start, request.base.clone(), StatusPolicy::Symbols)?;
-    let sources = capture_changed_sources(&checkout, &request.selection)?;
+    let base_tree = BaseTree::open(&checkout)?;
+    let sources = capture_with_tree(&checkout, &request.selection, base_tree.as_ref())?;
     let root = checkout.root().to_path_buf();
     let eol = checkout.repo().eol_reader().map_err(|source| ChangeRequestError::observation(source, &root))?;
     let base = checkout.base().cloned().ok_or(ChangeRequestError::BaseNotPinned)?;
@@ -197,7 +204,7 @@ pub fn compare_changes(request: ChangeRequest<'_>) -> Result<ChangeReport, Chang
     }
     files.sort_by(|left, right| file_order(left).cmp(file_order(right)));
     errors.sort_by(|left, right| (&left.path, left.side as u8).cmp(&(&right.path, right.side as u8)));
-    Ok(ChangeReport { base, root, files, errors })
+    Ok(ChangeReport { base, root, files, errors, base_tree })
 }
 
 fn file_order(file: &FileComparison) -> &Path {
@@ -454,6 +461,7 @@ fn compare_unit(unit: Prepared, request: &ChangeRequest<'_>) -> Result<Option<Fi
                     formatting: false,
                 }),
                 current_source: Some(current),
+                base_source: None,
             }));
         }
         Prepared::Sides { base, current } => (base, current),
@@ -490,6 +498,7 @@ fn compare_unit(unit: Prepared, request: &ChangeRequest<'_>) -> Result<Option<Fi
         changes,
         file_level,
         current_source: current.map(|side| side.source),
+        base_source: base.map(|side| side.source),
     }))
 }
 

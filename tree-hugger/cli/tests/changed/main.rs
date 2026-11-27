@@ -2,7 +2,8 @@
 //! declarations, `--changed`) file selection: the parser surface, the base
 //! forms, the acceptance-table selection rows, Git failure exits, the empty-selection
 //! representations of every report mode, the cache shared with ordinary
-//! scans, and path spellings.
+//! scans, and path spellings; and `hug blast-radius`, which compares the
+//! same way.
 //!
 //! Every fixture repository is initialized on an explicit `main` branch and
 //! commits are created through the `git2` dev-dependency (no signing, no
@@ -12,6 +13,7 @@
 //! path can commit a tree that lacks it.
 
 mod bases;
+mod blast_radius;
 mod cache;
 mod declarations;
 mod empty;
@@ -120,6 +122,12 @@ pub fn db_in(temp: &Path) -> std::path::PathBuf {
 /// and config roots (gix reads user configuration), the database under
 /// `temp`, plain output, and no prompts.
 fn run_hug(temp: &Path, current_dir: &Path, args: &[&str]) -> Output {
+    run_hug_env(temp, current_dir, args, &[])
+}
+
+/// [`run_hug`] with `env` set last, so it can override the isolation
+/// defaults (for example `RAYON_NUM_THREADS`).
+pub fn run_hug_env(temp: &Path, current_dir: &Path, args: &[&str], env: &[(&str, &str)]) -> Output {
     let config = temp.join("isolation-config");
     let mut command = Command::new(biscuit_test_harness::bin_exe!("hug"));
     command
@@ -139,6 +147,9 @@ fn run_hug(temp: &Path, current_dir: &Path, args: &[&str]) -> Output {
         .env("NO_COLOR", "1")
         .env_remove("CLICOLOR_FORCE")
         .env("RAYON_NUM_THREADS", "2");
+    for (key, value) in env {
+        command.env(key, value);
+    }
     command.output().expect("run hug")
 }
 

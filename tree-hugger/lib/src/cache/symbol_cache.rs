@@ -505,6 +505,37 @@ impl SymbolCache {
         Ok((Some(CacheError::Contended(WRITE_ATTEMPTS)), source))
     }
 
+    /// Which of `names` (normalized) each of `sources` uses or imports,
+    /// from the stored use-name and import indexes, in the order of
+    /// `sources`. `None` when the store cannot answer for that source (no
+    /// stored analysis, no use-name index, an unusable store), so the
+    /// caller must analyze it; an empty list proves it uses none.
+    pub(crate) fn indexed_name_matches(&self, sources: &[&SourceFile], names: &[String]) -> Vec<Option<Vec<String>>> {
+        let unknown = || vec![None; sources.len()];
+        let Ok(store) = self.store() else { return unknown() };
+        let keys: Vec<Option<AnalysisKey>> = sources.iter().map(|source| self.analysis_key(source).ok()).collect();
+        let known: Vec<AnalysisKey> = keys.iter().flatten().copied().collect();
+        let (Ok(used), Ok(imported)) =
+            (store.lookup_used_names(&known, names), store.lookup_imported_names(&known, names))
+        else {
+            return unknown();
+        };
+        let mut answers: HashMap<AnalysisKey, Option<Vec<String>>> = HashMap::new();
+        for ((key, used), (_, imported)) in used.into_iter().zip(imported) {
+            let answer = match (used, imported) {
+                (super::store::NameMatch::Known(mut used), super::store::NameMatch::Known(imported)) => {
+                    used.extend(imported);
+                    used.sort_unstable();
+                    used.dedup();
+                    Some(used)
+                }
+                _ => None,
+            };
+            answers.insert(key, answer);
+        }
+        keys.into_iter().map(|key| key.and_then(|key| answers.get(&key).cloned().flatten())).collect()
+    }
+
     fn store(&self) -> Result<&Store, &StoreError> {
         self.store.get_or_init(|| Store::open(&self.path)).as_ref()
     }

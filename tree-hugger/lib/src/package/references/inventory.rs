@@ -1,0 +1,275 @@
+//! The package scope a dependent search covers, and the verified inventory
+//! of its sources.
+//!
+//! The scope is the nearest package of the invocation directory inside its
+//! checkout (workspace-only manifests are skipped), else the directory
+//! itself. Its inventory lists every eligible source under the scope root
+//! by the scanner's normal rules, every language, tests included, and
+//! leaves out nested packages and independent checkouts. Each source is read
+//! once, and those exact bytes are what every lookup of one report uses.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use rayon::prelude::*;
+
+use super::config::{CONFIG_FILES, ConfigFile, PackageConfig};
+use crate::analysis::counters::{count_base_inventory_walk, count_base_source_read};
+use crate::package::capture::BaseTree;
+use crate::package::checkout::{ChangeRequestError, CommittedEntry, CommittedEntryKind, GitPath};
+use crate::error::TreeHuggerError;
+use crate::file::source_file::{SourceFile, file_identity};
+use crate::package::manifest::{ManifestError, ManifestFacts, PackageBoundary, classify_package_root};
+use crate::package::tree_package::MANIFESTS;
+use crate::scanner::{HistoricalIgnores, SourceSelection};
+
+/// What bounds a [`PackageScope`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScopeKind {
+    /// A package manifest.
+    Package,
+    /// No enclosing package: the invocation directory.
+    Directory,
+}
+
+/// The source tree one dependent search covers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PackageScope {
+    pub kind: ScopeKind,
+    /// The scope's root directory, as a file identity.
+    pub root: PathBuf,
+    /// The package's declared name (`package.name`, `name`), else its
+    /// directory name; `None` for a directory scope.
+    pub name: Option<String>,
+    /// The manifest that made the root a package.
+    pub manifest: Option<PathBuf>,
+}
+
+impl PackageScope {
+    /// The nearest package of `start` at or below `checkout_root`, else a
+    /// directory scope at `start`.
+    ///
+    /// ## Errors
+    ///
+    /// A malformed or unreadable manifest on the way up, before any wider
+    /// directory is considered.
+    pub fn discover(start: &Path, checkout_root: &Path) -> Result<Self, ManifestError> {
+        let start = file_identity(start);
+        let checkout_root = file_identity(checkout_root);
+        for dir in start.ancestors() {
+            if !dir.starts_with(&checkout_root) {
+                break;
+            }
+            if let Some(PackageBoundary::Package { manifest, facts }) = classify_package_root(dir)? {
+                let declared = match facts {
+                    ManifestFacts::Cargo(cargo) => cargo.package.and_then(|package| package.name),
+                    ManifestFacts::Node(node) => node.name,
+                    _ => None,
+                };
+                let name = declared.or_else(|| dir.file_name().map(|name| name.to_string_lossy().into_owned()));
+                return Ok(Self { kind: ScopeKind::Package, root: dir.to_path_buf(), name, manifest: Some(manifest) });
+            }
+            if dir == checkout_root {
+                break;
+            }
+        }
+        Ok(Self { kind: ScopeKind::Directory, root: start, name: None, manifest: None })
+    }
+
+    /// Whether `path` (a file identity) belongs to this scope: under its
+    /// root, and in no nested package or independent checkout.
+    pub fn contains(&self, path: &Path) -> bool {
+        BoundaryCache::default().admits(&self.root, path)
+    }
+}
+
+/// Remembers which directories below a scope root start another package or
+/// checkout.
+#[derive(Default)]
+struct BoundaryCache {
+    boundaries: HashMap<PathBuf, bool>,
+}
+
+impl BoundaryCache {
+    fn admits(&mut self, root: &Path, path: &Path) -> bool {
+        if !path.starts_with(root) {
+            return false;
+        }
+        let mut dir = path.parent();
+        while let Some(current) = dir {
+            if current == root || !current.starts_with(root) {
+                return true;
+            }
+            let boundary = *self.boundaries.entry(current.to_path_buf()).or_insert_with(|| is_boundary(current));
+            if boundary {
+                return false;
+            }
+            dir = current.parent();
+        }
+        true
+    }
+}
+
+/// A directory holding any package manifest (workspace roots included) or a
+/// `.git` entry (another checkout or a submodule).
+fn is_boundary(dir: &Path) -> bool {
+    dir.join(".git").exists() || MANIFESTS.iter().any(|name| dir.join(name).is_file())
+}
+
+/// One captured source of the inventory.
+#[derive(Debug, Clone)]
+pub struct InventoryFile {
+    /// The file identity.
+    pub path: PathBuf,
+    pub source: SourceFile,
+}
+
+/// A source of the scope that could not be read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InaccessibleSource {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+/// Every eligible source of one scope, each read once.
+#[derive(Debug, Clone)]
+pub struct PackageInventory {
+    pub scope: PackageScope,
+    /// In path order.
+    pub files: Vec<InventoryFile>,
+    /// Sources the walk listed but that could not be read, in path order.
+    pub inaccessible: Vec<InaccessibleSource>,
+    /// The configuration files at the scope root.
+    pub config: PackageConfig,
+}
+
+impl PackageInventory {
+    /// Walks `scope` and reads each eligible source, taking the bytes of a
+    /// path in `captured` (for example a comparison's current sources)
+    /// instead of reading it again.
+    ///
+    /// ## Errors
+    ///
+    /// A walk error. Unreadable files are [`Self::inaccessible`].
+    pub fn capture(scope: PackageScope, mut captured: HashMap<PathBuf, SourceFile>) -> Result<Self, TreeHuggerError> {
+        let selection = SourceSelection { root: scope.root.clone(), ..SourceSelection::default() };
+        let mut boundaries = BoundaryCache::default();
+        let paths: Vec<PathBuf> = selection
+            .collect_identities()?
+            .into_iter()
+            .filter(|path| boundaries.admits(&scope.root, path))
+            .collect();
+        let reads: Vec<(PathBuf, Option<SourceFile>)> =
+            paths.into_iter().map(|path| { let reused = captured.remove(&path); (path, reused) }).collect();
+        let outcomes: Vec<Result<InventoryFile, InaccessibleSource>> = reads
+            .into_par_iter()
+            .map(|(path, reused)| match reused {
+                Some(source) => Ok(InventoryFile { path, source }),
+                None => match SourceFile::read(&path) {
+                    Ok(source) => Ok(InventoryFile { path, source }),
+                    Err(error) => Err(InaccessibleSource { path, message: error.to_string() }),
+                },
+            })
+            .collect();
+        let mut files = Vec::new();
+        let mut inaccessible = Vec::new();
+        for outcome in outcomes {
+            match outcome {
+                Ok(file) => files.push(file),
+                Err(error) => inaccessible.push(error),
+            }
+        }
+        let config = PackageConfig::read_live(&scope.root);
+        Ok(Self { scope, files, inaccessible, config })
+    }
+
+    /// The scope as the pinned base tree holds it: every regular file under
+    /// the scope root that the scanner's rules admit (by the base's ignore
+    /// files), outside directories that held another package manifest or a
+    /// submodule in the base, read from the tree, with the base's
+    /// configuration files. Paths join the checkout root, as compared base
+    /// paths do.
+    ///
+    /// ## Errors
+    ///
+    /// A tree walk, ignore-rule or object read failure. A base source that is
+    /// not UTF-8 is [`Self::inaccessible`].
+    pub fn capture_base(scope: PackageScope, tree: &BaseTree) -> Result<Self, ChangeRequestError> {
+        count_base_inventory_walk();
+        let snapshot = tree.snapshot();
+        let relative = scope.root.strip_prefix(tree.root()).unwrap_or(Path::new(""));
+        let prefix = git_path_of(relative)?;
+        let entries = snapshot.entries_under(prefix.as_ref()).map_err(|error| ChangeRequestError::BaseRead {
+            path: relative.display().to_string(),
+            source: error,
+        })?;
+        let native = |entry: &GitPath| entry.to_native_path().ok().map(|path| tree.root().join(path));
+        // Directories below the root that start another package or checkout.
+        let mut boundaries: Vec<PathBuf> = Vec::new();
+        for entry in &entries {
+            let Some(path) = native(&entry.path) else { continue };
+            let Some(dir) = path.parent() else { continue };
+            let names_manifest = path.file_name().is_some_and(|name| MANIFESTS.iter().any(|manifest| name == *manifest));
+            if matches!(entry.kind, CommittedEntryKind::Submodule) {
+                boundaries.push(path.clone());
+            } else if names_manifest && dir != scope.root {
+                boundaries.push(dir.to_path_buf());
+            }
+        }
+        let selection = SourceSelection { root: scope.root.clone(), ..SourceSelection::default() };
+        let mut ignores = HistoricalIgnores::capture(tree.root(), tree.common_dir(), &scope.root)?;
+        let mut files = Vec::new();
+        let mut inaccessible = Vec::new();
+        let mut config = PackageConfig::default();
+        for entry in entries {
+            if !matches!(entry.kind, CommittedEntryKind::File { .. }) {
+                continue;
+            }
+            let Some(path) = native(&entry.path) else { continue };
+            if boundaries.iter().any(|boundary| path.starts_with(boundary)) {
+                continue;
+            }
+            let config_name = path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .filter(|name| path.parent() == Some(scope.root.as_path()) && CONFIG_FILES.contains(name));
+            let admitted = selection.admits_deleted(&entry.path, snapshot, &mut ignores)?;
+            if config_name.is_none() && !admitted {
+                continue;
+            }
+            count_base_source_read();
+            let bytes = match snapshot.read_git_path(&entry.path).map_err(|error| ChangeRequestError::BaseRead {
+                path: entry.path.escaped(),
+                source: error,
+            })? {
+                CommittedEntry::Blob { bytes, .. } => bytes,
+                _ => continue,
+            };
+            if let Some(name) = config_name {
+                config.files.insert(name.to_string(), ConfigFile { path: path.clone(), bytes: bytes.clone() });
+            }
+            if !admitted {
+                continue;
+            }
+            match SourceFile::from_historical_bytes(path.clone(), bytes, None) {
+                Ok(source) => files.push(InventoryFile { path, source }),
+                Err(error) => inaccessible.push(InaccessibleSource { path, message: error.to_string() }),
+            }
+        }
+        files.sort_by(|left, right| left.path.cmp(&right.path));
+        Ok(Self { scope, files, inaccessible, config })
+    }
+}
+
+/// `relative` (checkout-relative) as a Git path; `None` for the root.
+fn git_path_of(relative: &Path) -> Result<Option<GitPath>, ChangeRequestError> {
+    if relative.as_os_str().is_empty() {
+        return Ok(None);
+    }
+    let text: Vec<String> = relative.iter().map(|part| part.to_string_lossy().into_owned()).collect();
+    GitPath::new(text.join("/").into_bytes()).map(Some).map_err(|error| ChangeRequestError::BaseRead {
+        path: relative.display().to_string(),
+        source: error,
+    })
+}

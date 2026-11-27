@@ -229,7 +229,11 @@ pub(crate) fn projections(index: &FileSymbolIndex, coverage: &Coverage) -> Proje
         .iter()
         .map(|record| (normalized(&record.identity.name), variant_code(&record.kind), variant_code(&record.scope)))
         .collect();
-    let imports = index.imports.iter().map(|import| (import.source.clone(), normalized(&import.name))).collect();
+    let imports = index
+        .imports
+        .iter()
+        .map(|import| (import.source.clone(), normalized(crate::package::references::imported_name(import))))
+        .collect();
     let exports = index.exports.iter().map(|export| normalized(&export.name)).collect();
     let impl_members = index
         .symbols

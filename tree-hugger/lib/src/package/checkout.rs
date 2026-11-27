@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 pub use sniff::SniffError;
 pub use sniff::filesystem::git::{
-    ChangedBase, CommittedEntry, CommittedTreeSnapshot, GitPath, GitRepo, ResolvedChangedBase,
+    ChangedBase, CommittedEntry, CommittedEntryKind, CommittedTreeSnapshot, GitPath, GitRepo, ResolvedChangedBase,
 };
 
 use crate::error::TreeHuggerError;
@@ -134,6 +134,14 @@ pub enum ChangeRequestError {
     /// The source selection itself failed (an invalid glob or a walk error).
     #[error(transparent)]
     Selection(#[from] TreeHuggerError),
+    /// The package manifest deciding the request's scope could not be read
+    /// or is malformed; no wider scope is tried.
+    #[error("could not decide the package scope: {source}")]
+    Scope {
+        /// The located manifest failure.
+        #[source]
+        source: crate::package::manifest::ManifestError,
+    },
     /// Capture was asked of an observation made with
     /// [`StatusPolicy::FileOnly`], which pins no base to read.
     #[error("the changed observation was made for file selection and pinned no base commit")]

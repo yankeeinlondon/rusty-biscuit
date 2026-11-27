@@ -7,6 +7,8 @@
 //! not declared below never compiles; `test_layout.rs` rejects one.
 
 mod adapter_tests;
+mod blast_depth;
+mod blast_radius;
 mod cache_store;
 mod cache_tests;
 mod change_compare;
@@ -20,6 +22,10 @@ mod manifest_loaders;
 mod phase1_diagnostics;
 mod phase6_neovim_query_reuse;
 mod query_compile;
+mod resolution_ecma;
+mod resolution_python;
+mod resolution_rust;
+mod resolution_support;
 mod resolver_tests;
 mod rule_registry_consistency;
 mod symbols_adapter;
@@ -74,6 +80,7 @@ mod symbols_visibility;
 mod test_layout;
 mod tree_file;
 mod tree_package;
+mod tsconfig_loader;
 
 #[path = "../support/language_cases.rs"]
 mod language_cases;

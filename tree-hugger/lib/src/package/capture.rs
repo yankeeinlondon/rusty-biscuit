@@ -88,22 +88,69 @@ pub fn capture_changed_sources(
     checkout: &ChangedCheckout,
     selection: &SourceSelection,
 ) -> Result<Vec<ChangedSource>, ChangeRequestError> {
-    let base = checkout.base().ok_or(ChangeRequestError::BaseNotPinned)?;
-    let snapshot = match &base.commit_id {
-        Some(id) => Some(
-            checkout
-                .repo()
-                .committed_tree_at(id)
-                .map_err(|error| ChangeRequestError::observation(error, checkout.lexical_root()))?,
-        ),
-        None => None,
-    };
+    let tree = BaseTree::open(checkout)?;
+    capture_with_tree(checkout, selection, tree.as_ref())
+}
+
+/// The pinned base commit's tree, opened once and shared by the changed
+/// capture and a later base-package inventory.
+#[derive(Debug, Clone)]
+pub struct BaseTree {
+    snapshot: std::sync::Arc<CommittedTreeSnapshot>,
+    /// The checkout root's file identity.
+    root: PathBuf,
+    common_dir: PathBuf,
+}
+
+impl BaseTree {
+    /// The tree of `checkout`'s pinned base, or `None` for an unborn base.
+    ///
+    /// ## Errors
+    ///
+    /// [`ChangeRequestError::BaseNotPinned`] for a file-only observation, and
+    /// a failure to open the commit.
+    pub fn open(checkout: &ChangedCheckout) -> Result<Option<Self>, ChangeRequestError> {
+        let base = checkout.base().ok_or(ChangeRequestError::BaseNotPinned)?;
+        let Some(id) = &base.commit_id else { return Ok(None) };
+        let snapshot = checkout
+            .repo()
+            .committed_tree_at(id)
+            .map_err(|error| ChangeRequestError::observation(error, checkout.lexical_root()))?;
+        Ok(Some(Self {
+            snapshot: std::sync::Arc::new(snapshot),
+            root: checkout.root().to_path_buf(),
+            common_dir: checkout.repo().common_dir().to_path_buf(),
+        }))
+    }
+
+    pub fn snapshot(&self) -> &CommittedTreeSnapshot {
+        &self.snapshot
+    }
+
+    /// The checkout root's file identity; base paths join onto it.
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(crate) fn common_dir(&self) -> &Path {
+        &self.common_dir
+    }
+}
+
+/// [`capture_changed_sources`] over an already opened base tree.
+pub(crate) fn capture_with_tree(
+    checkout: &ChangedCheckout,
+    selection: &SourceSelection,
+    tree: Option<&BaseTree>,
+) -> Result<Vec<ChangedSource>, ChangeRequestError> {
+    checkout.base().ok_or(ChangeRequestError::BaseNotPinned)?;
+    let snapshot = tree.map(|tree| tree.snapshot());
     let selected: HashSet<PathBuf> = selection.collect_identities()?.into_iter().collect();
     let explicit = selection.explicit_keys();
     let mut capture = Capture {
         checkout,
         selection,
-        snapshot: snapshot.as_ref(),
+        snapshot,
         ignores: None,
         reads: HashMap::new(),
     };

@@ -90,6 +90,14 @@ impl Analyzer {
         Ok(SourceFile::read_identified(file, self.language)?.experimental_semantics(self.experimental_semantics))
     }
 
+    /// The cache policy library searches use with this analyzer.
+    pub(crate) fn cache_policy(&self) -> tree_hugger::change::CachePolicy<'_> {
+        match &self.cache {
+            Some(cache) => tree_hugger::change::CachePolicy::Use(cache),
+            None => tree_hugger::change::CachePolicy::Disabled,
+        }
+    }
+
     /// [`analyze`](Self::analyze) over a source already [`read`](Self::read).
     pub(crate) fn analyze_source(&self, source: SourceFile, query: &SymbolQuery) -> Result<Analyzed, TreeHuggerError> {
         self.analyze_retaining(source, query).map(|(analyzed, _)| analyzed)

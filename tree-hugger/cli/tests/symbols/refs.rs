@@ -1,7 +1,7 @@
 //! `hug refs`: selecting one declaration (exact smart-case names, qualified
 //! and file-prefixed names, `--id`, locals), the ambiguity error, empty
 //! reports, the three directions, the versioned `--json` envelope, the text
-//! report, rejected flags and formats, the file-local boundary, and Rust
+//! report, rejected flags and formats, the package boundary, and Rust
 //! pattern names (no invented self-calls or declarations), parameter
 //! defaults and types (references, never parameters), and unreported
 //! declaration tokens (never suggestions).
@@ -32,8 +32,8 @@ function apply(xs: Array<() => void>) {
 }
 ";
 
-/// Another file calling `parse` by the same name: never a resolved caller
-/// of `app.ts`'s `parse`.
+/// Another file importing and calling `parse`: the import proves the call
+/// is a resolved caller of `app.ts`'s `parse`.
 const OTHER_TS: &str = "\
 import { parse } from './app';
 function main() { parse(); }
@@ -49,7 +49,7 @@ fn tool(n: u32) -> u32 {
 }
 ";
 
-const BOUNDARY: &str = "References are resolved within one file";
+const BOUNDARY: &str = "References are resolved within the declaration's package";
 
 fn scratch() -> Scratch {
     Scratch::new(&[("app.ts", APP_TS), ("other.ts", OTHER_TS), ("tools.rs", TOOLS_RS)])
@@ -65,11 +65,12 @@ fn refs_json(scratch: &Scratch, args: &[&str]) -> Value {
     json_of(&scratch.stdout(&full))
 }
 
-/// The listed rows of the report's one file as `(kind, written target,
-/// line:column, confidence)`.
+/// The listed rows of the declaration's file (always the first in `files`)
+/// as `(kind, written target, line:column, confidence)`.
 fn rows(json: &Value, key: &str) -> Vec<(String, String, String, String)> {
     let files = json["files"].as_array().expect("files");
-    assert_eq!(files.len(), 1, "one file: {json}");
+    assert!(!files.is_empty(), "the declaration's file: {json}");
+    assert_eq!(files[0]["file"], json["declaration"]["source"]["file_path"], "declaration's file first: {json}");
     files[0][key]
         .as_array()
         .unwrap_or_else(|| panic!("{key}"))
@@ -434,33 +435,130 @@ fn empty_reports_succeed_and_state_the_boundary() {
     assert!(text.contains(BOUNDARY), "{text}");
 }
 
-/// A same-named call in another file is never attached: `other.ts` imports
-/// and calls `parse`, and none of its occurrences appears in the report.
+/// A call in another file is listed only when its import proves it:
+/// `other.ts` imports `parse` from `./app` and its call is a resolved row,
+/// while `stray.ts` calls a same-named `parse` it never imports and is not
+/// listed at all.
 #[test]
-fn a_cross_file_same_name_call_is_never_a_resolved_reference() {
-    let scratch = scratch();
+fn a_cross_file_call_is_listed_only_when_its_import_proves_it() {
+    let scratch = Scratch::new(&[
+        ("app.ts", APP_TS),
+        ("other.ts", OTHER_TS),
+        ("stray.ts", "function main() { parse(); }\n"),
+        ("tools.rs", TOOLS_RS),
+    ]);
     let json = refs_json(&scratch, &["parse"]);
     let files: Vec<&str> = json["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
-    assert_eq!(files, vec!["app.ts"], "the import in other.ts is no declaration and its call is not listed");
-    assert!(
-        json["files"][0]["occurrences"]
-            .as_array()
-            .expect("occurrences")
-            .iter()
-            .all(|row| row["owner"]["qualified_name"].as_str().is_none_or(|owner| owner.starts_with("app.ts#")))
-    );
+    assert_eq!(files, vec!["app.ts", "other.ts"], "stray.ts proves nothing: {json}");
+    let resolved = &json["files"][1]["resolved"];
+    assert_eq!(resolved.as_array().expect("resolved").len(), 1, "{json}");
+    assert_eq!(resolved[0]["kind"], "Call");
+    assert_eq!(resolved[0]["written"], "parse");
+    assert_eq!(resolved[0]["owner"]["qualified_name"], "other.ts#main");
+    assert_eq!((resolved[0]["span"]["start"]["line"].as_u64(), resolved[0]["span"]["start"]["column"].as_u64()), (Some(2), Some(19)));
+    assert_eq!(resolved[0]["route"][0]["kind"], "import");
+    assert_eq!(resolved[0]["route"][0]["file"], "other.ts");
+    assert_eq!(json["scope"]["kind"], "directory", "no manifest: the scan root bounds the package: {json}");
+    assert_eq!(json["coverage"]["files_searched"], 4, "every source of the package: {json}");
+
     let callers = scratch.stdout(&["refs", "parse", "--callers"]);
-    assert!(!callers.contains("other.ts"), "{callers}");
+    assert!(callers.contains("Resolved (proven from other files of the package)"), "{callers}");
+    assert!(callers.contains("other.ts#main"), "{callers}");
+    assert!(!callers.contains("stray.ts"), "{callers}");
 }
 
-/// The envelope is versioned like the declaration reports' and ends with
+/// The package searched is the declaration's, whatever the scan covers or
+/// where `hug` runs: from the package's `src/` (which scans only
+/// `parse.ts`) and from the repository root alike, the caller in
+/// `pkg/lib/` is listed and the importer outside the package is not.
+#[test]
+fn the_package_searched_is_the_declarations_not_the_scans() {
+    let scratch = Scratch::new(&[
+        ("pkg/package.json", "{\"name\": \"pkg\"}\n"),
+        ("pkg/src/parse.ts", "export function parse(): number { return 0; }\n"),
+        ("pkg/lib/use.ts", "import { parse } from '../src/parse';\nexport function one() { return parse(); }\n"),
+        ("other/use.ts", "import { parse } from '../pkg/src/parse';\nexport function two() { return parse(); }\n"),
+    ]);
+    let from_src = scratch
+        .process(&["--json", "refs", "parse"])
+        .current_dir(scratch.repo.path().join("pkg/src"))
+        .output()
+        .expect("run hug");
+    let from_root = scratch.hug(&["--json", "refs", "parse", "pkg/src/parse.ts"]);
+    for (label, output) in [("pkg/src", from_src), ("root", from_root)] {
+        assert_eq!(output.status.code(), Some(0), "{label}: {}", stderr_of(&output));
+        let json = json_of(&String::from_utf8_lossy(&output.stdout));
+        assert_eq!(json["scope"]["kind"], "package", "{label}: {json}");
+        assert_eq!(json["scope"]["name"], "pkg", "{label}: {json}");
+        let files: Vec<&str> =
+            json["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
+        assert_eq!(files.len(), 2, "{label}: {json}");
+        assert!(files[1].ends_with("lib/use.ts"), "{label}: {files:?}");
+        assert_eq!(json["files"][1]["resolved"][0]["owner"]["qualified_name"].as_str().map(|name| name.ends_with("lib/use.ts#one")), Some(true), "{label}: {json}");
+        assert!(!json.to_string().contains("other/use.ts"), "{label}: outside the package: {json}");
+    }
+}
+
+/// `--callees` names the declaration each imported call resolves to in the
+/// package (`resolved_target`, with its route), and nothing for a call the
+/// package does not declare.
+#[test]
+fn callees_carry_the_package_declaration_they_resolve_to() {
+    let scratch = Scratch::new(&[
+        ("Cargo.toml", "[package]\nname = \"demo\"\n"),
+        ("src/lib.rs", "pub mod a;\npub mod b;\n"),
+        ("src/a.rs", "pub fn helper() -> u8 {\n    1\n}\n"),
+        ("src/b.rs", "use crate::a::helper;\n\npub fn run() -> u8 {\n    helper() + std::cmp::max(1, 2)\n}\n"),
+    ]);
+    let json = refs_json(&scratch, &["run", "--callees"]);
+    let rows = json["files"][0]["occurrences"].as_array().expect("occurrences");
+    let target_of = |written: &str| {
+        rows.iter()
+            .find(|row| row["target"]["qualified_name"].as_str().or(row["target"]["name"].as_str()) == Some(written))
+            .unwrap_or_else(|| panic!("no {written} row: {json}"))["resolved_target"]
+            .clone()
+    };
+    let helper = target_of("helper");
+    assert_eq!(helper["file"], "src/a.rs", "{json}");
+    assert_eq!(helper["qualified_name"], "src/a.rs#helper");
+    assert_eq!(helper["kind"], "Function");
+    assert_eq!(helper["route"][0]["kind"], "import");
+    assert_eq!(helper["route"][0]["file"], "src/b.rs");
+    assert!(target_of("std::cmp::max").is_null(), "outside the package: {json}");
+    assert_eq!(json["scope"]["name"], "demo");
+
+    let text = scratch.stdout(&["refs", "run", "--callees"]);
+    assert!(text.contains("Package searched: demo (.)."), "{text}");
+    // The package target replaces the file-local "Scoped to an import" note.
+    assert!(text.contains("Call helper 4:5 → src/a.rs#helper\n"), "{text}");
+    assert!(text.contains("Call std::cmp::max 4:26 — Unresolved (no binding"), "no target, the explanation stays: {text}");
+}
+
+/// A language without a package resolver searches no other file: the
+/// report names the scope and says why, and a same-named call in another
+/// Go file is not listed.
+#[test]
+fn a_language_without_a_resolver_searches_no_other_file() {
+    let scratch = Scratch::new(&[
+        ("a.go", "package main\n\nfunc helper() int { return 1 }\n\nfunc main() { helper() }\n"),
+        ("b.go", "package main\n\nfunc other() int { return helper() }\n"),
+    ]);
+    let json = refs_json(&scratch, &["helper"]);
+    let files: Vec<&str> = json["files"].as_array().expect("files").iter().map(|file| file["file"].as_str().expect("file")).collect();
+    assert_eq!(files, vec!["a.go"], "{json}");
+    assert_eq!(json["coverage"]["files_searched"], 0, "{json}");
+    assert_eq!(json["coverage"]["limits"], serde_json::json!(["cross_file_resolver_unavailable"]), "{json}");
+    assert_eq!(json["scope"]["kind"], "directory", "{json}");
+}
+
+/// The envelope carries its own report version (2) and ends with
 /// `errors`; an unreadable file is reported there with exit status 1.
 #[test]
 fn the_json_envelope_is_versioned_and_ends_with_errors() {
     let scratch = scratch();
     let stdout = scratch.stdout(&["--json", "refs", "parse", "app.ts"]);
     assert!(
-        stdout.starts_with(r#"{"report_schema_version":1,"schema_version":{"major":5,"minor":2},"root_dir":"#),
+        stdout.starts_with(r#"{"report_schema_version":2,"schema_version":{"major":5,"minor":2},"root_dir":"#),
         "{}",
         &stdout[..120.min(stdout.len())]
     );
@@ -469,10 +567,12 @@ fn the_json_envelope_is_versioned_and_ends_with_errors() {
     let keys: Vec<&str> = json.as_object().expect("object").keys().map(String::as_str).collect();
     let mut expected = vec![
         "boundary",
+        "coverage",
         "declaration",
         "direction",
         "errors",
         "files",
+        "scope",
         "report_schema_version",
         "root_dir",
         "schema_version",
@@ -2919,9 +3019,10 @@ fn check_java_single_segment_import(prefix: &str) {
 }
 
 /// `refs` over several files reads every file's declarations but analyzes
-/// occurrences only in the declaring file, from the same bytes: the report
-/// equals the one-file scan's, cold and warm, and no other file's cache
-/// entry gains reference evidence.
+/// occurrences in the declaring file from the same bytes, and in another
+/// file only when the package search selects it as a candidate (`other.ts`
+/// imports `parse`; `tools.rs` is another language): the report equals the
+/// one-file scan's, cold and warm.
 #[test]
 fn a_multi_file_scan_analyzes_evidence_only_in_the_declaring_file() {
     let scratch = scratch();
@@ -2929,13 +3030,16 @@ fn a_multi_file_scan_analyzes_evidence_only_in_the_declaring_file() {
     let single = stdout_of(single, &[]);
     crate::clear_cache(&scratch);
 
-    for (warm, counts) in [
-        (false, "cache: 0 hits, 1 partial hits, 3 misses; parsed 4 files"),
-        (true, "cache: 4 hits, 0 partial hits, 0 misses; parsed 0 files"),
+    // The package search's line counts its own work: warm, only the
+    // resolvers' per-run parse of the two TypeScript files remains.
+    for (warm, counts, package) in [
+        (false, "cache: 0 hits, 1 partial hits, 3 misses; parsed 4 files", "package search: 3 files searched; parsed 5 files"),
+        (true, "cache: 4 hits, 0 partial hits, 0 misses; parsed 0 files", "package search: 3 files searched; parsed 2 files"),
     ] {
         let output = scratch.hug(&["--json", "--verbose", "refs", "parse"]);
         assert_eq!(output.status.code(), Some(0), "warm={warm}: {}", stderr_of(&output));
         assert!(stderr_of(&output).contains(counts), "warm={warm}: {}", stderr_of(&output));
+        assert!(stderr_of(&output).contains(package), "warm={warm}: {}", stderr_of(&output));
         assert_eq!(stdout_of(output, &[]), single, "warm={warm}: the declaring file's report");
     }
 
@@ -2955,7 +3059,7 @@ fn a_multi_file_scan_analyzes_evidence_only_in_the_declaring_file() {
     evidence.sort();
     assert_eq!(
         evidence,
-        [("app.ts".to_string(), true), ("other.ts".to_string(), false), ("tools.rs".to_string(), false)]
+        [("app.ts".to_string(), true), ("other.ts".to_string(), true), ("tools.rs".to_string(), false)]
     );
 
     // Without the cache the declaring file is parsed once per phase.

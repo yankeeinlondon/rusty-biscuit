@@ -24,6 +24,8 @@ pub(crate) enum ChangedFlag {
     Changed,
     /// `--changed-files`.
     ChangedFiles,
+    /// `hug blast-radius --base`.
+    BlastBase,
 }
 
 impl ChangedFlag {
@@ -31,6 +33,7 @@ impl ChangedFlag {
         match self {
             Self::Changed => "--changed",
             Self::ChangedFiles => "--changed-files",
+            Self::BlastBase => "--base",
         }
     }
 }
@@ -59,7 +62,7 @@ impl ChangedRequest {
     /// The sniff base this request resolves against: the bare flag is
     /// omitted, exactly `head`, `upstream` and `default` are keywords, and
     /// any other token is an explicit Git reference.
-    fn base(&self) -> ChangedBase {
+    pub(crate) fn base(&self) -> ChangedBase {
         self.base
             .as_deref()
             .map_or(ChangedBase::Omitted, ChangedBase::from_token)
@@ -70,6 +73,7 @@ impl fmt::Display for ChangedRequest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let flag = self.flag.spelling();
         match &self.base {
+            None if self.flag == ChangedFlag::BlastBase => f.write_str("blast-radius"),
             None => f.write_str(flag),
             Some(token) => write!(f, "{flag}={token}"),
         }
@@ -146,7 +150,7 @@ pub(crate) fn compare(
 /// failure names neither, so both are added. A base keyword that cannot
 /// pick one commit says how to supply one instead, in the spelling of the
 /// flag the user gave.
-fn failure(error: &ChangeRequestError, request: &ChangedRequest) -> String {
+pub(crate) fn failure(error: &ChangeRequestError, request: &ChangedRequest) -> String {
     let flag = request.flag.spelling();
     match error {
         ChangeRequestError::NotARepository { start } => format!(

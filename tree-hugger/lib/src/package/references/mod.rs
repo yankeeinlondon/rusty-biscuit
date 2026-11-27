@@ -1,0 +1,455 @@
+//! [`package_references`]: the dependents of declarations within one
+//! package scope.
+//!
+//! A dependent is the innermost item or member (or a region without a
+//! declaration owner) whose code refers to a seed declaration, or whose
+//! `extends`/`implements` clause names it. Each is ranked by how strongly
+//! the evidence ties the written reference to the seed:
+//!
+//! - [`Tier::Established`]: the file-local lookup, or the package resolver,
+//!   binds it to the seed in the seed's own file;
+//! - [`Tier::Resolved`]: the package resolver proves an import, written
+//!   path or written receiver type binds it to the seed from another file;
+//! - [`Tier::NameOnly`]: the same normalized name, not proven, after the
+//!   exclusions below.
+//!
+//! A use is excluded when its file or the package resolver proves it binds
+//! elsewhere (to another declaration, to a binding with no record, or to
+//! nothing in the package), when an import of the seed's own file shadows
+//! it, when a call cannot name the seed's kind, or when an explicit `Type::`
+//! qualifier names another type. Rust, TypeScript/JavaScript and Python have
+//! package resolvers ([`resolver`]); other languages stay file-local plus
+//! name-only ([`DependentLimit::CrossFileResolverUnavailable`]).
+//!
+//! A removed seed's surviving uses are traced through the base package when
+//! one is given: a use is `dangling` when nothing binds it now and the base
+//! package bound it uniquely to the removed declaration.
+//!
+//! Candidate files come from the inventory's exact bytes: the store's
+//! use-name and import indexes answer which captured files can mention a
+//! seed, and only those are decoded with occurrences; a file the store
+//! cannot answer for is analyzed (filling the indexes), and with the cache
+//! disabled every file is analyzed and judged by the same rule, so every
+//! cache state gives the same report. User contract:
+//! `tree-hugger/docs/blast-radius.md`.
+
+pub mod config;
+pub(crate) mod ecma;
+pub mod inventory;
+pub(crate) mod python;
+pub mod resolver;
+pub(crate) mod rust;
+mod search;
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
+
+use serde::Serialize;
+
+use crate::change::CachePolicy;
+use crate::error::TreeHuggerError;
+use crate::shared::{ImportRecord, LimitReason, ProgrammingLanguage, SymbolId, SymbolKindV2, SymbolScope, TextSpan};
+
+pub use config::{ConfigFile, ConfigLimit, PackageConfig};
+pub use inventory::{InaccessibleSource, InventoryFile, PackageInventory, PackageScope, ScopeKind};
+pub use resolver::{ResolutionLimit, RouteKind, RouteStep};
+
+use resolver::ResolverFamily;
+use search::{LevelSeed, Side};
+
+/// Name-only dependents in at most this many files are listed; above it
+/// only their counts are, unless listing was requested.
+pub const NAME_ONLY_LIST_LIMIT: usize = 5;
+
+/// One declaration whose dependents are searched.
+#[derive(Debug, Clone)]
+pub struct ReferenceSeed {
+    /// The declaring file: its current identity, or for a removed
+    /// declaration the path it had in the base.
+    pub file: PathBuf,
+    pub language: ProgrammingLanguage,
+    /// The current declaration's ID; `None` for a removed declaration, which
+    /// nothing can bind to any more.
+    pub id: Option<SymbolId>,
+    pub name: String,
+    /// The in-file qualified name (`Point::norm`, `geo.Point.norm`).
+    pub qualified_name: String,
+    pub kind: SymbolKindV2,
+    pub scope: SymbolScope,
+    pub container_name: Option<String>,
+}
+
+/// One search over a captured inventory.
+#[derive(Debug, Clone, Copy)]
+pub struct PackageReferenceRequest<'a> {
+    pub inventory: &'a PackageInventory,
+    pub seeds: &'a [ReferenceSeed],
+    pub cache: CachePolicy<'a>,
+    /// List name-only dependents whatever the number of their files.
+    pub include_name_only: bool,
+    /// Steps to follow from each seed; 1 searches direct dependents only.
+    pub depth: NonZeroUsize,
+    /// The base package, rebuilt from the pinned base tree, through which
+    /// surviving uses of removed seeds are traced. `None` leaves those uses
+    /// name-only.
+    pub base: Option<&'a PackageInventory>,
+}
+
+/// How strongly a dependent's evidence ties it to the seed. Ordered
+/// strongest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier {
+    Established,
+    Resolved,
+    NameOnly,
+}
+
+/// What a piece of evidence is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EvidenceKind {
+    Call,
+    Usage,
+    Extends,
+    Implements,
+}
+
+/// One written reference.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EvidenceSite {
+    pub kind: EvidenceKind,
+    /// The reference as written (`parse`, `p.norm`, `Point::norm`).
+    pub written: String,
+    pub span: TextSpan,
+    /// The imports, re-exports and module paths a resolver followed to the
+    /// declaration, in order; empty for file-local evidence.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub route: Vec<RouteStep>,
+    /// Why a name-only site could not be proven, when a resolver said.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<ResolutionLimit>,
+}
+
+/// The declaration owning a dependent's evidence: the innermost item or
+/// member, never a local.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DependentOwner {
+    pub id: SymbolId,
+    pub name: String,
+    /// The in-file qualified name.
+    pub qualified_name: String,
+    pub kind: SymbolKindV2,
+}
+
+/// One dependent of a seed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Dependent {
+    pub tier: Tier,
+    /// Steps from the seed; direct dependents are 1.
+    pub distance: usize,
+    /// A surviving use of a removed declaration: nothing binds it now, and
+    /// the base package bound it uniquely to the removed declaration.
+    pub dangling: bool,
+    /// The dependent's file identity.
+    pub path: PathBuf,
+    /// `None` for code without a declaration owner (file-level code, an
+    /// anonymous callable, an initializer).
+    pub owner: Option<DependentOwner>,
+    /// The owner's declaration span, or the ownerless region's span.
+    pub span: TextSpan,
+    /// Distinct sites, in source order.
+    pub evidence: Vec<EvidenceSite>,
+}
+
+/// The name-only evidence of one seed, whether or not it is listed.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize)]
+pub struct NameOnlyCount {
+    /// Distinct reference sites.
+    pub occurrences: usize,
+    pub files: usize,
+}
+
+/// A known gap in one seed's search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependentLimit {
+    /// No import or path resolver exists for the seed's language yet, so a
+    /// reference from another file is at best `name_only`.
+    CrossFileResolverUnavailable,
+    /// Uses of a member through a value (`p.norm()`) are tied to the member
+    /// only where the receiver's type is written; the rest are at best
+    /// `name_only`.
+    MemberAccessUnresolved,
+    /// Package configuration the resolver could not use limited the search
+    /// (see [`PackageReferenceReport::config_limits`]).
+    ResolverConfigLimited,
+}
+
+/// The dependents of one seed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SeedDependents {
+    /// In order of distance, tier, path, owner position and owner ID.
+    /// Name-only dependents are present only when `name_only_listed`.
+    pub dependents: Vec<Dependent>,
+    pub name_only: NameOnlyCount,
+    /// Whether the name-only dependents are in `dependents`.
+    pub name_only_listed: bool,
+    pub limits: Vec<DependentLimit>,
+}
+
+/// A captured file whose evidence was withheld.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LimitedFile {
+    pub path: PathBuf,
+    pub reasons: Vec<LimitReason>,
+}
+
+/// What [`package_references`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PackageReferenceReport {
+    /// One entry per request seed, in request order.
+    pub seeds: Vec<SeedDependents>,
+    /// Captured files in the scope.
+    pub files_searched: usize,
+    /// Candidate files that parsed only with recovery: they contribute no
+    /// evidence. In path order.
+    pub limited_files: Vec<LimitedFile>,
+    /// Scope sources that could not be read or analyzed, in path order.
+    pub inaccessible: Vec<InaccessibleSource>,
+    /// Package configuration that limited a resolver, current side first.
+    pub config_limits: Vec<ConfigLimit>,
+}
+
+/// Searches `request.inventory` for the dependents of each seed, up to
+/// `request.depth` steps.
+///
+/// ## Errors
+///
+/// None today: a source that cannot be analyzed is
+/// [`PackageReferenceReport::inaccessible`], and unusable configuration is
+/// [`PackageReferenceReport::config_limits`].
+pub fn package_references(request: PackageReferenceRequest<'_>) -> Result<PackageReferenceReport, TreeHuggerError> {
+    let inventory = request.inventory;
+    let mut report = PackageReferenceReport {
+        seeds: vec![SeedDependents::default(); request.seeds.len()],
+        files_searched: inventory.files.len(),
+        limited_files: Vec::new(),
+        inaccessible: inventory.inaccessible.clone(),
+        config_limits: Vec::new(),
+    };
+    if request.seeds.is_empty() {
+        return Ok(report);
+    }
+    let families: BTreeSet<ResolverFamily> = request.seeds.iter().filter_map(|seed| ResolverFamily::of(seed.language)).collect();
+    let removed: BTreeSet<ResolverFamily> = request
+        .seeds
+        .iter()
+        .filter(|seed| seed.id.is_none())
+        .filter_map(|seed| ResolverFamily::of(seed.language))
+        .collect();
+    let mut current = Side::build(inventory, request.cache, &families);
+    let base = request.base.filter(|_| !removed.is_empty()).map(|base| Side::build(base, request.cache, &removed));
+
+    let level_seeds: Vec<LevelSeed> = request
+        .seeds
+        .iter()
+        .map(|seed| {
+            let side = if seed.id.is_none() { base.as_ref().unwrap_or(&current) } else { &current };
+            LevelSeed { seed: seed.clone(), aliases: exposed_names(side, seed) }
+        })
+        .collect();
+    let first = search::search_level(&mut current, base.as_ref(), &level_seeds);
+    absorb(&mut report, first.limited, first.inaccessible);
+    for (position, seed) in request.seeds.iter().enumerate() {
+        let mut found = search::settle(seed, &first.sites[position], request.include_name_only);
+        found.limits = search::limits(seed, &current);
+        report.seeds[position] = found;
+    }
+    if request.depth.get() > 1 {
+        deepen(&mut current, &mut report, request.seeds, &first.sites, request.depth.get());
+    }
+    for found in &mut report.seeds {
+        search::order(&mut found.dependents);
+    }
+    report.config_limits = current.config_limits();
+    if let Some(base) = &base {
+        for limit in base.config_limits() {
+            if !report.config_limits.contains(&limit) {
+                report.config_limits.push(limit);
+            }
+        }
+    }
+    report.limited_files.sort_by(|left, right| left.path.cmp(&right.path));
+    report.inaccessible.sort_by(|left, right| left.path.cmp(&right.path));
+    Ok(report)
+}
+
+/// A package declaration a reference was proven to bind to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedTarget {
+    pub path: PathBuf,
+    pub id: SymbolId,
+    /// The in-file qualified name.
+    pub qualified_name: String,
+    pub kind: SymbolKindV2,
+    /// The declaration's span.
+    pub span: TextSpan,
+    pub route: Vec<RouteStep>,
+}
+
+/// The package declarations the occurrences of the inventory file at `path`
+/// are proven to bind to, by occurrence span, in source order. An occurrence
+/// bound within its own file, or one no resolver proves, has no entry; a
+/// language without a package resolver yields none.
+pub fn package_targets(inventory: &PackageInventory, path: &std::path::Path, cache: CachePolicy<'_>) -> Vec<(TextSpan, ResolvedTarget)> {
+    let Some(language) = inventory.files.iter().find(|file| file.path == path).map(|file| file.source.language()) else {
+        return Vec::new();
+    };
+    let families: BTreeSet<ResolverFamily> = ResolverFamily::of(language).into_iter().collect();
+    let mut side = Side::build(inventory, cache, &families);
+    search::file_targets(&mut side, path)
+}
+
+/// The other names `seed` is reachable by on its side.
+fn exposed_names(side: &Side<'_>, seed: &ReferenceSeed) -> Vec<String> {
+    let Some(resolver) = ResolverFamily::of(seed.language).and_then(|family| side.resolvers.get(&family)) else {
+        return Vec::new();
+    };
+    let target = resolver::Target { path: seed.file.clone(), qualified_name: seed.qualified_name.clone() };
+    resolver.exposed_names(&target).into_iter().filter(|name| *name != seed.name).collect()
+}
+
+fn absorb(report: &mut PackageReferenceReport, limited: Vec<LimitedFile>, inaccessible: Vec<InaccessibleSource>) {
+    for file in limited {
+        if !report.limited_files.iter().any(|known| known.path == file.path) {
+            report.limited_files.push(file);
+        }
+    }
+    for file in inaccessible {
+        if !report.inaccessible.iter().any(|known| known.path == file.path) {
+            report.inaccessible.push(file);
+        }
+    }
+}
+
+/// One owner reached at a search level.
+struct Reached {
+    tier: Tier,
+    owner: Option<DependentOwner>,
+    owner_seed: Option<ReferenceSeed>,
+    path: PathBuf,
+    region: TextSpan,
+    evidence: Vec<EvidenceSite>,
+}
+
+/// Follows proven edges from each seed's direct dependents, breadth first,
+/// to `depth` steps. An owner is reported once, at its shortest distance,
+/// with the strongest of the weakest tiers along its shortest paths.
+/// Name-only evidence and code without an owner are never expanded, and an
+/// edge back to the seed is not followed again.
+fn deepen(current: &mut Side<'_>, report: &mut PackageReferenceReport, seeds: &[ReferenceSeed], first: &[Vec<search::RawSite>], depth: usize) {
+    struct Walk {
+        root: search::OwnerKey,
+        visited: HashMap<search::OwnerKey, usize>,
+        frontier: Vec<(ReferenceSeed, Tier)>,
+    }
+    let mut walks: Vec<Walk> = Vec::new();
+    for (seed, sites) in seeds.iter().zip(first) {
+        let root = (seed.file.clone(), seed.id.as_ref().map(|id| id.0.clone()), 0);
+        let mut visited = HashMap::new();
+        visited.insert(root.clone(), 0);
+        let mut best: BTreeMap<search::OwnerKey, (Tier, ReferenceSeed)> = BTreeMap::new();
+        for site in sites.iter().filter(|site| site.tier != Tier::NameOnly) {
+            let key = search::owner_key(&site.path, site.owner.as_ref(), &site.region);
+            if key == root {
+                continue;
+            }
+            visited.insert(key.clone(), 1);
+            if let Some(owner_seed) = &site.owner_seed {
+                let entry = best.entry(key).or_insert((site.tier, owner_seed.clone()));
+                entry.0 = entry.0.min(site.tier);
+            }
+        }
+        let frontier = best.into_values().map(|(tier, seed)| (seed, tier)).collect();
+        walks.push(Walk { root, visited, frontier });
+    }
+    for distance in 2..=depth {
+        let mut level: Vec<LevelSeed> = Vec::new();
+        let mut owners: Vec<(usize, Tier)> = Vec::new();
+        for (walk_at, walk) in walks.iter().enumerate() {
+            for (seed, tier) in &walk.frontier {
+                level.push(LevelSeed { seed: seed.clone(), aliases: exposed_names(current, seed) });
+                owners.push((walk_at, *tier));
+            }
+        }
+        if level.is_empty() {
+            break;
+        }
+        let found = search::search_level(current, None, &level);
+        absorb(report, found.limited, found.inaccessible);
+        let mut reached: Vec<BTreeMap<search::OwnerKey, Reached>> = (0..walks.len()).map(|_| BTreeMap::new()).collect();
+        for ((walk_at, parent_tier), sites) in owners.into_iter().zip(found.sites) {
+            let walk = &walks[walk_at];
+            for site in sites.into_iter().filter(|site| site.tier != Tier::NameOnly) {
+                let key = search::owner_key(&site.path, site.owner.as_ref(), &site.region);
+                if key == walk.root || walk.visited.get(&key).is_some_and(|&at| at < distance) {
+                    continue;
+                }
+                // The weakest edge bounds a path; of equally short paths the
+                // strongest bound wins.
+                let tier = site.tier.max(parent_tier);
+                let entry = reached[walk_at].entry(key).or_insert_with(|| Reached {
+                    tier,
+                    owner: site.owner.clone(),
+                    owner_seed: site.owner_seed.clone(),
+                    path: site.path.clone(),
+                    region: site.region.clone(),
+                    evidence: Vec::new(),
+                });
+                entry.tier = entry.tier.min(tier);
+                if !entry.evidence.iter().any(|known| known.span == site.site.span && known.kind == site.site.kind) {
+                    entry.evidence.push(site.site);
+                }
+            }
+        }
+        for (walk_at, found) in reached.into_iter().enumerate() {
+            let walk = &mut walks[walk_at];
+            walk.frontier.clear();
+            for (key, reached) in found {
+                walk.visited.insert(key, distance);
+                if let Some(seed) = &reached.owner_seed {
+                    walk.frontier.push((seed.clone(), reached.tier));
+                }
+                report.seeds[walk_at].dependents.push(Dependent {
+                    tier: reached.tier,
+                    distance,
+                    dangling: false,
+                    path: reached.path,
+                    owner: reached.owner,
+                    span: reached.region,
+                    evidence: reached.evidence,
+                });
+            }
+        }
+    }
+}
+
+/// The name an import brings in from its source: the original name of an
+/// aliased import (`parse` in `use a::parse as p`, `import { parse as p }`),
+/// else the bound name. Both the store's import index and the in-memory
+/// candidate rule use it, so cached and uncached runs pick the same files.
+pub(crate) fn imported_name(import: &ImportRecord) -> &str {
+    if import.alias.is_some()
+        && let Some(original) = import.symbol.qualified_name.as_deref()
+    {
+        let last = original.rsplit("::").next().unwrap_or(original);
+        let last = last.rsplit('.').next().unwrap_or(last);
+        if !last.is_empty() {
+            return last;
+        }
+    }
+    &import.name
+}
+

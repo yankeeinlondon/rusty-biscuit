@@ -227,7 +227,8 @@ fn strictly_ascending<T: Ord>(values: &[T]) -> bool {
 pub(crate) struct Projections {
     /// `(normalized name, kind code, scope code)` of every stored declaration.
     pub(crate) declarations: Vec<(String, i64, i64)>,
-    /// `(source as written, imported name)`.
+    /// `(source as written, imported name)`; an aliased import's original
+    /// name, not its alias.
     pub(crate) imports: Vec<(Option<String>, String)>,
     /// Exported names (items and members only).
     pub(crate) exports: Vec<String>,
@@ -708,13 +709,22 @@ impl Store {
 
     /// Which of `names` the use-name index of each of `keys` holds, in the
     /// order of `keys`.
-#[cfg_attr(not(test), allow(dead_code, reason = "the inventory, collection and name-lookup API is consumed from the blast-radius report on"))]
     pub(crate) fn lookup_used_names(
         &self,
         keys: &[AnalysisKey],
         names: &[String],
     ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
         self.lookup(schema::Projection::Used, keys, names)
+    }
+
+    /// Which of `names` the import index (imported names, not aliases) of
+    /// each of `keys` holds, in the order of `keys`.
+    pub(crate) fn lookup_imported_names(
+        &self,
+        keys: &[AnalysisKey],
+        names: &[String],
+    ) -> Result<Vec<(AnalysisKey, NameMatch)>, StoreError> {
+        self.lookup(schema::Projection::Import, keys, names)
     }
 
     /// Which of `names` the declaration index of each of `keys` holds, in

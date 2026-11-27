@@ -9,8 +9,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, TransactionBehavior};
 use super::{APPLICATION_ID, BUSY_TIMEOUT, LAYOUT_VERSION, StoreError};
 
 /// The layout of every projection's rows and digest. A marker of another
-/// revision is not trusted.
-pub(super) const PROJECTION_REVISION: i64 = 1;
+/// revision is not trusted. Revision 2: an aliased import's row holds the
+/// original name, not the alias.
+pub(super) const PROJECTION_REVISION: i64 = 2;
 
 /// A projection table. The discriminant is its stored code in
 /// `projection.projection`.
