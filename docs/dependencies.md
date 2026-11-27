@@ -218,7 +218,8 @@
 - `tree-hugger` adds a local `sniff` edge with `default-features = false`
   (2026-11-26) for the changed-file checkout and changed-source capture, and
   a direct `jsonc-parser` 0.33 edge for its strict `package.json` loader
-  (already in the graph through sniff, so no new package). Library fixtures
+  and its `tsconfig.json`/`jsconfig.json` loader (already in the graph through
+  sniff, so no new package). Library fixtures
   add the same dev-only `git2`/`libgit2-sys` pins as the CLI.
   `tree-hugger-cli`'s changed-file selection now goes through the library; its
   own `sniff` edge remains for stats package discovery. See

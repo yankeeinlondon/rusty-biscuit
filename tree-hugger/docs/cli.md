@@ -9,6 +9,7 @@ detailed contract of its own, this page summarizes it and links to it.
 hug symbols                                   # every declaration in the nearest package
 hug functions --in Widget --undocumented      # undocumented members of Widget
 hug refs parse --callers 'src/**'             # who calls `parse`
+hug blast-radius --base default               # this branch's changes and their dependents
 hug lint 'src/**/*.rs'                        # lint and syntax diagnostics
 hug god-files --high-risk                     # files that most need splitting
 ```
@@ -29,7 +30,8 @@ Then enable shell completions (see [completions](#completions)).
 | `types` | List type definitions (structs, unions, enums, classes, interfaces, traits, type aliases) |
 | `symbols` | List all discovered symbols (locals hidden unless `--all-scopes`) |
 | `classes` | List classes, structs, interfaces and traits with members partitioned by static/instance |
-| `refs` | List the references to one declaration within its file, or its callers or callees |
+| `refs` | List the references to one declaration within its package, or its callers or callees |
+| `blast-radius` | List the declarations changed against a Git base and what depends on them in the same package |
 | `imports` | List imported symbols |
 | `lint` | Run lint and syntax diagnostics |
 | `god-files` | Identify oversized source files that are strong candidates for refactoring |
@@ -355,22 +357,94 @@ hug refs --id <ID> --callees 'src/**'                     # calls its body makes
   record ID instead, and then every value is a file filter.
 - A name matching several declarations is an error (exit 1) listing each
   one's location and ID; an unknown name or ID is an empty report.
-- References are resolved within one file, so a caller in another file is
-  never listed, even under the same name. Every report says so.
+- The declaration's own file is read with its file-local scope rules
+  (`Established` rows and name-only suggestions). Its **package** (the
+  nearest package of the declaring file, whatever directory you run from;
+  outside Git, within the scanned directory) is then searched with the
+  package resolvers of Rust, TypeScript, JavaScript and Python: a
+  reference another file is proven to make is a `Resolved` row, and a
+  callee row names the package declaration a resolver proves it calls
+  (`→ src/math.ts#add`), in place of the file-local explanation. A
+  same-named use another file does not prove is never listed. Every report states this boundary and the scope searched.
 - TypeScript type-only imports do not compete with same-named local value
   declarations: `import type { F }` and `function F() { F(); }` report an
   established local self-call; an `F` type annotation still names the import.
 - Text and `--json` only; `--exclude-files`, `--language` and `--no-cache`
   work as for the other commands.
-- Only the declaring file's occurrences are analyzed: the other files are
-  read for their declarations alone, so their stored analyses stay small.
+- The selection reads every scanned file for its declarations alone; the
+  package search then decodes occurrences only for the package files that
+  can mention the declaration.
 
 `hug refs --id` matches equivalent Rust raw/NFC and TypeScript/JavaScript
 escaped identifier spellings while displaying the token as written. Imported
-string export names decode as one name; file-local resolution still supplies
-no external declaration ID.
+string export names decode as one name.
 
 The full contract is in [`hug refs` in full](./references/hug-refs.md).
+
+## blast-radius
+
+`hug blast-radius` compares the package you run it in with a Git base,
+lists every declaration that was added, removed or modified, and for each
+one the declarations and code regions of the same package that refer to it:
+
+```bash
+hug blast-radius                                    # uncommitted changes and their dependents
+hug blast-radius --base default                     # this branch's work against the remote's default branch
+hug blast-radius --base main --change modified --class signature
+hug blast-radius --base upstream 'src/**' --json
+```
+
+```text
+$ hug --plain blast-radius
+Base: HEAD at 4def73f
+Scope: package demo (.); references from other packages are not searched.
+
+Modified (signature)
+  public function parse(text: &str, strict: bool) -> usize  src/parse.rs:1:1
+    established
+      - src/parse.rs#run 5:1 — Call parse 6:5
+    resolved
+      - src/cli.rs#main 3:1 — Call parse 4:5
+
+1 change (1 declaration, 0 file-level); 2 dependents listed, 3 files searched.
+```
+
+`established` dependents are bound to the declaration in its own file;
+`resolved` ones are proven from another file by import, path or written
+receiver-type resolution (Rust, TypeScript, JavaScript and Python);
+`name_only` ones share its name but are not proven. A surviving use of a
+removed declaration is marked `dangling`.
+
+| Option | Effect |
+|--------|--------|
+| `FILTER...` | File path, glob or symbol-name filters, as for `symbols`; they select the changes reported, never the files searched for dependents |
+| `--base <BASE>` | Compare against `head` (uncommitted changes, the default), `upstream`, `default`, or any local ref, tag or commit; a space or `=` both work |
+| `--change added\|removed\|modified` | Keep only this kind of symbol change (repeatable); drops file-level entries |
+| `--class signature\|body\|docs\|formatting` | Keep only modified declarations with this class (repeatable); `formatting` needs `--include formatting-changes` |
+| `--include formatting-changes` | Also report edits that change only whitespace or ordinary comments |
+| `--include name-only` | List every name-only dependent, not just when they span at most five files |
+| `--no-dependents` | Report the changes only; no package is searched |
+| `--depth <N>` | Follow proven dependents up to `N` steps (a positive integer; default `1`); each owner is listed once, at its shortest distance |
+| `--jsonl` | One self-contained JSON object per change (errors on stderr) |
+| `--count` | Print only the number of reported changes, file-level entries included; no package is searched |
+| `--exported`, `--exclude-symbols` and the [selectors](#selectors) `--file`, `--name`, `--exact`, `--kind`, `--scope`, `--all-scopes`, `--visibility`, `--in`, `--exclude-tests`, `--tests-only`, `--undocumented`, `--deprecated`, `--async`, `--returns`, `--param-type`, `--min-params` | Keep only the declarations they select, matched on the current record (the base record for a removal); any of them drops file-level entries |
+| `--exclude-files`, `--language`, `--no-cache` | As for the other commands; `--language` narrows the changes, not the search |
+
+The output is the listing, `--json`, `--jsonl` or `--count`; choose at most
+one. `--plain` removes styles, hyperlinks and wrapping from the listing.
+`--json-full` is rejected, as are `--class formatting` without
+`--include formatting-changes`, `--include name-only` or `--depth` with
+`--count` or `--no-dependents`, and a `--depth` that is not a positive
+integer (all exit `2`).
+
+The command exits `0` for any report, including an empty one; `1` when Git,
+the base or a package manifest fails (nothing is written to stdout), or
+when a changed source could not be analyzed (the other changes are still
+written, with the errors last in `--json` and on stderr otherwise); and `2`
+for an argument error.
+
+[Blast Radius](./blast-radius.md) has the scope rules, every filter, the
+tiers, evidence and exclusions, the JSON shape, ordering and the limits.
 
 ## imports
 
@@ -626,7 +700,7 @@ hug completions powershell >> $PROFILE                      # PowerShell
 | Status | Meaning |
 |--------|---------|
 | `0` | Success, including an empty selection and a reader that closed early (`hug … \| head`) |
-| `1` | A file could not be analyzed, `lint` found an error-severity diagnostic, a `hug cache` subcommand failed, `refs` matched several declarations, a ctags record was skipped, Git or package discovery failed, or stdout could not be written (`error: cannot write output`) |
+| `1` | A file could not be analyzed, `lint` found an error-severity diagnostic, a `hug cache` subcommand failed, `refs` matched several declarations, a ctags record was skipped, Git or package discovery failed (including a malformed manifest for `blast-radius`), or stdout could not be written (`error: cannot write output`) |
 | `2` | Invalid usage, such as conflicting options |
 
 A command that fails prints one `error: <message>` line on stderr, with any
@@ -646,6 +720,7 @@ exact rules for the declaration commands.
 
 - [Symbol Reports](./symbol-reports.md): the declaration commands' full contract
 - [Scope-Aware References](./references.md): occurrences, confidence and `hug refs`
+- [Blast Radius](./blast-radius.md): changed declarations and their dependents, `hug blast-radius`
 - [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md): per-language kinds and visibility
 - [Symbol Records](./symbol-records.md): the JSON record fields
 - [Tree Hugger's Persistent Symbol Cache](./cache-design.md): the database behind `--no-cache` and `hug cache`

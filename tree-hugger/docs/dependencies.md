@@ -37,8 +37,10 @@ library and no longer names sniff.
 The library's strict `package.json` loader (`package::manifest`) uses
 `jsonc-parser` 0.33 for its ranged AST, with every parser extension
 (comments, trailing commas, loose keys) disabled so only standard JSON loads,
-and duplicate keys rejected with their location. It was already in the
-workspace graph through sniff, so it adds no package.
+and duplicate keys rejected with their location. The TypeScript resolver's
+`tsconfig.json`/`jsconfig.json` loader uses the same AST with comments and
+trailing commas allowed, as TypeScript reads those files. It was already in
+the workspace graph through sniff, so it adds no package.
 
 Changed-file fixtures in both the CLI and the library use `git2` 0.20.3 with
 default features off as a dev-dependency for commits, gitlinks, branch

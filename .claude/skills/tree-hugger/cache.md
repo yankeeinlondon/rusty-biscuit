@@ -120,7 +120,11 @@ file is the implementation map and the invariants.
   canonical row encoding). Triggers delete the marker on any row
   insert/update/delete, so the writer must insert the marker **after** the
   rows; `lookup_*_names` answers `NameMatch::Unknown` for any missing,
-  stale or mismatched marker.
+  stale or mismatched marker. `import_name` holds the *original* name of a
+  renamed import (`package::references::imported_name`), so blast radius
+  can follow aliases; changing what a projection holds means raising
+  `PROJECTION_REVISION` (`cache/store/schema.rs`), which makes every older
+  marker read as `Unknown` until the file is rewritten.
 - **Database identity before change.** `connect_verified` checks
   `application_id` and `user_version` before WAL or any write; a foreign,
   unknown-layout, corrupt or locked file is a `StoreError` and stays

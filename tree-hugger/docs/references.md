@@ -56,7 +56,8 @@ Asking for the function by its qualified name finds only the first call in
 ```text
 $ hug refs 'src/lib.rs#parse' 'src/**'
 References to private function parse(text: &str) -> usize src/lib.rs:3:1
-References are resolved within one file: only the declaration's own file is searched, so a caller in another file is never listed, even when it uses the same name.
+References are resolved within the declaration's package: its own file by file-local lookup, and the package's other files by import and path resolution for Rust, TypeScript, JavaScript and Python. A same-named use another file does not prove is never listed.
+Directory searched: . (no enclosing package).
 
 Established (Scoped to this declaration)
   src/lib.rs#run 7:1
@@ -192,14 +193,23 @@ is `Complete`. `Complete` is never inferred from "nothing was found".
 [Coverage and limitation reasons](references/coverage.md) lists every
 reason.
 
-### Why results are file-local
+### Occurrences are file-local; `hug refs` is package-wide
 
-Resolution never leaves the file. Following an import into another file
-would mean resolving modules, packages and build configuration, which the
-syntax of one file cannot settle. So a name bound to an import is `Scoped`
-to that import, with no ID, and only the declaration's own file can
-reference a declaration. Every `hug refs` report states this boundary, even
-an empty one.
+An occurrence is resolved from one file's syntax alone. A name bound to an
+import is `Scoped` to that import, with no ID, because following the import
+into another file means resolving modules, packages and build configuration,
+which one file cannot settle.
+
+`hug refs` and [`hug blast-radius`](blast-radius.md) go one step further.
+They find the declaration's package (the nearest `Cargo.toml`,
+`package.json` or `pyproject.toml` above its file) and, for Rust,
+TypeScript, JavaScript and Python, follow each import, re-export and module
+path of the package's other files to the declaration it names. A use in
+another file is listed only when that route proves it; a same-named use
+that the route does not prove is never listed. Every `hug refs` report
+states this boundary, even an empty one.
+[Package resolution](references/language-support.md#package-resolution)
+lists the forms each language follows.
 
 ### Which languages resolve
 

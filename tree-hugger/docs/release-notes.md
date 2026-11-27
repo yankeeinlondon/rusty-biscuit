@@ -4,6 +4,35 @@ Changes to Tree Hugger that alter what it reports or how its output looks,
 newest first. Each note shows the change with a before/after example where
 the output changed; the linked pages describe the current behavior.
 
+## References followed through the package
+
+- **`hug refs` searches the declaration's package**, not only its file. For
+  Rust, TypeScript, JavaScript and Python a use in another file is listed
+  when its import, re-export or module path proves it; a same-named use that
+  nothing proves is still never listed. With `src/other.ts` importing and
+  calling `parse` from `./app`:
+
+  ```text
+  before: (no rows from src/other.ts)
+  after:  Resolved (proven from other files of the package)
+            other.ts#main 2:1
+              - Call parse 2:19
+  ```
+
+  The boundary line changed, a scope line follows it, and a `--callees` row
+  a resolver proves names its target (`→ src/a.rs#helper`). `--json` is
+  report version 2: `scope`, a top-level `coverage`, `resolved` rows, and
+  `resolved_target` on callee rows. `--verbose` adds a `package search:`
+  line. See [`hug refs`](./references/hug-refs.md#the-package-boundary).
+- **`hug blast-radius` proves cross-file dependents** (`resolved`), marks a
+  surviving use of a removed declaration `dangling`, and follows proven
+  dependents with `--depth N`. Evidence carries `route` or `limit`, and
+  unusable package configuration is listed under `config_limits`. See
+  [Blast Radius](./blast-radius.md).
+- **Rust glob imports through `super`, `crate` or `self`** (`use super::*;`)
+  are recorded with their whole module path. Extractor revision 58
+  re-analyzes cached files once.
+
 ## `--changed` selects changed declarations
 
 - **`--changed[=BASE]` lists only the declarations added or modified

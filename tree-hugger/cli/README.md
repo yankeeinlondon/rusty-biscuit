@@ -22,6 +22,7 @@ hug types --changed-files=main --json               # types in files changed sin
 hug functions --changed=main                  # functions added or modified since main
 hug symbols --format ctags > tags             # a tags file for your editor
 hug refs parse --callers 'src/**'             # who calls `parse`
+hug blast-radius --base main                  # what changed since main, and what depends on it
 hug lint 'src/**/*.rs'                        # lint and syntax diagnostics
 hug god-files --high-risk                     # files that most need splitting
 hug cache path                                # where the persistent cache lives
@@ -31,6 +32,7 @@ hug cache path                                # where the persistent cache lives
 |---------|--------------|
 | `functions`, `types`, `symbols`, `classes` | List declarations, with filters, sorting, JSON, stats and export formats |
 | `refs` | References to one declaration, its callers or its callees |
+| `blast-radius` | Declarations changed against a Git base, with their dependents in the package |
 | `imports` | Imported symbols |
 | `lint` | Lint and syntax diagnostics |
 | `god-files` | Oversized files that are refactoring candidates |
@@ -43,4 +45,5 @@ hug cache path                                # where the persistent cache lives
 - [Using the `hug` CLI](../docs/cli.md): every command, option, output format and exit status
 - [Symbol Reports](../docs/symbol-reports.md): the declaration commands in depth
 - [Scope-Aware References](../docs/references.md): how `hug refs` resolves names
+- [Blast Radius](../docs/blast-radius.md): changed declarations and their dependents
 - [Tree Hugger](../README.md): the library and the package as a whole

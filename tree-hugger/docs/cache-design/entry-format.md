@@ -340,7 +340,7 @@ as a write error.
 
 Beside the sections, each write publishes small name indexes in the same
 transaction: the declared names (with kind and scope), the imported names
-(with their source as written), the exported names, each member name under
+(the original name for a renamed import, with its source as written), the exported names, each member name under
 the name of its container (for Rust, an `impl` block's self type), and, when
 occurrences are stored, the distinct names the file uses. Names are normalized the way the language compares identifiers.
 
@@ -349,9 +349,11 @@ generation, its row count and a digest of its rows. SQL triggers delete the
 marker whenever a row of that index is inserted, changed or deleted, so a
 marker survives only when the writer inserted it after the rows. An index
 whose marker is missing, stale or disagrees with its rows is treated as
-unknown, never as "no such name". No command reads these indexes yet; they
-exist for cross-file questions such as "which files use this name", which
-are **planned**.
+unknown, never as "no such name". `hug blast-radius` reads the use-name
+and import indexes to learn which files can mention a changed declaration's
+name, and analyzes only those; a file whose index is unknown is analyzed
+instead (see [Blast Radius](../blast-radius.md#cache)). The other indexes
+are not read by any command yet.
 
 ## Inspecting a stored analysis
 

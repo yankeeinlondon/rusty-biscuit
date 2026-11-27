@@ -63,7 +63,9 @@ pins both.
   cache `symbols_cache::qualified_reads_and_imports_hold_through_the_cache`, CLI
   `refs::qualified_java_annotations_and_services_are_suggestions_not_imports`/`csharp_using_directives_are_listed_by_imports`.
   An on-demand import (Java/Scala `a.b.*`, Rust glob, Python `from m import *`,
-  Go dot import) is one record named by the opened path's last segment, `alias`
+  Go dot import) is one record named by the opened path's last segment (a
+  Rust path keyword too: `super` for `use super::super::*;`, `crate` for
+  `use crate::*;`, test `tree_file::rust_keyword_globs_keep_their_whole_module_path`), `alias`
   that name, `original_name` `*` (Scala `given`); `unused-import` skips it
   (never a TS/JS `* as ns`). Scala: the query captures every flat
   `import_declaration` path segment and `should_skip_import` keeps only

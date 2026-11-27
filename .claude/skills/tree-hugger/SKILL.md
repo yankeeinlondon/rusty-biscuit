@@ -19,7 +19,7 @@ Swift, Scala, PHP, Perl, Bash, Zsh, Lua.
 | Change how kinds, visibility, `static`, headers, modifiers, generics, relations or metrics are extracted | [extraction.md](./extraction.md) |
 | Change the query planner, `SymbolQuery`, scanner identity, parent index, occurrences or name matching | [analysis-pipeline.md](./analysis-pipeline.md) |
 | Change the persistent cache (SQLite store, key, sections, validation, `hug cache`) | [cache.md](./cache.md) |
-| Change a `hug` command, flag, output mode, `--changed-files`/`--changed` or `--stats` grouping | [cli-architecture.md](./cli-architecture.md) |
+| Change a `hug` command, flag, output mode, `--changed-files`/`--changed`, `blast-radius` or `--stats` grouping | [cli-architecture.md](./cli-architecture.md) |
 | Write or fix tests: fixtures, goldens, cache tests and stored-data damage, L2 terminal checks | [testing.md](./testing.md) |
 | Look up a type or method signature | [api-reference.md](./api-reference.md) |
 | Edit `.scm` queries, add a language, Neovim query reuse | [query-system.md](./query-system.md) |
@@ -36,6 +36,7 @@ describe implementation. When they disagree, the code wins and both get fixed.
 - [Re-exports](../../../tree-hugger/docs/reexports.md): the forwarding report per language, evidence, coverage states and limit reasons
 - [Declared Type Relations](../../../tree-hugger/docs/type-relations.md): `extends`/`implements`/`unclassified_bases` per language
 - [Scope-Aware References](../../../tree-hugger/docs/references.md): occurrences, confidence, coverage reasons, recursion, `hug refs`
+- [Blast Radius](../../../tree-hugger/docs/blast-radius.md): `hug blast-radius` and `blast_radius`: package scope, change filters, dependent tiers, evidence, exclusions, limits, JSON, exit status
 - [Cyclomatic Complexity](../../../tree-hugger/docs/cyclomatic-complexity.md): counting rules, when the value is `null`
 - [Cache Design](../../../tree-hugger/docs/cache-design.md): how the cache is used and maintained, with detail pages for the key and database layout, the lookup, and damaged stored data
 - [Using the Library](../../../tree-hugger/docs/library.md): the Rust API guide (canonical; `lib/README.md` is only an overview)
@@ -47,7 +48,8 @@ describe implementation. When they disagree, the code wins and both get fixed.
 | Command | Purpose |
 |---------|---------|
 | `functions`, `types`, `symbols`, `classes` | Declaration reports (`classes` splits static/instance members) |
-| `refs <symbol>` / `refs --id <id>` | References to one declaration in its file (`--callers` / `--callees`) |
+| `refs <symbol>` / `refs --id <id>` | References to one declaration: its own file, plus uses the package resolvers prove from the package's other files (`--callers` / `--callees`) |
+| `blast-radius [FILTER...]` | Changed declarations of the invocation's package against `--base` (default `head`), with dependents (`established`/`resolved`/`name_only`, `dangling` for removals) to `--depth N`; `--change`, `--class`, `--include`, `--no-dependents`, `--jsonl`, `--count` |
 | `imports` | Imported symbols |
 | `lint` | Lint and syntax diagnostics (`--deny`/`--warn`/`--allow <rule>`, `--strict`, `--experimental-semantics`) |
 | `god-files [DIR]` | Oversized files ripe for refactoring (`--high-risk`) |

@@ -58,7 +58,8 @@ The same facts are available as JSON (`hug --json …`) and from Rust
 - **Tooling and scripts**: export declarations as JSON, JSON Lines, TSV,
   Markdown or a ctags file, with stable IDs.
 - **Review and maintenance**: report only the files, or only the
-  declarations, changed since a branch,
+  declarations, changed since a branch, and what in the package depends on
+  each changed declaration,
   find undocumented or deprecated declarations, measure cyclomatic
   complexity, and find files that have grown too large.
 - **Diagnostics**: lint and syntax checks across all supported languages.
@@ -119,13 +120,16 @@ library this is a `SymbolQuery` naming the kinds and **capabilities** wanted
 (declarations, containment, references, occurrences, semantics, structured
 docs, diagnostics, and so on). See [Using the Library](./library.md).
 
-### References are file-local and graded
+### References are graded, then followed through the package
 
 Every name use Tree Hugger finds is an **occurrence**, with a
 **confidence**: `Scoped` (proven by the language's scope rules), `NameOnly`
 (a same-named declaration exists, but the binding is not proven) or
-`Unresolved`. Resolution stays within one file, and full scope rules exist
-for Rust, TypeScript and JavaScript. See
+`Unresolved`. An occurrence is resolved within its own file, and full scope
+rules exist for Rust, TypeScript and JavaScript. `hug refs` and
+`hug blast-radius` then follow imports, re-exports and module paths through
+the declaration's package for Rust, TypeScript, JavaScript and Python, and
+list a use in another file only when that route proves it. See
 [Scope-Aware References](./references.md).
 
 ### Declared relations
@@ -159,6 +163,7 @@ or dumps the database. See [The Persistent Symbol Cache](./cache-design.md).
 | Use the `hug` command line | [Using the `hug` CLI](./cli.md) |
 | Understand `functions`, `types`, `symbols` and `classes` in depth | [Symbol Reports](./symbol-reports.md) |
 | Find callers, callees and usages | [Scope-Aware References](./references.md) |
+| See what a change touches and what depends on it | [Blast Radius](./blast-radius.md) |
 | Call Tree Hugger from Rust | [Using the Library](./library.md) |
 | Read or consume the JSON records | [Symbol Records](./symbol-records.md) |
 | Know what a kind, visibility or `static` flag means per language | [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md) |

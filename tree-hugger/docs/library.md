@@ -619,6 +619,70 @@ offsets into the bytes on disk.
 `CachePolicy::Use(&cache)` reads and stores both sides' analyses in the
 persistent cache; the report is identical to `CachePolicy::Disabled`.
 
+### Blast radius
+
+`tree_hugger::blast_radius` runs the comparison above for the package
+enclosing `start`, narrows the changes with the request's filters, and
+searches the same package for the dependents of each selected declaration.
+It is the engine of `hug blast-radius`:
+
+```rust
+use std::collections::BTreeSet;
+use std::num::NonZeroUsize;
+use std::path::Path;
+use tree_hugger::change::CachePolicy;
+use tree_hugger::package::checkout::ChangedBase;
+use tree_hugger::scanner::SourceSelection;
+use tree_hugger::{BlastEntry, BlastRadiusRequest, DependentSearch, SymbolQuery, SymbolScope, blast_radius};
+
+let report = blast_radius(BlastRadiusRequest {
+    start: Path::new("."),
+    base: ChangedBase::from_token("main"),
+    selection: SourceSelection::default(), // its root is replaced by the scope's
+    cache: CachePolicy::Disabled,
+    query: SymbolQuery::new().scopes([SymbolScope::Item, SymbolScope::Member]),
+    has_declaration_selectors: false, // true drops file-level entries
+    changes: BTreeSet::new(),         // empty keeps every ChangeKind
+    classes: BTreeSet::new(),         // empty keeps every ChangeClass
+    include_formatting: false,
+    dependents: DependentSearch::Search { depth: NonZeroUsize::MIN, include_name_only: false },
+})?;
+for entry in &report.entries {
+    if let BlastEntry::Symbol(symbol) = entry {
+        for dependent in symbol.dependents.iter().flat_map(|found| &found.dependents) {
+            println!("{} <- {:?} {}", symbol.change.name, dependent.tier, dependent.path.display());
+        }
+    }
+}
+```
+
+`report.scope` is the `PackageScope` that was searched, `report.coverage`
+says whether and how widely, and each `SymbolBlast::dependents` is `None`
+when the search was skipped (`DependentSearch::Skip`) or the change is
+formatting-only. `depth` above one follows proven dependents breadth
+first. When a searched change is a removal, the base package is rebuilt
+from the pinned base tree the comparison opened and surviving uses are
+traced through it (`Dependent::dangling`). A request failure (Git, base,
+manifest) is a `ChangeRequestError`; unanalyzable sources are
+`report.errors`; package configuration a resolver could not use is
+`report.coverage.config_limits`.
+
+The search on its own is `tree_hugger::package_references`: capture a
+`PackageInventory` from a `PackageScope` (`PackageScope::discover`, then
+`PackageInventory::capture`, both in `tree_hugger::package::references`)
+and pass it with one `ReferenceSeed` per declaration, a `depth`, and
+optionally a base inventory (`PackageInventory::capture_base` over the
+comparison's `BaseTree`) for removed seeds. Each seed's `SeedDependents`
+lists `Dependent`s with a `Tier` (`Established`, `Resolved`, `NameOnly`),
+a distance, a `dangling` flag, their evidence (each `EvidenceSite` with
+its `route` of `RouteStep`s or its `ResolutionLimit`), the name-only counts
+and the `DependentLimit`s that apply. `package::references::package_targets(inventory, path,
+cache)` gives the declaration each occurrence of one file is proven to
+bind to (`ResolvedTarget`), which `hug refs --callees` reads.
+[Blast Radius](./blast-radius.md) is the contract for scope, tiers,
+exclusions and ordering; the per-language forms are in
+[Language Support](./references/language-support.md#package-resolution).
+
 ### Package manifests
 
 `tree_hugger::package::manifest::classify_package_root(dir)` says whether a
@@ -630,8 +694,11 @@ the deciding manifest is malformed. `has_package_manifest` and
 package-scoped resolver needs (Cargo targets and `auto*` flags; Node
 `name`, `workspaces` and `exports`). The Node loader accepts standard JSON
 only: comments, trailing commas, duplicate keys and trailing text are
-errors. **Planned:** `hug blast-radius` package scope and its import
-resolvers are the first consumers; nothing in the CLI reads these yet.
+errors. `blast_radius` decides its package scope with
+`classify_package_root`, and the package resolvers read the Cargo targets,
+Node `name`/`exports`, `tsconfig.json` and `pyproject.toml` from the
+`PackageConfig` captured once per side (the current files, or the base
+tree's).
 
 ## Error handling
 
@@ -660,5 +727,6 @@ diagnostic. `TreeHuggerError` implements `std::error::Error` (via
 - [Symbol Records](./symbol-records.md): every field of a `SymbolRecord`
 - [Symbol Kinds, Visibility and `static`](./symbol-kinds-and-visibility.md): per-language rules
 - [Scope-Aware References](./references.md): occurrences and confidence
+- [Blast Radius](./blast-radius.md): changed declarations and their dependents
 - [Tree Hugger's Persistent Symbol Cache](./cache-design.md): the database, keys and invalidation
 - [Using the `hug` CLI](./cli.md): the command-line interface built on this library

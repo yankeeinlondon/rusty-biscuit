@@ -17,7 +17,8 @@ command or flag updates `docs/cli.md`, not the README.
 | `symbols` | List all symbols |
 | `imports` | List imported symbols |
 | `classes` | List classes, structs, interfaces and traits with static/instance member partitioning (on `SymbolInfo::is_static`) |
-| `refs <symbol>` / `refs --id <id>` | References to one declaration within its file (`--callers` / `--callees`); text or `--json` |
+| `refs <symbol>` / `refs --id <id>` | References to one declaration in its file and, through the package resolvers, its package (`--callers` / `--callees`); text or `--json` |
+| `blast-radius [FILTER...]` | Changed declarations of the invocation's package against `--base` and their dependents; see [`blast-radius`](#blast-radius) |
 | `lint` | Run lint and syntax diagnostics |
 | `lint --deny <rule>` | Promote rule to error |
 | `lint --warn <rule>` | Promote rule to warning |
@@ -157,9 +158,9 @@ command or flag updates `docs/cli.md`, not the README.
   (`SymbolCache::query_retaining`/`SourceFile::query_retaining` give the
   `SourceFile` back, its text moved, never copied), so only a matching file
   keeps its bytes (`refs::Phased::Read`); then only the one declaring file gets
-  `Capability::Occurrences`, from those same bytes (resolution is file-local, so
-  only the match's file can hold its evidence; the other files' stored analyses
-  stay declarations-only). A one-file scan asks for Occurrences in phase 1 and
+  `Capability::Occurrences`, from those same bytes (occurrence resolution is
+  file-local; another scanned file gains occurrences only if the package
+  search selects it as a candidate). A one-file scan asks for Occurrences in phase 1 and
   reuses that result (`refs::Phased::Analyzed`), so its cost and `--verbose`
   counts match a single analysis. `refs::Selection` holds one `MatchedFile`
   (state + first record) per matching file and a lightweight `Candidate` (file
@@ -174,7 +175,26 @@ command or flag updates `docs/cli.md`, not the README.
   every confidence, with `absent_id` (`import` iff the target name is in the
   record's `relations.dependencies`, which are exactly its bound imports by
   local name). Owner/candidate `qualified_name`s are re-prefixed from the
-  result's records for presentation only. `DiscoveryArgs` (`--exclude-files`,
+  result's records for presentation only. Report version 2
+  (`REFS_REPORT_SCHEMA_VERSION`) adds package scope: for a Rust,
+  TypeScript, JavaScript or Python match, `refs::search_package` discovers
+  `PackageScope` from the declaring file's directory (bounded by the nearest
+  `.git`, else the scan root, never the cwd), captures a
+  `PackageInventory` that reuses the match's bytes, and asks
+  `package_references` (depth 1) for Resolved dependents from other files
+  (incoming) or `package_targets` for the callee rows' `resolved_target`.
+  Name-only package dependents are never shown (`hug refs` lists only proven
+  rows). A language without a resolver skips the inventory and search
+  (`files_searched: 0`, `cross_file_resolver_unavailable`). A Directory
+  scope is re-rooted at the bound, so a manifest-less package is the whole
+  checkout. The envelope adds `scope` (`blast_radius::ScopeMeta`, shared
+  with `blast-radius`) and `coverage`; other files in `files` carry
+  `resolved` rows and an empty `coverage`. A callee row with
+  `resolved_target` drops its file-local explanation in text. `--verbose`
+  prints the selection's `CacheStats::summary` before the search and a
+  separate `package search:` line (a `work_counters` delta) after it, so
+  the selection's pinned counts are unaffected; the resolvers re-parse each
+  family file per run (facts are never stored). `DiscoveryArgs` (`--exclude-files`,
   `--language`, `--no-cache`) is shared with `ScanOptions`; `refs` takes no
   `SelectionArgs`/`ReportArgs`, so clap rejects `--kind`, `--format`, `--jsonl`,
   …; `--json-full` is rejected in `run_refs`. Text reuses `Renderer::{line,
@@ -337,6 +357,56 @@ worker analyzes exactly the bytes that were compared
 non-context containers. JSON adds `FileEntry.changes_by_id`; JSONL adds
 `JsonLine.change`. `--json-full` rejects `--changed` through
 `record_selector_flags`. Tests: `cli/tests/changed/declarations.rs`.
+
+## `blast-radius`
+
+`main::run` routes `Command::BlastRadius` to `run_blast_radius` before the
+declaration paths. It rejects every argument error with exit 2 before any
+repository is read (`--json-full`, two of `--json`/`--jsonl`/`--count`,
+`--class formatting` without `--include formatting-changes`,
+`--include name-only` with `--count`/`--no-dependents`; the empty
+`--base=` in the `blast_base` value parser), then builds one
+`tree_hugger::BlastRadiusRequest` and calls the library. The base goes
+through `changed::ChangedRequest::new(ChangedFlag::BlastBase, base)`, so
+Git failures are spelled `--base=<token>` (bare: `blast-radius`) by
+`changed::failure`, exit 1 with empty stdout. Positional filters go through
+`classify_filters` as for `symbols`; the record predicates become the
+request's `SymbolQuery` (`Declarations::Symbols.query`), and
+`has_declaration_selectors` is any record flag, positional name,
+`--exported` or `--exclude-symbols`. `--count` and `--no-dependents` both
+map to `DependentSearch::Skip`; `--depth N` (`NonZeroUsize`, default 1)
+is rejected with either of them (exit 2).
+
+The library owns every decision: `lib/src/blast_radius/mod.rs`
+(`blast_radius`: scope, `compare_changes`, filtering, seeds) and
+`lib/src/package/references/` (`inventory.rs`: `PackageScope::discover`,
+nested-package/checkout boundaries, `PackageInventory::capture`;
+`config.rs`: `PackageConfig`, the scope root's raw `Cargo.toml`,
+`package.json`, `tsconfig.json`/`jsconfig.json` and `pyproject.toml`;
+`resolver.rs`: the `PackageResolver` contract (`Lookup::{Unique, Missing,
+Limited}`, `ResolutionLimit`, `RouteStep`); `rust.rs`, `ecma.rs`,
+`python.rs`: one resolver per family, built per search and side, nothing
+persisted; `search.rs`: `Side`, candidate selection, `settle_lookup`
+(Unique-to-seed → Proven, other Unique or Missing → excluded, Limited →
+name-only with `limit`; a removed seed's Missing retries the base side →
+`dangling`), tiers, exclusions, the `NAME_ONLY_LIST_LIMIT` threshold;
+`mod.rs`: `package_references`, the breadth-first `deepen` walk,
+`package_targets`). The base side is
+`PackageInventory::capture_base` over `ChangeReport::base_tree`, built only
+when a searched change is a removal (`base_inventory_walks`,
+`base_source_reads`). Candidate files come from
+`SymbolCache::indexed_name_matches` (the store's use-name and import
+indexes); with the cache disabled every related file is analyzed, and
+the report must stay byte-identical. `cli/src/blast_radius.rs` only
+writes the report (listing, `--json` envelope with
+`BLAST_REPORT_SCHEMA_VERSION`, `--jsonl`, `--count`) and returns the exit
+status (1 when `report.errors` is nonempty).
+
+Tests: `cli/tests/changed/blast_radius.rs` (exact listing, JSON, exit
+codes, worker/cache equivalence), `lib/tests/l1/blast_radius.rs` (scope,
+tiers, exclusions, threshold, freshness) and the L2 `check_blast_radius`
+in `cli/tests/level2_declarations.rs`. User contract:
+[Blast Radius](../../../tree-hugger/docs/blast-radius.md).
 
 ## Package identity for reports
 

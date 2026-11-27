@@ -270,7 +270,9 @@ requested (v1 `SymbolInfo` has no recursion field, so nothing to map).
 `base_inventory_walks`, `current_comparison_captures`); diff two snapshots
 with `WorkCounters::since`. The last three count changed-source capture I/O:
 base entries read for candidate paths (ignore files excluded), base tree
-inventories (none yet), and on-disk reads (one per identity).
+inventories (`PackageInventory::capture_base`, one per blast-radius run
+that searches a removal; each base blob it reads is a `base_source_reads`),
+and on-disk reads (one per identity).
 `reference_captures` counts references-query runs (at most one per analysis,
 shared by occurrences and diagnostics; none for declaration/containment
 queries) and `occurrence_resolutions` the occurrence resolutions (one per
@@ -368,7 +370,7 @@ excludes captured once); nested checkouts and gitlinks are dropped; a link or
 non-regular entry replacing an eligible file, an explicit alias escaping the
 checkout, and a committed link are side errors; base object read failures are
 fatal. `collect_selected_files` is a thin wrapper over `SourceSelection::collect`.
-The manifest loaders have no production caller yet (blast radius); the
+The manifest loaders are called by the package resolvers (`references::config::ConfigLimit::from_manifest_error`); the
 compatibility `has_package_manifest`/`find_package_root` are unchanged. Tests:
 `lib/tests/l1/{changed_capture,manifest_loaders}.rs` (the manifest cells are
 `macro_rules!`-generated with a guard test comparing them to the matrix table).
@@ -398,6 +400,34 @@ as records. Tests: `lib/tests/l1/change_compare.rs`, unit tests in
 `matching.rs`/`compare.rs`.
 
 ## Symbol Types
+
+### Blast Radius and Package References (`lib/src/blast_radius/`, `lib/src/package/references/`)
+
+```rust
+use tree_hugger::{blast_radius, BlastRadiusRequest, DependentSearch, package_references, PackageReferenceRequest};
+use tree_hugger::package::references::{PackageScope, PackageInventory, ReferenceSeed, package_targets};
+
+blast_radius(BlastRadiusRequest { start, base, selection, cache, query, has_declaration_selectors, changes,
+    classes, include_formatting, dependents: DependentSearch::Search { depth: NonZeroUsize, include_name_only } })
+    -> Result<BlastRadiusReport, ChangeRequestError>   // coverage.config_limits; Dependent::{tier, distance, dangling}
+
+let scope = PackageScope::discover(start_dir, checkout_root)?;          // Package | Directory
+let current = PackageInventory::capture(scope, captured_bytes)?;        // .config: PackageConfig (raw config files)
+let base = PackageInventory::capture_base(scope, &report.base_tree?)?; // removed seeds only
+package_references(PackageReferenceRequest { inventory, seeds: &[ReferenceSeed { .., qualified_name /* in-file */ }],
+    cache, include_name_only, depth, base: Some(&base) }) -> Result<PackageReferenceReport, _>
+package_targets(&inventory, path, cache) -> Vec<(TextSpan, ResolvedTarget { path, id, qualified_name, kind, span, route })>
+```
+
+`EvidenceSite { kind, written, span, route: Vec<RouteStep { kind: RouteKind, path, span }>, limit: Option<ResolutionLimit> }`.
+Resolvers (`resolver.rs`: `PackageResolver`, `Lookup::{Unique, Missing,
+Limited}`, `UseSite`, `MemberSite`) are crate-private; `rust/`, `ecma/` and
+`python/` each derive per-file facts with their own tree-sitter parse
+(memoized by source hash, never stored). `ChangeReport::base_tree`
+(`BaseTree`: the pinned `CommittedTreeSnapshot`) stays open for the base
+inventory. Tests: `lib/tests/l1/{blast_radius,blast_depth,resolution_rust,
+resolution_ecma,resolution_python,tsconfig_loader}.rs` (helpers in
+`resolution_support.rs`).
 
 ### SymbolInfo
 

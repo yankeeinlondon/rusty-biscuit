@@ -2,8 +2,10 @@
 
 Part of [Scope-Aware References](../references.md).
 
-This page holds the per-language rules: what each language resolves, what
-an import binds, and which names are never occurrences.
+This page holds the per-language rules: what each language resolves within
+one file, what an import binds, which names are never occurrences, and how
+the package resolvers follow a use into the package's other files
+([Package resolution](#package-resolution)).
 
 Rust, TypeScript and JavaScript resolve the forms marked **Resolved** below.
 JavaScript shares TypeScript's query and lookup rules but has no type names.
@@ -405,6 +407,144 @@ designators (`.x = v`) and Lua table keys (`{ x = v }`) are never captured.
 Like a declaration name, a marker adds no record, no candidate and no
 binding, and changes no coverage: the language stays
 `Limited (unsupported_language)`.
+
+## Package resolution
+
+The occurrences above are resolved within one file. `hug refs` and
+`hug blast-radius` then hand every use the file leaves unproven to a
+**package resolver**, built for each run from every source of the
+declaration's package (nothing it derives is stored). The resolver answers
+one question per use: which declaration of the package, if any, does it bind
+to?
+
+```mermaid
+flowchart LR
+    U[A use another file's lookup leaves unproven] --> R{Package resolver}
+    R -- exactly one declaration --> P[proven: resolved, with the route followed]
+    R -- another declaration, or nothing in the package --> X[not listed]
+    R -- cannot tell --> L[name_only, with a resolution limit]
+```
+
+A use is proven only when the language's own rules leave exactly one
+binding. Anything else is a [resolution limit](#resolution-limits), never a
+guess. Rust, TypeScript, JavaScript and Python have resolvers; every other
+language reports a use from another file as `name_only` at best.
+
+### Rust
+
+The resolver reads the package's `Cargo.toml` and builds one module tree per
+crate root, following Cargo's target rules.
+
+| Form | Example | Result |
+|---|---|---|
+| Crate roots | `src/lib.rs`, `src/main.rs`, `src/bin/*.rs`, `tests/`, `examples/`, `benches/`, explicit `path`, the `auto*` flags; `build.rs` is its own root | Proven; other roots see the library by its crate name (`use demo::parse;`) |
+| Modules | `mod parse;` reaching `parse.rs` or `parse/mod.rs`, and `#[path = "…"]` | Proven |
+| Imports | `use crate::parse::parse;`, `use super::super::x;`, `use a::b as c;` | Proven, route `import` |
+| Re-exports | `pub use point::Point;`, a chain of them, and an aliased one searched under the name it exposes | Proven, route `reexport` |
+| Globs | `use crate::geo::*;`, including keyword globs (`use super::*;`), globs in a function body and cyclic globs | Proven, route `glob` |
+| Paths | `crate::a::f()`, `self::f`, `Type::f`, `Self::f`, `Enum::Variant`, and paths written inside macro calls | Proven |
+| Members | `p.x` where `p: &Point` is written; struct literals, constructors returning `Self` or the type, field chains through declared field types (`Box`, `Rc`, `Arc` unwrapped); fields in struct literals and patterns | Proven |
+| Traits | `impl Shape for Circle` with the trait in another file | Proven |
+| Shadowing | a local that hides an import | Excluded |
+| Outside | `std::`, `core::`, `alloc::`, or a first segment that names nothing in the package | Excluded |
+
+| Form | Limit |
+|---|---|
+| two globs binding one name differently | `ambiguous_binding` |
+| both `foo.rs` and `foo/mod.rs`, or one file reached twice in a crate | `ambiguous_module_route` |
+| `#[cfg]` twins of one name, or a conditional `#[path]` | `conditional_declaration` |
+| a file no crate root reaches, or a package without `Cargo.toml` | `module_not_in_tree` |
+| several trait or impl candidates for one member | `multiple_member_candidates` |
+| a receiver whose type is not written (`make().x`, an untyped `let`) | `unwritten_receiver_type` |
+| item-position macros, `macro_rules!` bodies, `$crate`, generic parameters, type aliases, `Deref` | `unsupported_form` |
+| items declared inside a block | `unmodeled_scope_rule` |
+
+A declaration behind `#[cfg]` with no twin of the same name counts as the
+one target. An unreadable or invalid `Cargo.toml` disables the resolver and
+is reported as a configuration limit.
+
+### TypeScript and JavaScript
+
+One resolver covers both languages, since a TypeScript file can import a
+JavaScript one. It reads `package.json` and `tsconfig.json` (a JavaScript
+importer reads `jsconfig.json` when there is one).
+
+| Form | Example | Result |
+|---|---|---|
+| Imports | `import { a as b } from "./m"`, default and namespace imports, TypeScript `import x = require("./m")` | Proven, route `import` |
+| Re-exports | `export { a } from "./m"`, `export * as ns from "./m"`, `export * from "./m"` (an explicit name wins over a wildcard), import then export | Proven, route `reexport` or `glob` |
+| Local exports | `export function f`, `export { a as b }`, `export default f` | Proven |
+| CommonJS | a literal `module.exports = { a, b: c }`, `exports.x = f`; a literal `require("./m")` bound to a name that is never reassigned, when `require` is not shadowed | Proven |
+| Specifiers | relative paths, probed as the exact file, the TypeScript substitution (`./a.js` → `a.ts`), added extensions, then `index` files; `paths` (exact key, then longest prefix) and `baseUrl` | Proven |
+| Self-name | `import { f } from "app/parse"` through the package's own `exports`, with the conditions the use proves (`import` or `require`, `default`, and `types` for TypeScript) | Proven |
+| Members | `m.x` through a namespace import; a static member of an imported or local class, enum or namespace; `p.x` where `p: P` or `p = new P()`; `this` in a class method | Proven |
+| Relations | `class C extends A` with `A` imported | Proven |
+| Outside | a bare specifier that is not the package's own name, `node:*`, a blocked `exports` subpath | Excluded |
+
+| Form | Limit |
+|---|---|
+| `import()`, `require` of a computed specifier, a shadowed `require` | `dynamic_import` |
+| an untyped receiver | `unwritten_receiver_type` |
+| union, nested or array types; `export =`; `export import`; a default import of a CommonJS module; inherited members; `#imports`, absolute specifiers and URLs | `unsupported_form` |
+| a reassigned `let` or `var`; a bare name no import binds (it may be a global) | `unmodeled_scope_rule` |
+| several files tied in one probe step (`a.ts` and `a.d.ts`) | `ambiguous_module_route` |
+| colliding wildcards, conflicting explicit exports | `ambiguous_binding` |
+| a specifier that leaves the package | `outside_scope` |
+| a conditional re-export | `conditional_declaration` |
+| an unusable `tsconfig.json` or `jsconfig.json` (invalid, `extends`, `references`) | `unsupported_config`, for bare specifiers only; relative imports are still proven |
+
+A destructured `require` (`const { add } = require("./m")`) is not
+followed: its names are local declarations, so their uses stay with them.
+
+### Python
+
+The resolver maps each `.py` file to its module from the package root, in a
+flat or `src/` layout; `pyproject.toml` bounds the package but does not
+change resolution. Stub files (`.pyi`) are not modules.
+
+| Form | Example | Result |
+|---|---|---|
+| Relative imports | `from .math import add`, `from . import math` | Proven, route `import` |
+| Absolute imports | `from pkg.math import add`, `import pkg.math` then `pkg.math.add`, `import pkg.math as m` then `m.add` | Proven |
+| Forwarding | `__init__.py` re-exporting `from .math import add as plus`, followed hop by hop | Proven, route `reexport` |
+| Wildcards | `from .m import *` when `m` has a literal `__all__` (without one, names starting with `_` are skipped) | Proven, route `glob` |
+| Scopes | function, comprehension, class body (only when innermost), module, star imports, then builtins; shadowing by parameters, locals and comprehension variables; imports inside functions | Proven or excluded |
+| Members | an annotated parameter or local (string annotations too), a local assigned once from a package class, `self` and `cls`, `Point.norm`; inherited members when every base is a package class | Proven |
+| Bases | `class C(Point)`, `class C(math.Point)` | Proven |
+
+| Form | Limit |
+|---|---|
+| `global` or `nonlocal`, a module name bound more than once, a binding in a comprehension or class body that hides the name, `setattr`/`delattr` or `Cls.attr = …` | `unmodeled_scope_rule` |
+| an import or definition inside `if` (including `if TYPE_CHECKING:`), `try`, a loop, `with` or `match` | `conditional_declaration` |
+| a wildcard without a literal `__all__`; module or class `__getattr__`; a scope with a `match` statement | `unsupported_form` |
+| two star imports that disagree | `ambiguous_binding` |
+| one module in two roots | `ambiguous_module_route` |
+| a relative import from outside the module tree, or a folder without `__init__.py` | `module_not_in_tree` |
+| a file using `importlib`, `__import__` or `sys.path` | `dynamic_import` |
+| an unannotated receiver, `f().x`, `super().x`, or an annotation that is not a package class (`Any`, `int`) | `unwritten_receiver_type` |
+| a class with a package base and an outside base | `multiple_member_candidates` |
+
+## Resolution limits
+
+When a package resolver cannot prove which declaration a use in another file
+binds to, the use is kept as a `name_only` dependent and its evidence
+carries one of these codes as `limit` (`hug blast-radius --json`). A use the
+resolver proves binds to something else, or to nothing in the package, is
+not listed at all.
+
+| `limit` | Meaning | Example |
+|---|---|---|
+| `ambiguous_binding` | More than one declaration or import binds the name. | Two glob imports that both export `parse`. |
+| `ambiguous_module_route` | The module a path names has several possible files, or the file is reachable as several modules that disagree. | Both `src/a.rs` and `src/a/mod.rs` exist. |
+| `conditional_declaration` | The binding depends on a conditional declaration. | `#[cfg(unix)] fn open()` beside `#[cfg(windows)] fn open()`, or a Python `try: import a except ImportError: import b`. |
+| `module_not_in_tree` | No module tree the resolver derived reaches the file. | A Rust file no `mod` declaration names. |
+| `outside_scope` | The route leaves the package. | `import { f } from "../../other/f"` reaching above the package root. |
+| `dynamic_import` | The module is chosen at run time. | `import("./a")` with a computed specifier, `importlib.import_module(name)`. |
+| `unsupported_form` | A written form the resolver does not model. | An item a macro generates, or a TypeScript union type `p: A \| B`. |
+| `unsupported_config` | Package configuration limits resolution; see the report's configuration limits. | An unparsable `tsconfig.json`. |
+| `unwritten_receiver_type` | A member use whose receiver's type is not written. | `x.parse()` where `x` comes from a call. |
+| `multiple_member_candidates` | Several members match a written type. | Two trait impls of the same type that both declare `parse`. |
+| `unmodeled_scope_rule` | A scope rule the resolver does not model. | Python `global`/`nonlocal`, or a reassigned import. |
 
 ## Related pages
 

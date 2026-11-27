@@ -66,6 +66,7 @@ finds oversized files:
 hug symbols                         # every declaration in the nearest package
 hug functions --changed-files --json      # functions in uncommitted files, as JSON
 hug refs parse --callers 'src/**'   # who calls `parse`
+hug blast-radius --base default     # this branch's changed declarations and their dependents
 hug lint 'src/**/*.rs'              # lint and syntax diagnostics
 ```
 
@@ -88,6 +89,8 @@ overview.
 - [Symbol Records](./docs/symbol-records.md): what each record holds
 - [Symbol Kinds, Visibility and `static`](./docs/symbol-kinds-and-visibility.md)
 - [Scope-Aware References](./docs/references.md): occurrences and `hug refs`
+- [Blast Radius](./docs/blast-radius.md): changed declarations and what
+  depends on them
 - [Re-exports](./docs/reexports.md): what each language forwards, and how
   complete the report is
 - [Declared Type Relations](./docs/type-relations.md) and
