@@ -4,7 +4,7 @@ feature: 2026-11-26-blast-radius
 total_phases: 6
 created: 2026-11-26
 status: planned
-phase: 4
+phase: 6
 agent: codex/gpt-6.2-sol
 yolo: true
 source_files_during_phase_1:
@@ -255,6 +255,100 @@ skills_files_updated_during_phase_3:
     - .claude/skills/tree-hugger/extraction.md
     - .claude/skills/tree-hugger/query-system.md
     - .claude/skills/tree-hugger/testing.md
+source_files_during_phase_4:
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/mod.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/cache/sections.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/store/schema.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/changed.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/changed/main.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+docs_updated_during_phase_4:
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/lib/README.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/cache-design/entry-format.md
+docs_created_during_phase_4:
+    - tree-hugger/docs/blast-radius.md
+skills_files_updated_during_phase_4:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/cache.md
+source_files_during_phase_5:
+    - tree-hugger/lib/queries/vendor/rust/locals.scm
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/package/capture.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/package/references/config.rs
+    - tree-hugger/lib/src/package/references/ecma.rs
+    - tree-hugger/lib/src/package/references/ecma/facts.rs
+    - tree-hugger/lib/src/package/references/ecma/specifier.rs
+    - tree-hugger/lib/src/package/references/ecma/tsconfig.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/python.rs
+    - tree-hugger/lib/src/package/references/python/facts.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/crates.rs
+    - tree-hugger/lib/src/package/references/rust/facts.rs
+    - tree-hugger/lib/src/package/references/rust/lookup.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/tests/l1/blast_depth.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/resolution_ecma.rs
+    - tree-hugger/lib/tests/l1/resolution_python.rs
+    - tree-hugger/lib/tests/l1/resolution_rust.rs
+    - tree-hugger/lib/tests/l1/resolution_support.rs
+    - tree-hugger/lib/tests/l1/tree_file.rs
+    - tree-hugger/lib/tests/l1/tsconfig_loader.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/refs.rs
+    - tree-hugger/cli/src/scan.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+docs_updated_during_phase_5:
+    - docs/dependencies.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/references/language-support.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/lib/README.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/extraction.md
 ---
 
 # Symbol Blast Radius Implementation Plan
@@ -924,7 +1018,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Wave 3 — Package inventory and report wiring
 
-- [ ] Index package evidence
+- [x] Index package evidence
   - Build `lib/src/package/references/{mod,inventory}.rs` and the shared package report types from Rules
     18–20. Capture one eligible current scope, reuse comparison captures, verify each content key once,
     and use the store's declarations, imports, exports and name projections to find candidate files.
@@ -938,7 +1032,7 @@ fixes cover the affected validator row and loader column before closing the find
     and local-shadow exclusions work, relations deduplicate with occurrences, ownerless regions retain
     ranges, and five/six-file listings preserve counts. Check edited/new/deleted/renamed caller freshness,
     cold/warm/disabled/fallback equality, and reuse/skip counters.
-- [ ] Render blast reports
+- [x] Render blast reports
   - Work in new `cli/src/blast_radius.rs` and its fixture module against the Rule 18–19 contract. Leave
     shared CLI dispatch edits to **Wire blast command**. Render base and scope notices, labeled
     added/removed/modified/file-level rows, first class headings, evidence groups, summaries and errors.
@@ -954,7 +1048,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Command integration
 
-- [ ] Wire blast command
+- [x] Wire blast command
   - After Wave 3, implement `lib/src/blast_radius/mod.rs::blast_radius` by sequencing comparison, seed
     selection, and optional direct evidence. Add `Command::BlastRadius` with early argument validation in
     `cli/src/main.rs`. Reuse `DiscoveryArgs`, `SelectionArgs`, `TargetArgs`, `classify_filters`, and the
@@ -979,7 +1073,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Shared resolver foundation
 
-- [ ] Build resolver contract
+- [x] Build resolver contract
   - Extend `lib/src/package/references/` with `resolver.rs` and `config.rs`. Implement Rules 20 and 23–26
     for a captured source/config provider, stable module keys, candidate bindings, worklist forwarding and
     proof states. Extend only the path-free evidence the common lookup needs. Keep public occurrence
@@ -995,7 +1089,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Wave 4 — First-pass language resolvers
 
-- [ ] Resolve Rust packages
+- [x] Resolve Rust packages
   - Implement Rules 23–25 in `package/references/rust.rs`. Reuse `analysis/scope/rust.rs`,
     `analysis/reexports/rust.rs`, and `file/extract/rust_impl.rs`; put package-only Rust syntax facts in `package/references/rust/facts.rs`. Fix both `use super::*` and `use super::super::*`
     through `lib/queries/vendor/rust/locals.scm` and `TreeFile::extract_rust_import_metadata` so wildcard
@@ -1004,13 +1098,13 @@ fixes cover the affected validator row and loader column before closing the find
     cyclic globs, pub-use chains, aliases/shadowing, impl members in separate files, variant and
     macro-written paths, typed params/locals, built-in reference access, declared field chains and struct
     literal/pattern shorthands. Keep trait ambiguities and untyped dynamic calls name-only.
-- [ ] Resolve ECMAScript packages
+- [x] Resolve ECMAScript packages
   - Implement Rules 23–25 in `package/references/ecma.rs`. Reuse `analysis/scope/ecma.rs` and
     `analysis/reexports/ecma/`. Test ESM and literal CommonJS, extension/index probing, config-relative
     paths, aliases/barrels, condition/subpath exports and standalone package proof with config edits only.
     Reject escapes from the captured scope and shadowed or dynamic loaders. Cover written TS receiver
     types, constructor proof, and JS/TS `this` in a unique class.
-- [ ] Resolve Python packages
+- [x] Resolve Python packages
   - Implement Rules 23–25 in `package/references/python.rs` and add Python binding facts in
     `analysis/scope/python.rs`. Wire Python grammar captures without exposing a new package-only target on
     the public file-local occurrence. Bind imports, assignments, parameters and declarations according to
@@ -1021,7 +1115,7 @@ fixes cover the affected validator row and loader column before closing the find
 
 ### Reference integration and validation
 
-- [ ] Trace dangling uses
+- [x] Trace dangling uses
   - Integrate Wave 4 and implement Rule 21. Keep one Git base/tree open. Reconstruct historical package,
     module inventory and config only for selected removals with dependency search enabled. Look up current
     use sites in their historical module context, including a removed forwarding module, a deleted
@@ -1035,7 +1129,7 @@ fixes cover the affected validator row and loader column before closing the find
     count or no-dependents. Compare breadth-first traversals through cycles, a recursive root, two equally
     short paths with different bottleneck tiers, a longer stronger path, duplicate sites and ownerless
     endpoints.
-- [ ] Expand refs reports
+- [x] Expand refs reports
   - Implement Rule 22 in `cli/src/main.rs::run_refs` and `cli/src/refs.rs`. Use the selected declaration's
     package instead of the invocation package for the dependency search, even for explicit external-file
     selection. Outside Git use the discovered source scope. Preserve selectors and report errors. Return

@@ -145,27 +145,22 @@ packages:
   - tree-hugger-cli
   - tree-hugger
 message_to_agent: |-
-  Phase 3 added `tree_hugger::change` (`lib/src/change/`): `facts.rs` (per-declaration fingerprints,
-  `Capability::Comparison`, its own `SectionKind::Comparison` cache section with `COMPARISON_REVISION`),
-  `matching.rs` (pairing, classes, rename hints, Histogram file hunks) and `compare.rs`
-  (`compare_changes(ChangeRequest) -> ChangeReport`). For Phase 4, `ChangeReport` already has what the
-  blast report lists: per file `changes` (Added/Removed/Modified, `classes`, both `ChangeSide`s with ID
-  and raw span, the record, `likely_rename`), `file_level` (uncovered ranges; `moved: true` for an exact
-  move), `errors` (`ChangeFileError` per side), the pinned `ResolvedChangedBase`, and the retained
-  current `SourceFile` (`FileComparison::current_source`) so a references query on the same run does
-  not reread the file. The CLI's `--changed` path is `cli/src/changed.rs::compare` ->
-  `change_selection.rs`; reuse that, not a second capture. Open items handed to you:
-  (1) `cli/src/grouping.rs` still imports Sniff (`GitRepo::discover`, `detect_repo_structure_or_root_package`)
-  for `--stats` package attribution, so `sniff` is still in `cli/Cargo.toml [dependencies]`; port it
-  onto the package inventory you build in "Index package evidence" and drop the dependency then.
-  (2) `admits_deleted` does not check package or workspace boundaries yet (plan rule 7); add it with
-  the inventory. (3) `analysis::counters::count_base_inventory_walk` has no caller
-  (`#[allow(dead_code)]`); call it at the inventory walk and remove the attribute. (4) The strict
-  manifest loaders (`package/manifest.rs`) have no production caller; the old lenient
-  `has_package_manifest`/`find_package_root` are unchanged. `EXTRACTOR_REVISION` is 57 (whole-member
-  field/variant spans); bump it with any record change and add a `cache_upgrade.rs` row. Every CLI test
-  sets `TREE_HUGGER_DB`. L2 declaration views live in `cli/tests/level2_declarations.rs`
-  (`declaration_view_tests!` runs each on tmux, WezTerm and Kitty).
+  Phase 5 added the package resolvers. `lib/src/package/references/resolver.rs` is the contract
+  (`PackageResolver`, `Lookup::{Unique, Missing, Limited}`, `ResolutionLimit`, `RouteStep`,
+  `UseSite`/`MemberSite`); `rust/`, `ecma/` and `python/` implement it with their own per-run
+  tree-sitter facts (never stored), and `search.rs` settles each site (Unique-to-seed is proven,
+  another Unique or Missing excludes, Limited keeps `name_only` with `limit`; a removed seed retries the
+  base side for `dangling`). `ResolverFamily::of` maps a language to a resolver: Phase 6 adds families
+  there and a module per language, and `DisabledResolver` is the ready-made "config unusable" answer.
+  `cross_file_resolver_unavailable` is now emitted only for a language without a family. `hug refs`
+  is report version 2 (`cli/src/refs.rs::search_package`: declaration-scoped package, `resolved` rows,
+  `resolved_target`, `scope`/`coverage`, a `package search:` verbose line; `refs::resolves` must list a
+  new family too). `--depth` walks breadth first (`mod.rs::deepen`). `EXTRACTOR_REVISION` is 58.
+  Per-language proven/limited forms are in `docs/references/language-support.md#package-resolution`;
+  Phase 6's "Publish language tables" extends that section and `#resolution-limits`. Known gaps:
+  destructured `require`, JS/TS plain property reads (no `member_sites`), chained receivers; candidate
+  files are analyzed twice cold (models, then occurrences). Windows: `just cross-check` passed for both
+  packages; four `symbols_cache_*` lib tests and the `index_corruption` CLI cases are slow there as before.
 decisions_for_review:
   - |-
     The base metadata field `merge_base` is a yes/no flag saying whether `commit_id` is a merge base
@@ -346,6 +341,126 @@ decisions_for_review:
     others as `signature` changes. Listings break equal-span ties by name start, which makes the record-ID
     tie-break effectively unreachable. Occurrence ownership is unchanged: a reference in a field's type
     is owned by the enclosing callable or the file.
+  - |-
+    Phase 4: dependents are searched only in files of the declaration's own language family (the same
+    language, or JavaScript with TypeScript, C with C++, Bash with Zsh). The spec says the search uses
+    every supported language across the scope but does not say a Python file can be a dependent of a
+    Rust function. Matching across unrelated languages would list same-named Python or Go uses as
+    name-only noise. Widening it is a one-line change in `package/references/mod.rs::related`; the
+    listing threshold would then fill faster.
+  - |-
+    Phase 4: a dependent file that parsed only with recovery contributes no evidence at all and is
+    listed under `coverage.limited_files`, even when the parse error sits in one region. The plan says
+    such a file "limits that file instead of manufacturing evidence". The narrower alternative withholds
+    only the regions marked `parse_error` and keeps the rest of the file's evidence; that changes one
+    filter in `package_references` and the matching test.
+  - |-
+    Phase 4: an unreadable source inside the scope (not a compared file) is reported under
+    `coverage.inaccessible` and does not change the exit code. File errors, which exit 1, stay reserved
+    for the compared changed sources, as the plan's "strict file errors for compared source sides"
+    reads. Treating an unreadable dependent file as an exit-1 error is the alternative; it would make
+    one stray non-UTF-8 file fail every report of the package.
+  - |-
+    Phase 4: the name-only exclusions beyond the spec's list are conservative syntax rules: a call never
+    names a module, namespace, interface or trait; an explicit uppercase `Type::` qualifier that is not
+    the declaration's container excludes the use (a lowercase qualifier is a module path and is kept);
+    a path segment that only qualifies a longer written path (`demo::parse` in `demo::parse::parse()`)
+    is not a use of a function or variable; and in Rust, C and C++ a method-call form (`p.f()`,
+    `p->f()`) cannot name a free function. Each is one predicate in `package/references/mod.rs`, so any
+    can be dropped if a reviewer finds it too aggressive.
+  - |-
+    Phase 4: `--class` keeps only modified declarations with a matching class and omits additions,
+    removals and file-level entries, except that `--class formatting` (with
+    `--include formatting-changes`) also keeps a formatting-only file-level entry. The spec says only
+    "select any matching class on a modified symbol". The alternative keeps additions and removals
+    beside the class filter; that is one condition in `blast_radius::blast_radius`.
+  - |-
+    Phase 4: the text listing prints one change heading per entry (`Modified (signature, body)`, every
+    class listed), the cross-file limit once below the scope line rather than per entry, and the member
+    access limit as one dim line per changed method, field or property. Errors go to stderr in the
+    listing (as for the declaration commands) and are last only in `--json`. JSON nests the per-change
+    search facts under `coverage` (`dependents_searched`, `name_only_counts`, `name_only_listed`,
+    `limits`). The spec fixes the field names but not this layout; changing it touches
+    `cli/src/blast_radius.rs` and its tests only.
+  - |-
+    Phase 4: `--stats` package attribution still uses Sniff's repository package catalog, so `sniff`
+    stays in `tree-hugger/cli/Cargo.toml`. Phase 3 handed over porting it onto the package inventory,
+    but that inventory covers one package scope, while `--stats` groups a scan that spans many packages
+    by Sniff's monorepo detection (names from every manifest kind, workspace members). Porting it would
+    mean reimplementing that detection in Tree Hugger. The alternative is that port; it touches
+    `cli/src/grouping.rs`, the package-stats docs and the grouping tests.
+  - |-
+    Phase 4: blast radius follows a renamed import (`use a::parse as p;`, `import { parse as p }`), so
+    the `import_name` projection now stores the original name, not the alias, and
+    `PROJECTION_REVISION` went from 1 to 2. Every stored file analysis is reported `Unknown` (and so
+    analyzed for candidates) until it is rewritten. The alternative leaves the projection alone and
+    reads aliases from the import section of every file, which loses the index's pruning.
+  - |-
+    Phase 5: a resolver's `Lookup::Missing` (every supported route checked, none binds the use to a
+    declaration of the package) **excludes** the use rather than keeping it name-only. That is what lets
+    `std::fs::read` or `other_crate::parse` drop out of a changed `read`/`parse`, and lets a deleted
+    module make a use dangling. The alternative keeps every Missing as `name_only` with a new limit;
+    that is one match arm in `search.rs::settle_lookup` and the expectations of the resolution suites.
+  - |-
+    Phase 5: in base mode (a removed declaration) the current file's own imports and written references
+    come from the current source, and only its module position comes from the base package's inputs at
+    the same path. A use in a file the base did not have is `module_not_in_tree`, never dangling. The
+    alternative re-reads the use site from the base tree, which would miss uses added after the base.
+  - |-
+    Phase 5: Rust field uses come from the resolver's `member_sites` (package-only syntax facts) rather
+    than new shared occurrence kinds, so the file-local occurrence reports, goldens and caches are
+    unchanged. The cost is that `hug refs` lists a field use from another file only through the package
+    search. Moving them into occurrences is a schema change across every report.
+  - |-
+    Phase 5: `hug refs` lists only proven rows from other files (`Resolved`); name-only package
+    dependents are never shown there (they are in `hug blast-radius`). Another file's entry in `files`
+    has empty `coverage`, and resolved owner names use the `file#qn` prefix like record names. The
+    alternative shows name-only package suggestions too, which would bring back the guessing the
+    boundary text rules out.
+  - |-
+    Phase 5: a manifest-less `hug refs` scope is the whole checkout (or the scan root outside Git), not
+    the declaring file's directory, which `PackageScope::discover` would give; `refs::search_package`
+    re-roots a Directory scope at the bound. A language without a package resolver skips the inventory
+    and the search entirely (`files_searched: 0`, `cross_file_resolver_unavailable`).
+  - |-
+    Phase 5: `hug refs --verbose` keeps the selection's cache line exactly as before and prints the
+    package search's work on its own `package search:` line (a `work_counters` delta). Folding the
+    search into the existing line changed the pinned counts of 706 tests and would mix the library's
+    cache lookups, which `CacheStats` does not see, with the CLI's.
+  - |-
+    Phase 5: a `--callees` row with a `resolved_target` drops its file-local explanation in text (`—
+    Unresolved …`, `— Scoped to an import …`), since the arrow answers it; JSON keeps `absent_id`. The
+    resolver also proves same-file targets the file-local lookup left name-only (`Shape.create` →
+    `geometry.ts#Shape.create`).
+  - |-
+    Phase 5: the base-only path filter (`blast_radius::base_admits`) reads manifests and `.git` entries
+    in the pinned base tree, closing Phase 4 open item 1; `count_base_inventory_walk` now has its caller
+    in `PackageInventory::capture_base`, closing item 2.
+  - |-
+    Phase 5 (Rust agent): a `#[cfg]` declaration without a same-named twin counts as the one target;
+    `std::`/`core::`/`alloc::` and any first path segment the package does not declare are Missing
+    (excluded); `pub(in path)` with an unresolvable path counts as visible; field visibility is not
+    checked; `build.rs` is its own crate root; without `Cargo.toml` every Rust file is
+    `module_not_in_tree`; an invalid manifest disables the resolver with a config limit. The plan named
+    `TreeFile::extract_rust_import_metadata` for the keyword-glob fix; the query fix in `locals.scm`
+    alone produced the full-path records, and
+    `tree_file::rust_keyword_globs_keep_their_whole_module_path` covers six forms.
+  - |-
+    Phase 5 (ECMAScript agent): an unusable `tsconfig.json`/`jsconfig.json` limits only bare specifiers
+    (relative proofs stand), so `DisabledResolver` is unused by this family; a JS importer reads
+    `jsconfig.json` when present; a relative specifier matching no captured file is Missing (which makes
+    a deleted file dangling, but a file whose analysis failed looks absent too); files tied in one probe
+    step are `ambiguous_module_route` where TypeScript would pick by priority; `exports` targets are
+    tried exactly or with the TS substitution only; `require` shadowing is file-wide; a destructured
+    `require` is not followed (its names are local records that `search.rs` excludes before resolution).
+  - |-
+    Phase 5 (Python agent): the binding facts live in `package/references/python/facts.rs` rather than
+    `analysis/scope/python.rs` as the plan suggested, so file-local Python occurrences (still
+    `unsupported_language`) are untouched; `pyproject.toml` bounds the package but plays no part in
+    resolution; `.pyi` stubs are not modules; a missing relative module is Missing; any
+    `importlib`/`__import__`/`sys.path` use limits almost every lookup in the file; one `setattr` limits
+    member proofs for every class of that file; an annotation naming an outside type limits rather than
+    excludes.
 source_files_during_phase_3:
   - sniff/lib/src/error.rs
   - sniff/lib/src/filesystem/mod.rs
@@ -453,6 +568,100 @@ skills_files_updated_during_phase_3:
   - .claude/skills/tree-hugger/extraction.md
   - .claude/skills/tree-hugger/query-system.md
   - .claude/skills/tree-hugger/testing.md
+source_files_during_phase_4:
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/mod.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/cache/sections.rs
+    - tree-hugger/lib/src/cache/store/mod.rs
+    - tree-hugger/lib/src/cache/store/schema.rs
+    - tree-hugger/lib/src/cache/symbol_cache.rs
+    - tree-hugger/lib/src/lib.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/changed.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/changed/main.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+docs_updated_during_phase_4:
+    - tree-hugger/README.md
+    - tree-hugger/cli/README.md
+    - tree-hugger/lib/README.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/cache-design/entry-format.md
+docs_created_during_phase_4:
+    - tree-hugger/docs/blast-radius.md
+skills_files_updated_during_phase_4:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/cache.md
+source_files_during_phase_5:
+    - tree-hugger/lib/queries/vendor/rust/locals.scm
+    - tree-hugger/lib/src/blast_radius/mod.rs
+    - tree-hugger/lib/src/change/compare.rs
+    - tree-hugger/lib/src/file/mod.rs
+    - tree-hugger/lib/src/package/capture.rs
+    - tree-hugger/lib/src/package/checkout.rs
+    - tree-hugger/lib/src/package/references/config.rs
+    - tree-hugger/lib/src/package/references/ecma.rs
+    - tree-hugger/lib/src/package/references/ecma/facts.rs
+    - tree-hugger/lib/src/package/references/ecma/specifier.rs
+    - tree-hugger/lib/src/package/references/ecma/tsconfig.rs
+    - tree-hugger/lib/src/package/references/inventory.rs
+    - tree-hugger/lib/src/package/references/mod.rs
+    - tree-hugger/lib/src/package/references/python.rs
+    - tree-hugger/lib/src/package/references/python/facts.rs
+    - tree-hugger/lib/src/package/references/resolver.rs
+    - tree-hugger/lib/src/package/references/rust.rs
+    - tree-hugger/lib/src/package/references/rust/crates.rs
+    - tree-hugger/lib/src/package/references/rust/facts.rs
+    - tree-hugger/lib/src/package/references/rust/lookup.rs
+    - tree-hugger/lib/src/package/references/rust/members.rs
+    - tree-hugger/lib/src/package/references/search.rs
+    - tree-hugger/lib/tests/l1/blast_depth.rs
+    - tree-hugger/lib/tests/l1/blast_radius.rs
+    - tree-hugger/lib/tests/l1/main.rs
+    - tree-hugger/lib/tests/l1/resolution_ecma.rs
+    - tree-hugger/lib/tests/l1/resolution_python.rs
+    - tree-hugger/lib/tests/l1/resolution_rust.rs
+    - tree-hugger/lib/tests/l1/resolution_support.rs
+    - tree-hugger/lib/tests/l1/tree_file.rs
+    - tree-hugger/lib/tests/l1/tsconfig_loader.rs
+    - tree-hugger/cli/src/blast_radius.rs
+    - tree-hugger/cli/src/main.rs
+    - tree-hugger/cli/src/refs.rs
+    - tree-hugger/cli/src/scan.rs
+    - tree-hugger/cli/tests/changed/blast_radius.rs
+    - tree-hugger/cli/tests/level2_declarations.rs
+    - tree-hugger/cli/tests/symbols/cache_upgrade.rs
+    - tree-hugger/cli/tests/symbols/refs.rs
+    - tree-hugger/cli/tests/fixtures/golden/symbols.json
+    - tree-hugger/cli/tests/fixtures/golden/symbols.jsonl
+docs_updated_during_phase_5:
+    - docs/dependencies.md
+    - tree-hugger/docs/blast-radius.md
+    - tree-hugger/docs/cli.md
+    - tree-hugger/docs/dependencies.md
+    - tree-hugger/docs/library.md
+    - tree-hugger/docs/overview.md
+    - tree-hugger/docs/references.md
+    - tree-hugger/docs/references/hug-refs.md
+    - tree-hugger/docs/references/language-support.md
+    - tree-hugger/docs/release-notes.md
+    - tree-hugger/lib/README.md
+docs_created_during_phase_5: []
+skills_files_updated_during_phase_5:
+    - .claude/skills/tree-hugger/SKILL.md
+    - .claude/skills/tree-hugger/api-reference.md
+    - .claude/skills/tree-hugger/cli-architecture.md
+    - .claude/skills/tree-hugger/extraction.md
 ---
 
 # Implementation Log for 2026-11-26-blast-radius (6 phases)
@@ -708,3 +917,176 @@ Phase 1 complete: both plan tasks are checked off, gates are green, and no test 
   pre-existing and fewer than Phase 2's 60.
 - Phase 3 complete: all four plan tasks are checked off and the gates are green. Implementation
   complete, ready for review.
+
+## Phase 4
+
+- Started Phase 4 (blast-radius command and direct evidence). Worked serially in the main session:
+  the library pieces are tightly coupled (`blast_radius` sequences comparison, seed selection and the
+  package search), so splitting them across sub-agents would have cost more coordination than it saved.
+- **Index package evidence** (library): `package/references/inventory.rs` (`PackageScope::discover`
+  through the strict manifest loaders, which now have their first production caller;
+  `PackageInventory::capture` walks the scope once with the scanner's normal rules, every language,
+  tests included, skips directories holding any manifest or `.git` entry below the scope root, and
+  reuses the comparison's captured current bytes) and `package/references/mod.rs`
+  (`package_references`). Candidate files come from the store's use-name and import projections
+  (`SymbolCache::indexed_name_matches`, new `Store::lookup_imported_names`); a file the store cannot
+  answer for is analyzed with occurrences (which fills the projections), and with the cache disabled
+  every file is analyzed and judged by the same used-or-imported-name rule, so cold, warm, disabled
+  and fallback runs agree.
+- **Direct evidence rules** (`package/references/mod.rs`): `established` is a same-file `Scoped`
+  occurrence or an `extends`/`implements` relation whose target ID is the declaration's current ID;
+  everything else that survives the exclusions is `name_only` (no `resolved` producer exists until the
+  Phase 5 resolvers, and every searched seed says so with `cross_file_resolver_unavailable`; methods,
+  fields and properties add `member_access_unresolved`). Relations are collected before occurrences
+  so the site keeps its declaring owner; a relation without its own span borrows the same-named
+  occurrence in the declaration header. Locals roll up to the innermost item or member; ownerless
+  regions keep their span. Import aliases (`use a::parse as p`) are followed. Name-only evidence is
+  counted as distinct sites and files and listed at five files or fewer (or on request).
+- **Render blast reports** (`cli/src/blast_radius.rs`): listing through `Renderer`/`Prose`/
+  `UnorderedList` (links, wrapping and `--plain` as for `refs`), `--json` envelope with
+  `report_schema_version` 1 and `errors` last, `--jsonl` lines carrying versions/root/base/scope,
+  `--count`. Paths are checkout-relative; the commit is abbreviated to 7 characters in text only.
+- **Wire blast command**: `lib/src/blast_radius/mod.rs::blast_radius` decides the scope through the
+  strict manifest loaders (new `ChangeRequestError::Scope`), compares with the scope root as the
+  selection root, drops changes in nested packages, selects seeds by re-running the request's
+  `SymbolQuery` over the retained compared bytes of each side (`FileComparison::base_source` is new,
+  beside `current_source`), and captures the package only when a non-formatting symbol change was
+  selected and the search is not skipped. `Command::BlastRadius` in `cli/src/main.rs` validates
+  arguments before discovery (exit 2) and reuses `classify_filters`, `resolve_file_selectors`,
+  `Selection` and `Declarations::Symbols.query`; `ChangedFlag::BlastBase` words its Git failures.
+- **Pre-existing behavior seen, not changed:** WezTerm and Kitty are not installed on this host, so
+  their L2 registrations return early (as in Phase 3); tmux ran every scenario.
+
+### Late fix: renamed imports
+
+Documentation review found that a renamed import (`use crate::parse::parse as p;`) was not followed:
+an import record's `name` is the local alias, and the original name lives only in
+`symbol.qualified_name`. `package::references::imported_name` now returns the original name; the
+`import_name` projection stores it (`PROJECTION_REVISION` 1 → 2), and the search treats the alias's
+uses as `name_only` evidence. Test: `an_aliased_import_is_followed_to_its_uses`. The blast-radius
+write-failure message was aligned with the documented `error: cannot write output: …`.
+
+### Requirement → test mapping
+
+| Requirement | Test (L1 unless noted) |
+| --- | --- |
+| Same-file callers are `established`; test callers elsewhere in the package are found | `lib/tests/l1/blast_radius.rs::a_selected_seed_sees_same_file_callers_and_test_callers_across_the_package` |
+| Scope stops at nested packages and independent checkouts | `nested_packages_and_independent_checkouts_are_outside_the_scope` |
+| Shadowing, explicit qualifiers and call kinds exclude same-named uses | `shadowing_bindings_explicit_qualifiers_and_call_kinds_exclude_a_same_named_use`, `a_trait_is_never_the_target_of_a_call` |
+| A relation and an occurrence at one site count once | `a_relation_and_an_occurrence_at_one_site_are_one_piece_of_evidence` |
+| Ownerless uses keep their region | `a_use_without_a_declaration_owner_keeps_its_region` |
+| Name-only listing threshold (≤5 files listed, otherwise counted) | `name_only_dependents_in_five_files_are_listed_and_in_six_only_counted` |
+| Member-access limit for methods, fields and properties | `a_changed_method_reports_the_member_access_limit_even_with_no_dependents` |
+| Removed declarations are searched by name | `a_removed_declaration_is_searched_by_name_in_the_current_package` |
+| Recovered parses contribute no evidence and are listed as limited | `a_dependent_that_parses_only_with_recovery_contributes_no_evidence` |
+| An unreadable file is coverage, not a failure | `an_unreadable_source_in_the_scope_is_inaccessible_not_fatal` |
+| `--change`, `--class` and declaration selectors narrow entries; base-side selection | `change_and_class_filters_and_declaration_selectors_narrow_the_entries`, `a_removal_is_selected_by_its_base_side`; CLI `base_side_file_and_kind_filters_select_a_removal` |
+| `--no-dependents` and formatting-only selections capture no package | `skipped_and_formatting_only_selections_capture_no_package`; CLI `formatting_entries_are_listed_without_dependents` |
+| Directory scope without a manifest; malformed manifest fails first | `a_directory_without_a_manifest_is_a_directory_scope`, `a_malformed_manifest_fails_the_request_before_any_comparison`; CLI `a_malformed_package_manifest_is_a_located_request_failure` |
+| Warm cache reflects edited, new, deleted and renamed callers | `every_run_reads_the_current_callers_on_a_warm_cache` |
+| Uncached, cold, warm and fallback agree; a warm run constructs no parser | `uncached_cold_warm_and_fallback_runs_agree`; CLI `reports_are_identical_across_workers_and_cache_states` |
+| Renamed imports are followed | `an_aliased_import_is_followed_to_its_uses` |
+| Listing shows base, scope, tiers, evidence and a summary | CLI `cli/tests/changed/blast_radius.rs::the_listing_shows_the_base_scope_tiers_evidence_and_a_summary` |
+| JSON envelope: versions, full IDs, both sides, errors last | CLI `json_carries_versions_full_ids_both_sides_and_errors_last` |
+| `--count`; empty comparison in every mode | CLI `count_counts_symbol_and_file_level_entries`, `an_empty_comparison_is_reported_in_every_mode` |
+| A file error keeps the other changes and exits 1; a Git failure writes no stdout | CLI `a_source_error_keeps_the_other_changes_and_exits_one`, `a_git_failure_writes_nothing_to_stdout` |
+| Invalid argument combinations exit 2 before discovery | CLI `argument_errors_exit_two_before_discovery` |
+| Styled listing in a real terminal | L2 `cli/tests/level2_declarations.rs::check_blast_radius` (tmux; WezTerm/Kitty unavailable on this host) |
+
+### Verification
+
+Run from `tree-hugger/` with no subagent running, after the last change:
+
+- `just test`: 6095 passed, none at or above 5 s.
+- `just lint`: clean for `tree-hugger` and `tree-hugger-cli`.
+- `just test-l2`: 37 passed (WezTerm and Kitty are not installed here; their cases return early).
+- `just check-tier-coverage tree-hugger`: no stranded tiers.
+- `just cross-check tree-hugger --os windows`: 3309 passed. `just cross-check tree-hugger-cli --os windows`:
+  2760 passed. Both ran a patched tree, so neither published an observation. The Windows tests at or
+  above 5 s are all pre-existing (`symbols_cache_lexical::lexical_inventory_{js,ts}`,
+  `symbols_cache_imports::stored_imports_*`, and the CLI's Git-heavy `index_corruption`/`ownership`
+  suites). The same tests were slow at earlier commits on that host; none is a blast-radius test.
+- Dependents: no package outside the area depends on `tree-hugger`.
+
+## Phase 5
+
+- Started Phase 5 (first-pass resolution). Phase 4's changes were still uncommitted in the working tree
+  when this phase began, so `git status` mixes Phase 4 and Phase 5 files; the Phase 5 frontmatter lists
+  only the files this phase created or edited.
+- **Resolver contract** (main session): `package/references/resolver.rs` (`PackageResolver`, `Lookup`
+  = `Unique { target, route }` / `Missing` / `Limited(ResolutionLimit)`, `UseSite`, `MemberSite`,
+  `ResolverFamily`), `package/references/config.rs` (`PackageConfig` captured once per side,
+  `ConfigLimit`), `package/references/search.rs` (the evidence rules moved out of `mod.rs`, now
+  consulting the resolver for every site the file-local lookup leaves name-only), breadth-first
+  `--depth` in `mod.rs::deepen`, and the base-package inventory
+  (`PackageInventory::capture_base`, over the comparison's still-open `BaseTree`).
+- **Resolvers** (three foreground-scoped subagents, one per family, each owning only its own files):
+  - Rust (`rust.rs`, `rust/{facts,crates,lookup,members}.rs`): Cargo target roots, module trees,
+    imports/re-exports/globs (cyclic and keyword globs), written paths including macro tokens, members
+    through written types and declared field chains, trait impls in other files. The keyword-glob
+    record fix is in `lib/queries/vendor/rust/locals.scm`; `EXTRACTOR_REVISION` 57 → 58 with
+    `cache_upgrade::entry_from_extractor_revision_fifty_seven_is_not_served_after_keyword_glob_imports_are_recorded`
+    and the golden version strings. 32 `resolution_rust` tests.
+  - ECMAScript (`ecma.rs`, `ecma/{facts,specifier,tsconfig}.rs`): ESM, literal CommonJS, probing,
+    `paths`/`baseUrl`, self-name `exports` conditions, barrels, members through written types, `this`.
+    23 `resolution_ecma` tests, 3 unit tests, 5 `tsconfig_loader` tests.
+  - Python (`python.rs`, `python/facts.rs`): relative/absolute/`src` layout imports, package-root
+    qualification, literal `__all__`, `__init__.py` forwarding, scopes and shadowing, members through
+    annotations and `self`/`cls`, class bases. 17 `resolution_python` tests.
+- Integration fixes found by the agents (in `search.rs`): an aliased use the file-local lookup leaves
+  unbound (`P()` after `from .math import Point as P`) now reaches the resolver and counts only when
+  proven; a Python module-qualified base (`class C(math.Point)`) is matched by its last segment and
+  located at that token. Tests: `resolution_python_aliases_and_shadowing`,
+  `resolution_python_class_bases_resolve`.
+- Phase 4 expectations updated for the new tiers: `blast_radius::a_relation_and_an_occurrence_at_one_site_are_one_piece_of_evidence`
+  and `a_use_without_a_declaration_owner_keeps_its_region` (TypeScript sites now `Resolved`), and the
+  two Rust ones the Rust agent changed (no `cross_file_resolver_unavailable`).
+- **Depth**: `blast_depth::{the_base_package_is_read_only_for_a_searched_removal,
+  depth_follows_proven_edges_breadth_first, depth_tiers_are_the_weakest_edge_on_the_path,
+  depth_prefers_the_shortest_path_then_the_strongest_tier}` cover base-work absence (no removal,
+  filtered-out removal, skipped search), cycles, a recursive root, the bottleneck tier, two equally
+  short paths, a longer stronger path, each site once, an ownerless endpoint and name-only evidence
+  that is never followed. CLI: `resolved_dangling_and_deeper_dependents_are_listed_and_in_json`
+  (listing, `--depth 2`, JSON `dangling`/`distance`/`route`) and
+  `an_unusable_tsconfig_is_a_located_config_limit`; argument errors for `--depth` in
+  `argument_errors_exit_two_before_discovery`.
+- **refs v2**: `refs::{a_cross_file_call_is_listed_only_when_its_import_proves_it,
+  the_package_searched_is_the_declarations_not_the_scans, callees_carry_the_package_declaration_they_resolve_to,
+  a_language_without_a_resolver_searches_no_other_file}`, plus the updated envelope/version, boundary
+  and multi-file cost tests (`a_multi_file_scan_analyzes_evidence_only_in_the_declaring_file` now pins
+  the `package search:` line). Fixed while testing: a manifest-less scope was the declaring file's
+  directory (now the checkout or scan root); a language without a resolver captured an inventory for
+  nothing (now skipped); the refs `scope` object now shares `blast_radius::ScopeMeta`
+  (`{kind, name, path}`, `.` for the root) instead of a second shape with `root: ""`.
+- **L2** (`cli/tests/level2_declarations.rs`, all registered backends; tmux ran here, focus-safe):
+  `check_refs` adds the scope line, the bold Resolved group and owner, dim linked locations in another
+  file, the dim `→` before a package target and a dim `— Unresolved` explanation; `check_blast_radius`
+  adds the `resolved` tier, the italic `dangling` marker and the dim `(2 steps)` distance.
+- **Requirement → test map** (Rules 20–26):
+  - resolver contract, proof states, limits with reasons: `resolution_*` suites, `tsconfig_loader`.
+  - Rule 21 dangling: `resolution_{rust,ecma,python}_*` removed symbol / deleted file / edited move /
+    removed re-export / surviving replacement / new module, `blast_depth::the_base_package_is_read_only_for_a_searched_removal`,
+    CLI `resolved_dangling_and_deeper_dependents_are_listed_and_in_json`.
+  - Rule 22 refs: the four `refs::` tests above and `check_refs`.
+  - `--depth`: the four `blast_depth` tests and the CLI listing test.
+  - config limits: `tsconfig_loader`, `resolution_ecma_invalid_tsconfig_keeps_relative_proofs`, CLI
+    `an_unusable_tsconfig_is_a_located_config_limit`.
+- **Docs**: `docs/references/language-support.md` gained "Package resolution" (per-language proven
+  and limited forms) and "Resolution limits"; `references.md`, `references/hug-refs.md` (package
+  boundary, v2 JSON, the `package search:` line), `blast-radius.md` (examples checked against real
+  output: `other::parse` is now excluded in Rust, the tsconfig limit text and pointer), `cli.md`,
+  `library.md`, `overview.md`, `release-notes.md`, the dependency notes and `lib/README.md`.
+  `coverage.md`, `name-lookup.md` and `invocation-forms.md` were reviewed: they describe file-local
+  occurrences only and stay correct.
+- **Gates** (no subagent running): `just lint` clean; `just test` 6187 passed, none at or above 5 s;
+  `just test-l2` 37 passed; `just check-tier-coverage tree-hugger` nothing stranded.
+  `affected_scope.py` over the working tree selects `tree-hugger`, `tree-hugger-cli`, a narrowed
+  `darkmatter` L1 cell (two `shipped_schema_corpus` tests read the skill files: 2 passed) and a
+  `test-toolkit` lint cell (`just archive-path-guard`: 2 passed); no reverse dependencies.
+- **Windows** (`just cross-check <pkg> --os windows`, first attempt): `tree-hugger` 3394 passed;
+  `tree-hugger-cli` 2766 passed, 37 skipped. Slow there: four `symbols_cache_*` lib tests and the
+  `index_corruption`/`ownership`/`reports` CLI cases, all recorded slow on that host before this
+  phase; new is `refs::outgoing_import_and_local_provenance_keeps_cold_warm_reports_distinct` at 5.0 s
+  (37 `hug` runs; 1.4 s on Linux), within the 10 s loaded bound. `os_failing` is not set.
+
+Phase 5 complete: all six tasks are checked off and the gates are green.
