@@ -18,7 +18,7 @@ cargo install --path tree-hugger/cli
 ```bash
 hug symbols                                   # every declaration in the nearest package
 hug functions --in Widget --undocumented      # undocumented members of Widget
-hug types --changed=main --json               # types in files changed since main, as JSON
+hug types --changed-files=main --json               # types in files changed since main, as JSON
 hug symbols --format ctags > tags             # a tags file for your editor
 hug refs parse --callers 'src/**'             # who calls `parse`
 hug lint 'src/**/*.rs'                        # lint and syntax diagnostics

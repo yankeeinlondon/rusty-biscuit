@@ -27,7 +27,7 @@ hug functions --format table  # one table row per declaration
 hug symbols --format ctags > tags # numeric-line navigation tags
 hug functions --count         # just the number
 hug symbols --stats           # counts by kind, visibility and language, plus doc coverage
-hug functions --changed       # only files with uncommitted Git changes
+hug functions --changed-files       # only files with uncommitted Git changes
 hug --verbose functions       # same listing, plus cache and work stats on stderr
 ```
 
@@ -135,7 +135,7 @@ hug functions --async                         # async functions and methods
 hug functions --returns 'Result<*'            # declared return type starts with Result<
 hug functions --param-type 'Point'            # takes a Point (a receiver does not count)
 hug functions --min-params 2                  # at least two declared parameters
-hug symbols --changed                         # only files with Git changes
+hug symbols --changed-files                         # only files with Git changes
 ```
 
 | Selector | Keeps | Notes |
@@ -160,7 +160,7 @@ hug symbols --changed                         # only files with Git changes
 | `--returns GLOB` | functions whose **declared** return type matches | whole-string, case-sensitive, `*` wildcard; no declared type never matches |
 | `--param-type GLOB` | functions with a non-receiver parameter whose declared type matches | Rust `self` is skipped |
 | `--min-params N` | functions with at least N declared parameters | an unsupported count never matches |
-| `--changed[=REF]` | files Git reports as changed | see [Changed Files](./symbol-reports/changed-files.md) |
+| `--changed-files[=BASE]` (or `--changed[=BASE]`) | files Git reports as changed against BASE | see [Changed Files](./symbol-reports/changed-files.md) |
 
 The four signature selectors (`--async` to `--min-params`) keep only
 functions, methods and constructors, whatever `--kind` says.
@@ -180,7 +180,7 @@ scope, so a nested function stays discoverable.
 [Selector Details](./symbol-reports/selectors.md) has the full name-pattern
 rules, how a positional filter is told apart from a name, the `imports`
 selectors, `--prelude`, and why selectors never cost a cache entry.
-[Changed Files](./symbol-reports/changed-files.md) covers `--changed`.
+[Changed Files](./symbol-reports/changed-files.md) covers `--changed-files`.
 
 ## The flow of one run
 

@@ -13,7 +13,7 @@ fn assert_reports_reject(repo: &Repo, root: &Path, index: &Path, length: usize) 
         let expected: Vec<&str> = match command {
             "functions" => vec!["edited"], "symbols" => vec!["edited", "Edited"], _ => vec!["Edited"],
         };
-        for base in ["--changed", "--changed=HEAD"] {
+        for base in ["--changed-files", "--changed-files=HEAD"] {
             let report = repo.json_in(root, &[command, base, "--json"]);
             let files = files_and_names(&report);
             assert_eq!(files.len(), 1);
@@ -59,7 +59,7 @@ fn linked_index(length: usize) {
     let gitdir = git2::Repository::open(&linked).unwrap().path().to_path_buf();
     assert_reports_reject(&repo, &linked, &gitdir.join("index"), length);
     std::fs::remove_file(gitdir.join("index")).unwrap();
-    assert_eq!(files_and_names(&repo.json_in(&linked, &["symbols", "--changed", "--json"]))[0].1, vec!["edited", "Edited"]);
+    assert_eq!(files_and_names(&repo.json_in(&linked, &["symbols", "--changed-files", "--json"]))[0].1, vec!["edited", "Edited"]);
 }
 
 macro_rules! index_prefix_tests {
@@ -85,13 +85,13 @@ fn absent_and_tool_written_empty_indexes_preserve_current_declarations() {
     let repo = Repo::committed(&[("leaf.rs", "fn original() {}\nstruct Original;\n")]);
     repo.write("leaf.rs", "fn edited() {}\nstruct Edited;\n");
     std::fs::remove_file(repo.dir.path().join(".git/index")).unwrap();
-    assert_eq!(files_and_names(&repo.json(&["symbols", "--changed", "--json"]))[0].1, vec!["edited", "Edited"]);
+    assert_eq!(files_and_names(&repo.json(&["symbols", "--changed-files", "--json"]))[0].1, vec!["edited", "Edited"]);
     let unborn = Repo::unborn();
     unborn.write("first.rs", "fn first() {}\nstruct First;\n");
     for empty_index in [false, true] {
         if empty_index { git2::Repository::open(unborn.dir.path()).unwrap().index().unwrap().write().unwrap(); }
         for (command, names) in [("functions", vec!["first"]), ("types", vec!["First"]), ("symbols", vec!["first", "First"]), ("classes", vec!["First"])] {
-            let files = files_and_names(&unborn.json(&[command, "--changed", "--json"]));
+            let files = files_and_names(&unborn.json(&[command, "--changed-files", "--json"]));
             assert_eq!(files.len(), 1);
             assert_eq!(files[0].1, names);
         }

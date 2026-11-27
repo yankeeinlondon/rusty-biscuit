@@ -97,7 +97,8 @@ ignores case.
 - `--exclude-tests`, `--tests-only` - Drop, or keep only, test code and helpers in test files
 - `--undocumented`, `--deprecated` - No doc comment / marked deprecated
 - `--async`, `--returns <GLOB>`, `--param-type <GLOB>`, `--min-params <N>` - Signature shape; keeps only functions, methods and constructors
-- `--changed[=<REF>]` - Only files Git reports as changed (see [Changed files](#changed-files))
+- `--changed-files[=<BASE>]` - Only files Git reports as changed against BASE: `head` (default), `upstream`, `default` or a ref (see [Changed files](#changed-files))
+- `--changed[=<BASE>]` - Currently the same file selection as `--changed-files`; conflicts with it
 
 ```bash
 hug symbols --kind trait --exported            # exported traits
@@ -243,21 +244,27 @@ assignment, doc coverage, discovery failures and the JSON shape.
 
 ### Changed files
 
-`--changed` narrows a declaration command to the files Git reports as
-changed, and lists their current on-disk declarations:
+`--changed-files` narrows a declaration command to the files Git reports as
+changed against a base, and lists their current on-disk declarations:
 
 ```bash
-hug functions --changed                 # staged, unstaged, nonignored untracked files
-hug symbols --changed=main              # also compare the local main tip directly to HEAD
-hug functions --changed --count         # 0 when no eligible changed files remain
+hug functions --changed-files              # staged, unstaged, nonignored untracked files
+hug functions --changed-files=upstream     # this branch's work since it forked from its upstream
+hug functions --changed-files=default      # ... since it forked from origin/HEAD's target
+hug symbols --changed-files=main           # also compare the local main tip directly to HEAD
+hug functions --changed-files --count      # 0 when no eligible changed files remain
 ```
 
-Bare `--changed` selects uncommitted changes only; a reference needs `=`
-(`--changed main` leaves `main` as a positional filter). The changed set
-intersects the ordinary file selection, an empty result exits `0`, and Git
-failures exit `1` before any report. `--changed` conflicts with `--prelude`.
-[Changed Files](./symbol-reports/changed-files.md) has the selection rules,
-symlink and nested-repository handling, and every error case.
+The base is `head` when omitted (uncommitted changes only); `upstream` and
+`default` use the merge base, and any other value is a local ref, tag or
+commit compared directly. A base needs `=` (`--changed-files main` leaves
+`main` as a positional filter). The changed set intersects the ordinary file
+selection, an empty result exits `0`, and Git failures exit `1` before any
+report. `--changed[=<BASE>]` currently selects the same files; the two flags
+conflict with each other and with `--prelude`.
+[Changed Files](./symbol-reports/changed-files.md) has the base table,
+selection rules, symlink and nested-repository handling, and every error
+case.
 
 ## classes
 

@@ -19,7 +19,7 @@ Swift, Scala, PHP, Perl, Bash, Zsh, Lua.
 | Change how kinds, visibility, `static`, headers, modifiers, generics, relations or metrics are extracted | [extraction.md](./extraction.md) |
 | Change the query planner, `SymbolQuery`, scanner identity, parent index, occurrences or name matching | [analysis-pipeline.md](./analysis-pipeline.md) |
 | Change the persistent cache, its key, or its validation | [cache.md](./cache.md) |
-| Change a `hug` command, flag, output mode, `--changed` or `--stats` grouping | [cli-architecture.md](./cli-architecture.md) |
+| Change a `hug` command, flag, output mode, `--changed-files`/`--changed` or `--stats` grouping | [cli-architecture.md](./cli-architecture.md) |
 | Write or fix tests: fixtures, goldens, cache-upgrade rows, L2 terminal checks | [testing.md](./testing.md) |
 | Look up a type or method signature | [api-reference.md](./api-reference.md) |
 | Edit `.scm` queries, add a language, Neovim query reuse | [query-system.md](./query-system.md) |
@@ -31,7 +31,7 @@ describe implementation. When they disagree, the code wins and both get fixed.
 
 - [Tree Hugger Overview](../../../tree-hugger/docs/overview.md): the entry page and map of every doc
 - [Using the `hug` CLI](../../../tree-hugger/docs/cli.md): **the canonical CLI usage document**: every command, option, output format and exit status. `cli/README.md` is only an overview that links here
-- [Symbol Reports](../../../tree-hugger/docs/symbol-reports.md): the declaration commands end to end, JSON envelopes, `--json-full`, `--sort`, `--changed`, `--stats`, exit status
+- [Symbol Reports](../../../tree-hugger/docs/symbol-reports.md): the declaration commands end to end, JSON envelopes, `--json-full`, `--sort`, `--changed-files`, `--stats`, exit status
 - [Symbol Kinds, Visibility and `static`](../../../tree-hugger/docs/symbol-kinds-and-visibility.md): per-language kinds, containers, visibility, grammar limits
 - [Re-exports](../../../tree-hugger/docs/reexports.md): the forwarding report per language, evidence, coverage states and limit reasons
 - [Declared Type Relations](../../../tree-hugger/docs/type-relations.md): `extends`/`implements`/`unclassified_bases` per language
@@ -55,7 +55,7 @@ describe implementation. When they disagree, the code wins and both get fixed.
 
 Declaration commands share:
 
-- **Selectors** (AND across, OR within, smart-case names): `--file`, `--name`, `--exact`, `--kind`, `--scope`/`--all-scopes`, `--visibility`, `--exported`, `--in`, `--exclude-tests`/`--tests-only`, `--undocumented`, `--deprecated`, `--async`, `--returns`, `--param-type`, `--min-params`, `--changed[=<ref>]`
+- **Selectors** (AND across, OR within, smart-case names): `--file`, `--name`, `--exact`, `--kind`, `--scope`/`--all-scopes`, `--visibility`, `--exported`, `--in`, `--exclude-tests`/`--tests-only`, `--undocumented`, `--deprecated`, `--async`, `--returns`, `--param-type`, `--min-params`, `--changed-files[=<base>]` (and `--changed[=<base>]`, currently the same selection)
 - **Exactly one output mode**: default listing, `--json`, `--json-full`, `--jsonl`, `--count`, `--stats` (grouped by package), `--tree`, `--format plain|table|tsv|markdown|prose|ctags`
 - **Ordering and detail**: `--sort file|name|kind`, `--signatures full|short|none`
 - **Discovery**: `--exclude-files`, `--language`, `--no-cache`

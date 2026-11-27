@@ -1,7 +1,7 @@
 # `hug` CLI Architecture
 
 How the `hug` binary (`tree-hugger/cli/`) is wired: the full command and
-flag table, the declaration-report modules, `--changed` and package
+flag table, the declaration-report modules, `--changed-files`/`--changed` and package
 grouping. User-facing usage lives in
 [Using the `hug` CLI](../../../tree-hugger/docs/cli.md) (canonical; the CLI
 README is only an overview) and the declaration commands' contract in
@@ -29,7 +29,8 @@ command or flag updates `docs/cli.md`, not the README.
 | `completions` | Generate shell completions (Bash, Zsh, Fish, PowerShell) |
 | `<declaration cmd> --sort file\|name\|kind` | Order (default `file`: path, then position); only `functions`/`types`/`symbols`/`classes` accept it |
 | `--json-full` | Complete per-file indexes (declaration commands only; symbol selectors rejected) |
-| `<declaration cmd> --changed[=<ref>]` | Narrow the file selection to Git-reported changed files (staged, unstaged, nonignored untracked, plus `<ref>`-tip vs `HEAD` differences; bare `--changed` = uncommitted only; conflicts with `--prelude`; an empty selection reports empty rather than `NoSourceFiles`; the flag and reference never enter the cache key) |
+| `<declaration cmd> --changed-files[=<base>]` | Narrow the file selection to Git-reported changed files (staged, unstaged, nonignored untracked, plus base vs `HEAD` differences; base is `head` (bare flag), `upstream`/`default` (merge base) or a ref compared tip to tip; conflicts with `--changed` and `--prelude`; an empty selection reports empty rather than `NoSourceFiles`; the flag and base never enter the cache key) |
+| `<declaration cmd> --changed[=<base>]` | Same file selection as `--changed-files` until the declaration-level selector lands; same bases and conflicts |
 | `--verbose` | Cache stats line (hits / partial / misses, parses, captures, diagnostics runs) and cache failures on stderr |
 | `<declaration cmd> --jsonl` | One self-describing JSON envelope per selected record (`classes` lines add a `members` list) |
 | `<declaration cmd> --count` / `--stats` | One integer line / counts by kind, visibility, language + doc coverage (`--stats --json` for the envelope) |
@@ -249,20 +250,30 @@ command or flag updates `docs/cli.md`, not the README.
 ## Changed-file declaration selection
 
 ```bash
-hug functions --changed
-hug symbols --changed=main
-hug symbols --changed --file 'src/**'
-hug --json-full symbols --changed
+hug functions --changed-files
+hug functions --changed-files=upstream
+hug symbols --changed-files=main
+hug symbols --changed-files --file 'src/**'
+hug --json-full symbols --changed-files
 ```
 
-Bare `--changed` uses HEAD for uncommitted-only selection; `=main` adds
-local main-tip vs HEAD-tip differences, never merge-base or fetch. It
+`ChangedArgs` (main.rs) holds both flags; `ChangedArgs::request` builds one
+`changed::ChangedRequest { flag: ChangedFlag, base: Option<String> }`, and
+every message (parser, ownership, Git failure) is spelled with the flag the
+user gave. `ChangedRequest::base` maps through sniff's
+`ChangedBase::from_token`: bare flag = `Omitted`, lowercase
+`head`/`upstream`/`default` = keywords, anything else (uppercase `HEAD`
+included) = `Reference`. `upstream`/`default` use sniff's merge-base
+resolution; `failure()` appends `{flag}=default` for `NoUpstream` and
+`{flag}=<ref>` for the other merge-base errors. Bare/`head` select
+uncommitted changes only; `=main` adds local main-tip vs HEAD-tip
+differences directly. Nothing is fetched. It
 reports whole files' current on-disk content, even when staging and working
 edits cancel. Git-reported regular-file/symlink replacements also select the
 current file; default walks still exclude symlinks, while explicit selectors
-retain their normal symlink resolution. Keep `ChangedRequest::Omitted` distinct
-from explicit HEAD:
-only omission tolerates unborn HEAD without resolving a base.
+retain their normal symlink resolution. Keep the bare flag (`base: None` →
+`ChangedBase::Omitted`) and `head` distinct from explicit `HEAD`: only they
+tolerate unborn HEAD (empty base) without resolving a ref.
 
 `cli/src/changed.rs` discovers from the invocation directory through sniff,
 uses the active worktree root, drops absent candidates, and matches native

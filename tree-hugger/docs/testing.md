@@ -129,7 +129,7 @@ tree-hugger/
 └── cli/tests/
     ├── cli.rs                    # command-line behavior
     ├── symbols/                  # declaration commands, cache, exports, goldens
-    ├── changed/                  # `--changed` file selection
+    ├── changed/                  # `--changed-files` file selection
     ├── level2_*.rs               # L2 real-terminal tests
     └── fixtures/
         ├── golden/               # expected `hug` output, one file per format

@@ -63,7 +63,7 @@ fn root_unassigned_zero_and_empty_reports() {
             if !extra.is_empty() { assert!(report["groups"][0]["stats"]["doc_coverage"]["ratio"].is_null()); }
         }
         std::fs::remove_file(scratch.repo.path().join("lib.rs")).unwrap();
-        let report = json_of(&scratch.stdout(&["--json", "functions", "--stats", "--changed"]));
+        let report = json_of(&scratch.stdout(&["--json", "functions", "--stats", "--changed-files"]));
         assert!(report["package_root_dir"].is_string());
         assert_eq!(report["groups"], serde_json::json!([]));
         assert_eq!(report["stats"]["by_kind"], serde_json::json!({}));

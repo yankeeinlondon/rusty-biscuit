@@ -64,7 +64,7 @@ finds oversized files:
 
 ```bash
 hug symbols                         # every declaration in the nearest package
-hug functions --changed --json      # functions in uncommitted files, as JSON
+hug functions --changed-files --json      # functions in uncommitted files, as JSON
 hug refs parse --callers 'src/**'   # who calls `parse`
 hug lint 'src/**/*.rs'              # lint and syntax diagnostics
 ```

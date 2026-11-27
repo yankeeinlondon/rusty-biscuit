@@ -84,7 +84,7 @@ The same identity is used everywhere `hug` compares files:
 - `hug` resolves its working directory to its identity before deriving the
   scan, Git and package roots, so they are spelled like the files beneath
   them and paths display relative to them;
-- `--changed` compares scanned files with its changed set by identity;
+- `--changed-files` compares scanned files with its changed set by identity;
 - the `--prelude` reuse map is keyed by identity;
 - `god-files` reports paths relative to its root's identity.
 

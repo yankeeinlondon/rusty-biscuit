@@ -1,5 +1,6 @@
-//! `hug` checks for the `--changed` file selection: the parser surface, the
-//! acceptance-table selection rows, Git failure exits, the empty-selection
+//! `hug` checks for the `--changed-files` (and, until it selects
+//! declarations, `--changed`) file selection: the parser surface, the base
+//! forms, the acceptance-table selection rows, Git failure exits, the empty-selection
 //! representations of every report mode, the cache shared with ordinary
 //! scans, and path spellings.
 //!
@@ -10,6 +11,7 @@
 //! per repository handle, so a handle opened before another handle staged a
 //! path can commit a tree that lacks it.
 
+mod bases;
 mod cache;
 mod empty;
 mod failure;

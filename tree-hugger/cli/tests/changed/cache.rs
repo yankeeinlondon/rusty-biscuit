@@ -28,7 +28,7 @@ fn an_ordinary_scan_then_a_changed_scan_hits_the_same_entry() {
 
     // The changed scan reads the same file from the cache: a complete hit
     // that parses nothing.
-    let warm_args = ["--verbose", "--json", "symbols", "--changed"];
+    let warm_args = ["--verbose", "--json", "symbols", "--changed-files"];
     let warm = repo.hug(&warm_args);
     assert!(warm.status.success(), "warm changed scan failed");
     assert!(
@@ -54,7 +54,7 @@ fn a_changed_scan_then_an_ordinary_scan_hits_the_same_entry() {
     // A fresh cache directory, so the changed scan below is the cold one.
     let cold_cache = tempfile::TempDir::new().unwrap();
 
-    let cold_args = ["--verbose", "--json", "symbols", "--changed"];
+    let cold_args = ["--verbose", "--json", "symbols", "--changed-files"];
     let cold = repo.hug_with_temp(cold_cache.path(), &cold_args);
     assert!(cold.status.success(), "cold changed scan failed");
     assert!(

@@ -148,49 +148,79 @@ struct SortArgs {
     sort: Option<SortOrder>,
 }
 
-/// `--changed`: the declaration commands' Git-changed file selector,
-/// narrowing the ordinary selection to the files Git reports as changed in
-/// the repository containing the invocation.
+/// `--changed` and `--changed-files`: the declaration commands' Git-changed
+/// file selectors, narrowing the ordinary selection to the files Git reports
+/// as changed in the repository containing the invocation.
 #[derive(clap::Args, Debug, Clone, Default)]
 struct ChangedArgs {
-    /// Select only files Git reports as changed: staged, unstaged and
-    /// nonignored untracked paths, plus the differences from REF's tip
-    /// directly to `HEAD`'s
+    /// Select only files Git reports as changed against BASE (currently the
+    /// same selection as --changed-files)
     ///
-    /// The reference must use the equals form (`--changed=main`); a bare
-    /// `--changed main` leaves `main` as a positional FILTER. Without a
-    /// value the committed comparison is empty, so only uncommitted
-    /// changes select files. The current on-disk contents are reported.
-    /// Cannot be combined with --prelude.
+    /// BASE uses the equals form (`--changed=main`); a bare `--changed main`
+    /// leaves `main` as a positional FILTER. Cannot be combined with
+    /// --changed-files or --prelude.
     #[arg(
         long,
-        value_name = "REF",
+        value_name = "BASE",
         num_args = 0..=1,
         require_equals = true,
-        value_parser = changed_reference,
-        conflicts_with = "prelude",
+        value_parser = changed_base,
+        conflicts_with_all = ["prelude", "changed_files"],
         display_order = 29,
     )]
     changed: Option<Option<String>>,
+
+    /// Select only files Git reports as changed: staged, unstaged and
+    /// nonignored untracked paths, plus the committed differences from BASE
+    ///
+    /// BASE is `head` (the default: uncommitted changes only), `upstream`
+    /// (the merge base with the branch's upstream), `default` (the merge
+    /// base with `origin/HEAD`'s target), or any local ref, tag or commit,
+    /// compared directly. It uses the equals form (`--changed-files=main`).
+    /// The current on-disk contents are reported. Cannot be combined with
+    /// --changed or --prelude.
+    #[arg(
+        long = "changed-files",
+        value_name = "BASE",
+        num_args = 0..=1,
+        require_equals = true,
+        value_parser = changed_files_base,
+        conflicts_with = "prelude",
+        display_order = 30,
+    )]
+    changed_files: Option<Option<String>>,
 }
 
 impl ChangedArgs {
-    /// The resolved request, when the flag was given. The flag alone stays
-    /// `Omitted` — never an explicit `HEAD` — so the unborn-`HEAD`
-    /// exception keeps working.
+    /// The request, when either flag was given. A bare flag stays an
+    /// omitted base — never an explicit `HEAD` — so an unborn `HEAD` keeps
+    /// working.
     fn request(&self) -> Option<changed::ChangedRequest> {
-        self.changed.as_ref().map(|value| match value {
-            None => changed::ChangedRequest::Omitted,
-            Some(reference) => changed::ChangedRequest::Reference(reference.clone()),
-        })
+        let (flag, base) = match (&self.changed, &self.changed_files) {
+            (Some(base), _) => (changed::ChangedFlag::Changed, base),
+            (None, Some(base)) => (changed::ChangedFlag::ChangedFiles, base),
+            (None, None) => return None,
+        };
+        Some(changed::ChangedRequest::new(flag, base.clone()))
     }
 }
 
-/// `--changed`'s value: any non-empty reference token. An empty value is an
-/// argument error, not a reference that later fails to resolve.
-fn changed_reference(value: &str) -> Result<String, String> {
+/// `--changed`'s value: any non-empty base token. An empty value is an
+/// argument error, not a base that later fails to resolve.
+fn changed_base(value: &str) -> Result<String, String> {
+    non_empty_base("--changed", value)
+}
+
+/// `--changed-files`'s value; see [`changed_base`].
+fn changed_files_base(value: &str) -> Result<String, String> {
+    non_empty_base("--changed-files", value)
+}
+
+fn non_empty_base(flag: &str, value: &str) -> Result<String, String> {
     if value.is_empty() {
-        Err("`--changed=` needs a reference after the equals sign (a bare `--changed` compares only uncommitted changes)".to_string())
+        Err(format!(
+            "`{flag}=` needs a base after the equals sign (a bare `{flag}` compares only uncommitted changes)"
+        ))
     } else {
         Ok(value.to_string())
     }
@@ -558,7 +588,8 @@ impl Command {
         }
     }
 
-    /// The `--changed` request, when a declaration command gave the flag.
+    /// The `--changed` or `--changed-files` request, when a declaration
+    /// command gave either flag.
     fn changed(&self) -> Option<changed::ChangedRequest> {
         match self {
             Self::Functions(args) | Self::Types(args) | Self::Symbols(args) => args.changed.request(),

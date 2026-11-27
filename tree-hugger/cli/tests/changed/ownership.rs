@@ -82,7 +82,7 @@ fn foreign_aliases_are_rejected(boundary: &str, phase: &str, command: &str) {
     let base = git2::Repository::open(repo.dir.path()).unwrap().head().unwrap().target().unwrap();
     if phase != "untracked" { repo.stage("alias.rs"); }
     if phase == "committed" { commit_index(repo.dir.path(), "alias", MAIN_BRANCH); }
-    let changed = if phase == "committed" { format!("--changed={base}") } else { "--changed".into() };
+    let changed = if phase == "committed" { format!("--changed-files={base}") } else { "--changed-files".into() };
     for selector in [repo.dir.path().join("alias.rs"), target.clone()] { assert_rejected(&repo, &changed, selector.to_str().unwrap(), command); }
 }
 
@@ -150,7 +150,7 @@ fn check_same_checkout_aliases_preserve_expected_declarations(command: &str) {
             {
             for cached in [true, false] {
                 let extra = if cached { vec![] } else { vec!["--no-cache"] };
-                let mut args = vec![command, "--changed", "--file", selector, "--json"];
+                let mut args = vec![command, "--changed-files", "--file", selector, "--json"];
                 args.extend(extra);
                 let report = repo.json(&args);
                 let files = files_and_names(&report);
@@ -158,11 +158,11 @@ fn check_same_checkout_aliases_preserve_expected_declarations(command: &str) {
                 assert_eq!(files[0].1, names);
                 assert_eq!(report["errors"], serde_json::json!([]));
             }
-            let warm = repo.hug(&["--verbose", command, "--changed", "--file", selector, "--json"]);
+            let warm = repo.hug(&["--verbose", command, "--changed-files", "--file", selector, "--json"]);
             assert!(crate::cache_stats(&warm).starts_with("cache: 1 hits, 0 partial hits, 0 misses; parsed 0 files"));
             let report = json_of(&crate::stdout_of(warm, &[command]));
             assert_eq!(files_and_names(&report)[0].1, names);
-            assert_eq!(repo.stdout(&[command, "--changed", "--file", selector, "--count"]), format!("{}\n", names.len()));
+            assert_eq!(repo.stdout(&[command, "--changed-files", "--file", selector, "--count"]), format!("{}\n", names.len()));
         }
     }
 }
@@ -182,7 +182,7 @@ fn check_nested_candidate_alias_cannot_return_changed_identity_to_outer_checkout
     let changed = sniff::filesystem::git::GitRepo::discover(repo.dir.path()).unwrap().unwrap()
         .changed_paths(sniff::filesystem::git::ChangedBase::Omitted).unwrap();
     assert!(changed.contains(&Path::new("inner").join("alias.rs")), "tracked alias must supply changed evidence");
-    assert_rejected(&repo, "--changed", "clean.rs", command);
+    assert_rejected(&repo, "--changed-files", "clean.rs", command);
     std::fs::create_dir(inner.join("subdir")).unwrap();
     link(&Path::new("..").join("..").join("clean.rs"), &inner.join("subdir").join("back.rs"));
     #[cfg(unix)]
@@ -190,8 +190,8 @@ fn check_nested_candidate_alias_cannot_return_changed_identity_to_outer_checkout
     #[cfg(windows)]
     std::os::windows::fs::symlink_dir(Path::new("inner").join("subdir"), repo.dir.path().join("bridge")).unwrap();
     link(&Path::new("bridge").join("back.rs"), &repo.dir.path().join("alias.rs"));
-    assert_rejected(&repo, "--changed", "alias.rs", command);
-    assert_rejected(&repo, "--changed", "clean.rs", command);
+    assert_rejected(&repo, "--changed-files", "alias.rs", command);
+    assert_rejected(&repo, "--changed-files", "clean.rs", command);
 }
 
 command_cases!(external_directory_alias_cannot_return_changed_identity_to_active_checkout => check_external_directory_alias_cannot_return_changed_identity_to_active_checkout);
@@ -213,8 +213,8 @@ fn check_external_directory_alias_cannot_return_changed_identity_to_active_check
     let changed = sniff::filesystem::git::GitRepo::discover(repo.dir.path()).unwrap().unwrap()
         .changed_paths(sniff::filesystem::git::ChangedBase::Omitted).unwrap();
     assert!(changed.contains(&Path::new("alias.rs").to_path_buf()));
-    assert_rejected(&repo, "--changed", "alias.rs", command);
-    assert_rejected(&repo, "--changed", "clean.rs", command);
+    assert_rejected(&repo, "--changed-files", "alias.rs", command);
+    assert_rejected(&repo, "--changed-files", "clean.rs", command);
 }
 
 fn parent_traversal(shape: &str, phase: &str, command: &str) {
@@ -273,7 +273,7 @@ fn parent_traversal(shape: &str, phase: &str, command: &str) {
     let paths = sniff::filesystem::git::GitRepo::discover(repo.dir.path()).unwrap().unwrap().changed_paths(request).unwrap();
     assert_eq!(paths, vec![Path::new("alias.rs").to_path_buf()], "alias alone supplies eligibility");
     assert_eq!(tree_hugger::file_identity(&repo.dir.path().join("alias.rs")), tree_hugger::file_identity(&repo.dir.path().join("clean.rs")), "fixture returns to the unchanged outer identity");
-    let changed = if phase == "committed" { format!("--changed={base}") } else { "--changed".into() };
+    let changed = if phase == "committed" { format!("--changed-files={base}") } else { "--changed-files".into() };
     for selector in ["alias.rs", "clean.rs"] {
         if shape.starts_with("ordinary") {
             let names = match command { "functions" => vec!["clean"], "symbols" => vec!["clean", "Clean"], _ => vec!["Clean"] };
@@ -320,10 +320,10 @@ fn parent_after_directory_link(command: &str) {
     let opened = if cfg!(windows) { foreign.join("leaf.rs") } else { climbed.join("leaf.rs") };
     assert_eq!(tree_hugger::file_identity(&root.join("alias.rs")), tree_hugger::file_identity(&opened), "the OS opens {}", opened.display());
     if cfg!(windows) {
-        assert_rejected(&repo, "--changed", "alias.rs", command);
+        assert_rejected(&repo, "--changed-files", "alias.rs", command);
     } else {
         let names = match command { "functions" => vec!["clean"], "symbols" => vec!["clean", "Clean"], _ => vec!["Clean"] };
-        let report = repo.json(&[command, "--changed", "--file", "alias.rs", "--json", "--no-cache"]);
+        let report = repo.json(&[command, "--changed-files", "--file", "alias.rs", "--json", "--no-cache"]);
         let files = files_and_names(&report);
         assert_eq!(files.len(), 1, "{report}");
         assert_eq!(files[0].1, names);
