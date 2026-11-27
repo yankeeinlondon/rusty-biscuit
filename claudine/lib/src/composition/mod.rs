@@ -23,6 +23,7 @@ pub mod file_detail;
 pub mod frontmatter_excerpt;
 mod guardrails;
 pub mod hints;
+pub mod initializer_writes;
 pub mod inline_prompt;
 pub mod inventory;
 #[cfg(test)]

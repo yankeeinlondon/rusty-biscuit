@@ -857,7 +857,9 @@ What the check does:
   not checked either. A file it appends to (`append_line`, `append_jsonl`)
   that exists already still exists, but what reads its content waits for
   launch the same way. A prompt's own `initialize` and an earlier task
-  create their files too late for this; see
+  create their files too late for the pre-flight's reads, though a later
+  task's own checks (its `with:` values, inputs, and preview) read an
+  earlier task's writes the same way; see
   [Files the root's `initialize` creates](../topics/flow-control/sequences.md#files-the-roots-initialize-creates). A task whose sequence is missing an input reads
   the answer the real run would collect: the input is reported once, by the
   sequence, and the task's preview marks what reads it, including a

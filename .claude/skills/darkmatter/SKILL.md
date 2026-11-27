@@ -515,14 +515,22 @@ for a destination the host cannot resolve; from `lifecycle::created_files` +
 mutation root) is matched by identity (`passive.rs::created`:
 nearest existing ancestor's `FileIdentity` plus the remaining names, folded
 to lowercase only where the volume opens a case-swapped ancestor name), a
-pattern by text. Readers ask one rule: `initializer_changes(path)` for
-content (absent and may be created, or existing and appended →
-`ChangedAtLaunch`; `ensure_file` leaves an existing file alone),
+pattern by text. The write kinds come from each
+`EffectDescriptor::file_change` (`lifecycle::file_change`; never list verbs
+by hand): `InitializerChange::{CreatesIfAbsent, CreatesOrAppends,
+ChangesExisting}` (the frontmatter verbs rewrite an existing file and create
+none), and two declarations of one destination or one pattern `combine`.
+Readers ask one rule: `initializer_changes(path)` for
+content (absent and may be created, or existing and appended or
+frontmatter-rewritten → `ChangedAtLaunch`; `ensure_file` leaves an existing
+file alone),
 `created_among(probed_paths)` for a miss (`transclusion::created_before_read`
 in the engine and pre-flight collect, `reference/validate.rs`,
 `expression/functions/fs.rs::created_before_read` for `file_exists`/
 frontmatter readers and `load_data`; an existing file always exists), and
-`changes_listing` for `find_files`; a hit is checked in the engine,
+`changes_listing` for `find_files` and `::file-links`
+(`file_links::changes_at_launch`); `::toc-linking` asks
+`toc_linking::changed_at_launch` (engine and graph); a hit is checked in the engine,
 `transclusion::changed_before_read` (pre-flight collect), the graph's
 `load_inclusion`, `load_markdown`, `load_data`, and `validate_schema`'s
 `observed.read`/`searched` schema files. Deferrals record

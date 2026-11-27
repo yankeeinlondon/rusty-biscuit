@@ -622,6 +622,7 @@ impl Check {
                     // the run drops anything, and refuses an invalid value.
                     drops_invalid_optionals: false,
                     earlier: task.reference.clone().map_or(EarlierCheck::None, EarlierCheck::Discovery),
+                    turn_writes: task.turn_writes.clone(),
                 };
                 self.check_task_prompt(&prompt_task, rows);
             }
@@ -748,6 +749,7 @@ impl Check {
             } else {
                 EarlierCheck::None
             },
+            turn_writes: task.turn_writes.clone(),
             // The document's own inputs are its owner's, reported once.
             absent: if is_root {
                 self.root_absent.clone()

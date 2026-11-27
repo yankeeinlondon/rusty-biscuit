@@ -235,6 +235,7 @@ mod key_owner_tests {
                 .iter()
                 .map(|(path, property)| LoadedDocument { path: PathBuf::from(path), property: property.to_string() })
                 .collect(),
+            turn_writes: None,
         }
     }
 

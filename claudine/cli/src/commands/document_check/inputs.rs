@@ -32,7 +32,11 @@ impl Check {
         // A value that comes from a command stays as written; an input it
         // would supply still counts as given. A value the run writes before
         // the task is read as it will be then: known only at launch.
-        let session = self.session();
+        if self.rewrites_unknown_keys(task) {
+            self.not_checked(task.subject, "inputs", super::preview::REWRITTEN_UNKNOWN, None);
+            return;
+        }
+        let session = self.turn_session(task);
         for name in &task.written {
             session.defer_written(name, DeferralReason::WrittenAtLaunch { name: name.clone() });
         }
@@ -105,8 +109,8 @@ impl Check {
 
     /// Why `task`'s `$schema` is not checked, when a file reference it names
     /// (the value, or an entry of a list of them) is a file the root's
-    /// `initialize` writes before this task: one that resolves to no file
-    /// and whose candidate the run creates
+    /// `initialize`, or an earlier task, writes before this task: one that
+    /// resolves to no file and whose candidate the run creates
     /// ([`PassiveSession::created_among`]), or an existing one it appends
     /// to ([`PassiveSession::initializer_changes`]).
     pub(super) fn schema_created_later(&self, task: &PromptTask<'_>) -> Option<DeferralReason> {
@@ -118,12 +122,14 @@ impl Check {
             Value::Array(entries) => entries.iter().filter_map(Value::as_str).collect(),
             _ => return None,
         };
+        // At the task's turn, an earlier task's writes count too.
+        let observed = self.turn_session(task);
         references.into_iter().find_map(|raw| {
             let reference = FileReference::new(raw).ok()?;
             let detailed = reference.resolve_detailed(&context);
             match detailed.matched_path() {
-                Some(path) => self.observations.initializer_changes(path),
-                None => self.observations.created_among(detailed.probed_paths()),
+                Some(path) => observed.initializer_changes(path),
+                None => observed.created_among(detailed.probed_paths()),
             }
         })
     }

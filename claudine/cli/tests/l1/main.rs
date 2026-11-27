@@ -93,6 +93,9 @@ mod dry_run_later_state;
 mod dry_run_initialized_files;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]
+mod dry_run_task_turn_writes;
+// Copies the compiled fake Goose, which only `test-fixtures` builds.
+#[cfg(feature = "test-fixtures")]
 mod dry_run_collection_deferrals;
 // Copies the compiled fake Goose, which only `test-fixtures` builds.
 #[cfg(feature = "test-fixtures")]

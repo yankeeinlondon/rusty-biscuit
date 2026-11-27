@@ -689,7 +689,8 @@ session.defer_written("topic", DeferralReason::WrittenAtLaunch { name: "topic".i
 ### Files a host declares created
 
 A dry run runs no lifecycle event, yet a real run's `initialize` can create
-a file a later read needs, or append to one that exists:
+a file a later read needs, append to one that exists, or rewrite an existing
+file's frontmatter:
 
 ```yaml
 initialize:
@@ -697,13 +698,29 @@ initialize:
 ```
 
 with `::file gen/notes.md` in the body. A host finds such writes with
-`lifecycle::created_files(stack)`, which lists every `ensure_file`,
-`append_line`, and `append_jsonl` whose file operand is text (one under a
-`when:` branch too, marked `conditional`; a `{{ … }}` operand is listed
-with `template: true`). `CreatedFile::change()` says what the effect does:
-`InitializerChange::CreatesIfAbsent` for `ensure_file`, which leaves an
-existing file as it is, and `CreatesOrAppends` for the two appends, which
-also change an existing file's content.
+`lifecycle::created_files(stack)`, which lists every side effect that writes
+a file and whose file operand is text (one under a `when:` branch too,
+marked `conditional`; a `{{ … }}` operand is listed with `template: true`).
+Which effects write a file comes from the effect catalog itself: every
+`EffectDescriptor` declares a `file_change`, and `lifecycle::file_change(verb)`
+reads it, so a new effect cannot be missed. `CreatedFile::change()` says
+what the effect does:
+
+| `InitializerChange` | Effects | Absent file | Existing file |
+|---|---|---|---|
+| `CreatesIfAbsent` | `ensure_file` | created | left as it is |
+| `CreatesOrAppends` | `append_line`, `append_jsonl` | created | content changes |
+| `ChangesExisting` | the seven frontmatter verbs (`set_frontmatter`, `merge_frontmatter`, …) | still missing | content changes |
+
+`ensure_dir`, `set`, and `http_post` write no file. `CreatedFile::properties`
+lists the frontmatter keys a write changes: the key a single-key verb names
+as literal text (`set_frontmatter: [gen/facts.md, ready, true]` → `[ready]`),
+the fields of a literal `merge_frontmatter` object
+(`"{{ {ready: true} }}"` → `[ready]`), or nothing for an effect that writes no
+frontmatter. It is `None` when the keys are known only when the event runs.
+Two writes to the same destination keep both effects
+(`InitializerChange::combine`): `ensure_file` and then `append_line` on one
+file, literal or templated, behaves as the append alone.
 
 `CreatedFile::target(source, context, mutation_root)` resolves a literal
 operand exactly as the effect will, and gives `None` for a template and for
@@ -731,9 +748,15 @@ what it finds as a verdict:
 
 | Question | Answers | Asked by |
 |---|---|---|
-| `initializer_changes(path)` | a file that may not exist yet, or an existing one an append targets (`ChangedAtLaunch`) | `::file`/`::code`, `prologue`/`epilogue` (`Transclusion`), the pre-flight walk and reference graph (not walked), `load_data` (`Interpolation`), `frontmatter`/`try_frontmatter`/`markdown_title`/`markdown_body_empty`/`validate_schema` and the schema files and named-type imports `validate_schema` reads |
-| `created_file(path)` / `created_among(candidates)` | a missing file the run may create; an existing file always exists | `file_exists` (`BlockCondition`), every missing-file reader, reference validation |
-| `changes_listing(folders, matches)` | a file absent now that the listing would select, or an unresolved write below one of the folders | `find_files` |
+| `initializer_changes(path)` | a file that may not exist yet, or an existing one an append or frontmatter rewrite targets (`ChangedAtLaunch`) | `::file`/`::code`, `prologue`/`epilogue`, `::toc-linking` (`Transclusion`), the pre-flight walk and reference graph (not walked), `load_data` (`Interpolation`), `frontmatter`/`try_frontmatter`/`markdown_title`/`markdown_body_empty`/`validate_schema` and the schema files and named-type imports `validate_schema` reads |
+| `created_file(path)` / `created_among(candidates)` | a missing file the run may create; an existing file always exists | `file_exists` (`BlockCondition`), every missing-file reader, `::toc-linking` target selection, reference validation |
+| `changes_listing(folders, matches)` | a file absent now that the listing would select, or an unresolved write below one of the folders | `find_files`, `::file-links` (glob and `--dir`) (`Transclusion`) |
+
+A `::toc-linking` chain is walked in order: an alternative that is missing
+now but may be created would be selected first, so the directive waits for
+launch, as it does when the run changes the first existing alternative's
+headings. A `::file-links` listing waits only when the run may add a file it
+would list; appending to a file it already lists changes no listing.
 
 A declared file is matched by the entry it names, not by its spelling:
 `sub/../gen/notes.md`, a folder reached through a symbolic link, and, on a

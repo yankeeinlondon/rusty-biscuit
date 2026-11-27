@@ -1768,9 +1768,20 @@ likewise unset then: `::file ./{{ group.topic }}.md` in a group leg is
 checked as `./.md` and reported missing, as the real run reports it, even
 when the group's `topic` names a file that exists. A standalone
 `compose` or `inline-compose` composes the document with its own values,
-which its `initialize` writes do not change, so those dry runs judge them
-as written. A *file* that `initialize` creates is different: see the next
-section.
+which its `initialize` `set` writes do not change, so those dry runs judge
+them as written. A frontmatter verb that rewrites the document itself is
+different: the real command rereads the file after `initialize`, so a key
+it writes is known only at launch. Given `ready: false`,
+`initialize: [{ set_frontmatter: [doc.md, ready, true] }]`, and a body
+wholly guarded by `::block when="ready"`, the dry run leaves the block
+`not checked` rather than calling the prompt empty; the same write to
+another file keeps the empty-body error. A `merge_frontmatter` of a value
+(`"{{ patch }}"`) names its keys only when it runs, so the document's
+inputs and preview are both `not checked`; an object literal
+(`"{{ {ready: true} }}"`) names them. A sequence's root body step is still
+judged on the old value: the real run's pre-run probe composes it first
+and stops there. A *file* that `initialize` writes is different too: see
+the next section.
 
 #### Files the root's `initialize` creates
 
@@ -1815,6 +1826,7 @@ What each effect changes decides which verdicts wait:
 |---|---|---|
 | `ensure_file` | its existence and content | nothing: the effect leaves an existing file as it is |
 | `append_line`, `append_jsonl` | its existence and content | its content; it still exists, so `file_exists` stays `true` |
+| `set_frontmatter`, `merge_frontmatter`, `delete_frontmatter`, `increment_frontmatter`, `decrement_frontmatter`, `append_frontmatter`, `prepend_frontmatter` | nothing: the effect refuses an absent file, so it is still missing | its content; it still exists |
 
 For example, a root that appends a row to an existing, blank
 `gen/rows.jsonl` leaves `::block when="length(load_data('gen/rows.jsonl')) > 0"`
@@ -1825,11 +1837,35 @@ reads the rows the append adds.
 
 The rules that decide what counts:
 
-- **Only the root's `initialize` counts**: the sequence document's, or the
-  document's own for `compose` and `inline-compose`. A prompt's own
-  `initialize` and an earlier task run after the sequence pre-flight has
-  read every inclusion, so a file they would create is still missing in
-  both runs (see [Phase 1 — Static preflight](#phase-1--static-preflight)).
+- **Only the root's `initialize` counts before any task runs**: the
+  sequence document's, or the document's own for `compose` and
+  `inline-compose`. A prompt's own `initialize` and an earlier task run
+  after the sequence pre-flight has read every inclusion, so a file they
+  would create is still missing in both runs (see
+  [Phase 1 — Static preflight](#phase-1--static-preflight)).
+- **An earlier task's writes count at a later task's turn.** A
+  `side_effect:` (or the lifecycle events of an earlier `prompt:` task's
+  document) runs before the tasks after it, so the checks a real run makes
+  only when a later task starts (its `with:` values, its inputs, and its
+  preview) leave a read of that file `not checked`:
+
+  ```yaml
+  sequence:
+    - name: writer
+      side_effect:
+        ensure_file: [gen/facts.md, Generated]
+    - name: reader
+      prompt: reader.md   # ::block when="file_exists('gen/facts.md')"
+  ```
+
+  The reader's block is `not checked` instead of making the prompt empty.
+  The write must come first in the list: a reader before its writer, a
+  writer of another file, and a static `::file gen/facts.md` of a file
+  that does not exist when the sequence starts are judged as they are in
+  both runs. A writer's destination written with `{{ … }}` is treated as
+  every file its literal text allows. A shell command's writes are not
+  known, and a group's legs, which run together, see only the legs listed
+  before them.
 - **A file is matched by the entry it names**, not by its spelling:
   `./gen/../gen/notes.md`, a path through a symbolic link, or another case
   on a case-insensitive volume all name the same file.
@@ -1842,7 +1878,10 @@ The rules that decide what counts:
   (`target: gen/notes.md` and `ensure_file: ["{{ target }}", "Notes."]` is
   the file `gen/notes.md`). It is resolved only when it reads nothing the
   event alone knows: no function call, no `ctx` or `env`, no value a `set`
-  in the stack writes, and no value that is itself a `{{ … }}` or `$( … )`.
+  in the stack writes, no value a frontmatter verb in the stack writes into
+  the document itself (`set_frontmatter: [doc.md, dest, gen/notes.md]`
+  before `ensure_file: ["{{ dest }}", …]`), and no value that is itself a
+  `{{ … }}` or `$( … )`.
 - **A target the dry run cannot resolve claims no file**, but no file it
   could create is reported missing, and no file it could append to is
   judged on its current bytes. Its literal text bounds where that is:

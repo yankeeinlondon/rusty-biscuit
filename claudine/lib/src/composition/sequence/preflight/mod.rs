@@ -3059,6 +3059,11 @@ impl<'a> Loader<'a> {
                 .collect();
         let mut evaluated = Map::new();
         let mut failed = HashMap::new();
+        // A check reads each value again with the files earlier tasks write
+        // declared (`CheckedTask::turn_writes`): one that meets such a file
+        // is known only at the task's turn, though approval reads it now.
+        let turn = self.check.as_ref().and_then(|check| check.turn.clone());
+        let mut turn_late = Vec::new();
         for (key, value) in with {
             if deferred.contains(key) {
                 continue;
@@ -3091,6 +3096,16 @@ impl<'a> Loader<'a> {
                     deferred.push(key.clone());
                 }
                 Ok(Ok(resolved)) => {
+                    if let Some(turn) = &turn
+                        && providers::reads_expression(value)
+                    {
+                        let _turn = crate::composition::passive_scope::enter(turn.clone());
+                        let mark = turn.mark();
+                        let _ = reapproval::compose_approval_value(value, origin, state, &self.context, &file_resolution_context);
+                        if turn.mark() > mark {
+                            turn_late.push(key.clone());
+                        }
+                    }
                     evaluated.insert(key.clone(), resolved);
                 }
                 Ok(Err(error)) => {
@@ -3114,7 +3129,7 @@ impl<'a> Loader<'a> {
             with_origin: origin.to_path_buf(),
             deferred_with: deferred.clone(),
         };
-        self.note_prepared_with(with, &reference, &deferred);
+        self.note_prepared_with(with, &reference, &deferred, &turn_late);
         let bucket = self.prompt_reference_index
             .entry((reference.path.clone(), reference.position, reference.in_group))
             .or_default();

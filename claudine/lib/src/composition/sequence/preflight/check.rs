@@ -197,6 +197,16 @@ pub struct CheckedTask {
     /// reference read, in read order: what a verdict on such a file that no
     /// task inside it owns belongs to.
     pub loaded: Vec<LoadedDocument>,
+    /// The check's observations with the files the tasks walked before this
+    /// one write declared too (an earlier `side_effect:`, an earlier
+    /// prompt document's lifecycle events), for the checks a real run makes
+    /// only at this task's turn: its `with:` binding, inputs, and preview.
+    /// The graph and the passes before any task keep the invocation's own
+    /// observations, since they read before those writes. `None` when no
+    /// earlier task writes a file. Walk order is run order, except that a
+    /// group's legs run together and a looping container's later tasks
+    /// write before its earlier ones on the next pass: neither is counted.
+    pub turn_writes: Option<darkmatter::markdown::compose::passive::PassiveSession>,
 }
 
 impl CheckedTask {
@@ -276,6 +286,11 @@ pub(super) struct CheckState {
     /// For the task at each index of [`Self::tasks`], the read closure of
     /// each evaluated `with:` value that reads the step's state.
     with_scopes: std::collections::HashMap<usize, Vec<(String, super::providers::DependencyScope)>>,
+    /// The walk's session with every file the tasks walked so far write
+    /// declared ([`CheckedTask::turn_writes`]): a fork of the walk's own,
+    /// made at the first such task, so the invocation's observations never
+    /// see them.
+    pub(super) turn: Option<darkmatter::markdown::compose::passive::PassiveSession>,
 }
 
 /// Where a task sits relative to the walk's innermost frame.
@@ -317,6 +332,7 @@ impl CheckState {
             root_ordinals: Vec::new(),
             root_item_failures: Vec::new(),
             with_scopes: std::collections::HashMap::new(),
+            turn: None,
         }
     }
 
@@ -355,6 +371,8 @@ impl CheckState {
             seq: seed.seq,
             failures: Vec::new(),
             loaded: Vec::new(),
+            // A copy: what a later task writes is not this one's.
+            turn_writes: self.turn.as_ref().map(darkmatter::markdown::compose::passive::PassiveSession::forking_declarations),
         });
         self.tasks.len() - 1
     }
@@ -384,13 +402,25 @@ impl Loader<'_> {
     /// (its closure over the step view), so one that reaches a key the run
     /// writes before the task's turn moves to [`CheckedTask::with_late`] once
     /// the whole graph is known.
+    ///
+    /// `turn_late` names the evaluated values that read a file an earlier
+    /// task writes ([`CheckedTask::turn_writes`]): the reference keeps them,
+    /// as the real run's approval reads them before that task, but the
+    /// task's turn reads them only once it is written.
     pub(super) fn note_prepared_with(
         &mut self,
         with: &Map<String, Value>,
         reference: &super::PromptReference,
         late: &[String],
+        turn_late: &[String],
     ) {
-        let evaluated = &reference.with;
+        let mut evaluated = reference.with.clone();
+        evaluated.retain(|key, _| !turn_late.contains(key));
+        let mut late = late.to_vec();
+        late.extend(turn_late.iter().cloned());
+        late.sort();
+        late.dedup();
+        let evaluated = &evaluated;
         let Some(check) = self.check.as_ref() else { return };
         let Some(&slot) = check.open.last() else { return };
         let scopes: Vec<(String, super::providers::DependencyScope)> = evaluated
@@ -402,9 +432,43 @@ impl Loader<'_> {
             .collect();
         let check = self.check.as_mut().expect("checked above");
         check.tasks[slot].with_evaluated = evaluated.clone();
-        check.tasks[slot].with_late = late.to_vec();
+        check.tasks[slot].with_late = late;
         check.tasks[slot].reference = Some(reference.clone());
         check.with_scopes.insert(slot, scopes);
+    }
+
+    /// In check mode, declares on [`CheckState::turn`] each file `task`
+    /// writes when it runs, for the tasks walked after it: a
+    /// `side_effect:`'s, and every lifecycle event's of a `prompt:` task's
+    /// document. A shell command's writes are unknown and not declared.
+    fn note_task_writes(&mut self, task: &super::PreflightTask) {
+        use crate::composition::lifecycle::{LifecycleSignal, parse_lifecycle_config, parse_single_action};
+        let (created, source) = match &task.action {
+            super::PreflightAction::SideEffect { action, .. } => {
+                let Ok(action) = parse_single_action(LifecycleSignal::Start, action, &task.origin_path, "side_effect") else { return };
+                (darkmatter::lifecycle::created_files(&[darkmatter::lifecycle::actions::LifecycleNode::Action(action)]), task.origin_path.clone())
+            }
+            super::PreflightAction::Prompt { path, .. } => {
+                let Some(document) = self.graph.prompt_document(path) else { return };
+                let frontmatter = crate::composition::prepare::frontmatter_to_value(document.markdown.frontmatter());
+                let Ok(config) = parse_lifecycle_config(&frontmatter, path) else { return };
+                let created = LifecycleSignal::ALL.iter().flat_map(|signal| darkmatter::lifecycle::created_files(config.stack(*signal))).collect();
+                (created, path.clone())
+            }
+            _ => return,
+        };
+        if created.is_empty() {
+            return;
+        }
+        let Some(context) = self.source_context_for(&source) else { return };
+        let context = context.file_resolution_context();
+        let Ok(mutation_root) = crate::invocation_context::lifecycle_mutation_root(self.invocation, context) else { return };
+        let Some(check) = self.check.as_mut() else { return };
+        if check.turn.is_none() {
+            check.turn = crate::composition::passive_scope::current().map(|walk| walk.forking_declarations());
+        }
+        let Some(turn) = &check.turn else { return };
+        crate::composition::initializer_writes::declare_writes(turn, &created, &source, context, mutation_root);
     }
 
     /// In check mode, record `error` as the root's and continue; otherwise
@@ -544,6 +608,9 @@ impl Loader<'_> {
         // would otherwise leave the file on the chain, and the next task
         // referencing it would read as a cycle.
         self.ancestry.truncate(depth);
+        if let Ok(Some(task)) = &result {
+            self.note_task_writes(task);
+        }
         let check = self.check.as_mut().expect("check mode does not change during a walk");
         check.frames.pop();
         check.open.pop();

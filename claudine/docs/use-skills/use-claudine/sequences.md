@@ -143,7 +143,8 @@ sequence:
   run. `seq.index` and the other position fields stay checked, and so do
   `::file` targets, which must exist before the sequence starts.
 - The one exception is a file the root's `initialize` writes with
-  `ensure_file`, `append_line`, or `append_jsonl` (a literal target, or a
+  `ensure_file`, `append_line`, `append_jsonl`, or a frontmatter verb such
+  as `set_frontmatter` (a literal target, or a
   `{{{ … }}}` one resolved from the root's values): it exists before anything
   reads it, so a dry run reports each read of it that does not exist yet
   (`::file`/`::code`, `prologue`/`epilogue`, a `prompt:`, `task:`,
@@ -151,8 +152,11 @@ sequence:
   `file_exists`, `find_files`) `not checked`, known only at launch, and
   what depends on it too. An append to a file that exists leaves what
   reads its content unchecked the same way; its existence stays proven. A
-  prompt's own `initialize` or an earlier task creates its file too late:
-  both runs refuse the missing file.
+  prompt's own `initialize` or an earlier task creates its file too late
+  for an inclusion the sequence resolves before it starts: both runs refuse
+  the missing file. A later task's own checks (its `with:` values, inputs,
+  and preview) do read an earlier task's `side_effect:` writes, so what
+  reads that file there is `not checked`.
 
 ## Results
 

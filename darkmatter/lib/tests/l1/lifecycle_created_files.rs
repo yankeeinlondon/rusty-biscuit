@@ -480,8 +480,9 @@ fn every_file_writing_effect_in_the_catalog_is_listed_with_its_change() {
         let found = initialize(json!([{ verb: args }]));
         assert_eq!(found.len(), 1, "{verb}");
         assert_eq!(found[0].change(), InitializerChange::ChangesExisting, "{verb}");
-        let expected = (verb != "merge_frontmatter").then(|| "k".to_string());
-        assert_eq!(found[0].property, expected, "{verb}");
+        // A merged object named by a value is known only when it runs.
+        let expected = (verb != "merge_frontmatter").then(|| vec!["k".to_string()]);
+        assert_eq!(found[0].properties, expected, "{verb}");
         assert_eq!(darkmatter::lifecycle::file_change(verb), Some(InitializerChange::ChangesExisting));
     }
     // Every catalogued verb is classified; only these write no file.
@@ -491,6 +492,38 @@ fn every_file_writing_effect_in_the_catalog_is_listed_with_its_change() {
         .map(|descriptor| descriptor.signature)
         .collect();
     assert_eq!(silent, ["set(key, value)", "ensure_dir(dir)", "http_post(url, body)"]);
+}
+
+/// The keys a frontmatter verb writes are listed when its operands name
+/// them; a templated key or a merged value is known only when it runs, and
+/// a verb that writes no frontmatter writes no key.
+#[test]
+fn a_frontmatter_write_lists_the_keys_its_operands_name() {
+    let properties = |stack: serde_json::Value| initialize(stack).remove(0).properties;
+    let keys = |names: &[&str]| Some(names.iter().map(ToString::to_string).collect::<Vec<_>>());
+    assert_eq!(properties(json!([{ "merge_frontmatter": ["g.md", "{{ {ready: true, dest: 'x'} }}"] }])), keys(&["ready", "dest"]));
+    assert_eq!(properties(json!([{ "merge_frontmatter": ["g.md", "{{ {...patch} }}"] }])), None);
+    assert_eq!(properties(json!([{ "set_frontmatter": ["g.md", "{{ key }}", "v"] }])), None);
+    assert_eq!(properties(json!([{ "ensure_file": "g.md" }])), keys(&[]));
+}
+
+/// A session forked from another keeps the declarations made so far and
+/// takes later ones of its own: a declaration made on the fork never
+/// reaches the original, nor one made on the original the fork.
+#[test]
+fn a_forked_session_keeps_its_own_later_declarations() {
+    let dir = TempDir::new().unwrap();
+    let original = PassiveSession::new();
+    original.defer_created(&dir.path().join("root.md"), created("root.md"));
+    let fork = original.forking_declarations();
+    fork.defer_created(&dir.path().join("later.md"), created("later.md"));
+    original.defer_created(&dir.path().join("after.md"), created("after.md"));
+
+    assert_eq!(fork.created_file(&dir.path().join("root.md")), Some(created("root.md")));
+    assert_eq!(fork.sharing_observations().created_file(&dir.path().join("later.md")), Some(created("later.md")));
+    assert_eq!(fork.created_file(&dir.path().join("after.md")), None);
+    assert_eq!(original.created_file(&dir.path().join("later.md")), None);
+    assert!(fork.observations().same_observations(original.observations()));
 }
 
 /// Two writes to one destination keep both effects.

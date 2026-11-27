@@ -30,7 +30,22 @@ const DEFERRED_MARK: &str = "[not evaluated in a dry run]";
 /// Appended instead to a construct that reads a missing input.
 const MISSING_MARK: &str = "[missing input]";
 
+/// Why a document whose own `initialize` rewrites its frontmatter with keys
+/// known only when it runs is not composed.
+pub(super) const REWRITTEN_UNKNOWN: &str =
+    "the document's `initialize` rewrites its own frontmatter with keys known only at launch";
+
 impl Check {
+    /// Whether `task` composes the root of a `compose` or `inline-compose`
+    /// whose own `initialize` rewrites its frontmatter with keys known only
+    /// when it runs (`merge_frontmatter` of a value): any value it reads
+    /// may change, so its inputs and preview are not checked.
+    pub(super) fn rewrites_unknown_keys(&self, task: &PromptTask<'_>) -> bool {
+        self.mode != Mode::Sequence
+            && self.root_rewrites.unknown_keys
+            && self.root.as_ref().is_some_and(|root| root.resolved_path == task.prompt.resolved_path)
+    }
+
     /// Whether `task`'s prompt composes inline: always for
     /// `inline-compose`, never for `compose`, and for a sequence step when
     /// its document has a string `prompt:`, as the real run decides for its
@@ -64,8 +79,15 @@ impl Check {
             self.not_checked(task.subject, "preview", &reason.describe(), None);
             return;
         }
+        if self.rewrites_unknown_keys(task) {
+            self.not_checked(task.subject, "preview", REWRITTEN_UNKNOWN, None);
+            return;
+        }
+        // A run whose pre-flight refuses an inclusion stops before any task
+        // runs: this task's turn, and the writes before it, never come.
+        let turn_session = |check: &Self| if walked.is_empty() { check.turn_session(task) } else { check.session() };
         let Some((session, prepared)) =
-            self.prepare_preview(task, preview_session(self.session(), task, missing), false)
+            self.prepare_preview(task, preview_session(turn_session(self), task, missing), false)
         else {
             return;
         };
@@ -94,7 +116,7 @@ impl Check {
                 // content beside it is still previewed, the inclusion left
                 // out. A failure the retry meets past that inclusion is its
                 // own finding too; one it meets again is held once.
-                match self.prepare_preview(task, preview_session(self.session(), task, missing), true) {
+                match self.prepare_preview(task, preview_session(turn_session(self), task, missing), true) {
                     Some((retried, Ok(prepared))) => {
                         let retried = retried.deferrals();
                         self.deferral_rows(task, &retried, &deferrals);

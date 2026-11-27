@@ -20,7 +20,7 @@ use biscuit_file::{FileReference, FileResolutionContext};
 
 use super::actions::{LifecycleActionKind, LifecycleNode, LifecyclePath};
 use super::executor::is_template_operand;
-use crate::markdown::compose::expression::{Expr, ExpressionFinder};
+use crate::markdown::compose::expression::{Expr, ExpressionFinder, ObjectEntry};
 use crate::markdown::compose::passive::{InitializerChange, WritePattern};
 
 /// What the side effect `verb` does to the file its first operand names, as
@@ -46,12 +46,15 @@ pub struct CreatedFile {
     /// Whether the operand is a template, resolved only when the event
     /// runs: [`Self::target`] is `None` for one.
     pub template: bool,
-    /// The frontmatter key a single-key frontmatter verb writes
-    /// (`set_frontmatter: [doc.md, ready, true]` → `ready`), when written
-    /// as literal text. `None` for every other effect, for a templated
-    /// key, and for `merge_frontmatter`, whose keys are known only when it
-    /// runs.
-    pub property: Option<String>,
+    /// The frontmatter keys the write changes in its file: the key a
+    /// single-key frontmatter verb names as literal text
+    /// (`set_frontmatter: [doc.md, ready, true]` → `[ready]`), or the
+    /// fields of a `merge_frontmatter` object literal
+    /// (`merge_frontmatter: [doc.md, "{{ {ready: true} }}"]`); empty for an
+    /// effect that writes no frontmatter. `None` when they are known only
+    /// when the event runs: a templated key, or a merged object that is not
+    /// a literal of plain fields.
+    pub properties: Option<Vec<String>>,
     /// Whether the action sits under a `when:` branch, so the run may skip it.
     pub conditional: bool,
     /// The action's authored path (`initialize[0].ensure_file`).
@@ -155,6 +158,23 @@ pub fn created_files(nodes: &[LifecycleNode]) -> Vec<CreatedFile> {
     found
 }
 
+/// The keys a frontmatter verb whose key (or, for `merge_frontmatter`,
+/// object) operand is `operand` writes, when the operand names them without
+/// running ([`CreatedFile::properties`]).
+fn written_properties(verb: &str, operand: Option<&Expr>) -> Option<Vec<String>> {
+    match operand? {
+        Expr::ObjectLiteral(entries) if verb == "merge_frontmatter" => entries
+            .iter()
+            .map(|entry| match entry {
+                ObjectEntry::Field { key, .. } => Some(key.clone()),
+                ObjectEntry::Spread { .. } => None,
+            })
+            .collect(),
+        key @ Expr::StringLiteral(text) if verb != "merge_frontmatter" && !is_template_operand(key) => Some(vec![text.clone()]),
+        _ => None,
+    }
+}
+
 fn collect(nodes: &[LifecycleNode], conditional: bool, found: &mut Vec<CreatedFile>) {
     for node in nodes {
         match node {
@@ -175,18 +195,15 @@ fn collect(nodes: &[LifecycleNode], conditional: bool, found: &mut Vec<CreatedFi
                 if reference.trim().is_empty() {
                     continue;
                 }
-                let property = match args.get(1) {
-                    Some(Expr::StringLiteral(key))
-                        if change == InitializerChange::ChangesExisting && verb != "merge_frontmatter" && !is_template_operand(&args[1]) =>
-                    {
-                        Some(key.clone())
-                    }
-                    _ => None,
+                let properties = if change != InitializerChange::ChangesExisting {
+                    Some(Vec::new())
+                } else {
+                    written_properties(verb, args.get(1))
                 };
                 found.push(CreatedFile {
                     verb: verb.to_string(),
                     change,
-                    property,
+                    properties,
                     reference,
                     template,
                     conditional,

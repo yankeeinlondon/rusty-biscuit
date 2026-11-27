@@ -225,6 +225,11 @@ struct PromptTask<'a> {
     /// The pass that composes this prompt in a real run before any task
     /// starts, against the state the run has then.
     earlier: EarlierCheck,
+    /// The invocation's observations with the files tasks that run before
+    /// this one write declared too ([`CheckedTask::turn_writes`]), which
+    /// the checks made at the task's turn read ([`Check::turn_session`]);
+    /// `None` when no earlier task writes a file.
+    turn_writes: Option<PassiveSession>,
 }
 
 /// A real sequence's pass over a task's prompt before any task starts. A
@@ -355,6 +360,9 @@ struct Check {
     observations: PassiveSession,
     /// Each document [`Self::load_document`] read, by path.
     loaded: std::collections::HashMap<PathBuf, ResolvedCompositionSource>,
+    /// The frontmatter keys the root's own `initialize` rewrites in the
+    /// root document ([`claudine::composition::initializer_writes::writes_to_document`]).
+    root_rewrites: claudine::composition::initializer_writes::DocumentWrites,
 }
 
 /// Where a configuration finding is located: its file, line, and column.
@@ -400,6 +408,7 @@ impl Check {
             permission_error: None,
             observations: PassiveSession::new(),
             loaded: std::collections::HashMap::new(),
+            root_rewrites: claudine::composition::initializer_writes::DocumentWrites::default(),
         }
     }
 
@@ -407,6 +416,12 @@ impl Check {
     /// invocation's shared observations.
     fn session(&self) -> PassiveSession {
         self.observations.sharing_observations()
+    }
+
+    /// [`Self::session`] for a check made at `task`'s turn: one that also
+    /// reads the files earlier tasks write ([`PromptTask::turn_writes`]).
+    fn turn_session(&self, task: &PromptTask<'_>) -> PassiveSession {
+        task.turn_writes.as_ref().map_or_else(|| self.session(), PassiveSession::sharing_observations)
     }
 
     /// Declares to every pass ([`Self::observations`]) each file the root's
@@ -431,8 +446,18 @@ impl Check {
     /// file absent or unchanged. A target the effect refuses (outside the
     /// mutation root) is not written, so a read of it is checked as it is.
     /// A prompt's own `initialize` and any task run after the sequence
-    /// pre-flight, so their files are not declared.
-    fn declare_initialized_files(&self) {
+    /// pre-flight, so their files are not declared here (a later task's
+    /// turn reads an earlier task's, [`PromptTask::turn_writes`]).
+    ///
+    /// A frontmatter verb whose destination is the root itself
+    /// (`set_frontmatter: [doc.md, dest, …]`) also changes the root's own
+    /// values, which the live executor mirrors into what the stack's later
+    /// actions read and a `compose` or `inline-compose` rereads before it
+    /// composes: its keys ([`Self::root_rewrites`]) are written for a
+    /// templated destination as a `set` key is, and one whose keys are
+    /// known only when it runs leaves every templated destination
+    /// unresolved.
+    fn declare_initialized_files(&mut self) {
         let (Some(invocation), Some(root)) = (&self.invocation, &self.root) else { return };
         let Ok(source) = invocation.derive_composition_source(root) else { return };
         let mut frontmatter: Map<String, Value> =
@@ -448,11 +473,15 @@ impl Check {
         // (its own root row), so it creates nothing.
         let context = source.file_resolution_context();
         let Ok(mutation_root) = claudine::invocation_context::lifecycle_mutation_root(Some(invocation), context) else { return };
+        let created = darkmatter::lifecycle::created_files(config.stack(composition::LifecycleSignal::Initialize));
+        let rewrites = claudine::composition::initializer_writes::writes_to_document(&created, &root.resolved_path, context, mutation_root);
+        written.extend(rewrites.keys.iter().cloned());
+        let unknown_rewrites = rewrites.unknown_keys;
         // The destination's `ctx` reads are left unresolved, but the
         // evaluation still needs a context: the invocation's own launch
         // capture, taken once and only for a templated destination.
         let mut launch_context = None;
-        for created in darkmatter::lifecycle::created_files(config.stack(composition::LifecycleSignal::Initialize)) {
+        for created in created {
             let change = created.change();
             if !created.template {
                 if let Some(target) = created.target(&root.resolved_path, context, mutation_root) {
@@ -460,14 +489,16 @@ impl Check {
                 }
                 continue;
             }
-            let resolved = claudine::composition::lifecycle::prewarm::resolve_initializer_template(
-                &created.reference,
-                &frontmatter,
-                &written,
-                launch_context
-                    .get_or_insert_with(|| invocation.capture_launch_context(&ContextRequirements::for_document(&root.markdown)))
-                    .clone(),
-            );
+            let resolved = (!unknown_rewrites).then(|| {
+                claudine::composition::lifecycle::prewarm::resolve_initializer_template(
+                    &created.reference,
+                    &frontmatter,
+                    &written,
+                    launch_context
+                        .get_or_insert_with(|| invocation.capture_launch_context(&ContextRequirements::for_document(&root.markdown)))
+                        .clone(),
+                )
+            }).flatten();
             match resolved {
                 Some(resolved) => {
                     if let Some(target) = created.target_as(&resolved, &root.resolved_path, context, mutation_root) {
@@ -481,6 +512,7 @@ impl Check {
                 }
             }
         }
+        self.root_rewrites = rewrites;
     }
 
     /// Test seam, compiled only with the `test-fixtures` feature (never into
@@ -852,11 +884,15 @@ impl Check {
             seq: None,
             // A value the caller is still to choose reads as absent.
             absent: chosen.into_iter().map(|name| (name.clone(), DeferralReason::MissingInput { name })).collect(),
-            written: Vec::new(),
+            // The document's own `initialize` runs first; a `set` there
+            // writes only the run's state, but a frontmatter verb rewriting
+            // the document changes the values the composition rereads.
+            written: self.root_rewrites.keys.iter().cloned().collect(),
             in_loop: false,
             in_group: false,
             drops_invalid_optionals: true,
             earlier: EarlierCheck::Approval,
+            turn_writes: None,
         };
         let mut rows = Vec::new();
         self.check_task_prompt(&task, &mut rows);

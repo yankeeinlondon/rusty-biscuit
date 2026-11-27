@@ -227,7 +227,8 @@ pub struct PassiveSession {
     inner: Arc<Mutex<State>>,
     observations: PassiveObservations,
     /// The files the run writes before this composition, shared by every
-    /// session made with [`Self::sharing_observations`].
+    /// session made with [`Self::sharing_observations`]; a
+    /// [`Self::forking_declarations`] fork holds a copy.
     created: Arc<Mutex<created::Initialized>>,
 }
 
@@ -318,6 +319,21 @@ impl PassiveSession {
     #[must_use]
     pub fn sharing_observations(&self) -> Self {
         Self { inner: Arc::default(), observations: self.observations.clone(), created: Arc::clone(&self.created) }
+    }
+
+    /// This session (the same deferrals, declared values, and
+    /// observations) with its own copy of the file writes declared so far
+    /// ([`Self::declare_initializer_write`],
+    /// [`Self::declare_unresolved_write`]): a write declared on the fork,
+    /// or on a session made from it with [`Self::sharing_observations`],
+    /// never reaches this one, nor one declared here later the fork. A
+    /// host declares writes that happen only after some reads (an earlier
+    /// sequence task's) on a fork, so the reads before them keep the
+    /// invocation's own declarations.
+    #[must_use]
+    pub fn forking_declarations(&self) -> Self {
+        let declared = self.created.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+        Self { inner: Arc::clone(&self.inner), observations: self.observations.clone(), created: Arc::new(Mutex::new(declared)) }
     }
 
     /// The sources this session's dry run has read.
@@ -612,7 +628,7 @@ mod created {
     use super::{DeferralReason, InitializerChange, WritePattern};
 
     /// One resolved destination an initializer writes.
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     pub(super) struct Declared {
         pub(super) identity: CreatedIdentity,
         /// The destination, absolute with `.` and `..` folded.
@@ -622,7 +638,7 @@ mod created {
     }
 
     /// Everything the run's initializer is declared to write.
-    #[derive(Debug, Default)]
+    #[derive(Debug, Default, Clone)]
     pub(super) struct Initialized {
         pub(super) files: Vec<Declared>,
         pub(super) patterns: Vec<(WritePattern, InitializerChange, DeferralReason)>,

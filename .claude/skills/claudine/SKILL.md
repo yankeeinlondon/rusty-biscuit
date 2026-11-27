@@ -644,8 +644,16 @@ target or `::shell` built from a shell probe, lazy `current`, pending
 `with:` value is only unknown). Its refusal suppresses the preview's
 `warning_rows` (the run never composes). Tests:
 `cli/tests/l1/dry_run_discovery_shapes.rs`. A standalone
-document's own `initialize` writes do not reach its composition, so
-compose/inline-compose declare nothing. Files are different: the root's
+document's own `initialize` `set` writes do not reach its composition, so
+compose/inline-compose declare none, but a frontmatter verb whose target
+is the root itself (`composition::initializer_writes::writes_to_document`
+over `created_files`, a templated target counting when its `pattern`
+matches) is `Check::root_rewrites`: its `CreatedFile::properties` become
+`PromptTask::written` for compose/inline-compose and join the `written`
+set templated destinations resolve against; unknown keys
+(`merge_frontmatter` of a value) make `rewrites_unknown_keys` leave inputs
+and preview `not checked` and every templated destination a pattern. A
+sequence root body keeps its Phase 1c refusal. Files are different: the root's
 `initialize` (the document's own for compose/inline-compose) runs before
 any read, so `document_check/mod.rs::declare_initialized_files` (called
 after the setters are merged) lists its `ensure_file`/`append_line`/
@@ -683,8 +691,23 @@ sequence `Loader` (`source.rs::created_reference` on a miss,
 `changed_reference` on a hit in `resolve_reference` and the root list,
 `CheckState.pending_created` → `CheckFailure.pending`, `RootList::Deferred`)
 and `inputs.rs::schema_created_later` for `$schema` (asked before the input
-check and the preview prepare). A prompt's own `initialize` and earlier
-tasks never count (they run after pre-flight). Tests:
+check and the preview prepare). A prompt's own `initialize` never counts,
+and earlier tasks never count before any task (they run after
+pre-flight). At a later task's turn they do: the walk's
+`CheckState::turn` is a `PassiveSession::forking_declarations` fork of its
+session, into which `check.rs::note_task_writes` declares each walked
+`side_effect:` and `prompt:` document lifecycle write
+(`initializer_writes::declare_writes`: literal targets, templated ones as
+patterns); `CheckState::push` hands each task a copy as
+`CheckedTask::turn_writes`, so a later write never reaches an earlier
+task. `record_prompt_reference` evaluates each `with:` value again under it
+and moves one that defers to `with_late` (the `PromptReference`, which
+approval discovery reads, keeps it). The CLI's `Check::turn_session` reads
+it for `prompt_inputs`, `schema_created_later`, and the preview and its
+retry, never for `reference_rows` or `earlier_rows`; a preview whose walk
+refused an inclusion uses the invocation's session (the run stops at
+pre-flight). Group legs see only earlier legs, and a loop's next pass is
+not modelled. Tests: `cli/tests/l1/dry_run_task_turn_writes.rs`. Tests:
 `cli/tests/l1/dry_run_initialized_files.rs`,
 `darkmatter/lib/tests/l1/lifecycle_created_files.rs`. Tests:
 `cli/tests/l1/dry_run_later_state.rs`,
