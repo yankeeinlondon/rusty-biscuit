@@ -2,7 +2,7 @@
 kind: feature
 name: blast-radius
 date: 2026-11-26
-status: draft-spec
+status: human-in-the-loop
 area: tree-hugger
 packages:
   - tree-hugger
@@ -32,8 +32,14 @@ $schema:
   clarified: boolean -> indicates whether the specification was built -- _in part_ -- with the 'clarify.md' prompt
   implemented: boolean -> indicates whether this spec's plan has been implemented
   implemented_by: string -> the agent who implemented the plan
-reviewed: false
+reviewed: true
+reviewed_by: "codex/gpt-6.2-sol"
+reviewed_on: "2026-11-26"
+review_iterations: 0
 implemented: false
+needs_rulings: true
+required_rulings:
+  - Decide how far to trace references to removed symbols through old import paths.
 ---
 
 # Spec: Symbol Blast Radius and `hug blast-radius`
@@ -58,17 +64,16 @@ only cross-file resolution today is the Rust `--prelude` lookup.
 Add a library capability, exposed as `hug blast-radius`, that:
 
 - compares the working tree with a base commit and reports each **changed
-  symbol** (added, removed, modified), not each changed file;
+  symbol** (added, removed, modified);
 - reports the **dependents** of those symbols, in the same file and across
   the files of the current package, each with the evidence that supports it;
 - keeps a persistent cross-file index so the second question stays fast;
 - gives `hug refs` the same cross-file resolution, so the two commands share
   one reference model.
 
-Tree Hugger has no external users yet, so this spec prefers the design that
-is right in the long term over preserving current assumptions: the per-file
-JSON cache is replaced, not kept beside a second store, and the documented
-one-file limit of references is lifted, not worked around.
+This feature replaces the per-file JSON cache with one store that can also
+look up names across files. It extends `hug refs` to search the selected
+declaration's package when the language has a resolver.
 
 ```bash
 hug blast-radius                      # working tree vs HEAD, current package
@@ -81,21 +86,20 @@ hug functions --changed-files         # every function in a changed file
 hug blast-radius --depth 2 --json     # dependents of dependents, as JSON
 ```
 
-All behavior lives in the `tree-hugger` library; the CLI parses arguments and
-renders. Not in this feature:
-
-- dependents in another package of a monorepo, or in another repository
-  (a follow-on spec; the default scope here is the current package);
-- receiver type inference: a method called through a value of unproven type
-  stays a name-only suggestion, as in `hug refs`;
-- fetching: no command here touches the network;
-- deciding which tests to run from the result.
+The `tree-hugger` library owns the comparison and reference reports, the
+`sniff` library owns Git discovery and reads, and `tree-hugger-cli` parses
+arguments and renders. The search covers one package in one checkout and
+uses local data. Method calls on values of unproven type stay name-only,
+and choosing tests from the report is a separate task.
 
 ## Choosing the base
 
-One flag, `--base`, replaces a family of switches. The compared content is
-always the **on-disk working tree** (staged, unstaged and nonignored
-untracked files included), as with `--changed`.
+Use `--base` to choose what `hug blast-radius` compares with the **on-disk
+working tree**. Git supplies candidate paths from the base-to-`HEAD` diff,
+the staging area, unstaged edits, and nonignored untracked files. The symbol
+comparison uses the on-disk bytes. A staged edit that was undone on disk
+can still select a file in `--changed-files`, but yields no symbol change
+when the disk contents equal the base.
 
 | `--base` | Base commit |
 |---|---|
@@ -107,26 +111,62 @@ untracked files included), as with `--changed`.
 - `upstream` and `default` use the **merge base**, so commits that landed on
   the other branch after this one forked are not reported as this branch's
   changes.
-- Only local remote-tracking refs are read. The report names the base commit
-  it used, so a stale tracking ref is visible.
+- For `default`, use the local symbolic ref `refs/remotes/origin/HEAD` and
+  its target. If either is missing, report how to supply an explicit local
+  ref. `upstream` uses the branch's configured tracking ref, including a
+  local branch if configured that way. There is no network lookup.
+- The report includes the requested base, the selected ref when available,
+  and the full ID of the commit used. The default branch's tracking ref can
+  lag behind the remote. For unrelated histories, missing history that
+  prevents finding a common ancestor, or multiple best common ancestors,
+  report the cause and accept an explicit base on the next invocation.
 - `upstream` on a branch with no upstream is an error that names
   `--base default`; it does not substitute silently.
-- A ref literally named `head`, `upstream` or `default` is written
-  `refs/heads/<name>`.
-- An unborn `HEAD` under `--base head` is valid: every symbol is added.
+- The keywords are lowercase. Bare comparison flags and explicit `head`
+  accept an unborn `HEAD` as an empty base. Uppercase `HEAD` remains a Git
+  ref and fails on an unborn branch. An explicit valid commit still works
+  there. `upstream` requires a checked-out branch, and both merge-base
+  forms require a `HEAD` commit. A branch literally named `head`,
+  `upstream`, or `default` can be selected as `refs/heads/<name>`.
 
-The resolution belongs in sniff: `ChangedBase` gains the upstream and
-default-branch merge-base forms, and `--changed` and `--changed-files`
-accept the same vocabulary (`--changed=upstream`), so the flags cannot
-drift. The checkout-ownership rules of `--changed`
-(aliases, nested repositories, submodules, linked worktrees) apply unchanged;
-that logic moves from the CLI into the library so both features share it.
+In `sniff`, extend the base selector to support the new keywords. Share
+one resolution between the file set and the chosen committed tree. Preserve
+the file-only API's cost of one status walk and an optional tree comparison.
+[ChangedBase](../../../sniff/lib/src/filesystem/git/types.rs)
+
+For symbol comparison, open the resolved commit once with Sniff's committed
+tree reader and open only the base paths the request needs. Keep native
+Git paths through matching and reads. An unrepresentable path is an
+explicit file error. Repository, base, and index errors stop the run before
+source analysis. An object-read error encountered later stops the run before
+report output. [committed_tree_at](../../../sniff/lib/src/filesystem/git/committed_tree.rs)
+
+Move the checkout-ownership checks from
+[tree-hugger-cli's changed-file selector](../../cli/src/changed.rs) into
+`tree-hugger` so all changed modes share the rules for aliases, nested
+repositories, submodules, and linked worktrees. Pin the Git base for each
+request. The disk side reads each eligible source once and reuses those
+bytes for the comparison and its reference evidence. Concurrent edits to
+other files can still produce a report that spans more than one disk state.
 
 ## Changed symbols
 
-For each changed file the library analyzes two sources, the base blob and
-the on-disk file, and compares their declaration records. This requires a
-`SourceFile` built from bytes and a logical path, which does not exist today.
+For each eligible changed path, compare the committed source with its
+on-disk counterpart. Extend the `tree-hugger` library's
+[SourceFile](../../lib/src/file/source_file.rs), which holds the bytes and
+language used for analysis, to accept bytes and a logical historical path
+without looking that path up on disk. An absent side represents an addition
+or removal. An unreadable or unsupported side is a file error if it should
+have supplied source. Read regular blobs exactly as Git stored them. The
+comparison runs no checkout filter drivers and does not follow committed
+symlinks through today's checkout. Line endings are the one exception: when
+Git's configuration converts them for a path (`core.autocrlf`, `text` and
+`eol` attributes), apply the same conversion to the on-disk bytes before
+comparing, as Git does when it decides whether a file is modified.
+Otherwise every multi-line string literal in a CRLF checkout would differ
+from its LF blob and be reported as a body change. Use current scanner rules on the disk
+side and the same file, language, and exclusion filters on deleted base
+paths, using the base tree for path-dependent facts such as package layout.
 
 ### Matching
 
@@ -136,67 +176,106 @@ alone is not enough: `Display::fmt` and `Debug::fmt` on one type are
 `X::fmt::0` and `X::fmt::1`, so inserting an `impl` renumbers the rest.
 Matching therefore runs in this order:
 
-1. **Key**: language, kind, in-file qualified name, and the declaration's
-   implemented trait or interface (`relations.implements`) when it has one.
+1. **Key:** language, kind, in-file qualified name, and the written trait
+   from the enclosing implementation header when present. A type's own
+   `implements` list is part of its signature, where an added interface
+   belongs in a `modified` record. A member's implementation context comes
+   from its syntax, even when its public record has no `implements` list.
 2. **Within a group that still shares a key** (`#[cfg(unix)]` and
    `#[cfg(windows)]` twins, `impl IntoIterator for X` and `for &X`, C++
-   overloads): declarations with equal token fingerprints are paired first
-   and are unchanged; the rest are paired by equal header fingerprint, then
-   by ordinal.
+   overloads): pair equal declaration fingerprints first. Break ties using
+   attached documentation and source text before source order, so inserting
+   a duplicate does not reassign another declaration's documentation. Then
+   pair equal header fingerprints and finally pair the leftovers in source
+   order.
 3. Whatever is left unpaired is `added` or `removed`.
 
-Step 2 makes a false `modified` from renumbering impossible by construction,
-for every language, without per-language disambiguators. A file Git reports
-as renamed is compared with its base path.
+This preserves unchanged declarations when their ordinals shift. A group
+with several edited overloads can still be ambiguous. Source-order pairing
+is deterministic, but does not establish declaration identity outside the
+comparison.
+
+> **Reader's note.** The existing Git path API returns renames as additions
+> and deletions. Pair a deleted source with an added source only when exact
+> bytes and matching language identify one pair in the active scope. Compare
+> its declarations using their respective paths and report the move once as
+> a `file_level` entry with both paths. Edited or ambiguous moves remain
+> additions and removals. This keeps ordinary changed-file scans cheap and
+> makes a move visible even when the declarations themselves are unchanged.
 
 ### What counts as modified
 
-A matched declaration is `modified` when its **token fingerprint** differs:
-the BLAKE3 hash (via `biscuit-hash`) of its syntax leaves in order, with
-comment nodes excluded and whitespace not represented. Reformatting a
-function therefore changes nothing by default.
+A matched declaration is `modified` when its signature, body, or attached
+documentation changes. Fingerprint the signature and body independently
+with BLAKE3 via `biscuit-hash`. Hash the syntax shape and unambiguously
+delimited significant leaf text. Ignore ordinary comments and layout
+outside tokens, while retaining literal contents and changes to syntax
+caused by layout, such as Python indentation or JavaScript line breaks.
+Compare the extracted content of attached documentation separately,
+including language-specific doc attributes. Keep these fingerprints and the
+attributed source ranges in a comparison section so a warm comparison can
+reuse the syntax work.
 
 `--include formatting-changes` adds the matched declarations whose
 fingerprint is equal but whose source text differs (whitespace, line breaks,
 ordinary comments), as class `formatting`. They never have dependents
 listed: nothing that uses the declaration can be affected.
 
-Each modification carries a class, so a reader can tell breakage from a
-behavior change:
+The classes tell the reader which part of a declaration changed. A
+signature edit may break callers, and a body edit may affect their behavior.
 
 | Class | Meaning |
 |---|---|
 | `signature` | the declaration header differs (name aside): parameters, return type, generics, modifiers, visibility, declared relations |
-| `body` | only the body differs |
-| `docs` | only the attached doc comment differs |
+| `body` | the declaration's own implementation differs |
+| `docs` | the attached documentation differs |
 | `formatting` | only whitespace or ordinary comments differ; reported only under `--include formatting-changes` |
 
-`signature` outranks `body`, which outranks `docs`; a declaration reports the
-highest class that applies and lists the others.
+Report all applicable classes, ordered `signature`, `body`, then `docs`.
+The listing uses the first as its heading. Use `formatting` only on its own.
+For example, adding a parameter and updating the doc comment yields
+`[signature, docs]` and matches either class filter.
 
 ### Attribution
 
-- The **innermost** changed declaration is reported. A changed method does
-  not make its class, `impl` or module `modified`; the container is listed
-  only as the context of its changed member, unless its own header changed.
-- A change inside a local (a nested closure, a local variable) is attributed
-  to the nearest enclosing item or member, matching the default scopes of
-  `hug symbols`.
+- Compare a container's own header and body after excluding the declaration
+  ranges and attached documentation of its reportable members. A member
+  edit, insertion, removal, or reordering alone leaves the container
+  unchanged. Report the container too when its own header or code changes.
+- The blast-radius report attributes local code, such as a variable or
+  nested closure, to the nearest enclosing item or member. On the
+  declaration commands, also compare local records when the command's
+  normal kind and scope selection includes them. For example,
+  `hug symbols --changed --scope local` can select a changed local, and
+  `hug functions --changed` can select an edited nested function. This
+  additional comparison leaves the enclosing declaration's classification
+  intact.
 - Enum variants and fields are declarations in their own right, but their
   recorded span today is the name token alone (`Io` for
   `Io(std::io::Error)`), so an edit to a variant's payload or a field's type
   cannot be seen on the record. This feature extends the declaration span of
-  variants and fields to the whole member (an extracted-record change, so
-  `EXTRACTOR_REVISION` is bumped); the change is then attributed to the
-  member, not to its enum or struct.
-- A change outside every declaration (imports, file-level statements) is
-  reported once per file as a `file_level` change with no symbol.
+  variants and fields to the whole member and retain the name-token span
+  separately for binding and highlighting. A payload or type edit is a
+  `signature` change. Bump the extractor revision and add a cache-upgrade
+  case. This implements the documented whole-declaration span contract.
+  Call out the corrected bounds for JSON consumers that highlight members.
+  [Symbol record source spans](../../docs/symbol-records/fields.md)
+- Changed source outside all declarations, such as imports or file-level
+  statements, produces one `file_level` entry per file. Compare that source
+  with the same formatting rules. Such an entry carries paths and changed
+  ranges where available. It has no symbol, classes, or dependents.
 - A symbol renamed in place is one `removed` and one `added` record. When
-  both have the same body fingerprint, each names the other as a
-  `likely_rename`.
-- A base or working-tree file that cannot be parsed is reported as
-  `unanalyzable` for that file; the run continues and exits `1`, as failed
-  files do elsewhere.
+  exactly one removed and one added declaration of the same kind and
+  enclosing context share the same nonempty body fingerprint, each names
+  the other as a `likely_rename`. The hint leaves both change records intact.
+- A candidate source file that cannot be read or parsed reliably is
+  `unanalyzable`. This includes a recovered syntax error on either side:
+  recovery can hide declarations and manufacture removals. Report the
+  failing side and path, continue with other files, and exit `1`. This
+  also refuses a valid file the grammar cannot parse; in this repository
+  that is 3 of 5,950 Rust files, and the other grammars were not measured. This
+  rule applies to symbol comparison. Ordinary declaration and lint commands
+  retain their existing recovery behavior.
 
 ### `--changed` on the declaration commands
 
@@ -210,60 +289,103 @@ symbols available, the name is given the meaning it suggests:
 | `--changed[=BASE]` | declarations that are `added` or `modified` against the base (formatting-only edits excluded) |
 | `--changed-files[=BASE]` | every declaration in a changed file: today's `--changed`, renamed |
 
-- `--changed` composes with every selector and output mode those commands
-  already have (`--stats`, `--tree`, `--json-full`, the export formats), so
-  `hug blast-radius` does not re-implement them.
+- `--changed` composes with existing declaration selectors and filtered
+  output modes, including `--stats`, `--tree`, and export formats. For
+  `classes`, show an unchanged container as context when a member matches,
+  and keep unchanged members out of the change selection and its totals.
+  Apply the same rule when a declaration outline needs a parent for context.
+- `--json-full` promises a complete index for each selected file. It remains
+  available with `--changed-files` and rejects `--changed`, as it rejects
+  other symbol selectors. Both changed flags still conflict with `--prelude`.
 - These commands list current declarations, so a removed symbol cannot
   appear; removed symbols are reported by `hug blast-radius` only.
-- A record selected by `--changed` carries its change and classes in the
-  JSON report.
-- The two flags conflict with each other. Both analyze the base version of
-  each changed file through the same content-addressed store, so the base
-  side is a cache hit after the first run.
+- In `--json` and `--jsonl`, add change metadata to selected declarations at
+  the report level. Keep the reusable symbol record schema independent of
+  the comparison. A context-only container has no change metadata.
+- The flags conflict with each other. `--changed-files` keeps the existing
+  file selection and current-content scan. Only `--changed` analyzes the
+  base source and can reuse its cached analysis. Both accept base values
+  with `=` and preserve the valid empty-report behavior.
 
 ## Dependents
 
-A declaration **D depends on** a changed symbol **S** when an occurrence
-owned by D refers to S, or when D declares a type relation
-(`extends`/`implements`) to S. An occurrence with no owning declaration makes
-the file-level region the dependent. A re-export of S is a transparent hop:
-dependents of the forwarded name are dependents of S at the same distance.
+A declaration depends on a changed symbol when its code refers to the
+symbol or its `extends` or `implements` clause names the symbol. Keep the
+source span and written reference as evidence, including for a type
+relation. Count a relation and an occurrence at the same reference site
+once. A reference without a declaration owner belongs to its recorded
+region, which may be file-level code, an anonymous callable, or an
+initializer. A re-export carries the reference through to the original
+declaration without adding a step to the dependency distance.
 
-Every dependent carries the evidence tier that supports it. The tiers extend
-the existing confidence vocabulary and never claim more than was proven:
+The tier describes how strongly the report can connect a written reference
+to a declaration. It describes a source-level binding. For example, a
+method can be declared by an interface while a different implementation
+runs at runtime.
 
 | Tier | Evidence |
 |---|---|
-| `established` | a `Scoped` occurrence in S's own file |
-| `resolved` | the occurrence is bound to an import, or written as a path (`crate::a::f`, `Type::f`, `Enum::Variant`), that resolves to S's file and declaration |
-| `name_only` | the same name is used with no proof it means S (method calls through a receiver, ambiguous or unresolved imports) |
+| `established` | existing lexical lookup or the new resolver proves the reference binds to the declaration in the same file |
+| `resolved` | an import, written path (`crate::a::f`, `Type::f`, `Enum::Variant`), or supported receiver form uniquely identifies a declaration in another file |
+| `name_only` | the same name is used, but the reference is ambiguous or unresolved |
 
-- **`name_only` dependents are counted, not listed, unless they are few.**
-  When a changed symbol has name-only candidates in at most five files they
+- When a changed symbol has name-only candidates in at most five files they
   are listed like the other tiers; above that the report prints one line
   with the number of occurrences and files, and `--include name-only` lists them.
   Measured over this repository, 86% of changed symbols fall under the
   threshold, while a changed method named `new` has 11,300 candidates in 785
   files. The JSON report always carries the counts and carries the list
   under the same rule.
-- An occurrence that the file's own scoping binds to something else (a local
-  declaration of the same name) is never a candidate.
+- Apply each language's existing name normalization and check the kind of
+  reference and any explicit qualifier before suggesting a same-name
+  declaration. Exclude references known to bind elsewhere, including
+  locals with no record and imports proven to reach another target. Use
+  the normalized names in the lookup index and preserve the written names
+  in the evidence. Follow import aliases even when the written use does
+  not share the declaration's name.
 - **Member uses are resolved from declared types, never inferred.** See
   [Member access](#member-access). Fields resolve well this way; methods
   mostly do not, and a changed method says so in one line, so an empty
   `resolved` list is not read as "no callers".
-- **Removed symbols** are searched too: a reference whose import resolves to
-  the changed file but finds no such declaration any more is a dependent of
-  the removed symbol, flagged `dangling`. These are the most likely
-  breakages.
-- **Scope**: the current package, found the way a normal scan finds it.
-  References from outside the package are not searched, and the report says
-  so in one line.
-- **Depth**: direct dependents by default. `--depth N` follows dependents of
-  dependents; each record carries its distance, and a path's tier is its
-  weakest edge. Only `established` and `resolved` edges are followed
-  past the first hop.
-- `--no-dependents` skips this half entirely and needs no index.
+- Mark a surviving reference `dangling` when the evidence uniquely
+  identifies a removed declaration and proves the current lookup has no
+  target. For this flag, the evidence tier distinguishes a same-file or
+  cross-file binding to the base declaration. A surviving binding to a
+  replacement rules out a dangling result. The amount of old import
+  resolution needed is an [open question](#open-questions).
+- `--depth N` follows dependents up to `N` steps, starting at one by
+  default. Traverse only proven edges, and expand each declaration at its
+  shortest distance to keep cycles finite. For several shortest paths, use
+  the strongest of their weakest edges. Name-only suggestions appear only
+  for direct references to the changed symbol. A region without a
+  declaration owner can appear as a result and ends that path. Deduplicate
+  owners by file and declaration ID or by file and owning span, and retain
+  distinct evidence sites. An edge directly back to the changed symbol can
+  show recursion at distance one without expanding it again.
+- `--no-dependents` skips package indexing and reference analysis for the
+  comparison. `--count` does the same because it counts change entries.
+
+### Package scope
+
+`hug blast-radius` uses the invocation directory's nearest package in the
+active checkout. Reuse the `tree-hugger` library's
+[find_package_root](../../lib/src/package/tree_package.rs), which skips
+workspace-only manifests. When there is no enclosing package, use the
+invocation directory and label it as a directory scope. In either case,
+exclude nested packages and independent checkouts. A workspace root
+without its own package therefore does not combine separate packages in one
+report. Run from the package you want to inspect.
+
+File, language and declaration filters for `hug blast-radius` narrow the
+changed declarations reported. The dependent search uses the full eligible
+scope, including tests. For example, `--file src/parse.rs` can report a
+caller from `tests/parse.rs`. `hug refs` likewise uses its existing file
+filters to select the declaration, then checks that declaration's own
+package. Outside a Git checkout, `hug refs` still works from the source
+scope it discovers. The declaration commands keep their existing explicit
+file selection rules, including eligible files elsewhere in the active
+repository. Reports name the actual scope and show any files or reference
+forms that could not be analyzed.
 
 ### Member access
 
@@ -280,18 +402,21 @@ types, but a type is often **written**, and a written type is evidence:
 | `a.b.x` | each step's declared field type |
 | struct literal `P { x: … }`, struct pattern `P { x, .. }` | the written type name |
 
-The written type is resolved like any other path, through
-[import resolution](#import-resolution), after removing references and the
-language's standard owning pointers. A use tied this way is `established`
-in the declaring file and `resolved` elsewhere. Every other receiver (an
-unannotated local bound to a call result, a closure parameter, a pattern
-binding, a call chain, a generic parameter) stays `name_only`.
+Resolve the written type through [import resolution](#import-resolution).
+Strip a reference or unwrap a standard pointer only when the resolver can
+prove the language's built-in access rule or the wrapper's identity. A
+written type can establish a unique member declaration under the language's
+lookup rules. Ambiguous traits, dynamic lookup, unproven overloads, and
+receiver types the analysis cannot establish stay `name_only`. This
+includes an unannotated local bound to an ordinary call result.
 
 For this to work, **field uses become occurrences**, which they are not
 today (`p.x` records only `p`): field reads and writes, struct-literal
 initializers and struct-pattern fields are recorded with the member's name
-and the receiver as written. In the measured Rust code that adds about 8% to
-the occurrence count, and 77% of field uses are provable by the forms above.
+and the receiver as written. In the sampled Rust code this would add
+about 8% to the occurrence count, and 77% of uses fit syntactic forms the
+prototype considered amenable to resolution. See the limits under
+[Encoding, sections and store overhead](#encoding-sections-and-store-overhead).
 
 The same layer serves methods and is shared with `hug refs`. For methods it
 proves much less (most receivers are call chains or unannotated locals), and
@@ -299,12 +424,17 @@ that limit is reported, not hidden.
 
 ### Import resolution
 
-Resolving an import specifier to a file and a declaration is a new,
-per-language layer in the library, and it is not private to this command.
-`hug refs` adopts it in this feature: its report gains the
-`resolved` tier for callers in other files of the package, and the
-"resolved within one file" limit and its notice are removed for languages
-that have a resolver.
+Both commands use the same package-level resolver. `hug refs` gains a
+`resolved` group for incoming references and can identify cross-file
+targets in `--callees`. Preserve declaration selection, call filtering,
+and the meaning of the library's file-local
+[Occurrence](../../lib/src/shared/schema_v2/occurrences.rs), which can
+name the import a use binds to. Put the resolved declaration and the
+evidence for reaching it in the package report. A single-file query's
+relationship summaries, direct recursion, and lint rules keep their
+existing meaning. Bump the `hug refs` report version for the expanded
+`files` and resolved rows. The boundary notice describes the scope and
+the language support, including on empty reports.
 
 **First pass:**
 
@@ -314,66 +444,93 @@ that have a resolver.
 | TypeScript, JavaScript | relative specifiers with extension and `index` probing, `tsconfig.json` `baseUrl`/`paths`, the package's own `exports`, barrel re-exports, `require()` with a literal | dynamic `import()`, computed specifiers, other packages |
 | Python | relative imports, absolute imports rooted at the package (`pyproject.toml`, `src/` layout, `__init__.py`) | `from x import *` without a literal `__all__`, `importlib`, path manipulation |
 
+Python also needs the local binding rules that prove a use refers to a
+particular import, including aliases and shadowing. Until those rules can
+establish a binding, the report gives a limitation for the use. For Rust,
+identify crate roots within the package and keep their module namespaces
+distinct. Where target selection or conditional declarations make a
+binding ambiguous, give a limitation. For TypeScript and JavaScript,
+interpret module paths and configuration within the package boundary.
+Unsupported configuration or resolution outside it yields limited coverage.
+
 **Second pass:** the remaining supported programming languages (Go, Java,
-C#, C, C++, Swift, Scala, PHP, Perl, Lua, Bash, Zsh), each with the same
-contract. Until a language has a resolver, its cross-file dependents are
-`name_only`, and the report states that the language has no import
-resolution.
+C#, C, C++, Swift, Scala, PHP, Perl, Lua, Bash, Zsh) are part of this
+feature, as Phase 6. Each one's loading and dispatch rules differ, so
+before the second pass is planned, publish a support table per language in
+the form of the first-pass table: the import, forwarding and member forms
+its resolver proves, and the forms it reports as limited. A language is
+done when the fixtures for its table pass. Until a language has a resolver,
+its supported occurrence queries and file-local evidence still apply;
+cross-file results there are name-only suggestions where evidence exists,
+with an explicit limitation naming the missing resolution or capture
+coverage.
 
 Whatever a resolver cannot prove degrades to `name_only` with a coverage
 reason; it never guesses. When a path matches several trait impls of one
 type (`from`, `try_from`), every match is a candidate and the edge is
 `name_only`.
 
-Glob imports are not optional: in the measured crates they carry more
-cross-file edges than named imports do. Resolving them needs every import
-and declaration of the package at once, which is what the database's index
-tables provide. Two defects in today's import records are fixed here because
-the resolver depends on them: `use super::super::*;` produces no import
-record at all, and `use super::*;` produces one named `super`.
+Glob imports are required for Rust because they carried more cross-file
+edges than named imports in one of the measured crates. Resolve explicit
+names and glob propagation using the package's current declarations. Follow
+each cycle until the set of visible candidates stops growing. Keep
+ambiguities, apply lexical shadowing, visibility, and namespace rules, and
+require a unique binding before emitting a proven edge. Share the
+`tree-hugger` library's existing [re-export evidence](../../docs/reexports.md)
+where it proves forwarding. Preserve its distinction between definite and
+conditional forwarding. Fix two Rust import record defects needed for
+resolution. `use super::super::*;` must produce an import record and
+`use super::*;` must retain the glob and module path.
 
 ## One store: the Tree Hugger database
 
-The existing cache holds one JSON entry per file path under the system
-temporary directory. It cannot answer "who imports this?", it stores every
-checkout of a repository separately, and it decodes a whole entry to read
-any part of it. This feature replaces it with one SQLite database in user
-scope, designed around three measured facts (see
-[Spike findings](#spike-findings)): decoding entries is about two-thirds of
-the CPU of a warm run; 68% of stored records are locals that most commands
-never read; and a record's identity needs its path only for a hash that
-costs nothing to recompute.
+Today's cache stores one JSON entry per file path under the system temporary
+directory. SQLite lets commands retrieve only the data they need and share
+analysis of identical source across checkouts. In the [measurements](#spike-findings),
+decoding was about two-thirds of the CPU cost of a warm run, locals were
+68% of stored records, and rebuilding record IDs took 6 ms for all the
+sampled records. Index tables let the report look up names across files.
 
 The JSON cache and its code are removed; nothing migrates, because every
 entry can be recomputed.
 
 ```mermaid
 flowchart LR
-    F["file<br/>(path → content key,<br/>package root)"] --> A
-    B["base blob from Git<br/>(content only)"] --> A
-    A["analysis<br/>content key + section → blob"] --> I["index tables<br/>content key → names,<br/>imports, exports, members"]
-    P["package<br/>(root, last used)"] --> F
+    D["Read current file bytes"] --> K["Compute analysis key from bytes and extraction inputs"]
+    B["Read base bytes from Git"] --> K
+    K --> A["Read or compute the needed analysis sections"]
+    A --> C["Compare base and current declarations"]
+    C --> Q{"Search for dependents?"}
+    Q -->|Yes| I["Search the verified current package using the name index"]
+    Q -->|No| R["Write the report"]
+    I --> R
 ```
 
 ### Analysis is addressed by content
 
-An analysis is keyed by **what was analyzed**, not where it was found:
-content hash, language and implementation version (crate version plus
-`EXTRACTOR_REVISION`).
+An analysis key includes the source content hash, language, grammar,
+extractor version, and inputs that change extracted facts. Keep the public
+record schema and the storage format versions distinct. Use `biscuit-hash`
+for content keys and section checksums.
 
-- A few results depend on the file's name today: the grammar chosen for an
-  extension, and test-file naming conventions. Those inputs enter the key as
-  explicit facts (the grammar, "named as a test file"), never as the path,
-  so two files with equal content and equal facts share an analysis.
-- Stored records hold no path. A record's `id` and the path parts of its
-  keys are derived when it is read, from the path it was reached by.
-- Every checkout, worktree and clone of a repository shares one copy of each
-  unchanged file's analysis. This repository's five worktrees stop costing
-  five copies.
-- The base side of a comparison is the same store: the blob Git returns for
-  the base commit is looked up by its content, and is usually already
-  there, because it was a working-tree file once.
-- A file that moves, or a branch that is switched away and back, is a hit.
+- Include explicit path-dependent extraction facts, such as the test-file
+  classification and whether a JavaScript or TypeScript extension marks a
+  module. Preserve analyzer fingerprints and option distinctions where
+  they affect results, including experimental diagnostics and any exposed
+  forced-language provenance. Compute historical inputs from the pinned
+  base tree. A file move or second checkout can reuse an entry when the
+  bytes and extraction inputs agree.
+- Store references to records in the same file using path-free keys.
+  Rebuild paths, IDs, and linked IDs together on read, including relationship
+  targets, evidence owners and candidates, then apply the normal display
+  projection. Keep the absolute current source identity contract. Base
+  records use the historical path without following today's aliases and
+  carry the base side explicitly in reports. A literal import or path
+  written in source is evidence and stays as written.
+- Keep resolved package relationships out of content-addressed analysis.
+  The same bytes can bind differently after a rename or a change to
+  `Cargo.toml`, `tsconfig.json`, or another file. Compute those bindings
+  from the run's captured inventory and relevant local configuration.
 
 ### Sections, not one entry
 
@@ -387,11 +544,19 @@ command reads only the sections it needs:
 | imports and exports | `imports`, re-exports, import resolution |
 | occurrences and reference coverage | `refs`, `blast-radius` |
 | documentation and metrics | selectors and outputs that ask for them |
+| comparison fingerprints and attributed ranges | `--changed`, `blast-radius` |
 | diagnostics | `lint` |
 
-- The sections a file has **are** its coverage: a partial hit is a missing
-  section, computed and added without rewriting the others. This replaces
-  the coverage bookkeeping an entry carries today.
+- The analysis planner still decides which capabilities and declaration
+  kinds a query needs. A section must say exactly what it covers, using a
+  distinct representation for missing data and computed-empty data. For
+  example, a functions-only result cannot satisfy a later request for all
+  items, and documentation coverage does not imply metrics coverage.
+  Widen the affected section when needed and project wider results back to
+  the precise request. Reuse the existing
+  [coverage projection](../../lib/src/analysis/coverage.rs) in `tree-hugger`
+  to preserve the behavior of narrow queries. Ordinary declaration scans
+  still avoid occurrence and comparison work.
 - Each section is encoded with `postcard` (a compact positional format
   with a documented, stable wire format) over dedicated storage types,
   decoded into owned values, compressed, and stored with a checksum of its
@@ -402,57 +567,89 @@ command reads only the sections it needs:
   attributes (omitted empty fields, tagged enums) only round-trip in
   self-describing formats, and per-record constants (schema version,
   provenance, language) belong once per section.
-- A section whose checksum, version or decoding fails is refused and
-  recomputed, never served as empty.
-- `hug cache dump <file>` prints a file's sections as JSON, since they are
-  no longer readable on disk.
+- Refuse and recompute sections with invalid checksums, versions, decoding,
+  or data. Carry forward validation of coverage, source spans, record
+  identity, and consistency between related sections, including reference
+  evidence. A missing index projection is a miss too. Rebuild it with the
+  section it describes before using it to exclude candidate files.
 
 ### Paths, packages and the cross-file index
 
-- `file`: one row per path seen, with its content key and package root. It
-  is the only path-dependent table.
-- `package`: one row per package root, with when it was last used.
+- `file` records an observed current path, its analysis key, and its scope.
+  `package` records each scope root and its last use. Base reads can share
+  analysis rows but cannot change a current path's mapping.
 - **Index tables**, keyed by content key and written with the sections they
   derive from: declared names (kind, name, key within the file), imports
   (source as written, imported name), exports, `impl` members by type name,
-  and the distinct names a file uses. "Which files of package P use name
-  N?" joins a name to content keys, then to `file` rows of that package.
-  The detail is then read from those files' sections.
+  and the distinct names a file uses. "Which files use this name?" joins
+  the normalized name to analysis keys, then to the current run's verified
+  package inventory. Load occurrence detail only for the matching files.
+
+Before searching for dependents, discover the full eligible package, read
+each file once, and compute its analysis key using the same bytes the
+analysis will consume. Populate missing name and declaration index data as
+needed, even on a cold or partially populated database. Use those exact
+path-to-key pairs for every lookup in the report. Previously seen `file`
+rows can help maintain the store but cannot contribute results without
+verification in the current run. An edited file may introduce the first
+use of a name, and a deleted file must disappear from the report.
+
+> **Reader's note.** A content key makes cached analysis reusable. It
+> cannot tell which files exist or which bytes are current. Verifying the
+> package inventory up front makes cold, warm, and concurrent runs agree
+> for the same captured inputs. With `--no-cache` or an unavailable store,
+> build the same query inputs in memory. Commands that only select files
+> or compare declarations skip this package-wide work.
 
 Storing every record as its own row was measured and rejected: twice as slow
 to read, many times slower to write, and three times the size.
 
 ### Rules
 
-- **Location**: `~/.tree-hugger.db`, overridden by `TREE_HUGGER_DB` (which is
-  how tests isolate it, replacing the `TMPDIR` technique). `rusqlite` with
-  the `bundled` feature, as `biscuit-icon`, `dmls` and `claudine` use.
-- **A cache result equals the uncached result**, for every command, as
-  today. `SymbolCache` keeps its role as the library entry point; its
-  storage changes underneath it.
-- **Freshness** needs no invalidation: a changed file has a new content key.
-  Its `file` row is repointed; the old analysis stays until collected.
-- **Reads**: one connection reads sections inside one read transaction and
-  hands the bytes to the workers that decode them; parallel connections
-  were measured and are no faster.
-- **Writes**: workers analyze, encode and compress in parallel; one thread
-  writes, batching several files per transaction.
-- **Collection**, at most once a day on open: delete `package` and `file`
-  rows whose root no longer exists or that have not been used for 30 days;
-  then delete every analysis and index row that no `file` row references
-  and that has not been read for 30 days. There is no size cap.
-- **Failure is silent and safe**: a database that cannot be opened, is locked
-  past a short timeout, or has an unknown schema version is bypassed for the
-  run (and rebuilt when writable); the failure is printed only under
-  `--verbose`.
-- **Concurrency**: WAL mode, so parallel `hug` runs in any number of
-  checkouts share one file. SQLite is kept over a faster embedded key-value
-  store because several processes must write to the store at once.
+- **Location.** Use `.tree-hugger.db` under the user's home directory,
+  obtained through `biscuit-file`. `TREE_HUGGER_DB` selects a different
+  path and lets tests isolate the store. Use `rusqlite` with `bundled`,
+  following `biscuit-icon`, `dmls`, and `claudine`.
+- **Cache equivalence.** Database-backed and uncached analyses produce the
+  same source reports. `tree-hugger` keeps its library cache entry point
+  for optional reuse and changes the storage behind it.
+  [SymbolCache](../../lib/src/cache/symbol_cache.rs)
+- **Reads and writes.** Batch section reads in short transactions on one
+  reader connection and decode on workers. Parallel reader connections did
+  not improve the sampled scan. Workers encode and compress analyses and a
+  single writer per process batches updates. Publish a section and its
+  derived index rows together. When writes overlap, merge coverage or
+  retain the wider valid section. An interrupted or narrower write must
+  never expose a partial or downgraded result.
+- **Collection.** When a complete package inventory succeeds, reconcile
+  its path mappings with the observed files. At most once a day, prune
+  missing roots and roots unused for 30 days, then remove analyses and
+  their index rows that have no current file reference and have not been
+  read for 30 days. Refresh recent-use data in batches, including reads of
+  base blobs. Transactional checks protect references added by other
+  processes. Treat inaccessible roots as unknown rather than deleted.
+- **Fallback.** If the database is corrupt, unreadable, or locked past a
+  short timeout, continue with the in-memory path and explain the fallback
+  under `--verbose`. Refuse unknown database layouts and leave their files
+  in place so different installed versions cannot reset one another.
+  Recompute bad sections in a known layout when writable.
+- **Concurrency.** Use SQLite write-ahead logging on supported local
+  storage so concurrent invocations can read while writes are committed.
+  SQLite coordinates writers across processes. Keep the same fallback on a
+  location that cannot support the required locking.
 - The index's export rows hold item and member exports only. Today the
   complete index also lists the locals of an exported function as exports
   (`let local` inside `pub fn run`); that is a defect, fixed in this feature.
-- `hug cache clear` and `hug cache path` replace "delete the directory" as
-  the documented way to reset and locate the store.
+- `hug cache path` prints the configured path without opening the store.
+  `hug cache clear` clears the recognized store in a write transaction.
+  It succeeds on an absent store and reports an explicit error for a
+  locked, corrupt, or unknown store. It does not unlink an open database.
+  A later scan, including one already in progress, can repopulate it.
+  `hug cache dump <file>` reads the matching stored analysis for that
+  file's current bytes and prints its available sections as JSON. Report
+  an explicit miss or read failure without starting a scan. To recover a
+  corrupt store or switch between incompatible layouts, select a new
+  path with `TREE_HUGGER_DB`.
 
 ## `hug blast-radius`
 
@@ -483,55 +680,88 @@ Modified (body)
     name_only: 412 occurrences in 37 files (list with --include name-only)
 ```
 
-- **Selectors** narrow the changed symbols, with the meaning they have on
-  the declaration commands: file filters, `--name`, `--kind`, `--visibility`,
-  `--exported`, `--exclude-tests`/`--tests-only`, `--language`,
-  `--exclude-files`. `--change added|removed|modified` and
-  `--class signature|body|docs|formatting` filter by change.
-- **`--include`** widens the report, and may be repeated:
-  `formatting-changes` (see
-  [What counts as modified](#what-counts-as-modified)) and `name-only` (list
-  name-only dependents past the threshold).
-- **Output modes**: the default listing, `--json`, `--jsonl`, `--count`. The
-  JSON envelope holds the resolved base, the scope, one record per changed
-  symbol (its symbol record, change, classes, base and current spans) and
-  its dependents (symbol ID, tier, distance, the occurrences as evidence).
-- **Rendering** uses `biscuit-terminal` components, with an L2 check for the
-  styled view on all three backends.
-- **Exit status**: `0` whether or not anything changed; `1` when a file
-  failed or Git failed; `2` for an argument error.
+Use normal file and declaration filters to select changes. Match a removed
+symbol against its base path and record. Match an added or modified symbol
+against its current path and record. A file-level entry matches file filters
+on either of its paths and is omitted when a declaration selector applies.
+
+| Option | Behavior |
+|---|---|
+| `--change added\|removed\|modified` | Select a symbol change type. Omit file-level entries while this filter is active. |
+| `--class signature\|body\|docs\|formatting` | Select any matching class on a modified symbol. `formatting` requires `--include formatting-changes`. |
+| `--include formatting-changes` | Include formatting-only edits. |
+| `--include name-only` | List name-only dependents above the five-file threshold. |
+| `--no-dependents` | Report changes only. |
+| `--depth N` | Use a positive integer. An explicit depth and `--include name-only` each conflict with `--no-dependents` and `--count`. |
+
+`--include` may be repeated. An invocation selects one output mode out of
+the default listing, `--json`, `--jsonl`, and `--count`. `--plain` and
+`--verbose` retain their usual roles. `--json-full` is for declaration
+indexes and gives an argument error here. Render the listing with
+`biscuit-terminal` components.
+
+The library returns structured data containing the resolved base, scope,
+changes, evidence, limitations and file errors. Callers supply the starting
+directory, base, selection options, dependency depth, and cache policy. The
+library returns a request failure for a Git error and returns usable changes
+alongside file errors when some sources cannot be analyzed. The CLI maps
+this result to output and exit status.
+
+| Output | Contract |
+|---|---|
+| `--json` | A versioned envelope with `report_schema_version`, `schema_version`, `root_dir`, `base`, `scope`, `changes`, coverage information and `errors` last. An empty comparison writes `changes: []`. |
+| `--jsonl` | One self-contained JSON object per selected change, with versions, base, scope and root. A valid empty comparison writes no lines. File errors go to stderr. |
+| `--count` | One number followed by a newline, counting selected change entries, including file-level entries when selected. |
+
+A symbol change carries the current record for additions and modifications,
+the base record for removals, plus explicit base and current sides (path,
+ID and span where present). A symbol can have a different ID on each side
+even at the same path. File-level changes carry paths and affected ranges.
+Dependent entries identify the current owner or ownerless region, tier,
+distance, and available evidence sites. Always return name-only counts when
+dependents were searched. Report whether the search ran so a skipped search
+can be distinguished from an empty result. Use the existing relative path
+projection with `/` separators, with the report's root stated explicitly.
+Order changes by reported path and source position, and dependents by
+distance, tier, path and source position, with stable tie breakers. Identical
+inputs produce the same report across cache states and worker counts.
+
+Exit `0` for a successful comparison, including an empty one. Exit `1`
+for Git, file, or output failures. A Git error produces no report, while
+file errors retain the available results. Exit `2` for invalid arguments.
 
 ## Phases
 
-1. **Base resolution (sniff).** Upstream and default-branch merge-base forms
-   of `ChangedBase`; today's `--changed` is renamed `--changed-files` and
-   accepts them.
+1. **Base resolution (sniff).** Add upstream and default-branch merge-base
+   forms. Introduce `--changed-files` with the existing file selection
+   behavior and the shared base forms. Keep `--changed` as a file-level
+   spelling until the symbol filter is ready in Phase 3.
 2. **The database.** The content-addressed, sectioned SQLite store replaces
    the per-file JSON cache for every existing command, with the cache
    contract and its tests carried over; path-free stored records; `hug
    cache`.
-3. **Changed symbols (library).** From-bytes `SourceFile`, token
-   fingerprints, matching, classes and attribution; member spans for
-   variants and fields; the changed-path logic moves into the library, which
-   gains its `sniff` dependency; symbol-level `--changed` on the declaration
-   commands.
+3. **Changed symbols (library).** Historical source input, comparison
+   fingerprints, matching, classes, and attribution. Extend variant and
+   field spans, move changed-file ownership checks into the library, and
+   use the result for the new declaration-level `--changed` selector.
 4. **`hug blast-radius` without import resolution.** The command, its output
    modes, `established` same-file dependents and `name_only` cross-file
    dependents from the index tables.
 5. **Resolution, first pass.** Rust, TypeScript/JavaScript, Python: import
    resolution, field-use occurrences and member access from declared types;
-   `resolved` and `dangling` dependents; `--depth`; `hug refs` adopts the
-   layer.
-6. **Resolution, second pass.** The remaining languages, each with import
-   resolution and member access.
+   `resolved` and `dangling` dependents within the approved removal scope,
+   `--depth`, and adoption by `hug refs`.
+6. **Resolution, second pass.** Publish a support table for each remaining
+   language, then apply the same evidence rules to the forms in its table.
 
 Phases 1 and 2 are independent and may run in parallel. Each phase is usable
 on its own and lands with its docs.
 
 ## Spike findings
 
-Four throwaway spikes were run against this repository on 2026-11-26 before
-the spec was finalized. Their code is not kept.
+Five throwaway measurements were made against this repository on 2026-11-26.
+The prototype code was discarded. The measurements inform the design and
+do not set acceptance thresholds.
 
 ### Symbol matching over real history
 
@@ -584,14 +814,15 @@ Times are for all entries, warm page cache, 32 threads.
 For reference, `hug symbols --count` over the same files takes 5.0 s cold
 and 1.2 s warm today.
 
-- A compressed blob per file in SQLite costs nothing against the JSON cache
-  and is ten times smaller. Fully relational storage is the wrong shape for
-  the per-file read path.
+- One compressed blob per file took about as long to read and parse as
+  the JSON cache and used about one-tenth of its disk space. Storing each
+  declaration in a separate row took longer to read and write.
 - An indexed name lookup takes about 6 µs, so narrow index tables answer the
   cross-file question cheaply.
 - These times parsed entries into generic JSON values, which is far slower
   than Tree Hugger's own typed decoding. They rank the stores correctly but
-  overstate decoding; the next spike measures it properly.
+  overstate decoding. [Encoding, sections and store overhead](#encoding-sections-and-store-overhead)
+  reports the typed decoding measurements.
 
 Limits: one Linux host with the cache on `tmpfs`; no concurrent writers.
 Windows and WSL2 file-locking behavior was not measured.
@@ -616,9 +847,8 @@ threads; "items and members" leaves the locals out.
   on top is worth another 2 to 4 times.
 - A positional binary format does not round-trip through the public record
   types' existing serde attributes, so storage needs its own types.
-- The repeated file path is 17% of the JSON bytes. Recomputing an ID per
-  record from the path takes 6 ms for all 788,244, so path-free storage is
-  free.
+- The repeated file path makes up 17% of the JSON bytes. Recomputing IDs
+  from paths took 6 ms for all 788,244 records.
 - Reading and hashing every source file takes 8 ms; it is not worth a
   modification-time shortcut.
 
@@ -666,7 +896,8 @@ that still exist, each checked against the current checkout of its package
 
 Same-name occurrences in other files of the package were 23% bound to a
 local declaration (ruled out), 2.5% bound to an import, and 74% unbound.
-Unbound candidates per changed symbol:
+The unbound candidates per changed symbol are shown below. `p90` and
+`p99` are the 90th and 99th percentiles.
 
 | Group | Symbols | Files: median / p90 / p99 / max | With no candidates | With more than 100 occurrences |
 |---|---|---|---|---|
@@ -680,10 +911,10 @@ Unbound candidates per changed symbol:
 - The noise is concentrated in methods and common names (`new`, `clone`,
   `join`, `push`, `get`), with a long tail; most symbols have few or no
   candidates. Hence a count above a small threshold and a list below it.
-- **Import resolution will not shrink this tier**: only 2.5% of the
-  candidates are bound to an import. The tail is method calls through a
-  receiver and unresolved paths, which only receiver typing addresses; the
-  next spike measures that.
+- Only 2.5% of candidates were already bound to an import. That figure
+  omits paths and globs that the package resolver may establish. Much of
+  the tail is receiver calls, where the written type often provides too
+  little evidence. See [How much import resolution proves in Rust](#how-much-import-resolution-proves-in-rust).
 - A few distinctive types (`CompositionError`, `ComposeOptions`) also have
   hundreds of unbound uses, likely through glob imports and variant paths,
   so the tier cannot simply be hidden.
@@ -737,10 +968,10 @@ Share of each declaration kind's cross-file uses that resolution proves:
 - **Type-qualified paths are worth an impl-member index**: 2,506 cross-file
   call edges in darkmatter, with no inference involved.
 - **Paths inside macro invocations** lift enum variants further (to 98–99%).
-- **Methods are out of reach.** Of all calls, 59–71% are `x.f()`. Typing
-  `self.f()` resolves 99% of those calls but almost all are same-file, so it
-  improves `established`, not the cross-file picture. Typing receivers from
-  declared parameter, `let` and field types would add 1,764 edges in
+- **Most receiver calls remain unproven.** Calls of the form `x.f()` make
+  up 59–71% of all calls. Using the type of `self` resolves 99% of
+  `self.f()` calls, almost all within the same file. Using written
+  parameter, `let`, and field types would add 1,764 edges in
   darkmatter against 35,621 name-only method candidates: 54% of receivers
   are call chains or expressions and 27% are unannotated `let`s.
 - All 64 resolved edges read against the source were correct. Of 18
@@ -768,10 +999,9 @@ caller file, callee file and callee name:
   imports something from the declaring file. Some are right
   (`binding_count`, `add_dynamic`); some are wrong (`root_node` and `node`
   bound to Tree Hugger types when the call is on a tree-sitter value).
-- GitNexus is therefore a second heuristic, not ground truth, and it
-  confirms both conclusions: globs are essential, and method calls can only
-  be guessed. Its guess is a useful ordering signal for `name_only`
-  candidates and nothing more.
+- The comparison shows why glob imports matter and why an import from a
+  declaring file is insufficient evidence to bind a receiver call. That
+  signal can order `name_only` candidates.
 
 Limits: two crates by one author; no compiler or language-server ground
 truth;
@@ -782,59 +1012,59 @@ reads are not occurrences, so field dependents were not measured.
 
 ## Acceptance and verification
 
-- With `--include formatting-changes`, a reformatted function is reported
-  as class `formatting` with no dependents.
-- Reformatting a file, or editing only ordinary comments, reports no changed
-  symbol.
-- Editing one method reports that method alone, not its siblings or its
-  container.
-- Inserting a second trait `impl` with a same-named method, or a `#[cfg]`
-  twin of a function, reports one added declaration and no modified one.
-- A signature edit, a body edit and a doc edit are each classified as such.
-- `--base upstream` and `--base default` ignore commits that exist only on
-  the other branch; each of the four base forms has a test over a scratch
-  repository, including an unborn `HEAD`, a branch with no upstream, and a
-  renamed file.
-- For each first-pass language, a fixture package proves a
-  `resolved` dependent through a direct import, through a re-export,
-  and a `dangling` dependent of a removed symbol; and proves that a
-  same-named symbol in an unrelated file is not reported above `name_only`.
-- Every command's run with the database equals the same run with
-  `--no-cache`, including after editing, deleting and renaming indexed
-  files, and with a corrupt, locked or wrong-version database. The existing
-  cache tests (hits, partial hits, widening, damaged entries, cache-upgrade
-  rows) pass against the database, and no code reads or writes the JSON
-  cache.
-- In Rust, a dependent is `resolved` through a glob import, through a
-  cycle of glob imports between a module and its child, through `Type::f`
-  where the `impl` is in another file, and through a path inside a macro
-  invocation; `x.f()` on a changed method is `name_only` and the report says
-  why.
-- A changed symbol with name-only candidates in more than five files prints
-  the count and no list; `--include name-only` lists them; a same-named local in
-  another file is never a candidate.
-- Editing an enum variant's payload or a field's type reports that variant
-  or field as modified.
-- A package whose root was deleted has no `file` rows after the next
-  collection, its unreferenced analyses are removed once they are 30 days
-  unread, and a live package's rows survive.
-- `hug functions --changed` lists exactly the added and modified functions
-  and none of their unchanged neighbors; `--changed-files` reproduces
-  today's `--changed` output.
-- Two checkouts of one repository share analysis rows: after one is scanned,
-  scanning the other reports hits for every unchanged file, and the
-  reported paths and IDs are each checkout's own.
-- A command that needs only items and members reads no locals or occurrence
-  section; a later command that needs them adds those sections and leaves
-  the others untouched.
-- A section with a flipped byte is refused and recomputed.
-- Changing a field's type lists, as `resolved`, a reader through a typed
-  parameter in another file, a struct literal, and a struct pattern; a
-  reader through an unannotated local is `name_only`.
-- For each first-pass language, `hug refs` lists a caller in another file of
-  the package as `resolved`.
-- The suite passes on macOS, Linux, native Windows and WSL2; the database
-  path and locking are exercised on each.
+- **Git and selection.** Use scratch repositories for all four base forms.
+  Upstream and default ignore commits unique to the other branch. Cover an
+  unborn `HEAD`, a missing upstream or default ref, a linked worktree, an
+  exact move, an edited move, a staged edit restored on disk, and a Git
+  failure that leaves stdout empty. Preserve existing changed-file tests
+  under `--changed-files`, including ownership and ignore rules. Verify
+  that file-only selection performs zero historical source reads.
+- **Change attribution.** A method edit reports the method alone. Inserting
+  a same-named method in a second trait implementation or adding a
+  conditional function twin reports one addition. A field type or variant
+  payload change is a member signature change. Check combined
+  signature/body/docs edits, doc-only edits, ordinary comments, significant
+  indentation or literal changes, and `--include formatting-changes` with
+  no dependents. A recovered parse error reports a file error without
+  creating additions or removals from the recovered tree.
+- **Command and output.** `hug functions --changed` lists the selected new
+  and modified functions, including nested functions. Check explicit local
+  scope selection. `classes` retains parent context without counting it.
+  `--changed` conflicts with `--json-full` and `--prelude`.
+  `--changed-files --json-full` still emits complete indexes. Check the
+  structured output, order, empty results, partial errors, and argument
+  conflicts for `hug blast-radius`. Through the existing real-terminal
+  tests, verify the styled listing on each configured backend using
+  focus-safe spawns.
+- **Reference evidence.** In each first-pass language, fixtures prove a
+  direct import, an alias or re-export, local shadowing, and a dangling use
+  from the approved scope. Include a surviving replacement that rules out
+  a dangling match. `hug refs` reports a proven cross-file caller and
+  identifies its target in `--callees`. In Rust, include cyclic globs,
+  `Type::f` with a separate implementation file, a path inside a macro,
+  and typed field reads, literals and patterns. An unsupported receiver
+  remains name-only with a reason. Check five-file and six-file thresholds,
+  nested-package exclusion, a test caller outside a seed's file filter, and
+  dependency depth through a cycle with two paths to the same owner.
+- **Store correctness.** Compare database-backed reports with `--no-cache`
+  where the database is cold, warm, locked, corrupt, or from another
+  schema version. An unreadable database cannot drop results and an
+  unknown version is left intact. An edited or newly added caller appears
+  immediately, and old paths vanish after deletion or rename. A changed
+  package configuration can change resolution even when source bytes are
+  unchanged. Concurrent partial writes preserve correct coverage.
+- **Reuse and maintenance.** Two checkouts share analyses for identical
+  inputs and each receives its own paths and linked IDs. A declaration-only
+  command reads no occurrence sections. Narrow and widened requests agree
+  with fresh analysis. A damaged section or missing projection is rebuilt.
+  Port the existing cache correctness and version-rejection cases to SQLite.
+  Check collection with controlled timestamps, including recently used
+  base analyses and live packages. Verify the old JSON store is untouched.
+
+Add these cases to the hermetic suites for Git, analysis, and SQLite and to
+the real-terminal suite for rendering. Use the repository's normal Linux,
+macOS, native Windows, and WSL2 checks to verify database paths and locking.
+Use the existing measurements to justify the storage and resolver choices.
 
 ## Documentation required with implementation
 
@@ -842,14 +1072,53 @@ reads are not occurrences, so field dependents were not measured.
   tiers, a diagram of the run), and the command in `docs/cli.md`.
 - `docs/cache-design.md` and its detail pages, rewritten for the database:
   location, rows, freshness, damaged rows, `hug cache`.
-- `docs/references.md` and its detail pages: the import-resolution layer,
-  its per-language limits, and `hug refs` across files (every "one file"
-  statement is corrected); `docs/symbol-reports/changed-files.md`: `--changed`
-  as a symbol selector, `--changed-files`, and the base forms.
-- `docs/dependencies.md` for `rusqlite` and the library's `sniff` dependency.
-- The `tree-hugger` repo skill, and the caller skill if one exists.
+- Update `docs/references.md` and its detail pages to describe both the
+  file-local library evidence and the package search in `hug refs`.
+  Document language limits and the JSON report version change.
+- Update `docs/symbol-reports/changed-files.md` and the JSON report guide
+  with the new selector, metadata, `--changed-files`, and base forms.
+  Update the library and record docs for historical inputs and member spans.
+- Update the root and area dependency docs for any added dependencies,
+  including SQLite, the section encoding and compression, and the library's
+  use of `sniff`. Update Sniff's Git API docs for the new base forms.
+- Update the overview READMEs and the `tree-hugger` and `sniff` repo skills
+  where their described workflows change. Update and publish caller skills
+  if the affected areas provide them.
 
 ## Open Questions
 
-None. Decisions taken while drafting are stated where they apply; the
-measurements behind them are in [Spike findings](#spike-findings).
+### How far should the report trace a removed symbol's import path?
+
+A caller may still use `read` through an alias after the declaration, its
+file, or a forwarding file disappears. A failed current import proves
+something is missing, but can have several possible historical targets.
+This decision determines when the report can name the removed declaration
+as the cause and how much of the base package it must analyze.
+
+1. **Prove a missing declaration through a surviving module (recommended).**
+   Mark a use `dangling` when the current import or written path still
+   reaches a unique module, the current lookup has no binding, and the
+   corresponding base module uniquely supplied the removed declaration.
+   Follow aliases while the route can still be established. If the route
+   itself disappeared, report limited coverage. **Pros.** Gives direct,
+   actionable evidence using the current inventory and targeted base reads.
+   **Cons.** Can miss real breakages after deleting or moving an entire
+   file or removing an intermediary re-export. Recommend this for the
+   first release because it gives a concrete guarantee without requiring a
+   second package-wide resolver run for every comparison with removals.
+2. **Resolve surviving callers against both package trees.** Reconstruct
+   the base package's modules, configuration, and re-exports. For each
+   surviving use, require a unique old binding and a demonstrably missing
+   current binding. **Pros.** Can prove breakage across removed files,
+   moved modules, and vanished forwarding chains. **Cons.** Adds historical
+   package discovery and analysis. It must also establish when an edited
+   or newly added caller can meaningfully be compared with the old tree.
+
+> **Author's note.** The drafting position favors option 2. Deleting or
+> moving a whole file is the most common way a symbol is removed, and it is
+> exactly the case option 1 reports as limited coverage. The base side's
+> analyses are addressed by content, so most are already stored; the added
+> work is listing the base tree's package and running the resolver over it.
+> A caller that is new or edited is still well defined against the base
+> tree: its written path is looked up from its module's position there, and
+> a module that did not exist in the base gives no dangling result.
