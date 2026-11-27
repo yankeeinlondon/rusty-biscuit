@@ -152,6 +152,14 @@ against that, never against `to_string_lossy()`.
 15. **Markdown escape handling eats a backslash.** Windows temp dirs contain
     `\.tmpXXXX`, and CommonMark resolves `\.`, `\-`, `\_`. A Windows-only path
     missing one backslash is a Markdown round-trip, not path resolution.
+16. **A projected Git path keeps `/` on Windows.** Sniff's
+    `GitPath::to_native_path` (and so `GitRepo::changed_paths`) returns Git's
+    spelling, `dir/file.rs`, not `dir\file.rs`: Windows opens either, and
+    `working_state` hashes the projected path so its id matches across OSes.
+    Building the `PathBuf` with `push` per component switched the separator and
+    failed only on Windows (`changed_paths_tests::non_ascii_and_spaced_paths_survive`).
+    `Path` equality is per component, so assert the string (`to_str()`) when
+    the spelling matters.
 
 ### Invalid names and error kinds
 

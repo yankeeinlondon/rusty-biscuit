@@ -8,6 +8,7 @@ subprocesses, host capabilities, or request cost.
 - [Request planning](#request-planning)
 - [Filesystem observation](#filesystem-observation)
 - [Change classification and committed diffs](#change-classification-and-committed-diffs)
+- [Changed paths and base resolution](#changed-paths-and-base-resolution)
 - [Package topology](#package-topology)
 - [Lockfile observation pipeline](#lockfile-observation-pipeline)
 - [Programs and subprocesses](#programs-and-subprocesses)
@@ -95,6 +96,40 @@ Committed-tree diffs have two paths:
 - gix's rewrite tracker drops a copy's **source** modification from the change
   list. `restore_copy_source_modifications` re-adds it from the parent tree.
   Keep that step if you touch copy detection.
+
+## Changed paths and base resolution
+
+`git/changed_paths.rs` owns `observe_changed_paths` and its file-only
+projection `changed_paths`; both run the private `GitRepo::observe(base,
+StatusFilters)`. Order matters: resolve `HEAD` once (`head_id_opt`), resolve the
+base, then run one status walk with `Platform::head_tree` set to that HEAD's
+tree (or the empty-tree id), then `tip_diff_paths(base, head)` against the same
+HEAD. Base resolution runs before the walk, so a merge-base failure costs no
+status walk.
+
+- `Upstream` reads `branch.<name>.remote`: `.` goes through
+  `branch_remote_ref_name` (a local branch), anything else through
+  `branch_remote_tracking_ref_name` in the fetch direction. Detached and unborn
+  `HEAD` fail before any config read.
+- `DefaultBranch` reads the symbolic `refs/remotes/origin/HEAD` and requires its
+  target to exist; a direct (non-symbolic) `origin/HEAD` is used as is.
+- `merge_base` requires exactly one result from `merge_bases_many`. When
+  `is_shallow()`, a walk error or any count other than one is
+  `IncompleteHistory` (gix walks fail on a parent missing beyond the
+  boundary); otherwise zero is `NoMergeBase` and several are
+  `MultipleMergeBases` (sorted ids).
+- Explicit tokens keep `resolve_commit_base`; `selected_ref` comes from
+  `try_find_reference` only for tokens that are valid partial ref names, so
+  expressions such as `main~2` and raw ids report none.
+- `StatusFilters::Disabled` clones the repo and removes every `filter` section
+  from `config_snapshot_mut` before the walk. Never route `working_state` or
+  `changed_paths` through it: they promise `git status` semantics.
+
+`GitPath` (`git/git_path.rs`) is the byte-native path type for these results and
+for `CommittedTreeSnapshot::{read_git_path, entries_under}`. Its Windows rules
+live in `windows_component_problem`, compiled under `cfg(any(not(unix), test))`
+so Linux tests exercise them; `to_native_path` also compares the result's
+`biscuit_file::PathIdentity` components with the Git components.
 
 ## Recent commits and commit links
 

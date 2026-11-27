@@ -4,6 +4,7 @@
 use gix::bstr::{BStr, ByteSlice as _};
 use gix::objs::tree::EntryKind;
 
+use super::git_path::GitPath;
 use super::types::GitRepo;
 use crate::performance::{self, counters};
 use crate::{Result, SniffError};
@@ -38,6 +39,35 @@ pub enum CommittedEntry {
         /// Full hex id of the pinned commit.
         commit_id: String,
     },
+}
+
+/// What kind of non-directory entry a committed tree records at a path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum CommittedEntryKind {
+    /// A regular file.
+    File {
+        /// Whether the entry's mode is `100755`.
+        executable: bool,
+    },
+    /// A symbolic link.
+    Symlink,
+    /// A submodule (gitlink): a commit in another repository.
+    Submodule,
+}
+
+/// One entry of [`CommittedTreeSnapshot::entries_under`]: its metadata only,
+/// with no object content loaded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct CommittedTreeEntry {
+    /// The full repository-relative path, as Git stores it.
+    pub path: GitPath,
+    /// What the entry is.
+    pub kind: CommittedEntryKind,
+    /// Full hex id of the entry's object: the blob for a file or symbolic
+    /// link, the pinned commit for a submodule.
+    pub object_id: String,
 }
 
 /// The tree committed at `HEAD` when [`GitRepo::committed_tree`] ran.
@@ -193,13 +223,104 @@ impl CommittedTreeSnapshot {
     ///   object on the way is missing or corrupt.
     pub fn read_file(&self, path: &str) -> Result<CommittedEntry> {
         let components = repository_components(path)?;
+        let components: Vec<&[u8]> = components.iter().map(|name| name.as_bytes()).collect();
+        self.read_components(&components)
+    }
+
+    /// What the pinned tree holds at `path`, spelled with Git's own bytes.
+    ///
+    /// The byte-native counterpart of [`Self::read_file`]: names that are
+    /// not UTF-8, or that this host could not spell natively, are read
+    /// exactly. The same entry rules apply.
+    ///
+    /// ## Errors
+    ///
+    /// [`SniffError::Git`] tagged `"committed tree read"`: a tree or blob
+    /// object on the way is missing or corrupt.
+    pub fn read_git_path(&self, path: &GitPath) -> Result<CommittedEntry> {
+        let components: Vec<&[u8]> = path.components().collect();
+        self.read_components(&components)
+    }
+
+    /// Every regular file, symbolic link and submodule at or below `prefix`
+    /// (the whole tree when `None`), with metadata only: no blob content is
+    /// loaded. Entries come in byte order of their full path, and
+    /// directories are walked, not listed.
+    ///
+    /// A `prefix` the tree does not hold as a directory — absent, or a file,
+    /// link or submodule — has nothing under it. Empty when `HEAD` was
+    /// unborn.
+    ///
+    /// ## Errors
+    ///
+    /// [`SniffError::Git`] tagged `"committed tree entries"`: a tree object
+    /// is missing or corrupt. [`SniffError::InvalidRepositoryPath`]: the tree
+    /// holds a name that is not a valid path component.
+    pub fn entries_under(&self, prefix: Option<&GitPath>) -> Result<Vec<CommittedTreeEntry>> {
+        let Some(pinned) = self.pinned else {
+            return Ok(Vec::new());
+        };
+        let repo = self.objects.to_thread_local();
+        let mut root = pinned.tree;
+        let mut start = Vec::new();
+        if let Some(prefix) = prefix {
+            for name in prefix.components() {
+                let tree = repo
+                    .find_tree(root)
+                    .map_err(|error| SniffError::git("committed tree entries", error))?;
+                let decoded = tree
+                    .decode()
+                    .map_err(|error| SniffError::git("committed tree entries", error))?;
+                let Some(entry) = decoded.entries.iter().find(|entry| entry.filename == BStr::new(name))
+                else {
+                    return Ok(Vec::new());
+                };
+                if entry.mode.kind() != EntryKind::Tree {
+                    return Ok(Vec::new());
+                }
+                root = entry.oid.to_owned();
+            }
+            start = prefix.as_bytes().to_vec();
+            start.push(b'/');
+        }
+        let mut entries = Vec::new();
+        // Depth-first in tree order, which is byte order of the full path.
+        let mut stack = vec![(raw_tree_entries(&repo, root)?.into_iter(), start)];
+        while let Some((children, prefix)) = stack.last_mut() {
+            let Some((kind, name, id)) = children.next() else {
+                stack.pop();
+                continue;
+            };
+            let mut path = prefix.clone();
+            path.extend_from_slice(&name);
+            let kind = match kind {
+                EntryKind::Tree => {
+                    path.push(b'/');
+                    stack.push((raw_tree_entries(&repo, id)?.into_iter(), path));
+                    continue;
+                }
+                EntryKind::Blob => CommittedEntryKind::File { executable: false },
+                EntryKind::BlobExecutable => CommittedEntryKind::File { executable: true },
+                EntryKind::Link => CommittedEntryKind::Symlink,
+                EntryKind::Commit => CommittedEntryKind::Submodule,
+            };
+            entries.push(CommittedTreeEntry {
+                path: GitPath::new(path)?,
+                kind,
+                object_id: id.to_string(),
+            });
+        }
+        Ok(entries)
+    }
+
+    fn read_components(&self, components: &[&[u8]]) -> Result<CommittedEntry> {
         let Some(pinned) = self.pinned else {
             return Ok(CommittedEntry::Absent);
         };
         let repo = self.objects.to_thread_local();
         let mut tree_id = pinned.tree;
         let last = components.len() - 1;
-        for (position, name) in components.into_iter().enumerate() {
+        for (position, name) in components.iter().enumerate() {
             let tree = repo
                 .find_tree(tree_id)
                 .map_err(|error| SniffError::git("committed tree read", error))?;
@@ -209,7 +330,7 @@ impl CommittedTreeSnapshot {
             let Some(entry) = decoded
                 .entries
                 .iter()
-                .find(|entry| entry.filename == BStr::new(name))
+                .find(|entry| entry.filename == BStr::new(*name))
             else {
                 return Ok(CommittedEntry::Absent);
             };
@@ -236,7 +357,7 @@ impl CommittedTreeSnapshot {
                 },
             });
         }
-        unreachable!("repository_components never returns an empty list")
+        unreachable!("a repository path always has a component")
     }
 
     /// Every regular-file and symbolic-link path in the pinned tree,
@@ -310,6 +431,25 @@ fn tree_entries(
             Ok((entry.mode.kind(), name.to_owned(), entry.oid.to_owned()))
         })
         .collect()
+}
+
+/// The entries of tree `id` as owned `(kind, name bytes, id)` triples, in
+/// tree order.
+fn raw_tree_entries(
+    repo: &gix::Repository,
+    id: gix::ObjectId,
+) -> Result<Vec<(EntryKind, Vec<u8>, gix::ObjectId)>> {
+    let tree = repo
+        .find_tree(id)
+        .map_err(|error| SniffError::git("committed tree entries", error))?;
+    let decoded = tree
+        .decode()
+        .map_err(|error| SniffError::git("committed tree entries", error))?;
+    Ok(decoded
+        .entries
+        .iter()
+        .map(|entry| (entry.mode.kind(), entry.filename.to_vec(), entry.oid.to_owned()))
+        .collect())
 }
 
 fn read_blob(repo: &gix::Repository, id: gix::ObjectId) -> Result<Vec<u8>> {

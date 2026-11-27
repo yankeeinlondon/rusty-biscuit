@@ -85,20 +85,29 @@ Use module-level APIs when a caller needs one bounded fact, such as
 `GitRepo::discover`, `current_user_id`, or a focused provider query. Do not use
 full host detection as a convenience wrapper around one fact.
 
-`GitRepo::changed_paths(ChangedBase)` is the focused path-only changed-file
-API: one status observation plus (when the base differs from `HEAD`) one
-direct tip-vs-tip tree comparison, returning deduplicated, byte-sorted native
-repository-relative paths. Local only — no fetch, line stats, patches, rename
-similarity, history, or inventory. It rejects bare repositories
-(`SniffError::BareRepository`), unresolved/non-commit references
-(`UnresolvedReference`/`NonCommitReference`), and any unmerged index entry
-(`MergeConflicts`, naming every conflicted path). `ChangedBase::Omitted` makes
-an unborn `HEAD` valid (pure working-tree status); `Reference(token)` peels
-annotated tags and, against an unborn `HEAD`, compares the base with the empty
-tree — `Reference("HEAD")` on unborn is an error, keeping explicit `HEAD`
-distinct from omission. See "Changed Paths" in
-[architecture.md](architecture.md) and
+`GitRepo::observe_changed_paths(ChangedBase)` is the focused changed-file
+observation (`filesystem/git/changed_paths.rs`): one `head_id_opt`, one base
+resolution, one status walk pinned to that HEAD's tree (`collect_path_status_at`)
+plus (when the base differs from `HEAD`) one direct tree diff against the same
+HEAD. It returns `ChangedPaths { base: ResolvedChangedBase, paths: Vec<GitPath> }`
+— byte-sorted, byte-native. `changed_paths` is its file-only projection to native
+`PathBuf`s via `GitPath::to_native_path` (Windows rejects unrepresentable or
+aliasing names as `InvalidRepositoryPath`; never lossy). The two differ only in
+status policy: `observe_changed_paths` clones the repo and drops every `filter`
+config section in memory (`without_filter_drivers`) so no clean/process driver
+runs; `changed_paths`/`working_state` keep the configured pipeline. Local only —
+no fetch, line stats, patches, rename similarity, history, inventory, or blob read.
+`ChangedBase::{Omitted, Head}` make an unborn `HEAD` the empty tree;
+`Upstream`/`DefaultBranch` use gix `merge_bases_many` and require exactly one
+base (`NoUpstream`, `BaseNeedsBranch`, `MissingBaseRef`, `NoMergeBase`,
+`IncompleteHistory` when shallow, `MultipleMergeBases`); `Reference(token)`
+compares tips directly, peels annotated tags, and `Reference("HEAD")` on unborn is
+an error. `ChangedBase::from_token` maps only lowercase `head`/`upstream`/`default`.
+Bare repos, unresolved/non-commit refs and any unmerged entry (`MergeConflicts`)
+fail. See [architecture.md](architecture.md#changed-paths-and-base-resolution) and
 [sniff-library-architecture.md](../../../sniff/docs/sniff-library-architecture.md).
+Tests: `changed_paths_tests.rs` (projection), `observe_changed_paths_tests.rs`
+(base forms, merge-base outcomes, counters, filter sentinel), `git_path.rs`.
 
 The returned paths include deletions; callers map them onto `repo_root()`,
 check current existence, and match native filesystem identities before
@@ -132,7 +141,8 @@ Tests: `filesystem/git/working_state_tests.rs`.
 "Per-path tracked state" in [remote-and-repository.md](remote-and-repository.md).
 
 `GitRepo::committed_tree()` pins `HEAD`'s tree in a `Send + Sync` snapshot
-for reading committed bytes (`read_file`, `paths`) after refs move; errors are
+for reading committed bytes (`read_file`, `paths`; byte-native
+`read_git_path(&GitPath)` and metadata-only `entries_under(prefix)`) after refs move; errors are
 never absence. `committed_tree_at(full_hex_id)` pins a named commit instead
 (no ref names, abbreviations, or revision expressions). Darkmatter captures one
 `committed_tree()` per request (`config::load::CommittedTreeCapture`) to read the

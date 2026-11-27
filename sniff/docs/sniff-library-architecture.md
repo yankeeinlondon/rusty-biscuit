@@ -409,40 +409,107 @@ dirty-flag, and identity requests load no blobs at all.
 
 ### Changed Paths
 
-`GitRepo::changed_paths(base)` answers "which repository-relative paths are changed?" with native
-paths only — no line statistics, no patch text, no rename similarity, no history, no inventory, and
-no network access.
+Two methods answer "which repository-relative paths are changed, and against which commit?" Neither
+computes line statistics, patch text, rename similarity, history or inventory, and neither touches
+the network.
+
+- `GitRepo::observe_changed_paths(base)` returns a `ChangedPaths`: the `ResolvedChangedBase` it
+  compared against and the changed paths as byte-native `GitPath`s. Use it when you will read the
+  base commit's files afterwards (for example to compare symbols).
+- `GitRepo::changed_paths(base)` returns the same path set as native `PathBuf`s. Use it when you
+  only need to select files.
 
 ```rust
 use sniff::filesystem::git::{ChangedBase, GitRepo};
 
 let repo = GitRepo::discover(std::path::Path::new("."))?.unwrap();
-let paths = repo.changed_paths(ChangedBase::Omitted)?;      // uncommitted changes only
-let paths = repo.changed_paths(ChangedBase::Reference("main".into()))?; // plus committed differences from local main
+let paths = repo.changed_paths(ChangedBase::Omitted)?; // uncommitted changes only
+let paths = repo.changed_paths(ChangedBase::from_token("main"))?; // plus committed differences from local main
+
+let observed = repo.observe_changed_paths(ChangedBase::Upstream)?; // this branch's work since it forked
+println!("{} at {:?}", observed.base.requested.label(), observed.base.commit_id);
+if let Some(commit) = &observed.base.commit_id {
+    let base_tree = repo.committed_tree_at(commit)?;
+    for path in &observed.paths {
+        let _then = base_tree.read_git_path(path)?; // the base side of each changed path
+    }
+}
 ```
 
-The result is the **union** of four sources, deduplicated and sorted by path bytes:
+#### Choosing the base
 
-1. paths differing between the resolved base commit and `HEAD` — the two tips compared **directly**,
-   never through a merge-base, and only when the tips differ;
+`ChangedBase` says which commit the working tree is compared against. A caller's text token maps
+onto it with `ChangedBase::from_token`: exactly `head`, `upstream` and `default` are keywords, and
+every other token, uppercase `HEAD` included, is an explicit Git reference. A branch literally named
+`head` stays reachable as `refs/heads/head`.
+
+| Base | Token | Base commit | `selected_ref` |
+|---|---|---|---|
+| `Omitted` | (none) | `HEAD`: uncommitted changes only | `HEAD` |
+| `Head` | `head` | `HEAD`: uncommitted changes only | `HEAD` |
+| `Upstream` | `upstream` | merge base of `HEAD` and the branch's configured upstream | the tracking ref, such as `refs/remotes/origin/main`, or a local branch |
+| `DefaultBranch` | `default` | merge base of `HEAD` and the target of `refs/remotes/origin/HEAD` | that target, such as `refs/remotes/origin/main` |
+| `Reference(token)` | anything else | the commit the token names, compared directly | the full ref the token resolved through (`refs/tags/v1`), or none for an object id or an expression such as `main~2` |
+
+- **Merge base.** `upstream` and `default` use the merge base, so commits that landed on the other
+  branch after this one forked are not reported as this branch's changes. An explicit reference is
+  compared tip to tip.
+- **Upstream** reads `branch.<name>.remote` and `branch.<name>.merge`. A remote of `.` names a local
+  branch; any other remote is mapped to its tracking ref through that remote's fetch refspecs.
+- **Default** reads the local symbolic ref `refs/remotes/origin/HEAD`, so it can lag behind the
+  remote; nothing is fetched.
+- **Unborn `HEAD`** (no first commit): `Omitted` and `Head` compare against the empty tree and report
+  no commit id. Uppercase `HEAD` is an ordinary reference and fails. `upstream` and `default` need a
+  `HEAD` commit, and `upstream` also needs a checked-out branch.
+
+`ResolvedChangedBase` reports what was chosen: `requested` (whose `label()` is how reports name it,
+`head` when omitted), `selected_ref`, `commit_id` (full hex, `None` only for the empty tree), and
+`merge_base` (whether `commit_id` is a merge base rather than a tip).
+
+When a merge-base form cannot select exactly one commit it fails with a typed error, and the caller
+can supply an explicit base instead:
+
+| Error | Cause |
+|---|---|
+| `NoUpstream` | the checked-out branch has no configured upstream |
+| `BaseNeedsBranch` | `HEAD` is detached (for `upstream`) or unborn (for either form) |
+| `MissingBaseRef` | the tracking ref, `refs/remotes/origin/HEAD`, or its target does not exist locally |
+| `NoMergeBase` | `HEAD` and the selected ref share no history |
+| `IncompleteHistory` | a shallow repository lacks the history to find one reliable merge base |
+| `MultipleMergeBases` | a criss-cross merge left several best common ancestors (all are listed) |
+
+#### What is reported
+
+The path set is the **union** of four sources, deduplicated and sorted by path bytes:
+
+1. paths differing between the base commit and `HEAD`, only when the two differ;
 2. staged paths (tree-to-index);
 3. unstaged paths (index-to-worktree);
 4. nonignored untracked paths.
 
-One status observation answers sources 2-4 **and** conflict detection. A path in several categories
+`HEAD` is resolved once and pins both the staged comparison and the committed one. One status walk
+answers sources 2-4 **and** conflict detection; no blob is read. A path in several categories
 appears once. Whether a path still exists on disk is the caller's concern: a staged deletion still
 selects its path. File-type replacements (regular file to symlink or the reverse) count as
 modifications in both changed paths and all dirty/status-count projections.
 
-`ChangedBase` type-encodes the reference contract:
+The two methods differ in one respect. `changed_paths` runs the repository's configured content
+filters (`filter.<driver>.clean`) during the status walk, as `git status` does.
+`observe_changed_paths` drops every `filter` section from an in-memory copy of the configuration
+first, so no repository-defined command runs; end-of-line settings still apply, and the configuration
+on disk is never changed.
 
-- `Omitted` contributes no committed comparison, so an unborn `HEAD` (no first commit) is valid and
-  the result is pure working-tree status.
-- `Reference(token)` must resolve locally — no fetch runs — to exactly one commit; annotated tags
-  peel to the commit they name, and a tree or blob is rejected. Against an unborn `HEAD` the base is
-  compared with the empty current tree. `Reference("HEAD")` on an unborn repository is an error,
-  which is what keeps an explicit `HEAD` distinguishable from `Omitted`. A detached `HEAD` uses its
-  commit.
+#### Git paths
+
+A `GitPath` holds a repository-relative path exactly as Git stores it: bytes with `/` separators,
+which on Unix need not be UTF-8. `GitPath::new` rejects an empty, absolute or NUL-containing path and
+empty, `.` or `..` components; `as_bytes()` returns the bytes and `escaped()` renders them with
+invalid bytes as `\xNN`. `to_native_path()` gives the native relative path to join onto the checkout
+root, keeping Git's `/` separators on every OS. On Unix it keeps the bytes. On Windows it fails with `SniffError::InvalidRepositoryPath` for a
+name Windows cannot hold or that could alias another file: non-UTF-8, `<>:"|?*\` or control
+characters (`:` also names an NTFS stream), a trailing `.` or space, a device name such as `CON` or
+`com1.txt`, or an 8.3 short-name form such as `GIT~1`. `changed_paths` applies the same projection, so
+it reports such a path as that error rather than as a lossy spelling.
 
 Errors are failures, never empty results: a bare repository
 ([`SniffError::BareRepository`](../lib/src/error.rs)), any unmerged index entry
@@ -577,6 +644,12 @@ match snapshot.read_file("config/policy.yaml")? {
 
 - **Listing.** `paths()` lists every file and symbolic link (not directories or submodules),
   `/`-separated, in the same order as `git ls-tree -r --name-only HEAD`.
+- **Byte-exact reads and listings.** `read_git_path(&GitPath)` reads like `read_file` but takes Git's
+  own path bytes, so names that are not UTF-8 or contain `\` are read exactly.
+  `entries_under(Some(&prefix))` lists every regular file, symbolic link and submodule below a
+  directory (`None` lists the whole tree) as `CommittedTreeEntry { path, kind, object_id }`, in byte
+  order, without loading any file content. A prefix that is not a directory in the tree lists
+  nothing.
 - **Paths.** Pass repository-relative paths with `/` separators on every OS, Windows included.
   An empty path, an absolute path (`/x`, `C:/x`), an empty, `.`, or `..` component, a `\`, or a
   NUL fails with `SniffError::InvalidRepositoryPath`.
