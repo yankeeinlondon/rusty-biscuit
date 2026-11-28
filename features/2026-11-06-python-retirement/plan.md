@@ -6,6 +6,11 @@ status: planned
 phase: 1
 agent: codex/gpt-6.2-sol
 yolo: true
+source_files_during_phase_1: []
+docs_updated_during_phase_1: []
+docs_created_during_phase_1: []
+skills_files_updated_during_phase_1: []
+packages: []
 ---
 
 # Retire Python from repository automation
